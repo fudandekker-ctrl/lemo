@@ -912,6 +912,23 @@ Hash的[11项集中检查](../../runs/test-runner/20261123-native-hash-lineage/r
 
 生产cluster在显式Spark规划模式的应用Context启用已有声明host：push=false、NoExternalDriverRegistration、可选cleaner为空；原Worker仍唯一拥有实际Shuffle IO/输出状态。[13项集中检查](../../runs/test-runner/20261123-native-shuffled-join-lineage/report.json)对应11项通过；新Optimizer夹具消除SubqueryAlias限定名预期修正后在[两项补验](../../runs/test-runner/20261123-native-shuffled-join-lineage-r2/report.json)通过该项，网络继续暴露真实绑定资格过严。诊断与固定BindReferences/Filter源确认键引用可保守nullable而实际IsNotNull输入已非NULL，限定名也可来自已消除alias；规范该两项引用事实、保actual input封存后，[受影响四项](../../runs/test-runner/20261123-native-shuffled-join-lineage-r4/report.json)全部通过。真实网络为3Stage、3+2 maps与4个双输入Join reducers，共9 selected；上方投影与bare Join分别执行，独立DuckDB rowbag核NULL键/NULL值/重复文件与乘法袋次数，EP重放后相同。[生产PG read补验](../../runs/test-runner/20261123-native-shuffled-join-pg-read/report.json)通过，实际四读/三Task/原0A000与继续读断言保留；不登记无hint PG Join或整个Join族闭合。09daa24f固定快照独立静态审查未发现可操作问题；未自行运行测试，不扩大到其它Join域。
 
+<a id="native-left-outer-shuffled-join"></a>
+### LeftOuter ShuffledHashJoin 的真实 RDD/EP 交接
+
+本批范围：在既有 Inner SHJ 接缝上接通普通 LeftOuter，保留固定来源、直接标量等值键、完整 Hash tuple、残余 ON 条件及上方 Project/Filter；不扩大到 Right/Full/Semi/Anti、NULL-safe、skew、SMJ 或 Broadcast。PG frontend 和 DuckDB 内核没有修改；默认无 hint PG Join 选型、其它输入父族与取消/恢复专项仍为后续范围，不把本批指定算法的执行证明写成所有 LEFT JOIN SQL 已接纳。
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实读 `ShuffledHashJoinExec.scala:49–59,93–126`、`ShuffledJoin.scala:33–66`、`HashJoin.scala:175–220`、`SparkStrategies.scala:198–303` 及 `OuterJoinSuite.scala:34–60,101–110,162–179,228–236,308–325`。沿用实际 JoinSelection、两侧 ClusteredDistribution、对应 reducer 的 zip 依赖；LeftOuter 输出只保留左侧 partitioning，右侧属性保原 ExprId 并 nullable 扩展。build 侧选择仍是 Spark 规划事实，DuckDB 局部算法由原生引擎决定，不宣称固定 JVM 的 HashJoin 内核。Spark Task 完成监听器关闭 HashedRelation 的机制适配为原有 DuckDB Task/流/RAII 生命周期，不增加状态权威；未运行 JVM suite。
+
+DuckDB 固定 v2.0.0 源归档实读 `src/execution/operator/join/physical_hash_join.cpp` 的 HashJoin 状态/生命周期和 `src/execution/join_hashtable.cpp::ScanStructure::Next/NextLeftJoin`：完整条件匹配、重复结果和未匹配右侧补 NULL 继续由原生 Join 完成，不在 C++ adapter 中实现逐行匹配。
+
+`catalyst_optimizer_read` 增加 LeftOuter 已绑定逻辑域，`QueryExecution` 的 native-ready 同步接纳普通双输入 LeftOuter SHJ，保留非 skew 与递归子节点资格校验；`NativeJoinPlanningRDD` 和输入边界遍历保留普通双 Hash/同 family/同键序/同 reducer 的校验。`lower_native_rdd_execution` 从实际 SHJ 类型生成原有 `JoinSpec::Left`，复用既有 HashJoin codec、双 CoPartitioned 输入和同 Task 融合；没有新增 Stage、公共协议、数据 codec 或全局 Join 选型规则。既有输出映射在右列 nullable 改变时分配新物理 ValueId，不把可空结果复用成非空输入事实；左侧值身份及公开 ExprId 沿原合同保留。
+
+构建前置修正仅恢复名称迁移后的既有声明一致性：gRPC 配方使用实际的 `LEMO_GRPC_INSTALL/SOURCE`，PG 构建兼容目标/文件名恢复为独立的 `cspark_pg` / `cspark_pg.so`；物理节点目录宏与消费者对齐为 `LEMO_PHYSICAL_NODE`，33 个编号/spec/元数保持；ResultCursor/Worker client 的消息前置声明指向实际 `cspark::wire`，保留 `lemo::wire` 别名和原 Protobuf 包/字段。[依赖准备 r3](../../runs/dev-prepare/20261125-left-outer-environment-r3/report.json)通过；[缓存合同预检](../../runs/test-runner/20261125-left-outer-preflight/report.json)38 项通过，文档检查因历史目标缺失失败，[诊断](../../runs/test-runner/20261125-left-outer-preflight/baseline-diagnostics.json)核对相关目标引用已存在于基线，不能将其记为文档检查通过。
+
+[完整产品构建](../../runs/dev-prepare/20261125-left-outer-product-r4/report.json)在既有 `src/frontend/pg/resident.c:317–324` 的 legacy 包装入口重复定义处失败；本批保持 PG 源码不变，不修此项，也不宣称完整 C++/PG 产品制品已准备完成。Join 的中间层目标继续通过正式 runner 独立准备，PG 构建和无 hint PG Join 验收仍有缺口。
+
+验证计划及断言依据：独立 SQL `LEFT JOIN ... ON ...` 行袋为结果依据，覆盖 NULL 键/值、重复文件与匹配、复合键、残余 ON 全失败、上方 IS NULL、左右/双侧 typed-empty 来源、非空右输入的 NULL 扩展、两种 build side 和 EP 重放。RDD UT 核双实际依赖/分区域及 FullOuter 继续拒绝；Optimizer UT 核输出身份/nullable。新增 `native_left_outer_join_rdd_execution` 复用原双 Worker 夹具，保原资源预算/180秒超时。[首轮集中回归](../../runs/test-runner/20261125-left-outer-final/report.json)6/7 通过，LeftOuter 在执行前被 `QueryExecution` 原 Inner-only native-ready 拒绝；这不是 SQL 结果已验收。该准入与后端资格对齐后，[三项补验](../../runs/test-runner/20261125-left-outer-qe-fix/report.json)全部通过：LeftOuter 双 Worker、原 Inner SHJ 网络回归、QueryExecution native 合同。实际 [LeftOuter 场景记录](../../runs/test-runner/20261125-left-outer-qe-fix/left-outer-cases.json)为 11 场景、12 次执行、101 个 selected Attempt，含 EP 重放；独立 SQL 行袋逐次一致，网络实测键和值为 BIGINT，不外推到全部准入类型。原 RDD/Optimizer/本地 Join/物理 Join 合同和模块检查复用首轮对应通过项，不称最终制品全仓一次全绿。**本批限定中间层执行域已完成运行验证；完整 C++/PG 产品构建、无 hint PG Join、其它 Join 族及取消/恢复专项不在该结论内。**
+
 ### 真实 Sort 窄依赖与已选 OrderSpec
 
 [Sort RDD](rdd-core.md#native-sort-rdd)复用实际NativeNarrowRDD/OneToOne及原分片域，不继承RDD partitioner；物理Sort.output_partitioning继续由原SortExec声明。入口LP proof仅接已绑定的普通AttributeReference SortOrder，保方向/NULL顺序与真实backend重证；CollationTypeCasts对已资格SortOrder走固定Spark `CollationTypeCoercion.scala`的`case other => other`，不制造缺失ordering能力。原CheckAnalysis的排序类型角色装实际强Connection owner，调用PushCollation/零行CreateSortKey，不以恒true填服务。

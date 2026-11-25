@@ -36,6 +36,7 @@ public:
     const Entry<std::string> session_local_time_zone;
     const Entry<bool> streaming_optimize_one_row_plan_enabled;
     const Entry<int64_t> shuffle_target_postshuffle_input_size;
+    const Entry<bool> replace_except_with_filter;
     const Entry<bool> cbo_enabled;
     const Entry<bool> join_reorder_enabled;
     const Entry<int32_t> join_reorder_dp_threshold;

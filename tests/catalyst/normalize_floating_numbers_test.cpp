@@ -87,8 +87,8 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 }
 
 // Fixed source: NormalizeFloatingNumbers.scala:61-164 and the complete
-// NormalizeFloatingPointNumbersSuite. Complex floating keys deliberately
-// remain an explicit unsupported boundary in this scalar delivery.
+// NormalizeFloatingPointNumbersSuite. Generic STRUCT/fixed ARRAY remain
+// explicit unsupported boundaries; LIST/MAP have a separate qualified branch.
 c::NormalizeFloatingNumbersBindings bindings(Fixture &f){
     c::NormalizeFloatingNumbersBindings result;
     result.default_literal=closure<c::DefaultLiteralFactory>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr &key)->PlanningBorrow<const c::Literal>{
@@ -194,7 +194,7 @@ void boundaries(Fixture &f){
         check(make<c::NormalizeFloatingNumbers>()->apply(source)==source,"nonfloating complex Join keys require no normalizer or equality rebuild");
         auto win=make<c::Window>(c::Window::WindowExpressions{},c::Expression::Children{input},c::SortOrder::Ordering{},relation({input}));check(make<c::NormalizeFloatingNumbers>()->apply(win)==win,"nonfloating complex Window partition remains unchanged");
     }
-    for(const auto &type:std::vector<d::LogicalType>{d::LogicalType::LIST(d::LogicalType::FLOAT),d::LogicalType::ARRAY(d::LogicalType::DOUBLE,2),d::LogicalType::STRUCT({{"f",d::LogicalType::DOUBLE}}),d::LogicalType::MAP(d::LogicalType::INTEGER,d::LogicalType::FLOAT)}){
+    for(const auto &type:std::vector<d::LogicalType>{d::LogicalType::ARRAY(d::LogicalType::DOUBLE,2),d::LogicalType::STRUCT({{"f",d::LogicalType::DOUBLE}})}){
         auto input=attr("complex_floating",true,type);rejects([&]{rule->normalize(input);},"complex floating key");
         auto other=attr("other",true,type);auto key_join=join(relation({input}),relation({other}),make<c::EqualTo>(input,other));rejects([&]{rule->apply(key_join);},"complex floating key");
         auto nonkey=project(input,relation({input}));check(rule->apply(nonkey)==nonkey,"unsupported floating complex values outside Join/Window keys are untouched");
@@ -208,6 +208,22 @@ void boundaries(Fixture &f){
     missing=options;missing.default_literal={};rejects([&]{make<c::NormalizeFloatingNumbers>(missing)->apply(safe);},"");
     auto wrong_defaults=options;wrong_defaults.default_literal=closure<c::DefaultLiteralFactory>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr &)->PlanningBorrow<const c::Literal>{return make<c::Literal>(d::Value::INTEGER(0));});rejects([&]{make<c::NormalizeFloatingNumbers>(wrong_defaults)->apply(safe);},"");
     auto throwing=options;throwing.bind_normalize=closure<NormalizeCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const NormalizeNode &)->NormalizeNode{throw std::runtime_error("normalizer_binding_failure");});rejects([&]{make<c::NormalizeFloatingNumbers>(throwing)->normalize(a);},"normalizer_binding_failure");
+    // Source NormalizeFloatingNumbers.scala:136-147 admits generic arrays/maps.
+    // Their previous scalar-slice rejection is replaced by positive same-input
+    // normalization/Join/Window checks; STRUCT/fixed ARRAY guards above remain.
+    for(const auto &type:std::vector<d::LogicalType>{d::LogicalType::LIST(d::LogicalType::FLOAT),d::LogicalType::MAP(d::LogicalType::INTEGER,d::LogicalType::FLOAT)}) {
+        auto input=attr("collection",true,type),other=attr("other_collection",true,type);
+        auto value=rule->normalize(input);
+        check(value->resolved() && value->data_type().EqualsIncludingCollation(type) && rule->normalize(value)==value,
+            "generic LIST/MAP source normalization preserves resolved type and idempotence");
+        auto source=join(relation({input}),relation({other}),make<c::EqualTo>(input,other));
+        auto result=rule->apply(source);
+        check(result!=source && rule->apply(result)==result,"generic collection Join keys use real native binding and remain idempotent");
+        auto source_window=make<c::Window>(c::Window::WindowExpressions{},c::Expression::Children{input},c::SortOrder::Ordering{},relation({input}));
+        auto result_window=rule->apply(source_window);
+        check(result_window!=source_window && result_window->output()==source_window->output() && rule->apply(result_window)==result_window,
+            "generic collection Window changes partition keys while retaining output identity");
+    }
     throwing=options;throwing.bind_comparison=closure<ComparisonCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const ComparisonNode &)->ComparisonNode{throw std::runtime_error("comparison_binding_failure");});rejects([&]{make<c::NormalizeFloatingNumbers>(throwing)->apply(ordinary);},"comparison_binding_failure");
     auto invalid=options;invalid.bind_normalize=closure<NormalizeCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const NormalizeNode &)->NormalizeNode{return {};});rejects([&]{make<c::NormalizeFloatingNumbers>(invalid)->normalize(a);},"invalid native normalizer");
     invalid=options;invalid.bind_normalize=closure<NormalizeCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const NormalizeNode &expression)->NormalizeNode{return expression;});rejects([&]{make<c::NormalizeFloatingNumbers>(invalid)->normalize(a);},"invalid native normalizer");

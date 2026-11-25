@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "project": "cmake_minimum_required(VERSION 3.20)\nproject(cspark_grpc LANGUAGES C CXX)\nset(CMAKE_CXX_STANDARD 17)\nset(CMAKE_POSITION_INDEPENDENT_CODE ON)\nset(LEMO_GRPC_INSTALL ON)\ninclude(\"{root}/cmake/GrpcSource.cmake\")\n",
+  "project": "cmake_minimum_required(VERSION 3.20)\nproject(lemo_grpc LANGUAGES C CXX)\nset(CMAKE_CXX_STANDARD 17)\nset(CMAKE_POSITION_INDEPENDENT_CODE ON)\nset(LEMO_GRPC_INSTALL ON)\ninclude(\"{root}/cmake/GrpcSource.cmake\")\n",
   "configure": [
     "cmake",
     "-S",

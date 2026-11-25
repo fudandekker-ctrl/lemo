@@ -463,6 +463,214 @@
       "size": 37712
     },
     {
+      "name": "cppgc-prebuilt-ac62fd59cfc544565a728ec6.tar.gz",
+      "path": "downloads/cppgc/cppgc-prebuilt-ac62fd59cfc544565a728ec6-a0c2305717de632ae97155c8.tar.gz",
+      "sha256": "a0c2305717de632ae97155c899d3a328577b5a37bb2a3e58bfdf172215b841ae",
+      "size": 8559465,
+      "cppgc_identity": {
+        "format": 1,
+        "gc_layout_contract": "concrete-type-callbacks-v1",
+        "collector": {
+          "version": 1,
+          "pins": {
+            "version": "12.4.254.21",
+            "sources": [
+              {
+                "path": ".",
+                "url": "https://chromium.googlesource.com/v8/v8.git",
+                "commit": "8ab91836885699b9ef686c3a30df4778501ef7d1"
+              },
+              {
+                "path": "build",
+                "url": "https://chromium.googlesource.com/chromium/src/build.git",
+                "commit": "bca39698b291b392f0b4336857caf929c603ada3"
+              },
+              {
+                "path": "buildtools",
+                "url": "https://chromium.googlesource.com/chromium/src/buildtools.git",
+                "commit": "68fce43789231d29d2028ca85530e4814aac6f50"
+              },
+              {
+                "path": "base/trace_event/common",
+                "url": "https://chromium.googlesource.com/chromium/src/base/trace_event/common.git",
+                "commit": "29ac73db520575590c3aceb0a6f1f58dda8934f6"
+              },
+              {
+                "path": "third_party/abseil-cpp",
+                "url": "https://chromium.googlesource.com/chromium/src/third_party/abseil-cpp.git",
+                "commit": "b3ae305fd5dbc6ad41eed9add26768c29181219f"
+              },
+              {
+                "path": "third_party/googletest/src",
+                "url": "https://chromium.googlesource.com/external/github.com/google/googletest.git",
+                "commit": "b479e7a3c161d7087113a05f8cb034b870313a55"
+              },
+              {
+                "path": "third_party/zlib",
+                "url": "https://chromium.googlesource.com/chromium/src/third_party/zlib.git",
+                "commit": "c5bf1b566e5df14e763507e2ce30cbfebefeeccf"
+              },
+              {
+                "path": "third_party/fuzztest",
+                "url": "https://chromium.googlesource.com/chromium/src/third_party/fuzztest.git",
+                "commit": "daea7ab861050a6445f59758f09cc3173f5add76"
+              },
+              {
+                "path": "third_party/fuzztest/src",
+                "url": "https://chromium.googlesource.com/external/github.com/google/fuzztest.git",
+                "commit": "bddcd9f77ba0a81a99ce50bcadf5149efe545df0"
+              },
+              {
+                "path": "third_party/re2/src",
+                "url": "https://chromium.googlesource.com/external/github.com/google/re2.git",
+                "commit": "108914d28a79243d4300e7e651cd0a0d5883ca0f"
+              },
+              {
+                "path": "third_party/jsoncpp/source",
+                "url": "https://chromium.googlesource.com/external/github.com/open-source-parsers/jsoncpp.git",
+                "commit": "42e892d96e47b1f6e29844cc705e148ec4856448"
+              },
+              {
+                "path": "third_party/fp16/src",
+                "url": "https://chromium.googlesource.com/external/github.com/Maratyszcza/FP16.git",
+                "commit": "0a92994d729ff76a58f692d3028ca1b64b145d91"
+              }
+            ],
+            "gn": {
+              "url": "https://gn.googlesource.com/gn.git",
+              "commit": "59c4bb920542ee903ee1df39097ae024e2e8226f",
+              "root_tag": "initial-commit",
+              "root_tag_object": "f0be552ab5313bb64a75c9365af22155d979949f",
+              "root_commit": "95374957437b818e9addc26c83340b27a1b38202"
+            },
+            "clt_overlay": {
+              "sdk_path": "build/config/mac/mac_sdk.gni",
+              "sdk_sha256": "294f99ccdddc60d5a6091fd943600911f64cf390f3253e78b32568dab4bace98",
+              "compiler_path": "build/config/mac/BUILD.gn",
+              "compiler_sha256": "18a030c63d05ea64a584f0b10a64aa0c1bda9c787f70f23dd104f59e0bf07a6e",
+              "facts_path": "build/config/mac/cspark_cppgc_clt.gni"
+            },
+            "gclient_args": {
+              "path": "build/config/gclient_args.gni",
+              "deps_sha256": "daee2c325c3777619d0104ae9e65515f1cb2d2a8675db9daf2043ff955ce7a78"
+            },
+            "overlay": {
+              "path": "build/config/compiler/BUILD.gn",
+              "sha256": "9741fdb964b8fd938e50a656361a8219aa59a12b865eca80ef652c09fffe8f1b",
+              "prefix": "# cspark standalone dependency: retain the main project's C++17 contract.\nuse_cxx17 = true\n",
+              "replacements": [
+                {
+                  "before": "    if (default_toolchain != \"//build/toolchain/cros:target\" &&\n        !llvm_android_mainline) {",
+                  "after": "    if (false &&\n        default_toolchain != \"//build/toolchain/cros:target\" &&\n        !llvm_android_mainline) {",
+                  "reason": "Disable only split-threshold-for-reg-with-hint tuning when the selected compiler backend probe explicitly rejects that exact option; retain upstream flags when supported.",
+                  "requires_unsupported_split_threshold": true
+                },
+                {
+                  "before": "  if (is_apple) {\n    # On Intel, clang emits",
+                  "after": "  if (is_apple) {\n    # cspark static cppgc must also be linkable into PG shared modules.\n    asmflags += [ \"-fPIC\" ]\n    cflags += [ \"-fPIC\" ]\n    # On Intel, clang emits",
+                  "reason": "Make Apple PIC explicit for the reusable static collector and validate every object before PG shared-library consumption."
+                }
+              ]
+            }
+          },
+          "recipe": {
+            "scripts/bootstrap_cppgc.py": "07e8197e74310975147243da22b0598f8fe928b161d4329d0438004359a5bc4e",
+            "scripts/cppgc-sources.json": "e8616389f9dc7e20a851b55a5acf01d6c5594c6f6a4d74c4be84b4859d0d7b24",
+            "scripts/bootstrap_provenance.py": "5743856cd05f214e81a01bf4cf49d8f1405e19e7d8fe118f9f22dcdfeef04e82"
+          },
+          "build_type": "Debug",
+          "collector_options": {
+            "cppgc_enable_object_names": true,
+            "use_rtti": true
+          },
+          "system": "Darwin",
+          "machine": "arm64",
+          "sdk": {
+            "path": "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+            "version": "13.3",
+            "build": "22E245",
+            "settings_sha256": "2d35403219cc49565786b27a2a3aa00990c03f356146149e54ce49f3e63e62af"
+          },
+          "environment": {
+            "SDKROOT": "",
+            "MACOSX_DEPLOYMENT_TARGET": "",
+            "FORCE_MAC_SDK_MIN": "",
+            "CC": "",
+            "CXX": "",
+            "CFLAGS": "",
+            "CXXFLAGS": "",
+            "CPPFLAGS": "",
+            "LDFLAGS": ""
+          },
+          "platform_tools": {
+            "libtool": {
+              "path": "/Library/Developer/CommandLineTools/usr/bin/libtool",
+              "sha256": "83ffa96ad476cda82f1549d95669b3ab3c0cbc40f54f41e93a217ee89f55b8bb"
+            },
+            "nm": {
+              "path": "/Library/Developer/CommandLineTools/usr/bin/nm",
+              "sha256": "bb698097d7ee58342f14a0c861b362df66ba260b72291037f9fe9260fe8b23e4"
+            },
+            "otool": {
+              "path": "/Library/Developer/CommandLineTools/usr/bin/otool",
+              "sha256": "bb61f469999ffa66d645b22b6b0953d30b5c0853ff484e2f04a51864c3eb8548"
+            },
+            "clang": {
+              "path": "/Library/Developer/CommandLineTools/usr/bin/clang",
+              "sha256": "aaeefef12648420e157784162635089f256eaa9e8d086eb555768c677a5ab56e"
+            },
+            "clang++": {
+              "path": "/Library/Developer/CommandLineTools/usr/bin/clang++",
+              "sha256": "aaeefef12648420e157784162635089f256eaa9e8d086eb555768c677a5ab56e"
+            },
+            "developer_directory": "/Library/Developer/CommandLineTools",
+            "developer_package_version": "package-id: com.apple.pkg.CLTools_Executables\nversion: 14.3.1.0.1.1683849156\nvolume: /\nlocation: /\ninstall-time: 1686032955",
+            "kind": "command-line-tools"
+          },
+          "runtime": {
+            "files": {
+              "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib/libc++.tbd": "a5cd7e90d72bdfa2da9c19c2cce5282ccc353c9206519ba780f93b67cfc4e4e8",
+              "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib/libc++.1.tbd": "a5cd7e90d72bdfa2da9c19c2cce5282ccc353c9206519ba780f93b67cfc4e4e8",
+              "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config": "4e13eae5055d51ecdfe829a18e16026163a7960c016308e7d89bc31a3316c98b",
+              "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config_site": "8038e2cab5ed4d5774203d0a3e422a29357cfa6629185588ea58ec570dd4566a",
+              "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/memory": "985a8e3f409921626e983578d9b5fbbc7d6cf16a1de6fc8551fa7db850948607"
+            }
+          },
+          "toolchain": {
+            "cxx": {
+              "path": "/usr/bin/clang++",
+              "sha256": "24add7ce69899ede5f37b32a4efe4654f9b25276b3495d8651901d96f742c2ff",
+              "version": "Apple clang version 14.0.3 (clang-1403.0.22.14.1)\nTarget: arm64-apple-darwin22.6.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin"
+            },
+            "cc": {
+              "path": "/usr/bin/clang",
+              "sha256": "24add7ce69899ede5f37b32a4efe4654f9b25276b3495d8651901d96f742c2ff",
+              "version": "Apple clang version 14.0.3 (clang-1403.0.22.14.1)\nTarget: arm64-apple-darwin22.6.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin"
+            },
+            "ar": {
+              "path": "/usr/bin/ar",
+              "sha256": "24add7ce69899ede5f37b32a4efe4654f9b25276b3495d8651901d96f742c2ff",
+              "version": "13.3"
+            },
+            "ninja": {
+              "path": "/opt/homebrew/bin/ninja",
+              "sha256": "4fc830279b7df1e1b5aee5114b1bf0d269e7494971fadf11b949a88652db848f",
+              "version": "1.11.1"
+            }
+          }
+        },
+        "package_recipe": "34cdae93b752b2da3fd2241278ee936860a815151aeee5efdf3f0000abb3ba42"
+      },
+      "url": "verified standalone cppgc install; pinned sources in scripts/cppgc-sources.json"
+    },
+    {
+      "name": "cppgc-sources.tar.gz",
+      "path": "downloads/cppgc/cppgc-sources-260e67947d439eb6c56cafa6.tar.gz",
+      "sha256": "260e67947d439eb6c56cafa6ff5c683f341abb464f0febffdecbf341f4b99e16",
+      "size": 81467356,
+      "url": "pinned Git objects; commits and upstream URLs in scripts/cppgc-sources.json"
+    },
+    {
       "name": "cpubits-0.1.1.crate",
       "path": "downloads/crates/cpubits-0.1.1.crate",
       "url": "https://static.crates.io/crates/cpubits/cpubits-0.1.1.crate",

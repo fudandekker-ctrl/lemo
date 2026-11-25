@@ -398,8 +398,8 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                     unsupported("native read Hash currently requires deterministic AttributeReference keys");
         }
         if (const auto join = c::CurrentAccess::get().cast<const c::Join>(node)) {
-            if (!join->join_type() || !exact<c::Inner>(*join->join_type()))
-                unsupported("native read optimizer currently qualifies ordinary Inner Join only");
+            if (!join->join_type() || !(exact<c::Inner>(*join->join_type()) || exact<c::LeftOuter>(*join->join_type())))
+                unsupported("native read optimizer currently qualifies ordinary Inner/LeftOuter Join only");
             require(join->duplicate_resolved(), "native read Join children have overlapping output identities");
         }
         for (const auto &child : node->children()) visit(child);

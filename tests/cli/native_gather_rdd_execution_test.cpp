@@ -271,10 +271,18 @@ Built compile(const TableDefinition &fixed,bool outer_project,bool hash=false,bo
     rejects([&]{session->execute_plan(make<c::Repartition>(2,true,logical))->to_rdd();});
     return {std::move(compiled),false,runtime};
 }
-Built compile_join(const TableDefinition &left, const TableDefinition &right, bool projected,bool owner_call=false) {
+struct JoinCase {
+    bool outer=false;
+    bool composite=false;
+    bool residual=false;
+    bool filter_unmatched=false;
+    bool build_left=false;
+};
+Built compile_join(const TableDefinition &left, const TableDefinition &right, bool projected,
+        JoinCase options_join={},bool owner_call=false) {
     if (!owner_call) {
         e::PlanningHeapHost host;std::optional<Built> result;
-        host.invoke([&](e::PlanningOwnerAccess &) {auto binding=util::ThreadContext::bind_root();result.emplace(compile_join(left,right,projected,true));});
+        host.invoke([&](e::PlanningOwnerAccess &) {auto binding=util::ThreadContext::bind_root();result.emplace(compile_join(left,right,projected,options_join,true));});
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
     auto access=e::CurrentAccess::get();
@@ -298,11 +306,23 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     query.relational->relations.push_back({2,"right","r",bound});
     auto &block=query.native_blocks[0];block.inputs.push_back({2,0,"r",right.schema});
     block.joins.push_back({2,0,0,NativeJoinKind::Inner,{}});
-    block.joins.push_back({0,1,2,NativeJoinKind::Inner,comparison_expression("=",
-        test::query_column(query,1,"key"),test::query_column(query,2,"key"))});
+    // The owned PG query conservatively marks references from a null-extended
+    // relation nullable, while the actual fixed-source schema stays NOT NULL.
+    const auto right_column=[&](const std::string &name) -> Expression {
+        const auto column=test::query_column(query,2,name);
+        if(!options_join.outer)return column;
+        auto value=*column;value.nullable=true;
+        return std::make_shared<const BoundExpression>(std::move(value));
+    };
+    auto condition=comparison_expression("=",test::query_column(query,1,"key"),right_column("key"));
+    if(options_join.composite)condition=boolean_expression(ExpressionKind::And,{condition,comparison_expression("=",
+        test::query_column(query,1,"value"),right_column("value"))});
+    if(options_join.residual)condition=boolean_expression(ExpressionKind::And,{condition,comparison_expression("<",
+        test::query_column(query,1,options_join.composite?"key":"value"),right_column("value"))});
+    block.joins.push_back({0,1,2,options_join.outer?NativeJoinKind::Left:NativeJoinKind::Inner,condition});
     block.join_root=3;
     test::query_outputs(query,{{"left_value",test::query_column(query,1,"value")},
-        {"right_value",test::query_column(query,2,"value")},{"left_key",test::query_column(query,1,"key")}});
+        {"right_value",right_column("value")},{"left_key",test::query_column(query,1,"key")}});
     auto splits=make<SplitCounter>();
     auto provider=make_native_fixed_read_builder(access,{{"left",left},{"right",right}},NativeFixedSplitProvider::make(access,std::tuple{splits},
         [](e::PlanningOwnerAccess &,const std::tuple<Borrow<SplitCounter>> &capture,p::SourcePartitionDomain domain) {
@@ -312,10 +332,10 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     auto logical=build_catalyst_query(*connection,query,provider);
     // This is the original permanent hint consumed by JoinSelection. No phase
     // or strategy override and no testing.forceApply control is installed.
-    logical=logical->transform_up([](const c::LogicalPlan::Ptr &node) -> c::LogicalPlan::Ptr {
+    logical=logical->transform_up([&](const c::LogicalPlan::Ptr &node) -> c::LogicalPlan::Ptr {
         if(const auto join=cast<c::Join>(node))
             return make<c::Join>(join->left(),join->right(),join->join_type(),join->condition(),
-                c::JoinHint{{},c::HintInfo{c::SHUFFLE_HASH}});
+                options_join.build_left?c::JoinHint{c::HintInfo{c::SHUFFLE_HASH},{}}:c::JoinHint{{},c::HintInfo{c::SHUFFLE_HASH}});
         return node;
     });
     if(!projected)logical=cast<c::Project>(logical)->child();
@@ -325,8 +345,30 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
             make<c::Alias>(output[0],"duplicate"),make<c::Alias>(output[1],"duplicate"),
             make<c::Alias>(output[2],"duplicate")},logical);
     }
+    if(options_join.filter_unmatched) {
+        const auto output=logical->output();
+        logical=make<c::Filter>(make<c::IsNull>(output[projected?1:2]),logical);
+    }
     auto qe=session->execute_plan(logical);
     const auto view=qe->to_rdd();
+    if(options_join.outer) {
+        size_t selected_joins=0;
+        qe->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
+            if(const auto join=cast<e::joins::ShuffledHashJoinExec>(node)) {
+                ++selected_joins;
+                check(bool(cast<c::LeftOuter>(join->join_type())) &&
+                    join->build_side()==(options_join.build_left?c::BuildLeft:c::BuildRight),
+                    "LeftOuter did not retain the selected Spark join type/build side");
+                check(*join->output_partitioning()==*join->left()->output_partitioning(),
+                    "LeftOuter must retain only the preserved-side partitioning");
+                const auto output=join->output(),right_output=join->right()->output();
+                for(size_t i=0;i<right_output.size();++i)
+                    check(output[join->left()->output().size()+i]->fast_equals(*right_output[i]->with_nullability(true)),
+                        "LeftOuter lost right-side identity or NULL extension");
+            }
+        });
+        check(selected_joins==1,"LeftOuter did not use one actual SHJ");
+    }
     const auto before_export=services->compilations;
     const auto wrapper=e::export_execution_rdd(view);
     check(services->compilations==before_export,"Shuffle/Join export fabricated supported direct Task compilation");
@@ -338,7 +380,7 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     auto compiled=lower_native_rdd_execution(view,{p::PlanId(90),0},p::SessionId(91));
     check(compiled.query.validation && validate_plan(compiled.query).size()==3 && compiled.query.stages.size()==3,
         "Join readers/local projection acquired extra materialization stages");
-    check(services->compilations==(projected?4:3),"Join/local selected computations were recompiled or duplicated");
+    check(services->compilations==((projected || options_join.filter_unmatched)?4:3),"Join/local selected computations were recompiled or duplicated");
     const PlanStage *join_stage=nullptr;std::map<uint32_t,const PlanStage *> maps;
     for(const auto &stage:compiled.query.stages) {
         if(stage.id==compiled.query.result_stage)join_stage=&stage;
@@ -351,7 +393,9 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         check(map.exchanges.size()==1 && map.exchanges[0].kind==ExchangeKind::Hash && map.exchanges[0].buckets==4,
             "Join input lost actual Hash exchange");
     }
-    std::sort(sizes.begin(),sizes.end());check(sizes==std::vector<size_t>{2,3},"Join source occurrence bag was resplit");
+    std::vector<size_t> expected_maps{std::max(size_t(1),left.files.size()),std::max(size_t(1),right.files.size())};
+    std::sort(expected_maps.begin(),expected_maps.end());
+    std::sort(sizes.begin(),sizes.end());check(sizes==expected_maps,"Join source occurrence bag was resplit");
     for(const auto &task:join_stage->tasks) {
         check(task.inputs.size()==2 && task.input_ports.size()==2,"Join Task does not consume two real native inputs");
         for(size_t port=0;port<2;++port) {
@@ -598,6 +642,65 @@ void run_join(const Directory &directory) {
     }
     run_cbo_join(directory,oracle,left,right,l,r,first.endpoint(),second.endpoint());
 }
+// Expected bags come from independent SQL, following Spark OuterJoinSuite's
+// NULL/duplicate/residual-ON contract. Ordinary nodes remain in one Join Task.
+void run_left_join(const Directory &directory) {
+    DuckDBExecutor oracle((directory.path/"oracle").string());
+    const auto a=directory.path/"left-a.parquet",b=directory.path/"left-b.parquet";
+    const auto cfile=directory.path/"right-a.parquet",dfile=directory.path/"right-b.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT),(1,NULL),(2,20),(2,20),(5,500))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (2::BIGINT,25::BIGINT),(3,30),(NULL,40))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,99::BIGINT),(1,NULL),(2,20),(2,200),(2,200))t(key,value)) TO "+sql_string(cfile.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (2::BIGINT,250::BIGINT),(4,400),(5,400))t(key,value)) TO "+sql_string(dfile.string())+" (FORMAT PARQUET)");
+    const auto left=discover_parquet_table({a,b,a}),right=discover_parquet_table({cfile,dfile});
+    const auto nonnull_file=directory.path/"right-not-null.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (2::BIGINT,20::BIGINT),(2,200),(4,400))t(key,value)) TO "+
+        sql_string(nonnull_file.string())+" (FORMAT PARQUET)");
+    auto nonnull_right=discover_parquet_table({nonnull_file});
+    for(auto &field:nonnull_right.schema)field.nullable=false;
+    auto empty_left=left,empty_right=right;
+    for(auto *table:{&empty_left,&empty_right}) {
+        table->files.clear();table->file_statistics.clear();table->file_row_groups.clear();table->empty_source=true;
+    }
+    const auto l="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
+    const auto r="read_parquet(["+sql_string(cfile.string())+","+sql_string(dfile.string())+"])";
+    struct Scenario {JoinCase join;bool projected;bool empty_left=false;bool empty_right=false;bool nonnull_right=false;};
+    const std::vector<Scenario> scenarios{
+        {{true},false},{{true,false,false,false,true},false},
+        {{true,false,true},true},{{true,false,true,false,true},true},
+        {{true,true},true},{{true,true,true},true},{{true,false,true,true},true},
+        {{true},true,false,true},{{true},true,true,false},{{true},true,true,true},{{true},false,false,false,true}
+    };
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    for(size_t index=0;index<scenarios.size();++index) {
+        const auto &scenario=scenarios[index];
+        auto plan=compile_join(scenario.empty_left?empty_left:left,scenario.nonnull_right?nonnull_right:scenario.empty_right?empty_right:right,
+            scenario.projected,scenario.join);
+        check(plan.owner_closed && plan.runtime.expired(),"LeftOuter EP retained the compilation graph/runtime");
+        std::string condition="l.key=r.key";
+        if(scenario.join.composite)condition+=" AND l.value=r.value";
+        if(scenario.join.residual)condition+=scenario.join.composite?" AND l.key<r.value":" AND l.value<r.value";
+        const auto left_sql=scenario.empty_left?"(SELECT * FROM "+l+" WHERE false)":l;
+        const auto right_sql=scenario.nonnull_right?"read_parquet("+sql_string(nonnull_file.string())+")":scenario.empty_right?"(SELECT * FROM "+r+" WHERE false)":r;
+        const auto expected=std::string("SELECT ")+(scenario.projected?"l.value,r.value,l.key":"l.key,l.value,r.key,r.value")+
+            " FROM "+left_sql+" l LEFT JOIN "+right_sql+" r ON "+condition+
+            (scenario.join.filter_unmatched?" WHERE r.value IS NULL":"");
+        for(unsigned replay=0;replay<(index==0?2U:1U);++replay) {
+            test::RegisteredCoordinator coordinator(directory.path/("left-join-"+std::to_string(index)+"-"+std::to_string(replay)),
+                {first.endpoint(),second.endpoint()});
+            const auto output=coordinator.execute(plan.execution.query);
+            const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
+            check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+                "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+                "LeftOuter network result differs from independent SQL bag (NULL/duplicates/ON/WHERE/empty side)");
+            unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
+            check(selected==(scenario.empty_left?1U:3U)+((scenario.empty_right || scenario.nonnull_right)?1U:2U)+4U,
+                "LeftOuter changed actual map/reducer coverage");
+            std::cout<<"LeftOuter case="<<index<<" replay="<<replay<<" selected="<<selected<<'\n';
+        }
+    }
+}
 Built compile_sort(const TableDefinition &fixed,bool global,bool projected,bool owner_call=false) {
     if (!owner_call) {
         e::PlanningHeapHost host;std::optional<Built> result;
@@ -735,10 +838,11 @@ int main(int argc,char **argv) {
         auto binding=util::ThreadContext::bind_root();
         const bool hash=argc==2 && std::string(argv[1])=="--hash";
         const bool join=argc==2 && std::string(argv[1])=="--join";
+        const bool left_join=argc==2 && std::string(argv[1])=="--left-join";
         const bool global_sort=argc==2 && std::string(argv[1])=="--sort";
         const bool local_sort=argc==2 && std::string(argv[1])=="--local-sort";
-        if(argc!=1 && !hash && !join && !global_sort && !local_sort)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash|--join|--sort|--local-sort]");
-        Directory directory;if(join)run_join(directory);else if(global_sort || local_sort)run_sort(directory,global_sort);else run(directory,hash);directory.success=true;
-        std::cout<<"Native QueryExecution "<<(join?"ShuffledJoin":global_sort?"SingleSort":local_sort?"LocalSort":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
+        if(argc!=1 && !hash && !join && !left_join && !global_sort && !local_sort)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash|--join|--left-join|--sort|--local-sort]");
+        Directory directory;if(left_join)run_left_join(directory);else if(join)run_join(directory);else if(global_sort || local_sort)run_sort(directory,global_sort);else run(directory,hash);directory.success=true;
+        std::cout<<"Native QueryExecution "<<(left_join?"LeftOuterJoin":join?"ShuffledJoin":global_sort?"SingleSort":local_sort?"LocalSort":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

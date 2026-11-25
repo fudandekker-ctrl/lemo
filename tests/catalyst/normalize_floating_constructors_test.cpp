@@ -1,6 +1,6 @@
 // Fixed Spark 4.0.1 commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // NormalizeFloatingNumbers.scala and complete NormalizeFloatingPointNumbersSuite.
-// Constructor/conditional coverage only; generic complex decomposition remains unsupported.
+// Constructor/conditional coverage only; generic STRUCT/fixed ARRAY decomposition remains unsupported.
 #include "lemo/catalyst/optimizer/normalize_floating_numbers.hpp"
 #include "lemo/catalyst/expressions/complex_type_creator.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
@@ -295,7 +295,7 @@ void error_boundaries(Fixture &f){
     bad=options;using WrongCaptures=std::pair<Native,Expr>;bad.bind_named_struct=closure<StructCallback>(WrongCaptures{qualify_native(f.lease),b},[](PlanningOwnerAccess &,const WrongCaptures &captures,const StructNode &){lemo::CatalystExpressionCompiler compiler(*captures.first.get().get(),c::AttributeSeq({}));return compiler.bind_named_struct(make<c::CreateNamedStruct>(c::Expression::Children{literal(d::Value("a")),captures.second}));});rejects([&]{make<c::NormalizeFloatingNumbers>(bad)->normalize(original);},"invalid native named struct result");
     bad=options;bad.bind_named_struct=closure<StructCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const StructNode &)->StructNode{throw std::runtime_error("struct_binding_error_sentinel");});rejects([&]{make<c::NormalizeFloatingNumbers>(bad)->normalize(original);},"struct_binding_error_sentinel");
     auto rule=make<c::NormalizeFloatingNumbers>(options);
-    for(const auto &type:std::vector<d::LogicalType>{d::LogicalType::STRUCT({{"a",d::LogicalType::DOUBLE}}),d::LogicalType::LIST(d::LogicalType::DOUBLE),d::LogicalType::MAP(d::LogicalType::INTEGER,d::LogicalType::DOUBLE)})
+    for(const auto &type:std::vector<d::LogicalType>{d::LogicalType::STRUCT({{"a",d::LogicalType::DOUBLE}}),d::LogicalType::ARRAY(d::LogicalType::DOUBLE,2)})
         rejects([&]{rule->normalize(attr("generic",type));},"complex floating key is not qualified");
     // SPARK-49863's generic nested attribute and a typed NULL STRUCT are not
     // replaced by the supported constructor-only nullability comparison.
@@ -317,4 +317,4 @@ void error_boundaries(Fixture &f){
     }
 }
 } // namespace
-int main(){try{e::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){Fixture f;constructor_contracts(f);conditional_contracts(f);native_values(f);error_boundaries(f);std::cout<<"NormalizeFloatingNumbers constructor/conditional structure and native Project Task contracts passed; generic complex decomposition remains unsupported\n";});return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{e::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){Fixture f;constructor_contracts(f);conditional_contracts(f);native_values(f);error_boundaries(f);std::cout<<"NormalizeFloatingNumbers constructor/conditional structure and native Project Task contracts passed; generic STRUCT/fixed ARRAY decomposition remains unsupported\n";});return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

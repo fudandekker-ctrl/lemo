@@ -180,7 +180,18 @@ void exercise(const TableDefinition &fixed) {
         rejects([&]{backend->shuffled_hash_join(plan,right,left);},"physical children");
         auto outer=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
             test::native_rdd::make<c::LeftOuter>(),c::BuildRight,std::nullopt,left_plan,right_plan);
-        rejects([&]{backend->shuffled_hash_join(outer,left,right);},"ordinary Inner");
+        auto outer_rdd=test::native_rdd::cast<NativeJoinPlanningRDD>(backend->shuffled_hash_join(outer,left,right));
+        check(outer_rdd && outer_rdd->dependencies()->size()==2 && outer_rdd->get_num_partitions()==2,
+            "LeftOuter lost the real zip dependency domain");
+        const auto outer_fragment=compile_native_rdd_region(*outer_rdd);
+        check(outer_fragment.computation->fragment().partitioning.scope==NativePartitionScope::HashJoin &&
+            outer_fragment.computation->fragment().sources.size()==2,
+            "LeftOuter did not retain the existing HashJoin Task capability");
+        for(size_t i=left_plan->output().size();i<outer_rdd->region()->output().size();++i)
+            check(outer_rdd->region()->output()[i]->nullable(),"LeftOuter right output must be nullable");
+        auto full=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
+            test::native_rdd::make<c::FullOuter>(),c::BuildRight,std::nullopt,left_plan,right_plan);
+        rejects([&]{backend->shuffled_hash_join(full,left,right);},"ordinary Inner/LeftOuter");
         auto core=test::native_rdd::export_core<NativeJoinRDD>(join);
         native_actions.push_back([core,services] {
             const auto compiled_count=services->compilations;
