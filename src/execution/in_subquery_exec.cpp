@@ -61,6 +61,10 @@ PlanningBorrow<const c::InSet> InSubqueryExec::prepared_in_set() const {
     }
     return access.local(fields_.get<6>());
 }
+PlanningBorrow<const InSubqueryExec> InSubqueryExec::with_new_pruning_plan(PlanPtr plan) const {
+    auto access = c::CurrentAccess::get();
+    return c::NodeFactory<InSubqueryExec>::make(access, child(), plan, expr_id(), runtime(), true);
+}
 PlanningBorrow<const c::PlanExpression<BaseSubqueryExec>> InSubqueryExec::with_new_plan(PlanPtr next) const {
     auto access = c::CurrentAccess::get();
     return c::NodeFactory<InSubqueryExec>::make(access,child(),next,expr_id(),runtime(),is_dynamic_pruning(),result_broadcast(),values());

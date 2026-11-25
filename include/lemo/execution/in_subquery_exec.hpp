@@ -63,6 +63,8 @@ public:
     bool nullable() const override { return child()->nullable(); }
     PlanningBorrow<const catalyst::PlanExpression<BaseSubqueryExec>> with_new_plan(PlanPtr) const override;
     void update_result() const override;
+    // DPP creates a fresh dynamic predicate, retaining only its native runtime.
+    PlanningBorrow<const InSubqueryExec> with_new_pruning_plan(PlanPtr) const;
     CollectedSubqueryResult::Ptr values() const { return catalyst::CurrentAccess::get().local(fields_.get<5>()); }
     // The native compilation boundary consumes this original lazy InSet.
     // This is explicit; no production default compiler installation is implied.

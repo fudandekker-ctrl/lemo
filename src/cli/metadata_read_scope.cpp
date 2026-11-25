@@ -1,8 +1,10 @@
 #include "lemo/cli/metadata_read_scope.hpp"
+#include "lemo/master/coordinator.hpp"
 #include "lemo/common/log_record.hpp"
 #include "lemo/common/wire_text.hpp"
 #include "../common/durable_metadata.hpp"
 #include <condition_variable>
+#include <algorithm>
 #include <fstream>
 #include <iomanip>
 #include <map>
@@ -225,4 +227,35 @@ bool MetadataReadManager::query_drained(const std::string &query) const {
     return true;
 }
 void MetadataReadManager::stop() {impl_->stop();}
+MetadataReadPlanningJobs::MetadataReadPlanningJobs(PlanningJobExecutor &jobs,MetadataReadManager *manager,
+        std::vector<MetadataReadJobVersion> versions)
+    : jobs_(jobs),manager_(manager),versions_(std::move(versions)) {}
+DeliveredQueryResult MetadataReadPlanningJobs::run_job(CompiledQuery job) {
+    require(!job.lifecycle,"preparation Job already owns a read lifecycle");
+    if(!manager_ || job.snapshots.empty())return jobs_.run_job(std::move(job));
+    const auto same=[](const SourceSnapshot &a,const SourceSnapshot &b) {
+        return a.table_id==b.table_id && a.catalog_revision==b.catalog_revision &&
+            a.metadata_uri==b.metadata_uri && a.snapshot_id==b.snapshot_id;
+    };
+    // Resolve only against the caller's already fixed source bindings. A name
+    // lookup/latest read here could switch versions between sampling and map.
+    std::vector<const MetadataReadJobVersion *> selected;
+    for(const auto &snapshot:job.snapshots) {
+        const auto found=std::find_if(versions_.begin(),versions_.end(),[&](const auto &value){return same(value.snapshot,snapshot);});
+        require(found!=versions_.end() && snapshot.catalog_revision>0,"preparation Job has an unbound source version");
+        selected.push_back(&*found);
+    }
+    auto scope=manager_->create();
+    try {
+        for(const auto *version:selected) {
+            const auto &fixed=version->snapshot;
+            const auto read=scope->acquire(version->table,fixed.catalog_revision,fixed.table_id,{},true);
+            require(same(fixed,{read.table_id,read.revision,read.metadata,read.snapshot}) && read.schema==version->schema,
+                "preparation read differs from the already fixed version/schema");
+        }
+        job.lifecycle=scope;
+        return jobs_.run_job(std::move(job));
+    } catch(...) {scope->finish(false);throw;}
+}
+
 }

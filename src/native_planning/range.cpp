@@ -7,8 +7,62 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <duckdb/execution/reservoir_sample.hpp>
+#include <duckdb/common/allocator.hpp>
+#include <limits>
+#include <string_view>
 
 namespace lemo {
+uint64_t native_range_sample_seed(const NativeRangeSampleSpec &sample,uint32_t partition) {
+    uint32_t seed=uint32_t(sample.seed)^partition;
+    if(!sample.resample) {
+        uint32_t mixed=(partition^(uint32_t(sample.seed)<<16))*0x9e3775cdU;
+        mixed=((mixed&0xffU)<<24)|((mixed&0xff00U)<<8)|((mixed&0xff0000U)>>8)|((mixed>>24)&0xffU);
+        seed=mixed*0x9e3775cdU;
+    }
+    return seed;
+}
+struct NativeRangeSampleState::Impl {
+    uint32_t partition;
+    bool resample,draining=false;
+    duckdb::unique_ptr<duckdb::ReservoirSample> sample;
+    Impl(duckdb::ClientContext &context,const NativeRangeSampleSpec &spec,uint32_t part)
+        : partition(part),resample(spec.resample) {
+        if(part>=spec.partitions || (!resample && (!spec.sample_size || spec.sample_size>3000000)))throw std::invalid_argument("foreign Range sampling Partition");
+        if(!resample)sample=duckdb::make_uniq<duckdb::ReservoirSample>(duckdb::BufferAllocator::Get(context),
+            spec.sample_size,int64_t(native_range_sample_seed(spec,part)));
+    }
+    duckdb::unique_ptr<duckdb::DataChunk> metadata(duckdb::DataChunk &keys,int64_t count) const {
+        if(keys.ColumnCount()!=1 || keys.data[0].GetType()!=duckdb::LogicalType::BLOB)
+            throw std::invalid_argument("Range sampling requires native order-key batches");
+        auto result=duckdb::make_uniq<duckdb::DataChunk>();
+        result->InitializeEmpty({duckdb::LogicalType::INTEGER,duckdb::LogicalType::BLOB,duckdb::LogicalType::BIGINT});
+        result->data[0].Reference(duckdb::Value::INTEGER(int32_t(partition)));
+        result->data[1].Reference(keys.data[0]);
+        result->data[2].Reference(duckdb::Value::BIGINT(count));
+        result->SetChildCardinality(keys.size());return result;
+    }
+};
+NativeRangeSampleState::NativeRangeSampleState(duckdb::ClientContext &context,const NativeRangeSampleSpec &sample,uint32_t part)
+    : impl_(std::make_unique<Impl>(context,sample,part)) {}
+NativeRangeSampleState::~NativeRangeSampleState()=default;
+void NativeRangeSampleState::append(duckdb::DataChunk &keys) {
+    if(impl_->resample || impl_->draining || keys.ColumnCount()!=1 || keys.data[0].GetType()!=duckdb::LogicalType::BLOB)
+        throw std::invalid_argument("invalid Range reservoir input/state");
+    impl_->sample->AddToReservoir(keys);
+}
+duckdb::unique_ptr<duckdb::DataChunk> NativeRangeSampleState::next() {
+    if(impl_->resample)throw std::invalid_argument("Bernoulli sampling has no reservoir drain");
+    impl_->draining=true;
+    const auto count=impl_->sample->GetTuplesSeen();
+    if(count>uint64_t(std::numeric_limits<int64_t>::max()))throw std::overflow_error("Range sample count exceeds signed Long");
+    auto keys=impl_->sample->GetChunk();
+    return keys?impl_->metadata(*keys,int64_t(count)):nullptr;
+}
+duckdb::unique_ptr<duckdb::DataChunk> NativeRangeSampleState::decorate(duckdb::DataChunk &keys) const {
+    if(!impl_->resample)throw std::invalid_argument("reservoir sampling must finish before publishing keys");
+    return impl_->metadata(keys,0);
+}
 namespace {
 namespace d=duckdb;
 struct BatchView {
@@ -87,6 +141,26 @@ bool native_range_type(const d::LogicalType &type) {
     case T::HUGEINT:case T::UHUGEINT:case T::UUID:case T::BLOB:return true;
     case T::VARCHAR:return d::StringType::GetCollation(type).empty();
     default:return false;
+    }
+}
+void route_native_range_map_batch(d::DataChunk &input,size_t width,const NativeRangeMapSpec &map,d::Vector &partitions) {
+    if(input.ColumnCount()!=width+1 || input.data[width].GetType()!=d::LogicalType::BLOB ||
+        !map.buckets || map.buckets>4096 || map.bounds.size()!=size_t(map.buckets-1) || partitions.GetType()!=d::LogicalType::BIGINT)
+        throw std::invalid_argument("invalid fixed Range routing batch");
+    if(!input.size())return;
+    d::UnifiedVectorFormat keys;input.data[width].ToUnifiedFormat(input.size(),keys);
+    const auto data=d::UnifiedVectorFormat::GetData<d::string_t>(keys);
+    partitions.SetVectorType(d::VectorType::FLAT_VECTOR);
+    auto output=d::FlatVector::GetDataMutable<int64_t>(partitions);
+    d::FlatVector::ValidityMutable(partitions).SetAllValid(input.size());
+    // Boundaries were checked once with the immutable Task computation. The
+    // native order keys are borrowed; no per-row Value or envelope is built.
+    for(d::idx_t row=0;row<input.size();++row) {
+        const auto index=keys.sel->get_index(row);
+        if(!keys.validity.RowIsValid(index))throw std::invalid_argument("NULL native Range order key");
+        const auto key=std::string_view(data[index].GetData(),data[index].GetSize());
+        output[row]=std::lower_bound(map.bounds.begin(),map.bounds.end(),key,
+            [](const std::string &a,std::string_view b){return std::string_view(a)<b;})-map.bounds.begin();
     }
 }
 void route_native_range_batch(d::DataChunk &input,size_t column,size_t bounds,uint32_t buckets,

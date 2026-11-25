@@ -1105,9 +1105,9 @@ bool run_cluster_cli(int argc,char **argv) {
             spark_read_application = std::make_shared<lemo::NativeReadPlanningApplication>(planning_runtime, context);
         }
         const bool adaptive_coalesce = execution_options.aqe_enabled && execution_options.aqe_rules.coalesce;
-        const auto lower_with_scope = [read_manager,planning_runtime,spark_read_application,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const lemo::NativeQuery &plan,uint32_t partitions,const std::string &principal,const lemo::PlanningCheck &check_cancelled,
+        const auto lower_with_scope = [read_manager,catalog_tables,managed_target,planning_runtime,spark_read_application,fixed_sources,strategy,native_optimizer,auto_broadcast,auto_broadcast_threshold_bytes,non_equi_broadcast_max_rows,adaptive_coalesce,reuse_hash_partitioning,exchange_reuse,state_aggregates](const lemo::NativeQuery &plan,uint32_t partitions,const std::string &principal,const lemo::PlanningCheck &check_cancelled,
             std::optional<lemo::MetadataIntegerEquality> delete_equality,
-            const std::vector<std::string> &rewrite_files, bool master_scan, PlanningEngine engine) {
+            const std::vector<std::string> &rewrite_files, bool master_scan, PlanningEngine engine, lemo::PlanningJobExecutor *jobs=nullptr) {
                 const auto scope=read_manager?read_manager->create():std::shared_ptr<lemo::MetadataReadScope>{};
                 try {
                 lemo::PartitionFileSelectors selectors;
@@ -1184,9 +1184,19 @@ bool run_cluster_cli(int argc,char **argv) {
                     const lemo::physical::SessionId session{lemo::native_physical::compilation_identity()};
                     // Keep each fixed TableDefinition, including parquet_read_schema,
                     // intact. Input layout validation remains owned by the native adapter.
+                    std::vector<lemo::MetadataReadJobVersion> read_versions;
+                    if(read_manager && jobs)for(const auto &entry:fixed)if(entry.second.snapshot) {
+                        const auto dynamic=managed_target(entry.first);
+                        const auto named=catalog_tables.find(entry.first);
+                        require(dynamic || named!=catalog_tables.end(),"fixed read has no registered metadata table binding");
+                        read_versions.push_back({lemo::resolve_metadata_table(dynamic?*dynamic:named->second),
+                            *entry.second.snapshot,entry.second.schema});
+                    }
+                    std::optional<lemo::MetadataReadPlanningJobs> fixed_jobs;
+                    if(jobs)fixed_jobs.emplace(*jobs,read_manager.get(),std::move(read_versions));
                     auto lowered = spark_read_application->compile(plan, std::move(fixed), std::move(query_conf),
                         std::move(configure), identity, session, check_cancelled,
-                        plan.native_blocks.at(plan.native_root - 1).output_schema);
+                        plan.native_blocks.at(plan.native_root - 1).output_schema,fixed_jobs?&*fixed_jobs:nullptr);
                     return std::move(lowered.query);
                 }();
                 compiled.lifecycle=scope;return compiled;
@@ -1450,6 +1460,9 @@ bool run_cluster_cli(int argc,char **argv) {
                 if (!iceberg_metadata || !catalog_endpoint)
                     throw lemo::ClusterQueryError("0A000", "write receipt lookup requires managed Iceberg");
                 return lemo::MetadataClient(*catalog_endpoint).lookup_write_receipt(operation);
+            },[lower_with_scope,master_iceberg_scan,planning_engine](const lemo::NativeQuery &query,uint32_t partitions,
+                    const std::string &principal,const lemo::PlanningCheck &check,lemo::PlanningJobExecutor &jobs) {
+                return lower_with_scope(query,partitions,principal,check,std::nullopt,{},master_iceberg_scan,planning_engine,&jobs);
             });
         struct StopReads {std::shared_ptr<lemo::MetadataReadManager> manager;~StopReads(){if(manager)manager->stop();}} stop_reads{read_manager};
         if(read_manager)read_manager->activate([&service](const lemo::SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {

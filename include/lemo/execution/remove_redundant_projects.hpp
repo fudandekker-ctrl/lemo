@@ -21,9 +21,9 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 namespace lemo::execution {
 class RemoveRedundantProjects final : public catalyst::Rule<SparkPlan> {
-    struct GCArgs { std::string name; std::tuple<bool> fields; };
+    struct GCArgs { std::string name; std::tuple<std::optional<bool>> fields; };
     friend struct catalyst::NodeFactory<RemoveRedundantProjects>;
-    static GCArgs prepare(PlanningOwnerAccess &, bool enabled = true) {
+    static GCArgs prepare(PlanningOwnerAccess &, std::optional<bool> enabled = {}) {
         return {"org.apache.spark.sql.execution.RemoveRedundantProjects", {enabled}};
     }
 public:
@@ -36,7 +36,7 @@ private:
     static bool is_redundant(const ProjectExec &, const SparkPlan &, bool);
     static bool can_remove(const ProjectExec &, const SparkPlan &);
     static bool can_pass_through(const SparkPlan &);
-    bool enabled() const { return fields_.get<0>(); }
-    catalyst::PlanningFields<bool> fields_;
+    bool enabled() const { return fields_.get<0>().has_value() ? *fields_.get<0>() : conf()->remove_redundant_projects(); }
+    catalyst::PlanningFields<std::optional<bool>> fields_;
 };
 } // namespace lemo::execution

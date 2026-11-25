@@ -40,6 +40,7 @@ struct FragmentRequest {
     std::optional<OrderSpec> synthetic_order;
     Schema output_schema;
     bool public_result = false; // Only the selected result boundary may widen nullable.
+    bool require_inline_inputs = false; // Narrow composition must not become intermediate materialization.
     std::vector<SlotBinding> result_bindings; // Node output slots -> public output slots.
     std::vector<NativeHashKey> partition_keys; // physical input port / zero-based slot.
     std::optional<PhysicalBroadcastPorts> broadcast;

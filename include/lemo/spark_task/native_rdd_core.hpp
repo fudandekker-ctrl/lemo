@@ -160,10 +160,51 @@ LEMO_NATIVE_SINGLE_PARENT_CORE(NativeNarrow)
 LEMO_NATIVE_SINGLE_PARENT_CORE(NativeAggregate)
 LEMO_NATIVE_SINGLE_PARENT_CORE(NativeWindow)
 LEMO_NATIVE_SINGLE_PARENT_CORE(NativeCollectLimit)
+LEMO_NATIVE_SINGLE_PARENT_CORE(NativeCollectTail)
 LEMO_NATIVE_SINGLE_PARENT_CORE(NativeTakeOrdered)
 #undef LEMO_NATIVE_SINGLE_PARENT_CORE
 
+class NativeCartesianMapPlanningRDD;
+class NativeCartesianPlanningRDD;
 using NativeBatchShuffleDependency = rdd::ShuffleDependency<int32_t, duckdb::DataChunk, void, duckdb::DataChunk>;
+// Each source map writes bucket zero through Shuffle. Keep its original
+// partition domain so Cartesian dependencies address map i, never all maps.
+class NativeCartesianMapRDD final : public NativeBatchRDD {
+public:
+    const std::shared_ptr<NativeBatchRDD> &parent() const { return parent_; }
+    const std::shared_ptr<NativeBatchShuffleDependency> &dependency() const { return dependency_; }
+    const Schema &input_schema() const { return schema_; }
+    std::string formatted_class_name() const override { return "NativeCartesianMapRDD"; }
+protected:
+    Partitions get_partitions() const override { return *parent_->partitions(); }
+private:
+    friend class NativeCartesianMapPlanningRDD;
+    NativeCartesianMapRDD(std::shared_ptr<NativeBatchRDD>, std::shared_ptr<NativeBatchShuffleDependency>, Schema);
+    const std::shared_ptr<NativeBatchRDD> parent_;
+    const std::shared_ptr<NativeBatchShuffleDependency> dependency_;
+    const Schema schema_;
+};
+class NativeCartesianRDDPartition final : public rdd::Partition {
+public:
+    NativeCartesianRDDPartition(int32_t index, std::shared_ptr<const rdd::Partition> left,
+        std::shared_ptr<const rdd::Partition> right) : index_(index), left_(std::move(left)), right_(std::move(right)) {}
+    int32_t index() const override { return index_; }
+    const auto &left() const { return left_; }
+    const auto &right() const { return right_; }
+private:
+    const int32_t index_;
+    const std::shared_ptr<const rdd::Partition> left_, right_;
+};
+class NativeCartesianRDD final : public NativeBatchRDD {
+public:
+    std::string formatted_class_name() const override { return "NativeCartesianRDD"; }
+protected:
+    Partitions get_partitions() const override { return partitions_; }
+private:
+    friend class NativeCartesianPlanningRDD;
+    NativeCartesianRDD(std::shared_ptr<NativeBatchRDD>, std::shared_ptr<NativeBatchRDD>);
+    Partitions partitions_;
+};
 class NativeShuffledRDDPartition final : public rdd::Partition {
 public:
     NativeShuffledRDDPartition(int32_t, std::shared_ptr<const execution::ShufflePartitionSpec>);

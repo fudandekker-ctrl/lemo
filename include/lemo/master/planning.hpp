@@ -4,11 +4,13 @@
 #include "lemo/master/materialization.hpp"
 #include <set>
 #include <exception>
+#include <stdexcept>
 #include "lemo/plan/physical_lowering.hpp"
 #include "lemo/master/adaptive_options.hpp"
 
 namespace lemo {
 class AdaptiveControllerContext;
+struct SourceAdaptiveRevision;
 // Configure the existing result tasks to write table candidates. No new Stage,
 // shuffle, or transaction commit is introduced. Target constraints are checked
 // by the output writer, independently of the fragment's inferred nullability.
@@ -39,6 +41,20 @@ public:
     virtual void invalidated(const TaskIdentity &, const std::string &) = 0;
     virtual std::optional<AdaptiveShuffleStatistics> shuffle_statistics(
         std::shared_ptr<const Materialization> current, uint32_t port) = 0;
+    // A source controller owns decisions for its query as a whole. None means
+    // keep the current plan, never fall through to native rule selection.
+    virtual bool source_controls_replanning() const noexcept { return false; }
+    virtual std::unique_ptr<SourceAdaptiveRevision> prepare_source_revision(
+        std::shared_ptr<const ExecutionPlanSnapshot>, uint32_t, uint32_t) {
+        throw std::logic_error("source adaptive revision provider unavailable");
+    }
+    // Candidate preparation is provisional. Source adapters keep their last
+    // admitted plan until this outcome; Worker rejection is not source adoption.
+    // Called after native commit on success, so errors cannot undo installation.
+    virtual void finish_source_revision(std::shared_ptr<const ExecutionPlanSnapshot>,
+        std::shared_ptr<const ExecutionPlanSnapshot>, bool) {
+        throw std::logic_error("source adaptive revision outcome provider unavailable");
+    }
     virtual void close(std::exception_ptr error) = 0;
 };
 struct AdaptiveSourceBinding {
@@ -62,6 +78,15 @@ struct AdaptiveResultPlan {
     // With a validated runtime input, generation moves plan into this snapshot.
     // Standalone planning keeps the public value plan for independent checking.
     std::shared_ptr<const ExecutionPlanSnapshot> snapshot;
+};
+// Candidate produced by the source controller, with the exact EP base and
+// selected materialization snapshots used to make the decision. Runtime owners
+// authenticate these pointers again; they are not new output-selection proofs.
+struct SourceAdaptiveRevision {
+    std::shared_ptr<const ExecutionPlanSnapshot> base;
+    AdaptiveResultPlan decision;
+    std::vector<uint32_t> changed_computations;
+    std::vector<std::shared_ptr<const Materialization>> sources;
 };
 // Live admission exposes no mutable computation graph. Copying a revision only
 // shares the immutable version and copies its small declared-change metadata.

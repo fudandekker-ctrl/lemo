@@ -8,6 +8,10 @@
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
 #include <duckdb/planner/logical_operator_deep_copy.hpp>
 #include <limits>
+#include <iomanip>
+#include <sstream>
+#include <duckdb/parser/parser.hpp>
+#include <duckdb/planner/operator/logical_sample.hpp>
 #include <duckdb/planner/operator/logical_delim_get.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
@@ -2815,5 +2819,60 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         rebind_owned_sources(connection, root, by_port, fragment.types, shared_references);
     });
     return root;
+}
+namespace {
+NativeLogicalPlan native_range_keys(duckdb::Connection &connection,std::shared_ptr<NativeLogicalPlan> input,
+        const std::vector<NativeTopNKey> &keys,bool retain_data) {
+    require(input && input->root && !keys.empty(),"invalid native Range key input");
+    const auto quote=[](const std::string &name) {
+        std::string result="\"";for(char c:name){result+=c;if(c=='\"')result+='\"';}return result+'\"';
+    };
+    NativeFragmentSource source;source.port=1;source.identity="__spark_range_key_input";
+    source.types.assign(input->types.begin(),input->types.end());
+    for(const auto &name:input->names)source.names.push_back(name.GetIdentifierName());
+    require(source.names.size()==source.types.size(),"Range key input width differs");
+    std::string key="create_sort_key(";
+    for(size_t i=0;i<keys.size();++i) {
+        const auto &order=keys[i];require(order.column_index<source.types.size() &&
+            native_range_type(source.types[order.column_index]),"Range key comparison is unsupported");
+        if(i)key+=',';
+        key+=quote(source.names[order.column_index])+",'"+(order.descending?std::string("DESC"):std::string("ASC"))+
+            " NULLS "+(order.nulls_first?"FIRST":"LAST")+"'";
+    }
+    key+=",''::VARCHAR,'ASC NULLS LAST')";
+    const std::string sql="SELECT "+std::string(retain_data?"*,":"")+key+" AS __spark_key FROM "+native_source_function(1)+"()";
+    NativeLogicalPlan result;
+    register_native_fragment_source(connection,source);
+    connection.context->RunFunctionInTransaction([&] {
+        d::Parser parser(*connection.context);parser.ParseQuery(sql);
+        require(parser.statements.size()==1,"Range key projection requires one native statement");
+        auto binder=d::Binder::CreateBinder(*connection.context);
+        auto bound=binder->Bind(*parser.statements.front());
+        result.root=std::move(bound.plan);result.types=std::move(bound.types);result.names=std::move(bound.names);
+        NativeFragmentInput binding;binding.source=source;binding.logical=std::move(input);
+        std::map<uint32_t,const NativeFragmentInput *> by_port{{1,&binding}};
+        rebind_owned_sources(connection,result.root,by_port,std::vector<d::LogicalType>(result.types.begin(),result.types.end()));
+    });
+    return result;
+}
+}
+NativeLogicalPlan native_range_sample_plan(d::Connection &connection,std::shared_ptr<NativeLogicalPlan> input,
+        const NativeRangeSampleSpec &sample,uint32_t partition) {
+    require(partition<sample.partitions,"foreign Range sampling Partition");
+    auto result=native_range_keys(connection,std::move(input),sample.keys,false);
+    // Sketch keys stream to DuckDB's bounded ReservoirSample adapter. A
+    // COUNT window would materialize the entire input and violate its bound.
+    if(sample.resample) {
+        auto options=d::make_uniq<d::SampleOptions>();options->method=d::SampleMethod::BERNOULLI_SAMPLE;
+        options->is_percentage=true;options->sample_size=d::Value::DOUBLE(sample.fraction*100.0);
+        options->sample_rate=sample.fraction;options->repeatable=true;options->SetSeed(native_range_sample_seed(sample,partition));
+        result.root=d::make_uniq<d::LogicalSample>(std::move(options),std::move(result.root));
+        result.root->ResolveOperatorTypes();result.types=result.root->types;
+    }
+    return result;
+}
+NativeLogicalPlan native_range_map_plan(d::Connection &connection,std::shared_ptr<NativeLogicalPlan> input,
+        const NativeRangeMapSpec &map) {
+    return native_range_keys(connection,std::move(input),map.keys,true);
 }
 } // namespace lemo

@@ -1,3 +1,7 @@
+#include <unordered_set>
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include <algorithm>
+#include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -8,6 +12,7 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
+#include "lemo/catalyst/analysis/resolve_references_in_sort.hpp"
 #include <map>
 #include <limits>
 #include <set>
@@ -26,7 +31,7 @@ public:
         require(!query.native_analysis_only,"Catalyst ingress rejects analysis-only metadata templates");
         require(query.native_blocks.size()==1 && query.native_root==1,"Catalyst ingress query blocks are not yet supported");
         const auto &block=query.native_blocks[0];
-        require(block.kind==NativeQueryKind::Select && !block.having && block.grouping_sets.empty() && !block.distinct && block.distinct_on.empty() && block.subqueries.empty() && !block.project_set && !block.with_ties && !block.materialized && block.parent==0,
+        require(block.kind==NativeQueryKind::Select && !block.having && !block.distinct && block.distinct_on.empty() && block.subqueries.empty() && !block.project_set && !block.with_ties && !block.materialized && block.parent==0,
             "Catalyst ingress relational shape is not yet supported");
         require(block.aggregation || (block.groups.empty() && block.aggregates.empty()),
             "Catalyst ingress aggregate descriptors require an Aggregate scope");
@@ -42,6 +47,9 @@ public:
                 (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 && block.joins[0].source==1 && !block.joins[0].condition)),
                 "Catalyst ingress Aggregate requires one fixed input and global or single grouping key");
         }
+        if (!block.grouping_sets.empty()) require(block.aggregation && block.groups.size() == 1 &&
+            block.grouping_sets == std::vector<std::vector<uint32_t>>{{0},{}},
+            "Catalyst ingress supports GROUPING SETS ((key), ()) COUNT only");
         const auto *relations=bound_relations(query);require(relations,"Catalyst ingress fixed relations are missing");
         std::map<uint32_t,const BoundRelation *> definitions;
         for (const auto &relation:*relations) require(definitions.emplace(relation.id,&relation).second,"Catalyst ingress duplicate relation ID");
@@ -89,7 +97,7 @@ public:
         for (size_t i=0;i<block.projections.size();++i) {
             const auto &projection=block.projections[i];
             if (block.aggregation) require(projection.expression && (projection.expression->kind==ExpressionKind::Column ||
-                (projection.expression->kind==ExpressionKind::Scalar && projection.expression->name=="__cspark_native_aggregate")),
+                (projection.expression->kind==ExpressionKind::Scalar && (projection.expression->name=="__cspark_native_aggregate" || projection.expression->name=="__cspark_native_grouping"))),
                 "Catalyst ingress Aggregate output requires a group attribute or aggregate slot");
             auto value=scalar(projection.expression,root->output());
             require(value->data_type().EqualsIncludingCollation(decode_duckdb_type(block.output_schema[i].type)),"Catalyst ingress expression type disagrees with PG output");
@@ -109,16 +117,18 @@ private:
             (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 &&
              block.joins[0].source==1 && !block.joins[0].condition)),
             "Catalyst ingress terminal clauses require one nonaggregate fixed input");
-        require(block.has_slice && block.limit && *block.limit>0,
-            "Catalyst ingress terminal clauses require a positive LIMIT");
-        const auto maximum=uint64_t(std::numeric_limits<int32_t>::max());
-        require(*block.limit<=maximum && block.offset<=maximum-*block.limit,
-            "Catalyst ingress terminal LIMIT plus OFFSET exceeds INTEGER bounds");
+        if(block.has_slice) {
+            require(block.limit && *block.limit>0,
+                "Catalyst ingress terminal clauses require a positive LIMIT");
+            const auto maximum=uint64_t(std::numeric_limits<int32_t>::max());
+            require(*block.limit<=maximum && block.offset<=maximum-*block.limit,
+                "Catalyst ingress terminal LIMIT plus OFFSET exceeds INTEGER bounds");
+        }
         c::LogicalPlan::Ptr result=project;
         if(!block.order.empty()) {
             const auto input=project->child()->output();const auto output=project->output();
-            CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(output));
             c::SortOrder::Ordering order;
+            bool missing=false;
             for(const auto &key:block.order) {
                 require(key.expression && key.expression->kind==ExpressionKind::Column && key.expression->children.empty(),
                     "Catalyst ingress ORDER BY requires an actual direct projected attribute");
@@ -130,15 +140,27 @@ private:
                     const auto reference=alias?access.cast<const c::AttributeReference>(alias->child()):execution::PlanningBorrow<const c::AttributeReference>{};
                     if(reference && reference->expr_id()==source->expr_id()) { selected=output[i];break; }
                 }
-                require(bool(selected),"Catalyst ingress hidden ORDER BY attributes are not yet supported");
+                if(!selected) {
+                    selected=source;missing=true;
+                }
                 // PG has already resolved its source occurrence/column ID. Resolve
                 // that actual value to Project output, never an alias label/slot.
-                order.push_back(compiler.bind_order(c::NodeFactory<c::SortOrder>::make(access, selected,
+                order.push_back(c::NodeFactory<c::SortOrder>::make(access, selected,
                     key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
-                    key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last())));
+                    key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last()));
             }
-            result=c::NodeFactory<c::Sort>::make(access, std::move(order),true,result);
+            auto sort=c::NodeFactory<c::Sort>::make(access, std::move(order),true,result);
+            result=missing?c::ResolveReferencesInSort::apply_bound(sort):c::LogicalPlan::Ptr(sort);
+            const auto final_project=access.cast<const c::Project>(result);
+            const auto actual=final_project?access.cast<const c::Sort>(final_project->child()):access.cast<const c::Sort>(result);
+            require(bool(actual),"Catalyst ingress missing-attribute resolution lost Sort");
+            CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(actual->child()->output()));
+            c::SortOrder::Ordering qualified;
+            for(const auto &key:actual->order())qualified.push_back(compiler.bind_order(key));
+            auto bound=c::NodeFactory<c::Sort>::make(access,std::move(qualified),true,actual->child(),actual->hint());
+            result=final_project?final_project->with_new_children({bound}):c::LogicalPlan::Ptr(bound);
         }
+        if(!block.has_slice)return result;
         // Spark AstBuilder.withQueryResultClauses: query Project, global Sort,
         // Offset, then Limit.apply (GlobalLimit(LocalLimit(...))). The original
         // strategy owns upper=limit+offset and its fallback threshold.
@@ -235,13 +257,18 @@ private:
         // canonical builtin instructions, not an independently verifiable OID.
         // These native adapters additionally qualify the fixed kernel identity.
         for (const auto &call:block.aggregates) {
-            require(!call.distinct && !call.filter,"Catalyst ingress Aggregate DISTINCT/FILTER is not yet supported");
+            require(!call.filter, "Catalyst ingress aggregate FILTER is not yet supported");
+            if (call.distinct) require(call.function == "count" && block.groups.empty() && block.grouping_sets.empty() &&
+                block.aggregates.size() == 1, "native DISTINCT requires one global single-column COUNT");
             execution::PlanningBorrow<const c::NativeAggregateFunction> function;
             if (call.function=="count") {
                 require(call.arguments.size()==1 && call.arguments[0] && call.arguments[0]->kind==ExpressionKind::Column &&
                     call.arguments[0]->children.empty(),"Catalyst ingress COUNT requires one actual attribute argument");
                 auto argument=access.cast<const c::AttributeReference>(scalar(call.arguments[0],input));
                 require(bool(argument),"Catalyst ingress COUNT requires an actual attribute argument");
+                if (call.distinct) require(!argument->data_type().HasAlias() && !argument->type_annotations() &&
+                    (argument->data_type() == d::LogicalType::INTEGER || argument->data_type() == d::LogicalType::BIGINT),
+                    "native COUNT DISTINCT requires an unannotated INTEGER/BIGINT column");
                 function=bind_native_count(connection_,argument);
             } else {
                 require(call.function=="count_star" && call.arguments.empty(),
@@ -250,10 +277,29 @@ private:
             }
             require(function->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
                 "Catalyst ingress Aggregate result type disagrees with PG descriptor");
-            auto alias=c::NodeFactory<c::Alias>::make(access, function->to_aggregate_expression(),
+            auto alias=c::NodeFactory<c::Alias>::make(access, function->to_aggregate_expression(call.distinct),
                 "__native_aggregate_"+std::to_string(aggregate_slots_.size()+1));
             aggregate_slots_.push_back(alias->to_attribute());
             outputs.push_back(std::move(alias));
+        }
+        for (const auto &projection : block.projections) {
+            const auto &marker = projection.expression;
+            if (!marker || marker->kind != ExpressionKind::Scalar || marker->name != "__cspark_native_grouping") continue;
+            require(block.grouping_sets == std::vector<std::vector<uint32_t>>{{0},{}} && groups.size() == 1 &&
+                marker->children.size() == 1 && marker->children[0] && marker->children[0]->kind == ExpressionKind::Column &&
+                !marker->nullable && !marker->relation_id && !marker->column_id && marker->qualifier.empty() && !marker->integer &&
+                marker->type == DataType{TypeKind::Integer},
+                "Catalyst ingress GROUPING requires a single grouping column and PG INTEGER output");
+            const auto argument = scalar(marker->children[0],input);
+            require(argument->semantic_equals(*groups[0]), "Catalyst ingress GROUPING argument is not its grouping key");
+            if (!grouping_slot_) {
+                const auto flag = c::NodeFactory<c::Alias>::make(access,c::NodeFactory<c::Grouping>::make(access,groups[0]),"__native_grouping_flag");
+                grouping_slot_ = flag->to_attribute();outputs.push_back(flag);
+            }
+        }
+        if (!block.grouping_sets.empty()) {
+            const auto grouping = c::NodeFactory<c::GroupingSets>::make(access,c::BaseGroupingSets::Groups{{groups[0]}, {}});
+            groups = {grouping};
         }
         return c::NodeFactory<c::Aggregate>::make(access, std::move(groups),std::move(outputs),child);
     }
@@ -274,6 +320,15 @@ private:
                 "Catalyst ingress window slot type differs from its actual definition");
             for (const auto &candidate:visible) if (candidate->expr_id()==attribute->expr_id()) return candidate;
             throw std::invalid_argument("Catalyst ingress window slot escapes its input scope");
+        }
+        if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_grouping") {
+            require(grouping_slot_ && std::any_of(visible.begin(),visible.end(),[&](const auto &field) {
+                return field->expr_id() == grouping_slot_->expr_id();}), "Catalyst ingress GROUPING escapes its aggregate scope");
+            require(value->type.kind == TypeKind::Integer, "Catalyst ingress GROUPING output type");
+            // PG's existing GROUPING descriptor is int4. Native GROUPING stays
+            // BIGINT; DuckDB owns the explicit output-boundary conversion.
+            return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
+                c::NodeFactory<c::Cast>::make(access,grouping_slot_,d::LogicalType::INTEGER));
         }
         if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_aggregate") {
             require(value->children.empty() && !value->relation_id && !value->column_id && value->integer>0 &&
@@ -318,6 +373,7 @@ private:
     const NativeQueryTable::ReadBuilder read_builder_;
     std::map<std::pair<uint32_t,uint32_t>,c::AttributePtr> attributes_;
     c::LogicalPlan::Attributes aggregate_slots_;
+    c::AttributePtr grouping_slot_;
     c::LogicalPlan::Attributes window_slots_;
     std::set<size_t> used_aggregate_slots_;
 };
@@ -353,5 +409,103 @@ c::PlanSchema NativeQueryTable::schema() const { return c::CatalogV2Util::v2_col
 c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection, const NativeQuery &query,
         NativeQueryTable::ReadBuilder read_builder) {
     return Builder(connection, std::move(read_builder)).build(query);
+}
+c::LogicalPlan::Ptr lower_native_count_grouping_sets(const c::LogicalPlan::Ptr &plan) {
+    require(bool(plan), "null native grouping sets plan");
+    std::unordered_set<const c::LogicalPlan *> adapted;
+    return plan->transform_up([&](const c::LogicalPlan::Ptr &node) -> std::optional<c::LogicalPlan::Ptr> {
+        const auto children = node->children();
+        const bool upper = std::any_of(children.begin(),children.end(),[&](const auto &child) {return adapted.count(&*child);});
+        if (upper) {
+            require(children.size() == 1 && (c::CurrentAccess::get().cast<const c::Project>(node) ||
+                c::CurrentAccess::get().cast<const c::Filter>(node)),
+                "native grouping sets consumers require Project/Filter");
+            const auto visible = children[0]->output();
+            auto rewritten = node->map_expressions([&](const c::Expression::Ptr &expression) {
+                return expression->transform_down([&](const c::Expression::Ptr &value) -> std::optional<c::Expression::Ptr> {
+                    const auto attribute = c::CurrentAccess::get().cast<const c::AttributeReference>(value);
+                    if (!attribute) return {};
+                    const auto found = std::find_if(visible.begin(),visible.end(),[&](const auto &input) {return input->expr_id() == attribute->expr_id();});
+                    if (found == visible.end() || (*found)->nullable() == attribute->nullable()) return {};
+                    return attribute->with_nullability((*found)->nullable());
+                });
+            });
+            adapted.insert(&*rewritten);return rewritten;
+        }
+        const auto aggregate = c::CurrentAccess::get().cast<const c::Aggregate>(node);
+        if (!aggregate || aggregate->grouping_expressions().size() != 1) return {};
+        const auto grouping = aggregate->grouping_expressions()[0];
+        const auto sets = c::CurrentAccess::get().cast<const c::BaseGroupingSets>(grouping);
+        if (!sets) return {};
+        const auto raw = sets->grouping_sets();
+        if (const auto explicit_sets = c::CurrentAccess::get().cast<const c::GroupingSets>(grouping)) {
+            require(explicit_sets->user_given_group_by_exprs().empty() && !explicit_sets->legacy_appended_user_group_by(),
+                "native grouping sets excludes appended user grouping expressions");
+            require(raw.size() == 2 && raw[0].size() == 1 && raw[1].empty(),
+                "native grouping sets requires exactly ((key), ())");
+        } else {
+            require((c::CurrentAccess::get().cast<const c::Rollup>(grouping) ||
+                c::CurrentAccess::get().cast<const c::Cube>(grouping)) && raw.size() == 1 && raw[0].size() == 1,
+                "native ROLLUP/CUBE requires one grouping unit with one column");
+        }
+        // Bound the raw domain before Cube expands its power set. The original
+        // Spark node owns expansion; this adapter only admits the single-key case.
+        const auto selected = sets->selected_group_by_exprs();
+        require(selected.size() == 2 && selected[0].size() == 1 && selected[1].empty(),
+            "native grouping analytics requires exactly ((key), ()) after expansion");
+        const auto key = c::CurrentAccess::get().cast<const c::AttributeReference>(selected[0][0]);
+        require(key && key->resolved() && key->deterministic(), "native grouping sets requires one bound grouping column");
+        auto seed = aggregate->child();
+        while (c::CurrentAccess::get().cast<const c::Project>(seed) || c::CurrentAccess::get().cast<const c::Filter>(seed) ||
+                c::CurrentAccess::get().cast<const c::SubqueryAlias>(seed)) {
+            for (const auto &expression : seed->expressions())
+                require(expression && expression->deterministic(), "native grouping sets requires deterministic input");
+            require(seed->children().size() == 1, "native grouping sets seed arity");
+            seed = seed->children()[0];
+        }
+        require(c::CurrentAccess::get().cast<const c::DataSourceV2Relation>(seed) ||
+            c::CurrentAccess::get().cast<const c::DataSourceV2ScanRelation>(seed),
+            "native grouping sets requires its actual fixed-source input");
+        auto access = c::CurrentAccess::get();
+        c::Aggregate::AggregateList grouped, total;
+        size_t counts = 0;
+        for (const auto &named : aggregate->aggregate_expressions()) {
+            const auto alias = access.cast<const c::Alias>(named);
+            const c::Expression::Ptr value = alias ? alias->child() : c::Expression::Ptr(named);
+            const auto count = access.cast<const c::AggregateExpression>(value);
+            c::Expression::Ptr left, right;
+            if (count) {
+                require(count->mode() == c::AggregateMode::Complete && !count->is_distinct() && !count->filter() &&
+                    native_count_role(*count->aggregate_function()) != NativeCountRole::None,
+                    "native grouping sets supports ordinary bound COUNT only");
+                const auto arguments = count->aggregate_function()->children();
+                require(arguments.empty() || (arguments.size() == 1 && access.cast<const c::AttributeReference>(arguments[0])),
+                    "native grouping sets COUNT requires a column argument");
+                ++counts;left = value;right = value;
+            } else if (const auto flag = access.cast<const c::Grouping>(value)) {
+                require(flag->child()->semantic_equals(*key) && flag->data_type() == d::LogicalType::BIGINT,
+                    "native GROUPING requires the actual single grouping column and BIGINT result");
+                left = c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(0));
+                right = c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(1));
+            } else if (const auto id = access.cast<const c::GroupingID>(value)) {
+                const auto arguments = id->group_by_exprs();
+                require(arguments.empty() || (arguments.size() == 1 && arguments[0]->semantic_equals(*key)),
+                    "native grouping_id differs from the grouping column");
+                require(id->data_type() == d::LogicalType::BIGINT, "native grouping_id requires BIGINT");
+                left = c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(0));
+                right = c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(1));
+            } else {
+                require(value->semantic_equals(*key), "native grouping sets output requires key, grouping_id or COUNT");
+                left = key;right = c::NodeFactory<c::Literal>::make(access,d::Value(key->data_type()));
+            }
+            grouped.push_back(c::NodeFactory<c::Alias>::make(access,left,named->name(),named->expr_id(),named->qualifier(),std::optional<c::Metadata>(named->metadata())));
+            total.push_back(c::NodeFactory<c::Alias>::make(access,right,named->name(),named->expr_id(),named->qualifier(),std::optional<c::Metadata>(named->metadata())));
+        }
+        require(counts > 0, "native grouping sets requires COUNT results");
+        const auto local = c::NodeFactory<c::Aggregate>::make(access,c::LogicalPlan::Expressions{key},grouped,aggregate->child());
+        const auto global = c::NodeFactory<c::Aggregate>::make(access,c::LogicalPlan::Expressions{},total,aggregate->child());
+        const auto united = c::NodeFactory<c::Union>::make(access,std::vector<c::LogicalPlan::Ptr>{local,global});
+        adapted.insert(&*united);return united;
+    });
 }
 }

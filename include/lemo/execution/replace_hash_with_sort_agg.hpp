@@ -20,9 +20,9 @@
 #include "lemo/catalyst/rules/rule.hpp"
 namespace lemo::execution {
 class ReplaceHashWithSortAgg final : public catalyst::Rule<SparkPlan> {
-    struct GCArgs { std::string name; std::tuple<bool> fields; };
+    struct GCArgs { std::string name; std::tuple<std::optional<bool>> fields; };
     friend struct catalyst::NodeFactory<ReplaceHashWithSortAgg>;
-    static GCArgs prepare(PlanningOwnerAccess &, bool enabled = false) {
+    static GCArgs prepare(PlanningOwnerAccess &, std::optional<bool> enabled = {}) {
         return {"org.apache.spark.sql.execution.ReplaceHashWithSortAgg", {enabled}};
     }
 public:
@@ -31,7 +31,7 @@ public:
     void Trace(cppgc::Visitor *v) const override { Rule<SparkPlan>::Trace(v); fields_.Trace(v); }
     Ptr apply(const Ptr &) const override;
 private:
-    bool enabled() const { return fields_.get<0>(); }
-    catalyst::PlanningFields<bool> fields_;
+    bool enabled() const { return fields_.get<0>().has_value() ? *fields_.get<0>() : conf()->replace_hash_with_sort_agg(); }
+    catalyst::PlanningFields<std::optional<bool>> fields_;
 };
 } // namespace lemo::execution

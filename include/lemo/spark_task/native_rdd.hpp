@@ -29,13 +29,16 @@ public:
 class NativeSparkPlanRDDBackend final : public execution::SparkPlanRDDBackend {
     friend struct catalyst::NodeFactory<NativeSparkPlanRDDBackend>;
     using Services = catalyst::QualifiedNative<NativePlanningServicesAttachment>;
-    using GCArgs = std::tuple<Services, cppgc::Member<const NativePartitionCoalescer>>;
+    using RangeBindings = std::vector<cppgc::Member<const NativeRangeShuffleBinding>>;
+    using GCArgs = std::tuple<Services, cppgc::Member<const NativePartitionCoalescer>, RangeBindings>;
     struct Prepared { GCArgs args; };
     static Prepared prepare(execution::PlanningOwnerAccess &, NativePlanningServicesAttachment,
         execution::PlanningBorrow<const NativePartitionCoalescer> = {});
 public:
     NativeSparkPlanRDDBackend(execution::PlanningOwnerAccess &, GCArgs &&) noexcept;
     void Trace(cppgc::Visitor *) const override;
+    void install_range_shuffle(NativeRangeShuffleBinding::Ptr) const;
+    NativeRangeShuffleBinding::Ptr range_shuffle(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeExec>) const;
     BatchRDDPtr coalesce(execution::PlanningBorrow<const execution::CoalesceExec>, BatchRDDPtr) const override;
     BatchRDDPtr union_all(execution::PlanningBorrow<const execution::UnionExec>, std::vector<BatchRDDPtr>) const override;
     BatchRDDPtr range(execution::PlanningBorrow<const execution::RangeExec>) const override;
@@ -51,12 +54,14 @@ public:
     BatchRDDPtr sort_aggregate(execution::PlanningBorrow<const execution::aggregate::SortAggregateExec>, BatchRDDPtr) const override;
     BatchRDDPtr limit(execution::PlanningBorrow<const execution::BaseLimitExec>, BatchRDDPtr) const override;
     BatchRDDPtr sort(execution::PlanningBorrow<const execution::SortExec>, BatchRDDPtr) const override;
+    BatchRDDPtr collect_tail(execution::PlanningBorrow<const execution::CollectTailExec>, BatchRDDPtr) const override;
     BatchRDDPtr collect_limit(execution::PlanningBorrow<const execution::CollectLimitExec>, BatchRDDPtr) const override;
     BatchRDDPtr take_ordered(execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>, BatchRDDPtr) const override;
     BatchRDDPtr shuffle_exchange(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeExec>, BatchRDDPtr) const override;
     std::any broadcast_exchange(execution::PlanningBorrow<const execution::exchange::BroadcastExchangeExec>, BatchRDDPtr) const override;
     BatchRDDPtr broadcast_nested_loop_join(execution::PlanningBorrow<const execution::joins::BroadcastNestedLoopJoinExec>, BatchRDDPtr, const std::any &) const override;
     BatchRDDPtr broadcast_hash_join(execution::PlanningBorrow<const execution::joins::BroadcastHashJoinExec>, BatchRDDPtr, const std::any &) const override;
+    BatchRDDPtr cartesian_product(execution::PlanningBorrow<const execution::joins::CartesianProductExec>, BatchRDDPtr, BatchRDDPtr) const override;
     BatchRDDPtr sort_merge_join(execution::PlanningBorrow<const execution::joins::SortMergeJoinExec>, BatchRDDPtr, BatchRDDPtr) const override;
     BatchRDDPtr shuffled_hash_join(execution::PlanningBorrow<const execution::joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const override;
 private:
@@ -67,6 +72,6 @@ private:
     execution::PlanningBorrow<const NativePartitionCoalescer> coalescer() const {
         return execution::CurrentAccess::get().local(fields_.get<1>());
     }
-    const catalyst::PlanningFields<Services, cppgc::Member<const NativePartitionCoalescer>> fields_;
+    mutable catalyst::PlanningFields<Services, cppgc::Member<const NativePartitionCoalescer>, RangeBindings> fields_;
 };
 } // namespace lemo

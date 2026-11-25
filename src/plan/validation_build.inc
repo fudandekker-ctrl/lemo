@@ -40,6 +40,7 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
         } else {
             require(stage.native_variants.size()<=128,"invalid region variants");
             for(const auto &variant:stage.native_variants)require(is_native_region(variant) && variant.output_schema==stage.native_fragment->output_schema,"region variant changes output or computation format");
+            validate_region_partition_domains(stage,proof->task_bases);
             std::map<uint32_t,NodeDefinition> nodes;
             for(size_t task_index=0;task_index<stage.tasks.size();++task_index) {
                 const auto &task=stage.tasks[task_index];
@@ -61,6 +62,9 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
                         identity=proof->identities.emplace(part.identity,selected).first;
                     }
                     auto &node=nodes[part.identity];node.id=identity->second;node.identity=part.identity;node.region=true;node.root|=root;
+                    require(!node.task_count || node.partition_domain_slice==part.partition_id.has_value(),
+                        "region computation changes partition-domain role");
+                    node.partition_domain_slice=part.partition_id.has_value();
                     uint32_t variant=0;
                     for(;variant<node.computations.size();++variant)if(same_native_task_fragment(node.computations[variant]->fragment(),part.fragment))break;
                     const auto child=base->computation()->children().at(n);
@@ -68,7 +72,7 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
                     const auto binding = node.bindings.emplace(task.native_variant,LeafBinding{variant,n,output});
                     require(binding.second || binding.first->second.node==n,"duplicate region computation identity");
                     ++node.task_count;
-                    for(const auto &binding:part.inputs)if(!binding.node) {
+                    for(const auto &binding:part.inputs)if(!binding.node && binding.nodes.empty()) {
                         const auto external=std::find_if(task.input_ports.begin(),task.input_ports.end(),[&](const auto &p){return p.port==binding.external;});
                         require(external!=task.input_ports.end(),"region Task external port missing");
                         require(external->read_group==binding.read_group,"region external read group differs from frozen computation");
@@ -109,7 +113,7 @@ static void populate_validation_view(validation_detail::GraphView &graph,
 }
 static bool same_validation_node(const validation_detail::NodeView &a,const validation_detail::NodeView &b) {
     using plan_comparison_detail::Comparison;
-    if(a.id!=b.id || bool(a.native_fragment)!=bool(b.native_fragment) ||
+    if(a.id!=b.id || a.definition.partition_domain_slice!=b.definition.partition_domain_slice || bool(a.native_fragment)!=bool(b.native_fragment) ||
         bool(a.table_output)!=bool(b.table_output) ||
         a.tasks.size()!=b.tasks.size() || a.exchanges.size()!=b.exchanges.size() ||
         a.native_variants.size()!=b.native_variants.size() || a.shuffle_reads!=b.shuffle_reads)return false;

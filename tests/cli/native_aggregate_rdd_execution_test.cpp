@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/native_planning/catalyst_analyzer_read.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
@@ -98,13 +99,16 @@ struct Built {
     std::weak_ptr<NativePlanningRuntime> runtime;
     bool grouped=false,projected=false,empty=false,star_only=false,mixed_false=false,zero_domain=false;
     unsigned expanded=0;
+    bool grouping=false;
+    unsigned grouping_syntax=0;
+    bool count_distinct=false, all_null=false;
 };
-Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false,bool star_only=false,bool mixed_false=false,bool owner_call=false,bool zero_domain=false,unsigned expanded=0) {
+Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false,bool star_only=false,bool mixed_false=false,bool owner_call=false,bool zero_domain=false,unsigned expanded=0,bool distinct_only=false) {
     if (!owner_call) {
         e::PlanningHeapHost host; std::optional<Built> result;
         host.invoke([&](e::PlanningOwnerAccess &) {
             auto binding=util::ThreadContext::bind_root();
-            result.emplace(compile(fixed,grouped,projected,empty,huge_sum,star_only,mixed_false,true,zero_domain,expanded));
+            result.emplace(compile(fixed,grouped,projected,empty,huge_sum,star_only,mixed_false,true,zero_domain,expanded,distinct_only));
         });
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
@@ -164,7 +168,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         attributes = logical->output();
     }
     if(zero_domain) logical=make<c::LocalRelation>(attributes);
-    auto count=bind_native_count(*connection,attributes[1])->to_aggregate_expression();
+    auto count=bind_native_count(*connection,attributes[1])->to_aggregate_expression(distinct_only);
     auto star=bind_native_count_star(*connection)->to_aggregate_expression();
     c::LogicalPlan::Expressions groups;
     c::Aggregate::AggregateList results;
@@ -183,6 +187,9 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         auto sum=bind_native_sum(*connection,attributes[1]);
         check(sum->data_type().id()==d::LogicalTypeId::HUGEINT,"negative case is not actual native BIGINT SUM -> HUGEINT");
         results.push_back(make<c::Alias>(sum->to_aggregate_expression(),"sum_result"));
+    } else if (distinct_only) {
+        check(!grouped && !projected && !expanded, "DISTINCT fixture is global and single-column");
+        results.push_back(make<c::Alias>(count, "distinct_count"));
     } else {
         if(!star_only)results.push_back(make<c::Alias>(count,"nonnull_count"));
         results.push_back(make<c::Alias>(star,"row_count"));
@@ -203,7 +210,33 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             c::AggregateMode::Complete,false,c::Literal::true_literal()),"filtered_count")});
         refused({}, {make<c::Alias>(bind_native_max(*connection,attributes[1])->to_aggregate_expression(),"maximum")});
     }
+    if (distinct_only) {
+        const auto rejected = [&](const c::LogicalPlan::Expressions &bad_groups, const c::Aggregate::AggregateList &bad_results) {
+            const auto bad = make<c::Aggregate>(bad_groups,bad_results,logical);
+            rejects([&] { validate_native_analyzer_read_plan(*connection,bad); });
+            rejects([&] { validate_native_optimizer_read_plan(*connection,bad,c::OptimizerReadPhase::Before); });
+        };
+        rejected({attributes[0]}, {attributes[0],make<c::Alias>(count,"count")});
+        rejected({}, {make<c::Alias>(count,"count"),make<c::Alias>(star,"rows")});
+        rejected({}, {make<c::Alias>(bind_native_count(*connection,attributes[1])->to_aggregate_expression(
+            true,c::Literal::false_literal()),"filtered")});
+    }
     logical=make<c::Aggregate>(groups,results,logical);
+    if (distinct_only && !zero_domain) {
+        // Exercise the real owned-query ingress, not just a hand-built LP.
+        auto descriptor = query;
+        auto &block = descriptor.native_blocks[0]; block.aggregation = true;
+        block.aggregates = {{"count", {TypeKind::BigInt}, {test::query_column(descriptor,1,"value")}, true}};
+        test::query_outputs(descriptor, {{"distinct_count", test::aggregate_reference({TypeKind::BigInt},1)}});
+        logical = build_catalyst_query(*connection, descriptor, provider);
+        auto grouped_descriptor = descriptor; grouped_descriptor.native_blocks[0].groups = {test::query_column(descriptor,1,"key")};
+        rejects([&] { build_catalyst_query(*connection, grouped_descriptor, provider); });
+        auto filtered_descriptor = descriptor; filtered_descriptor.native_blocks[0].aggregates[0].filter =
+            std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,{TypeKind::Boolean},false});
+        rejects([&] { build_catalyst_query(*connection, filtered_descriptor, provider); });
+        auto mixed_descriptor = descriptor; mixed_descriptor.native_blocks[0].aggregates.push_back({"count_star",{TypeKind::BigInt},{}});
+        rejects([&] { build_catalyst_query(*connection, mixed_descriptor, provider); });
+    }
     if(projected) {
         const auto output=logical->output();c::Project::ProjectList projection;
         if(grouped)projection.push_back(make<c::Alias>(output[0],"duplicate"));
@@ -294,6 +327,44 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     auto partial=shuffle?cast<NativeAggregatePlanningRDD>(shuffle->parent()):Borrow<NativeAggregatePlanningRDD>{};
     check(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial && splits->value==(zero_domain?0:1),
         "permanent AggUtils did not retain one Partial/Shuffle/Final chain");
+    if (distinct_only) {
+        check(final->phase_binding()->distinct_role() == NativeCountDistinctRole::FinalCount &&
+            partial->phase_binding()->distinct_role() == NativeCountDistinctRole::PartialCount,
+            "DISTINCT lost its prepared Partial/Final COUNT certificates");
+        const auto global_keys = cast<NativeAggregatePlanningRDD>(partial->parent());
+        const auto key_shuffle = global_keys ? cast<NativeShuffledPlanningRDD>(global_keys->parent()) : Borrow<NativeShuffledPlanningRDD>{};
+        const auto local_keys = key_shuffle ? cast<NativeAggregatePlanningRDD>(key_shuffle->parent()) : Borrow<NativeAggregatePlanningRDD>{};
+        check(global_keys && local_keys && key_shuffle->hash_binding() &&
+            global_keys->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
+            local_keys->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys &&
+            local_keys->phase_binding()->states().empty() && global_keys->phase_binding()->states().empty() &&
+            key_shuffle->get_num_partitions() == 4 && partial->get_num_partitions() == 4,
+            "DISTINCT must deduplicate across all maps before COUNT, with no aggregate state in key phases");
+        // Local dedup alone is insufficient: the same value can occur in
+        // different source partitions. Only the actual global-key parent qualifies.
+        const auto partial_node = cast<e::aggregate::HashAggregateExec>(partial->region());
+        const auto unprepared = cast<e::aggregate::HashAggregateExec>(
+            partial_node->with_new_children({local_keys->region()}));
+        rejects([&] {
+            make<NativeAggregatePhaseBinding>(*connection, unprepared, local_keys,
+                native_rdd_task_output_schema(*local_keys));
+        });
+        check(partial->phase_binding()->states().size() == 1 && final->phase_binding()->states().size() == 1 &&
+            partial->phase_binding()->states()[0]->equals(*final->phase_binding()->states()[0]),
+            "DISTINCT Final must consume the exact prepared COUNT state");
+        auto execution = lower_native_rdd_execution(view, {p::PlanId(120),0}, p::SessionId(121));
+        check(execution.query.validation && validate_plan(execution.query).size() == 3 && execution.query.stages.size() == 3,
+            "DISTINCT must retain its source maps, Hash dedup reducers and final Gather");
+        bool hash = false, gather = false;
+        for (const auto &stage : execution.query.stages) for (const auto &exchange : stage.exchanges) {
+            hash |= exchange.kind == ExchangeKind::Hash && exchange.buckets == 4;
+            gather |= exchange.kind == ExchangeKind::Gather && exchange.buckets == 1;
+        }
+        check(hash && gather && execution.public_schema.fields.size() == 1,
+            "DISTINCT must retain both actual exchanges and one public result");
+        Built result{std::move(execution),false,runtime,false,false,empty};
+        result.zero_domain = zero_domain; result.count_distinct = true; return result;
+    }
     if(star_only && !expanded) {
         check(!grouped && partial->parent()->region()->output().empty() &&
             (bool(cast<e::ProjectExec>(partial->parent()->region())) ||
@@ -390,6 +461,118 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         check(field.type.kind!=TypeKind::Uuid,"ordinary COUNT result leaked a private UUID carrier");
     return {std::move(execution),false,runtime,grouped,projected,empty,star_only,mixed_false,zero_domain,expanded};
 }
+Built compile_grouping_sets(const TableDefinition &fixed,bool empty,bool descriptor,bool owner_call=false,bool with_grouping=false,unsigned grouping_syntax=0) {
+    if (!owner_call) {
+        e::PlanningHeapHost host;std::optional<Built> result;
+        host.invoke([&](e::PlanningOwnerAccess &) {
+            auto scope=util::ThreadContext::bind_root();result.emplace(compile_grouping_sets(fixed,empty,descriptor,true,with_grouping,grouping_syntax));
+        });
+        host.collect();host.close();result->owner_closed=true;return std::move(*result);
+    }
+    auto access=e::CurrentAccess::get();auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+        NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    auto services=Services::create(runtime,context);
+    auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
+    auto connection=connection_owner.get();auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+    conf->set_conf_string("spark.sql.shuffle.partitions","4");
+    NativeReadSessionOptions options;options.planner.join_selection.join_selection.num_shuffle_partitions=4;
+    options.preparations.requirements.num_shuffle_partitions=4;options.preparations.requirements.default_num_shuffle_partitions=4;
+    auto session=NativeReadSession::create(access,connection_owner,make_bound_native_read_catalog(access),make<Hints>(),
+        c::NativeSQLConfLease::acquire(conf),make<sql::ExperimentalMethods>(),
+        make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),
+        make_native_read_log_diagnostics(access),NativeReadCachePolicy::DisabledRegistration,options);
+    auto query=test::scan_query_fixture("orders",fixed);
+    if(empty) query.native_blocks[0].filter=comparison_expression("<",test::query_column(query,1,"value"),integer_expression(-1000));
+    const auto key=test::query_column(query,1,"key"),value=test::query_column(query,1,"value");
+    test::query_outputs(query,{{"key",key},{"value",value}});
+    if(descriptor) {
+        auto &block=query.native_blocks[0];block.aggregation=true;block.groups={key};block.grouping_sets={{0},{}};
+        block.aggregates={{"count",{TypeKind::BigInt},{value}},{"count_star",{TypeKind::BigInt},{}}};
+        test::query_outputs(query,{{"key",key},{"nonnull_count",test::aggregate_reference({TypeKind::BigInt},1,false)},
+            {"row_count",test::aggregate_reference({TypeKind::BigInt},2,false)}});
+        if(with_grouping) {
+            BoundExpression marker{ExpressionKind::Scalar,{TypeKind::Integer},false};
+            marker.name="__cspark_native_grouping";marker.children={key};
+            test::query_outputs(query,{{"key",key},{"g",std::make_shared<const BoundExpression>(marker)},
+                {"nonnull_count",test::aggregate_reference({TypeKind::BigInt},1,false)},
+                {"row_count",test::aggregate_reference({TypeKind::BigInt},2,false)}});
+        }
+    }
+    auto splits=make<SplitCounter>();
+    auto provider=make_native_fixed_read_builder(access,{{"orders",fixed}},NativeFixedSplitProvider::make(access,std::tuple{splits},
+        [](e::PlanningOwnerAccess &,const std::tuple<Borrow<SplitCounter>> &capture,p::SourcePartitionDomain domain) {
+            ++std::get<0>(capture)->value;return p::fixed_source_domain_partitions(domain);
+        }));
+    if(descriptor && with_grouping) {
+        auto wrong=query;
+        auto marker=*wrong.native_blocks[0].projections[1].expression;marker.children={value};
+        wrong.native_blocks[0].projections[1].expression=std::make_shared<const BoundExpression>(marker);
+        rejects([&] { build_catalyst_query(*connection,wrong,provider); });
+        marker.children={key,key};wrong.native_blocks[0].projections[1].expression=std::make_shared<const BoundExpression>(marker);
+        rejects([&] { build_catalyst_query(*connection,wrong,provider); });
+    }
+    auto logical=build_catalyst_query(*connection,query,provider);
+    if(!descriptor) {
+        const auto input=logical->output();
+        c::Expression::Ptr sets;
+        if(grouping_syntax==1)sets=make<c::Rollup>(c::BaseGroupingSets::Groups{{input[0]}});
+        else if(grouping_syntax==2)sets=make<c::Cube>(c::BaseGroupingSets::Groups{{input[0]}});
+        else sets=make<c::GroupingSets>(c::BaseGroupingSets::Groups{{input[0]}, {}});
+        logical=make<c::Aggregate>(c::LogicalPlan::Expressions{sets},c::Aggregate::AggregateList{input[0],
+            make<c::Alias>(make<c::GroupingID>(c::Expression::Children{input[0]}),"gid"),
+            make<c::Alias>(bind_native_count(*connection,input[1])->to_aggregate_expression(),"nonnull_count"),
+            make<c::Alias>(bind_native_count_star(*connection)->to_aggregate_expression(),"row_count")},logical);
+        if(with_grouping) {
+            auto results=cast<c::Aggregate>(logical)->aggregate_expressions();
+            results.insert(results.begin()+2,make<c::Alias>(make<c::Grouping>(input[0]),"g"));
+            logical=make<c::Aggregate>(c::LogicalPlan::Expressions{sets},results,cast<c::Aggregate>(logical)->child());
+            const auto wrong=make<c::Aggregate>(c::LogicalPlan::Expressions{sets},c::Aggregate::AggregateList{
+                input[0],make<c::Alias>(make<c::Grouping>(input[1]),"wrong"),
+                make<c::Alias>(bind_native_count_star(*connection)->to_aggregate_expression(),"rows")},cast<c::Aggregate>(logical)->child());
+            rejects([&] { session->execute_plan(wrong); });
+        }
+        const auto invalid=make<c::Aggregate>(c::LogicalPlan::Expressions{make<c::GroupingSets>(c::BaseGroupingSets::Groups{{input[0]}, {}, {}})},
+            cast<c::Aggregate>(logical)->aggregate_expressions(),cast<c::Aggregate>(logical)->child());
+        rejects([&] { session->execute_plan(invalid); });
+        if(grouping_syntax) {
+            for(const auto &raw:std::vector<c::BaseGroupingSets::Groups>{{},{{input[0]},{input[1]}},{{input[0],input[1]}},{{input[0]},{}}}) {
+                c::Expression::Ptr refused=grouping_syntax==1?c::Expression::Ptr(make<c::Rollup>(raw)):
+                    c::Expression::Ptr(make<c::Cube>(raw));
+                const auto candidate=make<c::Aggregate>(c::LogicalPlan::Expressions{refused},
+                    cast<c::Aggregate>(logical)->aggregate_expressions(),cast<c::Aggregate>(logical)->child());
+                rejects([&] { session->execute_plan(candidate); });
+            }
+        }
+        if(input[0]->nullable()) {
+            const auto unsafe=input[0]->with_nullability(false);
+            const auto malformed=make<c::Aggregate>(c::LogicalPlan::Expressions{
+                make<c::GroupingSets>(c::BaseGroupingSets::Groups{{unsafe},{}})},
+                c::Aggregate::AggregateList{unsafe,make<c::Alias>(bind_native_count_star(*connection)->to_aggregate_expression(),"rows")},
+                cast<c::Aggregate>(logical)->child());
+            rejects([&] { session->execute_plan(malformed)->analyzed(); });
+        }
+    }
+    const auto original=logical->output();auto qe=session->execute_plan(logical);
+    const auto analyzed=qe->analyzed();check(analyzed->output().size()==original.size() && analyzed->output()[0]->nullable(),
+        "GroupingSets lost nullable total key or output positions");
+    for(size_t i=0;i<original.size();++i)check(analyzed->output()[i]->expr_id()==original[i]->expr_id() &&
+        analyzed->output()[i]->name()==original[i]->name() && analyzed->output()[i]->metadata()==original[i]->metadata(),
+        "GroupingSets changed the public output identity/metadata");
+    const auto view=qe->to_rdd();auto native=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
+    while(const auto narrow=cast<NativeNarrowPlanningRDD>(native))native=narrow->parent();
+    const auto united=cast<NativeUnionPlanningRDD>(native);
+    check(united && united->parents().size()==2 && united->get_num_partitions()==5,
+        "GroupingSets did not retain grouped/global Final partition domains");
+    auto execution=lower_native_rdd_execution(view,{p::PlanId(122),0},p::SessionId(123));
+    validate_plan(execution.query);
+    if(with_grouping) {
+        const auto flag=descriptor?1U:2U;
+        check(execution.public_schema.fields.at(flag).data_type == (descriptor?d::LogicalType::INTEGER:d::LogicalType::BIGINT),
+            "GROUPING lost its DuckDB result type or explicit PG INTEGER conversion");
+    }
+    Built result{std::move(execution),false,runtime,true,false,empty};result.expanded=descriptor?6:5;result.grouping=with_grouping;result.grouping_syntax=grouping_syntax;return result;
+}
 std::string oracle_sql(const std::string &source,bool grouped,bool projected,bool empty,bool star_only,bool mixed_false=false,bool composite=false) {
     std::string sql="SELECT ";if(grouped)sql+=composite?"key,grouping_id,":"key,";
     sql+=mixed_false?"count(value) FILTER (WHERE FALSE),max(value) FILTER (WHERE FALSE),count(*)":(star_only?"count(*)":"count(value),count(*)");if(projected)sql+=star_only?",count(*)":",count(value)";
@@ -448,19 +631,53 @@ void run(const Directory &directory) {
         if(!sum_rejected)throw;
     }
     check(sum_rejected,"unsupported native HUGEINT SUM was not explicitly rejected before Worker publication");
+    const size_t grouping_sets_begin=plans.size();
+    for(bool descriptor:{false,true})for(bool empty:{false,true}) {
+        plans.push_back(compile_grouping_sets(fixed,empty,descriptor));
+        check(plans.back().owner_closed && plans.back().runtime.expired(), "GroupingSets retained planning owners");
+    }
+    const size_t grouping_flag_begin=plans.size();
+    for(bool descriptor:{false,true})for(bool empty:{false,true}) {
+        plans.push_back(compile_grouping_sets(fixed,empty,descriptor,false,true));
+        check(plans.back().owner_closed && plans.back().runtime.expired(), "GROUPING flag retained planning owners");
+    }
+    const size_t rollup_cube_begin=plans.size();
+    for(unsigned syntax:{1U,2U})for(bool flag:{false,true})for(bool empty:{false,true}) {
+        plans.push_back(compile_grouping_sets(fixed,empty,false,false,flag,syntax));
+        check(plans.back().owner_closed && plans.back().runtime.expired(), "ROLLUP/CUBE retained planning owners");
+    }
+    const size_t distinct_begin = plans.size();
+    for (bool empty : {false,true}) {
+        plans.push_back(compile(fixed,false,false,empty,false,false,false,false,false,0,true));
+        check(plans.back().owner_closed && plans.back().runtime.expired(), "DISTINCT retained planning/runtime owners");
+    }
+    const auto a32 = directory.path/"a32.parquet", b32 = directory.path/"b32.parquet";
+    oracle.query("COPY (SELECT key,value::INTEGER AS value FROM read_parquet("+sql_string(a.string())+")) TO "+sql_string(a32.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT key,value::INTEGER AS value FROM read_parquet("+sql_string(b.string())+")) TO "+sql_string(b32.string())+" (FORMAT PARQUET)");
+    const auto fixed32 = discover_parquet_table({a32,b32,a32});
+    plans.push_back(compile(fixed32,false,false,false,false,false,false,false,false,0,true));
+    plans.push_back(compile(fixed,false,false,true,false,false,false,false,true,0,true));
+    const auto nulls = directory.path/"nulls.parquet";
+    oracle.query("COPY (SELECT key,NULL::BIGINT AS value FROM read_parquet("+sql_string(a.string())+")) TO "+sql_string(nulls.string())+" (FORMAT PARQUET)");
+    const auto fixed_nulls = discover_parquet_table({nulls,nulls,nulls});
+    plans.push_back(compile(fixed_nulls,false,false,false,false,false,false,false,false,0,true));
+    plans.back().all_null = true;
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     // Reuse exactly the compiled artifact for replay; there is no live planner
     // or compile Connection when any Worker begins to execute it.
     const std::vector<size_t> replay{0,mixed_begin,mixed_begin+1,mixed_begin+2,mixed_begin+3,
-        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4};
+        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7,distinct_begin,distinct_begin+3};
     for(size_t iteration=0;iteration<plans.size()+replay.size();++iteration) {
         const auto plan_index = iteration < plans.size() ? iteration : replay.at(iteration-plans.size());
         const auto &built=plans[plan_index];
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
         const auto result=coordinator.execute(built.execution.query);
         auto expected=oracle_sql(source,built.grouped,built.projected,built.empty,built.star_only,built.mixed_false);
-        if (built.expanded) {
+        if (built.count_distinct) expected = std::string("SELECT count(DISTINCT ") +
+            (built.all_null ? "NULL::BIGINT" : "value") + ") FROM " + source +
+            (built.empty ? " WHERE value < -1000" : "");
+        if (built.expanded && built.expanded < 5) {
             auto seed = "SELECT key,value FROM " + source;
             if (built.empty) seed += " WHERE value < -1000";
             auto expanded = built.expanded >= 3 ?
@@ -471,6 +688,13 @@ void run(const Directory &directory) {
             auto input = "(" + expanded + ")";
             if (built.expanded == 2 || built.expanded == 4) input = "(SELECT * FROM " + input + " WHERE key IS NOT NULL)";
             expected = oracle_sql(input,built.grouped,built.projected,false,built.star_only,false,built.expanded >= 3);
+        }
+        if(built.expanded>=5) {
+            auto seed="SELECT key,value FROM "+source;if(built.empty)seed+=" WHERE value < -1000";
+            expected="SELECT key,"+std::string(built.expanded==5?"grouping_id(key),":"")+
+                std::string(built.grouping?(built.expanded==5?"grouping(key),":"CAST(grouping(key) AS INTEGER),"):"")+
+                "count(value),count(*) FROM ("+seed+") GROUP BY "+
+                std::string(built.grouping_syntax==1?"ROLLUP(key)":built.grouping_syntax==2?"CUBE(key)":"GROUPING SETS ((key), ())");
         }
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
@@ -490,12 +714,22 @@ void run(const Directory &directory) {
             check(oracle.query("SELECT * FROM (" + actual + ") a(" + names + ") WHERE group_key IS NULL").rows == 2,
                 "real NULL key and generated subtotal NULL collapsed across grouping_id");
         }
-        if(built.empty)check(oracle.query(actual).rows==(built.grouped?0:1),"empty global aggregate row was lost or grouped empty result synthesized");
+        if(built.grouping) {
+            const std::string names=built.expanded==5?"key,gid,g,nonnull_count,row_count":"key,g,nonnull_count,row_count";
+            const auto flagged="SELECT * FROM ("+actual+") a("+names+")";
+            check(oracle.query(flagged+" WHERE g=1 AND key IS NULL").rows==1,
+                "GROUPING total flag was lost, including empty input");
+            check(oracle.query(flagged+" WHERE g IS NULL OR g NOT IN (0,1)").rows==0,
+                "GROUPING emitted NULL or an invalid single-key flag");
+            if(!built.empty)check(oracle.query(flagged+" WHERE g=0 AND key IS NULL").rows==1,
+                "GROUPING confused real NULL key with total NULL");
+        }
+        if(built.empty)check(oracle.query(actual).rows==(built.expanded>=5?1:built.grouped?0:1),"empty global aggregate row was lost or grouped empty result synthesized");
         std::map<uint32_t,std::set<uint32_t>> selected;unsigned selected_attempts=0;
         for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
             ++selected_attempts;selected[attempt.identity.stage_id].insert(attempt.identity.task_id);
         }
-        check(selected.size()==size_t(built.zero_domain?1:2),"Aggregate selected a fabricated zero-map Attempt or lost a real Stage");
+        check(built.expanded>=5 || selected.size()==size_t(built.count_distinct?(built.zero_domain?2:3):(built.zero_domain?1:2)),"Aggregate selected a fabricated zero-map Attempt or lost a real Stage");
         unsigned total=0;
         for(const auto &stage:built.execution.query.stages) {
             if(stage.tasks.empty()) { check(!selected.count(stage.id),"zero-map Stage acquired an Attempt");continue; }
@@ -504,7 +738,7 @@ void run(const Directory &directory) {
             for(const auto &task:stage.tasks)check(found->second.count(task.id)==1,"selected Task IDs differ from actual plan domain");
             total+=unsigned(found->second.size());
         }
-        check(total==((built.zero_domain?0U:3U)+(built.grouped?4U:1U)) && selected_attempts==total,"Aggregate did not dispatch three maps and all selected reducers");
+        check((built.expanded>=5 || total==(built.count_distinct?((built.zero_domain?0U:3U)+4U+1U):((built.zero_domain?0U:3U)+(built.grouped?4U:1U)))) && selected_attempts==total,"Aggregate did not dispatch three maps and all selected reducers");
     }
 }
 }

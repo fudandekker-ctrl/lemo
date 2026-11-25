@@ -157,6 +157,10 @@ def main():
                 elif member.name in (
                     f"duckdb-{VERSION}/extension/core_functions/include/core_functions/scalar/generic_functions.hpp",
                     f"duckdb-{VERSION}/extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp",
+                    f"duckdb-{VERSION}/extension/json/include/json_functions.hpp",
+                    f"duckdb-{VERSION}/extension/json/include/json_common.hpp",
+                    f"duckdb-{VERSION}/third_party/yyjson/include/yyjson.hpp",
+                    f"duckdb-{VERSION}/third_party/yyjson/include/yyjson_memory.hpp",
                 ):
                     # Exact pinned declaration shared by fresh/direct installs
                     # and immutable SDK kits; never synthesize exported ABI.

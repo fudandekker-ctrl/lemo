@@ -74,6 +74,31 @@ void DuckDBShuffleWriter::append_range(duckdb_data_chunk handle,const NativeRang
         writer_->append(reinterpret_cast<duckdb_data_chunk>(&storage));
     } else writer_->append(reinterpret_cast<duckdb_data_chunk>(&routed));
 }
+void DuckDBShuffleWriter::append_range_map(duckdb_data_chunk handle,const NativeRangeMapSpec &map) {
+    auto &input=*reinterpret_cast<duckdb::DataChunk *>(handle);
+    if(input.ColumnCount()<2 || port_.layout!=OutputLayout::Range || port_.buckets!=map.buckets)
+        throw std::invalid_argument("shuffle writer: invalid fixed Range map batch");
+    const auto width=input.ColumnCount()-1;
+    if(!range_batch_) {
+        range_batch_=std::make_unique<RangeBatch>();
+        auto types=input.GetTypes();types.pop_back();range_batch_->routed.InitializeEmpty(types);
+    }
+    auto &routed=range_batch_->routed;
+    if(routed.ColumnCount()!=width)throw std::invalid_argument("Range map storage width changed");
+    for(size_t i=0;i<width;++i) {
+        if(!routed.data[i].GetType().EqualsIncludingCollation(input.data[i].GetType()))
+            throw std::invalid_argument("Range map storage type changed");
+        routed.data[i].Reference(input.data[i]);
+    }
+    routed.SetChildCardinality(input.size());
+    duckdb::Vector partitions(duckdb::LogicalType::BIGINT,input.size());
+    duckdb::FlatVector::SetSize(partitions,input.size());
+    route_native_range_map_batch(input,width,map,partitions);
+    if(std::any_of(routed.data.begin(),routed.data.end(),[](const auto &value){return native_value_codec_type(value.GetType());})) {
+        auto &storage=range_batch_->encoder.encode(routed);
+        writer_->append_partitioned(reinterpret_cast<duckdb_data_chunk>(&storage),partitions);
+    } else writer_->append_partitioned(reinterpret_cast<duckdb_data_chunk>(&routed),partitions);
+}
 std::vector<OutputFile> DuckDBShuffleWriter::finish(std::vector<std::string> *hashes,std::vector<MaterializedShuffleBlock> *blocks) {
     const auto written = writer_->finish();
     std::vector<OutputFile> result;

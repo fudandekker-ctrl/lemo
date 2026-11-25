@@ -118,7 +118,10 @@ void scan_filter_project(d::Connection &connection) {
     auto duplicates=query;test::query_outputs(duplicates,{{"duplicate",text},{"duplicate",key}});rejects([&] { build_catalyst_query(connection,duplicates); },"invalid/duplicate column");
     auto nary=query;auto conjunction=std::make_shared<BoundExpression>(*query.native_blocks[0].filter);conjunction->kind=ExpressionKind::And;conjunction->name.clear();conjunction->children={query.native_blocks[0].filter,query.native_blocks[0].filter,query.native_blocks[0].filter};nary.native_blocks[0].filter=conjunction;rejects([&] { build_catalyst_query(connection,nary); },"boolean arity");
     auto scalar_query=query;test::query_outputs(scalar_query,{{"sum",arithmetic_expression(ExpressionKind::Add,key,integer_expression(1))}});rejects([&] { build_catalyst_query(connection,scalar_query); },"scalar family");
-    auto unsupported=query;unsupported.native_blocks[0].order.push_back({key,false,false});rejects([&] { build_catalyst_query(connection,unsupported); },"positive LIMIT");
+    auto ordered=query;ordered.native_blocks[0].order.push_back({key,false,false});
+    const auto sort=planning_cast<const c::Sort>(build_catalyst_query(connection,ordered));
+    check(sort && sort->global() && sort->resolved() && planning_cast<const c::Project>(sort->child()),
+        "scan/filter/project accepts ordinary global ORDER BY without LIMIT");
 }
 void terminal_clauses(d::Connection &connection) {
     const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
@@ -178,9 +181,16 @@ void terminal_clauses(d::Connection &connection) {
         rejects([&]{build_catalyst_query(connection,unbounded);},"positive LIMIT");
     }
     auto order_only=query;order_only.native_blocks[0].has_slice=false;order_only.native_blocks[0].limit.reset();order_only.native_blocks[0].offset=0;
-    rejects([&]{build_catalyst_query(connection,order_only);},"positive LIMIT");
+    const auto ordinary=planning_cast<const c::Sort>(build_catalyst_query(connection,order_only));
+    const auto ordinary_project=ordinary?planning_cast<const c::Project>(ordinary->child()):execution::PlanningBorrow<const c::Project>{};
+    check(ordinary && ordinary_project && ordinary->global() && ordinary->resolved() && ordinary->order().size()==2,
+        "ordinary ORDER BY is global Sort(Project) without an invented Limit or Offset");
+    const auto ordinary_key=planning_cast<const c::AttributeReference>(ordinary->order()[0]->child());
+    check(ordinary_key && ordinary_key->expr_id()==ordinary_project->output()[1]->expr_id() &&
+        ordinary->order()[0]->native_binding() && ordinary->order()[0]->binding_matches_input(),
+        "ordinary ORDER BY retains the actual projected key identity and native binding");
     auto hidden=query;test::query_outputs(hidden,{{"payload",value}});hidden.native_blocks[0].order={{key,false,false}};
-    rejects([&]{build_catalyst_query(connection,hidden);},"hidden ORDER BY");
+    check(bool(build_catalyst_query(connection,hidden)),"positive LIMIT accepts a direct hidden sort key");
     auto complex=query;complex.native_blocks[0].order={{arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),false,false}};
     rejects([&]{build_catalyst_query(connection,complex);},"direct projected attribute");
     auto wrong=query;auto unknown=std::make_shared<BoundExpression>(*key);unknown->column_id=999;wrong.native_blocks[0].order={{unknown,false,false}};
@@ -194,6 +204,71 @@ void terminal_clauses(d::Connection &connection) {
     const TableCatalog tables{{"left",TableDefinition({},schema)},{"right",TableDefinition({},schema)}};
     auto joined=test::join_query_fixture(tables,"left","right");joined.native_blocks[0].has_slice=true;joined.native_blocks[0].limit=2;
     rejects([&]{build_catalyst_query(connection,joined);},"one nonaggregate fixed input");
+}
+void hidden_terminal_order(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true},{53,"payload",{TypeKind::BigInt},false}};
+    for(int shape:{0,1,2,3})for(bool descending:{false,true})for(bool nulls_first:{false,true}) {
+        auto query=test::scan_query_fixture("hidden_source",TableDefinition({},schema));
+        const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v"),payload=test::query_column(query,1,"payload");
+        if(shape==0)test::query_outputs(query,{{"result",value}});
+        if(shape==1)test::query_outputs(query,{{"result",payload}});
+        if(shape==2)test::query_outputs(query,{{"k",payload},{"again",payload}});
+        if(shape==3)test::query_outputs(query,{{"result",key}});
+        auto &block=query.native_blocks.front();
+        block.filter=comparison_expression(">=",payload,integer_expression(0));
+        block.order={{key,descending,nulls_first},{value,!descending,!nulls_first},{key,descending,nulls_first}};
+        const auto result=build_catalyst_query(connection,query);
+        const auto final=planning_cast<const c::Project>(result);
+        const auto sort=final?planning_cast<const c::Sort>(final->child()):execution::PlanningBorrow<const c::Sort>{};
+        const auto expanded=sort?planning_cast<const c::Project>(sort->child()):execution::PlanningBorrow<const c::Project>{};
+        check(final && sort && expanded && sort->global() && result->resolved() && sort->order().size()==3,
+            "hidden ORDER BY uses Project(Sort(expanded Project)) without Limit or Offset");
+        const auto output=final->output(),input=expanded->output();
+        const size_t visible=shape==2?2:1,missing=shape==1 || shape==2?2:1;
+        check(output.size()==visible && input.size()==visible+missing,
+            "only distinct missing identities are appended, repeated keys do not duplicate columns");
+        for(size_t i=0;i<visible;++i)check(output[i]->fast_equals(*input[i]) &&
+            planning_cast<const c::AttributeReference>(final->project_list()[i]),
+            "final projection restores exact public ExprId, name, type and nullability");
+        if(shape==2)check(output[0]->name()=="k" && output[0]->expr_id()!=output[1]->expr_id(),
+            "misleading labels and repeated public values preserve independent output identities");
+        const auto source=expanded->child()->output();
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq(input));
+        for(size_t i=0;i<sort->order().size();++i) {
+            const auto reference=planning_cast<const c::AttributeReference>(sort->order()[i]->child());
+            const auto expected=i==1?(shape==0?input[0]:source[1]):(shape==3?input[0]:source[0]);
+            check(reference && reference->expr_id()==expected->expr_id() &&
+                sort->order()[i]->native_binding() && sort->order()[i]->binding_matches_input(),
+                "mixed hidden/visible keys bind to actual expanded slots, never output labels");
+            check(sort->order()[i]->direction().is_ascending()==(i==1?descending:!descending) &&
+                sort->order()[i]->null_ordering().is_nulls_first()==(i==1?!nulls_first:nulls_first),
+                "each hidden and visible key retains independent direction and NULL order");
+            (void)compiler.compile_order(*sort->order()[i]);
+        }
+        validate_native_optimizer_read_plan(connection,result,c::OptimizerReadPhase::Before);
+        for(uint64_t skip:{uint64_t{0},uint64_t{3}}) {
+            auto limited=query;auto &slice=limited.native_blocks[0];slice.has_slice=true;slice.limit=2;slice.offset=skip;
+            const auto global=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,limited));
+            const auto local=global?planning_cast<const c::LocalLimit>(global->child()):execution::PlanningBorrow<const c::LocalLimit>{};
+            const auto offset=local?planning_cast<const c::Offset>(local->child()):execution::PlanningBorrow<const c::Offset>{};
+            const auto visible=local?planning_cast<const c::Project>(offset?offset->child():local->child()):execution::PlanningBorrow<const c::Project>{};
+            check(global && local && bool(offset)==bool(skip) && visible &&
+                planning_cast<const c::Sort>(visible->child()) && visible->output().size()==output.size(),
+                "hidden LIMIT/OFFSET retains original Limit.apply above Project(Sort), with unchanged public width");
+            check(planning_cast<const c::Literal>(global->limit_expr())->value().GetValue<int32_t>()==2,
+                "hidden LIMIT retains count instead of eagerly adding OFFSET");
+            validate_native_optimizer_read_plan(connection,global,c::OptimizerReadPhase::Before);
+            slice.limit=0;rejects([&]{build_catalyst_query(connection,limited);},"positive LIMIT");
+            slice.limit.reset();rejects([&]{build_catalyst_query(connection,limited);},"positive LIMIT");
+            slice.limit=uint64_t(std::numeric_limits<int32_t>::max());slice.offset=1;
+            rejects([&]{build_catalyst_query(connection,limited);},"INTEGER bounds");
+        }
+        auto foreign=query;auto unknown=std::make_shared<BoundExpression>(*key);unknown->column_id=999;
+        foreign.native_blocks[0].order={{unknown,false,false}};
+        rejects([&]{build_catalyst_query(connection,foreign);},"column");
+        auto complex=query;complex.native_blocks[0].order={{arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),false,false}};
+        rejects([&]{build_catalyst_query(connection,complex);},"direct projected attribute");
+    }
 }
 void joins(d::Connection &connection) {
     const Schema schema{{17,"k",{TypeKind::BigInt},false},{29,"v",{TypeKind::BigInt},false}};
@@ -719,6 +794,6 @@ void source_free(d::Connection &connection) {
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {prepared_fixed_projection_closure(connection);scan_filter_project(connection);terminal_clauses(connection);joins(connection);aggregates(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);source_free(connection); }); read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+    try { d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {prepared_fixed_projection_closure(connection);scan_filter_project(connection);terminal_clauses(connection);hidden_terminal_order(connection);joins(connection);aggregates(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);source_free(connection); }); read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

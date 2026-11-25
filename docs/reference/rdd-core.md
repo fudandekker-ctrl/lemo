@@ -547,9 +547,11 @@ Single保存一个原 `CoalescedPartitionSpec(0,1)`、index 0的真实分区，�
 
 HashContract绑定实际DuckDB引擎版本、`duckdb_hash`、`unsigned_hash_modulo`、有序键类型和逐键comparison事实。[NativeHashContract](../../include/lemo/native_planning/hash_contract.hpp)由原生规划层构造和比较，复用原native physical builder的同一[comparison实现](../../src/native_planning/physical_builder_common.cpp)；Task适配只绑定键，CLI才导出只读physical描述，未复制类型/比较policy或建立family registry。Hash键绑定由EP映射为实际sealed storage field IDs，保序且保留重复；map输出及reader全map/bucket域继续交原Worker Shuffle批路由和原Stage输出权威。固定Spark `partitioning.scala:271–321,693–731`、`ShuffleExchangeExec.scala:343–346`与`EnsureRequirements.scala`兼容/重分区规则是键语义、原PartitionIdPassthrough和两侧兼容的依据；数值hash采用上述native family，不要求逐值等于Spark Murmur3。
 
+当前 Hash backend 还接纳 Range、LocalTable 及其实际窄链、Union、Coalesce 和有合法投影键的 OneRow 计算输出；按真实父依赖、布局及键重新绑定，不依来源族猜测可用性。零行/零分区保持完整 reducer 域；零业务列没有合法直接 Hash 键，仍拒绝。新增 Range/LocalTable 空与非空、Alias 和重复键断言仅已写入测试源码，未编译、未运行。
+
 原Spark的HashShuffleSpec/EnsureRequirements隐含统一hash实现。现封闭native profile仅接已资格的native Hash与不发布外来Hash属性的固定源，故统一family可由实际输入边界及RDD→EP proof证明；这不授权任意来源的Hash属性兼容。以后接混合family、source partition属性或partition reuse时，必须把family/键比较身份带入EnsureRequirements之前的兼容证明，不能只在writer附标记或根据相同键数/桶数认定可复用。
 
-`get_preferred_locations`缺真实MapOutputTracker时明确拒绝；Shuffle边界的本地 `RDD.compute`同样明确要求实际local Shuffle IO，当前不安装。声明对象不维护Attempt、选中输出、位置或runtime布局；实际发布、读取、重试与清理仍沿原Stage/Task/Shuffle权威。[生产显式Spark规划入口](../../src/cli/cluster.cpp)已安装声明host：push=false、`NoExternalDriverRegistration{}`、可选cleaner为空；实际IO仍交原Worker，未安装本地RDD Shuffle IO或外部driver。现PG实证仍为窄读；普通Hash实现不代表生产宽域闭合；PG宽域、RoundRobin、复杂键表达式、其它partition spec、混family/source partition reuse、宽域恢复、AQE、source-free零分区及完整Session仍缺。
+`get_preferred_locations`缺真实MapOutputTracker时明确拒绝；Shuffle边界的本地 `RDD.compute`同样明确要求实际local Shuffle IO，当前不安装。声明对象不维护Attempt、选中输出、位置或runtime布局；实际发布、读取、重试与清理仍沿原Stage/Task/Shuffle权威。[生产显式Spark规划入口](../../src/cli/cluster.cpp)已安装声明host：push=false、`NoExternalDriverRegistration{}`、可选cleaner为空；实际IO仍交原Worker，未安装本地RDD Shuffle IO或外部driver。现PG实证仍为窄读；普通Hash实现不代表生产宽域闭合；PG宽域、RoundRobin、复杂键表达式、其它partition spec、混family/source partition reuse、宽域恢复、AQE及完整Session仍缺。
 
 Single/Gather历史增量的日常构建完成；11项集中检查对应10项通过，剩余旧Scan缺backend错误文字断言修正后单项补验通过。新单测证明typed宽依赖/handle/spec/封存Schema和未安装IO的明确拒绝；真实双Worker测试证明3map→1reducer、NULL/重复输出、独立DuckDB结果及EP重放。它不证明Hash、AQE或生产宽域已闭合；58fba90f固定快照独立静态审查未发现可操作问题；未重跑测试，多Gather链仅静态核查。
 
@@ -623,7 +625,7 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 <a id="native-limit-rdd"></a>
 ## BaseLimit 的真实窄依赖
 
-原`BaseLimitExec.do_execute`消费真实child.execute并交typed limit backend，`NativeNarrowRDD`保OneToOne依赖和实际分片对象；RDD不逐行take/drop。`NativeLimitBinding`保存actual PP、Local/Global角色、原upper bound/offset、共享`native_limit_bounds`规范化的count/skip、actual parent input layout和原child ordering。Global同时要求原AllTuples与真实parent RDD恰一分区，既可接受原EnsureRequirements Single Shuffle，也可接受已有实际Single，不自行增加Exchange或按任务数猜分布。LocalLimit 的零 bound 保留原 parent partition 域；默认 EliminateLimits 选择的空 LocalTableScan、CollectLimit 的独立空分区分支及真实零 map 执行统一见[零域合同](spark-plan.md#source-free-zero-partition-boundary)。公开零列结果仍保持拒绝。
+原`BaseLimitExec.do_execute`消费真实child.execute并交typed limit backend，`NativeNarrowRDD`保OneToOne依赖和实际分片对象；RDD不逐行take/drop。`NativeLimitBinding`保存actual PP、Local/Global角色、原upper bound/offset、共享`native_limit_bounds`规范化的count/skip、actual parent input layout和原child ordering。Global同时要求原AllTuples与真实parent RDD恰一分区，既可接受原EnsureRequirements Single Shuffle，也可接受已有实际Single，不自行增加Exchange或按任务数猜分布。LocalLimit 的零 bound 保留原 parent partition 域；默认 EliminateLimits 选择的空 LocalTableScan、CollectLimit 的独立空分区分支及真实零 map 执行统一见[零域合同](spark-plan.md#source-free-zero-partition-boundary)。内部零业务列 Limit 沿真实 owner/layout 与私有行数载体保持行数；公开零列结果仍保持拒绝。
 
 固定Spark 4.0.1 `limit.scala:199–201,244–268` 的mapPartitions take/slice/drop是依据：Global的limit字段是slice的until，count为`max(upper-offset,0)`；offset-only为无限count。Task仍调用原`compile_native_limit`交DuckDB LogicalLimit，不额外减offset或引入C++行计算。固定`InsertSortForLimitAndOffsetSuite:91–125`的中间LIMIT/OFFSET顺序合同由原准备链承接；排序事实与比较资格仍归实际Sort证书。
 
@@ -644,7 +646,7 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 原生适配差异：Spark 的 ParallelCollectionPartition 携带该片集合，并由 ResultTask 调用 `rdd.iterator(partition,context)`；本项目保留有界 native-owned 集合的完整序列化快照作为共享计算定义，Worker 恢复后用 DuckDB ColumnDataCollection 的 Scan/Slice/Copy 仅选择当前片供执行。这里传递原生集合快照和分片索引，不移植 JVM 闭包/UnsafeRow 或自建逐行 serde；不宣称与 Spark 的数据传输成本相同。既有单片格式保持不变，多片使用 [format68/Task84](protocols/task.md#parallel-collection-partition)。单机计算、集合分配及 Task 清理仍归 DuckDB/既有 NativeTaskIterator；无外部 Source、伪文件或 input lease。
 
-非空 LocalTableScan 的 P/F 接入见[分片 evaluator](#native-partition-input-pipeline)，LocalLimit/CollectLimit 见 [LIMIT 链路](#native-partition-input-limit)，TakeOrdered 见 [TopK 链路](#native-partition-topk)；片内 Sort 见[分片内排序](#native-partition-local-sort)；聚合、全局 Sort、Hash Shuffle、Union 组合及 PG ingress 沿原有资格限制；Single Exchange 见[非终端 LIMIT](#native-partition-global-limit)。空集合及其组合见[零域合同](spark-plan.md#source-free-zero-partition-boundary)，OneRow 独立接入见[OneRow 合同](spark-plan.md#one-row-native-input)。保留原生集合的 10000 cell、payload 和 Task 域容量限制，分片数不受 native_variants 的 128 个变体限制。
+非空 LocalTableScan 的 P/F 接入见[分片 evaluator](#native-partition-input-pipeline)，LocalLimit/CollectLimit 见 [LIMIT 链路](#native-partition-input-limit)，TakeOrdered 见 [TopK 链路](#native-partition-topk)；片内 Sort 见[分片内排序](#native-partition-local-sort)；普通全局 Sort 见[Range Shuffle 链路](#native-ordinary-global-sort)；聚合及 PG ingress 沿原有资格限制；Hash Shuffle 与 Union/Coalesce 组合的当前源码边界见各自章节；Single Exchange 见[非终端 LIMIT](#native-partition-global-limit)。空集合及其组合见[零域合同](spark-plan.md#source-free-zero-partition-boundary)，OneRow 独立接入见[OneRow 合同](spark-plan.md#one-row-native-input)。保留原生集合的 10000 cell、payload 和 Task 域容量限制，分片数不受 native_variants 的 128 个变体限制。
 
 源码依据实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 LocalTableScanExec.scala:54–69、ParallelCollectionRDD.scala:96–127、DAGScheduler.scala:1654–1718、ResultTask.scala:78–93，及 ParallelCollectionSplitSuite 的等分、非等分、单元素分片和非法分片数断言；DuckDB 2.0.0 的 ColumnDataCollection Scan/Append、LogicalColumnDataGet 和原生批次 Slice/Copy。采用分片公式、真实 Partition→Task 绑定和分片计算约束，不修改 Stage 定义或选中 Attempt 的唯一权威。
 
@@ -676,19 +678,42 @@ PP 继续采用原 Spark 定义：有行且单片为 Single，多片为 RangePar
 <a id="native-collect-limit-rdd"></a>
 ## CollectLimit 的真实内部 RDD
 
-2026-11-24 已集成并通过产品构建、聚焦验证及ca109cae固定快照独立静态审查，未发现可操作问题（reviewer未自行运行测试）。实际CollectLimitExec.do_execute将同一实际节点及child.execute交backend；首域为非空partition/非零业务、真实fixed-source unary链，upper>0且0≤offset≤upper，或upper=-1且offset>0。Single parent直接Final；多个parent partitions的正upper先每part Candidate.take(upper)→原ConstantPartitioner/NativeBatchShuffleDependency/NativeShuffleHandle的Single Shuffle→Final；offset-only跳过Candidate。Final count=upper-offset/skip=offset，不第二次加offset。保原SpecialLimits/ReturnAnswer选择、上界和sentinel，不合成LocalLimit/GlobalLimit/ShuffleExchange PP。
+2026-11-24 已集成并通过产品构建、聚焦验证及ca109cae固定快照独立静态审查，未发现可操作问题（reviewer未自行运行测试）。实际CollectLimitExec.do_execute将同一实际节点及child.execute交backend；此前已验证首域为非空partition/非零业务、真实fixed-source unary链，upper>0且0≤offset≤upper，或upper=-1且offset>0；当前扩展范围及未运行状态见下文。Single parent直接Final；多个parent partitions的正upper先每part Candidate.take(upper)→原ConstantPartitioner/NativeBatchShuffleDependency/NativeShuffleHandle的Single Shuffle→Final；offset-only跳过Candidate。Final count=max(upper-offset,0)/skip=offset，不第二次加offset。保原SpecialLimits/ReturnAnswer选择、上界和sentinel，不合成LocalLimit/GlobalLimit/ShuffleExchange PP。
+
+当前 CollectLimit 的父输入不再按固定源族白名单猜测，改核实际同查询计算、child 身份和完整输出布局。零业务列使用显式 `business_to_storage` 投影，载体不作为业务值读取。新增的源码范围未编译、未运行，历史报告仅覆盖此前首域。
 
 NativeCollectLimitBinding封存actual Collect、Candidate/Final角色、真实parent output layout及规范bounds。每个实际phase RDD通过独立编译分支消费真实parent计算输出；actual Collect.child表示原输入槽，内部parent可能是actual Collect来源的Shuffle，必须由typed phase/origin证明对应，不能递归原PP child或凭同schema替代parent。其它RDD的原physical-child对应规则不放宽。每phase的NativeRDDOutputLayout及borrowed native row-domain proof归实际phase owner，输出业务ExprId/ordinal保持。
 
 EP Candidate用现SliceSpec LocalCandidate/PerPartition及39/40；Final消费真正Complete Single并用原完整Single codec。内部Shuffle有独立受检collect_origin，普通Exchange来源仍执行原强校验；没有新增公共codec/Stage kind、输出选择或Attempt权威，也不提前停止未完成maps。单source的实际P/F/Sort输出仍作为原native计算融合，Collect自身output ordering保持源空，不虚构新的Sort事实。
 
-固定Spark4.0.1 29434ea `limit.scala:48–113`、`SparkStrategies.scala:85–137`、`ShuffleExchangeExec.scala:334–369`与`ShuffledRowRDD.scala`为实际核读依据。源0partition/limit0返回一个partition的空RDD，与普通emptyRDD0part分义；该分支现见[零域合同](spark-plan.md#source-free-zero-partition-boundary)。多slice Local/Range、Aggregate/Join父域、offset>upper、Tail、driver executeCollect及完整恢复按原owner后继处理；TopK独立首域见[对应实现](#native-take-ordered-rdd)，不扩大Collect父域；真实非零partition输入在offset超过实际行数时应产生零行，不混淆为零partition来源。缺省optimizer可能将equal-bound空slice消除成未接的空叶子，直接phase资格不代表该默认Session形状已贯通。
+固定Spark4.0.1 29434ea `limit.scala:48–113`、`SparkStrategies.scala:85–137`、`ShuffleExchangeExec.scala:334–369`与`ShuffledRowRDD.scala`为实际核读依据。源0partition/limit0返回一个partition的空RDD，与普通emptyRDD0part分义；该分支现见[零域合同](spark-plan.md#source-free-zero-partition-boundary)。当前绑定按实际同查询计算父与其 layout 认证，接纳已支持 RDD 的组合；upper=0 或 offset≥非负 upper 返回一个空分区，负 offset 明确拒绝。OneRow/零业务列也使用同一行域认证。这些扩展未编译、未运行；driver executeCollect及完整恢复仍按原owner后继处理；TopK独立首域见[对应实现](#native-take-ordered-rdd)，不扩大Collect父域；真实非零partition输入在offset超过实际行数时应产生零行，不混淆为零partition来源。缺省optimizer可能将equal-bound空slice消除成未接的空叶子，直接phase资格不代表该默认Session形状已贯通。
+
+固定单来源隐藏键LIMIT/OFFSET的新增接线同时覆盖TopK及普通Sort回退。TopK仍复用原Candidate完整child输出→Single Shuffle→Final排序/截取/投影。回退保留普通Sort的采样、Range Shuffle和每片DuckDB Order，Collect复用main的通用原生RDD组合资格，验证实际同查询parent与layout；Sort binding、Range binding/handle及完整键顺序仍由原Sort/Shuffle所有者重证，不另加会阻断其它已支持组合的固定来源白名单。该NativeQuery入口仍限单固定来源、直接列和原计数范围，通用Collect的其它父域归前述组合owner。多个实际Range分区沿原Collect Candidate→内部Single Shuffle→Final；缩为一个实际桶或单来源片时直接Final。公开列中即使已无排序键，也不凭Schema或Single属性推断全局顺序。
+
+顺序交接采用原选中输出的map/task索引序列：Shared Shuffle metadata按bucket/map顺序展开、Worker按原blocks及multipart顺序生成输入位置，不按完成或下载到达顺序排列。原生扫描上P/F/Sort→LogicalLimit在提交至DuckDB前，以现有查询局部RAII将preserve_insertion_order设为true，并在成功、异常、取消后恢复原显式值或继承状态，不改共享数据库。固定DuckDB v2.0.0 `plan_limit.cpp:126–175`、`plan_insert.cpp:15–69`实际核读：保序时选择batch-index Limit或无batch-index的非并行StreamingLimit；本代理Source未声明batch-index，故沿原生非并行截取保留输入迭代序。单尾Shuffle sink Union可透明经过；没有显式保序要求的真实多分支Union仍保留原bag collector适配。main已有经过计算定义认证的Tail/ordered-concatenation `preserve_input_order` 标记优先级更高，不能被此扫描识别或bag适配覆盖；相关能力仍归原owner。不发布基于已删除列的排序属性，也不增加行级codec、执行阶段种类或Task字段。额外成本包括普通回退本来的采样/Range Shuffle、Collect的既有Single Shuffle，以及原生保序LIMIT的并行度约束；未测性能。
+
+上游固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的 `SparkStrategies.scala:85–137`、`limit.scala:48–113,347–384`、`SparkPlan.scala:506–574`已实际核读：终端executeCollect沿executeTake按分区索引消费并drop offset，RDD doExecute沿候选/Single Shuffle/最终slice。C++保留现有Worker执行Collect阶段，完整执行必要maps，保住同一有序前缀；未移植driver数组或executeTake按轮次少读分区的性能策略。对应 `PlannerSuite.scala:203–262` 包含hidden value/order key和阈值/limit+offset跨阈值两例，`TakeOrderedAndProjectSuite.scala:63–96`比较完整排序及最终丢键，已读未运行。
+
+新增测试源码覆盖真实NativeQuery的TopK/相等阈值/阈值0回退，单/多分片、可见/隐藏混排与重复公开值、ASC/DESC/NULL、全过滤/空文件、原计划重放及关闭可选准备；期望由独立DuckDB ORDER BY/LIMIT/OFFSET产生。executor源码场景另以两个多行组文件跨文件截取，核局部设置、其它连接不变及成功/错误/取消后的恢复。**本增量未编译、未运行测试；上述为源码覆盖，无新增PG或Worker运行报告。** 前述2026-11-24运行证据不覆盖Range Sort父域及本次保序设置适配。
 
 网络覆盖21个默认Session场景加同EP重放一次，共22次执行/43个selected Tasks：single的14场景各真实1Stage/1Task，multi的7场景各真实2Stage/3map+1reducer，重放首个single。含两种Limit/Offset次序、offset-only及超过实际行数、重复公开标签、NULL/重复行、optional rules关闭，Session/runtime/fixed-source owner释放后再执行。有序single核独立DuckDB精确slice行袋，不宣称Collect新增公开ordering；unordered核计数及输入袋包含。首11项其余9项有效证据复用，未重跑最终11项全量，也未新增取消/输出丢失/恢复运行实证。旧root Collect拒绝由本独立网络正例接替，旧Shuffle生命周期测试增验强证明持有期间存活、释放全部layout后dependency/handle无环。
 
 
+<a id="native-collect-tail-rdd"></a>
+## CollectTail 的候选与最终取尾
+
+`CollectTailExec::do_execute` 经 typed backend 构造实际 Tail RDD。bound=0 或原父零分区时返回独立单空分区；实际单分区直接 Final，多个父分区先逐分区 Candidate.takeRight(N)，经现有 Single Shuffle，再 Final.takeRight(N)。内部 origin、同查询父身份、输入存储布局、完整 map 域和真实 Single 输出分别校验；不把普通 Limit、倒序业务键排序或结果服务裁剪当作 Tail。
+
+局部取尾由 DuckDB 原生输入序号、TopN 和 Order 组成，保留最后 N 行后按原输入序号恢复顺序，再移除内部序号。业务值、NULL、重复及零业务列的私有行数载体保持原样；没有 C++ 行缓冲或第二套窗口内核。顺序敏感设置只作用于当前 Task 连接并恢复原值。Single Shuffle 仍按已有受检 map/分区顺序读取，候选与 Final 各自保持其输入的迭代次序。
+
+公共执行定义使用 `SliceSpec::from_end` 明确区分 takeRight；原生片段为 [format88 / Task98](protocols/task.md#native-collect-tail)，封装受检单输入及完整相位。普通 generic slice lowering 对未绑定 Tail 明确拒绝，旧 Worker 通过最低 Task 版本拒绝，不静默按普通 Limit 执行。通用 Coalesce 的同 Task 多父输入由既有 Region 的 V4 / Task99 组合，版本与分片证明见协议 owner。
+
+采用固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `limit.scala::CollectTailExec` 分区 takeRight、Single、最终 takeRight 机制；本地计算适配固定 DuckDB 2.0.0 的原生窗口及 TopN/Order，不迁入 JVM iterator。当前新增实现与测试源码尚未编译或运行；driver executeTail、完整取消恢复及真实跨 Worker 顺序仍无本轮运行证据。
+
 <a id="native-take-ordered-rdd"></a>
 ## TakeOrderedAndProject 的真实候选与最终投影
+
+当前源码扩展到非负 upper/offset、upper=0、offset≥upper、零分区、零输出投影及已认证计算父。空排序键沿同一 Candidate/Single/Final 选择原生 Limit，Final 在切片后求值 project；非空排序仍限已资格的实际 AttributeReference，不扩展复杂排序表达式。TopK Final 后的已绑定 BaseLimit/Sort 保留实际排序边界；新增测试断言尚未编译或运行。
 
 2026-11-24 已验证的TopK首域通过最终产品构建及最终网络补验，**bb60c433独立固定快照审查未发现可操作问题**；只证明下述限定首域，不构成完整TopK/生产会话已贯通的声明。实际TakeOrderedAndProjectExec.do_execute消费真实child.execute，并将同一actual PP交typed backend；首域为非零partition/非零业务的fixed-source unary链，upper>0且0≤offset<upper，排序键须是经原native binder资格核验的直接AttributeReference。该历史首域未覆盖 LocalTable/Range/零 partition；其当前代码增量与未运行验收状态见[分片来源 TopK](#native-partition-topk)。Collect/Aggregate/Join父域、复杂排序键、零upper/offset≥upper及AQE仍未开放。本C++批证据不含PG；后继[PG terminal限定接入](catalyst-catalog.md#pg-terminal-到现有-topkcollectlimit-执行链)另有正式入口证据。原SpecialLimits六形状、严格阈值和Collect fallback保持。actual Final上方Project/Filter的计算交接已接入并通过限定构建/运行，0eab9ebc完整7文件独立固定快照审查未发现可操作问题，见[Final消费者](#native-topk-final-consumers)；其它上方算子仍未开放。
 
@@ -730,7 +755,9 @@ unit在同一Compile连接先恢复TopK port1 `__native_take_ordered_computed_in
 <a id="native-union-rdd"></a>
 ### ordinary Union 的真实分支 RDD 与 EP 交接
 
-当前源码已接入 actual UnionExec→NativeUnionRDD→既有 UnionAll BranchProjection/Concatenate→原 TaskVariants/Worker 的限定路径，**产品构建及限定运行通过，98a31c3d修订快照独立静态复审未发现可操作问题**。首域为根 Union、2..128 个实际 fixed-source 或 deterministic Project/Filter 分支、每父实际分区数为正、无 partitioner、非零业务输出及按位置精确对齐的 native 类型；PP 仍为 UnknownPartitioning/空 ordering，不从实际分区和推造物理分布保证。原根Union首批不含上方消费者；后继确定性P/F已接入且限定运行通过，见[消费者合同](#native-union-consumers)。嵌套Union、其它父族和非P/F消费者仍不在该限定域。
+限定单键 GroupingSets COUNT 的 grouped/global 双分支复用既有 Aggregate 与 Union RDD，准入和未运行范围见[入口 owner](spark-plan.md#native-count-grouping-sets)。
+
+当前源码已接入 actual UnionExec→NativeUnionRDD→既有 UnionAll BranchProjection/Concatenate→原 TaskVariants/Worker 的限定路径，**产品构建及限定运行通过，98a31c3d修订快照独立静态复审未发现可操作问题**。此前已验证首域为根 Union、2..128 个实际 fixed-source 或 deterministic Project/Filter 分支、每父实际分区数为正、无 partitioner、非零业务输出及按位置精确对齐的 native 类型；PP 仍为 UnknownPartitioning/空 ordering，不从实际分区和推造物理分布保证。原根Union首批不含上方消费者；后继确定性P/F已接入且限定运行通过，见[消费者合同](#native-union-consumers)。该历史验证不覆盖当前新增的嵌套 Union、Range/LocalTable/OneRow/Empty、Coalesce 和零业务列组合；新增组合按真实父 occurrence 和 positional layout 认证，尚未编译或运行。
 
 [NativeUnionRDD](../../include/lemo/spark_task/native_rdd.hpp)由真实 backend 签发并保存 actual PP/parent/services/Context。每个分支 occurrence 独立拥有 RangeDependency，实际输出分区按分支次序拼接，NativeUnionRDDPartition 保存全局 index、parent_index 和原 const parent partition；相同父指针的重复 occurrence 不去重。validate 重证父身份、精确布局、真实窄依赖、RangeDependency 范围及分区指针/位置；preferred locations 委托原父分区。普通 UnionRDD 与同分区域逐分区合并的 UnionLocal 不混用。
 
@@ -738,7 +765,7 @@ unit在同一Compile连接先恢复TopK port1 `__native_take_ordered_computed_in
 
 Spark 输出的首侧 ExprId 不等于跨分支物理值身份。EP 为每个 Union 输出 ordinal 分配 fresh ValueId，即使首侧同一 ExprId 出现两次。普通输出继承只依据当前 producer 的列与真实表达式来源：P/F 的实际投影链、TopK Final 的 actual project_list、Aggregate 的 typed grouping/result，而非全局 ExprId→ValueId 猜测。计算输出 fresh per ordinal；Alias 以输入域同 ExprId 遮蔽另一属性或计算表达式时明确拒绝，避免同时错误认证原 PP 的 hash/order 事实。类型、nullable 与比较/角色仍精确核验；Union 原 merge_child_outputs 保持首侧 metadata/ExprId/qualifier 与 nullable OR，标量对齐扩展留原类型 owner。
 
-**保留差异：** Spark UnionRDD.compute 把原 TaskContext 传给 parent.iterator；本项目 Source compute 原保护要求 TaskContext.partition_id 等于父分区 index，而 Union 全局编号可与父编号不同。当前 direct Union.compute 明确拒绝，保留 Source guard，不通过 TLS、新 Context 或改写父身份绕过；实际数据执行交给 EP/Worker。Union 的 columnar 入口沿原孩子 execute_columnar 委托，当前 BatchScan child 仍明确拒绝，不能称 columnar 已通。Worker Task 的 partition_id 亦未完成任意上下文相关表达式适配，故分支 P/F 限定 deterministic。零分区过滤/全零输出、PartitionerAwareUnionRDD、并行 partition listing、clearDependencies 完整父释放、非确定表达式及取消/恢复/AQE仍为后继项；零行且正分区域不等于零分区。
+**保留差异：** Spark UnionRDD.compute 把原 TaskContext 传给 parent.iterator；本项目 Source compute 原保护要求 TaskContext.partition_id 等于父分区 index，而 Union 全局编号可与父编号不同。当前 direct Union.compute 明确拒绝，保留 Source guard，不通过 TLS、新 Context 或改写父身份绕过；实际数据执行交给 EP/Worker。Union 的 columnar 入口沿原孩子 execute_columnar 委托，当前 BatchScan child 仍明确拒绝，不能称 columnar 已通。Worker Task 的 partition_id 不按 Union 全局索引替换父分片身份；普通已认证父计算由实际分区定义消费，上方 P/F 的确定性准入仍按消费者合同。零分区父保留真实 occurrence 元信息且贡献零个输出分区，全零父形成零分区域；PartitionerAwareUnionRDD、并行 partition listing、clearDependencies 完整父释放、未认证的上下文敏感表达式及取消/恢复/AQE仍为后继项；零行且正分区域不等于零分区。
 
 固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实际依据为 UnionRDD.scala:1–118、basicPhysicalOperators.scala:686–715、RDDSuite.scala:130–209；采用 occurrence/RangeDependency/位置委托及未持久化父求值语义，未运行 JVM suites。
 
@@ -771,39 +798,30 @@ LP/PP profile保相同确定性P/F root资格；优化前透明SubqueryAlias保�
 <a id="native-coalesced-rdd"></a>
 ### narrow Coalesce 的真实分组与固定输入交接
 
-actual CoalesceExec→NativeCoalescedRDD→EP/Worker 的根节点首域已接入正式源码，**产品构建、限定聚焦运行与独立复审完成**。该已验证首域为实际根、正父分区域、无 preferred locations 的 fixed Source 或 deterministic Project/Filter 链、非零业务输出。后继上方确定性P/F已有独立限定验证，见[消费者资格](#native-coalesced-consumers)，根节点首批证据不替代该组合；其它父族及非P/F上方消费者仍未开放。分区敏感的 Sort/Limit/Aggregate/Join/Shuffle/Union、非确定表达式和零 partition 明确保留后继边界，不能因同为窄依赖而整体接纳。
+当前源码沿 actual CoalesceExec→NativeCoalescedRDD→EP/Worker 接纳已认证的实际父计算输出，包括固定 Source、Range、LocalTable、OneRow/Empty、Union、已绑定的局部 Limit/Sort、Shuffle 以及嵌套 Coalesce。父节点、逐位置 business/storage layout、同 services/context、真实分区及 NarrowDependency 都重新校验；可接纳某个父族不表示该父族全部算子、类型或 AQE 已完成。本轮新增组合、零分区和零业务列仅写入源码与断言，**未编译、未运行测试**。原固定 Source/确定性 P/F 首域曾完成产品构建、限定运行与独立复审，历史证据不覆盖本轮扩展。
 
-采用固定 Spark CoalescedRDD 的真实多父窄依赖：设请求为 R、实际父分区数为 N，实际输出 K=min(R,N)，无 locality 的组 i 保存父区间 [floor(i*N/K),floor((i+1)*N/K)) 的真实 Partition 指针及 indices；一个自定义 NarrowDependency 的 get_parents(i) 返回整组实际父 indices。请求大于 N 不扩宽实际域。CoalesceExec 的 PP 声明仍依请求 R：R=1 为 Single，其他为 Unknown(R)，不将 PP 请求计数改写成实际 K，不继承排序。PartitionCoalescer 是可替换的纯分组策略，实际 parent/group/dependency 校验与策略分开；locality/custom 策略的具体资格不借本次 no-locality 域宣称已迁。
+采用固定 Spark CoalescedRDD 的真实多父窄依赖：请求 R>0、实际父分区数 N>0 时，实际输出 K=min(R,N)，无 locality 的组 i 保存父区间 [floor(i*N/K),floor((i+1)*N/K)) 的真实 Partition 指针及 indices，get_parents(i) 返回整组 indices。N=0 且 R=1 时生成一空分区及空父索引组，对应 Spark CoalesceExec.EmptyRDDWithPartitions；N=0 且 R>1 时保持零分区。PP 仍依请求 R：R=1 为 Single，其它为 Unknown(R)，不以实际 K 改写请求，也不继承排序。策略分组与完整覆盖、无重漏、指针身份校验分开；请求大于 N 不制造数据分区。
 
-EP 先用既有 source_splits 校验完整原始固定 source domain，再按 actual groups 逐一核父指针、indices 与覆盖无重漏，按原父次序拼接其已有 slices；重复文件与 range occurrence 不去重，不重新发现或 split 来源，不复制数据。真实父 P/F 仅因逐行且 deterministic 才可在同一 Task 的合并输入上执行。原 Source/PartitionLocal 请求和多 slice 固定输入接口保持，实际输出 Task 数为 K；不为多父映射新增 Shuffle、物化 Stage、通用 serde、协议或状态权威，也不放松 generic region selector 的 many-to-one 保护。局部计算仍由 DuckDB 承担。
+固定 Source 及确定性 P/F 保留原路径：先由 source_splits 校验完整固定输入，再按 actual groups 拼接已有 slices，重复 URI/range occurrence 不去重、不重新发现或 split 来源。在同一 Task 的合并输入执行这些逐行表达式，不复制数据或引入中间物化。实际 Coalesce child 的 Scan/P/F 树由专用 compiler 编译，输出 layout 与 native row-domain proof 属于真实 Coalesce owner。
 
-专用 native compiler 编译实际 Coalesce child 的真实 P/F→Scan 树，输出布局仍属于 actual Coalesce RDD，并独立交付 native output/row-domain proof；不能把父布局 owner 冒作本节点，也不构造假 PP 或额外 identity computation。实际 query/services/context、完整位置 schema、父分区与 dependency 均须在原 backend/编译/EP 接缝重证。
+其他父计算保留各原分片的计算边界。EP 的 identity 消费端口按组保存多个真实 parent partition 输入，父片段依原分片配方执行，再用 DuckDB 原生 UNION ALL 合成组输入；LocalLimit 仍先在每个原分片计算，不能移到合并输入上。多父融合及节点原分片索引由[Region V4 / Task99 合同](protocols/task.md#native-many-to-one-region)统一维护；不增加 Shuffle、中间落盘或第二份输出/状态权威。父已有的 Shuffle 仍是原有物化边界。零业务列通过认证 layout 显式恢复空 business 投影，再由原生行域 proof 保留 cardinality carrier，不能把存储列当公开业务列。
 
-**保留差异：** Spark CoalescedRDD.compute 将同一输出 TaskContext 委托给多父 iterator，本项目 Source direct compute 原保护要求 context partition_id 与当前父 partition index 相等。当前仅走真实 EP/Worker，direct Coalesce.compute 明确不支持；不以 TLS、新 Context 或放松 Source guard 掩盖差异。零父分区且请求1时的 EmptyRDDWithPartitions 归既有零域待办；零行且正分区的输入不等于该零域。列式执行、locality、其它父/上方组合、完整 clearDependencies 释放、取消/故障/重试/恢复与 AQE 均未由本批闭合。
+**保留差异：** direct Coalesce.compute 继续拒绝，不放松 Source 的 TaskContext/父分区身份保护。Spark compute 将输出 TaskContext 委托给多个父 iterator；本项目 Region 节点的原分片索引用于固定原生输入配方，不代表已迁移任意 Spark TaskContext 相关表达式。默认仍采用无 locality 连续分组，locality 优先策略、完整 clearDependencies、columnar、取消/故障/重试/恢复及通用 AQE 组合未由本轮验证。父分区索引、请求容量和现有 lineage/task 预算保持检查，不以放开父族取消保护。
 
-固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的实际依据为 CoalescedRDD.scala:37–124/333–344/391–397、basicPhysicalOperators.scala:717–768、RDDSuite.scala:401–445；分别约束 actual group/dependency/委托、无 locality 分组、PP 请求计数与空父例外、降分区/不扩宽的行为。未运行 JVM suites。
+实际读取固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 CoalescedRDD.scala getPartitions/compute/getDependencies、无 locality 分组，basicPhysicalOperators.scala CoalesceExec/EmptyRDDWithPartitions，以及 RDDSuite.scala 的 coalesced RDDs 测试。采用分组、不扩宽、按父次序委托和零父 Single 语义；局部计算仍由固定 DuckDB 拥有，未运行 JVM suites。
 
-[真实RDD单元](../../tests/duckdb/native_coalesced_rdd_test.cpp)与[默认Session网络测试](../../tests/cli/native_coalesced_rdd_execution_test.cpp)已实际执行通过。网络走默认Session/Analyzer/Optimizer/Planner/准备→双Worker，7场景加首次EP重放共8执行/15selected：5→2 Source、5→1、2→5、5→2 P/F、5→1过滤空行、同文件5个真实rowgroup→2 P/F、包含同URI重复occurrence的5输入→3 P/F；核实际一Stage/K Tasks、owners释放与独立DuckDB完整袋。单元核10→1/2/3/10/20精确grouping/dependency及实际父指针、PP请求与实际域分义、schema/owner/services/TaskContext/foreign partition和重复策略输出、零业务/非确定/LocalLimit父拒绝。未据此声明零partition/locality/完整恢复已经实测。
-
-Optimizer新断言错误固定原SubqueryAlias qualifier，已按原FinishAnalysis消除资格调整为只忽略qualifier并严格保持其余属性；旧Gather负例错误拒绝新增Source/PF能力，改为仍不支持的Coalesce over Shuffle。两项聚焦补验全部通过，产品未因此改变；5ddbe30c完整21文件独立静态审查未发现可操作问题（未自行运行测试），8d2c3f85测试delta独立复审未发现产品/测试问题，同时指出本owner旧“未运行”段与新证据冲突；cc1f6f04五owner修订复审确认冲突关闭、未发现新增可操作问题（未自行运行测试），文档检查通过；未改变的13项执行检查按首轮范围复用，不声称最终整仓一次全绿。
-
+历史首域的[真实 RDD 单元](../../tests/duckdb/native_coalesced_rdd_test.cpp)及[默认 Session 双 Worker 测试](../../tests/cli/native_coalesced_rdd_execution_test.cpp)曾覆盖 Source 5→2/1、2→5、确定性 P/F、过滤空行、同文件 rowgroup 与重复 URI occurrence，核对一 Stage/K Tasks、owners 释放和独立 DuckDB 完整袋。原零业务列、非确定/LocalLimit 父拒绝断言已按新增计算边界更新，不能继续把旧拒绝用例当当前能力结论。5ddbe30c、8d2c3f85 与 cc1f6f04 的具名静态复审/文档补验只保留为历史基线；本轮扩展无运行报告。
 
 <a id="native-coalesced-consumers"></a>
-#### Coalesce 上方 Project/Filter 的完整区域资格
+#### Coalesce 上方消费者的完整区域资格
 
-当前实现已接入正式源码，**产品构建、限定聚焦运行和最终独立复审完成**；新增消费者实际证据单列于下，不以根Coalesce原证据替代。首域为真实 `P/F→Coalesce→P/F→Source`，Coalesce两侧P/F均须deterministic，保正实际分区域、无locality及非零公开业务输出；不能在该链中穿越Sort、Limit、Aggregate、Join、Union、第二个Coalesce或其它源族。Rand等非确定上方表达式明确拒绝，不借本批改变RDD/Task分区上下文语义。
+真实确定性 P/F 上方链继续由只读 `native_coalesced_input(const NativeBatchPlanningRDD &)` 核对实际节点、OneToOneDependency、同 services/context 及原分区对象。遇到 Limit/Sort 立即停止定位，让其保留独立实际 cutoff：绑定的 Local/GlobalLimit 或 Sort 可以消费 Coalesce 输出，但不得把分区敏感算子越过分组。非确定上方 P/F 仍明确拒绝，不能由父计算支持扩张其求值边界。
 
-资格由一个只读 `native_coalesced_input(const NativeBatchRDD &)` helper集中复用：沿真实上方NativeNarrowRDD检查actual Project/Filter、OneToOneDependency、同services/context和原分区对象，定位唯一实际Coalesced owner。它只暴露封闭资格，不接受任意cutoff/布局覆盖。专用whole-root compiler在**上方root自身clone树**内定位actual Coalesce cutoff及其中actual Scan指针，先编译Coalesce.child的真实P/F→Scan，再以该实际Coalesce cutoff绑定原生子树编译上方P/F；共用同一Binder/index域，最终layout/native output与row-domain proof归实际上方root。不能使用另一个clone的Scan指针或把父layout冒作root证明；generic NativeRDDRegionSelection继续拒绝grouped-source scope。
+固定 Source 路径在最终 root 自己的 clone 树内定位 Coalesce/Scan，先编 child 的确定性 P/F→Scan，再以真实 Coalesce cutoff 编上方 P/F，共用 Binder/index 域；generic selection 仍不能冒用 grouped-source scope。通用计算父路径则以实际 Coalesce 完整输出 layout 为 cutoff 编译上方 P/F，并沿原 native region 融合。重复 ExprId 的物理值按 ordinal 继承；上方 AttributeReference 仍沿 AttributeSeq 首匹配规则，不能凭同名或同 ExprId 合并位置。最终 layout/row-domain proof 属于实际消费者，不能把父 layout 冒作证明。
 
-EP在同一Source region保存嵌入的actual Coalesced owner，上下两侧仅记录实际P/F步骤并保持执行顺序；Coalesce.output等于child.output，因此原producer-local表达式来源可连续追踪，计算Alias fresh ValueId、直接Alias身份和Filter nullable refinement规则保持。原完整source domain校验与grouped source_splits复用嵌入owner，不把Coalesce或其父建成独立computation；保持一Stage/K Tasks、K=min(request,N)与PP请求数分义，不新增物化、Shuffle、codec、通用serde或状态权威。含Coalesce的direct compute链仍明确不支持，不放松Source guard。
+历史 `P/F→Coalesce→P/F→Source` 首域曾完成 17 场景、两次 EP 重放共 19 执行/32 selected 的限定运行，覆盖 Alias、重排、nullable refinement、多层 P/F 与过滤空行；1aacf2e9、6e5d4fac 为当时独立静态复审基线。这些证据不覆盖本轮通用父、零分区、零业务列、Limit/Sort 消费组合，本轮均未编译、未运行。PG ingress、columnar、完整释放/取消/恢复及通用 AQE 仍须各自验收。
 
-固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`实际读取basicPhysicalOperators.scala:42–111/218–253/717–768与CoalescedRDD.scala:98–108；采用上方P/F对实际Coalesce输出分区执行、Coalesce仅组合真实父分区的边界，局部计算仍复用原DuckDB P/F树与既有codec。未运行JVM suites。未作为构建或运行证据。
-
-现有单元及默认Session双Worker网络已扩展并通过：直接/计算/重复Alias、重排、nullable refinement、多层P/F及过滤空行，释放owners后执行并按独立DuckDB完整袋与一Stage/K selected核对。保原7加新10共17场景，加base与consumer两次EP重放共19执行/32selected已实际通过。为保留真实上方Filter，相关场景同时排除默认wrapper PushDownPredicates与后续Extract Python UDFs批次独立注册的PushPredicateThroughNonJoin；单关任一入口仍可能发生下推，Chain再排除CollapseProject/ColumnPruning；必要read proof、Planner准备和输出校验不关闭。零域/locality、其它父及上方算子、PG ingress、列式执行、完整释放/取消/恢复和AQE仍未由本增量闭合。
-
-保真实upperFilter/Chain及必要proof/preparations，产品未因这两次夹具修订改变；相邻未变十项执行检查按首轮范围复用，不声称最终整仓一次全绿。1aacf2e9全14文件独立固定快照审查未发现可操作问题（未自行运行测试）；6e5d4fac完整6文件fixture/文档delta独立复审未发现可操作问题，并只读核实实际报告终态（未自行运行测试）。CTest XML输出截断不作为逐行计数依据，17矩阵/两次重放/每轮selected强断言及实际通过共同支持19执行/32selected；原始报告与日志保留。
-
-原NativeRDD的静态Shuffle执行证据不代表AQE已启用；首个actual Origin/SQLConf/完整read-domain→原Coordinator候选安装的兼容实现与当前状态统一归[AQE owner](spark-aqe.md#native-rdd-read-coalesce)，已接入且限定运行通过，当前完整证据及复审状态归该owner；未打开完整QueryStage/LP重规划。后继[真实ShuffleQueryStage observer](spark-aqe.md#native-shuffle-query-stage-observer)已接入且限定验证通过：MapOutputStatistics为低层不可变metadata，实际selected snapshot与向量进入原数值内核；factory保留actual detached PP及input metadata直到末根释放，编译runtime沿既有clone边界先释放，不新增输出权威或LP回链。
+静态 Shuffle 执行证据不表示 AQE 已启用；已有 actual Origin/SQLConf/read-domain→Coordinator 安装以及后继 observer 的限定能力和历史证据统一归[AQE owner](spark-aqe.md#native-rdd-read-coalesce)与[ShuffleQueryStage observer](spark-aqe.md#native-shuffle-query-stage-observer)。本轮 Coalesce 组合不扩大它们的验收声明。
 
 <a id="native-window-rdd"></a>
 ### global Window 的真实 RDD 与原生 Task 交接
@@ -957,7 +975,7 @@ LocalTable/Range 的实际 P/F/LocalLimit 链可通过既有 SinglePartition Exc
 <a id="native-partition-topk"></a>
 ### LocalTable/Range 的 TakeOrderedAndProject
 
-LocalTable/Range 的实际 P/F/LocalLimit 链可接既有 TakeOrderedAndProjectExec。非空单分片直接执行最终 TopK、offset 和投影；多分片建立 Candidate→Single Shuffle→Final，Candidate 保留整个实际 child 布局和排序键，每片最多保留 limit 行，不应用最终 offset/投影，Final 在完整 Single 域再次取 TopK、丢弃 offset 后才投影。零父分片返回一个真实空分片，不建立多余 Shuffle 或源 Task。实际片内空结果仍保留源分片与 Task，不能按 Filter 的输出行数缩小域。保留现有正 limit、`0<=offset<limit`、已绑定直接属性排序键及非零业务输出资格；不把本增量外推为任意排序表达式、独立 Sort 或完整 Range Shuffle。优化器消除 LIMIT 0 的路径沿既有空域，未新增保留显式 TopK(0) 的执行支持。
+LocalTable/Range 的实际 P/F/LocalLimit 链可接既有 TakeOrderedAndProjectExec。非空单分片直接执行最终 TopK、offset 和投影；多分片建立 Candidate→Single Shuffle→Final，Candidate 保留整个实际 child 布局和排序键，每片最多保留 limit 行，不应用最终 offset/投影，Final 在完整 Single 域再次取 TopK、丢弃 offset 后才投影。零父分片返回一个真实空分片，不建立多余 Shuffle 或源 Task。实际片内空结果仍保留源分片与 Task，不能按 Filter 的输出行数缩小域。保留现有正 limit、`0<=offset<limit`、已绑定直接属性排序键及非零业务输出资格；不把本增量外推为任意排序表达式、独立 Sort 或完整 Range Shuffle。优化器消除 LIMIT 0 的路径沿既有空域，显式 TopK(0) 现沿独立单空分区分支接入；新增范围未编译或运行。
 
 实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala:TakeOrderedAndProjectExec.doExecute` 及 `PlannerSuite` 中 terminal limit→sort、limit→project→sort、TakeOrdered 出现在中间的断言，并核读 `TakeOrderedAndProjectSuite` 的零/单/多分片、保留/丢弃排序键投影对照 GlobalLimit/LocalLimit/Sort 的测试。采用实际分片、Candidate/Single Shuffle/Final、全局 offset 后投影和零输入分支。局部计算适配固定 DuckDB 2.0.0 的 `LogicalTopN`/`PhysicalTopN`（heap_size=limit+offset，扫描时跳过 offset），核读 `test/sql/topn/test_top_n.test` 的 ASC/DESC、offset 和少于 limit 行的断言。源码归档 checksum 沿[集合合同](#native-local-table-rdd)。本轮不移植 JVM UnsafeRow/迭代器或 executeCollect 的 Driver 路径，也不单独迁移 Spark 在 child ordering 已满足时以 take 代替局部排序的优化；仍用 DuckDB 原生 TopN 给出同样的排序/截取语义，不作性能等价声明。
 
@@ -968,13 +986,42 @@ LocalTable/Range 的实际 P/F/LocalLimit 链可接既有 TakeOrderedAndProjectE
 <a id="native-partition-local-sort"></a>
 ### LocalTable/Range 的分片内 SortExec
 
-LocalTable/Range 的实际 P/F 窄依赖可接 `SortExec(global=false)`，父 Partition 对象、数量和 OneToOneDependency 保持不变，每个 Task 先选自己的真实来源片，再执行 DuckDB LogicalOrder。升降序、NULL 顺序和多键次序沿实际 SortOrder 的 NativeSortBinding 重证；仅开放既有 direct scalar AttributeReference 排序键，不新增表达式或类型家族，不接收 Spark 的 testSpillFrequency 注入。零父域保持零 Task，原有空片和 Filter 后无行的片仍保留对应 Task。排序只保证片内，不改变 PP 输出分区、制造全局顺序或引入 Shuffle；全局 Sort/Range Exchange 留待独立接入。
+LocalTable/Range 的实际 P/F 窄依赖可接 `SortExec(global=false)`，父 Partition 对象、数量和 OneToOneDependency 保持不变，每个 Task 先选自己的真实来源片，再执行 DuckDB LogicalOrder。升降序、NULL 顺序和多键次序沿实际 SortOrder 的 NativeSortBinding 重证；仅开放既有 direct scalar AttributeReference 排序键，不新增表达式或类型家族，不接收 Spark 的 testSpillFrequency 注入。零父域保持零 Task，原有空片和 Filter 后无行的片仍保留对应 Task。排序只保证片内，不改变 PP 输出分区、制造全局顺序或引入 Shuffle；普通全局 Sort/Range Exchange 的独立接入见[下节](#native-ordinary-global-sort)。
 
 源码依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SortExec.scala:output/outputOrdering/outputPartitioning/requiredChildDistribution/doExecute`：global=false 需要 UnspecifiedDistribution，原 child.execute().mapPartitionsInternal 中创建 sorter 并排序，不改变父分区；SortSuite 核读双键、all NULL、排序后 limit 及 ASC/DESC/NULL FIRST/LAST 源码断言。DuckDB 2.0.0 实际核读 LogicalOrder 的绑定/类型/投影映射，以及 PhysicalOrder 的 Global/Local sink、Sink/Combine/Finalize 对原生 sort 状态的委派，和 `test/sql/order/hugeint_order_by_extremes.test` 的升降序断言；归档 checksum 仍见[原生集合合同](#native-local-table-rdd)。不移植 JVM UnsafeExternalRowSorter、codegen 或资源计数实现，向量排序、内存与 spill 仍归 DuckDB；本轮没有运行 spill 或内存压力验证。
 
 来源 P/F/LocalLimit/片内 Sort 仍合成一个 source-free 原生 pipeline，可保留排序上下方的窄依赖 P/F，不新增 Task 物化边界。来源的真实 Sort binding 在 CLI facts 与编译处重证；Range 自身用来生成步长顺序的内部 Order 与新增 Sort 分别认证，不能把 Range 固有 Order 当作用户的局部排序。多片使用 [format80/81、Task92](protocols/task.md#partition-input-local-sort)，共享既有集合/Range recipe 和真实分片索引；单片沿既有完整 Single 能力。旧纯来源、P/F、Limit、TopK 格式的原生证明保持严格；集合精确叶子的 VALUES 分类、cell/ordinal/Task 容量、NULL/重复和重试输入定义不变。Collect 的已有候选 Limit 仍须保留下方实际局部排序，不据此新增任意 TopK/Sort/Join 组合能力。
 
-本轮未编译、未运行任何测试。已补测试源码：Range 默认 Session 的 local logical Sort 及 prepared PP 的 1/多片、真空片、Filter 全空、零域、升降序；LocalTable 的双键/NULL/重复值与按 Spark floor 切片后逐片排序的独立 SQL 序列；两次 Worker 重放、owner 释放和真实 Task 数；直接 RDD 比较原 Partition 对象、每片 DESC 精确序列及重试，旧格式拒绝显式 Sort、伪造新格式但无 Sort 拒绝、常量 native key/全局 Sort 拒绝；Task92 沿缓存、snapshot、protobuf、Remote、结果端口及旧 Worker 拒绝的 codec 断言。上述是源码覆盖和待运行验证范围，不能作为结果/性能或分布式全局排序已通过的证明。
+本轮未编译、未运行任何测试。已补测试源码：Range 默认 Session 的 local logical Sort 及 prepared PP 的 1/多片、真空片、Filter 全空、零域、升降序；LocalTable 的双键/NULL/重复值与按 Spark floor 切片后逐片排序的独立 SQL 序列；两次 Worker 重放、owner 释放和真实 Task 数；直接 RDD 比较原 Partition 对象、每片 DESC 精确序列及重试，旧格式拒绝显式 Sort、伪造新格式但无 Sort 拒绝、常量 native key 拒绝；全局 Sort 的已满足分布和需要 Exchange 两路见下节；Task92 沿缓存、snapshot、protobuf、Remote、结果端口及旧 Worker 拒绝的 codec 断言。上述是源码覆盖和待运行验证范围，不能作为结果/性能或分布式全局排序已通过的证明。
+
+
+<a id="native-ordinary-global-sort"></a>
+### 普通全局 Sort 与构造期 RangePartitioner
+
+LocalTable/Range 或已固定单来源 Scan → 实际 P/F → `SortExec(global=true)` 沿 Spark 的 `OrderedDistribution` 检查：已满足时保留真实分片和片内 Sort；未满足时由必要的 EnsureRequirements 插入真实 Range Shuffle，随后每个 reducer 使用 DuckDB 原生 Order。`global` 是分布要求，计算本身始终为 mapPartitions 内的局部排序。关闭 RemoveRedundantSorts、EliminateSorts 等可选优化仍保留这条必要路径。最终 collect 按实际 Task/分区索引消费，Range 分区属性不代表片内已排序。多键方向、NULL 次序使用同一实际 Sort binding 和 DuckDB native sort key；仍只开放既有 direct scalar AttributeReference 域，不扩展排序表达式、collation 或复杂键类型。
+
+`RangePartitioner` 构造时先运行 sketch Job，按需要再对偏斜源片运行 Bernoulli resample Job，完成后固定边界及实际 `bounds.size()+1` 个 reducer，才继续生成 ShuffleDependency、handle 和主执行计划。SQL hint `spark.sql.execution.rangeExchange.sampleSizePerPartition` 默认 100；总采样目标上限 1,000,000，sketch 每片预算为 `ceil(3*sampleSize/inputPartitions)`。计数与样本权重、偏斜判定、Float 权重、加权选界、跳过重复边界以及 inclusive upper bound 均沿固定 Spark 源码；实际桶数允许小于请求值。空输入没有 sketch Task，完成为空边界、一 reducer；非零空片仍运行其真实 Task。
+
+准备 Job 通过 `PlanningJobExecutor` 临时借用查询执行所有者，退出 planning owner 回调后才执行。QueryService 复用现有 Registry、调度队列、Coordinator、取消和清理；准备期间仍是同一查询的 Planning 状态。只允许无 Shuffle、无表写入的 checked sampling Job；无源 Job 保留原限制，固定外部输入沿[单来源读取接缝](#native-fixed-source-global-sort)携带原输入与独立读取生命周期。完成的 Job 保活本地样本结果直到读取结束，成功临时目录在桥释放时回收；失败目录保留诊断。边界以无 callback、无 planning Borrow 的不可变 Partitioner 回传托管 continuation；重采样通过真实 PartitionPruningRDD 保留原 parent split，dense Task 编号与源分片索引分开。
+
+DuckDB 2.0.0 的原生 `ReservoirSample` 同时拥有有界采样状态与 `GetTuplesSeen()` 输入计数，避免用 COUNT window 缓存整片。Bernoulli 委托原生 LogicalSample。样本和路由共享 `create_sort_key` 编码；master 只收样本键和计数，不收整行。Task94/95 封套及原分片字段见[协议合同](protocols/task.md#ordinary-sort-range-shuffle)。Shuffle 写出保持原业务 schema，借用 native key batch 生成 partition sidecar，复用现有 DuckDB Shuffle writer、内存和文件回收。既有 legacy SampledRangeV1 的静态分阶段 Bounds/Route 流程保持独立；本链路的 driver 完成边界用 `fixed_range_bounds` 表达，不伪造 BoundsId。
+
+实际核读的上游：Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SortExec.scala`、`ShuffleExchangeExec.scala:prepareShuffleDependency`、`Partitioner.scala:RangePartitioner/sketch/determineBounds`、`PartitionPruningRDD.scala`、`SparkContext.scala:runJob`、`SQLConf.scala`，及 `PartitioningSuite.scala`、`SortSuite.scala`、`RemoveRedundantSortsSuite.scala`；Scala 2.13.16 `scala.util.hashing.byteswap32` 的 multiply/reverse/multiply 用于源 seed。DuckDB 2.0.0 核读 LogicalOrder/PhysicalOrder、LogicalSample/PhysicalStreamingSample、ReservoirSample/BaseReservoirSampling 及排序测试，源码归档与 checksum 沿[集合合同](#native-local-table-rdd)。保留的适配是 DuckDB 向量、采样 RNG、排序及 spill 所有权；不保证抽样结果与 JVM 随机数逐位相同，也不声明 JVM sorter/codegen/指标实现已迁移。
+
+本次源码接入及测试源码待运行：Range 已满足/相反方向、LocalTable 双键 NULL/重复、P/F 后全空、零源片、实际桶数缩减、必要准备保留与可选优化关闭，真实 Worker Job、准确行序 oracle、协议/缓存/protobuf/Remote/旧 Worker 拒绝，以及控制 Partitioner/剪枝和 native reservoir/路由批次。**未编译、未运行测试，不据此声明运行验收通过或性能等价。** PG 的 VALUES/generate_series ingress、Range AQE/coalescing、任意相邻聚合/Join/Limit 组合和故障恢复压力验证仍不在本次范围；内部 typed plan 的接入不扩大 PG 前端支持。
+
+<a id="native-fixed-source-global-sort"></a>
+### 固定单来源 Scan 的普通全局排序
+
+单个已绑定 `NativeFixedInput`/`NativeDataSourceRDD` 的确定性 P/F 可以接普通全局 Sort。[NativeQuery terminal入口](planning-kernel.md#native-pg-terminal-clauses)允许已直接投影属性及隐藏直接列的无LIMIT ORDER BY；隐藏键沿原Spark补列机制保留至Sort，末端Project恢复公开输出，不添加Limit。采用上一节同一 RangePartitioner/实际 reducer 数/Range Shuffle/DuckDB Order；sketch、偏斜重采样及主 map 均引用已缓存的真实 InputPartition 和原 PlanInput，保留文件 occurrence、URI、行组范围、parquet_read_schema 和原分片索引。不会重新解析目录、读取 latest 或重新划片；重采样 dense Task index 与原分片索引分开。普通输入要求不满足时仍由必要 EnsureRequirements 补 Range Exchange，可选优化关闭不改变此路径。
+
+外部来源使用独立 [format86/87、Task96/97](protocols/task.md#fixed-source-range-shuffle)，旧无源 format84/85 保持严格。原 native source pipeline 与采样键投影在同一 Task 恢复、执行，不增加来源物化；源码界面沿真实单 source port 传递既有输入。原生 Source reader/Task iterator、局部排序、采样状态、编码及 spill 保持既有所有者。多来源/Join/Aggregate/Expand/Union/Coalesce 的输入不获得这项资格。
+
+元信息来源由入口的 `MetadataReadPlanningJobs` 给每个采样 Job 创建独立的现有 MetadataReadScope，以同一已固定 table ID、正 revision、metadata URI、snapshot ID 和 Schema 核对 snapshot-only 读取；不重新规划文件。主查询原 scope 在整个构造期持续持有。准备 Job 以自己的执行 query ID 登记精确 Worker，沿既有 execution_started/before_dispatch/local_drained/finish 交接退出；未知远端退出保留自己的持有，不因主查询编译失败或另一个 Job 完成而释放。QueryService 复用同一调度票据、取消路由和 Coordinator，并在执行结果返回后结束该 Job 的读取；失败走独立 scope 的取消收尾。持久日志、Registry drain 和 TM pin 算法均不修改。额外成本是每个采样 Job 再建立一次固定版本的读取持有；固定普通文件仍依赖其查询期间不可变的原约定，不伪造 TM pin。
+
+上游沿固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：`BatchScanExec.scala:inputPartitions/inputRDD` 缓存实际分片，`DataSourceRDD.scala:getPartitions/compute` 按实际分片创建 reader、使用 InterruptibleIterator 并在 Task completion 关闭 reader；`ShuffleExchangeExec.scala:prepareShuffleDependency` 在同一 child RDD 上投影采样键并构造 RangePartitioner。核读 `DataSourceV2Suite.scala` 的普通/列式 InputPartition、投影过滤与有序扫描断言，以及上一节的 Partitioner/Sort 对照。独立 TM 读取持有是 lemo 既有读取架构的适配，不能声称它是 Spark 的 pin 协议；DuckDB RNG 与 JVM 的逐位差异保持原说明。
+
+测试源码扩展已有 `native_range_rdd_execution`、`task_protocol`：真实 NativeQuery→原默认阶段→sampling Job→Source/Range Exchange→双 Worker 排序及重放，ASC/DESC、双键/NULL/重复、非空同键缩桶、全过滤/空文件、偏斜重采样、行组分片及固定输入逐字段相等；新格式经过 text/protobuf/cache/snapshot/Remote，旧版本及 source-free 伪装拒绝。读取适配的独立 RPC 夹具核对固定版本请求、不同 Job 的持有、主持有保留、失败/取消、远端退出未知和版本错配的派发前拒绝；夹具不是实际 Iceberg GC 运行证明。**本次未编译、未运行测试，以上为源码覆盖，尚无运行验收。** 普通Sort的[隐藏直接键](planning-kernel.md#native-pg-terminal-clauses)复用相同Range输入、Task和读取生命周期；新增末端Project不向结果暴露隐藏列，删除键后的输出不伪造已不存在的排序/Range属性。网络测试源码新增可见/隐藏混排、多隐藏键、误导标签及重复输出与同一计划重放；未运行。不扩展外部 Catalog/格式连接器、PG source-free ingress、任意表达式排序或 Range AQE。
 
 <a id="native-expand-rdd"></a>
 ## Expand 的真实窄依赖

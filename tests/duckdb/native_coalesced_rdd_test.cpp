@@ -251,16 +251,31 @@ void exercise(const TableDefinition &table) {
         test::native_rdd::make<c::Alias>(c::Rand::from_seed(19),"random")},coalesced->region());
     rejects([&]{backend->project(upper_random,coalesced);},"deterministic Project/Filter consumers");
     auto upper_limit=test::native_rdd::make<e::LocalLimitExec>(1,final->region());
-    rejects([&]{backend->limit(upper_limit,final);},"Project/Filter consumers");
+    auto grouped_limit=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->limit(upper_limit,final));
+    check(grouped_limit && grouped_limit->parent()==final && !native_coalesced_input(*grouped_limit),
+        "upper Limit was moved through its actual Coalesce group");
     auto foreign_upper=test::native_rdd::backend(Services::create(host));
     rejects([&]{foreign_upper->project(upper_project,coalesced);},"same-query parent");
     auto empty=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},scan);
-    rejects([&]{backend->coalesce(test::native_rdd::make<e::CoalesceExec>(2,empty),backend->project(empty,parent));},"nonzero-output");
+    auto zero=test::native_rdd::cast<NativeCoalescedPlanningRDD>(backend->coalesce(
+        test::native_rdd::make<e::CoalesceExec>(2,empty),backend->project(empty,parent)));
+    check(zero && compile_native_coalesced_region(*zero).output_layout->row_carrier_ordinal()==0,
+        "zero-column Coalesce lost actual source cardinality");
     auto random=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
         test::native_rdd::make<c::Alias>(c::Rand::from_seed(9),"random"),output[1]},scan);
-    rejects([&]{backend->coalesce(test::native_rdd::make<e::CoalesceExec>(2,random),backend->project(random,parent));},"deterministic");
+    auto random_grouped=test::native_rdd::cast<NativeCoalescedPlanningRDD>(backend->coalesce(
+        test::native_rdd::make<e::CoalesceExec>(2,random),backend->project(random,parent)));
+    check(random_grouped && !native_coalesced_source_input(*random_grouped) &&
+        compile_native_coalesced_output(*random_grouped).ports.size()==1,
+        "Coalesce moved nondeterministic parent computation across original partition scopes");
     auto limit=test::native_rdd::make<e::LocalLimitExec>(2,scan);
-    rejects([&]{backend->coalesce(test::native_rdd::make<e::CoalesceExec>(2,limit),backend->limit(limit,parent));},"Project/Filter");
+    auto limited=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->limit(limit,parent));
+    auto limited_grouped=test::native_rdd::cast<NativeCoalescedPlanningRDD>(backend->coalesce(
+        test::native_rdd::make<e::CoalesceExec>(2,limit),limited));
+    check(limited_grouped && !native_coalesced_source_input(*limited_grouped) &&
+        limited_grouped->get_num_partitions()==2 && compile_native_coalesced_output(*limited_grouped).ports.size()==1,
+        "Coalesce lost partition-local Limit parent boundary");
+    limited_grouped->validate();
     check(splits.value()==1,"Coalesce compilation unexpectedly rediscovered actual Source partition domain");
     });
     heap.collect();heap.close();

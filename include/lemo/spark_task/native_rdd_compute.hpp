@@ -29,7 +29,8 @@ public:
     std::shared_ptr<Iterator<duckdb::DataChunk>> execute(TaskContext &,
         std::shared_ptr<const NativeRDDTaskServices>,
         std::optional<NativeFixedInputUris> selected = {},
-        std::optional<uint32_t> collection_partition = {}, std::optional<uint32_t> range_partition = {}) const;
+        std::optional<uint32_t> collection_partition = {}, std::optional<uint32_t> range_partition = {},
+        std::optional<uint32_t> input_partition = {}) const;
 private:
     NativeRDDSealedCompute(std::shared_ptr<const TaskComputationBase>, Input, uint32_t, Schema) noexcept;
     const std::shared_ptr<const TaskComputationBase> computation_;

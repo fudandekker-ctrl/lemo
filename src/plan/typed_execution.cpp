@@ -367,6 +367,8 @@ TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const Pla
     spec.native_fragment = plan_native_fragment(stage, task);
     if(spec.native_fragment->collection_partitions)spec.collection_partition=task.partition_id;
     if(spec.native_fragment->range_input)spec.range_partition=task.partition_id;
+    if(is_native_range_sample(*spec.native_fragment))spec.input_partition=task.partition_id;
+    if(is_native_range_map(*spec.native_fragment))spec.input_partition=task.partition_id;
     spec.table_output = stage.table_output;
     return spec;
 }
@@ -389,6 +391,8 @@ TaskSpec StageTaskBase::bind(const PlanTask &task, const TaskIdentity &identity,
     spec.computation_base = computation_;
     if(computation_->fragment().collection_partitions)spec.collection_partition=task.partition_id;
     if(computation_->fragment().range_input)spec.range_partition=task.partition_id;
+    if(is_native_range_sample(computation_->fragment()))spec.input_partition=task.partition_id;
+    if(is_native_range_map(computation_->fragment()))spec.input_partition=task.partition_id;
     spec.table_output = table_output_;
     return spec;
 }
@@ -408,6 +412,42 @@ public:
     ExecutionPlan header;
     std::map<uint32_t,std::shared_ptr<const Stage>> stages;
 };
+// A V4 source recipe can appear as several native nodes in one Task. Its
+// original partition domain must still be consumed exactly once across the
+// enclosing Stage; validating each one-partition view alone would lose this
+// completeness proof.
+static void validate_region_partition_domains(const PlanStage &stage,
+        const std::map<uint32_t,std::shared_ptr<const StageTaskBase>> &bases) {
+    struct Domain {
+        const NativeTaskFragment *fragment=nullptr;
+        uint32_t partitions=0;
+        std::set<uint32_t> seen;
+    };
+    std::map<uint32_t,Domain> domains;
+    for (const auto &task:stage.tasks) {
+        const auto &region=bases.at(task.native_variant)->region();
+        require(bool(region),"region partition domain has no frozen program");
+        for (const auto &node:region->nodes) {
+            if (!node.partition_id) {
+                require(!node.computation_identity,"region domain identity has no partition recipe");
+                continue;
+            }
+            const auto partitions=node.fragment.range_input?node.fragment.range_input->partitions:
+                node.fragment.collection_partitions;
+            require(node.computation_identity && partitions && *node.partition_id<partitions,
+                "region source recipe has an invalid partition domain");
+            auto &domain=domains[node.computation_identity];
+            if (!domain.fragment) {domain.fragment=&node.fragment;domain.partitions=partitions;}
+            else require(domain.partitions==partitions && same_native_task_fragment(*domain.fragment,node.fragment),
+                "region source domain changes its frozen computation");
+            require(domain.seen.insert(*node.partition_id).second,
+                "region source domain repeats a partition");
+        }
+    }
+    for (const auto &entry:domains)
+        require(entry.second.seen.size()==entry.second.partitions,
+            "region source domain omits an original partition");
+}
 struct ExpandedRegionPlan {
     ExecutionPlan plan;
     std::map<uint32_t, std::pair<size_t, size_t>> ranges;
@@ -484,6 +524,7 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
         for (const auto &variant : stage.native_variants)
             require(is_native_region(variant) && variant.output_schema == stage.native_fragment->output_schema,
                 "region variant changes output or computation format");
+        validate_region_partition_domains(stage,proof->task_bases);
         std::map<uint32_t, PlanStage> computations;
         std::map<uint32_t, uint32_t> identities;
         const auto &task_bases = proof->task_bases;
@@ -533,13 +574,18 @@ static ExpandedRegionPlan expand_regions(const ExecutionPlan &plan,
                 }
                 if(computation.checked_computations.size()<=variant)computation.checked_computations.resize(variant+1);
                 computation.checked_computations[variant]=task_bases.at(task.native_variant)->computation()->children().at(n);
-                PlanTask part; part.id = task.id; part.partition_id = task.partition_id; part.native_variant = variant;
+                PlanTask part; part.id = task.id; part.partition_id = node.partition_id?node.partition_id:task.partition_id; part.native_variant = variant;
                 for (const auto &binding : node.inputs) {
                     PlanInputPort input; input.port = binding.port; input.read_group = binding.read_group;
-                    if (binding.node) {
-                        const auto producer = identities.at(region.nodes.at(binding.node - 1).identity);
-                        input.kind = PartitionReadKind::Narrow; input.inputs.push_back(part.inputs.size());
-                        PlanInput value; value.producer = ProducerPartition{producer,task.id,0,0}; part.inputs.push_back(value);
+                    if (binding.node || !binding.nodes.empty()) {
+                        input.kind = PartitionReadKind::Narrow;
+                        const auto append_parent=[&](uint32_t parent) {
+                            const auto producer = identities.at(region.nodes.at(parent - 1).identity);
+                            input.inputs.push_back(part.inputs.size());
+                            PlanInput value; value.producer = ProducerPartition{producer,task.id,0,0}; part.inputs.push_back(value);
+                        };
+                        if (binding.node) append_parent(binding.node);
+                        else for (const auto parent:binding.nodes) append_parent(parent);
                     } else {
                         const auto external = std::find_if(task.input_ports.begin(), task.input_ports.end(),
                             [&](const auto &port) { return port.port == binding.external; });
@@ -730,8 +776,9 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         if (stage.tasks.empty())
             require(!stage.table_output && stage.native_variants.empty() && stage.shuffle_reads.empty() &&
                 (stage.native_fragment->partitioning.scope == NativePartitionScope::RowLocal ||
-                 stage.native_fragment->partitioning.scope == NativePartitionScope::PartialAggregate) &&
-                !stage.native_fragment->partition_pairs && !stage.native_fragment->range &&
+                 stage.native_fragment->partitioning.scope == NativePartitionScope::PartialAggregate ||
+                 is_native_range_map(*stage.native_fragment)) &&
+                !stage.native_fragment->partition_pairs && (!stage.native_fragment->range || is_native_range_map(*stage.native_fragment)) &&
                 !stage.native_fragment->topn && !stage.native_fragment->rank && !stage.native_fragment->offset,
                 "zero-task Stage must be a sealed partition-local read computation");
         if (stage.table_output) {
@@ -762,16 +809,33 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         }
         if(stage.native_fragment && stage.native_fragment->range_input) {
             const auto count=stage.native_fragment->range_input->partitions;
-            require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output && stage.tasks.size()==count,
+            require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output &&
+                (stage.tasks.size()==count || (stage.definition.partition_domain_slice && stage.tasks.size()==1)),
                 "Range input Stage must cover its actual standalone RDD domain");
             std::set<uint32_t> partitions;
             for(const auto &task:stage.tasks)
                 require(task.partition_id && *task.partition_id<count && partitions.insert(*task.partition_id).second &&
                     !task.native_variant && task.inputs.empty() && task.input_ports.empty(),"Range input Stage repeats or changes a Partition");
         }
+        if(stage.native_fragment && is_native_range_sample(*stage.native_fragment)) {
+            const auto sample=decode_native_range_sample(*stage.native_fragment).sample;
+            require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output &&
+                (sample.resample ? stage.tasks.size()<=sample.partitions : stage.tasks.size()==sample.partitions),
+                "Range sampling Stage differs from its selected input RDD domain");
+            std::set<uint32_t> partitions;
+            for(const auto &task:stage.tasks) require(task.partition_id && *task.partition_id<sample.partitions &&
+                task.id<stage.tasks.size() && (sample.resample || task.id==*task.partition_id) &&
+                partitions.insert(*task.partition_id).second && !task.native_variant &&
+                (is_native_range_external(*stage.native_fragment) ? task.input_ports.size()==1 &&
+                    task.input_ports.front().kind==PartitionReadKind::Source &&
+                    std::all_of(task.inputs.begin(),task.inputs.end(),[](const auto &input){return !input.producer && !input.shuffle;}) :
+                    task.inputs.empty() && task.input_ports.empty()),
+                "Range sampling Stage repeats or changes an input Partition");
+        }
         if(stage.native_fragment && stage.native_fragment->collection_partitions) {
             require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output &&
-                stage.tasks.size()==stage.native_fragment->collection_partitions,
+                (stage.tasks.size()==stage.native_fragment->collection_partitions ||
+                 (stage.definition.partition_domain_slice && stage.tasks.size()==1)),
                 "parallel collection Stage must cover its actual standalone RDD domain");
             std::set<uint32_t> partitions;
             for(const auto &task:stage.tasks)
@@ -793,7 +857,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             const auto computation=checked_stage_computation(stage,task.native_variant);
             const NativeTaskRegion no_region;
             task_binding_detail::validate(computation->fragment(),no_region,
-                task_binding_detail::view(task,stage.table_output),require);
+                task_binding_detail::view(task,stage.table_output),require,computation->range_map()?&*computation->range_map():nullptr);
             std::set<uint32_t> output_exchanges;
             for (const auto &exchange : stage.exchanges) {
                 require(output_exchanges.insert(exchange.port).second, "multiple exchanges on one output port");
@@ -1293,6 +1357,21 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
     }
     for(const auto &stage:plan.stages)if(stage.native_fragment && stage.native_fragment->range){
         const auto &fragment=*stage.native_fragment;const auto &range=*fragment.range;
+        if(is_native_range_map(fragment)) {
+            const auto &map=*checked_stage_computation(stage,0)->range_map();
+            require(stage.id!=plan.result_stage && stage.native_variants.empty() && stage.exchanges.size()==1 &&
+                stage.exchanges[0].kind==ExchangeKind::Range && stage.exchanges[0].buckets==map.buckets &&
+                stage.exchanges[0].single_key()==fragment.output_schema.at(map.keys.front().column_index).id &&
+                stage.tasks.size()==map.input_partitions,"fixed Range map has another actual input/output domain");
+            std::set<uint32_t> source_parts;
+            for(const auto &task:stage.tasks)require(task.partition_id && *task.partition_id==task.id &&
+                task.id<map.input_partitions && source_parts.insert(task.id).second && !task.native_variant &&
+                (is_native_range_external(fragment) ? task.input_ports.size()==1 &&
+                    task.input_ports.front().kind==PartitionReadKind::Source &&
+                    std::all_of(task.inputs.begin(),task.inputs.end(),[](const auto &input){return !input.producer && !input.shuffle;}) :
+                    task.inputs.empty() && task.input_ports.empty()),"fixed Range map changed an actual source Partition");
+            continue;
+        }
         if(range.role==NativeRangeRole::PartialBounds) {
             require(stage.id!=plan.result_stage && stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Gather,
                 "partial Range Bounds must publish only partition summaries");

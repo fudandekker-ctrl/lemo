@@ -3,6 +3,8 @@
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
+#include "lemo/plan/capacity.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
@@ -12,6 +14,7 @@
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/rdd/dependency.hpp"
 #include <climits>
+#include <algorithm>
 namespace lemo {
 namespace e = execution;
 namespace c = catalyst;
@@ -25,8 +28,9 @@ bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::A
 }
 NativePartitionCoalescer::Groups NativeContiguousPartitionCoalescer::coalesce(int32_t requested,
         const rdd::RDDNode::Partitions &parents) const {
-    require(requested>0 && !parents.empty() && parents.size()<=size_t(INT32_MAX),
+    require(requested>0 && parents.size()<=size_t(INT32_MAX),
         "native Coalesce policy requires positive requested/actual partition domains");
+    if (parents.empty()) return requested == 1 ? Groups{NativePartitionGroup{}} : Groups{};
     const auto count=std::min<size_t>(size_t(requested),parents.size());Groups result;
     for(size_t i=0;i<count;++i) {
         const auto begin=(uint64_t(i)*parents.size())/count;
@@ -56,7 +60,7 @@ NativeSparkPlanRDDBackend::Prepared NativeSparkPlanRDDBackend::prepare(execution
     auto prepared_services = catalyst::qualify_native(std::move(services));
     if (!coalescer) coalescer = access.cast<const NativePartitionCoalescer>(
         catalyst::NodeFactory<NativeContiguousPartitionCoalescer>::make(access));
-    return {GCArgs{std::move(prepared_services), access.member(coalescer)}};
+    return {GCArgs{std::move(prepared_services), access.member(coalescer), {}}};
 }
 NativeSparkPlanRDDBackend::NativeSparkPlanRDDBackend(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : SparkPlanRDDBackend(access), fields_(std::move(args)) {}
@@ -64,12 +68,26 @@ void NativeSparkPlanRDDBackend::Trace(cppgc::Visitor *visitor) const {
     fields_.Trace(visitor);
     SparkPlanRDDBackend::Trace(visitor);
 }
+NativeRangeShuffleBinding::Ptr NativeSparkPlanRDDBackend::range_shuffle(
+        e::PlanningBorrow<const e::exchange::ShuffleExchangeExec> exchange) const {
+    auto access=e::CurrentAccess::get();
+    for(const auto &stored:fields_.get<2>()) {
+        auto binding=access.local(stored);
+        if(exchange && &*binding->actual()==&*exchange)return binding;
+    }
+    return {};
+}
+void NativeSparkPlanRDDBackend::install_range_shuffle(NativeRangeShuffleBinding::Ptr binding) const {
+    require(bool(binding),"missing completed Range Shuffle binding");binding->validate();
+    require(binding->parent()->services()==services() && binding->parent()->context()==context() &&
+        !range_shuffle(binding->actual()),"Range Shuffle binding has a foreign source or duplicate installation");
+    fields_.get<2>().push_back(e::CurrentAccess::get().member(binding));
+}
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::coalesce(
         e::PlanningBorrow<const e::CoalesceExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get();
     require(bool(node), "native Coalesce requires its actual CoalesceExec");
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    require_non_one_row_parent(parent);
     NativeCoalescedPlanningRDD::validate_input(*node, parent, services(), context());
     auto groups = coalescer()->coalesce(node->num_partitions(), *parent->partitions());
     return c::NodeFactory<NativeCoalescedPlanningRDD>::make(access, node, parent, services_attachment(), std::move(groups));
@@ -81,7 +99,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::union_all(
     std::vector<NativeBatchPlanningRDD::Ptr> native;
     for (auto parent : parents) {
         auto input=access.cast<const NativeBatchPlanningRDD>(parent);
-        require_non_one_row_parent(input);native.push_back(input);
+        native.push_back(input);
     }
     return c::NodeFactory<NativeUnionPlanningRDD>::make(access, node, std::move(native), services_attachment());
 }
@@ -132,18 +150,21 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort(e::Planni
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
     if(partition_input) {
-        require(!node->global(),"partition input supports partition-local Sort only");
         require(!node->sort_order().empty() && node->test_spill_frequency()<=0,
             "partition Sort requires ordering without Spark test-spill hooks");
         for(const auto &key:node->sort_order())
             require(bool(access.cast<const c::AttributeReference>(key->child())),"partition Sort requires direct AttributeReference keys");
+    } else if(parent && find_native_one_row_input(*parent)) {
+        // The actual inputless singleton chain is compiled as one DuckDB
+        // region. Expand remains outside this qualified unary family.
+        require(!native_expand_input(*parent), "Expand Sort requires a separate execution qualification");
     } else require_non_one_row_parent(parent);
     require(parent && parent->context() == context() && parent->services() == services() &&
         node->child()->fast_equals(*parent->region()) && same_attributes(node->child()->output(), parent->region()->output()),
         "native Sort requires its actual same-query parent");
-    require(!node->global() || (access.cast<const c::SinglePartition>(node->child()->output_partitioning()) &&
-        parent->get_num_partitions() == 1 && node->child()->output_partitioning()->satisfies(*node->required_child_distribution()[0])),
-        "native global Sort requires its already prepared single input domain; Range Shuffle is not installed");
+    require(!node->global() || (parent->get_num_partitions() > 0 &&
+        node->child()->output_partitioning()->satisfies(*node->required_child_distribution()[0])),
+        "native global Sort requires its already prepared OrderedDistribution");
     auto session = services()->open_compile_session();
     require(bool(session), "native Sort metadata compile session unavailable");
     auto binding = c::NodeFactory<NativeSortBinding>::make(access, session->connection(), node, native_rdd_task_output_schema(*parent));
@@ -153,21 +174,29 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
         e::PlanningBorrow<const e::exchange::ShuffleExchangeExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get();
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
-    if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0)) {
-        require(node && access.cast<const c::SinglePartition>(node->output_partitioning()),
-            "partition input Exchange requires SinglePartition");
-        require(!find_native_one_row_input(*parent), "OneRowRelation supports actual Project/Filter consumers only");
-    } else require_non_one_row_parent(parent);
+    // Exchange consumes the actual computed parent output, independent of its
+    // leaf family. Hash qualification below binds that complete output layout;
+    // tracing back to OneRow/Range would reject legal projected business keys.
+    for (auto current = parent; current;) {
+        require(!access.cast<const e::ExpandExec>(current->region()),
+            "Expand Exchange consumers require a separate execution qualification");
+        const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current);
+        if (!narrow) break;
+        current = narrow->parent();
+    }
     require(node && parent && (access.cast<const NativeDataSourcePlanningRDD>(parent) || access.cast<const NativeNarrowPlanningRDD>(parent) ||
         access.cast<const NativeShuffledPlanningRDD>(parent) || access.cast<const NativeJoinPlanningRDD>(parent) ||
         access.cast<const NativeAggregatePlanningRDD>(parent) ||
-        access.cast<const NativeLocalTablePlanningRDD>(parent) || access.cast<const NativeRangePlanningRDD>(parent) ||
+        access.cast<const NativeUnionPlanningRDD>(parent) || access.cast<const NativeCoalescedPlanningRDD>(parent) ||
+        access.cast<const NativeOneRowPlanningRDD>(parent) || access.cast<const NativeLocalTablePlanningRDD>(parent) || access.cast<const NativeRangePlanningRDD>(parent) ||
         access.cast<const NativeEmptyPlanningRDD>(parent)) && parent->services() == services() && parent->context() == context(),
         "native Gather requires its actual same-query parent RDD");
     auto single = access.cast<const c::SinglePartition>(node->output_partitioning());
     auto hash = access.cast<const c::HashPartitioning>(node->output_partitioning());
-    require(single || hash, "native Shuffle requires SinglePartition or qualified HashPartitioning");
+    auto range = access.cast<const c::RangePartitioning>(node->output_partitioning());
+    auto range_binding=range?range_shuffle(node):NativeRangeShuffleBinding::Ptr{};
+    require(single || hash || (range && range_binding), "native Shuffle requires Single, Hash or completed Range preparation");
+    if(range_binding)require(range_binding->parent()->native_core()==parent->native_core(),"Range Shuffle input changed after sampling");
     require(node->child()->fast_equals(*parent->region()) && same_attributes(node->output(), parent->region()->output()),
         "native Gather parent does not match physical input");
     const auto schema = native_rdd_task_output_schema(*parent);
@@ -176,10 +205,10 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     NativeBatchShuffleDependency::Options roles;
     roles.serializer = std::shared_ptr<serializer::Serializer>{};
     roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
-    rdd::Partitioner::Ptr partitioner = hash ? rdd::Partitioner::Ptr(std::make_shared<rdd::PartitionIdPassthrough>(hash->num_partitions())) :
+    rdd::Partitioner::Ptr partitioner = range_binding ? rdd::Partitioner::Ptr(range_binding->native_partitioner()) : hash ? rdd::Partitioner::Ptr(std::make_shared<rdd::PartitionIdPassthrough>(hash->num_partitions())) :
         rdd::Partitioner::Ptr(std::make_shared<rdd::ConstantPartitioner>());
     auto dependency = NativeBatchShuffleDependency::create(parent->native_core(), std::move(partitioner), roles);
-    return c::NodeFactory<NativeShuffledPlanningRDD>::make(access, node, parent, std::move(dependency), services_attachment(), binding);
+    return c::NodeFactory<NativeShuffledPlanningRDD>::make(access, node, parent, std::move(dependency), services_attachment(), binding,std::monostate{},range_binding);
 }
 std::any NativeSparkPlanRDDBackend::broadcast_exchange(
         e::PlanningBorrow<const e::exchange::BroadcastExchangeExec> node, BatchRDDPtr input) const {
@@ -258,13 +287,11 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_aggregate
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_limit(
         e::PlanningBorrow<const e::CollectLimitExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    require(!parent || !find_native_one_row_input(*parent),
-        "OneRowRelation supports actual Project/Filter consumers only");
     require(node && parent && parent->services() == services() && parent->context() == context(),
         "native Collect requires its actual same-query parent RDD");
-    if (node->limit()==0 || parent->get_num_partitions()==0)
-        return c::NodeFactory<NativeEmptyPlanningRDD>::make(access,node,services_attachment(),parent);
     NativeCollectLimitBinding::validate_source(*node, *parent);
+    if ((node->limit() >= 0 && node->offset() >= node->limit()) || parent->get_num_partitions()==0)
+        return c::NodeFactory<NativeEmptyPlanningRDD>::make(access,node,services_attachment(),parent);
     const auto phase = [&](NativeCollectLimitScope scope, NativeBatchPlanningRDD::Ptr actual) -> NativeBatchPlanningRDD::Ptr {
         auto binding = c::NodeFactory<NativeCollectLimitBinding>::make(access, node, scope, actual);
         return c::NodeFactory<NativeCollectLimitPlanningRDD>::make(access, node, actual, services_attachment(), binding);
@@ -282,11 +309,10 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_limit(
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::take_ordered(
         e::PlanningBorrow<const e::TakeOrderedAndProjectExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    require(!parent || !find_native_one_row_input(*parent), "OneRowRelation supports actual Project/Filter consumers only");
     require(node && parent && parent->services() == services() && parent->context() == context(),
         "native TakeOrdered requires its actual same-query parent RDD");
     NativeTakeOrderedBinding::validate_source(*node, *parent);
-    if(parent->get_num_partitions()==0)
+    if(node->offset() >= node->limit() || parent->get_num_partitions()==0)
         return c::NodeFactory<NativeEmptyPlanningRDD>::make(access,node,services_attachment(),parent);
     auto session = services()->open_compile_session(); require(bool(session), "native TakeOrdered compile session unavailable");
     const auto phase = [&](NativeTakeOrderedScope scope, NativeBatchPlanningRDD::Ptr actual) -> NativeBatchPlanningRDD::Ptr {
@@ -305,8 +331,6 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::take_ordered(
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::limit(e::PlanningBorrow<const e::BaseLimitExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    require(!parent || !find_native_one_row_input(*parent),
-        "OneRowRelation supports actual Project/Filter consumers only");
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native Limit backend requires its actual same-query parent RDD");
     auto binding = c::NodeFactory<NativeLimitBinding>::make(access, node, parent);
@@ -321,5 +345,44 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::window(e::Plan
     auto session = services()->open_compile_session(); require(bool(session), "native Window metadata compile session unavailable");
     auto binding = c::NodeFactory<NativeWindowBinding>::make(access, session->connection(), node, parent);
     return c::NodeFactory<NativeWindowPlanningRDD>::make(access, node, parent, services_attachment(), binding);
+}
+} // namespace lemo
+
+namespace lemo {
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cartesian_product(
+        execution::PlanningBorrow<const execution::joins::CartesianProductExec> node, BatchRDDPtr l, BatchRDDPtr r) const {
+    auto access = e::CurrentAccess::get();
+    const auto left = access.cast<const NativeBatchPlanningRDD>(l), right = access.cast<const NativeBatchPlanningRDD>(r);
+    require(node && left && right && left->context() == context() && right->context() == context() &&
+        left->services() == services() && right->services() == services(),
+        "Cartesian requires same-query fixed-source inputs");
+    if (left->get_num_partitions()==0 || right->get_num_partitions()==0)
+        return c::NodeFactory<NativeEmptyPlanningRDD>::make(access,node,services_attachment(),left,right);
+    const auto qualify = [&](NativeBatchPlanningRDD::Ptr parent) {
+        require(parent->get_num_partitions() > 0 && !parent->region()->output().empty(),
+            "Cartesian requires a positive source partition domain and business columns");
+        auto current = parent;
+        while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current)) {
+            const auto expressions = current->region()->expression_arguments();
+            require((access.cast<const e::ProjectExec>(current->region()) || access.cast<const e::FilterExec>(current->region())) &&
+                std::all_of(expressions.begin(), expressions.end(),
+                    [](const auto &expression) { return expression->deterministic(); }),
+                "Cartesian inputs support deterministic Project/Filter only");
+            current = narrow->parent();
+        }
+        require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)), "Cartesian requires fixed-source inputs");
+    };
+    qualify(left); qualify(right);
+    require(uint64_t(left->get_num_partitions()) * uint64_t(right->get_num_partitions()) <= max_execution_partitions,
+        "Cartesian partition product exceeds execution capacity");
+    const auto prepare = [&](NativeBatchPlanningRDD::Ptr parent) {
+        NativeBatchShuffleDependency::Options roles;
+        roles.serializer = std::shared_ptr<serializer::Serializer>{};
+        roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
+        auto dependency = NativeBatchShuffleDependency::create(parent->native_core(), std::make_shared<rdd::ConstantPartitioner>(), roles);
+        return c::NodeFactory<NativeCartesianMapPlanningRDD>::make(access, parent, std::move(dependency));
+    };
+    auto left_maps = prepare(left), right_maps = prepare(right);
+    return c::NodeFactory<NativeCartesianPlanningRDD>::make(access, node, left_maps, right_maps);
 }
 } // namespace lemo

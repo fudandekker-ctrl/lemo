@@ -57,4 +57,9 @@ public:
 // filter/project, bound columns and the scalar families documented by owner.
 // Remaining shapes fail explicitly; production entry is not switched here.
 catalyst::LogicalPlan::Ptr build_catalyst_query(duckdb::Connection &, const NativeQuery &, NativeQueryTable::ReadBuilder = {});
+// Native-semantics adaptation for GROUPING SETS ((key), ()) or single-key
+// ROLLUP/CUBE COUNT. Raw domains are bounded before any Cube expansion.
+// Uses existing ordinary aggregates and Union; never executes input rows.
+catalyst::LogicalPlan::Ptr lower_native_count_grouping_sets(const catalyst::LogicalPlan::Ptr &);
+
 }

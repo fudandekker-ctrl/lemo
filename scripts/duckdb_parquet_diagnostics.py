@@ -127,7 +127,11 @@ def build(root, library, jobs):
     installed_headers = {str(path.relative_to(root)): sha(path) for path in headers.rglob('*') if path.is_file()}
     for core_header in (
             pathlib.Path('extension/core_functions/include/core_functions/scalar/generic_functions.hpp'),
-            pathlib.Path('extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp')):
+            pathlib.Path('extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp'),
+            pathlib.Path('extension/json/include/json_functions.hpp'),
+            pathlib.Path('extension/json/include/json_common.hpp'),
+            pathlib.Path('third_party/yyjson/include/yyjson.hpp'),
+            pathlib.Path('third_party/yyjson/include/yyjson_memory.hpp')):
         (root / 'source' / core_header).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / core_header, root / 'source' / core_header)
         installed_headers[str(pathlib.Path('source') / core_header)] = sha(root / 'source' / core_header)

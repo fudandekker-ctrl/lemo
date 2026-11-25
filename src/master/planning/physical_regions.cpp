@@ -132,7 +132,7 @@ ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
                 for (auto index : port.inputs) {
                     const auto &ref = task.inputs.at(index).producer;
                     if (!ref || ref->stage_id != id) continue;
-                    narrow &= port.kind == PartitionReadKind::Narrow && !port.exchange && port.inputs.size() == 1 &&
+                    narrow &= port.kind == PartitionReadKind::Narrow && !port.exchange &&
                         ref->port == 0 && ref->partition == 0;
                     covered.insert(ref->task_id);
                     const auto target = task_owners.at(child_id).at(task.id);
@@ -144,7 +144,7 @@ ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
         }
         std::set<uint32_t> targets;
         for (const auto &entry : assignments) {
-            narrow &= targets.insert(entry.second).second;
+            targets.insert(entry.second);
             // Range Sort owns bucket-indexed tasks. A concatenating consumer
             // can renumber its branch; keep the materialized boundary when
             // that would erase the bucket identity from the region envelope.
@@ -160,6 +160,15 @@ ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
         return narrow ? sink : id;
     };
     for (const auto &stage : original.computations) resolve(resolve,stage.id);
+    for (const auto &stage : original.computations) if (stage.request.require_inline_inputs)
+        for (const auto &part : stage.partitions) for (const auto &port : part.input_ports)
+            for (auto index : port.inputs) {
+                const auto &input = part.inputs.at(index);
+                require(input.producer && port.kind == PartitionReadKind::Narrow && !port.exchange &&
+                    successor.count(input.producer->stage_id) && successor.at(input.producer->stage_id) ==
+                    (successor.count(stage.id) ? successor.at(stage.id) : stage.id),
+                    "required native concatenation cannot cross a materialization boundary");
+            }
     const auto owner = [&](uint32_t id) { return successor.count(id) ? successor.at(id) : id; };
     std::map<uint32_t, std::set<uint32_t>> groups;
     for (const auto &stage : original.computations) groups[owner(stage.id)].insert(stage.id);
@@ -200,11 +209,11 @@ static bool same_region_definition(const RegionDefinition &left, const RegionDef
         if (left.outputs[i].port != right.outputs[i].port || left.outputs[i].node != right.outputs[i].node) return false;
     for (size_t i = 0; i < left.nodes.size(); ++i) {
         const auto &a = left.nodes[i]; const auto &b = right.nodes[i];
-        if (a.identity != b.identity || a.shared != b.shared || a.inputs.size() != b.inputs.size() ||
+        if (a.identity != b.identity || a.shared != b.shared || a.partition_id != b.partition_id || a.computation_identity != b.computation_identity || a.inputs.size() != b.inputs.size() ||
             !same_native_task_fragment(a.computation->fragment(), b.computation->fragment())) return false;
         for (size_t j = 0; j < a.inputs.size(); ++j) {
             const auto &x = a.inputs[j]; const auto &y = b.inputs[j];
-            if (x.port != y.port || x.node != y.node || x.external != y.external || x.read_group != y.read_group) return false;
+            if (x.port != y.port || x.node != y.node || x.external != y.external || x.read_group != y.read_group || x.nodes != y.nodes) return false;
         }
     }
     return true;
@@ -251,6 +260,22 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
     ExecutionPlan execution = copy_plan_header(original);
     std::vector<CompiledRegion> regions;
     size_t internal_count = 0;
+    uint32_t next_occurrence = records.empty() ? 1 : records.rbegin()->first + 1;
+    require(next_occurrence, "region occurrence identity exhausted");
+    std::map<std::pair<uint32_t,uint32_t>,uint32_t> occurrence_ids;
+    std::set<uint32_t> concatenated;
+    for (const auto &record : compiled) for (const auto &part : record.partitions)
+        for (const auto &port : part.input_ports) if (port.kind == PartitionReadKind::Narrow && port.inputs.size() > 1)
+            for (auto index : port.inputs) if (part.inputs.at(index).producer)
+                concatenated.insert(part.inputs.at(index).producer->stage_id);
+    bool added = true;
+    while (added) {
+        added = false;
+        for (const auto &record : compiled) if (concatenated.count(record.id))
+            for (const auto &part : record.partitions) for (const auto &input : part.inputs)
+                if (input.producer && owner(input.producer->stage_id) == owner(record.id))
+                    added |= concatenated.insert(input.producer->stage_id).second;
+    }
     for (auto &root : compiled) {
         const auto group = groups.find(root.id); if (group == groups.end()) continue;
         CompiledRegion stage;
@@ -264,7 +289,7 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
                 definition.outputs = region->outputs;
                 for (size_t i = 0; i < region->nodes.size(); ++i) {
                     const auto &node = region->nodes[i];
-                    definition.nodes.push_back({node.identity, root.checked->children().at(i), node.inputs, node.shared});
+                    definition.nodes.push_back({node.identity, root.checked->children().at(i), node.inputs, node.shared, node.partition_id, node.computation_identity});
                 }
                 stage.definitions.push_back(std::make_shared<const RegionDefinition>(std::move(definition)));
             }
@@ -286,9 +311,11 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
             bool shared;
             const NativeTaskFragment *fragment;
             std::vector<NativeExecutionRegionInput> inputs;
+            std::optional<uint32_t> partition_id;
+            uint32_t computation_identity = 0;
         };
-        using InputKey = std::tuple<uint32_t,uint32_t,uint32_t,bool,uint32_t>;
-        using NodeKey = std::tuple<uint32_t,uint32_t,bool,std::vector<InputKey>>;
+        using InputKey = std::tuple<uint32_t,uint32_t,uint32_t,bool,uint32_t,std::vector<uint32_t>>;
+        using NodeKey = std::tuple<uint32_t,uint32_t,bool,std::optional<uint32_t>,uint32_t,std::vector<InputKey>>;
         using CompositionKey = std::vector<NodeKey>;
         std::map<CompositionKey,uint32_t> compositions;
         for (const auto &root_task : root.partitions) {
@@ -298,7 +325,6 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
             std::vector<NodeReference> nodes;
             std::vector<const NativeTaskSource *> source_references;
             std::map<std::pair<uint32_t,uint32_t>,uint32_t> visited;
-            uint32_t logical_partition = root_task.partition_id.value_or(root_task.id);
             const auto collect = [&](const auto &self, uint32_t id, const ComputationPartition &part) -> uint32_t {
                 const auto previous = visited.find({id,part.id});
                 if (previous != visited.end()) {
@@ -306,26 +332,38 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
                     return previous->second;
                 }
                 const auto &record = *records.at(id);
-                NodeReference node{id,0,id != root.id && record.request.kind == PhysicalNodeKind::SharedBoundary,&record.fragment,{}};
+                uint32_t identity = id;
+                if (id != root.id && concatenated.count(id)) {
+                    auto occurrence = occurrence_ids.find({id,part.id});
+                    if (occurrence == occurrence_ids.end()) {
+                        require(next_occurrence < UINT32_MAX, "region occurrence identity exhausted");
+                        occurrence = occurrence_ids.emplace(std::make_pair(id,part.id), next_occurrence++).first;
+                    }
+                    identity = occurrence->second;
+                }
+                NodeReference node{identity,id,id != root.id && record.request.kind == PhysicalNodeKind::SharedBoundary,&record.fragment,{},{}};
+                if (record.fragment.collection_partitions || record.fragment.range_input)
+                    node.partition_id = part.partition_id.value_or(part.id);
+                // Occurrence identity and source-recipe coverage are separate facts.
+                // Ordinary computed parents need distinct occurrences, but have no partition recipe.
+                if (node.partition_id) node.computation_identity = id;
                 for (const auto &port : part.input_ports) {
                     NativeExecutionRegionInput binding; binding.port = port.port; binding.read_group = port.read_group;
                     const auto &first = part.inputs.at(port.inputs.front()).producer;
                     if (first && group->second.count(first->stage_id)) {
-                        require(port.kind == PartitionReadKind::Narrow && port.inputs.size() == 1,
+                        require(port.kind == PartitionReadKind::Narrow && !port.exchange,
                             "execution region crosses a materialized dependency");
-                        const auto &parent = *records.at(first->stage_id);
-                        const auto task_id = first->task_id;
-                        const ComputationPartition *parent_partition;
-                        if (task_id < parent.partitions.size() && parent.partitions[task_id].id == task_id) {
-                            parent_partition = &parent.partitions[task_id];
-                        } else {
+                        for (auto index : port.inputs) {
+                            const auto &ref = part.inputs.at(index).producer;
+                            require(ref && group->second.count(ref->stage_id) && !ref->port && !ref->partition,
+                                "region concatenation mixes internal and materialized inputs");
+                            const auto &parent = *records.at(ref->stage_id);
                             const auto found = std::find_if(parent.partitions.begin(), parent.partitions.end(),
-                                [&](const auto &value) { return value.id == task_id; });
+                                [&](const auto &value) { return value.id == ref->task_id; });
                             require(found != parent.partitions.end(), "execution region parent task missing");
-                            parent_partition = &*found;
+                            binding.nodes.push_back(self(self, parent.id, *found));
                         }
-                        logical_partition = parent_partition->partition_id.value_or(parent_partition->id);
-                        binding.node = self(self, parent.id, *parent_partition);
+                        if (binding.nodes.size() == 1) { binding.node = binding.nodes.front(); binding.nodes.clear(); }
                     } else {
                         binding.external = static_cast<uint32_t>(source_references.size() + 1);
                         const auto source = std::find_if(node.fragment->sources.begin(), node.fragment->sources.end(),
@@ -346,21 +384,20 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
                 visited.emplace(std::make_pair(id,part.id),index); return index;
             };
             collect(collect, root.id, root_task);
-            if (logical_partition != root_task.id || root_task.partition_id) task.partition_id = logical_partition;
-            else task.partition_id.reset();
+            // Source recipe partitions are bound per node in V4. The Task retains its own context.
             CompositionKey key;
             for (const auto &node : nodes) {
                 std::vector<InputKey> inputs;
                 for (const auto &input : node.inputs) inputs.emplace_back(input.port,input.node,
-                    input.external,bool(input.read_group),input.read_group.value_or(0));
-                key.emplace_back(node.identity,node.variant,node.shared,std::move(inputs));
+                    input.external,bool(input.read_group),input.read_group.value_or(0),input.nodes);
+                key.emplace_back(node.identity,node.variant,node.shared,node.partition_id,node.computation_identity,std::move(inputs));
             }
             auto composition = compositions.find(key);
             if (composition == compositions.end()) {
                 RegionDefinition region;
                 region.outputs.push_back({0, static_cast<uint32_t>(nodes.size())});
                 for (auto &node : nodes) region.nodes.push_back(
-                    {node.identity,records.at(node.identity)->checked,std::move(node.inputs),node.shared});
+                    {node.identity,records.at(node.variant)->checked,std::move(node.inputs),node.shared,node.partition_id,node.computation_identity});
                 std::vector<NativeTaskSource> sources;
                 for (const auto *source : source_references) {
                     auto external = *source; external.port = static_cast<uint32_t>(sources.size()+1);
@@ -415,7 +452,7 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
             region.outputs = definition.outputs;
             std::vector<std::shared_ptr<const TaskComputationBase>> children;
             for (const auto &node : definition.nodes) {
-                region.nodes.push_back({node.identity, node.computation->fragment(), node.inputs, node.shared});
+                region.nodes.push_back({node.identity, node.computation->fragment(), node.inputs, node.shared, node.partition_id, node.computation_identity});
                 children.push_back(node.computation);
             }
             auto &fragment = variant ? stage.variants.at(variant - 1) : stage.fragment;

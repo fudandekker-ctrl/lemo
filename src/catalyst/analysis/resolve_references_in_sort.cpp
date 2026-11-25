@@ -48,7 +48,22 @@ LogicalPlan::Ptr ResolveReferencesInSort::apply(const PlanningBorrow<const Sort>
     const auto all_resolved = resolve_order_by_all(sort->global(), child, as_orders(missing_resolved));
     Expression::Children final;
     for (const auto &order : all_resolved) final.push_back(resolve_cols_last_resort(order));
-    const auto orders = as_orders(final);
+    return project_original_output(sort, as_orders(final), child);
+}
+LogicalPlan::Ptr ResolveReferencesInSort::apply_bound(const PlanningBorrow<const Sort> &sort) {
+    if (!sort) throw std::invalid_argument("null bound Sort input");
+    const auto order = sort->order();
+    // SortOrder also needs the backend's ordering certificate to be resolved.
+    // Propagate its already-bound value expressions before that certificate
+    // can be acquired against the expanded input. Include same-order keys.
+    Expression::Children values;
+    for (const auto &key : order)
+        for (const auto &value : key->children()) values.push_back(value);
+    auto resolved = add_missing_attrs_for_bound_exprs(values, sort->child());
+    return project_original_output(sort, order, resolved.second);
+}
+LogicalPlan::Ptr ResolveReferencesInSort::project_original_output(const PlanningBorrow<const Sort> &sort,
+        SortOrder::Ordering orders, const LogicalPlan::Ptr &child) {
     const auto old_output = sort->child()->output();
     if (same_output(old_output, child->output()))
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<Sort>::make(access, orders, sort->global(), sort->child(), sort->hint()); }();

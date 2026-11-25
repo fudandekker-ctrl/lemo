@@ -197,6 +197,7 @@ message TaskSpec {
   optional uint32 result_port = 12;
   optional uint32 collection_partition = 13;
   optional uint32 range_partition = 14;
+  optional uint32 input_partition = 15; // Task94/95: original source split for Range sampling/routing.
 }
 message OutputFile {
   uint32 partition = 1;

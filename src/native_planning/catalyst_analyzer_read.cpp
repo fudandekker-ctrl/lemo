@@ -55,8 +55,28 @@ void check_union(const c::Union &node) {
             require(leaf->children().size()==1,"native read Union branch has invalid unary arity");
             leaf=leaf->children()[0];
         }
+        if (const auto aggregate = c::CurrentAccess::get().cast<const c::Aggregate>(leaf)) {
+            require(aggregate->grouping_expressions().size() <= 1, "native Union COUNT supports global or single-key groups");
+            size_t counts = 0;
+            for (const auto &expression : aggregate->aggregate_expressions()) expression->foreach([&](const Expr &value) {
+                if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
+                    require(!call->is_distinct() && !call->filter() &&
+                        native_count_role(*call->aggregate_function()) != NativeCountRole::None,
+                        "native Union aggregate branches require ordinary COUNT");
+                    ++counts;
+                }
+            });
+            require(counts > 0, "native Union aggregate branches require COUNT results");
+            leaf = aggregate->child();
+            while (exact<c::Project>(*leaf) || exact<c::Filter>(*leaf) || exact<c::SubqueryAlias>(*leaf)) {
+                for (const auto &expression : leaf->expressions())
+                    require(expression && expression->deterministic(), "native Union COUNT requires deterministic input");
+                require(leaf->children().size() == 1, "native Union COUNT input arity");
+                leaf = leaf->children()[0];
+            }
+        }
         if (!(exact<c::DataSourceV2Relation>(*leaf) || exact<c::DataSourceV2ScanRelation>(*leaf)))
-            unsupported("native read Union requires actual fixed-source Project/Filter branches");
+            unsupported("native read Union requires fixed-source P/F or ordinary COUNT branches");
         const auto fields=child->output();
         require(fields.size()==first.size(),"native read Union branch output widths differ");
         for(size_t i=0;i<fields.size();++i) {
@@ -117,9 +137,16 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     require(bool(expression), "null native analysis expression");
     if (const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression)) {
         const auto function=c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
-        if (!aggregate_scope || aggregate->mode()!=c::AggregateMode::Complete || aggregate->is_distinct() ||
+        if (!aggregate_scope || aggregate->mode()!=c::AggregateMode::Complete ||
                 !function || function->order_dependent())
             unsupported("native read Aggregate requires ordinary order-independent bound native functions");
+        if (aggregate->is_distinct()) {
+            const auto args = function->children();
+            require(!aggregate->filter() && native_count_role(*function) == NativeCountRole::Arguments && args.size() == 1 &&
+                exact<c::AttributeReference>(*args[0]) && !args[0]->data_type().HasAlias() && !args[0]->type_annotations() &&
+                (args[0]->data_type() == duckdb::LogicalType::INTEGER || args[0]->data_type() == duckdb::LogicalType::BIGINT),
+                "native DISTINCT requires one actual INTEGER/BIGINT COUNT column");
+        }
         // The semantic owner proves the real private definition and environment.
         // This foundation does not depend on Task/Shuffle storage adapters.
         (void)native_aggregate_definition_identity(connection,*function);
@@ -142,6 +169,15 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else if (exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
         exact<c::Or>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // These are the real permanent classes emitted by the PG/native adapter.
+    } else if (exact<c::Cast>(*expression)) {
+        const auto cast = c::CurrentAccess::get().cast<const c::Cast>(expression);
+        require(cast->binding_matches_input() && !cast->is_try_cast() &&
+            cast->child()->data_type() == duckdb::LogicalType::BIGINT && cast->data_type() == duckdb::LogicalType::INTEGER &&
+            !cast->child()->type_annotations() && !cast->type_annotations(),
+            "native read output conversion requires bound BIGINT to INTEGER");
+        const auto rebound = compiler.bind_cast(cast);
+        require(rebound->native_binding() && cast->native_binding() &&
+            *rebound->native_binding() == *cast->native_binding(), "native read output conversion binding changed");
     } else if (limit_bound_scope && exact<c::Add>(*expression)) {
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
@@ -457,6 +493,14 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
         }
         const auto aggregate=c::CurrentAccess::get().cast<const c::Aggregate>(node);
         if (aggregate) {
+            size_t distinct_calls = 0, calls = 0;
+            for (const auto &result : aggregate->aggregate_expressions()) result->foreach([&](const Expr &value) {
+                if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
+                    ++calls; if (call->is_distinct()) ++distinct_calls;
+                }
+            });
+            if (distinct_calls) require(aggregate->grouping_expressions().empty() && distinct_calls == 1 && calls == 1 &&
+                aggregate->aggregate_expressions().size() == 1, "native DISTINCT requires a single global COUNT result");
             if (aggregate->grouping_expressions().size() > 1) {
                 auto input = aggregate->child();
                 while ((exact<c::Project>(*input) || exact<c::Filter>(*input)) && input->children().size() == 1)

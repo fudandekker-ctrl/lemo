@@ -70,6 +70,15 @@ public:
     // replacements for the controller's default rule groups.
     virtual PlanningBorrow<const adaptive::AdaptiveRulesHolder> adaptive_rules_holder() const;
     virtual adaptive::AQEOptimizerInputs adaptive_optimizer_inputs() const;
+    // Source preparations(session, InsertAdaptiveSparkPlan(context), subquery=true).
+    // Until the complete native assembly is installed there is no reduced list.
+    virtual std::vector<PlanningBorrow<const catalyst::Rule<SparkPlan>>> adaptive_subquery_preparations(
+        PlanningBorrow<const adaptive::AdaptiveExecutionContext>) const {
+        throw UnsupportedQueryExecutionPath("complete adaptive subquery preparations unavailable");
+    }
+    virtual int32_t adaptive_default_parallelism() const {
+        throw UnsupportedQueryExecutionPath("actual adaptive runtime defaultParallelism unavailable");
+    }
     // C++ host adapter for a configured custom evaluator. No JVM reflection
     // and no fallback to SimpleCostEvaluator when a requested class is absent.
     virtual PlanningBorrow<const adaptive::CostEvaluator> adaptive_cost_evaluator(const std::string &) const;
@@ -119,6 +128,8 @@ public:
     static LogicalPtr normalize(const QueryExecutionSession &, const LogicalPtr &,
         const catalyst::QueryPlanningTracker * = nullptr, catalyst::PlanChangeLogSettings = {});
     static PhysicalPtr create_spark_plan(const SparkPlanner &, const LogicalPtr &);
+    static PhysicalPtr prepare_executed_plan(QueryExecutionSession::Ptr, LogicalPtr,
+        PlanningBorrow<const adaptive::AdaptiveExecutionContext>);
     static PhysicalPtr prepare_for_execution(const PhysicalRules &, const PhysicalPtr &,
         catalyst::PlanChangeLogSettings = {});
     void Trace(cppgc::Visitor *) const override;

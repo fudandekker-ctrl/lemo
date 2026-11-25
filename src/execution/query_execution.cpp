@@ -21,6 +21,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/adaptive/adaptive_execution_context.hpp"
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "lemo/execution/adaptive/aqe_optimizer.hpp"
 #include "lemo/execution/adaptive/cost_evaluator.hpp"
@@ -52,6 +53,20 @@
 #include <atomic>
 #include <unordered_set>
 namespace lemo::execution {
+QueryExecution::PhysicalPtr QueryExecution::prepare_executed_plan(QueryExecutionSession::Ptr session,
+        LogicalPtr logical, PlanningBorrow<const adaptive::AdaptiveExecutionContext> context) {
+    if (!session || !logical || !context || context->session() != session)
+        throw std::invalid_argument("adaptive subquery requires its actual Session and shared context");
+    auto active = session->activate();
+    if (!active) throw UnsupportedQueryExecutionPath("adaptive subquery Session activation unavailable");
+    auto planner = session->planner();
+    if (!planner) throw UnsupportedQueryExecutionPath("adaptive subquery planner unavailable");
+    const auto physical = create_spark_plan(*planner, logical->clone());
+    const auto rules = session->adaptive_subquery_preparations(context);
+    return prepare_for_execution(rules, physical->clone(),
+        catalyst::rule_executor_settings_from_sql_conf(std::const_pointer_cast<sql::internal::SQLConf>(session->sql_conf())).plan_change_log);
+}
+
 namespace c = catalyst;
 PlanningBorrow<const adaptive::AdaptiveRulesHolder> QueryExecutionSession::adaptive_rules_holder() const {
     auto access = c::CurrentAccess::get();
@@ -276,8 +291,29 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                     if(leaf->children().size()!=1)throw UnsupportedQueryExecutionPath("native Union invalid unary branch arity");
                     leaf=leaf->children()[0];
                 }
+                if (const auto final = plan_cast<const aggregate::HashAggregateExec>(leaf)) {
+                    const auto shuffle = plan_cast<const exchange::ShuffleExchangeExec>(final->child());
+                    const auto partial = shuffle ? plan_cast<const aggregate::HashAggregateExec>(shuffle->child()) :
+                        PlanningBorrow<const aggregate::HashAggregateExec>{};
+                    const auto phase = [](const auto &owner, c::AggregateMode mode) {
+                        if (!owner || owner->is_streaming() || owner->grouping_expressions().size() > 1 ||
+                                owner->aggregate_expressions().empty()) return false;
+                        for (const auto &call : owner->aggregate_expressions())
+                            if (!call || call->mode() != mode || call->is_distinct() || call->filter()) return false;
+                        return true;
+                    };
+                    if (!phase(final,c::AggregateMode::Final) || !phase(partial,c::AggregateMode::Partial))
+                        throw UnsupportedQueryExecutionPath("native Union COUNT requires actual Partial/Shuffle/Final");
+                    leaf = partial->child();
+                    while (plan_cast<const ProjectExec>(leaf) || plan_cast<const FilterExec>(leaf)) {
+                        for (const auto &expression : leaf->expressions())
+                            if (!expression || !expression->deterministic())
+                                throw UnsupportedQueryExecutionPath("native Union COUNT requires deterministic input");
+                        leaf = leaf->children()[0];
+                    }
+                }
                 if(!plan_cast<const datasources::v2::BatchScanExec>(leaf))
-                    throw UnsupportedQueryExecutionPath("native Union requires actual fixed-source Project/Filter branches");
+                    throw UnsupportedQueryExecutionPath("native Union requires fixed-source P/F or COUNT branches");
                 const auto output=child->output();
                 if(output.size()!=first.size())throw UnsupportedQueryExecutionPath("native Union branch output widths differ");
                 for(size_t i=0;i<output.size();++i) {
@@ -371,7 +407,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         }
         const auto sort=plan_cast<const SortExec>(node);
         const bool native_sort=sort && (!sort->global() ||
-            plan_cast<const c::SinglePartition>(sort->child()->output_partitioning()));
+            sort->child()->output_partitioning()->satisfies(*sort->required_child_distribution()[0]));
         if(const auto topk=plan_cast<const TakeOrderedAndProjectExec>(node)) {
             if(!topk->output().empty() && !topk->child()->output().empty() && topk->children().size()==1 &&
                 !topk->sort_order().empty() && topk->limit()>0 && topk->offset()>=0 && topk->offset()<topk->limit()) {
@@ -394,6 +430,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
              (global_limit && plan_cast<const c::SinglePartition>(global_limit->child()->output_partitioning())));
         const auto shuffle = plan_cast<const exchange::ShuffleExchangeExec>(node);
         const bool single = shuffle && plan_cast<const c::SinglePartition>(shuffle->output_partitioning());
+        const bool native_range = shuffle && bool(plan_cast<const c::RangePartitioning>(shuffle->output_partitioning()));
         const auto hash = shuffle ? plan_cast<const c::HashPartitioning>(shuffle->output_partitioning()) : PlanningBorrow<const c::HashPartitioning>();
         const bool native_hash = [&] {
             if (!hash || hash->num_partitions() < 2 || hash->num_partitions() > 4096) return false;
@@ -402,7 +439,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 return bool(plan_cast<const c::AttributeReference>(key)) && key->deterministic();
             });
         }();
-        if ((plan_cast<const ProjectExec>(node) || plan_cast<const FilterExec>(node) || single || native_hash || native_sort || native_limit) &&
+        if ((plan_cast<const ProjectExec>(node) || plan_cast<const FilterExec>(node) || single || native_hash || native_range || native_sort || native_limit) &&
                 node->children().size() == 1) {
             visit(node->children()[0]); return;
         }

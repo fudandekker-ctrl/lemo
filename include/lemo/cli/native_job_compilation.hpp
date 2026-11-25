@@ -6,6 +6,7 @@ namespace lemo {
 struct CompiledQuery;
 struct NativeJobCompilation;
 class NativeShuffledRDD;
+class NativeCartesianMapRDD;
 class NativeBatchRDD;
 namespace execution { class SQLExecutionRDD; }
 // Compile-local actual source declarations. Strong RDD ownership ends when
@@ -15,6 +16,8 @@ struct NativeJobShuffleCapture {
     uint32_t exchange = 0;
     // Same lowering decision used to emit the EP Exchange; no graph owner.
     bool hash_partitioned = false;
+    bool range_partitioned = false;
+    std::shared_ptr<NativeCartesianMapRDD> cartesian_map;
 };
 struct NativeJobBroadcastCapture {
     std::shared_ptr<NativeBatchRDD> build;

@@ -2,6 +2,7 @@
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
 #include "lemo/spark_task/range.hpp"
+#include "lemo/native_planning/range.hpp"
 #include "lemo/spark_task/region.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -87,6 +88,48 @@ void native_partitions() {
     setting(connection,"SET preserve_insertion_order=false");
     rows(*execute(connection,std::move(detached)),{8,7,6,5,4,3,2,1});
 }
+// DuckDB owns the reservoir and its tuples-seen counter; this fixture feeds
+// multiple native batches and verifies the metadata adapter, not an RNG oracle.
+void range_sampling_batches() {
+    d::DuckDB database(nullptr);d::Connection connection(database);
+    lemo::NativeRangeSampleSpec spec;spec.partitions=1;spec.sample_size=7;spec.seed=19;spec.keys={{0,false,false}};
+    lemo::NativeRangeSampleState state(*connection.context,spec,0);
+    auto input=connection.Query("SELECT create_sort_key(range, 'ASC NULLS LAST', ''::VARCHAR, 'ASC NULLS LAST') FROM range(10003)");
+    if(input->HasError())input->ThrowError();
+    while(auto batch=input->Fetch())state.append(*batch);
+    size_t sampled=0;
+    while(auto batch=state.next()) {
+        check(batch->ColumnCount()==3,"Range sample metadata width");
+        for(d::idx_t row=0;row<batch->size();++row) {
+            check(batch->GetValue(0,row).GetValue<int32_t>()==0 &&
+                batch->GetValue(2,row).GetValue<int64_t>()==10003 && !batch->GetValue(1,row).IsNull(),
+                "bounded reservoir lost exact input count or source split zero");
+            ++sampled;
+        }
+    }
+    check(sampled==7 && !state.next(),"reservoir must drain exactly k occurrences once");
+    lemo::NativeRangeSampleState empty(*connection.context,spec,0);
+    check(!empty.next(),"empty input invented a sample");
+    spec.resample=true;spec.sample_size=0;spec.fraction=1;
+    lemo::NativeRangeSampleState bernoulli(*connection.context,spec,0);
+    auto duplicates=connection.Query("SELECT 'same'::BLOB FROM range(3)");
+    if(duplicates->HasError())duplicates->ThrowError();
+    auto batch=duplicates->Fetch();auto metadata=bernoulli.decorate(*batch);batch.reset();
+    check(metadata->size()==3 && metadata->GetValue(1,2).GetValue<std::string>()=="same",
+        "metadata must retain duplicate occurrences and referenced key buffer");
+    lemo::NativeRangeMapSpec map;map.input_partitions=1;map.buckets=3;map.keys={{0,false,false}};
+    map.bounds={"b","d"};
+    auto keys=connection.Query("SELECT i::BIGINT, k::BLOB FROM (VALUES (0,'a'),(1,'b'),(2,'c'),(3,'d'),(4,'z')) t(i,k)");
+    if(keys->HasError())keys->ThrowError();auto routed=keys->Fetch();
+    d::Vector sidecar(d::LogicalType::BIGINT,routed->size());
+    lemo::route_native_range_map_batch(*routed,1,map,sidecar);
+    const std::vector<int64_t> expected{0,0,1,1,2};
+    for(size_t row=0;row<expected.size();++row)check(sidecar.GetValue(row).GetValue<int64_t>()==expected[row],
+        "Range upper bounds must be inclusive");
+    map.buckets=1;map.bounds.clear();lemo::route_native_range_map_batch(*routed,1,map,sidecar);
+    for(size_t row=0;row<expected.size();++row)check(sidecar.GetValue(row).GetValue<int64_t>()==0,
+        "single actual reducer must route all keys to zero");
+}
 class Planner final : public e::SparkPlanner {
     struct GCArgs{};friend struct c::NodeFactory<Planner>;
     static GCArgs prepare(e::PlanningOwnerAccess &){return {};}
@@ -128,6 +171,6 @@ void region_and_refusals() {
 }
 } // namespace
 int main() {
-    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{native_partitions();region_and_refusals();});std::cout<<"Native Range Task input contracts passed\n";return 0; }
+    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{native_partitions();region_and_refusals();range_sampling_batches();});std::cout<<"Native Range Task input contracts passed\n";return 0; }
     catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

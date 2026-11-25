@@ -297,7 +297,7 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
     if (!contract.ordering.empty()) {
         const auto &root_properties = properties.at(contract.root);
         const bool ordered_range = root_properties.partitioning.kind == PartitioningKind::Range &&
-            root_properties.partitioning.bounds && root_properties.partitioning.partitions &&
+            (root_properties.partitioning.bounds || root_properties.partitioning.fixed_range_bounds) && root_properties.partitioning.partitions &&
             ordering_satisfies(root_properties.ordering, contract.ordering);
         if (!ordered_range) {
             InputRequirement requirement; requirement.distribution.kind = DistributionKind::Single;

@@ -10,6 +10,7 @@
 #include <chrono>
 #include <iostream>
 #include "lemo/native_planning/offset.hpp"
+#include "lemo/native_planning/range.hpp"
 #include "shuffle_input_filesystem.hpp"
 #include "lemo/worker/shuffle_io.hpp"
 #include "lemo/executor/native_plan.hpp"
@@ -482,7 +483,9 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     std::atomic<uint64_t> append_ns{0}, append_calls{0}, bind_ns{0};
     executor.check_stopped();
     const auto &fragment=*task_native_fragment(spec);
-    const auto computation=spec.computation_base?spec.computation_base:(is_native_region(fragment)?make_task_computation_base(fragment):nullptr);
+    const auto computation=spec.computation_base?spec.computation_base:
+        ((is_native_region(fragment) || is_native_range_sample(fragment) || is_native_range_map(fragment))?make_task_computation_base(fragment):nullptr);
+    const auto *range_map=computation && computation->range_map()?&*computation->range_map():nullptr;
     const auto region=computation?computation->region():nullptr;
     const bool single_result = !region || region->outputs.size() == 1;
     std::unique_ptr<IdentityTableWriter> partition_writer;
@@ -546,9 +549,9 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         const auto &leaf = leaves.at(output);
         if (leaf.range && leaf.range->role == NativeRangeRole::Route) {
             const auto width = leaf.range->bucket_column;
-            if (types.size() != width+2) throw std::invalid_argument("Range writer native metadata width differs");
+            if (types.size() != width+(is_native_range_map(leaf)?1:2)) throw std::invalid_argument("Range writer native metadata width differs");
             stored_types.resize(width);
-            stored_types.push_back(duckdb::LogicalType::BIGINT);
+            if(!is_native_range_map(leaf))stored_types.push_back(duckdb::LogicalType::BIGINT);
         }
         if (table_output && table_output->count_matched_rows) stored_types.pop_back();
         if (std::any_of(stored_types.begin(),stored_types.end(),native_value_codec_type)) {
@@ -592,6 +595,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         }
         const auto &leaf=leaves.at(output); auto &writer=*writers.at(output);
         const auto chunk=reinterpret_cast<duckdb_data_chunk>(&native);
+        if(is_native_range_map(leaf)) {writer.append_range_map(chunk,*range_map);return;}
         if(leaf.range && leaf.range->role==NativeRangeRole::Route) { writer.append_range(chunk,*leaf.range); return; }
         if(std::none_of(native.data.begin(),native.data.end(),[](const auto &v){return native_value_codec_type(v.GetType());}))
             writer.append(chunk);
@@ -649,7 +653,11 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             if (attached.insert(alias).second)
                 read_databases.push_back(std::make_unique<ShuffleDatabase>(executor, path, alias, true));
     }
-    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,trace,native_copy,native_storage,&copy_directory,&port,&leaves](duckdb::Connection &connection) {
+    std::optional<NativeRangeSampleSpec> sample_spec;
+    if(is_native_range_sample(*task_native_fragment(spec)))sample_spec=computation && computation->range_sample() ?
+        *computation->range_sample():decode_native_range_sample(*task_native_fragment(spec)).sample;
+    std::unique_ptr<NativeRangeSampleState> range_sample;
+    DuckDBPlan plan{[fragment = *task_native_fragment(spec), inputs = std::move(inputs),writers,runtime_inputs,&executor,&append,&set_native_metadata,&spec,sinks,computation,&now,&ns,&bind_ns,trace,native_copy,native_storage,&copy_directory,&port,&leaves,&range_sample,&sample_spec](duckdb::Connection &connection) {
         const auto bind_begin = now();
         if(runtime_inputs)executor.initialize_shared("shuffle-input-files-v1",[&] {
             auto &fs=duckdb::FileSystem::GetFileSystem(*connection.context);
@@ -662,7 +670,8 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             set_native_metadata(output,types);
             return NativeTaskOutputSink{[&,output](duckdb::DataChunk &batch){append(output,batch);}};
         };
-        auto root = restore_native_task(connection,computation?computation->fragment():fragment,inputs,outputs,computation,spec.collection_partition,spec.range_partition);
+        auto root = restore_native_task(connection,computation?computation->fragment():fragment,inputs,outputs,computation,spec.collection_partition,spec.range_partition,spec.input_partition);
+        if(sample_spec)range_sample=std::make_unique<NativeRangeSampleState>(*connection.context,*sample_spec,*spec.input_partition);
         if(runtime_inputs && !runtime_inputs->scan_keys.empty())prepare_native_scan_filters(connection);
         if(fragment.offset || fragment.rank)bind_native_task_partition(*root,spec.identity.task_id);
         root->ResolveOperatorTypes();
@@ -670,11 +679,12 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             connection.context->RunFunctionInTransaction([&] {
                 root=native_shuffle_copy(connection,std::move(root),leaves.at(port.port).output_schema,port,copy_directory);
             });
-        } else if (!sinks && !native_storage) set_native_metadata(spec.output_ports.front().port,root->types);
+        } else if (!sinks && !native_storage && !sample_spec) set_native_metadata(spec.output_ports.front().port,root->types);
         if(trace)bind_ns.fetch_add(ns(now(), bind_begin), std::memory_order_relaxed);
         return root;
 
     }};
+    plan.preserve_input_order = native_fragment_requires_input_order(*task_native_fragment(spec));
     if (native_storage) plan.statement = [&](d::Connection &connection, d::unique_ptr<d::LogicalOperator> root) {
         const auto &schema = leaves.at(port.port).output_schema;
         const auto expected = decode_duckdb_schema(schema);
@@ -703,6 +713,12 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
     const auto query_begin = now();
     try {executor.query(plan, [&](duckdb_data_chunk chunk) {
         executor.check_stopped();
+        if(sample_spec) {
+            auto &keys=*reinterpret_cast<duckdb::DataChunk *>(chunk);
+            if(sample_spec->resample) {auto metadata=range_sample->decorate(keys);append(port.port,*metadata);}
+            else range_sample->append(keys);
+            return true;
+        }
         if (native_copy) {
             auto &batch=*reinterpret_cast<duckdb::DataChunk *>(chunk);
             for (duckdb::idx_t i=0;i<batch.size();++i) {
@@ -721,6 +737,9 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             if(failure)throw ShuffleFetchFailure(failure->first,failure->second);
         }
         throw;
+    }
+    if(sample_spec && !sample_spec->resample)while(auto metadata=range_sample->next()) {
+        executor.check_stopped();append(port.port,*metadata);
     }
     const auto query_end = now();
     executor.check_stopped();

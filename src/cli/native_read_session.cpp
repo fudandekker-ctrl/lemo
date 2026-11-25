@@ -124,14 +124,32 @@ public:
     e::SparkPlan::Ptr make_aggregate(e::aggregate::AggregateExecRequest request) const override {
         auto access = e::CurrentAccess::get();
         auto connection = fields_.get<0>().get().get();
-        if (request.is_streaming || request.aggregate_expressions.empty() || !request.aggregate_expressions.front())
-            throw e::UnsupportedQueryExecutionPath("native read aggregation requires nonempty ordinary batch phases");
-        const auto mode=request.aggregate_expressions.front()->mode();
+        if (request.is_streaming) throw e::UnsupportedQueryExecutionPath("native read aggregation requires batch phases");
+        const bool keys_only = request.aggregate_expressions.empty();
+        if (keys_only) {
+            const auto key = request.grouping_expressions.size() == 1 ?
+                access.cast<const c::AttributeReference>(request.grouping_expressions[0]) : e::PlanningBorrow<const c::AttributeReference>{};
+            if (!key || request.result_expressions.size() != 1 || !request.result_expressions[0]->to_attribute()->fast_equals(*key) ||
+                !request.aggregate_attributes.empty() || key->type_annotations() || key->data_type().HasAlias() ||
+                (key->data_type() != duckdb::LogicalType::INTEGER && key->data_type() != duckdb::LogicalType::BIGINT))
+                throw e::UnsupportedQueryExecutionPath("native DISTINCT key phase requires one INTEGER/BIGINT key output");
+        }
+        if (!keys_only && !request.aggregate_expressions.front())
+            throw e::UnsupportedQueryExecutionPath("null native read aggregate phase");
+        const auto mode = keys_only ? c::AggregateMode::Partial : request.aggregate_expressions.front()->mode();
         for (const auto &call:request.aggregate_expressions) {
             const auto function=call?access.cast<const c::NativeAggregateFunction>(call->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>();
-            if (!call || call->mode()!=mode || call->is_distinct() || !function || function->order_dependent() ||
+            if (!call || call->mode()!=mode || !function || function->order_dependent() ||
                     (mode!=c::AggregateMode::Partial && mode!=c::AggregateMode::Final))
                 throw e::UnsupportedQueryExecutionPath("native read aggregation requires uniform order-independent Partial/Final phases");
+        }
+        for (const auto &call : request.aggregate_expressions) if (call->is_distinct()) {
+            const auto args = call->aggregate_function()->children();
+            if (request.aggregate_expressions.size() != 1 || !request.grouping_expressions.empty() || call->filter() ||
+                native_count_role(*call->aggregate_function()) != NativeCountRole::Arguments || args.size() != 1 ||
+                !access.cast<const c::AttributeReference>(args[0]) || args[0]->type_annotations() || args[0]->data_type().HasAlias() ||
+                (args[0]->data_type() != duckdb::LogicalType::INTEGER && args[0]->data_type() != duckdb::LogicalType::BIGINT))
+                throw e::UnsupportedQueryExecutionPath("native DISTINCT count phase requires one prepared global COUNT");
         }
         const auto support=qualify_native_hash_aggregate(*connection,request);
         return c::NodeFactory<e::aggregate::HashAggregateExec>::make(access,request.required_child_distribution_expressions,
@@ -272,7 +290,7 @@ std::unique_ptr<e::QueryExecutionSession::ActiveScope> NativeReadSession::activa
 e::QueryExecution::Ptr NativeReadSession::execute_plan(LogicalPtr logical, c::QueryPlanningTracker::Ptr tracker) const {
     auto access = e::CurrentAccess::get();
     return c::NodeFactory<e::QueryExecution>::make(access, access.cast<const e::QueryExecutionSession>(local_self<NativeReadSession>()),
-        logical, tracker);
+        lower_native_count_grouping_sets(logical), tracker);
 }
 e::PlanningBorrow<const c::Analyzer> NativeReadSession::analyzer() const {
     auto access = e::CurrentAccess::get(); return access.local(fields_.get<8>());

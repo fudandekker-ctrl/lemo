@@ -29,7 +29,7 @@
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 namespace lemo::execution::adaptive {
 // Incremental translation of the source controller, not an executable fallback.
-// Stage optimization/post-creation rules, native runtime binding and execution
+// Post-creation/preprocessing rules, native runtime binding and execution
 // remain required abstract dependencies. No default controller is installed.
 class AdaptiveSparkPlanExec : public LeafExecNode {
     using StoredHandler = catalyst::FieldCodec<ResultQueryStageExec::Handler>::Stored;
@@ -39,6 +39,8 @@ public:
     AdaptiveExecutionContext::Ptr context() const { return catalyst::CurrentAccess::get().local(fields_.get<1>()); }
     SparkPlan::Ptr executed_plan() const { return catalyst::CurrentAccess::get().local(fields_.get<4>()); }
     bool is_final_plan() const { return is_final_plan_; }
+    bool is_subquery() const { return is_subquery_; }
+    PlanningBorrow<const AdaptiveSparkPlanExec> with_input_plan(SparkPlan::Ptr) const;
     struct ActionProgress {
         // Owner-local views. An external completion adapter must export roots
         // before retaining submissions beyond this planning frame.
@@ -56,6 +58,8 @@ public:
     std::string node_name() const override { return "AdaptiveSparkPlan"; }
     void Trace(cppgc::Visitor *visitor) const override {
         LeafExecNode::Trace(visitor); fields_.Trace(visitor); action_fields_.Trace(visitor); assembly_fields_.Trace(visitor);
+        for (auto rule : preparation_rules_) visitor->Trace(rule);
+        for (auto rule : optimizer_rules_) visitor->Trace(rule);
     }
 protected:
     struct BaseGCArgs {
@@ -107,6 +111,10 @@ protected:
     // Source finalPlanUpdate lazy notification. Execution-ID/UI adapters can
     // override it; it does not install a physical execution revision.
     virtual void on_final_plan_update() const {}
+    // Source case-class copy needs the concrete native controller's providers.
+    virtual PlanningBorrow<const AdaptiveSparkPlanExec> copy_with_input_plan(SparkPlan::Ptr) const {
+        throw std::logic_error("native adaptive controller copy provider unavailable");
+    }
     static void set_temp_tag_recursive(SparkPlan::Ptr, LogicalPtr);
     static void clean_up_temp_tags(SparkPlan::Ptr);
     // Required source collaborators. Missing defaults must fail; no empty
@@ -117,11 +125,11 @@ protected:
     using PhysicalRules = std::vector<PlanningBorrow<const catalyst::Rule<SparkPlan>>>;
     // Return the retained source val assembled at controller construction:
     // the complete default list + Session extensions, never a reduced default.
-    // Its production assembly remains a required dependency of this slice.
-    virtual PhysicalRules query_stage_optimizer_rules() const = 0;
+    // Default preparation and optimizer lists are retained by this controller.
+    virtual PhysicalRules query_stage_optimizer_rules() const;
     virtual PhysicalRules query_post_planner_strategy_rules() const;
     virtual PhysicalRules preprocessing_rules() const { throw std::logic_error("AQE preprocessing rules unavailable"); }
-    virtual PhysicalRules query_stage_preparation_rules() const { throw std::logic_error("complete AQE stage preparation rules unavailable"); }
+    virtual PhysicalRules query_stage_preparation_rules() const;
     virtual void log_replanning_rejection(const std::string &, catalyst::AnyTreeNode::AnyPtr) const {}
     virtual std::optional<PlanningBorrow<const catalyst::Distribution>> required_distribution() const;
     virtual SparkPlan::Ptr apply_post_stage_creation_rules(SparkPlan::Ptr, bool outputs_columnar) const = 0;
@@ -159,6 +167,10 @@ private:
         cppgc::Member<const CostEvaluator>, cppgc::Member<const catalyst::Distribution>> assembly_fields_{
         std::tuple<cppgc::Member<const AdaptiveRulesHolder>, cppgc::Member<const AQEOptimizer>,
             cppgc::Member<const CostEvaluator>, cppgc::Member<const catalyst::Distribution>>{}};
+    mutable std::vector<cppgc::Member<const catalyst::Rule<SparkPlan>>> preparation_rules_;
+    mutable bool preparation_rules_initialized_ = false;
+    mutable std::vector<cppgc::Member<const catalyst::Rule<SparkPlan>>> optimizer_rules_;
+    mutable bool optimizer_rules_initialized_ = false;
     mutable bool distribution_initialized_ = false;
     const bool is_subquery_;
 };

@@ -650,10 +650,82 @@ struct NetworkCoordinator::Impl {
         if(preparation)dag_callbacks.optional_preparation=[&](uint32_t stage) {
             return active_plan==preparation_plan?preparation->before_stage(stage,selected_domain):std::optional<OptionalPreparation::Time>{};
         };
+        // The decision owner is fixed once for this execution, never toggled
+        // between source and native selection as individual Stages advance.
+        const bool source_controls_replanning = materialization_observer && materialization_observer->source_controls_replanning();
         std::set<uint32_t> checked_stages;
         std::optional<AdaptivePlanState> adaptive_state;
+        const auto admit_adaptive_candidate = [&](const AdaptivePlanRevision &candidate, auto &candidate_bases,
+                auto &admitted_computations) {
+                    check_cancelled();
+                    for(const auto stage_id:candidate.revised_stages) {
+                        const auto revised=std::find_if(candidate.plan().stages.begin(),candidate.plan().stages.end(),
+                            [&](const auto &stage){return stage.id==stage_id;});
+                        check(revised!=candidate.plan().stages.end(),"adaptive revised stage missing");
+                        const auto &previous=find_stage(stage_id);
+                        for(const auto &task:revised->tasks) {
+                            auto &base=candidate_bases[{revised->id,task.native_variant}];
+                            // Task domains change independently of computation. Reuse
+                            // only an exactly identical fragment and table action.
+                            const bool same_computation=task.native_variant<=previous.native_variants.size() &&
+                                same_native_task_fragment(plan_native_fragment(*revised,task),plan_native_fragment(previous,task)) &&
+                                bool(revised->table_output)==bool(previous.table_output) &&
+                                (!revised->table_output || (revised->table_output->port==previous.table_output->port &&
+                                    revised->table_output->schema==previous.table_output->schema &&
+                                    revised->table_output->destination==previous.table_output->destination &&
+                                    revised->table_output->identity_partition_source==previous.table_output->identity_partition_source &&
+                                    revised->table_output->upload_registry==previous.table_output->upload_registry &&
+                                    revised->table_output->count_matched_rows==previous.table_output->count_matched_rows));
+                            if(admitted_computations.insert({revised->id,task.native_variant}).second && (!base || !same_computation)) {
+                                base=candidate.snapshot->task_base(revised->id,task.native_variant);
+                            }
+                            const auto spec=base->bind(task,{query,revised->id,task.id,0},"/network/output");
+                            if(!task_scheduler->supports_task_locked(spec))return false;
+                        }
+                    }
+                    return true;
+        };
+        const auto install_adaptive_candidate = [&](AdaptivePlanState::PreparedRevision prepared, auto &candidate_bases,
+                const AdaptivePlanState::CurrentMaterialization &current_sources) {
+            adaptive_state->commit_revision(std::move(prepared), [&](const auto &installation) {
+                const auto &decision = installation.revision();
+                auto next_plan = decision.snapshot;
+                dag.replace_unstarted_tasks(next_plan, decision.revised_stages, [&] {
+                    outputs->replace_unstarted_tasks(next_plan->plan(), decision.revised_stages, &installation.proof());
+                });
+                active_plan.swap(next_plan);
+                task_bases.swap(candidate_bases);
+            }, current_sources);
+        };
         dag_callbacks.prepare = [&](uint32_t id) {
             if(!options.aqe_enabled){return;}
+            if (table_mode) return;
+            if (source_controls_replanning) {
+                if (!checked_stages.insert(id).second) return;
+                uint32_t parallelism;
+                { auto lock = task_scheduler->lock_state(); parallelism = task_scheduler->default_parallelism_locked(); }
+                const auto base = active_plan;
+                auto candidate = materialization_observer->prepare_source_revision(base, id, parallelism);
+                check(active_plan == base, "source controller changed installed EP during candidate preparation");
+                if (!candidate) return; // This query never falls through to native rule selection.
+                check(candidate->decision.consumer_stage == id, "source candidate targets a foreign consumer Stage");
+                if (!adaptive_state) adaptive_state.emplace(base);
+                const AdaptivePlanState::CurrentMaterialization selected = [&](uint32_t producer) {
+                    return outputs->materialization_snapshot(producer);
+                };
+                auto candidate_bases = task_bases;
+                std::set<std::pair<uint32_t,uint32_t>> admitted_computations;
+                const auto proposed = candidate->decision.snapshot;
+                auto prepared = adaptive_state->prepare_source_revision(std::move(*candidate), selected,
+                    [&](const AdaptivePlanRevision &revision) {
+                        return admit_adaptive_candidate(revision, candidate_bases, admitted_computations);
+                    });
+                const bool installed = prepared.has_value();
+                if (prepared) install_adaptive_candidate(std::move(*prepared), candidate_bases, selected);
+                materialization_observer->finish_source_revision(base, proposed, installed);
+                check(active_plan == (installed ? proposed : base), "source outcome callback changed installed EP");
+                return;
+            }
             if(shuffle_policy && (!shuffle_policy->enabled || !shuffle_policy->coalesce ||
                     !shuffle_policy->groups.count(id))){return;}
             if(table_mode){return;}
@@ -809,33 +881,7 @@ struct NetworkCoordinator::Impl {
             std::set<std::pair<uint32_t,uint32_t>> admitted_computations;
             auto prepared=adaptive_state->prepare_revision(plan(),id,*materialized,secondary,adaptive_rules,&choice,
                 physical_plan.get(),[&](const AdaptivePlanRevision &candidate) {
-                    check_cancelled();
-                    for(const auto stage_id:candidate.revised_stages) {
-                        const auto revised=std::find_if(candidate.plan().stages.begin(),candidate.plan().stages.end(),
-                            [&](const auto &stage){return stage.id==stage_id;});
-                        check(revised!=candidate.plan().stages.end(),"adaptive revised stage missing");
-                        const auto &previous=find_stage(stage_id);
-                        for(const auto &task:revised->tasks) {
-                            auto &base=candidate_bases[{revised->id,task.native_variant}];
-                            // Task domains change independently of computation. Reuse
-                            // only an exactly identical fragment and table action.
-                            const bool same_computation=task.native_variant<=previous.native_variants.size() &&
-                                same_native_task_fragment(plan_native_fragment(*revised,task),plan_native_fragment(previous,task)) &&
-                                bool(revised->table_output)==bool(previous.table_output) &&
-                                (!revised->table_output || (revised->table_output->port==previous.table_output->port &&
-                                    revised->table_output->schema==previous.table_output->schema &&
-                                    revised->table_output->destination==previous.table_output->destination &&
-                                    revised->table_output->identity_partition_source==previous.table_output->identity_partition_source &&
-                                    revised->table_output->upload_registry==previous.table_output->upload_registry &&
-                                    revised->table_output->count_matched_rows==previous.table_output->count_matched_rows));
-                            if(admitted_computations.insert({revised->id,task.native_variant}).second && (!base || !same_computation)) {
-                                base=candidate.snapshot->task_base(revised->id,task.native_variant);
-                            }
-                            const auto spec=base->bind(task,{query,revised->id,task.id,0},"/network/output");
-                            if(!task_scheduler->supports_task_locked(spec))return false;
-                        }
-                    }
-                    return true;
+                    return admit_adaptive_candidate(candidate, candidate_bases, admitted_computations);
                 }, observed_statistics ? &*observed_statistics : nullptr);
 
             if(!prepared) {
@@ -847,15 +893,7 @@ struct NetworkCoordinator::Impl {
             const auto revised_stages = prepared->revision().revised_stages.size();
             // Retain the same immutable version used by admission. All owners
             // prepare/install on this serialized turn without copying the graph.
-            adaptive_state->commit_revision(std::move(*prepared), [&](const auto &installation) {
-                const auto &decision = installation.revision();
-                auto next_plan = decision.snapshot;
-                dag.replace_unstarted_tasks(next_plan, decision.revised_stages, [&] {
-                    outputs->replace_unstarted_tasks(next_plan->plan(), decision.revised_stages, &installation.proof());
-                });
-                active_plan.swap(next_plan);
-                task_bases.swap(candidate_bases); // In-flight Tasks retain their previous immutable bases.
-            });
+            install_adaptive_candidate(std::move(*prepared), candidate_bases, {});
 
             if (rule == AdaptiveRule::NonEquiSplit) capture_log([&] {
                 LogRecord record("master", "coordinator", "INFO", "adaptive_non_equi_split");
@@ -913,7 +951,10 @@ struct NetworkCoordinator::Impl {
 
         if (native_job) native_job->prepare_result(active_plan, outputs->materialization_snapshot(plan().result_stage));
         const auto &result_stage = find_stage(plan().result_stage);
-        const bool ordered_result=result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort;
+        // Spark collect preserves RDD partition order even without an explicit
+        // Sort. Native result Jobs therefore concatenate selected partition
+        // files in their Task order; parallel Parquet scans can reorder them.
+        const bool ordered_result=bool(native_job) || (result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort);
         const auto output = table_mode ? finish_table(results) : result_stage.tasks.empty() ?
             finish_empty(result_stage, plan().result_port) : (remote_result ? finish_remote_partitioned() : finish(result_files,ordered_result));
         // Publication has won cancellation. Listener/action failures are a

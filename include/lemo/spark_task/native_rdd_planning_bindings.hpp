@@ -11,6 +11,30 @@
 #include "lemo/catalyst/expressions/planning_native_values.hpp"
 #include "lemo/native_planning/hash_contract.hpp"
 #include "lemo/native_planning/row_domain_binding.hpp"
+#include "lemo/rdd/range_partitioner.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+
+namespace lemo {
+class NativeRangeShuffleFacts final {
+public:
+    using Partitioner = rdd::RangePartitioner<std::string>;
+    explicit NativeRangeShuffleFacts(Partitioner value)
+        : partitioner_(std::make_shared<const Partitioner>(std::move(value))) {}
+    const std::shared_ptr<const Partitioner> &partitioner() const { return partitioner_; }
+private:
+    std::shared_ptr<const Partitioner> partitioner_;
+};
+}
+namespace lemo::catalyst {
+template<> struct NativeQualification<NativeRangeShuffleFacts> {
+    static NativeRangeShuffleFacts prepare(NativeRangeShuffleFacts value) { return value; }
+    // The concrete standard-owned Partitioner contains strings and stateless
+    // std::less/hash values; no action source, callback or planning object.
+    static void validate(const NativeRangeShuffleFacts &value) {
+        if(!value.partitioner())throw std::invalid_argument("missing completed Range partitioner");
+    }
+};
+}
 
 namespace lemo {
 class NativeHashShuffleBinding;
@@ -119,7 +143,50 @@ private:
     catalyst::SortOrder::Ordering original_orders() const;
     catalyst::PlanningFields<Stored> fields_;
 };
+enum class NativeCollectTailScope { Candidate, Final };
+class NativeCollectTailBinding final : public execution::PlanningHeapObject {
+    using Fields = catalyst::PlanningFields<cppgc::Member<const execution::CollectTailExec>, NativeCollectTailScope,
+        cppgc::Member<const NativeBatchPlanningRDD>, cppgc::Member<const NativeRDDOutputLayout>>;
+    struct GCArgs { Fields fields; };
+    friend struct catalyst::NodeFactory<NativeCollectTailBinding>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const execution::CollectTailExec>,
+        NativeCollectTailScope, execution::PlanningBorrow<const NativeBatchPlanningRDD>);
+public:
+    using Ptr = execution::PlanningBorrow<const NativeCollectTailBinding>;
+    NativeCollectTailBinding(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+    execution::PlanningBorrow<const execution::CollectTailExec> actual() const;
+    NativeCollectTailScope scope() const { return fields_.get<1>(); }
+    execution::PlanningBorrow<const NativeBatchPlanningRDD> parent() const;
+    NativeRDDOutputLayout::Ptr input_layout() const;
+    void validate(const execution::CollectTailExec &, const NativeBatchPlanningRDD &) const;
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+private:
+    Fields fields_;
+};
 enum class NativeCollectLimitScope { Candidate, Final };
+class NativeRangeShuffleBinding final : public execution::PlanningHeapObject {
+    using Stored = std::tuple<cppgc::Member<const execution::exchange::ShuffleExchangeExec>,
+        cppgc::Member<const execution::SortExec>, cppgc::Member<const NativeBatchPlanningRDD>,
+        cppgc::Member<const NativeSortBinding>, catalyst::QualifiedNative<NativeRangeShuffleFacts>>;
+    struct GCArgs { Stored fields; };
+    friend struct catalyst::NodeFactory<NativeRangeShuffleBinding>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const execution::exchange::ShuffleExchangeExec>,
+        execution::PlanningBorrow<const execution::SortExec>, execution::PlanningBorrow<const NativeBatchPlanningRDD>, NativeRangeShuffleFacts);
+public:
+    using Ptr = execution::PlanningBorrow<const NativeRangeShuffleBinding>;
+    NativeRangeShuffleBinding(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
+    execution::PlanningBorrow<const execution::exchange::ShuffleExchangeExec> actual() const;
+    execution::PlanningBorrow<const NativeBatchPlanningRDD> parent() const;
+    const NativeRangeShuffleFacts::Partitioner &partitioner() const { return *std::get<4>(fields_.get<0>()).get().partitioner(); }
+    const std::shared_ptr<const NativeRangeShuffleFacts::Partitioner> &native_partitioner() const { return std::get<4>(fields_.get<0>()).get().partitioner(); }
+    std::vector<NativeTopNKey> keys() const;
+    void validate() const;
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+private:
+    catalyst::PlanningFields<Stored> fields_;
+};
 class NativeCollectLimitBinding final : public execution::PlanningHeapObject {
     using Stored = std::tuple<cppgc::Member<const execution::CollectLimitExec>, NativeCollectLimitScope,
         std::optional<uint64_t>, uint64_t, cppgc::Member<const NativeRDDOutputLayout>>;
@@ -210,6 +277,9 @@ private:
     catalyst::PlanningFields<Stored> fields_;
 };
 class NativeAggregatePlanningRDD;
+// Query-local certificates for Spark's global single-column DISTINCT path.
+// These roles never travel as a Task protocol flag or as aggregate state.
+enum class NativeCountDistinctRole { None, LocalKeys, GlobalKeys, PartialCount, FinalCount };
 class NativeAggregatePhaseBinding final : public execution::PlanningHeapObject {
     using StoredExpressions = std::vector<cppgc::Member<const catalyst::Expression>>;
     using StoredNamed = std::vector<cppgc::Member<const catalyst::NamedExpression>>;
@@ -223,7 +293,8 @@ class NativeAggregatePhaseBinding final : public execution::PlanningHeapObject {
     using Stored = std::tuple<cppgc::Member<const execution::SparkPlan>, bool, StoredOrdering, StoredOrdering,
         StoredRequest, StoredAttributes, catalyst::QualifiedNative<Schema>, cppgc::Member<const NativeRDDOutputLayout>,
         catalyst::AggregateMode, std::vector<uint32_t>, std::vector<uint32_t>, std::vector<uint32_t>,
-        StoredAttributes, StoredAttributes, StoredStates, cppgc::Member<const NativeAggregatePlanningRDD>>;
+        StoredAttributes, StoredAttributes, StoredStates, cppgc::Member<const NativeAggregatePlanningRDD>,
+        NativeCountDistinctRole, cppgc::Member<const NativeAggregatePlanningRDD>>;
     struct GCArgs { Stored fields; };
     friend struct catalyst::NodeFactory<NativeAggregatePhaseBinding>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, duckdb::Connection &,
@@ -248,6 +319,13 @@ public:
     const std::vector<uint32_t> &buffer_input_ordinals() const { return std::get<10>(fields_.get<0>()); }
     const std::vector<uint32_t> &buffer_output_ordinals() const { return std::get<11>(fields_.get<0>()); }
     catalyst::AggregateMode phase() const { return std::get<8>(fields_.get<0>()); }
+    NativeCountDistinctRole distinct_role() const { return std::get<16>(fields_.get<0>()); }
+    bool prepared_distinct_input() const {
+        return distinct_role() == NativeCountDistinctRole::PartialCount || distinct_role() == NativeCountDistinctRole::FinalCount;
+    }
+    bool distinct_key_merge() const { return distinct_role() == NativeCountDistinctRole::GlobalKeys; }
+    execution::PlanningBorrow<const NativeAggregatePlanningRDD> distinct_producer() const;
+
     void validate(const execution::aggregate::HashAggregateExec &, const execution::SparkPlan::Attributes &, const Schema &) const;
     void validate(const execution::aggregate::SortAggregateExec &, const execution::SparkPlan::Attributes &, const Schema &) const;
     void revalidate(duckdb::Connection &, const execution::aggregate::HashAggregateExec &) const;

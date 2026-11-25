@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/execution/planning_rdd.hpp"
+#include "lemo/execution/collected_subquery_result.hpp"
 #include <stdexcept>
 #include <any>
 #include <vector>
@@ -7,7 +8,7 @@ namespace duckdb { class DataChunk; }
 namespace lemo::rdd { template<class T> class RDD; }
 namespace lemo::execution {
 namespace exchange { class ShuffleExchangeExec; class BroadcastExchangeExec; }
-namespace joins { class BroadcastNestedLoopJoinExec; class SortMergeJoinExec; class ShuffledHashJoinExec; class BroadcastHashJoinExec; }
+namespace joins { class CartesianProductExec; class BroadcastNestedLoopJoinExec; class SortMergeJoinExec; class ShuffledHashJoinExec; class BroadcastHashJoinExec; }
 namespace aggregate { class HashAggregateExec; class SortAggregateExec; }
 namespace window { class WindowExec; }
 class ExpandExec;
@@ -18,10 +19,14 @@ class LocalTableScanExec;
 class EmptyRelationExec;
 class RDDScanExec;
 class RangeExec;
+class FileSourceScanExec;
+class DeserializeToObjectExec;
+class CollectedSubqueryExec;
 class FilterExec;
 class SortExec;
 class BaseLimitExec;
 class CollectLimitExec;
+class CollectTailExec;
 class TakeOrderedAndProjectExec;
 namespace datasources::v2 { class BatchScanExec; }
 // Query-owned typed execution collaborator, not a planning/strategy callback.
@@ -47,6 +52,21 @@ public:
         throw std::logic_error("Range requires the actual native single-slice RDD backend");
     }
     virtual BatchRDDPtr data_source(PlanningBorrow<const datasources::v2::BatchScanExec>) const = 0;
+    // Submit once through SparkPlan.prepare; never block the planning owner.
+    // Native broadcast extraction must select requested typed keys and DISTINCT
+    // them unless full-key uniqueness proves it unnecessary. No packed JVM keys.
+    virtual void prepare_subquery(PlanningBorrow<const CollectedSubqueryExec>) const {
+        throw std::logic_error("native subquery collection submission backend unavailable");
+    }
+    virtual CollectedSubqueryResult::Ptr collect_subquery_ready(PlanningBorrow<const CollectedSubqueryExec>) const {
+        throw std::logic_error("native completed subquery collection backend unavailable");
+    }
+    virtual BatchRDDPtr file_source_scan(PlanningBorrow<const FileSourceScanExec>, bool) const {
+        throw std::logic_error("FileSourceScan requires its authenticated native file-layout backend");
+    }
+    virtual BatchRDDPtr deserialize_to_object(PlanningBorrow<const DeserializeToObjectExec>, BatchRDDPtr) const {
+        throw std::logic_error("DeserializeToObject requires its native expression/RDD backend");
+    }
     virtual BatchRDDPtr union_all(PlanningBorrow<const UnionExec>, std::vector<BatchRDDPtr>) const {
         throw std::logic_error("Union requires its actual native partition-union backend");
     }
@@ -69,6 +89,9 @@ public:
     virtual BatchRDDPtr broadcast_hash_join(PlanningBorrow<const joins::BroadcastHashJoinExec>, BatchRDDPtr, const std::any &) const {
         throw std::logic_error("BroadcastHashJoin requires its actual native broadcast backend");
     }
+    virtual BatchRDDPtr cartesian_product(PlanningBorrow<const joins::CartesianProductExec>, BatchRDDPtr, BatchRDDPtr) const {
+        throw std::logic_error("CartesianProduct requires the DuckDB Task partition-pair backend");
+    }
     virtual BatchRDDPtr sort_merge_join(PlanningBorrow<const joins::SortMergeJoinExec>, BatchRDDPtr, BatchRDDPtr) const {
         throw std::logic_error("SortMergeJoin requires its native ordered Join backend");
     }
@@ -86,6 +109,9 @@ public:
     }
     virtual BatchRDDPtr limit(PlanningBorrow<const BaseLimitExec>, BatchRDDPtr) const {
         throw std::logic_error("Limit requires the complete DuckDB Task backend");
+    }
+    virtual BatchRDDPtr collect_tail(PlanningBorrow<const CollectTailExec>, BatchRDDPtr) const {
+        throw std::logic_error("CollectTail requires its actual native phase backend");
     }
     virtual BatchRDDPtr collect_limit(PlanningBorrow<const CollectLimitExec>, BatchRDDPtr) const {
         throw std::logic_error("CollectLimit requires its actual native phase backend");

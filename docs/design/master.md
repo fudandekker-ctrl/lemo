@@ -513,6 +513,8 @@ Shuffle 分区合并采用 Spark 4.0.1 `CoalesceShufflePartitions` / `ShufflePar
 
 异常后的诊断允许观察已完成安装步骤，但不授权再执行。更强的事务安装、逐步失败注入覆盖及状态不可再访问的证明仍需独立设计/验证；跨进程接续或持久链重放属于待明确目标，须另行规定状态持久化、接管与围栏机制。
 
+Spark controller 接入的内部候选准入与 Coordinator 分流代码见[Source 候选与唯一 EP 准入](../reference/spark-aqe.md#source-adaptive-revision-admission)：source 模式不并行调用旧 native 候选选择，仍由 AdaptivePlanState 校验当前版本和真实物化围栏，经原 DAG/OutputTracker/Coordinator 安装。当前仅接入该边界，生产 source provider 尚未安装、未编译或运行验证，不升级完整 AQE 能力。
+
 ### AQE 候选、核验和激活诊断
 
 候选诊断记录实际 coalesce 决策，以及实际选中的动态 broadcast/skew 候选；不为未执行的规则输出固定空槽，不恢复旧稀疏抑制状态。初始自动广播选择与运行时广播规则有独立开关。

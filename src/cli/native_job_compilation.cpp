@@ -72,10 +72,11 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
     std::map<int32_t,int32_t> source_ids;
     std::map<int32_t,const rdd::ShuffleDependencyNode *> dependencies;
     for(size_t i=0;i<captures.size();++i) {
-        const auto &capture=captures[i];require(bool(capture.shuffle),"native Job has null actual Shuffle");
-        const auto dependency=capture.shuffle->dependency();
-        require(dependency && dependency->shuffle_rdd()==capture.shuffle->parent() &&
-            capture.shuffle->context()==context,"native Job Shuffle declaration has another actual parent/Context");
+        const auto &capture=captures[i];
+        require(bool(capture.shuffle)!=bool(capture.cartesian_map),"native Job requires one actual Shuffle declaration");
+        const auto dependency=capture.shuffle?capture.shuffle->dependency():capture.cartesian_map->dependency();
+        const auto parent=capture.shuffle?capture.shuffle->parent():capture.cartesian_map->parent();
+        require(dependency && dependency->shuffle_rdd()==parent && parent->context()==context,"native Job Shuffle declaration has another actual parent/Context");
         require(source_ids.emplace(dependency->shuffle_id(),int32_t(i)).second,
             "native Job has duplicate actual source Shuffle identity");
         dependencies.emplace(dependency->shuffle_id(),dependency.get());
@@ -119,13 +120,18 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
     };
     for(size_t i=0;i<captures.size();++i) {
         const auto &capture=captures[i];NativeCompiledStage stage;stage.id=int32_t(i);
-        stage.shuffle_id=capture.shuffle->dependency()->shuffle_id();stage.exchange=capture.exchange;
-        stage.provenance=provenance(capture.shuffle->parent(),context,profile);
-        stage.parents=parents(capture.shuffle->parent());size_t owners=0;
+        const auto dependency=capture.shuffle?capture.shuffle->dependency():capture.cartesian_map->dependency();
+        const auto parent=capture.shuffle?capture.shuffle->parent():capture.cartesian_map->parent();
+        stage.shuffle_id=dependency->shuffle_id();stage.exchange=capture.exchange;
+        stage.provenance=provenance(parent,context,profile);
+        stage.parents=parents(parent);size_t owners=0;
         for(const auto &execution:query.stages)for(const auto &exchange:execution.exchanges)
             if(exchange.id==capture.exchange) {
-                require(exchange.kind==(capture.hash_partitioned?ExchangeKind::Hash:ExchangeKind::Gather) &&
-                    exchange.buckets==uint32_t(capture.shuffle->get_num_partitions()),
+                require(!(capture.hash_partitioned && capture.range_partitioned) &&
+                    exchange.kind==(capture.range_partitioned?ExchangeKind::Range:
+                        capture.hash_partitioned?ExchangeKind::Hash:ExchangeKind::Gather) &&
+                    exchange.buckets==(capture.cartesian_map?1U:uint32_t(capture.shuffle->get_num_partitions())) &&
+                    (!capture.cartesian_map || (!capture.hash_partitioned && !capture.range_partitioned)),
                     "native Job actual Shuffle differs from final EP Exchange");
                 stage.execution_stage=execution.id;stage.output_port=exchange.port;++owners;
             }

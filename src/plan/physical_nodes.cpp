@@ -496,13 +496,13 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
         const auto &a=dynamic_cast<const TopNNode &>(frozen).parameters();
         const auto &b=dynamic_cast<const TopNNode &>(selected).parameters();
         return a.order.scope==b.order.scope && same_order(a.order.keys,b.order.keys) &&
-            a.slice.limit==b.slice.limit && a.slice.offset==b.slice.offset && a.slice.role==b.slice.role &&
+            a.slice.from_end==b.slice.from_end && a.slice.limit==b.slice.limit && a.slice.offset==b.slice.offset && a.slice.role==b.slice.role &&
             same_order(a.slice.required_order,b.slice.required_order);
     }
     if (frozen.kind() == PhysicalNodeKind::Limit) {
         const auto &a=dynamic_cast<const LimitNode &>(frozen).parameters();
         const auto &b=dynamic_cast<const LimitNode &>(selected).parameters();
-        return a.limit == b.limit && a.offset == b.offset && a.role == b.role && same_order(a.required_order,b.required_order);
+        return a.from_end == b.from_end && a.limit == b.limit && a.offset == b.offset && a.role == b.role && same_order(a.required_order,b.required_order);
     }
     if (frozen.kind() == PhysicalNodeKind::WindowGroupLimit) {
         const auto &a=dynamic_cast<const WindowGroupLimitNode &>(frozen).parameters();
@@ -587,13 +587,17 @@ void validate_parameters(const LocalRegionSpec &spec, const NodeDescription &nod
     }
 }
 void validate_parameters(const ExchangeSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(!spec.fixed_range_bounds || (spec.mode==ExchangeMode::Range && !spec.bounds && spec.buckets>0 &&
+        spec.fixed_range_bounds->size()==size_t(spec.buckets-1)),"fixed Range partitioner has another layout/bucket count");
+    if(spec.fixed_range_bounds)for(size_t i=1;i<spec.fixed_range_bounds->size();++i)
+        require((*spec.fixed_range_bounds)[i-1]<(*spec.fixed_range_bounds)[i],"fixed Range boundaries are not strictly increasing");
     check_buckets(spec.buckets);
     switch (spec.mode) {
     case ExchangeMode::Hash:
         require(bool(spec.hash) && !spec.bounds && spec.range_order.empty(), "invalid Hash Exchange parameters");
         check_hash(*spec.hash, spec.keys, node); break;
     case ExchangeMode::Range:
-        require(spec.bounds && bool(*spec.bounds) && !spec.hash && !spec.range_order.empty(),
+        require(((spec.bounds && bool(*spec.bounds)) || spec.fixed_range_bounds) && !spec.hash && !spec.range_order.empty(),
             "Range Exchange has no bounds/order");
         check_keys(spec.keys, node); check_order(spec.range_order, node); break;
     case ExchangeMode::Gather:
@@ -827,6 +831,7 @@ void validate_parameters(const OffsetSpec &spec, const NodeDescription &node, Ph
 }
 void validate_parameters(const SliceSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
     check_order(spec.required_order, node);
+    if (spec.from_end) require(spec.limit && spec.offset == 0 && spec.required_order.empty(), "Tail requires a bounded input-order slice");
     require(static_cast<unsigned>(spec.role) <= static_cast<unsigned>(SliceRole::GlobalFinal), "invalid slice role");
     if (spec.role == SliceRole::LocalCandidate)
         require(spec.limit && *spec.limit <= uint64_t(INT64_MAX) && spec.offset == 0 &&
@@ -836,6 +841,7 @@ void validate_parameters(const SliceSpec &spec, const NodeDescription &node, Phy
 }
 void validate_parameters(const TopNSpec &spec, const NodeDescription &node, PhysicalNodeKind kind) {
     validate_parameters(spec.order, node, kind); validate_parameters(spec.slice, node, kind);
+    require(!spec.slice.from_end, "TopN cannot use Tail semantics");
     require(spec.slice.limit && *spec.slice.limit>0 && *spec.slice.limit<=uint64_t(INT64_MAX) &&
         spec.slice.offset<=uint64_t(INT64_MAX)-*spec.slice.limit,"TopN has invalid candidate bounds");
     if(spec.slice.role==SliceRole::LocalCandidate)

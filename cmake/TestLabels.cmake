@@ -98,7 +98,7 @@ lemo_label_tests(ut
   spark_native_preparations
   spark_data_source_v2_scan
   spark_native_scan
-  native_shuffled_rdd native_join_rdd native_sort_rdd native_aggregate_rdd native_sort_aggregate_rdd native_local_table_rdd native_range_rdd native_collect_limit_rdd native_take_ordered_rdd native_union_rdd native_window_rdd native_coalesced_rdd native_limit_rdd native_zero_column_rdd native_boundary_input
+  native_shuffled_rdd native_join_rdd native_sort_rdd native_aggregate_rdd native_sort_aggregate_rdd native_local_table_rdd native_range_rdd native_collect_limit_rdd native_collect_tail_rdd native_take_ordered_rdd native_union_rdd native_window_rdd native_coalesced_rdd native_limit_rdd native_zero_column_rdd native_boundary_input
   spark_native_rdd
   spark_query_stage
   spark_aqe_optimizer
@@ -340,6 +340,7 @@ lemo_label_tests(it
   catalyst_boolean_simplification
   catalyst_in_subquery
   catalyst_assert_not_null
+  catalyst_json_schema_pruning
   catalyst_decimal_aggregates
   catalyst_null_propagation
   catalyst_null_down_propagation
@@ -693,7 +694,7 @@ lemo_label_tests(plan
   spark_native_preparations
   spark_data_source_v2_scan
   spark_native_scan
-  native_shuffled_rdd native_join_rdd native_sort_rdd native_aggregate_rdd native_sort_aggregate_rdd native_local_table_rdd native_range_rdd native_collect_limit_rdd native_take_ordered_rdd native_union_rdd native_window_rdd native_coalesced_rdd native_limit_rdd native_zero_column_rdd native_boundary_input
+  native_shuffled_rdd native_join_rdd native_sort_rdd native_aggregate_rdd native_sort_aggregate_rdd native_local_table_rdd native_range_rdd native_collect_limit_rdd native_collect_tail_rdd native_take_ordered_rdd native_union_rdd native_window_rdd native_coalesced_rdd native_limit_rdd native_zero_column_rdd native_boundary_input
   spark_native_rdd
   spark_query_stage
   spark_aqe_optimizer
@@ -764,6 +765,7 @@ lemo_label_tests(plan
   catalyst_boolean_simplification
   catalyst_in_subquery
   catalyst_assert_not_null
+  catalyst_json_schema_pruning
   catalyst_decimal_aggregates
   catalyst_null_propagation
   catalyst_null_down_propagation

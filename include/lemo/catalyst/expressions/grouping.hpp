@@ -141,7 +141,8 @@ public:
         : UnevaluableExpression(access, std::move(args.origin), std::move(args.children)), cache_(std::move(args.cache)) {}
     void Trace(cppgc::Visitor *v) const override { UnevaluableExpression::Trace(v); cache_.Trace(v); }
     AttributeSet references() const override;
-    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::TINYINT; }
+    // DuckDB 2.0.0 SelectBinder::BindGroupingFunction returns BIGINT.
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BIGINT; }
     bool nullable() const override { return false; }
     std::string node_name() const override { return "Grouping"; }
     std::string arg_string(size_t n) const override { return child()->simple_string(n); }

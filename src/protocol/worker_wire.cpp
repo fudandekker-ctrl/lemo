@@ -398,6 +398,7 @@ wire::TaskSpec task_spec_to_wire(const TaskSpec &value, bool computation, const 
     result.set_sparse_shuffle(value.sparse_shuffle);
     if(value.result_port)result.set_result_port(*value.result_port);
     if(value.range_partition)result.set_range_partition(*value.range_partition);
+    if(value.input_partition)result.set_input_partition(*value.input_partition);
     if(value.collection_partition)result.set_collection_partition(*value.collection_partition);
     for (const auto &item : value.input_ports) *result.add_input_ports() = to_wire(item);
     for (const auto &item : value.output_ports) *result.add_output_ports() = to_wire(item);
@@ -426,6 +427,7 @@ TaskSpec task_spec_from_wire(const wire::TaskSpec &value, std::shared_ptr<const 
     decoded.sparse_shuffle = value.sparse_shuffle();
     if(value.has_result_port())decoded.result_port=value.result_port();
     if(value.has_range_partition())decoded.range_partition=value.range_partition();
+    if(value.has_input_partition())decoded.input_partition=value.input_partition();
     if(value.has_collection_partition())decoded.collection_partition=value.collection_partition();
     for (const auto &item : value.input_ports()) decoded.input_ports.push_back(from_wire(item));
     for (const auto &item : value.output_ports()) decoded.output_ports.push_back(from_wire(item));

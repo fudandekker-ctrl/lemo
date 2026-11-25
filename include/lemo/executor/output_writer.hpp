@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <vector>
 #include <map>
+namespace duckdb { class Vector; }
 
 namespace lemo {
 struct WrittenPartition {
@@ -34,6 +35,9 @@ public:
     // Set once before any rows/files are written, including empty partitions.
     void set_file_metadata(const std::map<std::string, std::string> &metadata);
     void append(duckdb_data_chunk chunk);
+    // Shuffle-owned routing IDs are a sidecar vector, not a stored business
+    // column. Consumes borrowed native batches synchronously, as append does.
+    void append_partitioned(duckdb_data_chunk chunk, duckdb::Vector &partitions);
     std::vector<WrittenPartition> finish();
     void request_stop();
 private:

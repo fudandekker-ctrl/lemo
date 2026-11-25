@@ -1,0 +1,11 @@
+--- a/extension/json/include/json_functions.hpp
++++ b/extension/json/include/json_functions.hpp
+@@ -104,7 +104,7 @@
+ 
+ 	static ScalarFunctionSet GetArrayFunction();
+ 	static ScalarFunctionSet GetObjectFunction();
+-	static ScalarFunctionSet GetToJSONFunction();
++	DUCKDB_API static ScalarFunctionSet GetToJSONFunction();
+ 	static ScalarFunctionSet GetArrayToJSONFunction();
+ 	static ScalarFunctionSet GetRowToJSONFunction();
+ 	static ScalarFunctionSet GetMergePatchFunction();

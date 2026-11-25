@@ -52,9 +52,10 @@ struct NativeTaskOutputSink {
 };
 using NativeTaskOutputFactory = std::function<NativeTaskOutputSink(uint32_t,
     const duckdb::vector<duckdb::LogicalType> &)>;
-// Staged file/empty inputs only; no SQL generation or resolution of latest sources.
+// Checked computations and staged inputs; never reparse user SQL or resolve latest sources.
 duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_task(duckdb::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const NativeTaskOutputFactory &outputs = {}, std::shared_ptr<const TaskComputationBase> computation = {},
-    std::optional<uint32_t> collection_partition = {}, std::optional<uint32_t> range_partition = {});
+    std::optional<uint32_t> collection_partition = {}, std::optional<uint32_t> range_partition = {},
+    std::optional<uint32_t> input_partition = {});
 } // namespace lemo

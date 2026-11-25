@@ -1,12 +1,12 @@
 # Catalyst 表达式与引用身份
 
-本页维护表达式基础模块的实际接口和移植状态。总目标、模块依赖及切换条件归[框架设计](../design/planning/spark-framework.md)、[固定清单](spark-porting.md)和[路线图](../development/roadmap.md#spark-framework-migration)。这批实现不接入生产查询，不把合同测试通过当作 Analyzer、Optimizer、Task backend 或 SQL 能力已经迁移。
+本页维护表达式基础模块的实际接口和移植状态。总目标、模块依赖及切换条件归[框架设计](../design/planning/spark-framework.md)、[固定清单](spark-porting.md)和[路线图](../development/roadmap.md#spark-framework-migration)。永久表达式已由[显式 Spark 读入口](../../src/cli/native_read_planning.cpp)的限定 LP/PP 查询域消费；各表达式的原生资格与真实 Task 支持仍按本页和[算子 owner](spark-plan.md)核定，不把合同测试通过外推为完整 Analyzer、Optimizer 或 SQL 能力。
 
 ## 原构造入口的准备与消费
 
-And 与 Literal 保留原公开构造和永久节点类型，内部将 Origin、legacy children 及输入校验准备完毕后，再由 private consuming 构造器无分配移动。Expression、Leaf/Binary、InputTypes/Predicate 父链只为实际 And/Literal 路径提供 protected prepared overload，未给未知模板父类添加通用 `noexcept` 承诺。And 仍允许未解析或类型待检查的描述，不能把 Analyzer 的 Boolean 检查前移；Literal 单参仍先构造原生注释再检查 Value，双参仍先验证注释再检查 Value。固定 DuckDB 2.0.0 `value.hpp:72–81` 与 [`value.cpp:184–187`](https://github.com/duckdb/duckdb/blob/v2.0.0/src/common/types/value.cpp#L184) 明确 Value move 为 noexcept，实际只移动类型/附件并复制标量域，因此保持原 Value/annotations 字段，无需另包 native payload。准备值与 consuming 构造器不对普通调用方公开；true/false 静态对象寿命及 clone/tag/canonical 身份合同保持。构造准备详见[Tree owner](catalyst-trees.md#现有节点的构造准备)，首批集中记录的 12 个 main 项及 documentation 已通过，其中 catalyst_expressions、catalyst_literal 与 catalyst_combine_filters 覆盖本段构造及真实规则消费；不外推到未测派生类或完整类型域。
+And 与 Literal 使用永久表达式节点类型，经 [NodeFactory](../../include/lemo/catalyst/trees/planning_fields.hpp) 在当前 `PlanningOwnerAccess` 下准备 Origin、孩子引用及输入字段，再由受 `nothrow` 静态约束的 consuming 构造器消费 `GCArgs`。孩子及其他规划引用保存为可追踪 Member，局部返回值为 Borrow；不使用旧公开构造器或 shared 图桥。And 仍允许未解析或类型待检查的描述，不把 Analyzer 的 Boolean 检查前移。Literal 单值入口先构造原生注释再验证，显式注释入口按实际类型校验；Value 和注释以具体原生资格保存，true/false 通过同一 owner 的受控服务创建。构造与寿命合同归[Tree owner](catalyst-trees.md#现有节点的构造准备)。早期 shared 图首批记录中的 catalyst_expressions、catalyst_literal 和 catalyst_combine_filters 仅证明对应制品的原场景，不能认证当前 Member/collector 或全部派生类。
 
-AttributeReference 与 Alias 也保持原 public ctor/default ExprId，内部委托 private prepare/consume；NamedExpression/Attribute 父链只消费已捕获 Origin。AttributeReference 保留注释缺省与显式 nullptr 的区别，Alias 仍持有原 legacy children vector，不提前拒绝未解析描述。固定 DuckDB 2.0.0 LogicalType 的 noexcept move 及 Metadata 的 shared_ptr 移动支持消费阶段；可能分配的原生注释、字符串和 children 均在准备阶段完成。实际 [native query parser](../../src/native_planning/catalyst_query.cpp) 与 [关系工厂](../../src/catalyst/plans/logical/data_source_v2_relation.cpp)直接使用这些永久节点，clone/with_*/new_instance/to_attribute 的身份与 metadata 算法不变。新增 [expressions_test](../../tests/catalyst/expressions_test.cpp)覆盖默认 ExprId 单次求值、Origin、注释/metadata、身份及直接构造失败恢复，已在source2 首轮记录中通过。该轮 9 个 main 项为 8 通过、ingress 1 失败，后者是新增负例期待了后置 Catalyst 文案，实际由前置 signature 校验拒绝；仅修正该断言和证据文案后，ingress 补验记录的 catalyst_query_ingress 与 documentation 通过。此入口拒绝发生在节点 prepare 前，不证明构造失败清理；这仍是旧共享图的构造前置，未迁移 Member 或 GC 字段，未验证 PG 或所有派生类。
+AttributeReference 与 Alias 同样通过 NodeFactory 的 prepare/GCArgs 路径构造；NamedExpression/Attribute 父链消费已捕获的 Origin。AttributeReference 保留注释缺省与显式 nullptr 的区别，ExprId 的缺省生成仍在调用准备路径中保持原身份语义；Alias 的孩子保存于 `PlanningFields<vector<Member<const Expression>>>`，其原生 metadata 等字段使用具体 `QualifiedNative` 资格，未解析描述不提前拒绝。实际 [native query builder](../../src/native_planning/catalyst_query.cpp) 与 [关系工厂](../../src/catalyst/plans/logical/data_source_v2_relation.cpp)消费这些永久节点；clone/with_*/new_instance/to_attribute 的身份及 metadata 合同保持。历史 source2 首轮记录为 9 个 main 项中 8 通过、ingress 1 失败，修正前置 signature 拒绝的期待后，catalyst_query_ingress 与 documentation 补验通过；该拒绝发生在节点 prepare 前，不证明构造失败清理，也不认证当前 GC 字段、PG 或所有派生类。现有断言见 [expressions_test](../../tests/catalyst/expressions_test.cpp)，运行结论须匹配对应制品报告。
 
 ## 固定来源与接口对应
 
@@ -105,13 +105,13 @@ LiteralValueSet 是原生常量**描述**集合，没有逐行 membership 求值
 
 ## DuckDB 与 C++ 适配
 
-`cspark_catalyst` 的树和规则执行器保持标准库依赖；`cspark_catalyst_expressions` 在同一源码所有者下依赖前者及既有 `cspark_duckdb_types`。表达式直接使用固定 DuckDB 的 LogicalType，不建立 Spark DataType 的另一份计算类型权威。Metadata 是编译器列注释，不是 SQL Value，也不用于数据行传输。
+`lemo_catalyst` 依赖 Threads 与 `lemo_planning_heap`，后者提供统一 owner/collector 宿主；`lemo_catalyst_expressions` 公开依赖 `lemo_catalyst` 及 `lemo_duckdb_types`，实际模块归属见[模块参考](modules.md)。表达式直接使用固定 DuckDB 的 LogicalType，不建立 Spark DataType 的另一份计算类型权威。Metadata 是编译器列注释，不是 SQL Value，也不用于数据行传输。
 
 Expression 没有 C++ eval、InternalRow 或 Java codegen。计算、常量折叠的实际求值、函数/UDF 属性、转换、聚合状态和 spill 由 DuckDB 语义桥接/Task backend 提供。独立 [DuckDB 语义服务](planning-kernel.md#自有-lp-的局部语义绑定基础)已从原型库拆出，首批[永久表达式原生编译](planning-kernel.md#永久表达式的局部原生编译)已接通；函数/CAST/聚合的事实尚未回填正式节点；这里的抽象默认传播不代替对实际 DuckDB 函数的事实绑定。Generator 的 LIST(元素 STRUCT) 是 DuckDB 类型表达，行生成及 terminate 也交给完整 Task。
 
 Scala trait 组合以 C++ 单继承、显式 children/copy 方法表达。NamedExpression 与 Attribute/Alias 的职责仍分开；不会为了复用 shape 类而丢失命名身份。ExprId 的 JVM UUID 改为本进程随机 UUID；跨实例还原必须保留传入的完整 UUID 和编号，不能仅保存编号。其哈希及其他结构哈希仅用于进程内容器，不要求和 JVM 数字相同，不承担 wire 或计划身份。
 
-canonicalized 使用线程安全懒缓存，但返回自身时不持有自身 shared_ptr，避免引用环；Attribute 的 references 直接返回自身集合而不缓存自身强引用。普通表达式可以缓存后代引用集合。stateful fresh-copy 按引用变化判断后代，必要时绕过结构相等直接构造，保留 Origin 和 tags；DuckDB 内部执行状态不会放进规划节点。
+canonicalized 的规划结果以 `Member<const Expression>` 缓存，包含返回自身时的真实自引用；由统一 collector 追踪该环，不复制或弱化原节点以规避环。普通 references 缓存通过 `AttributeSetStored` 保存可追踪字段，读取时恢复当前 owner 帧的局部门面；Attribute 的覆盖直接返回自身集合。局部 Borrow 不成为持久缓存字段，具体寿命约束见[规划图合同](spark-aqe.md#planning-graph-api-proposal)。stateful fresh-copy 按引用变化判断后代，必要时绕过结构相等重建，保留 Origin 和 tags；DuckDB 内部执行状态不放进规划节点。
 
 AttributeMap 的普通结构键 updated/removed 返回显式键值项序列，调用者能区分它们与按 ExprId 的 AttributeMap。toSeq 的名称排序使用 C++ UTF-8 字节序；仍保证同一输入的确定顺序，不承诺与 JVM UTF-16 在全部 Unicode 名称上的排序相同。Spark 风格 sql/quotedName 是诊断描述，后端按身份和原生计划构造计算，不重新解析这些展示文本。
 
@@ -197,7 +197,7 @@ CaseWhen 保留有序 condition/value 对及可选 ELSE，普通孩子按条件�
 
 ## AliasHelper 的映射与名称保留
 
-实际核读固定 AliasHelper.scala 全文及 CollapseProjectSuite 中顶层 metadata、输出名保留场景。当前已移植 `getAliasMap(Seq[NamedExpression])`、Project/Aggregate 重载与 `replaceAlias`、`replaceAliasButKeepName`、`trimAliases`、`trimNonTopLevelAliases`。两个 LP 重载的[实现](../../src/catalyst/plans/logical/alias_helper.cpp)归 cspark_catalyst_plans，通用表达式库不反向引用真实 LP。后续不以“所有 Alias 都可直接删除”替代 CreateNamedStruct 的 metadata 保护或 MultiAlias 分支，也不省略 Aggregate 重载对 AggregateExpression 的排除。
+实际核读固定 AliasHelper.scala 全文及 CollapseProjectSuite 中顶层 metadata、输出名保留场景。当前已移植 `getAliasMap(Seq[NamedExpression])`、Project/Aggregate 重载与 `replaceAlias`、`replaceAliasButKeepName`、`trimAliases`、`trimNonTopLevelAliases`。两个 LP 重载的[实现](../../src/catalyst/plans/logical/alias_helper.cpp)归 lemo_catalyst_plans，通用表达式库不反向引用真实 LP。后续不以“所有 Alias 都可直接删除”替代 CreateNamedStruct 的 metadata 保护或 MultiAlias 分支，也不省略 Aggregate 重载对 AggregateExpression 的排除。
 
 别名表只收集 Alias，键为其 toAttribute 的完整 ExprId，重复身份保留最后定义；普通属性不入表，未解析别名不能凭名称虚构身份。替换顶层 Attribute 时返回匹配 Alias 的 withName，保留调用方当前输出名，同时保留定义的 exprId、qualifier、显式 metadata 和不可继承键列表。未匹配时使用原 Attribute，不按名称查找。
 
@@ -349,7 +349,7 @@ UnresolvedAttribute 的 quoted 保留单一原始名称，quoted_string 使用�
 
 [commutative_expression.hpp](../../include/lemo/catalyst/expressions/commutative_expression.hpp)和[实现](../../src/catalyst/expressions/commutative_expression.cpp)采用源迭代队列，收集相邻同类操作、逐个规范化其余操作数，稳定按结构哈希排序；低于阈值左折叠成二元树，达到阈值使用 MultiCommutativeOp，不删重复。`CommutativeOptions` 为查询配置快照，默认 3，保留源码对 0/负值不加约束的行为；配置接线仍待完成。它不是节点 case-class 参数，不参与结构身份。不同哈希实现不承诺与 JVM 排列数字一致，碰撞保持源稳定顺序，不额外按 SQL 文本排序。
 
-MultiCommutativeOp 保留 operands、opClass、可选 EvalMode 和 originalRoot，用于规范化而不可执行、不可折叠；当前只有 And/Or 的返回类型分支已接入。Add/Multiply 的原生类型适配、十进制归约和其他交换操作仍待实现，未知根类型明确拒绝。EvalMode 只保留源码枚举身份与 fromBoolean，不接管已有 DuckDB CastMode，也未移植 SQLConf 会话接线。原主分支shared_ptr版为originalRoot保留同字段新实例以避免引用环；规划图迁移分支已按固定Expression.scala:1309、1330–1365恢复实际originalRoot强Member，canonical缓存与原根环由cppgc追踪。Filter原夹具的旧weak_ptr立即过期断言不再适用，改为仅导出canonical Root、结束构造frame并collect后核实际原根身份与返回类型；不是复制根或提前弱化源边。原主分支在全图最终合入前仍保旧实现。
+MultiCommutativeOp 保留 operands、opClass、可选 EvalMode 和 originalRoot，用于规范化而不可执行、不可折叠。And/Or 返回原根类型；原生 BinaryArithmetic 分支仅在 `can_commute()` 成立、恰有两个操作数，且每个操作数的原生类型及注释与绑定输入完全一致时返回原根类型。当前资格要求绑定与输入匹配、原生函数允许交换、根确定且孩子不可抛错；不据此承诺任意多项重结合、十进制归约或其他根类型，未证明路径明确拒绝。EvalMode 保留源枚举身份与 fromBoolean，不接管 DuckDB CastMode；完整 SQLConf 会话接线仍须按实际消费者核对。operands 与 originalRoot 均保存真实强 Member，canonical 缓存和原根环由 cppgc 追踪，不能再描述为旧 shared_ptr 分支复制根。对应夹具通过导出 canonical Root、结束构造帧并 collect 后核原根身份和返回类型；这些断言存在不代表当前制品已运行通过。
 
 原生编译直接构造固定 DuckDB 2.0.0 的 BoundConjunctionExpression。已核读其构造/复制及 execute_conjunction.cpp：投影 Execute 会执行两侧再组合三值结果，选择 Select 有原生自适应排序和筛选短路。这里采用 DuckDB 局部计算语义，因此 `FALSE AND CAST('bad' AS BOOLEAN)` 的投影可报转换错误，不宣称 Spark eval/codegen 的左侧短路；框架规范化不被拿来执行或重排实际输入计算。没有自定义布尔函数、逐值计算或物化。
 
@@ -380,7 +380,7 @@ containsAggregate 识别实际 AggregateExpression，仅遍历普通表达式孩
 <a id="window-expressions"></a>
 ## Window 表达式、规格与 frame
 
-[window_expressions.hpp](../../include/lemo/catalyst/expressions/window_expressions.hpp)与[实现](../../src/catalyst/expressions/window_expressions.cpp)按固定 Spark 4.0.1 expressions/windowExpressions.scala 接入 WindowSpec/WindowSpecReference、FrameType 的 RowFrame/RangeFrame、SpecialFrameBoundary 三个具体边界、WindowFrame/UnspecifiedFrame/SpecifiedWindowFrame、WindowSpecDefinition、UnresolvedWindowExpression 和 WindowExpression 的当前描述/校验机制。它们归 cspark_catalyst_expressions；[上层原生编译适配](../../src/native_planning/catalyst_expression.cpp)提供 bind_window_frame/bind_window_spec，基础库不引用 DuckDB 服务、连接或执行器。[三类永久排名函数及原生窗口表达式出口](#ranking-window-functions)已有，分析期默认frame/order见[窗口分析owner](catalyst-rules.md#window-frame-order)；UnaryMinus、其它窗口函数/完整类型准备及真正 WindowExec/Task lowering仍未齐，不能把描述或局部出口视作完整窗口模块。
+[window_expressions.hpp](../../include/lemo/catalyst/expressions/window_expressions.hpp)与[实现](../../src/catalyst/expressions/window_expressions.cpp)按固定 Spark 4.0.1 expressions/windowExpressions.scala 接入 WindowSpec/WindowSpecReference、FrameType 的 RowFrame/RangeFrame、SpecialFrameBoundary 三个具体边界、WindowFrame/UnspecifiedFrame/SpecifiedWindowFrame、WindowSpecDefinition、UnresolvedWindowExpression 和 WindowExpression 的当前描述/校验机制。它们归 lemo_catalyst_expressions；[上层原生编译适配](../../src/native_planning/catalyst_expression.cpp)提供 bind_window_frame/bind_window_spec，基础库不引用 DuckDB 服务、连接或执行器。[三类永久排名函数及原生窗口表达式出口](#ranking-window-functions)已有，分析期默认frame/order见[窗口分析owner](catalyst-rules.md#window-frame-order)；UnaryMinus、其它窗口函数/完整类型准备及真正 WindowExec/Task lowering仍未齐，不能把描述或局部出口视作完整窗口模块。
 
 source 合同与保留机制：
 
@@ -457,9 +457,9 @@ Project 重载直接委托 projectList 的 Seq 收集逻辑，不排除聚合别
 <a id="native-callable"></a>
 ## 原生 unary callable 定义
 
-[NativeScalarCallable](../../include/lemo/catalyst/expressions/native_callable.hpp)是 Spark 对象 LP 中 Any=>Any 的后端描述适配：不可变 callsite ExprId、参数/结果 AnnotatedType、debug 名、确定性/异常事实及结构身份。没有执行 API，也不把 func 当普通表达式孩子。[catalyst_callable](../../src/native_planning/catalyst_callable.cpp)在上层 cspark_catalyst_duckdb 绑定原生 scalar function 的输入槽 0；仅保存引擎 BinarySerializer 表达式定义，恢复时由新连接的引擎反序列化/重绑。独立绑定产生新 callsite，节点复制保留原身份。
+[NativeScalarCallable](../../include/lemo/catalyst/expressions/native_callable.hpp)是 Spark 对象 LP 中 Any=>Any 的后端描述适配：不可变 callsite ExprId、参数/结果 AnnotatedType、debug 名、确定性/异常事实及结构身份。没有执行 API，也不把 func 当普通表达式孩子。[catalyst_callable](../../src/native_planning/catalyst_callable.cpp)在上层 lemo_catalyst_duckdb 绑定原生 scalar function 的输入槽 0；仅保存引擎 BinarySerializer 表达式定义，恢复时由新连接的引擎反序列化/重绑。独立绑定产生新 callsite，节点复制保留原身份。
 
-原生快照服务已归 duckdb/expression_definition.hpp/.cpp 与 cspark_duckdb_semantics；沿用已有版本/build/大小限制/完整消费及恢复后属性检查，不依赖旧全局 planner。实际读取 DuckDB 2.0.0 BinarySerializer/Deserializer、BoundFunctionExpression.Serialize/Deserialize、FunctionSerializer 调用点及 setseed 注册；引擎拥有函数定义和 bind data 的序列化/恢复，不建立 C++ value codec。底层仅能恢复引擎支持且目标环境已注册的定义；尚无任意 UDF 部署/版本兼容协议，也不能据此宣称完整 Task 恢复完成。
+原生快照服务已归 duckdb/expression_definition.hpp/.cpp 与 lemo_duckdb_semantics；沿用已有版本/build/大小限制/完整消费及恢复后属性检查，不依赖旧全局 planner。实际读取 DuckDB 2.0.0 BinarySerializer/Deserializer、BoundFunctionExpression.Serialize/Deserialize、FunctionSerializer 调用点及 setseed 注册；引擎拥有函数定义和 bind data 的序列化/恢复，不建立 C++ value codec。底层仅能恢复引擎支持且目标环境已注册的定义；尚无任意 UDF 部署/版本兼容协议，也不能据此宣称完整 Task 恢复完成。
 
 [catalyst_callable_cleanup](../../tests/duckdb/callable_cleanup_test.cpp)销毁原 DuckDB 实例后，在新实例恢复 abs(INTEGER)，由原生 ExpressionExecutor 核对负数/NULL/正数；另测 missing function 拒绝、callsite 身份及 setseed 的 volatile 元数据。没有 C++ 函数求值或普通算子间导入/导出。结果的复杂 Schema 注释目前未知，不能伪造为空事实。
 
@@ -624,7 +624,7 @@ Scala trait 组成通过 LeafExpressionMarker 保留：LeafExpression、Attribut
 
 [NativeAggregateDefinition / NativeAggregateFunction](../../include/lemo/catalyst/expressions/aggregate/native_aggregate.hpp)及[实现](../../src/catalyst/expressions/aggregate/native_aggregate.cpp)承接永久 AggregateFunction 的原生绑定定义、参数/结果类型及注释、NULL/defaultResult、稳定性/异常/顺序事实和 state Schema。定义接口不持有 Connection、函数指针、活状态或 eval；Node 的 children 仍是逻辑调用参数。状态是引擎导出的 AGGREGATE_STATE 类型，一个原生状态列对应一个 buffer/input-buffer 属性，两类属性有不同 ExprId；复制保留计算定义身份但创建 fresh buffer 身份，供 BaseAggregateExec 的 SPARK-31620 输入重绑定使用。buffer 身份不参加函数计算语义身份。
 
-[绑定/恢复接缝](../../include/lemo/native_planning/catalyst_aggregate.hpp)与[实现](../../src/native_planning/catalyst_aggregate.cpp)归 cspark_catalyst_duckdb。当前实现固定内置 Max、First(ignoreNulls=false/true)、Count(expr)、CountStar 和 Sum(expr) 的类型驱动绑定：分别使用 DuckDB max、first、any_value、count、count_star、sum，不是通用常量参数/UDAF 绑定器。实际核读固定 Spark 4.0.1 `First.scala` / `Max.scala` 的类型、NULL/defaultResult、ignoreNulls 和左优先 merge，以及固定 DuckDB v2.0.0 `first_last_any.cpp`、`minmax.cpp`、`aggregate_export.cpp`、BoundAggregateExpression 和 FunctionSerializer 路径。First(true) 对应 any_value 的跳过 NULL、保留首个已设置值；按实际原生 facts 保留 order-dependent，不能因稳定性非 volatile 就承诺跨分区全局首行。
+[绑定/恢复接缝](../../include/lemo/native_planning/catalyst_aggregate.hpp)与[实现](../../src/native_planning/catalyst_aggregate.cpp)归 lemo_catalyst_duckdb。当前实现固定内置 Max、First(ignoreNulls=false/true)、Count(expr)、CountStar 和 Sum(expr) 的类型驱动绑定：分别使用 DuckDB max、first、any_value、count、count_star、sum，不是通用常量参数/UDAF 绑定器。实际核读固定 Spark 4.0.1 `First.scala` / `Max.scala` 的类型、NULL/defaultResult、ignoreNulls 和左优先 merge，以及固定 DuckDB v2.0.0 `first_last_any.cpp`、`minmax.cpp`、`aggregate_export.cpp`、BoundAggregateExpression 和 FunctionSerializer 路径。First(true) 对应 any_value 的跳过 NULL、保留首个已设置值；按实际原生 facts 保留 order-dependent，不能因稳定性非 volatile 就承诺跨分区全局首行。
 
 原生 FunctionBinder 对 typed slots 绑定，然后保存**完整**原生表达式和 state 表达式快照，包括转换、bind data 及派生 key。Max 在显式/默认 collation 等情况下可被原生替换为 arg_max(value, prepared_key)，虽仍是一个逻辑参数，原生孩子可以为两个；不能只保留或重建第一个孩子。Max/First 的结果与输入计算类型精确匹配后保留输入 TypeAnnotations，nullable=true、defaultResult=None；没有自制比较、取首值、状态更新或 spill 内核。
 
@@ -680,7 +680,7 @@ collation 的关系适配归[原生分组键与代表值](planning-kernel.md#nat
 
 [Unevaluable 模板](../../include/lemo/catalyst/expressions/unevaluable.hpp)通过共同的 C++ RTTI marker 表达 Spark 的同一 trait。原来手动组合的 AttributeReference/PrettyAttribute/OuterReference、UnresolvedAttribute/MultiAlias/UnresolvedAlias、UnresolvedNamedLambdaVariable、MultiCommutativeOp 和 AggregateExpression 同步携带这个源身份；既有 UnevaluableExpression 模板的各 shape 自动继承。仅 FoldableUnevaluable 不获得该 marker。它不提供 C++ 求值，也不能用 !foldable 或本地编译失败冒充。AttributeReference 必须在此 marker 之前放行，其他已绑定的普通非 foldable 表达式仍可递归通过。
 
-类型抽象归表达式库；该 helper 的具体定义与 ListQuery/Exists、Scalar/Lateral 一起归 cspark_catalyst_plans，因为它检查具体逻辑子查询，表达式库不反向链接计划库。Spark PythonUDF 的专用物理执行例外不搬到本项目；DuckDB callable 按既有原生 deterministic 事实和普通 children 递归处理，本轮未增加 Python 执行节点或 UDF 引擎。这是既定 native backend 的适配，不宣称覆盖 Spark PythonUDF API。
+类型抽象归表达式库；该 helper 的具体定义与 ListQuery/Exists、Scalar/Lateral 一起归 lemo_catalyst_plans，因为它检查具体逻辑子查询，表达式库不反向链接计划库。Spark PythonUDF 的专用物理执行例外不搬到本项目；DuckDB callable 按既有原生 deterministic 事实和普通 children 递归处理，本轮未增加 Python 执行节点或 UDF 引擎。这是既定 native backend 的适配，不宣称覆盖 Spark PythonUDF API。
 
 [ListQuery/Exists 与门禁直接测试](../../tests/catalyst/predicate_subquery_test.cpp)验证单独/嵌套 predicate 子查询、Scalar/Lateral、相关 outer 与 joinCond、子计划非确定性、AttributeReference 与其他 Unevaluable 身份、SortOrder 和普通非确定性/非 foldable 表达式。源搜索未找到 canEvaluateWithinJoin 的专属直接断言；不把多规则 Join 优化测试当作此 helper 的完整运行证明。当前消费者是[ReorderJoin](catalyst-rules.md#reorder-join)，完整 Analyzer/默认 Optimizer 和生产输入校验仍未闭合。
 
@@ -1052,7 +1052,7 @@ With必须经过[RewriteWithExpression](catalyst-rules.md#rewrite-with-expressio
 | 类型、函数、状态归DuckDB | NativeRankingWindowDefinition只保存不可变原生定义事实，不含连接、live window state或计数器。类型由真实native binder返回，三者为BIGINT，**不同于固定Spark INTEGER**；不隐式转回INTEGER。声明式rank/orderAttrs/rowNumber buffer、update/evaluate和peer算法不复制，三项aggregate buffer API明确拒绝，必须使用原生window state；不伪造可merge聚合状态 |
 | 原生资格与复制 | 未绑定节点不resolved且data_type拒绝；native kind不匹配也拒绝。with_order/copy仅改逻辑ORDER孩子，保留零实参函数定义，编译时另核内部孩子与spec ORDER身份一致。绑定保留origin/tag。native window callbacks未有通用no-throw证明，throwable保守为true，不由空参数假定不会出错 |
 
-[原生接口](../../include/lemo/native_planning/catalyst_ranking_window.hpp)/[实现](../../src/native_planning/catalyst_ranking_window.cpp)归既有cspark_catalyst_duckdb。实际核读固定DuckDB 2.0.0 `bind_window_expression.cpp:223–309、391–403`、`FunctionBinder::BindWindowFunction`及三类native GetFunction/GetData：row_number、rank、dense_rank均为零参数BIGINT，按partition/peer输出有效int64。绑定从system.main真实WindowFunctionCatalogEntry进入FunctionBinder，返回真正BoundWindowExpression；以固定GetFunction的enum、全部callbacks、properties、返回类型及零实参形状核验，不能仅凭函数名放行。当前SDK已有所需出口，未修改或重建依赖。
+[原生接口](../../include/lemo/native_planning/catalyst_ranking_window.hpp)/[实现](../../src/native_planning/catalyst_ranking_window.cpp)归既有lemo_catalyst_duckdb。实际核读固定DuckDB 2.0.0 `bind_window_expression.cpp:223–309、391–403`、`FunctionBinder::BindWindowFunction`及三类native GetFunction/GetData：row_number、rank、dense_rank均为零参数BIGINT，按partition/peer输出有效int64。绑定从system.main真实WindowFunctionCatalogEntry进入FunctionBinder，返回真正BoundWindowExpression；以固定GetFunction的enum、全部callbacks、properties、返回类型及零实参形状核验，不能仅凭函数名放行。当前SDK已有所需出口，未修改或重建依赖。
 
 bind_native_ranking_window保存既有NativeExpressionSnapshot（仅原生定义，不是用户数据codec）；恢复时重新绑定核对snapshot/build/dialect，原生反序列化后再核builtin身份，允许生产实例销毁后由另一实例恢复。compile_native_ranking_window_expression另完整构造经原生PushCollation/Hash资格准备的partition表达式、显式排序方向/NULL顺序及原required ROWS边界，要求已分析spec和真实定义provider；未知frame、无ORDER、未绑定或Rank内部ORDER作用域不符明确拒绝。窗口不作为普通scalar compile分支；出口返回slot-based BoundWindowExpression，Task局部plan调用方须按child bindings重定位。没有SQL Parser/全局Planner生产依赖，没有C++逐行计算、普通算子间物化或Gather。
 

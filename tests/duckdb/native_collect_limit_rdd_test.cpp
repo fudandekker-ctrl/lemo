@@ -117,6 +117,27 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
             result.computation->fragment().partitioning.scope==NativePartitionScope::Single && read.computation,
             "Collect Final did not retain complete Single codec");
         check(local.output_layout->owner()==candidate && result.output_layout->owner()==final,"Collect output layouts lost actual phase owners");
+        // A genuine one-bucket Exchange is already the actual complete child;
+        // it is not this Collect's internal Candidate Gather.
+        for (const bool hash : {false, true}) {
+            c::PartitioningPtr distribution=c::SinglePartition::instance();
+            if (hash) distribution=test::native_rdd::make<c::HashPartitioning>(c::Expression::Children{scan->output()[0]},1);
+            auto exchange=test::native_rdd::make<e::exchange::ShuffleExchangeExec>(distribution,scan);
+            auto reader=test::native_rdd::cast<NativeShuffledPlanningRDD>(backend->shuffle_exchange(exchange,source));
+            auto after_exchange=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(backend->collect_limit(
+                test::native_rdd::make<e::CollectLimitExec>(4,reader->region(),1),reader));
+            check(after_exchange && after_exchange->parent()==reader && reader->get_num_partitions()==1 &&
+                !reader->collect_origin() && after_exchange->phase_binding()->count()==std::optional<uint64_t>{3} &&
+                compile_native_rdd_region(*after_exchange).computation,
+                "Collect rejected its actual ordinary Single/Hash1 computed child");
+        }
+        auto forged_origin=test::native_rdd::make<e::CollectLimitExec>(6,scan,2);
+        rejects([&]{test::native_rdd::make<NativeCollectLimitBinding>(forged_origin,
+            NativeCollectLimitScope::Final,shuffle);},"actual internal Single Shuffle");
+        // Matching the reader's visible PP is insufficient: it contains the
+        // old Candidate rows, before the old Final's nonzero offset.
+        auto nested_wrong_origin=test::native_rdd::make<e::CollectLimitExec>(1,shuffle->region());
+        rejects([&]{backend->collect_limit(nested_wrong_origin,shuffle);},"actual internal Single Shuffle");
         auto offset_node=test::native_rdd::make<e::CollectLimitExec>(-1,scan,4);
         auto offset=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(backend->collect_limit(offset_node,source));
         auto offset_shuffle=test::native_rdd::cast<NativeShuffledPlanningRDD>(offset->parent());
@@ -145,7 +166,13 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         check(zero && zero->get_num_partitions()==1 && zero->dependencies()->empty() &&
             compile_native_rdd_region(*zero).computation,
             "CollectLimit(0) did not retain Spark's independent single empty partition");
-        rejects([&]{backend->collect_limit(test::native_rdd::make<e::CollectLimitExec>(2,scan,3),source);},"bounds");
+        for(const auto skip:std::vector<int32_t>{2,3}) {
+            auto empty=test::native_rdd::cast<NativeEmptyPlanningRDD>(backend->collect_limit(
+                test::native_rdd::make<e::CollectLimitExec>(2,scan,skip),source));
+            check(empty && empty->get_num_partitions()==1 && empty->dependencies()->empty() &&
+                compile_native_rdd_region(*empty).computation,"Collect slice past upper bound was not empty");
+        }
+        rejects([&]{test::native_rdd::make<e::CollectLimitExec>(0,scan,-1);},"CollectLimit requires");
         auto foreign=test::native_rdd::cast<NativeDataSourcePlanningRDD>(backend->data_source(scan));
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{candidate,{{candidate->region()->children()[0],foreign,{},
             NativeRDDRegionInputRole::SourceComputationOutput}}});},"exact actual phase input owner");

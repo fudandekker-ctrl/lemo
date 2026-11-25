@@ -46,7 +46,14 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_take_ordered(d::Conne
         auto order=compiler.compile_order(*key);order.expression=rebase(std::move(order.expression),bindings);
         orders.push_back(std::move(order));
     }
-    d::unique_ptr<d::LogicalOperator> result=d::make_uniq<d::LogicalTopN>(std::move(orders),*binding.count(),binding.skip());
+    // Empty Spark Ordering considers every row tied. Its takeOrdered has no
+    // value-based order constraint, so the native bounded slice is sufficient.
+    d::unique_ptr<d::LogicalOperator> result;
+    if (orders.empty()) {
+        auto count=d::BoundLimitNode::ConstantValue(*binding.count());
+        auto skip=binding.skip()?d::BoundLimitNode::ConstantValue(binding.skip()):d::BoundLimitNode();
+        result=d::make_uniq<d::LogicalLimit>(std::move(count),std::move(skip));
+    } else result=d::make_uniq<d::LogicalTopN>(std::move(orders),*binding.count(),binding.skip());
     result->children.push_back(std::move(input));result->ResolveOperatorTypes();
     if(binding.scope()==NativeTakeOrderedScope::Final) {
         d::vector<d::unique_ptr<d::Expression>> expressions;const auto output=result->GetColumnBindings();

@@ -195,6 +195,9 @@ void validate_native_fragment_inputs(duckdb::Connection &connection, NativeLogic
     const std::vector<NativeFragmentSource> &inputs, bool sampled_range = false);
 void rebind_native_fragment_inputs(duckdb::Connection &connection, NativeLogicalPlan &owned,
     const std::vector<NativeFragmentInput> &inputs, bool sampled_range = false);
+NativeLogicalPlan native_range_sample_plan(duckdb::Connection &, std::shared_ptr<NativeLogicalPlan>,
+    const NativeRangeSampleSpec &, uint32_t partition);
+NativeLogicalPlan native_range_map_plan(duckdb::Connection &, std::shared_ptr<NativeLogicalPlan>, const NativeRangeMapSpec &);
 // Each used port must have exactly one binding; repeated references retain bag multiplicity.
 // The receiving database must register the expected proxy definitions before deserialization.
 duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_fragment(duckdb::Connection &connection,
