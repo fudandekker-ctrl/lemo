@@ -1128,7 +1128,7 @@ native_aqe_rdd_execution 增写实际 no-Shuffle NativeReadSession→QE→loweri
 
 HiveTableRelation 保五字段、data/partition schema 断言、规范化与 ExprId/newInstance，以及 catalogStats→tableStats→明确失败的原序；CatalogTablePartition 为六字段元信息，不引入 Hive 读取引擎。V2 named-ref 复用公共 V2ExpressionUtils，不复制解析器。JVM 字节方法的 StaticInvoke 没有本项目 producer，选择性资格使用现有 typed 原生字符串谓词；native 默认 Literal 和统计解析仍遵守各自真实 provider 能力。
 
-SparkOptimizer 的限定 read profile 已按源注册实际 PartitionPruning，完整 PartitionPruning batch 仍因 RowLevelOperationRuntimeGroupFiltering 缺失拒绝；Cleanup 批次已按源由 CleanupDynamicPruningFilters/BooleanSimplification/PruneFilters 组装。完整默认优化器还缺其他模块，生产 Join/DPP/扫描后端未据此放行。本包仅源码，未编译、测试、增加 tests 或 review，不将上游测试阅读当成执行证据。
+SparkOptimizer 已按源用实际 PartitionPruning → RowLevelOperationRuntimeGroupFiltering(OptimizeSubqueries) 组装完整 PartitionPruning batch，后者源码状态见下方 owner；Cleanup 批次已按源由 CleanupDynamicPruningFilters/BooleanSimplification/PruneFilters 组装。完整默认优化器还缺其他模块，生产 Join/DPP/扫描后端未据此放行。本包仅源码，未编译、测试、增加 tests 或 review，不将上游测试阅读当成执行证据。
 
 固定源码实读 PartitionPruning/CleanupDynamicPruningFilters 全文、predicates.scala 117–150/291–302、SupportsRuntimeV2Filtering 全文以及 Hive/catalog 上述源段；前两规则和 DynamicPartitionPruningSuite 摘要已对固定清单。测试源码实读 DynamicPartitionPruningSuite 286–333、361–418、455–486、1118–1154、1621–1689 的禁用、收益、ExprId、非确定过滤、Union 常量键及 streaming 主题，未运行。原生分区选择与重装、DPP Task 消费、完整广播/子查询 runtime、HiveCatalog/serde 和 CatalogTablePartition.toRow 不在本源码包的运行实现声明中。
 
@@ -1217,3 +1217,12 @@ native_aqe_rdd_execution 新增/更新断言：真实 row services 及 PlanAdapt
 固定上游仍为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际读取 DAGScheduler.scala 的 FetchFailed attempt 排除、map output 注销及 resubmitFailedStages，同 Job 内重提 Stage 而非新 Result action；ASPE 的 materialize/onComplete→队列→resultOption 顺序；AdaptiveQueryExecSuite 的 SPARK-30291/SPARK-47148；DAGSchedulerSuite 的 late FetchFailed 不产生并发 Stage attempt、SPARK-17644 持续失败与单次可恢复失败用例。Native 差异是本项目的 selected materialization 资格按代撤销：source 已进入 Result 后保持历史 Stage，实际补算只沿已有 native DAG，不把新 native 代重包装为旧 source outcome。未迁移其它读域或跨 controller/subquery 的完整恢复。
 
 新增静态断言分开覆盖：metadata-only 夹具使用真实 Session/controller/规则/registry/native reader/AdaptivePlanState，验证 provisional 撤回、旧候选拒绝、换代再准入、Result 提交后不增 Stage ID/Submission、不提前结算、晚旧完成/等值拷贝拒绝、统计/runtime 封闭，以及同一 Future 的成功值/Cancelled 原类型；该夹具仅使用合成 manifest 和测试准入回调，不读取 payload。另在原网络测试中用 test-only 文件后端移除精确选中 Worker Shuffle 块，断言实际 FetchFailed、map/consumer retry、替换代、一 Job/一 Result、NULL/重复值 oracle 与重试耗尽失败及资源释放。所有新增断言未编译、未运行；未执行 --list、文档/module 检查器，无本批测试报告。默认 source 入口未启用，实际恢复、取消时序及性能尚无本批运行验证。
+
+<a id="row-level-runtime-group-filtering"></a>
+### Row-level operation runtime group filtering（仅源码）
+
+按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 RowLevelOperationRuntimeGroupFiltering.scala 全文翻译，复用[共享 extractor 与 scan planning](spark-plan.md#group-based-row-level-scan)。仅 ReplaceData 有非 TRUE 的 groupFilterCondition、原 Scan 实现 SupportsRuntimeV2Filtering 且 filterAttributes 非空、对应 SQLConf 开启时进入；独立配置 `spark.sql.optimizer.runtime.rowLevelOperationGroupFilter.enabled` 保 3.4.0/default true/public，与普通 DPP 开关分开。
+
+规则按实际同一 Scan 身份遍历 query；从 RowLevelOperationTable 取原表构造普通 batch relation。DELETE 保原条件，UPDATE 先按真实 resolver 重映射各 UNION 分支 ExprId，MERGE 先交实际 RewritePredicateSubquery。随后只 clone 当前关系 occurrence，生成 fresh ExprId 并通过 transformUpWithNewOutput 传播。filterAttributes 分别解析到匹配子查询与原扫描，保源 Attribute 要求；构造 Aggregate(buildKeys) → ListQuery → InSubquery → DynamicPruningExpression → Filter，再由拥有本优化器的真实 OptimizeSubqueries 继续优化 query。无映射保 `_LEGACY_ERROR_TEMP_3075`；不按表名共享扫描，不复用冲突属性。
+
+SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实规则，受管 Member/Trace 保 owning optimizer 和 predicate rewrite 服务寿命。这里不调用 scan.filter、不执行物化、不发布 ready 或改动调度/AQE 状态权威；实际 subquery collection、native runtime scan 与行级写提交仍是后续集成依赖，源码 batch 可组装不表示完整默认优化器或 DML 生产链已闭合。固定测试源码核读 GroupBasedDeleteFromTableSuite 的 IN、subquery 及 DPP/AQE 开关场景；本包仅写代码，未编译、测试、新增测试或独立 review。

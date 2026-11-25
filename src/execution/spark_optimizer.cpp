@@ -42,6 +42,7 @@
 #include "lemo/execution/datasources/v2/optimize_metadata_only_delete_from_table.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/dynamicpruning/partition_pruning.hpp"
+#include "lemo/execution/dynamicpruning/row_level_operation_runtime_group_filtering.hpp"
 #include "lemo/execution/dynamicpruning/cleanup_dynamic_pruning_filters.hpp"
 namespace lemo::execution {
 SparkOptimizer::GCBase SparkOptimizer::prepare_optimizer(PlanningOwnerAccess &access,
@@ -120,13 +121,13 @@ SparkOptimizer::Batch SparkOptimizer::optimize_metadata_only_query_batch() const
             session ? session->metadata_only_query_host() : MetadataOnlyQueryHost::Ptr{})}};
 }
 SparkOptimizer::Batch SparkOptimizer::partition_pruning_batch() const {
-    if (has_read_profile()) {
-        auto access = catalyst::CurrentAccess::get();
-        return {"PartitionPruning", once, {
-            catalyst::NodeFactory<dynamicpruning::PartitionPruning>::make(access,
-                services().statistics, services().normalize_floating_numbers.default_literal)}};
-    }
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer PartitionPruning: RowLevelOperationRuntimeGroupFiltering(OptimizeSubqueries) is not ported");
+    auto access = catalyst::CurrentAccess::get();
+    return {"PartitionPruning", once, {
+        catalyst::NodeFactory<dynamicpruning::PartitionPruning>::make(access,
+            services().statistics, services().normalize_floating_numbers.default_literal),
+        catalyst::NodeFactory<dynamicpruning::RowLevelOperationRuntimeGroupFiltering>::make(access,
+            catalyst::NodeFactory<catalyst::Optimizer::OptimizeSubqueries>::make(access, *this),
+            services().predicate_subqueries)}};
 }
 SparkOptimizer::Batch SparkOptimizer::inject_runtime_filter_batch() const {
     if (has_read_profile()) return {"InjectRuntimeFilter", fixed_point(1), {}}; // No Join.

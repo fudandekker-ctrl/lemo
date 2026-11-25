@@ -2229,9 +2229,9 @@
       "goal": "保操作原条件、对象身份、多读限制、共享Scan及MERGE残余谓词合同。",
       "acceptance": "源码与DML/provider/运行时分开；不因规则存在放开通用early组。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "c4421b6a5已推送main；仅源码发布，未编译/测试/review。",
       "next": "继续同一依赖链的runtime group filtering完整规则。",
       "note": "extractor归plans；真实规则依固定顺序接入限定read profile；缺全量V2 pushdown/PushVariant仍拒绝通用组。",
       "documents": [
@@ -2241,6 +2241,38 @@
       "depends_on": [
         "CORE-V2-PUSH-DOWN-UTILS",
         "CORE-V2-BATCH-WRITE-MODEL"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-ROW-LEVEL-RUNTIME-GROUP-FILTERING",
+      "title": "翻译 row-level runtime group filtering 整规则与 batch",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-ROW-LEVEL-RUNTIME-GROUP-FILTERING",
+      "source": "固定Spark4.0.1 RowLevelOperationRuntimeGroupFiltering整规则与SQLConf539-552/5792-5793。",
+      "goal": "保真实Scan身份、原表batch读取、UPDATE重映射/clone输出及动态IN子查询链。",
+      "acceptance": "按固定顺序组装真实规则，不伪造runtime物化、scan callback或DML执行。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "按固定源码继续全量V2ScanRelationPushDown及其依赖模块。",
+      "note": "PartitionPruning batch现为真实PartitionPruning→RowLevelRuntime(OptimizeSubqueries)，其他generic batch缺口仍明确拒绝；实际provider与物化未接。",
+      "documents": [
+        "docs/reference/spark-aqe.md#row-level-runtime-group-filtering"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-GROUP-BASED-ROW-LEVEL-SCAN",
+        "CORE-LOGICAL-PARTITION-PRUNING"
       ],
       "reports": [],
       "updated": "2026-11-26"

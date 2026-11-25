@@ -98,6 +98,7 @@ SQLConfModule::SQLConfModule()
       adaptive_execution_enabled(declaration("spark.sql.adaptive.enabled", "When true, enable adaptive query execution, which re-optimizes the query plan in the middle of query execution, based on accurate runtime statistics.", "1.6.0", false)->boolean_conf().create_with_default(true)),
       adaptive_apply_final_stage_shuffle_optimizations(declaration("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "Whether adaptive query execution applies shuffle coalescing and local shuffle read optimization for the final query stage.", "3.4.2", true)->boolean_conf().create_with_default(true)),
       adaptive_force_optimize_skewed_join(declaration("spark.sql.adaptive.forceOptimizeSkewedJoin", "When true, force enable OptimizeSkewedJoin even if it introduces extra shuffle.", "3.3.0", false)->boolean_conf().create_with_default(false)),
+      runtime_row_level_operation_group_filter_enabled(declaration("spark.sql.optimizer.runtime.rowLevelOperationGroupFilter.enabled", "Enable runtime group filtering for group-based row-level operations using matching records to discard groups that do not need rewriting.", "3.4.0", false)->boolean_conf().create_with_default(true)),
       dynamic_partition_pruning_enabled(declaration("spark.sql.optimizer.dynamicPartitionPruning.enabled", "Generate partition pruning predicates when partition columns are join keys.", "3.0.0", false)->boolean_conf().create_with_default(true)),
       dynamic_partition_pruning_use_stats(declaration("spark.sql.optimizer.dynamicPartitionPruning.useStats", "Use distinct-count statistics to estimate pruning benefit before adding a separate subquery.", "3.0.0", true)->boolean_conf().create_with_default(true)),
       dynamic_partition_pruning_fallback_filter_ratio(declaration("spark.sql.optimizer.dynamicPartitionPruning.fallbackFilterRatio", "Fallback retained-data estimate when pruning statistics are unavailable or disabled.", "3.0.0", true)->double_conf().create_with_default(0.5)),
@@ -211,6 +212,7 @@ bool SQLConf::subquery_reuse_enabled() const { return get_conf(*SQLConfModule::g
 bool SQLConf::adaptive_execution_enabled() const { return get_conf(*SQLConfModule::get().adaptive_execution_enabled); }
 bool SQLConf::adaptive_apply_final_stage_shuffle_optimizations() const { return get_conf(*SQLConfModule::get().adaptive_apply_final_stage_shuffle_optimizations); }
 bool SQLConf::adaptive_force_optimize_skewed_join() const { return get_conf(*SQLConfModule::get().adaptive_force_optimize_skewed_join); }
+bool SQLConf::runtime_row_level_operation_group_filter_enabled() const { return get_conf(*SQLConfModule::get().runtime_row_level_operation_group_filter_enabled); }
 bool SQLConf::dynamic_partition_pruning_enabled() const { return get_conf(*SQLConfModule::get().dynamic_partition_pruning_enabled); }
 bool SQLConf::dynamic_partition_pruning_use_stats() const { return get_conf(*SQLConfModule::get().dynamic_partition_pruning_use_stats); }
 double SQLConf::dynamic_partition_pruning_fallback_filter_ratio() const { return get_conf(*SQLConfModule::get().dynamic_partition_pruning_fallback_filter_ratio); }

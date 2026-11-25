@@ -119,6 +119,7 @@ public:
     bool adaptive_execution_enabled() const;
     bool adaptive_apply_final_stage_shuffle_optimizations() const;
     bool adaptive_force_optimize_skewed_join() const;
+    bool runtime_row_level_operation_group_filter_enabled() const;
     bool dynamic_partition_pruning_enabled() const;
     bool dynamic_partition_pruning_use_stats() const;
     double dynamic_partition_pruning_fallback_filter_ratio() const;
