@@ -1498,7 +1498,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                         ~ReadGuard() {if(lifecycle)try {lifecycle->finish(false);}catch(...) {}}
                     } read_guard{compiled.lifecycle};
                     check_cancelled();
-                    require(compiled.validation,"preparation Job requires a validated definition");
+                    require(bool(compiled.validation),"preparation Job requires a validated definition");
                     for (const auto &stage : compiled.stages) {
                         require(stage.exchanges.empty() && !stage.table_output,
                             "source preparation Job cannot acquire Shuffle or table-write responsibilities");

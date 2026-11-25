@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/common/schema.hpp"
+#include "lemo/protocol/native_fragment.hpp"
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/limit.hpp"

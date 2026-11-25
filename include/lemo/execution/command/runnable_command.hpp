@@ -25,7 +25,7 @@ namespace lemo::execution::command {
 // provider owns actual SQL/metadata execution, not this logical command trait.
 class RunnableCommand : public catalyst::Command {
 public:
-    PlanningChildrenView<const catalyst::LogicalPlan> children() const override {
+    catalyst::PlanningChildrenView<const catalyst::LogicalPlan> children() const override {
         return this->member_view(empty_children_.get<0>());
     }
     virtual CollectedPlanResult::Ptr run(QueryExecutionSession::Ptr) const = 0;

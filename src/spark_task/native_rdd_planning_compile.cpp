@@ -582,7 +582,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
                 result = compose_expand_output(std::move(result), compile_native_expand_output(*narrow, storage_schema));
             return result;
         }
-        NativeRDDRegionSelection selection{rdd.self(), {{rdd.region()->children().at(0), narrow->parent(),
+        NativeRDDRegionSelection selection{rdd.self(), {{rdd.region()->children()[0], narrow->parent(),
             producer.output_layout->storage_schema()}}};
         if (native_ordered_local_input_mapping(*narrow))
             selection.inputs[0].role = NativeRDDRegionInputRole::OrderedLocalInput;
@@ -592,7 +592,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
     if (aggregate && aggregate->phase_binding()->phase() == c::AggregateMode::Partial &&
             has_local_expand(*aggregate->parent())) {
         auto producer = compile_native_rdd_region(*aggregate->parent());
-        NativeRDDRegionSelection selected{rdd.self(), {{rdd.region()->children().at(0), aggregate->parent(),
+        NativeRDDRegionSelection selected{rdd.self(), {{rdd.region()->children()[0], aggregate->parent(),
             producer.output_layout->storage_schema()}}};
         return compose_expand_output(std::move(producer), compile_native_rdd_region(selected, storage_schema));
     }

@@ -2,7 +2,7 @@
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
-#include <duckdb/function/window/ranking_functions.hpp>
+#include <duckdb/function/window/rows_functions.hpp>
 #include <duckdb/planner/expression/bound_window_expression.hpp>
 #include <duckdb/planner/operator/logical_window.hpp>
 #include <duckdb/planner/operator/logical_top_n.hpp>

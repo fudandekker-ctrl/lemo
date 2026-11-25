@@ -37,9 +37,9 @@ struct NativeRangeSampleState::Impl {
             throw std::invalid_argument("Range sampling requires native order-key batches");
         auto result=duckdb::make_uniq<duckdb::DataChunk>();
         result->InitializeEmpty({duckdb::LogicalType::INTEGER,duckdb::LogicalType::BLOB,duckdb::LogicalType::BIGINT});
-        result->data[0].Reference(duckdb::Value::INTEGER(int32_t(partition)));
+        result->data[0].Reference(duckdb::Value::INTEGER(int32_t(partition)),duckdb::count_t(keys.size()));
         result->data[1].Reference(keys.data[0]);
-        result->data[2].Reference(duckdb::Value::BIGINT(count));
+        result->data[2].Reference(duckdb::Value::BIGINT(count),duckdb::count_t(keys.size()));
         result->SetChildCardinality(keys.size());return result;
     }
 };

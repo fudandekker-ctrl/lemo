@@ -637,9 +637,11 @@ e::PlanningBorrow<const NativeAggregatePlanningRDD> global_distinct_keys_produce
             hash->num_partitions() == shuffle->get_num_partitions(), "DISTINCT keys require a complete Hash Shuffle");
         shuffle->handle()->validate(shuffle->dependency());
         shuffle->hash_binding()->validate(*hash, producer->region()->output(), shuffle->input_schema());
-        for (size_t i = 0; i < producer->phase_binding()->group_input_ordinals().size(); ++i)
-            require(shuffle->hash_binding()->input_ordinals()[i] == uint32_t(c::AttributeSeq(producer->region()->output()).index_of(producer->region()->output()[i]->expr_id())) &&
-                shuffle->hash_binding()->matches_key(i, *producer->region()->output()[i]), "DISTINCT Hash key identity/order differs");
+        for (size_t i = 0; i < producer->phase_binding()->group_input_ordinals().size(); ++i) {
+            const auto key = access.cast<const c::AttributeReference>(producer->region()->output()[i]);
+            require(key && shuffle->hash_binding()->input_ordinals()[i] == uint32_t(c::AttributeSeq(producer->region()->output()).index_of(key->expr_id())) &&
+                shuffle->hash_binding()->matches_key(i, *key), "DISTINCT Hash key identity/order differs");
+        }
     } else {
         require(access.cast<const c::SinglePartition>(parent->region()->output_partitioning()) && parent->get_num_partitions() == 1,
             "local DISTINCT keys require an actual Single input domain");

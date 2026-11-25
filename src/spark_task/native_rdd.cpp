@@ -361,7 +361,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cartesian_prod
             "Cartesian requires a positive source partition domain and business columns");
         auto current = parent;
         while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current)) {
-            const auto expressions = current->region()->expression_arguments();
+            const auto expressions = current->region()->expressions();
             require((access.cast<const e::ProjectExec>(current->region()) || access.cast<const e::FilterExec>(current->region())) &&
                 std::all_of(expressions.begin(), expressions.end(),
                     [](const auto &expression) { return expression->deterministic(); }),

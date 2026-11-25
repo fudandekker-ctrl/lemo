@@ -2365,7 +2365,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             // compiler must independently authenticate native row-domain lifting.
             if (encoding.expand == ExpandEncoding::MarkerBody) {
                 const auto &marker = compiled.computation->fragment();
-                require(!selected.public_result && !compiled.output_layout && marker.format_version == 82 && marker.expand &&
+                require(!selected.public_result && !compiled.output_layout && marker.format_version == 82 &&
                     marker.output_schema == encoding.schema && encoding.schema.size() == 1 &&
                     encoding.schema[0].type == encode_duckdb_storage_type(duckdb::LogicalType::BIGINT) &&
                     !encoding.schema[0].nullable && selected.node.outputs.size() == 1 &&

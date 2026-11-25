@@ -41,7 +41,7 @@ bool contains_union(const duckdb::LogicalOperator &node) {
 bool row_local_scan(const duckdb::LogicalOperator &node) {
     using Type=duckdb::LogicalOperatorType;
     if(node.type==Type::LOGICAL_GET)return node.children.empty();
-    if(node.type!=Type::LOGICAL_PROJECTION && node.type!=Type::LOGICAL_FILTER && node.type!=Type::LOGICAL_ORDER)return false;
+    if(node.type!=Type::LOGICAL_PROJECTION && node.type!=Type::LOGICAL_FILTER && node.type!=Type::LOGICAL_ORDER_BY)return false;
     return node.children.size()==1 && row_local_scan(*node.children[0]);
 }
 bool contains_scan_slice(const duckdb::LogicalOperator &node) {

@@ -18,6 +18,7 @@
 #include "lemo/execution/subquery_exec.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 namespace lemo::execution {
 namespace c = catalyst;
 void CollectedSubqueryExec::do_prepare() const {

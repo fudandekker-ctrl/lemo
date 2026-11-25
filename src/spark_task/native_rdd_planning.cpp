@@ -921,7 +921,7 @@ void NativeCoalescedPlanningRDD::validate() const {
         "native Coalesce grouping count differs from its actual requested/parent domain");
 }
 std::vector<NativeRDDTaskInput> NativeCoalescedPlanningRDD::task_inputs() const {
-    validate(); return {{region()->children().at(0), parent()}};
+    validate(); return {{region()->children()[0], parent()}};
 }
 NativeUnionPlanningRDD::GCArgs NativeUnionPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::SparkPlan::Ptr node, std::vector<Ptr> parents, NativePlanningServicesAttachment services) {

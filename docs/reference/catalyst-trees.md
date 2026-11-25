@@ -37,6 +37,8 @@ QueryContext 在不可变数据快照上构造；没有移植 JVM 自动栈捕�
 
 节点通过 [NodeFactory](../../include/lemo/catalyst/trees/planning_fields.hpp) 在同一 `PlanningOwnerAccess` 下调用具体节点的 `prepare`，再将精确 `GCArgs` 交给受 `nothrow` 静态约束的 consuming 构造器。Origin 复制、孩子 arity/null 校验、Member 转换和其他可能失败的分配在准备阶段完成；不再以 `std::make_shared` 构造规划节点。FixedArityLike 的孩子存于 `PlanningFields<vector<Member<...>>>`，`children()` 返回持父 pin 的当前帧 view，`Trace` 遍历实际持久字段。具体节点的其他字段仍须逐类遵守对应 FieldCodec/Trace 合同，不能从孩子已转换推定整图全部字段已闭合。
 
+`PlanningFields` 的有序 `std::set` 沿现有无序集合/有序 map 的闭合字段规则：元素、比较器和 allocator 均须有明确描述与许可，逐元素 Trace/pin；不因容器外壳放行 Borrow、任意捕获或自定义比较器。原生 AQE registry 的退休 Stage ID 集合沿此规则保存。`planning_deferred_test` 增加标准整数集合允许、捕获比较器与 Borrow 集合拒绝的编译断言；运行证据另记。
+
 Origin 仍在原构造作用域捕获；clone、canonical、规则及 native parser 的复制路径须经过同一节点工厂，保留原节点字段和来源。QueryPlan 的缓存发布及失败重试归[QueryPlan owner](catalyst-query-plan.md#c-字段与后端适配)。早期 shared 图的首批记录包含 12 个 main 项及 documentation，通过范围仅限当时快照及其场景；source2 原构造链的首轮失败/补验边界见[Project owner](catalyst-logical-plan.md#project-alias-ordering)。这些历史结果不能直接认证当前 Member/collector 闭包，文档静态核对不新增引擎运行证据。
 
 ## 测试对应与剩余范围

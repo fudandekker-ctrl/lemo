@@ -120,6 +120,7 @@ public:
     QueryExecution(const QueryExecution &) = delete;
     QueryExecution &operator=(const QueryExecution &) = delete;
     int64_t id() const { return fields_.get<6>(); }
+    QueryExecutionSession::Ptr session() const;
     CommandExecutionMode command_execution_mode() const { return fields_.get<3>(); }
     ShuffleCleanupMode shuffle_cleanup_mode() const { return fields_.get<4>(); }
     LogicalPtr logical() const;
@@ -169,7 +170,6 @@ protected:
     }
 private:
     friend class adaptive::AdaptiveExecutionContext;
-    friend class SQLExecution;
     class NativeBatchProfile final : public PlanningHeapObject {
     public:
         std::optional<NativeBatchPreparationOptions> options() const;
@@ -185,7 +185,6 @@ private:
     private:
         catalyst::PlanningFields<std::optional<NativeBatchPreparationOptions::Stored>, cppgc::Member<const SparkPlanRDDBackend>> fields_;
     };
-    QueryExecutionSession::Ptr session() const;
     catalyst::PlanChangeLogSettings log_settings() const;
     PlanningBorrow<const NativeBatchProfile> native_batch_profile() const;
     LogicalPtr eagerly_execute_commands(const LogicalPtr &) const;

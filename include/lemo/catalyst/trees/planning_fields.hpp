@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <map>
+#include <set>
 #include <variant>
 #include <optional>
 #include <stdexcept>
@@ -130,6 +131,19 @@ template<class... Ts> struct PlanningFieldTraits<std::tuple<Ts...>> {
         std::apply([&](const auto &...item) {
             (PlanningFieldTraits<std::decay_t<decltype(item)>>::pin_into(access, item), ...);
         }, value);
+    }
+};
+
+template<class T, class C, class A> struct PlanningFieldTraits<std::set<T, C, A>> {
+    static constexpr bool allowed = PlanningFieldTraits<T>::allowed &&
+        PlanningNativePolicy<C>::value && PlanningNativePolicy<A>::value;
+    static void trace(cppgc::Visitor *visitor, const std::set<T, C, A> &value) {
+        static_assert(allowed, "unqualified ordered planning set or policy");
+        for (const auto &item : value) PlanningFieldTraits<T>::trace(visitor, item);
+    }
+    static void pin_into(PlanningOwnerAccess &access, const std::set<T, C, A> &value) {
+        static_assert(allowed, "unqualified ordered planning set or policy");
+        for (const auto &item : value) PlanningFieldTraits<T>::pin_into(access, item);
     }
 };
 

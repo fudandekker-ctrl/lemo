@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 #include "lemo/catalyst/expressions/dynamic_pruning_subquery.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 namespace lemo::catalyst {
 DynamicPruningSubquery::GCArgs DynamicPruningSubquery::prepare(PlanningOwnerAccess &access, Ptr key, PlanPtr plan,
         Expressions keys, std::vector<int32_t> indices, bool broadcast, ExprId id, std::shared_ptr<const HintInfo> hint) {

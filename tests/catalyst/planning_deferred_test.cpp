@@ -209,6 +209,13 @@ void failure_and_publication_contracts() {
     // its root/host lease alive and make this final close fail.
     host.close();
 }
+struct UnqualifiedSetOrder {
+    std::shared_ptr<void> capture;
+    bool operator()(uint32_t left, uint32_t right) const { return left < right; }
+};
+static_assert(PlanningFieldTraits<std::set<uint32_t>>::allowed);
+static_assert(!PlanningFieldTraits<std::set<uint32_t, UnqualifiedSetOrder>>::allowed);
+static_assert(!PlanningFieldTraits<std::set<PlanningBorrow<Value>>>::allowed);
 static_assert(!LegacyDeferredValueAllowed<PlanningBorrow<Value>>::value);
 static_assert(!LegacyDeferredValueAllowed<std::vector<PlanningBorrow<Value>>>::value);
 static_assert(!LegacyDeferredValueAllowed<std::shared_ptr<Value>>::value);

@@ -274,7 +274,7 @@ private:
         auto result=jobs_.run_job(std::move(job));check_();
         require_range(!result.sealed_empty && !result.artifact.empty(),"nonzero Range sample domain has no result artifact");
         duckdb::Connection connection(runtime_->database());
-        auto rows=connection.SendQuery("SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")");
+        auto rows=connection.Query("SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")");
         if(rows->HasError())throw std::runtime_error(rows->GetError());
         require_range(rows->GetTypes()==duckdb::vector<duckdb::LogicalType>{duckdb::LogicalType::INTEGER,duckdb::LogicalType::BLOB,duckdb::LogicalType::BIGINT},
             "Range sample result metadata types differ");
