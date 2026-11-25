@@ -923,3 +923,7 @@ Native Result Job（B）新增私有依赖 lemo_master→lemo_scheduler_core；s
 
 全图迁移隔离分支的catalyst_rules夹具显式PRIVATE链接既有lemo_catalyst_expressions：夹具with_sql_conf静态配置拒绝路径实际构造并捕获AnalysisException，其运行实现已归expressions owner。基础lemo_catalyst及SQL配置/RDD不增加反向依赖；此为原测试实际错误消费者的直接链接补齐，未移动错误实现或新增权威。collector 5706834fb集中构建发现缺符号，本修正尚未重验。
 `common/query_trace.cpp` 保存无业务状态的线程采样决定，通过 C ABI 供 PG GUC 和 C++ RPC 作用域使用；主工程 common 与独立 metadata foundations 各自以所属工具链编译此源文件，不互相链接 C++ 对象。RPC 父关联的所有权和生命周期仍归 transport。
+
+零域兼容实现沿原库归属：`NativeEmptyRDD/NativeEmptyPlanningRDD` 在原 `spark_task/native_rdd_core` / `native_rdd_planning` 中，承接 EmptyRelation 的零 partition 和 CollectLimit 的原单空 partition 分支；`SparkPlanRDDBackend.empty_relation` 仍是 execution 定义、spark_task 实现、entry 组合。没有新增链接边。EP/SharedShuffle 校验、原 DAG/OutputTracker 完成权威保持；QueryService 的空结果资格及历史/QueryArtifact 字段见[结果 owner](result-storage.md#sealed-empty-result)。构建配方只对齐现有 LEMO gRPC 参数名，PG 沿最新 Lemo-only 交付合同保留 `lemo_pg` 目标和正式 `lemo_*` 入口，删除同名 target/自指 symlink 及重复兼容包装；物理节点 `.inc` 清单与调用处统一 `LEMO_PHYSICAL_NODE` 宏名，节点编号不变；ResultCursor/WorkerClient 的 protobuf 前置声明归实际 `cspark::wire`，保留 `lemo::wire` 别名及稳定协议包。未升级依赖。
+
+OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBackend` 交给 spark_task 的 `NativeOneRowPlanningRDD/NativeOneRowRDD`。原生树编译和私有 row-domain layout 仍归现有 spark_task/native_planning，EP 组合沿原 entry/master planning；没有新增链接边。行为和未运行验证状态归[OneRow 合同](spark-plan.md#one-row-native-input)。

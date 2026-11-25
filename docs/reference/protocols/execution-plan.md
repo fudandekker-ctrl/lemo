@@ -17,6 +17,12 @@ Shuffle、spill 和最终结果的用途应分别说明，不能把所有物化�
 固定输入身份、Schema、重复路径与范围合同仍保留。
 
 
+## 零 Task 与零 map 域
+
+经过正式校验的 native read Stage 可以有零 Task；当前限定 RowLocal/PartialAggregate 的封存计算，不接受表输出、variants 或需要完整单 Task 求值的全局算子。Stage 仍有真实 identity、可验证原生片段及输出 schema。非空全局聚合 reducer 不因输入零域被省略。
+
+SharedShuffleRead 的 map 区间允许 `[0,0)`，但必须与冻结 producer 的空 Task 集合一致；Stage/port/Exchange、完整 bucket 范围和 schema 仍须匹配。此分支的 task_id 编码槽必须为0且不表示 Task，运行层只在原 producer ready 后转为 typed-empty 输入。空域不是未知/丢失块、未完成 Stage 或失效 Attempt 的替代解释。计划保存仍沿现有格式保存实际 tasks 和区间，由新校验规则承认合法空域，不增加消息字段或伪 producer 文件。真实无源空 Task 使用既有能力号机制的 [Task83](task.md)，零 Task Stage 本身不派发 Worker。
+
 ## 分布、聚合与输出
 
 当前 Preserve/Hash/Gather/Broadcast/Range 各自表达输入布局和完整域要求。窗口按完整 PARTITION BY 键分发，无分区键 Gather；集合按完整行等价类，GroupingSets 按每个 set 的实际组键处理。组合 Hash 仅用于路由，原始键比较始终保留。具体限制见[语义参考](../sql-semantics.md#distribution)。

@@ -223,7 +223,9 @@ NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAcc
     if (attributes.empty()) {
         const auto narrow = access.cast<const NativeNarrowPlanningRDD>(owner);
         const auto project = access.cast<const e::ProjectExec>(owner->region());
-        require(narrow && project && project->project_list().empty(),
+        require(bool(find_native_one_row_input(*owner)) || (narrow && project && project->project_list().empty()) ||
+            (!owner->get_num_partitions() && (access.cast<const NativeLocalTablePlanningRDD>(owner) ||
+                access.cast<const NativeEmptyPlanningRDD>(owner))),
             "native zero-column output requires its actual empty Project RDD owner");
         schema = {{1, "__native_rdd_row_domain", {TypeKind::BigInt}, false}};
         require(!storage || *storage == schema, "native zero-column storage differs from canonical row carrier layout");
@@ -514,7 +516,7 @@ void NativeLimitBinding::validate_prepared(const e::BaseLimitExec &node,
         same_attributes(node.output(), parent.region()->output()), "native Limit parent/output differs from actual physical child");
     layout->validate(parent, native_rdd_task_output_schema(parent));
     require(e::exchange::ValidateRequirements::validate_node(node), "native Limit has unmet physical requirements");
-    if (local) require(scope == NativeLimitScope::Local && node.limit() > 0, "native LocalLimit currently requires a positive bound");
+    if (local) require(scope == NativeLimitScope::Local && node.limit() >= 0, "native LocalLimit requires a nonnegative bound");
     else require(scope == NativeLimitScope::Global && parent.get_num_partitions() == 1 &&
         node.child()->output_partitioning()->satisfies(*node.required_child_distribution()[0]),
         "native GlobalLimit requires its actual single-partition AllTuples domain");

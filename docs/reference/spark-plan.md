@@ -873,9 +873,7 @@ to_rdd 先取得 executed_plan，再进入真实 session active scope，核实 S
 
 固定 Spark 4.0.1 LocalTableScanExec.scala:54–60 对空 rows 使用 emptyRDD（零分区），非空用 min(rowCount, leafNodeDefaultParallelism)；ParallelCollectionRDD.scala:117–128 以 floor(i*N/P) 切片。EmptyRelationExec/EmptyRDD同样零分区，SparkPlanSuite.scala:95有直接断言。OneRow 在 SparkStrategies.scala:693/1038–1039走 RDDScanExec/singleRowRdd，独立的一分区零列行，不能当空 LocalRelation。
 
-现有 native LocalTableScan compiler 已有原生 collection Slice/Copy/独立target拥有权；固定DuckDB2.0.0原生LogicalColumnDataGet可序列化collection，但内部使用native Value编码，不宣称零拷贝或纯批编码。本项目不增加逐行serde。非空LocalRDD后继应按真实并行度展开，空RDD与OneRow保留各自合同，不复用固定file Scan冒充。
-
-当前EP/region validator要求非空task域，Coordinator最终消费选中Task文件；已有typed零行Worker文件不等于零Task receipt。零分区需统一扩展既有Stage/结果合同、正式validation、完成/取消/发布与schema/重放；仅放松builder或补一个空Task都不正确。完整空域状态机尚未核完，保持明确拒绝，不把本地0行测试写成空RDD已承接。此项归原执行/结果owner必要后继，不阻塞当前固定source限定链的独立验证。
+原生 LocalTableScan/EmptyRelation 的 Task 计算和 collection 拥有权继续由 DuckDB 承接。真实零分区、零 map、终端空结果及当前验收状态统一见[零域合同](#source-free-zero-partition-boundary)，非空自然单 slice 见[RDD owner](rdd-core.md#native-local-table-rdd)。不以局部零行文件测试代替零 Task 证明。
 
 ### 真实 SQLExecutionRDD → EP
 
@@ -925,6 +923,17 @@ DuckDB 固定 v2.0.0 源归档实读 `src/execution/operator/join/physical_hash_
 完整 C++/PG 产品构建仍有已记录的阻塞：`src/frontend/pg/resident.c:317–324` 的 legacy 包装入口重复定义。Join 中间层与 PG 产品构建分别验证；此处保留原 PG 源码及该缺口，不宣称完整产品制品已准备完成，无 hint PG Join 验收仍待完成。
 
 验证计划及断言依据：独立 SQL `LEFT JOIN ... ON ...` 行袋为结果依据，覆盖 NULL 键/值、重复文件与匹配、复合键、残余 ON 全失败、上方 IS NULL、左右/双侧 typed-empty 来源、非空右输入的 NULL 扩展、两种 build side 和 EP 重放。RDD UT 核双实际依赖/分区域及 FullOuter 继续拒绝；Optimizer UT 核输出身份/nullable。新增 `native_left_outer_join_rdd_execution` 复用原双 Worker 夹具，保原资源预算/180秒超时。原 Inner-only native-ready 门禁已与 LeftOuter 后端资格对齐。复现入口为 `native_left_outer_join_rdd_execution`、原 Inner SHJ 网络回归和 `spark_query_execution`；远端提交 `894c4f585` 记录的限定中间层验证为 11 场景、12 次执行、101 个 selected Attempt，含 EP 重放及逐次独立 SQL 行袋对照，网络键和值为 BIGINT，不外推到全部准入类型。这是该提交的局部验证基线，本文没有重新运行这些场景。**完整 C++/PG 产品构建、无 hint PG Join、其它 Join 族及取消/恢复专项不在该结论内。**
+
+<a id="native-semi-anti-shuffled-join"></a>
+### LeftSemi / LeftAnti ShuffledHashJoin 的真实 RDD/EP 交接
+
+普通 LeftSemi / LeftAnti 沿既有双 Hash Shuffle、完整 reducer zip 域和同 Task 融合，仅准入 BuildRight。Optimizer 已绑定逻辑域、QueryExecution native-ready、RDD 及 EP 验证同时扩展；EP 从实际 SHJ 类型生成既有 `JoinSpec::LeftSemi/LeftAnti`。两侧键序、Hash family、物理 child 与真实 dependency 的原校验保留，不新增协议、Stage、数据 codec 或调度权威。仅输出左侧原属性，保 ExprId、类型、nullable 和左侧 partitioning；右侧匹配重复不放大结果，左侧重复仍按行袋保留。
+
+源码依据为固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [HashJoin.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/HashJoin.scala) `output/outputPartitioning/semiJoin/antiJoin`、[ShuffledHashJoinExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledHashJoinExec.scala) 的双分片执行及去重资格，以及 [ExistenceJoinSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/joins/ExistenceJoinSuite.scala) 的 BuildRight、NULL、重复键和复合 ON 场景。采用存在/不存在完整 ON 匹配的语义；不把仅等值键命中当最终匹配，不在中间层提前丢弃右侧重复候选。任务内复用已有 `compile_native_shuffled_join` 的 DuckDB SEMI/ANTI 与残余 ON 编译；DuckDB 2.0.0 `join_hashtable.cpp::NextSemiJoin/NextAntiJoin/NextSemiOrAntiJoin` 按 found_match 选择 probe 输出，C++ 不另实现逐行匹配循环。内存、spill、局部算法和资源退出沿现有 DuckDB/Worker 所有者，本批未改变恢复或取消状态转换。
+
+验证选择：`native_join_rdd` 核双依赖、仅左输出和 BuildLeft 拒绝；`native_optimizer_read` 核优化前后身份/类型/nullable；新增 `native_left_semi_join_rdd_execution` / `native_left_anti_join_rdd_execution` 复用原双 Worker 夹具与资源/180秒超时，覆盖 NULL、重复文件/键、空左/右/双侧、复合键、残余 ON 全失败、左侧 Project/Filter、非空来源及 EP 重放。独立 DuckDB SQL SEMI/ANTI JOIN 的双向 EXCEPT ALL 核对完整行袋；同时回归原 Inner/LeftOuter 与 QueryExecution 接缝。实现已接入；独立固定快照静态审查未发现可操作问题。构建预检因旧 Boost 来源回执拒绝，正式准备更新依赖后首轮构建触及准备时限；续建按用户要求中止，仅停止本 runner 进程组。**本批未完成编译、未执行上述测试，不声明运行验证通过。**
+
+范围仍限已资格直接标量等值 Hash 键；`NOT IN` 的 null-aware anti join、ExistenceJoin、BuildLeft Semi/Anti、NULL-safe、BHJ/SMJ RDD、skew、无 hint PG Join 和故障恢复专项不在本批内。PG 源码及 DuckDB 内核不修改，前述完整产品 PG 构建缺口不据专项测试消除。
 
 ### 真实 Sort 窄依赖与已选 OrderSpec
 
@@ -1056,18 +1065,21 @@ RDD→EP按[真实owner layout](rdd-core.md#native-zero-column-row-domain)构造
 <a id="source-free-zero-partition-boundary"></a>
 ### 无源叶子与零分区的当前边界
 
-固定Spark `LocalTableScanExec.scala`对空集合返回真实emptyRDD（零partition），非空使用`min(rows,leafNodeDefaultParallelism)`；`EmptyRDD.scala`没有可compute分区，`EmptyRelationExec`亦沿emptyRDD。OneRow是一个真实零字段tuple，不能成为其他空输入的默认行。现local/empty native compiler及NativeLocalRelationData/原生collection序列化已有局部资格，非空自然单slice已接入生产leaf do_execute、真实native RDD与EP叶子（见[限定证据](rdd-core.md#native-local-table-rdd)）；中间Project(empty)仍有三个真实map的COUNTSTAR证据不等于零partition/零map已接。
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `LocalTableScanExec.scala:54–60`、`EmptyRDD.scala:26–34` 保留为空集合零 partition、无可 compute 分区。`EmptyRelationExec` 同样交零分区 backend；OneRow 仍是独立的一行零列 tuple，不充当空输入。非空 LocalTableScan 继续仅接受自然单 slice，本次没有开放多 slice。
 
-现EP computation与Stage要求非空分区/Task，无源独立求值角色要求`{0}`，不能强制多slice LocalTableScan单分区。Shuffle map声明要求非空，并用实际首map构造producer锚；直接删除非空检查会丢真实身份且越界。Partial零partition→Single/Gather一个Final reducer的源语义需要无map/无Attempt的空域证明与真实sealed schema；Final仍须交DuckDB计算空组COUNT=0。
+真实零域沿现有 native RDD → computation → EP 交接。零分区窄链没有可融合的 Task，只保留编译后的 schema/cutoff 事实；未承载 Exchange 且不是结果的零域 computation 不另立可调度 Stage。真实零 map 的 Hash/Gather writer 保留 Stage、Exchange、输出 schema 与原 bucket 域。SharedShuffleRead 的 `[0,0)` 只在该 producer Stage 的冻结 Task 域确实为空时合法；此时 task_id=0 是未使用的编码槽，绝不据其查找 Task、选择 Attempt 或产生块。非空域仍要求实际首 map 锚与完整、不重叠覆盖。
 
-Worker已有typed-empty输入及零external-source fragment，通常不需先增加数据codec；但现无producer的empty输入仅可作为Source，不能把它伪装成Shuffle/Gather。支持真实零域需原RDD/EP/Shuffle/Stage及结果owner共同定义零Task完成、零map dependency资格、父就绪/发布及终端空结果；保留唯一输出/Attempt权威，不造selected Attempt、来源文件、默认行或dummy input。此为已确认缺口与待讨论适配方向，尚未实施；已核空TaskSet完成及部分结果发布/恢复入口，Shuffle/AQE和归档清理仍未全审。非空、自然单slice的local/OneRow可以独立评估，不能因此宣称完整无源/零域已闭合。
+DuckDB 2.0.0 的实际 `LogicalEmptyResult`（包括其 Project/Filter 包装）由原片段分析和恢复重证为 RowLocal；不把 DummyScan 或空输入全局聚合当作此证明。已核读 `PhysicalEmptyResult` 的 `SupportsPartitioning=true` 声明，局部空执行仍由 DuckDB 承担。可执行的无源空分区要求 [Task83](protocols/task.md)，旧 Worker 在派发前拒绝；零 Task Stage 不需要 Worker。
 
+原 TaskSetManager 的空 TaskSet 完成事件、DAGScheduler 轮次和 OutputTracker 的空选中集合建立完成及 generation，不增加零域状态权威。消费者仍等待原 Stage ready，然后在派发边界使用已有 typed-empty 输入；不会向 Worker 发送零 map metadata RPC。零 Partial maps → Gather → 一个真实 Final reducer 仍交 DuckDB 合并/最终化，不能从 rows=0 统计或 C++ 默认值制造 COUNT 结果。带分组的 reducer 域保持原 bucket 数。
 
-2026-11-24 零域只读取证补充：原`validate_task_set({})`、TaskSetManager零任务finished及TaskScheduler普通Completed已存在，`tests/master/scheduler_test.cpp:334–352`核空结果事件/Stage round/只完成一次和abort。DAG沿原collect→missing.empty→OutputTracker.commit→Completed，空planned/selected域的0==0可建立原Materialization generation及父ready；无需新增零Task状态权威或伪Attempt。此链当前仍被EP/plan admission非空约束挡住，不能称生产零Stage已验。
+`limit.scala:70–100` 有独立边界：CollectLimit 的 child 零分区或 limit=0 时，返回一个真实空 partition；LocalLimit(0) 则保留 parent partition 域并交原生 LogicalLimit。默认 EliminateLimits 可以把 LIMIT0 化为零分区 LocalRelation；关闭该可选规则后，保留的 LIMIT 仍须有合法执行路径，不能混淆两个 partition 合同。
 
-必要核心适配归原owner：`physical_regions` computation/producer域、`physical_rdd`独立求值{0}与真实零域分义、`typed_execution` Stage/input校验和SharedShuffle无Task锚的Exchange依赖；DAG拓扑须识别Stage/port/Exchange/完整bucket范围的已验证零map域。Schema由原`stage_output_schema`颁发，父ready后消费原typed-empty输入；0 Partial maps→Gather→1真实Final Task仍交DuckDB计算COUNT=0，不从统计rows0推断零域。
+终端零 Task 的读 Stage 由已验证定义、完成事实及 sealed schema 发布显式 empty receipt；没有选中 Attempt 或 Worker 文件。游标、持久化、恢复及显式文件导出归[结果 owner](result-storage.md#sealed-empty-result)。该空域范围不包括表提交、非空多 slice LocalTableScan、Range 多 slice、完整 AQE 控制器或缓存/检查点；这些保持原有资格边界。
 
-终端零域需同步结果owner：coordinator本地files0会构造read_parquet([])，远端选择及query_service result-history恢复要求至少一个文件；既有ResultCursor FetchBatch回调可以复用当前schema/sequence/EOF/取消/close，但必须持久化明确的sealed empty-result资格，不能仅按files.empty猜成功。讨论范围可以完整覆盖零leaf/EP/Exchange/终端空结果及恢复；更小替代仅交付零map→真实Final，纯空终端继续拒绝。两者都需先讨论核心合同扩展，尚未实施。固定Spark29434ea已核`EmptyRDD.scala:26–34`、`ShuffleMapStage.scala:84–95`、`DAGScheduler.scala:951–962,1728–1758`、`DAGSchedulerSuite.scala:3585–3594,4118–4123`、`DataFrameAggregateSuite.scala:865–876`，采用零partition不计算、零map完整域ready及reducers独立语义；cspark保原空TaskSet完成事件，Spark该分支在DAG层直接完成。未运行这些场景，完整ShuffleManager resolve/AQE/存储归档cleanup仍未全审。
+验证入口为 `python3 scripts/run_tests.py --tests native_local_table_rdd_execution native_aggregate_rdd_execution native_limit_rdd_execution native_collect_limit_rdd task_protocol shared_shuffle native_job stage_core`，另以 `module_boundaries` 核对模块边界。场景包括真实零父域、独立 Collect 单空分区、关闭 EliminateLimits 后非空父域三个 LocalLimit(0) map 与一个 reducer、零 map 全局/分组聚合，以及结果游标、恢复和导出。运行报告与逐次修订记录归交付说明，不作为仓库长期合同的本地链接。
+
+已实际核读上述固定源，及 `Stage.scala:59–66`、`ResultStage.scala:34,64`、`ShuffleMapStage.scala:80–95`、`DAGScheduler.scala:1728–1758`、`DataFrameAggregateSuite.scala:864–876` 的空输入聚合测试；未运行 Spark JVM suites。采用零 partition 不计算、零 map 完整域 ready 和独立 reducer 语义；保留本项目空 TaskSet 事件交接，未照搬 Spark 的 JVM 行计算/serializer 或另建调度器。
 
 BaseLimit的b6cc6058固定快照独立审查确认一项P2：实际Sort(k)→Project(k AS renamed,v)→Limit在外层只Sort(v)时，旧EP没有沿直接Alias交接原ordering fact。真实默认Session回归已准确复现缺失actual Sort fact的拒绝；现有外Sort全部列的场景不能替代该反例。首个duplicate夹具错误强制选择特定别名，改为允许原AliasAware提供任一已证明等价别名，数值与公开ExprId/ordinal仍严格校验。2d15eb87修订固定快照独立复审确认原P2关闭、未发现新增可操作问题（未自行运行测试）。该修订计原BaseLimit行为批，不独立增加批次；取消恢复及完整P/F排序组合未据此验证。
 
@@ -1080,3 +1092,14 @@ BaseLimit的b6cc6058固定快照独立审查确认一项P2：实际Sort(k)→Pro
 
 
 集中注册构建第二轮的Exchange/Window夹具配套（未重验）：MetadataRDD专属NativeQualification补prepare，先调用已有is_source校验再复用同一native宿主，不允许任意shared RDD；OptimizeWindowFunctions原Window/WindowSpec构造显式取partition/order成员视图快照。原生命周期、native身份、窗口规则及拒绝/断言字符串不改，未增加通用资格或产品执行机制。collector 5706834fb的424项构建仍在原快照收集阶段，未运行测试。
+
+<a id="one-row-native-input"></a>
+### OneRowRelation 的单行输入
+
+OneRowRelation 已接入 BasicOperators → 受限 `RDDScanExec` → `NativeOneRowRDD/NativeOneRowPlanningRDD` → SQLExecutionRDD/EP。保留一行零列、一个真实分区和空依赖；物理属性保持 Spark 默认的 UnknownPartitioning(0)，不按 RDD 分区数重写为 SinglePartition。该 RDDScanExec 只实现 OneRowRelation 策略，不接收任意外部 RDD、流来源或分布/排序覆盖参数。
+
+实际 Project/Filter 链完整编译给 DuckDB；叶子是零列 Projection over LogicalDummyScan，沿既有 native row-domain 机制增加私有传输槽。它保留真实单行基数，公开列来自实际投影，不伪造业务源、文件、输入端口或结果行；过滤为 false 时仍保留原单分区，由真实 Task 产生零行。无外部输入的原生片段保持现有 Single 完整域能力，不增加协议号、执行阶段或状态权威。公开零列结果仍不开放。
+
+实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SparkStrategies.scala:693,1038–1039`、`ExistingRDD.scala:276–320` 和 SQLQuerySuite 的无表常量查询，以及固定 DuckDB 2.0.0 的 LogicalDummyScan 定义。采用 Spark 的真实 singleton 和元数据合同，局部计算由 DuckDB 承担，不移植 JVM UnsafeProjection/逐行 iterator。后继范围包括通用 RDDScanExec、聚合/Sort/Limit/Shuffle 组合、多 slice LocalTableScan/Range，均未由本接缝开放；消费入口与 planning view 构造均按真实 OneRow lineage 拒绝这些组合，不能经 Project/Filter 包装绕过。
+
+实现和断言已加入，尚未编译或运行测试。源码断言入口为 `spark_query_execution_native` 和 `native_local_table_rdd_execution`：区分空关系零分区和单行输入单分区，覆盖常量、类型化 NULL、关闭空关系优化后的 Filter(false)、无输入的一 Task EP，以及规划 owner 释放后的 Worker 结果与独立 DuckDB 行袋对照。用户本轮明确要求不编译、不跑测试，测试代码存在不表示运行验证通过。

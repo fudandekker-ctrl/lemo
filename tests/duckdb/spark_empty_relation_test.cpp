@@ -3,6 +3,7 @@
 #include "../catalyst/planner_conf_fixture.hpp"
 #include "lemo/spark_task/empty_relation.hpp"
 #include "lemo/spark_task/region.hpp"
+#include "lemo/native_planning/fragment.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/limit.hpp"
@@ -134,8 +135,8 @@ void metadata_and_planning() {
     check(state->output_reads == before_reads && native->children.empty() && native->types.size() == 2 &&
         native->types[0] == d::LogicalType::INTEGER && native->types[1] == d::LogicalType::VARCHAR,
         "native compiler consumes frozen PP schema without rereading original logical output");
-    rejects([&] { physical->execute(); },"distributed empty RDD");
-    rejects([&] { physical->execute_columnar(); },"distributed empty RDD");
+    rejects([&] { physical->execute(); },"native RDD backend unavailable");
+    rejects([&] { physical->execute_columnar(); },"native RDD backend unavailable");
 }
 void native_empty_and_failures() {
     d::DuckDB db(nullptr); d::Connection connection(db);
@@ -149,6 +150,15 @@ void native_empty_and_failures() {
         {d::TableIndex(51),d::ProjectionIndex(0)},{d::TableIndex(51),d::ProjectionIndex(1)}},"typed native empty columns use supplied Task table index and exact positions");
     auto result = execute(connection,std::move(native));
     check(result->RowCount() == 0 && result->ColumnCount() == 2 && result->GetTypes()[0] == d::LogicalType::INTEGER && result->GetTypes()[1] == d::LogicalType::VARCHAR,"real DuckDB empty source returns typed zero rows");
+    lemo::NativeLogicalPlan encoded;
+    encoded.root=lemo::compile_native_empty_relation(*physical,d::TableIndex(53));
+    encoded.names={"a","v"};encoded.types={d::LogicalType::INTEGER,d::LogicalType::VARCHAR};
+    auto fragment=lemo::serialize_native_fragment(connection,encoded);
+    check(fragment.partitioning && fragment.partitioning->scope==lemo::NativePartitionScope::RowLocal,
+        "intrinsic empty source incorrectly requires a complete Single Task");
+    auto restored=execute(connection,lemo::restore_native_fragment(connection,fragment,{}));
+    check(restored->RowCount()==0 && restored->ColumnCount()==2,
+        "empty fragment restore lost its partition-independent zero-row contract");
     auto zero_columns=planning_node<e::EmptyRelationExec>(planning_node<c::LocalRelation>(Attrs{}));
     auto zero = execute(connection,lemo::compile_native_empty_relation(*zero_columns,d::TableIndex(52)));
     check(zero->RowCount() == 0 && zero->ColumnCount() == 0,"native empty result supports zero columns without introducing a dummy field or phantom row");

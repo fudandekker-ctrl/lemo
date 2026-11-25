@@ -1,3 +1,4 @@
+#include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/cli/native_rdd_execution.hpp"
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
@@ -183,10 +184,10 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
         left->hash_binding()->hash().equals(right->hash_binding()->hash()),"native Join requires one qualified Hash family");
     const auto physical=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region());
     require(physical && (e::CurrentAccess::get().cast<const c::Inner>(physical->join_type()) ||
-        e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())) && !physical->is_skew_join() &&
+        e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type()) || ((e::CurrentAccess::get().cast<const c::LeftSemi>(physical->join_type()) || e::CurrentAccess::get().cast<const c::LeftAnti>(physical->join_type())) && physical->build_side()==c::BuildRight)) && !physical->is_skew_join() &&
         physical->left()->fast_equals(*left->region()) && physical->right()->fast_equals(*right->region()) &&
         same_attributes(physical->left()->output(),left->region()->output()) &&
-        same_attributes(physical->right()->output(),right->region()->output()),"native Join differs from selected ordinary Inner/LeftOuter SHJ");
+        same_attributes(physical->right()->output(),right->region()->output()),"native Join differs from selected ordinary Inner/LeftOuter/LeftSemi/LeftAnti SHJ");
     const auto deps=join->dependencies();require(deps->size()==2,"native Join requires two real dependencies");
     const auto parts=join->partitions(),lp=left->partitions(),rp=right->partitions();
     require(parts->size()==lp->size() && lp->size()==rp->size(),"native Join reducer domain differs");
@@ -339,7 +340,16 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             }
         }
         std::reverse(region.steps.begin(),region.steps.end());
-        if (const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(boundary)) {
+        if (const auto seed=e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(boundary)) {
+            require(region.parents.empty() && seed->dependencies()->empty() &&
+                seed->region()->output().empty() && seed->get_num_partitions()==1 &&
+                current->get_num_partitions()==1 && seed->partitions()->front()->index()==0,
+                "OneRowRelation must retain its independent singleton domain");
+        } else if (const auto empty=e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(boundary)) {
+            require(region.parents.empty() && empty->dependencies()->empty() &&
+                current->get_num_partitions()==empty->get_num_partitions(),
+                "native empty branch must retain its actual independent core");
+        } else if (const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(boundary)) {
             const auto node=range->range();
             require(current==root && current==boundary && region.steps.empty() && region.parents.empty() &&
                 (node ? &*node : nullptr)==(physical ? &*physical : nullptr) && range->dependencies()->empty() && range->task_inputs().empty(),
@@ -355,19 +365,24 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 bool(std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->front())) && parts->front()->index()==0,
                 "native Range EP partition differs from its actual full slice");
         } else if (const auto local=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(boundary)) {
-            require(current==root && current==boundary && region.steps.empty() && region.parents.empty() &&
-                (local->scan() ? &*local->scan() : nullptr)==(physical ? &*physical : nullptr) && local->dependencies()->empty(),
-                "native LocalTableScan EP supports only its actual independent root leaf");
+            require((current==boundary || local->slice_count()==0) && region.parents.empty() &&
+                local->scan()->fast_equals(*physical) && local->dependencies()->empty(),
+                "native LocalTableScan EP requires its actual leaf");
             const auto count=local->slice_count();const auto parallelism=local->leaf_node_default_parallelism();
-            require(local->native_data() && !physical->output().empty() && !local->scan()->get_stream() &&
-                count>0 && local->slice_offset()==0 && count==local->native_data()->row_count() &&
-                count==local->scan()->row_count() && parallelism>0 && std::min<uint64_t>(count,uint64_t(parallelism))==1,
-                "native LocalTableScan EP requires its nonempty native-owned single slice");
+            require((!physical->output().empty() || !count) && !local->scan()->get_stream() &&
+                local->slice_offset()==0 && (!local->native_data() || count==local->native_data()->row_count()) &&
+                count==local->scan()->row_count() &&
+                (!count || (parallelism>0 && std::min<uint64_t>(count,uint64_t(parallelism))==1)),
+                "native LocalTableScan EP requires its native-owned zero or single slice");
             const auto parts=local->partitions();
-            require(parts->size()==1 && local->get_num_partitions()==1,"native LocalTableScan EP partition count differs");
-            const auto part=std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->front());
-            require(part && part->index()==0 && part->offset()==0 && part->count()==count,
-                "native LocalTableScan EP partition differs from its actual full slice");
+            require(parts->size()==size_t(count?1:0) && local->get_num_partitions()==int32_t(parts->size()),
+                "native LocalTableScan EP partition count differs");
+            if (count) {
+                require(current==root && region.steps.empty(), "nonempty LocalTableScan composition is not qualified");
+                const auto part=std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->front());
+                require(part && part->index()==0 && part->offset()==0 && part->count()==count,
+                    "native LocalTableScan EP partition differs from its actual full slice");
+            }
         } else if (const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(boundary)) {
             require((current==root || (current==window && native_window_input(*root)==window)) &&
                 native_window_input(*current)==window,
@@ -562,7 +577,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     auto captured_conf = sql->captured_execution_conf_scope();
     unmaterialized(sql);
     const auto root = access.cast<const NativeBatchPlanningRDD>(sql_view->sql_rdd());
-    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-SHJ/Sort/Partial-Final parent");
+    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-Semi-Anti-SHJ/Sort/Partial-Final parent");
     one_to_one(sql, root->native_core());
     require(!root->region()->output().empty(), "native RDD EP does not expose a zero-column public result");
     const auto conf=::lemo::sql::internal::SQLConf::get();
@@ -625,7 +640,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     }
     pc::PhysicalComputationPlan graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());
-    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
+    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-Semi-Anti-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
     uint64_t next_node = 1, next_dataset = 1, next_value = 1, next_region = 1, next_source = 1;
     uint32_t next_computation = 1, next_exchange = 1;
     // Only actual qualified Hash keys acquire native comparison metadata.
@@ -974,7 +989,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         if(const auto found=exchanges.find((shuffle ? &*shuffle : nullptr));found!=exchanges.end()) return found->second;
         auto &maps=graph.computations.at(outputs.at(parent).computation);
         require(maps.exchanges.empty() && maps.request.output_schema==shuffle->input_schema() &&
-            !maps.partitions.empty() && maps.partitions.size()==size_t(shuffle->parent()->get_num_partitions()),
+            maps.partitions.size()==size_t(shuffle->parent()->get_num_partitions()),
             "native Shuffle producer has conflicting declarations or sealed domain");
         const auto &hash=shuffle->hash_binding();const auto buckets=uint32_t(shuffle->handle()->num_partitions());
         std::vector<uint32_t> fields;
@@ -1004,7 +1019,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle,size_t parent,uint32_t bucket) {
         const auto exchange=attach_exchange(shuffle,parent);
         const auto &maps=graph.computations.at(outputs.at(parent).computation);
-        PlanInput input;input.producer=ProducerPartition{maps.id,maps.partitions.front().id,bucket,0};
+        PlanInput input;input.producer=ProducerPartition{maps.id,maps.partitions.empty()?0:maps.partitions.front().id,bucket,0};
         input.shuffle=SharedShuffleRead{0,uint32_t(maps.partitions.size()),bucket+1};
         const auto slot=uint32_t(task.inputs.size());task.inputs.push_back(std::move(input));
         task.input_ports.push_back({port,{slot},shuffle->hash_binding()?PartitionReadKind::Shuffle:PartitionReadKind::Gather,exchange});
@@ -1016,6 +1031,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         const auto united=e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(region.boundary);
         const bool united_body=united && region.root==united;
         const bool union_after_cutoff=united && !united_body;
+        const auto one_row=e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(region.boundary);
+        const auto empty_branch=e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(region.boundary);
         const auto local_table=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(region.boundary);
         const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(region.boundary);
         const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(region.boundary);
@@ -1083,7 +1100,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 inherit(source->region()->output()[i]->expr_id(),source_output_columns[i]);
         }
         InputReferences value_references;
-        if(united_body || local_table || range) {
+        if(united_body || local_table || range || empty_branch || one_row) {
             value_references.resize(layout->business_attributes().size());
         } else if(window_body) {
             window->validate();
@@ -1253,11 +1270,11 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             spec.closure_reason="self-contained native ordered root";spec.semantic_families={"source_free_ordered"};
             request.kind=p::PhysicalNodeKind::SingleRegion;
             request.selected_node=std::make_shared<p::SingleRegionNode>(description,std::move(spec));
-        } else if(local_table) {
+        } else if(local_table || empty_branch || one_row) {
             const p::RegionRef expression{session,p::RegionId(next_region++)};description.regions.push_back(expression);
             request.kind=p::PhysicalNodeKind::Values;
             request.selected_node=std::make_shared<p::ValuesNode>(description,
-                p::ValuesSpec{expression,p::SeedMode::Independent,local_table->slice_count()});
+                p::ValuesSpec{expression,p::SeedMode::Independent,local_table?local_table->slice_count():one_row?1:0});
         } else if(source && region.steps.empty()) {
             request.kind=p::PhysicalNodeKind::Source;request.source=p::SourceId(next_source++);
             request.selected_node=std::make_shared<p::SourceNode>(description,p::SourceSpec{*request.source});
@@ -1456,7 +1473,9 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             } else if(join_body) {
                 const auto physical=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region());
                 p::JoinSpec spec;
-                spec.type=e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())?p::JoinType::Left:p::JoinType::Inner;
+                if(e::CurrentAccess::get().cast<const c::LeftSemi>(physical->join_type()))spec.type=p::JoinType::LeftSemi;
+                else if(e::CurrentAccess::get().cast<const c::LeftAnti>(physical->join_type()))spec.type=p::JoinType::LeftAnti;
+                else spec.type=e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())?p::JoinType::Left:p::JoinType::Inner;
                 spec.buckets=uint32_t(join->get_num_partitions());
                 spec.hash=join->left()->hash_binding()->hash().physical_contract();
                 spec.predicate={session,p::RegionId(next_region++)};description.regions.push_back(spec.predicate);
@@ -1517,7 +1536,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         };
         request.selected_node->validate(validation);
         pc::PhysicalComputation computation;computation.id=next_computation++;computation.request=request;
-        if(local_table || range) {
+        if((local_table || range || empty_branch || one_row) && region.root->get_num_partitions()) {
             pc::ComputationPartition part;part.id=0;part.partition_id=0;
             part.output_ports={{0,OutputLayout::Single,1,0,0}};
             computation.partitions.push_back(std::move(part));
@@ -1660,6 +1679,17 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         result.bindings.push_back({slot,uint32_t(i),result.columns.back().value});
     }
     graph.result=result;
+    // A zero-partition narrow chain has no execution to fuse. Keep its compiled
+    // schema/cutoff facts, but only real Exchange writers and the result own
+    // schedulable Stage records. Never remove a zero-map Exchange dependency.
+    std::set<uint32_t> referenced_computations;
+    for (const auto &consumer:graph.computations) for (const auto &part:consumer.partitions)
+        for (const auto &input:part.inputs) if(input.producer) referenced_computations.insert(input.producer->stage_id);
+    graph.computations.erase(std::remove_if(graph.computations.begin(),graph.computations.end(),[&](const auto &record) {
+        if (!record.partitions.empty() || !record.exchanges.empty() || record.id==graph.execution.result_stage) return false;
+        require(!referenced_computations.count(record.id), "a zero narrow domain cannot supply a real producer Task");
+        return true;
+    }),graph.computations.end());
     const auto expected_materializations=exchanges.size()+1;
     auto lowered=pc::lower_execution_regions(std::move(graph),{identity,session,{},{}},
         [&](const p::FragmentRequest &selected) {

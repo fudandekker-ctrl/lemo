@@ -815,7 +815,7 @@ void validate_parameters(const SliceSpec &spec, const NodeDescription &node, Phy
     check_order(spec.required_order, node);
     require(static_cast<unsigned>(spec.role) <= static_cast<unsigned>(SliceRole::GlobalFinal), "invalid slice role");
     if (spec.role == SliceRole::LocalCandidate)
-        require(spec.limit && *spec.limit > 0 && *spec.limit <= uint64_t(INT64_MAX) && spec.offset == 0 &&
+        require(spec.limit && *spec.limit <= uint64_t(INT64_MAX) && spec.offset == 0 &&
             node.inputs.front().domain == ConsumptionDomain::PerPartition, "invalid local Limit contract");
     if (spec.limit) require(spec.offset <= std::numeric_limits<uint64_t>::max() - *spec.limit,
         "candidate limit+offset overflow");

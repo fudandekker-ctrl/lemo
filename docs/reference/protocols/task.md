@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）及受限 v82：v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；不接受未实现的format65。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83：v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；不接受未实现的format65。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -830,3 +830,7 @@ Worker 解码实际 LP 后重证 Inner/Cross 类型、两侧来源与精确端�
 ## Task80 表更新命中计数
 
 UPDATE 表输出的 `count_matched_rows` 声明终端片段最后一列为可空 BOOLEAN。Worker 只统计 true，写入 Parquet 前移除该列，在单文件关闭回执保存 `matched_rows`，含显式零。Master 核对计数存在且不超过输出行数后才接受该 Attempt。Task80 声明能力，结果文本 v7 保存计数，旧 Worker 不接纳该任务。
+
+### Task v83：无源空计算
+
+实际 LogicalEmptyResult 及 Project/Filter 包装由 native restore 重证为无源 RowLocal。该计算最低 Task83；Region、ComputationBase、结果端口与 sparse 包装沿既有最高能力传播，Worker82 在派发前拒绝；降级/错误能力号在解码拒绝。没有增加消息字段，不改变 Remote/EP 格式。format67 专用于实际零上界 LocalLimit 单源 pipeline，保留原 state_codec 槽；恢复时要求实际零 bound，旧 format39/40 仍要求正 bound。正上界片段保持 Task49/50 及原包装资格。表写、上传、mapped-read 包装组合保持拒绝。本批验证状态见[零域 owner](../spark-plan.md#source-free-zero-partition-boundary)。

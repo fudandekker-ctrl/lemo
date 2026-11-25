@@ -333,10 +333,10 @@ void failure_boundaries(const Directory &directory,const TableDefinition &fixed)
             e::CurrentAccess::get().cast<const c::LogicalPlan>(make<c::Filter>(
                 make<c::Literal>(d::Value::BOOLEAN(false)), source_free->read(fixed)));
         auto refused = make<e::QueryExecution>(source_free,logical);
-        // A constant-false real read reaches LocalTableScan; OneRow has no
-        // physical strategy yet. Both refuse at their actual owning boundary.
-        rejects([&]{refused->to_rdd();}, one_row ? "No plan for" : "native LocalTableScan empty/zero-partition input is not yet supported");
-        check(source_free->trace()->executors==0 && source_free->conf_calls==0,"uninstalled source-free RDD fabricated data or an empty native input");
+        const auto result=refused->to_rdd();
+        check(result && result->core()->get_num_partitions()==(one_row?1:0),
+            "OneRow singleton and empty LocalTable partition domains were confused");
+        check(source_free->trace()->executors==0,"source-free planning executed data");
     }
 }
 }

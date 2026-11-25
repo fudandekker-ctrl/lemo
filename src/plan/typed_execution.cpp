@@ -696,7 +696,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
     // outer Stage's Task index and use the Task variant to resolve membership.
     uint64_t task_visits = 0;
     for (const auto &stage : plan.stages) {
-        require(stages.emplace(stage.id, &stage).second && !stage.tasks.empty() && stage.tasks.size() <= max_execution_partitions, "duplicate stage/invalid tasks");
+        require(stages.emplace(stage.id, &stage).second && stage.tasks.size() <= max_execution_partitions, "duplicate stage/invalid tasks");
         const auto scan_size = stage.evidence.original.tasks.size();
         if (scan_size > max_validation_task_visits - task_visits)
             throw PlanCapacityExceeded("physical graph validation Task limit: stage=" + std::to_string(stage.id) +
@@ -723,6 +723,13 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
     for (const auto &stage : plan.stages) {
         if (reused.count(stage.id)) continue;
         require(stage.native_fragment.has_value(), "missing or unsupported Stage computation");
+        if (stage.tasks.empty())
+            require(!stage.table_output && stage.native_variants.empty() && stage.shuffle_reads.empty() &&
+                (stage.native_fragment->partitioning.scope == NativePartitionScope::RowLocal ||
+                 stage.native_fragment->partitioning.scope == NativePartitionScope::PartialAggregate) &&
+                !stage.native_fragment->partition_pairs && !stage.native_fragment->range &&
+                !stage.native_fragment->topn && !stage.native_fragment->rank && !stage.native_fragment->offset,
+                "zero-task Stage must be a sealed partition-local read computation");
         if (stage.table_output) {
             require(stage.id == plan.result_stage && stage.exchanges.empty() && plan.result_port == stage.table_output->port,
                 "table output must be a terminal result port");
@@ -1403,7 +1410,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 }
                 const auto ref = *input.producer;
                 const auto parent_stage=stages.find(ref.stage_id);
-                require(parent_stage!=stages.end() && parent_stage->second->find_task(ref.task_id), "missing producer stage/task");
+                require(parent_stage!=stages.end() && (input.shuffle || parent_stage->second->find_task(ref.task_id)), "missing producer stage/task");
                 const auto &parent = *parent_stage->second;
                 require(!is_table_output(parent), "table output cannot feed another stage");
                 const auto &producer_schema = stage_output_schema(parent,ref.port);

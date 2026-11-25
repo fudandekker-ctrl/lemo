@@ -255,7 +255,11 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
             "native codec changed selected local Sort lineage role");
         if(local_sort_lineage)
             require(!encoded.fragment.output_lineage.empty(),"selected local Sort lost its bound-slot lineage");
-        require(local_pipeline == (encoded.fragment.format_version==39 || encoded.fragment.format_version==40 || encoded.fragment.format_version==66),
+        const bool zero_limit = request.kind==PhysicalNodeKind::Limit && local_pipeline &&
+            dynamic_cast<const LimitNode &>(*request.selected_node).parameters().limit==std::optional<uint64_t>(0);
+        require(zero_limit == (encoded.fragment.format_version==67),
+            "native codec changed selected zero-bound local Limit role");
+        require(local_pipeline == (encoded.fragment.format_version==39 || encoded.fragment.format_version==40 || encoded.fragment.format_version==66 || encoded.fragment.format_version==67),
             "native codec changed selected local Order/Limit role: node=" + std::to_string(request.node.id.value) +
                 " kind=" + std::to_string(static_cast<unsigned>(request.kind)) +
                 " expected_local=" + std::to_string(local_pipeline) + " format=" + std::to_string(encoded.fragment.format_version) +

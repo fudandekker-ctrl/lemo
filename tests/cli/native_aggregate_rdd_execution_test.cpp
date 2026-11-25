@@ -1,3 +1,5 @@
+#include "lemo/execution/local_table_scan_exec.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <cstdlib>
 #include <unistd.h>
 #include "../registered_cluster_fixture.hpp"
@@ -92,14 +94,14 @@ struct Built {
     NativeRDDExecution execution;
     bool owner_closed = false;
     std::weak_ptr<NativePlanningRuntime> runtime;
-    bool grouped=false,projected=false,empty=false,star_only=false,mixed_false=false;
+    bool grouped=false,projected=false,empty=false,star_only=false,mixed_false=false,zero_domain=false;
 };
-Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false,bool star_only=false,bool mixed_false=false,bool owner_call=false) {
+Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false,bool star_only=false,bool mixed_false=false,bool owner_call=false,bool zero_domain=false) {
     if (!owner_call) {
         e::PlanningHeapHost host; std::optional<Built> result;
         host.invoke([&](e::PlanningOwnerAccess &) {
             auto binding=util::ThreadContext::bind_root();
-            result.emplace(compile(fixed,grouped,projected,empty,huge_sum,star_only,mixed_false,true));
+            result.emplace(compile(fixed,grouped,projected,empty,huge_sum,star_only,mixed_false,true,zero_domain));
         });
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
@@ -111,6 +113,9 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
     auto connection=connection_owner.get();
     auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+    if(zero_domain) conf->set_conf_string("spark.sql.optimizer.excludedRules",
+        conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
+        ",org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation");
     conf->set_conf_string("spark.sql.shuffle.partitions","4");
     NativeReadSessionOptions options;
     options.planner.join_selection.join_selection.num_shuffle_partitions=4;
@@ -130,6 +135,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     }));
     auto logical=build_catalyst_query(*connection,query,provider);
     const auto attributes=logical->output();check(attributes.size()==2,"Aggregate fixture input width");
+    if(zero_domain) logical=make<c::LocalRelation>(attributes);
     auto count=bind_native_count(*connection,attributes[1])->to_aggregate_expression();
     auto star=bind_native_count_star(*connection)->to_aggregate_expression();
     c::LogicalPlan::Expressions groups;
@@ -240,11 +246,12 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     check(final && final->phase_binding()->phase()==c::AggregateMode::Final,"root has no selected actual Final aggregate RDD");
     auto shuffle=cast<NativeShuffledPlanningRDD>(final->parent());
     auto partial=shuffle?cast<NativeAggregatePlanningRDD>(shuffle->parent()):Borrow<NativeAggregatePlanningRDD>{};
-    check(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial && splits->value==1,
+    check(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial && splits->value==(zero_domain?0:1),
         "permanent AggUtils did not retain one Partial/Shuffle/Final chain");
     if(star_only) {
         check(!grouped && partial->parent()->region()->output().empty() &&
-            bool(cast<e::ProjectExec>(partial->parent()->region())),
+            (bool(cast<e::ProjectExec>(partial->parent()->region())) ||
+             (zero_domain && partial->parent()->get_num_partitions()==0 && bool(cast<e::LocalTableScanExec>(partial->parent()->region())))),
             "COUNTSTAR did not retain the original ColumnPruning zero-column Project");
         const auto &states=partial->phase_binding()->states();
         check(states.size()==1 && final->phase_binding()->states().size()==1 &&
@@ -264,7 +271,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     }
     const uint32_t reducers=grouped?4:1;
     check(root->get_num_partitions()==int32_t(reducers) && shuffle->get_num_partitions()==int32_t(reducers) &&
-        partial->get_num_partitions()==3,"Aggregate changed actual map/reducer domain");
+        partial->get_num_partitions()==(zero_domain?0:3),"Aggregate changed actual map/reducer domain");
     auto execution=lower_native_rdd_execution(view,{p::PlanId(120),0},p::SessionId(121));
     check(services->compilation_thread==std::this_thread::get_id(),"Aggregate EP compilation escaped its owner");
     if(huge_sum)return {std::move(execution),false,runtime,false,false,false};
@@ -274,7 +281,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     for(const auto &stage:execution.query.stages) {
         if(stage.id==execution.query.result_stage)reduce=&stage;else maps=&stage;
     }
-    check(maps && reduce && maps->tasks.size()==3 && reduce->tasks.size()==reducers && maps->exchanges.size()==1 &&
+    check(maps && reduce && maps->tasks.size()==size_t(zero_domain?0:3) && reduce->tasks.size()==reducers && maps->exchanges.size()==1 &&
         maps->exchanges[0].kind==(grouped?ExchangeKind::Hash:ExchangeKind::Gather) && maps->exchanges[0].buckets==reducers,
         "Aggregate did not retain three original maps and its selected reducer layout");
     check(bool(maps->native_fragment),"actual Partial has no native fragment");
@@ -299,7 +306,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             task.input_ports[0].exchange==maps->exchanges[0].id,"Final Task lost actual reducer input domain");
         const auto &input=task.inputs[0];
         check(input.producer && input.shuffle && input.producer->stage_id==maps->id && input.producer->partition==bucket &&
-            input.shuffle->map_begin==0 && input.shuffle->map_end==3 && input.shuffle->bucket_end==bucket+1,
+            input.shuffle->map_begin==0 && input.shuffle->map_end==uint32_t(zero_domain?0:3) && input.shuffle->bucket_end==bucket+1,
             "Final Task omitted a map or changed original bucket ownership");
     }
     check(execution.public_schema.fields.size()==size_t((grouped?1:0)+(mixed_false?3:(star_only?(projected?2:1):(projected?3:2)))),"public Aggregate output ordinals lost");
@@ -307,7 +314,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     check(bool(reduce->native_fragment),"Aggregate reducer has no native fragment");
     for(const auto &field:reduce->native_fragment->output_schema)
         check(field.type.kind!=TypeKind::Uuid,"ordinary COUNT result leaked a private UUID carrier");
-    return {std::move(execution),false,runtime,grouped,projected,empty,star_only,mixed_false};
+    return {std::move(execution),false,runtime,grouped,projected,empty,star_only,mixed_false,zero_domain};
 }
 std::string oracle_sql(const std::string &source,bool grouped,bool projected,bool empty,bool star_only,bool mixed_false=false) {
     std::string sql="SELECT ";if(grouped)sql+="key,";
@@ -342,6 +349,8 @@ void run(const Directory &directory) {
             "mixed FALSE EP retained planning owners");
     }
     const size_t mixed_begin=plans.size()-4;
+    for(bool grouped:{false,true})plans.push_back(compile(fixed,grouped,false,true,false,false,false,false,true));
+    plans.push_back(compile(fixed,false,false,true,false,true,false,false,true));
     bool sum_rejected=false;
     try {(void)compile(fixed,false,false,false,true);}
     catch(const std::exception &error) {
@@ -377,15 +386,16 @@ void run(const Directory &directory) {
         for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
             ++selected_attempts;selected[attempt.identity.stage_id].insert(attempt.identity.task_id);
         }
-        check(selected.size()==2,"Aggregate did not select exactly two real Stages");
+        check(selected.size()==size_t(built.zero_domain?1:2),"Aggregate selected a fabricated zero-map Attempt or lost a real Stage");
         unsigned total=0;
         for(const auto &stage:built.execution.query.stages) {
+            if(stage.tasks.empty()) { check(!selected.count(stage.id),"zero-map Stage acquired an Attempt");continue; }
             const auto found=selected.find(stage.id);check(found!=selected.end() && found->second.size()==stage.tasks.size(),
                 "zero rows pruned a map/reducer Task or selected domain was duplicated");
             for(const auto &task:stage.tasks)check(found->second.count(task.id)==1,"selected Task IDs differ from actual plan domain");
             total+=unsigned(found->second.size());
         }
-        check(total==(built.grouped?7U:4U) && selected_attempts==total,"Aggregate did not dispatch three maps and all selected reducers");
+        check(total==((built.zero_domain?0U:3U)+(built.grouped?4U:1U)) && selected_attempts==total,"Aggregate did not dispatch three maps and all selected reducers");
     }
 }
 }

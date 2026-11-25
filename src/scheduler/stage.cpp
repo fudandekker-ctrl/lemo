@@ -69,7 +69,6 @@ int32_t NativeStageInput::num_partitions() const {
     if (!domain_) throw std::invalid_argument("Native Stage has null domain");
     domain_->validate_binding();
     const auto &parts = domain_->partitions();
-    if (parts.empty()) throw std::invalid_argument("Native Stage has empty domain");
     std::unordered_set<uint32_t> ids;
     for (const auto &part : parts) if (!ids.insert(part.task_id).second)
         throw std::invalid_argument("Native Stage has duplicate Task identity");

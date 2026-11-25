@@ -39,7 +39,11 @@ void validate_computation_graph(const PhysicalComputationPlan &plan) {
         default:
             break;
         }
-        require(!record.partitions.empty(), "computation has no partitions");
+        partitions.try_emplace(record.id); // A genuine zero-partition computation has no Task.
+        require(!record.partitions.empty() || record.exchanges.empty() ||
+            std::all_of(record.exchanges.begin(), record.exchanges.end(), [](const auto &exchange) {
+                return exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::Gather;
+            }), "unsupported zero-map Exchange");
         for (const auto &part : record.partitions)
             require(partitions[record.id].insert(part.id).second, "duplicate computation partition");
     }
@@ -57,7 +61,9 @@ void validate_computation_graph(const PhysicalComputationPlan &plan) {
                     "computation input must select exactly one source");
                 if (!input.producer) continue;
                 const auto &ref = *input.producer;
-                require(records.count(ref.stage_id) && partitions.at(ref.stage_id).count(ref.task_id),
+                require(records.count(ref.stage_id) && (partitions.at(ref.stage_id).count(ref.task_id) ||
+                    (input.shuffle && partitions.at(ref.stage_id).empty() && !input.shuffle->map_begin &&
+                     !input.shuffle->map_end && !ref.task_id)),
                     "missing producer computation or partition");
                 parents[record.id].insert(ref.stage_id);
                 children[ref.stage_id].insert(record.id);

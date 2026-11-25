@@ -79,7 +79,7 @@ struct NetworkCoordinator::Impl {
     BasicDispatchFence<SchedulingMutex<std::mutex>> dispatch_fence{terminal_mutex};
     bool terminal = false, table_handoff_published = false;
     bool table_mode = false, local_execution_drained = false;
-    bool remote_result = false, remote_result_published = false;
+    bool remote_result = false, remote_result_published = false, sealed_empty_result = false;
     FileFingerprint remote_result_receipt{}, local_result_receipt{};
     std::vector<RemoteResultFile> remote_result_files;
     std::mutex capability_mutex;
@@ -478,7 +478,7 @@ struct NetworkCoordinator::Impl {
             auto selected_inputs = outputs->inputs(planned.id);
             std::map<std::pair<uint32_t,uint32_t>,std::shared_ptr<const ShuffleMetadataRegistry::View>> shared_views;
             PlanShuffleDomains domains(active_plan->plan());
-            for (const auto &task : planned.tasks) for (const auto &input : task.inputs) if (input.shuffle) {
+            for (const auto &task : planned.tasks) for (const auto &input : task.inputs) if (input.shuffle && input.shuffle->map_begin != input.shuffle->map_end) {
                 check(options.shuffle_metadata_endpoint.port,"shared Shuffle metadata endpoint unavailable");
                 const auto &domain = domains.check(input);
                 const auto key = std::make_pair(domain.stage,domain.port);
@@ -531,6 +531,10 @@ struct NetworkCoordinator::Impl {
                     }
                     if(description && description->covers(static_cast<uint32_t>(request.files.size()))) {
                         request.spec.inputs.push_back({});request.files.push_back({});continue;
+                    }
+                    if (input.shuffle && input.shuffle->map_begin == input.shuffle->map_end) {
+                        request.spec.inputs.push_back({{},0,{},true}); request.files.push_back({});
+                        continue;
                     }
                     if (input.shuffle) {
                         const auto &ref = *input.producer;
@@ -897,7 +901,8 @@ struct NetworkCoordinator::Impl {
         std::vector<fs::path> result_files;
         while (true) {
             results = outputs->completed(plan().result_stage);
-            const auto missing = prepare_result_files(results, plan().result_port, result_files);
+            const auto missing = find_stage(plan().result_stage).tasks.empty() ? std::optional<TaskIdentity>{} :
+                prepare_result_files(results, plan().result_port, result_files);
             if (!missing) break;
             if (remote_result) discard_remote_results();
             dag.output_lost(*missing, *task_scheduler, dag_callbacks, remote_result ?
@@ -909,8 +914,8 @@ struct NetworkCoordinator::Impl {
         if (native_job) native_job->prepare_result(active_plan, outputs->materialization_snapshot(plan().result_stage));
         const auto &result_stage = find_stage(plan().result_stage);
         const bool ordered_result=result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort;
-        const auto output = table_mode ? finish_table(results) :
-                (remote_result ? finish_remote_partitioned() : finish(result_files,ordered_result));
+        const auto output = table_mode ? finish_table(results) : result_stage.tasks.empty() ?
+            finish_empty(result_stage, plan().result_port) : (remote_result ? finish_remote_partitioned() : finish(result_files,ordered_result));
         // Publication has won cancellation. Listener/action failures are a
         // separate result and cannot revoke the committed execution outcome.
         if (native_job) native_job->published(remote_result ? remote_result_receipt : local_result_receipt, remote_result);
@@ -1216,6 +1221,19 @@ struct NetworkCoordinator::Impl {
         terminal = true;
         return result;
     }
+    fs::path finish_empty(const PlanStage &stage, uint32_t result_port) {
+        check(stage.tasks.empty() && !stage.table_output && outputs->ready(stage.id),
+            "empty result requires a completed zero-task read Stage");
+        const auto schema = stage_output_schema(stage, result_port);
+        validate_schema(schema);
+        auto receipt = fingerprint_bytes("LEMO_EMPTY_RESULT 1\n" + describe_schema(schema));
+        std::lock_guard<SchedulingMutex<std::mutex>> lock(terminal_mutex);
+        check_cancelled();
+        if (remote_result) { remote_result_receipt = std::move(receipt); remote_result_published = true; }
+        else local_result_receipt = std::move(receipt);
+        sealed_empty_result = true; terminal = true;
+        return {};
+    }
     fs::path finish_remote_partitioned() {
         check_cancelled();check(!remote_result_files.empty(),"remote result preparation missing");
         std::ostringstream marker;
@@ -1332,9 +1350,9 @@ DeliveredQueryResult NetworkCoordinator::execute_result_impl(const ExecutionPlan
     check(!impl_->table_mode, "query delivery cannot publish a table handoff");
     impl_->remote_result = delivery == QueryResultDelivery::RemotePartitions;
     auto artifact = run(plan,std::move(snapshot));
-    if (impl_->remote_result) check(impl_->remote_result_published && !impl_->remote_result_files.empty(), "remote execution did not publish its files");
+    if (impl_->remote_result) check(impl_->remote_result_published && (impl_->sealed_empty_result || !impl_->remote_result_files.empty()), "remote execution did not publish its files");
     auto receipt=impl_->remote_result?impl_->remote_result_receipt:impl_->local_result_receipt;
-    return {std::move(artifact), std::move(impl_->remote_result_files),receipt.bytes,std::move(receipt.sha256)};
+    return {std::move(artifact), std::move(impl_->remote_result_files),receipt.bytes,std::move(receipt.sha256),impl_->sealed_empty_result};
 }
 DeliveredQueryResult NetworkCoordinator::execute_result(const CompiledQuery &plan, QueryResultDelivery delivery) {
     impl_->native_job_compilation=plan.native_job;

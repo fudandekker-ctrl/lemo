@@ -695,6 +695,17 @@ void inner_join_profile(Fixture &f) {
     for(size_t i=0;i<outer_output.size();++i)
         check(outer_output[i]->with_qualifier({})->fast_equals(*optimized_output[i]->with_qualifier({})),
             "LeftOuter optimizer changed public identity/type/nullable beyond alias qualification");
+    for(const auto type:{c::JoinType::Ptr(node<c::LeftSemi>()),c::JoinType::Ptr(node<c::LeftAnti>())}) {
+        const auto join=node<c::Join>(left,right,type,equality);
+        validate_native_optimizer_read_plan(*f.connection,join,c::OptimizerReadPhase::Before);
+        const auto optimized=optimizer->execute(join);
+        validate_native_optimizer_read_plan(*f.connection,optimized,c::OptimizerReadPhase::After);
+        const auto output=optimized->output();
+        check(output.size()==left->output().size(),"existence optimizer leaked right output");
+        for(size_t i=0;i<output.size();++i)
+            check(output[i]->with_qualifier({})->fast_equals(*left->output()[i]->with_qualifier({})),
+                "existence optimizer changed left identity/type/nullable");
+    }
     const auto unsupported_outer=node<c::Join>(left,right,node<c::FullOuter>(),equality);
     for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After})
         rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,unsupported_outer,phase);});

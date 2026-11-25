@@ -47,3 +47,12 @@ Task/Shuffle的[native boundary adapter](spark-plan.md#native-state-boundary-inp
 ## 验证入口与限制
 
 结果发布、消费、保留及重开由 `result_retention`、`worker_output_contract`、`worker_result_store`、`result_cursor`、`hdfs_result_contract`、`s3_write`、`hdfs_transport` 及 PG 对应入口分层覆盖。测试存在不等于当前制品已运行通过；具体证据要求见[测试规则](../testing/README.md)。真实 HDFS、S3、物理多机、故障族及性能须分别验证，不用本地 SDK/WebHDFS 夹具或旧结果替代。
+
+<a id="sealed-empty-result"></a>
+## 封存的终端空结果
+
+零 Task 的结果 Stage 必须先由正式计划校验和原 DAGScheduler/OutputTracker 完成，Coordinator 才能在原 publication/cancel 锁下发布 `DeliveredQueryResult.sealed_empty`。其 receipt 是 `LEMO_EMPTY_RESULT 1\n` 加 `describe_schema(schema)` 的指纹；bytes 描述该元信息，不是 Parquet payload 字节数。只有 files.empty 不能推断成功。非零 Task 计算得到的零行文件继续沿原结果路径。
+
+QueryService 对该资格建立只有 schema 和 EOF 的 ResultCursor，沿原 sequence 重放、取消、close 和 release 机制工作；本地/远端均不制造 Worker 租约或下载不存在的 key。QueryArtifact 显式携带 sealed_empty 与 empty_result descriptor。CLI 的显式文件导出按该封存 schema 由 DuckDB 写空 Parquet，仅做最终格式输出，不重新运行业务 SQL，也不作为选中 Attempt 的证明；其文件字节指纹不与 empty 元信息指纹混用。
+
+现有 HDFS 结果历史增加 sealed_empty 字段。pending/committed 与期限仍沿原 owner，空结果无逐 Worker ArchiveResult；恢复要求明确标记、files=0 和 schema receipt 完全匹配。旧记录未设标记时仍要求文件，损坏或未提交记录不能打开为成功结果。不新增存储服务、结果保留权威或业务表提交路径。该分支只测试无文件持久化时不执行 HDFS 数据 IO，不代表 HDFS writer/数据恢复重新验收。
