@@ -300,7 +300,7 @@ void validate_aggregate(const e::PlanningBorrow<const NativeAggregatePlanningRDD
         require(bool(sorted),"native Aggregate lost actual Hash/Sort identity");
         binding->validate(*sorted,aggregate->parent()->region()->output(),schema);
     }
-    require(binding->phase()==c::AggregateMode::Partial || binding->phase()==c::AggregateMode::Final ||
+    require(binding->phase()==c::AggregateMode::Partial || binding->phase()==c::AggregateMode::Final || binding->distinct_key_merge() ||
         (binding->is_sort_aggregate() && binding->phase()==c::AggregateMode::Complete),
         "native Aggregate phase is outside qualified Partial/Final/Complete domain");
     if (binding->group_input_ordinals().size() > 1) {
