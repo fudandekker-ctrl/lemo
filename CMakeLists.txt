@@ -156,6 +156,7 @@ if(NOT EXISTS "${LEMO_BOOST_ROOT}/include/boost/multiprecision/cpp_int.hpp" OR
   message(FATAL_ERROR "Prepare pinned Boost headers through scripts/prepare_dev.py or scripts/run_tests.py")
 endif()
 lemo_module(lemo_catalyst_plans
+  src/catalyst/plans/logical/python_logical_operators.cpp
   src/catalyst/planning/group_based_row_level_operation.cpp
   src/catalyst/connector/write/write_builder.cpp
   src/catalyst/plans/logical/v2_write_commands.cpp

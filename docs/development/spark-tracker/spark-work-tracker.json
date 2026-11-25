@@ -2486,7 +2486,7 @@
       "published": true,
       "accepted": false,
       "delivery": "4808efc96已推送main；仅源码发布，未编译/测试/review。",
-      "next": "继续固定源通用ExtractPythonUDFs及其逻辑Eval节点，随后UDTF模块。",
+      "next": "通用ExtractPythonUDFs与逻辑Eval节点源码已接续；继续UDTF完整模块及原生类型/物理边界。",
       "note": "execution层拥有规则；前置Aggregate不去重，Grouping按canonical结构共享属性；无新状态或协议。",
       "documents": [
         "docs/reference/optimizer-framework.md#python-aggregate-extraction"
@@ -2494,6 +2494,37 @@
       "related_task_ids": [],
       "depends_on": [
         "CORE-PYTHON-JOIN-CONDITION-EXTRACTION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-PYTHON-SCALAR-UDF-EXTRACTION",
+      "title": "翻译通用 Python UDF 递归提取与 Batch/Arrow 逻辑 Eval 节点",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-PYTHON-SCALAR-UDF-EXTRACTION",
+      "source": "固定Spark4.0.1 ExtractPythonUDFs整rule、pythonLogicalOperators scalar Eval及Optimizer消费分支。",
+      "goal": "保evalType批次、确定性去重、child引用资格、递归替换/裁剪、逻辑字段与原生边界。",
+      "acceptance": "整rule/逻辑节点/直接消费者接入；实际类型分类与物理计算另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "继续ExtractPythonUDTFs及其表达式/逻辑节点完整模块，随后逐模块接原生物理边界。",
+      "note": "Arrow101缺UDT分类provider明确拒绝；无Python进程/计算器/协议。完整批次仍缺UDTF。",
+      "documents": [
+        "docs/reference/optimizer-framework.md#python-scalar-udf-extraction"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-PYTHON-AGGREGATE-EXTRACTION"
       ],
       "reports": [],
       "updated": "2026-11-26"

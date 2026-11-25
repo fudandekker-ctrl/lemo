@@ -1030,3 +1030,6 @@ PythonUDF scalar 描述与 PythonFuncExpression 元数据角色归表达式模�
 
 
 `execution/python/extract_python_udfs.hpp/.cpp` 中 Aggregate/Grouping 提取保固定上游 execution 层归属，归 `lemo_spark_execution`，只依赖现有 Catalyst 规则/逻辑图/表达式库；不把 Catalyst optimizer 反向连接到 execution。两条完整规则及剩余批次边界归[Aggregate 提取 owner](optimizer-framework.md#python-aggregate-extraction)。
+
+
+BaseEvalPython/BatchEvalPython/ArrowEvalPython 的永久逻辑描述归 `lemo_catalyst_plans`；通用 ExtractPythonUDFs 与 PythonUDFTypeSupport 接缝归 `lemo_spark_execution`，Session 仅注入只读类型分类服务。既有 optimizer 消费逻辑描述完成 Limit/谓词下推，不反向依赖 execution 或计算内核。所有权及未接的类型/物理边界归[scalar 提取 owner](optimizer-framework.md#python-scalar-udf-extraction)。
