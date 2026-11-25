@@ -36,6 +36,50 @@ public:
     static std::optional<std::pair<execution::PlanningBorrow<const AttributeReference>, std::string>>
         unapply(const execution::PlanningBorrow<const AttributeReference> &);
 };
+// namedExpressions.scala:573-738. These are file-source markers, not a
+// replacement for the more general connector metadata column identity.
+class FileSourceMetadataAttribute {
+public:
+    inline static constexpr const char *file_source_metadata_col_attr_key = "__file_source_metadata_col";
+    static execution::PlanningBorrow<const AttributeReference> create(std::string, duckdb::LogicalType,
+        bool nullable = false, TypeAnnotationsPtr = {});
+    static execution::PlanningBorrow<const AttributeReference> unapply(
+        const execution::PlanningBorrow<const AttributeReference> &);
+    static Metadata metadata(const std::string &);
+    static bool is_valid(const Metadata &);
+    static bool is_supported_type(const duckdb::LogicalType &);
+    static duckdb::LogicalType validate_type(const duckdb::LogicalType &);
+    static AttributePtr cleanup_file_source_metadata_information(AttributePtr);
+    static StructField cleanup_file_source_metadata_information(StructField);
+};
+class FileSourceConstantMetadataStructField {
+public:
+    inline static constexpr const char *file_source_constant_metadata_col_attr_key = "__file_source_constant_metadata_col";
+    static StructField create(std::string, duckdb::LogicalType, bool nullable = true);
+    static std::optional<StructField> unapply(const StructField &);
+    static Metadata metadata(const std::string &);
+    static bool is_valid(const duckdb::LogicalType &, const Metadata &);
+};
+class FileSourceConstantMetadataAttribute {
+public:
+    static execution::PlanningBorrow<const AttributeReference> unapply(
+        const execution::PlanningBorrow<const AttributeReference> &);
+};
+class FileSourceGeneratedMetadataStructField {
+public:
+    inline static constexpr const char *file_source_generated_metadata_col_attr_key = "__file_source_generated_metadata_col";
+    static StructField create(std::string name, std::string internal_name, duckdb::LogicalType,
+        bool nullable = true);
+    static std::optional<std::pair<StructField, std::string>> unapply(const StructField &);
+    static Metadata metadata(const std::string &, const std::string &internal_name);
+    static bool is_valid(const duckdb::LogicalType &, const Metadata &);
+    static std::optional<std::string> get_internal_name_if_valid(const duckdb::LogicalType &, const Metadata &);
+};
+class FileSourceGeneratedMetadataAttribute {
+public:
+    static std::optional<std::pair<execution::PlanningBorrow<const AttributeReference>, std::string>>
+        unapply(const execution::PlanningBorrow<const AttributeReference> &);
+};
 // C++ spelling of the source's implicit extension wrapper. Returning the original
 // Borrow on a no-op preserves the Attribute's identity and immutable snapshot.
 class MetadataColumnHelper {

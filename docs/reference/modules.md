@@ -10,6 +10,8 @@ V2 扫描报告的 connector descriptors/traits 归 Catalyst，`TransformExpress
 
 V2 写入分布配置的 connector 描述归 Catalyst；`V2ExpressionUtils` 与 `DistributionAndOrderingUtils` 归 `lemo_spark_execution`，共享 resolved 转换并保实际类型规则提供边界，见[写入准备 owner](spark-plan.md#v2-write-distribution-preparation)。
 
+V1 `LogicalRelation/HadoopFsRelation/FileIndex/BaseRelation/FileRelation` 源角色归 `lemo_spark_execution`；BaseRelation 保 `sql::sources` namespace，但 header 位于 execution 域，避免 SQL 配置库反向依赖执行模块。文件 metadata markers 仍归 Catalyst expressions，目录与统计边界见[文件关系 owner](spark-plan.md#v1-file-relation)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

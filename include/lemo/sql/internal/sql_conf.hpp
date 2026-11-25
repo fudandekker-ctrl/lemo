@@ -120,6 +120,14 @@ public:
     bool adaptive_apply_final_stage_shuffle_optimizations() const;
     bool adaptive_force_optimize_skewed_join() const;
     bool dynamic_partition_pruning_enabled() const;
+    bool dynamic_partition_pruning_use_stats() const;
+    double dynamic_partition_pruning_fallback_filter_ratio() const;
+    bool dynamic_partition_pruning_reuse_broadcast_only() const;
+    bool nested_schema_pruning_enabled() const;
+    int64_t default_size_in_bytes() const;
+    double file_compression_factor() const;
+    bool plan_stats_enabled() const;
+    int32_t max_metadata_string_length() const;
     bool bucketing_enabled() const;
     bool auto_bucketed_scan_enabled() const;
     bool use_compression() const;

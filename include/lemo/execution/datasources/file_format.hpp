@@ -17,6 +17,11 @@ struct FileFormatFileStatus { std::string uri; int64_t size, modification_time_m
 class FileFormat : public PlanningHeapObject {
 public:
     using Ptr = PlanningBorrow<const FileFormat>;
+    // Native providers state their actual format family. The source's
+    // Parquet/ORC eligibility must not be guessed from a diagnostic name.
+    enum class Kind { Other, Parquet, Orc };
+    virtual Kind kind() const { return Kind::Other; }
+    virtual std::optional<std::string> short_name() const { return {}; }
     virtual std::optional<catalyst::PlanSchema> infer_schema(QueryExecutionSession::Ptr,
         const std::map<std::string,std::string> &,const std::vector<FileFormatFileStatus> &) const = 0;
     virtual OutputWriterFactory::Ptr prepare_write(QueryExecutionSession::Ptr,FileWriteJobContext &,
@@ -28,8 +33,17 @@ public:
     virtual bool support_data_type(const duckdb::LogicalType &) const { return true; }
     virtual bool support_field_name(const std::string &) const { return true; }
     virtual bool allow_duplicated_column_names() const { return false; }
+    virtual std::vector<catalyst::StructField> metadata_schema_fields() const;
+    PlanningBorrow<const catalyst::AttributeReference> create_file_metadata_col() const;
+    inline static constexpr const char *metadata_name = "_metadata";
+    inline static constexpr const char *file_path = "file_path";
+    inline static constexpr const char *file_name = "file_name";
+    inline static constexpr const char *file_size = "file_size";
+    inline static constexpr const char *file_block_start = "file_block_start";
+    inline static constexpr const char *file_block_length = "file_block_length";
+    inline static constexpr const char *file_modification_time = "file_modification_time";
     // This writer-dependency package does not install FileFormat.scala's
-    // buildReader/metadata extractors/TextBasedFileFormat scanner family.
+    // buildReader/file-value extractors/TextBasedFileFormat scanner family.
     // Those remain with the actual scan owner; no JVM InternalRow/projection
     // kernel, fake reader or format-specific capability is installed here.
 protected:

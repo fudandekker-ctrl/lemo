@@ -1889,9 +1889,9 @@
       "goal": "保严格/尽力分布、局部排序和类型/时区解析顺序，不增加第二计算或提交权威。",
       "acceptance": "源码与真实provider/生产写入口分开验收；缺完整类型规则provider明确拒绝，后续按授权验证。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "源码待提交发布；未编译/测试/review。",
+      "delivery": "8ea4dde27，随3932e3802已推送main；仅源码发布，未编译/测试/review。",
       "next": "沿原依赖继续V2Writes和metadata-delete模块；先安装实际类型策略provider，当前仅写代码。",
       "note": "完整prepareQuery与元信息traits已实现，共用resolved converter无复制。V2写Task/BatchWrite/commit和类型provider尚未接入；未编译、测试、增加tests或review，不登记写入运行可用。",
       "documents": [
@@ -1901,6 +1901,35 @@
       "depends_on": [
         "CORE-V2-SCAN-REPORTED-PROPERTIES"
       ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-V1-FILE-RELATION",
+      "title": "翻译完整V1文件关系与目录元信息基础源码模块",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-V1-FILE-RELATION",
+      "source": "固定Spark4.0.1 LogicalRelation/HadoopFsRelation/FileIndex/BaseRelation/FileRelation、目录统计和file metadata marker配套。",
+      "goal": "保字段身份、完整关系元信息/刷新、目录predicate资格与统计绑定，复用实际原生提供者。",
+      "acceptance": "源码与真实枚举/文件选择/native metadata/provider分开验收，未安装时拒绝，不伪空目录。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "完整源码模块待提交发布，未编译/测试/review。",
+      "next": "沿共享关系依赖接SchemaPruning和DPP完整规则；后续生产provider需另行集成，当前只写代码。",
+      "note": "完整关系与索引纯接口、source FilePruningRunner及metadata字段已落，真实枚举/native predicate/provider尚未安装。Catalog统计的version1 JVM日期/时区等不等价类型明确拒绝，政策缺口保留。不编译/测试/新tests/review，不登记运行闭合。",
+      "documents": [
+        "docs/reference/spark-plan.md#v1-file-relation"
+      ],
+      "related_task_ids": [],
+      "depends_on": [],
       "reports": [],
       "updated": "2026-11-26"
     }

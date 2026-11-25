@@ -160,7 +160,9 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 V2 写入分布/排序准备按[固定 owner](../reference/spark-plan.md#v2-write-distribution-preparation)成包，resolved converter共享提取；实际类型provider与V2写运行时仍未安装。本轮仅写代码，未编译/测试/review。
+2026-11-26 V1 文件关系/目录元信息与统计基础源码沿[文件关系 owner](../reference/spark-plan.md#v1-file-relation)成包，作为 SchemaPruning/DPP 共同依赖；未安装真实文件枚举/原生过滤 provider。本轮只写代码，不编译/测试/review。
+
+2026-11-26 V2 写入分布/排序准备源码 `8ea4dde27` 已随 `3932e3802` 推送 main，按[固定 owner](../reference/spark-plan.md#v2-write-distribution-preparation)成包，resolved converter共享提取；实际类型provider与V2写运行时仍未安装。本轮仅写代码，未编译/测试/review。
 
 2026-11-26 V2 扫描分区/排序报告规则与必要表达式源码已随 `9f0e3be7f` 推送 main，沿[报告属性 owner](../reference/spark-plan.md#v2-scan-reported-properties)接入，不启用未支持的 BatchScan/SPJ 属性执行；仍只写代码，未编译/测试/review。
 

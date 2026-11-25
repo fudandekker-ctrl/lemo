@@ -52,6 +52,14 @@ public:
     const Entry<bool> adaptive_apply_final_stage_shuffle_optimizations;
     const Entry<bool> adaptive_force_optimize_skewed_join;
     const Entry<bool> dynamic_partition_pruning_enabled;
+    const Entry<bool> dynamic_partition_pruning_use_stats;
+    const Entry<double> dynamic_partition_pruning_fallback_filter_ratio;
+    const Entry<bool> dynamic_partition_pruning_reuse_broadcast_only;
+    const Entry<bool> nested_schema_pruning_enabled;
+    const Entry<int64_t> default_size_in_bytes;
+    const Entry<double> file_compression_factor;
+    const Entry<bool> plan_stats_enabled;
+    const Entry<int32_t> max_metadata_string_length;
     const Entry<bool> bucketing_enabled;
     const Entry<bool> auto_bucketed_scan_enabled;
     const Entry<bool> use_compression;

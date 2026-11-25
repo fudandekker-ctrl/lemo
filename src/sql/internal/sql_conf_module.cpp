@@ -21,6 +21,7 @@
 #include "lemo/configuration/config_helpers.hpp"
 #include <cstdlib>
 #include <atomic>
+#include <limits>
 namespace lemo::sql::internal {
 namespace {
 bool default_ansi() {
@@ -88,6 +89,14 @@ SQLConfModule::SQLConfModule()
       adaptive_apply_final_stage_shuffle_optimizations(declaration("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "Whether adaptive query execution applies shuffle coalescing and local shuffle read optimization for the final query stage.", "3.4.2", true)->boolean_conf().create_with_default(true)),
       adaptive_force_optimize_skewed_join(declaration("spark.sql.adaptive.forceOptimizeSkewedJoin", "When true, force enable OptimizeSkewedJoin even if it introduces extra shuffle.", "3.3.0", false)->boolean_conf().create_with_default(false)),
       dynamic_partition_pruning_enabled(declaration("spark.sql.optimizer.dynamicPartitionPruning.enabled", "Generate partition pruning predicates when partition columns are join keys.", "3.0.0", false)->boolean_conf().create_with_default(true)),
+      dynamic_partition_pruning_use_stats(declaration("spark.sql.optimizer.dynamicPartitionPruning.useStats", "Use distinct-count statistics to estimate pruning benefit before adding a separate subquery.", "3.0.0", true)->boolean_conf().create_with_default(true)),
+      dynamic_partition_pruning_fallback_filter_ratio(declaration("spark.sql.optimizer.dynamicPartitionPruning.fallbackFilterRatio", "Fallback retained-data estimate when pruning statistics are unavailable or disabled.", "3.0.0", true)->double_conf().create_with_default(0.5)),
+      dynamic_partition_pruning_reuse_broadcast_only(declaration("spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly", "Apply dynamic partition pruning only when its broadcast exchange can be reused.", "3.0.0", true)->boolean_conf().create_with_default(true)),
+      nested_schema_pruning_enabled(declaration("spark.sql.optimizer.nestedSchemaPruning.enabled", "Prune unneeded nested fields for supporting Parquet and ORC file sources.", "2.4.1", true)->boolean_conf().create_with_default(true)),
+      default_size_in_bytes(declaration("spark.sql.defaultSizeInBytes", "Conservative default table size used when query planning has no table size statistics.", "1.1.0", true)->bytes_conf(lemo::network::util::ByteUnit::BYTE).create_with_default(std::numeric_limits<int64_t>::max())),
+      file_compression_factor(declaration("spark.sql.sources.fileCompressionFactor", "Multiply file sizes by this factor when estimating the output size of a table scan.", "2.3.1", true)->double_conf().check_value([](double value) { return value > 0; }, "the value of fileCompressionFactor must be greater than 0").create_with_default(1.0)),
+      plan_stats_enabled(declaration("spark.sql.cbo.planStats.enabled", "Fetch row counts and column statistics from the catalog.", "3.0.0", false)->boolean_conf().create_with_default(false)),
+      max_metadata_string_length(declaration("spark.sql.maxMetadataStringLength", "Maximum display length of a metadata string.", "3.1.0", false)->int_conf().check_value([](int32_t value) { return value > 3; }, "This value must be bigger than 3.").create_with_default(100)),
       bucketing_enabled(declaration("spark.sql.sources.bucketing.enabled", "Use bucket metadata for eligible file scans.", "2.0.0", false)->boolean_conf().create_with_default(true)),
       auto_bucketed_scan_enabled(declaration("spark.sql.sources.bucketing.autoBucketedScan.enabled", "Disable bucketed scans when their partitioning is unnecessary.", "3.1.0", false)->boolean_conf().create_with_default(true)),
       use_compression(declaration("spark.sql.inMemoryColumnarStorage.compressed", "Select compression for cached columns from their statistics.", "1.0.1", false)->boolean_conf().create_with_default(true)),
@@ -181,6 +190,14 @@ bool SQLConf::adaptive_execution_enabled() const { return get_conf(*SQLConfModul
 bool SQLConf::adaptive_apply_final_stage_shuffle_optimizations() const { return get_conf(*SQLConfModule::get().adaptive_apply_final_stage_shuffle_optimizations); }
 bool SQLConf::adaptive_force_optimize_skewed_join() const { return get_conf(*SQLConfModule::get().adaptive_force_optimize_skewed_join); }
 bool SQLConf::dynamic_partition_pruning_enabled() const { return get_conf(*SQLConfModule::get().dynamic_partition_pruning_enabled); }
+bool SQLConf::dynamic_partition_pruning_use_stats() const { return get_conf(*SQLConfModule::get().dynamic_partition_pruning_use_stats); }
+double SQLConf::dynamic_partition_pruning_fallback_filter_ratio() const { return get_conf(*SQLConfModule::get().dynamic_partition_pruning_fallback_filter_ratio); }
+bool SQLConf::dynamic_partition_pruning_reuse_broadcast_only() const { return get_conf(*SQLConfModule::get().dynamic_partition_pruning_reuse_broadcast_only); }
+bool SQLConf::nested_schema_pruning_enabled() const { return get_conf(*SQLConfModule::get().nested_schema_pruning_enabled); }
+int64_t SQLConf::default_size_in_bytes() const { return get_conf(*SQLConfModule::get().default_size_in_bytes); }
+double SQLConf::file_compression_factor() const { return get_conf(*SQLConfModule::get().file_compression_factor); }
+bool SQLConf::plan_stats_enabled() const { return get_conf(*SQLConfModule::get().plan_stats_enabled); }
+int32_t SQLConf::max_metadata_string_length() const { return get_conf(*SQLConfModule::get().max_metadata_string_length); }
 bool SQLConf::bucketing_enabled() const { return get_conf(*SQLConfModule::get().bucketing_enabled); }
 bool SQLConf::auto_bucketed_scan_enabled() const { return get_conf(*SQLConfModule::get().auto_bucketed_scan_enabled); }
 bool SQLConf::use_compression() const { return get_conf(*SQLConfModule::get().use_compression); }

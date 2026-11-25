@@ -192,6 +192,10 @@ lemo_module(lemo_spark_execution
   src/execution/datasources/write_files.cpp
   src/execution/datasources/write_job_description.cpp
   src/execution/datasources/file_format_writer.cpp
+  src/execution/datasources/file_format.cpp
+  src/execution/datasources/file_index.cpp
+  src/execution/datasources/hadoop_fs_relation.cpp
+  src/execution/datasources/logical_relation.cpp
   src/execution/datasources/file_format_data_writer.cpp
   src/execution/command/executed_command_exec.cpp
   src/execution/command/data_writing_command.cpp

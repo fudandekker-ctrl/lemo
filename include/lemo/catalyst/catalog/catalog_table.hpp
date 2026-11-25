@@ -20,6 +20,7 @@
 #include "lemo/catalyst/plans/query_plan.hpp"
 #include "lemo/catalyst/plans/logical/statistics.hpp"
 #include <map>
+#include <chrono>
 namespace lemo::catalyst {
 // Catalog metadata has no Attribute identity and retains external min/max strings.
 struct CatalogColumnStat {
@@ -53,6 +54,22 @@ struct CatalogStorageFormat {
     bool operator==(const CatalogStorageFormat &o) const {
         return std::tie(location_uri,input_format,output_format,serde,compressed,properties) ==
             std::tie(o.location_uri,o.input_format,o.output_format,o.serde,o.compressed,o.properties);
+    }
+};
+// interface.scala:194-200. Metastore partition metadata only; this value
+// neither selects files nor parses partition rows in C++.
+struct CatalogTablePartition {
+    std::map<std::string,std::string> spec;
+    CatalogStorageFormat storage;
+    std::map<std::string,std::string> parameters;
+    int64_t create_time = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    int64_t last_access_time = -1;
+    std::optional<CatalogStatistics> stats;
+    std::string location() const;
+    bool operator==(const CatalogTablePartition &other) const {
+        return std::tie(spec,storage,parameters,create_time,last_access_time,stats) ==
+            std::tie(other.spec,other.storage,other.parameters,other.create_time,other.last_access_time,other.stats);
     }
 };
 struct BucketSpec {
@@ -133,6 +150,7 @@ struct CatalogTable {
     inline static const std::string view_storing_analyzed_plan = "view.storingAnalyzedPlan";
     bool operator==(const CatalogTable &) const;
     size_t hash_code() const;
+    static CatalogTable normalize(CatalogTable);
     PlanSchema partition_schema() const;
     PlanSchema data_schema() const;
     std::map<std::string,std::string> view_sql_configs() const;

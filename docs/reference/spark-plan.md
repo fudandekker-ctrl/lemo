@@ -1002,6 +1002,20 @@ CacheStatisticsCounters/CacheScanCounters是专属native工厂产生的typed附�
 
 
 <a id="physical-preparation-rules"></a>
+<a id="v1-file-relation"></a>
+
+## V1 文件关系与元信息基础模块
+
+固定 Spark 4.0.1 的 LogicalRelation、HadoopFsRelation、FileIndex/FilePruningRunner、BaseRelation 和 FileRelation 已有独立源码模块。LogicalRelation 保源 relation/output/catalogTable/stream 字段、原 Attribute 身份、canonical/newInstance、刷新与 metadata 输出；HadoopFsRelation 保 data/partition schema 的重叠合并（保 data 位置、用 partition 完整字段）、原 location/bucket/format/options/Session、size 估计及 inputFiles。FileIndex 复用现 CacheFileIndex 的同一 managed 身份和 refresh，不另设文件缓存权威；接口不等于 InMemoryFileIndex/PartitioningAwareFileIndex 或真实文件枚举器已经实现。
+
+FilePruningRunner 保非空引用、全部文件常量 metadata 且排除 block start/length 的源资格，按源 AND 和首次出现名字绑定 ordinal。实际 URI/文件常量提取、编译和批次匹配由原生 provider 提供，C++ 只过滤目录元信息；无合格 predicate 是合法 no-op，有合格 predicate 却无宿主则拒绝，不能伪造空文件列表。partition constants 和 file extra metadata 仅为目录元信息，不创建业务行或 Task 通用 codec。
+
+FileSourceMetadataAttribute、Constant/Generated 字段和属性 marker 按 namedExpressions.scala 573–738 补入既有 owner，保持布尔/字符串 key 的区别。cleanup 仅移除四个内部 key，保用户 metadata、ExprId 和嵌套附件。FileFormat 默认六个 metadata 字段及 createFileMetadataCol 已接；native Parquet/ORC 类型身份为明确 Kind，不能按诊断 shortName 猜支持能力。文件值 extractor/reader 与具体格式 provider 尚未安装；timestamp/类型映射沿既有 DuckDB 边界，不宣称完整 Spark 类型对齐。
+
+CatalogTablePartition 元信息与 CatalogTable.normalize 为源关系的配套；CatalogStatistics 按原 output 的 Attribute 身份/精确名字绑定，planStats 与 rowCount 满足条件时形成真实 AttributeMap，否则 size-only。外部 min/max 字符串由 DuckDB native cast 适配；version1 JVM 时区/rebase 及未等价类型明确拒绝，CatalogColumnStat 属性编码仍未迁。typed defaultSizeInBytes、fileCompressionFactor、planStats、metadata显示长度及后续裁剪配置保固定源默认，不增加第二统计权威。
+
+来源：LogicalRelation/HadoopFsRelation/FileIndex/FileRelation 全文及 PartitioningUtils 591–617 已读并核固定 inventory；BaseRelation 为固定 sources/interfaces.scala 205–269，当前 inventory 未含其 path。catalog/interface.scala 实读 194–200/242–247、780–803、821–832、897–908、940–963。测试源码实读 FileIndexSuite 54–258、351–444、635–683，SchemaPruningSuite 1–208、655–695、825–850，FileMetadataStructSuite 148–172、596–672 与 NamedExpressionSuite 51–62；没有运行。本包未编译、测试、增加 tests 或 review，真实文件/Session/目录 provider 未装配，不能登记生产扫描闭合。
+
 <a id="v2-write-distribution-preparation"></a>
 
 ## V2 写入分布与排序准备

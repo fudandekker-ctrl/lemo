@@ -18,6 +18,8 @@
 #include "lemo/catalyst/catalog/catalog_table.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <algorithm>
+#include <set>
+#include <duckdb/common/types/value.hpp>
 namespace lemo::catalyst {
 BucketSpec::BucketSpec(int32_t count, std::vector<std::string> bucket, std::vector<std::string> sort, int32_t max_buckets)
     : num_buckets(count), bucket_column_names(std::move(bucket)), sort_column_names(std::move(sort)) {
@@ -26,14 +28,53 @@ BucketSpec::BucketSpec(int32_t count, std::vector<std::string> bucket, std::vect
             CurrentOrigin::get(), "Number of buckets should be greater than 0 but less than or equal to bucketing.maxBuckets (`" +
             std::to_string(max_buckets) + "`). Got `" + std::to_string(count) + "`.");
 }
-ColumnStat CatalogColumnStat::to_plan_stat(const std::string &, const duckdb::LogicalType &) const {
-    throw std::logic_error("CatalogColumnStat native external-string binding is not supported");
+ColumnStat CatalogColumnStat::to_plan_stat(const std::string &name, const duckdb::LogicalType &type) const {
+    const auto parse = [&](const std::optional<std::string> &text) -> std::optional<duckdb::Value> {
+        if (!text) return {};
+        using T = duckdb::LogicalTypeId;
+        switch (type.id()) {
+        // Spark deliberately ignores external binary/string min/max.
+        case T::VARCHAR: case T::BLOB: return duckdb::Value(type);
+        case T::BOOLEAN: case T::TINYINT: case T::SMALLINT: case T::INTEGER: case T::BIGINT:
+        case T::FLOAT: case T::DOUBLE: case T::DECIMAL:
+            return duckdb::Value(*text).DefaultCastAs(type);
+        case T::DATE: case T::TIMESTAMP: case T::TIMESTAMP_TZ:
+            // Spark v1 used JVM default timezone/rebasing. A DuckDB cast cannot
+            // certify that domain; require the real legacy conversion provider.
+            if (version == 1) throw std::logic_error("legacy JVM date/timestamp column statistics provider unavailable: " + name);
+            return duckdb::Value(*text).DefaultCastAs(type);
+        default: throw std::logic_error("column statistics external-string type provider unavailable: " + name + " (" + type.ToString() + ")");
+        }
+    };
+    return ColumnStat{distinct_count,parse(min),parse(max),null_count,avg_len,max_len,histogram,version};
 }
 std::map<std::string,std::string> CatalogColumnStat::to_map(const std::string &) const {
     throw std::logic_error("CatalogColumnStat property encoding is not supported");
 }
-Statistics CatalogStatistics::to_plan_stats(const std::vector<AttributePtr> &, bool) const {
-    throw std::logic_error("CatalogStatistics attribute binding is not supported");
+Statistics CatalogStatistics::to_plan_stats(const std::vector<AttributePtr> &output, bool plan_stats_enabled) const {
+    if (!plan_stats_enabled || !row_count) return Statistics(size_in_bytes);
+    AttributeMap<ColumnStat>::Entries entries;
+    for (const auto &attribute : output) {
+        const auto found = col_stats.find(attribute->name());
+        if (found != col_stats.end()) entries.emplace_back(attribute,found->second.to_plan_stat(attribute->name(),attribute->data_type()));
+    }
+    AttributeMap<ColumnStat> attributes(std::move(entries));
+    const auto bytes = EstimationUtils::get_output_size(output,*row_count,attributes);
+    return Statistics(bytes,row_count,std::move(attributes));
+}
+std::string CatalogTablePartition::location() const {
+    if (!storage.location_uri) throw std::logic_error("partition does not specify a location URI");
+    return *storage.location_uri;
+}
+CatalogTable CatalogTable::normalize(CatalogTable table) {
+    static const std::set<std::string> nondeterministic = {"CreateTime","transient_lastDdlTime","grantTime", "lastUpdateTime",
+        "last_modified_by","last_modified_time","Owner:","totalNumberFiles","maxFileSize","minFileSize"};
+    table.create_time = 0; table.last_access_time = 0;
+    for (auto it=table.properties.begin();it!=table.properties.end();) {
+        if (nondeterministic.count(it->first)) it=table.properties.erase(it); else ++it;
+    }
+    table.stats.reset(); table.ignored_properties.clear();
+    return table;
 }
 bool CatalogTable::operator==(const CatalogTable &o) const {
     return identifier == o.identifier && schema.fields == o.schema.fields &&
