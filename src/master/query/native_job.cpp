@@ -245,7 +245,7 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
         // noexcept close never allocates an exception or invents success.
         impl_->incomplete_action_error = std::make_exception_ptr(
             std::runtime_error("native Result action closed before publication"));
-        impl_->result_observer = impl_->compilation->make_result_observer();
+        impl_->result_observer = impl_->compilation->make_result_observer(impl_->initial);
         require(bool(impl_->result_observer), "native Result action observer factory returned null");
     }
 }

@@ -2,6 +2,8 @@
 #include "../selected_output_fixture.hpp"
 #include "../rdd/context_fixture.hpp"
 #include "cspark/master/native_job.hpp"
+#include "cspark/cli/native_result_action.hpp"
+#include "cspark/common/cancelled.hpp"
 #include "cspark/master/stage_outputs.hpp"
 #include "cspark/scheduler/active_job.hpp"
 #include "cspark/scheduler/result_stage.hpp"
@@ -133,7 +135,8 @@ struct Fixture {
     std::shared_ptr<NativeJobCompilation> compilation;
     std::shared_ptr<State> state = std::make_shared<State>();
     std::unique_ptr<NativeJobExecution> owner;
-    explicit Fixture(bool observe_result = true) {
+    explicit Fixture(bool observe_result = true,
+            std::function<std::unique_ptr<NativeResultActionObserver>(std::shared_ptr<const ExecutionPlanSnapshot>)> observer_factory = {}) {
         plan = test::native_shuffle_tasks({"a", "b"}, 2);
         for (auto &stage : plan.stages) for (auto &task : stage.tasks) {
             task.partition_id = task.id;
@@ -157,8 +160,9 @@ struct Fixture {
         compilation->stages = {{10, 0, 0, 1, 79, provenance, {}}, {11, 1, 0, {}, {}, provenance, {10}}};
         compilation->registered = [state = state](const auto &job) { state->job = job; ++state->registrations; };
         compilation->make_listener = [state = state] { return std::make_shared<Listener>(state); };
-        if (observe_result)
-            compilation->make_result_observer = [state = state] { return std::make_unique<ResultObserver>(state); };
+        if (observer_factory) compilation->make_result_observer = std::move(observer_factory);
+        else if (observe_result)
+            compilation->make_result_observer = [state = state](const auto &) { return std::make_unique<ResultObserver>(state); };
         owner = std::make_unique<NativeJobExecution>(compilation, snapshot, outputs, AsyncLogFile{});
     }
     ~Fixture() { owner->close({}); outputs->retire(); outputs->release(); }
@@ -308,6 +312,52 @@ void result_action_terminal_handoff() {
             "throwing observer is not retried and stays owned until explicit close");
     }
 }
+void managed_result_action_handoff() {
+    namespace e = execution;
+    namespace aq = execution::adaptive;
+    for (bool fail : {false, true}) {
+        e::PlanningHeapHost host;
+        aq::MaterializationHandle handle;
+        {
+            auto dispatcher = host.dispatcher();
+            Fixture f(true, [dispatcher, &handle](auto snapshot) {
+                std::unique_ptr<NativeResultActionObserver> observer;
+                dispatcher.invoke([&](e::PlanningOwnerAccess &access) {
+                    auto observation = make_native_result_action_observation(access, std::move(snapshot));
+                    handle = std::move(observation.handle);
+                    observer = std::move(observation.observer);
+                });
+                return observer;
+            });
+            check(handle.valid() && !handle.ready(), "real source factory exports pending managed Result action");
+            const auto job = f.begin();
+            if (fail) {
+                const auto expected = std::make_exception_ptr(Cancelled());
+                f.owner->close(expected);
+                host.collect();
+                std::exception_ptr actual;
+                try { (void)handle.get(); } catch (...) { actual = std::current_exception(); }
+                check(actual == expected && job->num_finished == 0, "managed Result action preserves exact original cancellation across GC");
+            } else {
+                f.owner->prepare_result(f.snapshot, f.complete());
+                f.owner->published({19, std::string(64, 'c')}, true);
+                check(handle.ready() && job->num_finished == 2, "actual Native Job settles managed Outcome after source completion");
+                host.collect();
+                const auto result = handle.get();
+                const auto &receipt = result.get<NativeResultActionReceipt>();
+                check(receipt.query() == f.snapshot->query() && receipt.plan_sha256() == f.snapshot->sha256() &&
+                    receipt.execution_stage() == f.plan.result_stage && receipt.output_port() == f.plan.result_port &&
+                    receipt.stage_round() == 1 && receipt.publication().bytes == 19 && receipt.remote(),
+                    "managed result carries owned actual publication provenance, not an invented handler value");
+                f.owner->close({});
+                host.collect();
+                check(handle.get().same_instance(result), "external Result handle retains the same native receipt after detach and GC");
+            }
+        }
+        handle = {};
+        host.collect(); host.close();
+    }
+}
 void listener_and_terminal_cleanup() {
     {
         Fixture f;
@@ -345,6 +395,6 @@ void listener_and_terminal_cleanup() {
 }
 }
 int main() {
-    try { success_and_selection(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
+    try { success_and_selection(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

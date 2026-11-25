@@ -56,7 +56,8 @@ struct NativeJobCompilation {
     std::function<void(std::exception_ptr)> action_failed;
     // Each execution owns its observer until explicit post-detach close, even
     // after terminal notification. No observer is stored in qualified RDD cores.
-    std::function<std::unique_ptr<NativeResultActionObserver>()> make_result_observer;
+    std::function<std::unique_ptr<NativeResultActionObserver>(
+        std::shared_ptr<const ExecutionPlanSnapshot>)> make_result_observer;
 };
 
 // Metadata delivered after the existing publication fence has committed.
