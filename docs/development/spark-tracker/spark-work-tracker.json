@@ -5,7 +5,7 @@
   "sync": "讨论中由用户提出检查，不设定时任务",
   "branch_check": "0778c15e1b7745e56d826b7f3af23c720f4dc1ec",
   "branch_check_scope": "读取六工作线及验收聊天的最新可见轮次，核对发布祖先关系及相关文档；非全仓实现审计，未触发工作线、构建或测试。",
-  "updated": "2026-11-25",
+  "updated": "2026-11-26",
   "risks": [
     {
       "id": "R1",
@@ -1738,6 +1738,42 @@
         "status": "changes-requested",
         "finding": "taskCommitTime直接传递driver metric；原作者修正中，尚未复核关闭。"
       }
+    },
+    {
+      "id": "CORE-SQL-CACHE-LIFECYCLE",
+      "title": "翻译完整SQL缓存生命周期源码包",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-AQE",
+      "component": "AQE",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-SQL-CACHE-LIFECYCLE",
+      "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e：CacheManager.scala、InMemoryRelation.scala/CachedRDDBuilder、CachedBatchSerializer/SimpleMetrics/Default、InMemoryTableScanExec.scala、InMemoryScans、CacheTableExec与LP/分析、QueryStageExec/AdaptiveSparkPlanExec的TableCache分支及Session协作。",
+      "goal": "保缓存匹配/登记/失效与重规划、lazy buffer/统计门槛、实际批次扫描、命令顺序和AQE非Shuffle物化；继续复用DuckDB计算及既有执行权威。",
+      "acceptance": "完整源码与生产provider分开验收，真实持久化/跨query持有输入/失效释放及Session/命令/AQE全partition异步物化具有实际消费者；后续具名验证按用户授权执行，不能用空provider或结果保留冒充共享表缓存。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。",
+      "next": "按原owner继续供给实际缓存runtime、跨query输入/持有与Session/命令/Stage宿主；当前仅写代码，不启动验证。",
+      "note": "完整缓存生命周期源码包已接入CacheManager、CachedRDDBuilder/InMemoryRelation、serializer、Scan/InMemoryScans策略、CacheTable LP/PP命令、AQE TableCache与Session受管共享入口；实现边界见唯一owner docs/reference/spark-plan.md#sql-cache-lifecycle。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。 生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
+      "documents": [
+        "docs/reference/spark-plan.md#sql-cache-lifecycle"
+      ],
+      "related_task_ids": [
+        "OPERATOR-InMemoryTableScanExec",
+        "OPERATOR-CacheTableExec",
+        "OPERATOR-CacheTableAsSelectExec",
+        "OPERATOR-UncacheTableExec"
+      ],
+      "depends_on": [
+        "CORE-COMMAND-SQL-EXECUTION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [
@@ -11443,15 +11479,15 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "先沿既有runtime/Session/metadata/Task职责供给真实provider与跨query生命周期；当前仅写代码，后续验证须另按用户指示进行。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：源table cache拥有缓存数据、统计、扫描、materialize/uncache，和Exchange或结果游标保留不同。；实际已有：现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。；确认缺口：NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。；待核：补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。；依据：src/cli/native_read_session.cpp:51、src/cli/native_read_session.cpp:280、src/execution/adaptive/adaptive_spark_plan_exec.cpp:103、src/execution/query_execution.cpp:523；本轮静态复核，未修改实现或运行测试。",
+        "note": "Scan与InMemoryTableScanLike正式源码已接，保relation字段身份映射、分布/排序、row/columnar读取与Task副本指标；批统计裁剪保守保留未知batch，上层全部行谓词不被替代。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。 生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。",
         "accepted": false,
         "documents": [
-          "/Users/dekker/.codex/worktrees/d3da/cspark/docs/reference/spark-plan.md#operator-migration-register",
+          "docs/reference/spark-plan.md#sql-cache-lifecycle",
           "https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/columnar/InMemoryTableScanExec.scala#L53"
         ],
         "depends_on": [],
@@ -11459,31 +11495,28 @@
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/columnar/InMemoryTableScanExec.scala:53",
         "implementation_files": [
-          "src/cli/native_read_session.cpp",
-          "src/execution/adaptive/adaptive_spark_plan_exec.cpp",
-          "src/execution/query_execution.cpp"
+          "src/execution/columnar/in_memory_table_scan_exec.cpp",
+          "src/execution/columnar/in_memory_scans.cpp"
         ],
-        "completed_scope": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。",
+        "completed_scope": "Scan与InMemoryTableScanLike正式源码已接，保relation字段身份映射、分布/排序、row/columnar读取与Task副本指标；批统计裁剪保守保留未知batch，上层全部行谓词不被替代。",
         "goal": "承接 InMemoryTableScanExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。"
+          "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。"
         ],
         "pending_verification": [
-          "补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。"
+          "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
         ],
         "consumers": [
-          "src/cli/native_read_session.cpp:51",
-          "src/cli/native_read_session.cpp:280",
-          "src/execution/adaptive/adaptive_spark_plan_exec.cpp:103",
-          "src/execution/query_execution.cpp:523"
+          "src/execution/columnar/in_memory_table_scan_exec.cpp",
+          "src/execution/columnar/in_memory_scans.cpp"
         ],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
           "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "snapshot": "HEAD 产品源码；文档包含已有未提交修改，未改产品实现",
+          "snapshot": "2026-11-26当前缓存源码整包；未build/test/review",
           "upstream": {
             "project": "Apache Spark",
             "version": "4.0.1",
@@ -11538,8 +11571,8 @@
             ]
           },
           "previous_status": "待讨论",
-          "method": "静态源码/调用方/既有报告核查；未编译、未运行测试",
-          "status_basis": "已有底座，算子主链未接：现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。 尚缺：NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
+          "method": "源码owner与同包实现状态同步，未执行检查",
+          "status_basis": "Scan与InMemoryTableScanLike正式源码已接，保relation字段身份映射、分布/排序、row/columnar读取与Task副本指标；批统计裁剪保守保留未知batch，上层全部行谓词不被替代。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。",
           "name_search": {
             "src": [],
             "include": [],
@@ -11562,75 +11595,33 @@
           ]
         },
         "basic_implementation": {
-          "classification": "已有底座，算子主链未接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。 NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "已确认缓存源码主体，生产provider未供给/未验收",
+          "at": "2026-11-26",
+          "basis": "Scan与InMemoryTableScanLike正式源码已接，保relation字段身份映射、分布/排序、row/columnar读取与Task副本指标；批统计裁剪保守保留未知batch，上层全部行谓词不被替代。",
+          "scope": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
         },
         "status_revision": {
-          "at": "2026-11-25T18:35:47+08:00",
-          "previous": "方案成型",
-          "current": "待讨论",
-          "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
+          "at": "2026-11-26",
+          "previous": "待讨论",
+          "current": "方案成型",
+          "reason": "完整源码与必要调用关系已集成；生产provider尚缺，无验证/验收升级。"
         },
         "basic_followup": {
-          "kind": "已有底座，算子主链未接",
+          "kind": "完整源码包已接入，生产runtime仍缺",
           "source_contract": "源table cache拥有缓存数据、统计、扫描、materialize/uncache，和Exchange或结果游标保留不同。",
-          "existing": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。",
-          "confirmed_gap": "NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
+          "existing": "Scan与InMemoryTableScanLike正式源码已接，保relation字段身份映射、分布/排序、row/columnar读取与Task副本指标；批统计裁剪保守保留未知batch，上层全部行谓词不被替代。",
+          "confirmed_gap": "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
           "evidence": [
             {
-              "path": "src/cli/native_read_session.cpp",
-              "line": 51,
-              "symbol_or_gate": "native read cache registration/reuse policy is unsupported",
-              "excerpt": "    if (policy != NativeReadCachePolicy::DisabledRegistration)\n        throw e::UnsupportedQueryExecutionPath(\"native read cache registration/reuse policy is unsupported\");\n    return policy;\n}\nNativeReadSessionOptions require_options(NativeReadSessionOptions options) {\n    for (const auto &rule : options.normalization_rules)",
-              "file_sha256": "dbf89be169514498ee243e10b82f766f687a365f00fb9da9d6aac4c709b5fc75"
+              "path": "src/execution/columnar/in_memory_table_scan_exec.cpp",
+              "symbol_or_gate": "本包当前源码，未编译验证"
             },
             {
-              "path": "src/cli/native_read_session.cpp",
-              "line": 280,
-              "symbol_or_gate": "NativeReadSession::use_cached_data",
-              "excerpt": "}\nNativeReadSession::LogicalPtr NativeReadSession::use_cached_data(LogicalPtr normalized) const {\n    (void)require_policy(fields_.get<6>());\n    check_for_batch(normalized);\n    return normalized; // Actual bounded cache owner has no registrable entries.\n}",
-              "file_sha256": "dbf89be169514498ee243e10b82f766f687a365f00fb9da9d6aac4c709b5fc75"
-            },
-            {
-              "path": "src/execution/adaptive/adaptive_spark_plan_exec.cpp",
-              "line": 103,
-              "symbol_or_gate": "InMemoryTableScanLike",
-              "excerpt": "    }\n    // InMemoryTableScanLike/TableCacheQueryStageExec do not exist in the native\n    // node domain yet. Their separate source branch is not translated here.\n    if (auto stage = access.cast<const QueryStageExec>(plan)) {\n        assert_stage_not_failed(stage);\n        return {stage, stage->is_materialized(), {}};",
-              "file_sha256": "68f2a04d2d828aa3c2c0f3cbae44bd7cbf12d54868fc48e86bc3a482d3ceaf2d"
-            },
-            {
-              "path": "src/execution/query_execution.cpp",
-              "line": 523,
-              "symbol_or_gate": "eager CommandResult/native command collection unavailable",
-              "excerpt": "    if (plan->tree_pattern_bits().contains_pattern(c::TreePattern::COMMAND))\n        throw UnsupportedQueryExecutionPath(\"eager CommandResult/native command collection unavailable\");\n    return plan;\n}\nPlanningBorrow<const SparkPlanner> QueryExecution::planner() const { return session()->planner(); }\nQueryExecution::PhysicalRules QueryExecution::preparations() const {",
-              "file_sha256": "66dfa8d0916f597cae94ff9176d52b12856329e31593cf29ee537cafe9853659"
+              "path": "src/execution/columnar/in_memory_scans.cpp",
+              "symbol_or_gate": "本包当前源码，未编译验证"
             }
           ],
-          "pending": "补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/columnar/InMemoryTableScanExec.scala",
-          "upstream_line": 53,
-          "upstream_body_sha256": "abf970caa360b6f1c2bc75bc8e9a119027774f65f073e63b6995c0dafdc22bf5",
-          "upstream_entry_points": [
-            {
-              "line": 60,
-              "text": "\"numOutputRows\" -> SQLMetrics.createMetric(sparkContext, \"number of output rows\"))"
-            },
-            {
-              "line": 151,
-              "text": "protected override def doExecute(): RDD[InternalRow] = {"
-            },
-            {
-              "line": 181,
-              "text": "protected override def doExecuteColumnar(): RDD[ColumnarBatch] = {"
-            }
-          ],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
+          "pending": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
         }
       },
       {
@@ -13300,15 +13291,15 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "先沿既有runtime/Session/metadata/Task职责供给真实provider与跨query生命周期；当前仅写代码，后续验证须另按用户指示进行。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：源table cache拥有缓存数据、统计、扫描、materialize/uncache，和Exchange或结果游标保留不同。；实际已有：现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。；确认缺口：NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。；待核：补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。；依据：src/cli/native_read_session.cpp:51、src/cli/native_read_session.cpp:280、src/execution/adaptive/adaptive_spark_plan_exec.cpp:103、src/execution/query_execution.cpp:523；本轮静态复核，未修改实现或运行测试。",
+        "note": "CacheTable LP/分析及具名PP已接，按同QE analyzed/normalized登记、storage/LAZY选项、非LAZY count与失败uncache源顺序调用typed host。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。 生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。",
         "accepted": false,
         "documents": [
-          "/Users/dekker/.codex/worktrees/d3da/cspark/docs/reference/spark-plan.md#operator-migration-register",
+          "docs/reference/spark-plan.md#sql-cache-lifecycle",
           "https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala#L78"
         ],
         "depends_on": [],
@@ -13316,31 +13307,28 @@
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala:78",
         "implementation_files": [
-          "src/cli/native_read_session.cpp",
-          "src/execution/adaptive/adaptive_spark_plan_exec.cpp",
-          "src/execution/query_execution.cpp"
+          "src/catalyst/analysis/cache_table_analysis.cpp",
+          "src/execution/datasources/v2/cache_table_exec.cpp"
         ],
-        "completed_scope": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。",
+        "completed_scope": "CacheTable LP/分析及具名PP已接，按同QE analyzed/normalized登记、storage/LAZY选项、非LAZY count与失败uncache源顺序调用typed host。",
         "goal": "承接 CacheTableExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。"
+          "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。"
         ],
         "pending_verification": [
-          "补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。"
+          "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
         ],
         "consumers": [
-          "src/cli/native_read_session.cpp:51",
-          "src/cli/native_read_session.cpp:280",
-          "src/execution/adaptive/adaptive_spark_plan_exec.cpp:103",
-          "src/execution/query_execution.cpp:523"
+          "src/catalyst/analysis/cache_table_analysis.cpp",
+          "src/execution/datasources/v2/cache_table_exec.cpp"
         ],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
           "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "snapshot": "HEAD 产品源码；文档包含已有未提交修改，未改产品实现",
+          "snapshot": "2026-11-26当前缓存源码整包；未build/test/review",
           "upstream": {
             "project": "Apache Spark",
             "version": "4.0.1",
@@ -13359,8 +13347,8 @@
             "entry_points": []
           },
           "previous_status": "待讨论",
-          "method": "静态源码/调用方/既有报告核查；未编译、未运行测试",
-          "status_basis": "已有底座，算子主链未接：现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。 尚缺：NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
+          "method": "源码owner与同包实现状态同步，未执行检查",
+          "status_basis": "CacheTable LP/分析及具名PP已接，按同QE analyzed/normalized登记、storage/LAZY选项、非LAZY count与失败uncache源顺序调用typed host。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。",
           "name_search": {
             "src": [],
             "include": [],
@@ -13370,62 +13358,33 @@
           "upstream_test_navigation": []
         },
         "basic_implementation": {
-          "classification": "已有底座，算子主链未接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。 NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "已确认缓存源码主体，生产provider未供给/未验收",
+          "at": "2026-11-26",
+          "basis": "CacheTable LP/分析及具名PP已接，按同QE analyzed/normalized登记、storage/LAZY选项、非LAZY count与失败uncache源顺序调用typed host。",
+          "scope": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
         },
         "status_revision": {
-          "at": "2026-11-25T18:35:47+08:00",
-          "previous": "方案成型",
-          "current": "待讨论",
-          "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
+          "at": "2026-11-26",
+          "previous": "待讨论",
+          "current": "方案成型",
+          "reason": "完整源码与必要调用关系已集成；生产provider尚缺，无验证/验收升级。"
         },
         "basic_followup": {
-          "kind": "已有底座，算子主链未接",
+          "kind": "完整源码包已接入，生产runtime仍缺",
           "source_contract": "源table cache拥有缓存数据、统计、扫描、materialize/uncache，和Exchange或结果游标保留不同。",
-          "existing": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。",
-          "confirmed_gap": "NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
+          "existing": "CacheTable LP/分析及具名PP已接，按同QE analyzed/normalized登记、storage/LAZY选项、非LAZY count与失败uncache源顺序调用typed host。",
+          "confirmed_gap": "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
           "evidence": [
             {
-              "path": "src/cli/native_read_session.cpp",
-              "line": 51,
-              "symbol_or_gate": "native read cache registration/reuse policy is unsupported",
-              "excerpt": "    if (policy != NativeReadCachePolicy::DisabledRegistration)\n        throw e::UnsupportedQueryExecutionPath(\"native read cache registration/reuse policy is unsupported\");\n    return policy;\n}\nNativeReadSessionOptions require_options(NativeReadSessionOptions options) {\n    for (const auto &rule : options.normalization_rules)",
-              "file_sha256": "dbf89be169514498ee243e10b82f766f687a365f00fb9da9d6aac4c709b5fc75"
+              "path": "src/catalyst/analysis/cache_table_analysis.cpp",
+              "symbol_or_gate": "本包当前源码，未编译验证"
             },
             {
-              "path": "src/cli/native_read_session.cpp",
-              "line": 280,
-              "symbol_or_gate": "NativeReadSession::use_cached_data",
-              "excerpt": "}\nNativeReadSession::LogicalPtr NativeReadSession::use_cached_data(LogicalPtr normalized) const {\n    (void)require_policy(fields_.get<6>());\n    check_for_batch(normalized);\n    return normalized; // Actual bounded cache owner has no registrable entries.\n}",
-              "file_sha256": "dbf89be169514498ee243e10b82f766f687a365f00fb9da9d6aac4c709b5fc75"
-            },
-            {
-              "path": "src/execution/adaptive/adaptive_spark_plan_exec.cpp",
-              "line": 103,
-              "symbol_or_gate": "InMemoryTableScanLike",
-              "excerpt": "    }\n    // InMemoryTableScanLike/TableCacheQueryStageExec do not exist in the native\n    // node domain yet. Their separate source branch is not translated here.\n    if (auto stage = access.cast<const QueryStageExec>(plan)) {\n        assert_stage_not_failed(stage);\n        return {stage, stage->is_materialized(), {}};",
-              "file_sha256": "68f2a04d2d828aa3c2c0f3cbae44bd7cbf12d54868fc48e86bc3a482d3ceaf2d"
-            },
-            {
-              "path": "src/execution/query_execution.cpp",
-              "line": 523,
-              "symbol_or_gate": "eager CommandResult/native command collection unavailable",
-              "excerpt": "    if (plan->tree_pattern_bits().contains_pattern(c::TreePattern::COMMAND))\n        throw UnsupportedQueryExecutionPath(\"eager CommandResult/native command collection unavailable\");\n    return plan;\n}\nPlanningBorrow<const SparkPlanner> QueryExecution::planner() const { return session()->planner(); }\nQueryExecution::PhysicalRules QueryExecution::preparations() const {",
-              "file_sha256": "66dfa8d0916f597cae94ff9176d52b12856329e31593cf29ee537cafe9853659"
+              "path": "src/execution/datasources/v2/cache_table_exec.cpp",
+              "symbol_or_gate": "本包当前源码，未编译验证"
             }
           ],
-          "pending": "补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala",
-          "upstream_line": 78,
-          "upstream_body_sha256": "66832ab7faf539ce675e87c72d6a1c0560ba0113436da14ac2799890504a97bc",
-          "upstream_entry_points": [],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
+          "pending": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
         }
       },
       {
@@ -13435,15 +13394,15 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "先沿既有runtime/Session/metadata/Task职责供给真实provider与跨query生命周期；当前仅写代码，后续验证须另按用户指示进行。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：源table cache拥有缓存数据、统计、扫描、materialize/uncache，和Exchange或结果游标保留不同。；实际已有：现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。；确认缺口：NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。；待核：补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。；依据：src/cli/native_read_session.cpp:51、src/cli/native_read_session.cpp:280、src/execution/adaptive/adaptive_spark_plan_exec.cpp:103、src/execution/query_execution.cpp:523；本轮静态复核，未修改实现或运行测试。",
+        "note": "CacheTableAsSelect LP/分析及具名PP已接，保临时函数依赖、建view/登记/count及失败删除view的源生命周期；具体tempview/count host尚缺。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。 生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。",
         "accepted": false,
         "documents": [
-          "/Users/dekker/.codex/worktrees/d3da/cspark/docs/reference/spark-plan.md#operator-migration-register",
+          "docs/reference/spark-plan.md#sql-cache-lifecycle",
           "https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala#L88"
         ],
         "depends_on": [],
@@ -13451,31 +13410,28 @@
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala:88",
         "implementation_files": [
-          "src/cli/native_read_session.cpp",
-          "src/execution/adaptive/adaptive_spark_plan_exec.cpp",
-          "src/execution/query_execution.cpp"
+          "src/catalyst/analysis/cache_table_analysis.cpp",
+          "src/execution/datasources/v2/cache_table_exec.cpp"
         ],
-        "completed_scope": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。",
+        "completed_scope": "CacheTableAsSelect LP/分析及具名PP已接，保临时函数依赖、建view/登记/count及失败删除view的源生命周期；具体tempview/count host尚缺。",
         "goal": "承接 CacheTableAsSelectExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。"
+          "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。"
         ],
         "pending_verification": [
-          "补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。"
+          "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
         ],
         "consumers": [
-          "src/cli/native_read_session.cpp:51",
-          "src/cli/native_read_session.cpp:280",
-          "src/execution/adaptive/adaptive_spark_plan_exec.cpp:103",
-          "src/execution/query_execution.cpp:523"
+          "src/catalyst/analysis/cache_table_analysis.cpp",
+          "src/execution/datasources/v2/cache_table_exec.cpp"
         ],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
           "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "snapshot": "HEAD 产品源码；文档包含已有未提交修改，未改产品实现",
+          "snapshot": "2026-11-26当前缓存源码整包；未build/test/review",
           "upstream": {
             "project": "Apache Spark",
             "version": "4.0.1",
@@ -13512,8 +13468,8 @@
             ]
           },
           "previous_status": "待讨论",
-          "method": "静态源码/调用方/既有报告核查；未编译、未运行测试",
-          "status_basis": "已有底座，算子主链未接：现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。 尚缺：NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
+          "method": "源码owner与同包实现状态同步，未执行检查",
+          "status_basis": "CacheTableAsSelect LP/分析及具名PP已接，保临时函数依赖、建view/登记/count及失败删除view的源生命周期；具体tempview/count host尚缺。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。",
           "name_search": {
             "src": [],
             "include": [],
@@ -13523,79 +13479,33 @@
           "upstream_test_navigation": []
         },
         "basic_implementation": {
-          "classification": "已有底座，算子主链未接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。 NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "已确认缓存源码主体，生产provider未供给/未验收",
+          "at": "2026-11-26",
+          "basis": "CacheTableAsSelect LP/分析及具名PP已接，保临时函数依赖、建view/登记/count及失败删除view的源生命周期；具体tempview/count host尚缺。",
+          "scope": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
         },
         "status_revision": {
-          "at": "2026-11-25T18:35:47+08:00",
-          "previous": "方案成型",
-          "current": "待讨论",
-          "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
+          "at": "2026-11-26",
+          "previous": "待讨论",
+          "current": "方案成型",
+          "reason": "完整源码与必要调用关系已集成；生产provider尚缺，无验证/验收升级。"
         },
         "basic_followup": {
-          "kind": "已有底座，算子主链未接",
+          "kind": "完整源码包已接入，生产runtime仍缺",
           "source_contract": "源table cache拥有缓存数据、统计、扫描、materialize/uncache，和Exchange或结果游标保留不同。",
-          "existing": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。",
-          "confirmed_gap": "NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
+          "existing": "CacheTableAsSelect LP/分析及具名PP已接，保临时函数依赖、建view/登记/count及失败删除view的源生命周期；具体tempview/count host尚缺。",
+          "confirmed_gap": "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
           "evidence": [
             {
-              "path": "src/cli/native_read_session.cpp",
-              "line": 51,
-              "symbol_or_gate": "native read cache registration/reuse policy is unsupported",
-              "excerpt": "    if (policy != NativeReadCachePolicy::DisabledRegistration)\n        throw e::UnsupportedQueryExecutionPath(\"native read cache registration/reuse policy is unsupported\");\n    return policy;\n}\nNativeReadSessionOptions require_options(NativeReadSessionOptions options) {\n    for (const auto &rule : options.normalization_rules)",
-              "file_sha256": "dbf89be169514498ee243e10b82f766f687a365f00fb9da9d6aac4c709b5fc75"
+              "path": "src/catalyst/analysis/cache_table_analysis.cpp",
+              "symbol_or_gate": "本包当前源码，未编译验证"
             },
             {
-              "path": "src/cli/native_read_session.cpp",
-              "line": 280,
-              "symbol_or_gate": "NativeReadSession::use_cached_data",
-              "excerpt": "}\nNativeReadSession::LogicalPtr NativeReadSession::use_cached_data(LogicalPtr normalized) const {\n    (void)require_policy(fields_.get<6>());\n    check_for_batch(normalized);\n    return normalized; // Actual bounded cache owner has no registrable entries.\n}",
-              "file_sha256": "dbf89be169514498ee243e10b82f766f687a365f00fb9da9d6aac4c709b5fc75"
-            },
-            {
-              "path": "src/execution/adaptive/adaptive_spark_plan_exec.cpp",
-              "line": 103,
-              "symbol_or_gate": "InMemoryTableScanLike",
-              "excerpt": "    }\n    // InMemoryTableScanLike/TableCacheQueryStageExec do not exist in the native\n    // node domain yet. Their separate source branch is not translated here.\n    if (auto stage = access.cast<const QueryStageExec>(plan)) {\n        assert_stage_not_failed(stage);\n        return {stage, stage->is_materialized(), {}};",
-              "file_sha256": "68f2a04d2d828aa3c2c0f3cbae44bd7cbf12d54868fc48e86bc3a482d3ceaf2d"
-            },
-            {
-              "path": "src/execution/query_execution.cpp",
-              "line": 523,
-              "symbol_or_gate": "eager CommandResult/native command collection unavailable",
-              "excerpt": "    if (plan->tree_pattern_bits().contains_pattern(c::TreePattern::COMMAND))\n        throw UnsupportedQueryExecutionPath(\"eager CommandResult/native command collection unavailable\");\n    return plan;\n}\nPlanningBorrow<const SparkPlanner> QueryExecution::planner() const { return session()->planner(); }\nQueryExecution::PhysicalRules QueryExecution::preparations() const {",
-              "file_sha256": "66dfa8d0916f597cae94ff9176d52b12856329e31593cf29ee537cafe9853659"
+              "path": "src/execution/datasources/v2/cache_table_exec.cpp",
+              "symbol_or_gate": "本包当前源码，未编译验证"
             }
           ],
-          "pending": "补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala",
-          "upstream_line": 88,
-          "upstream_body_sha256": "742642df7eba3cc8060bffa1c86ad4726036abbc8be725950cda22bc85be7ec1",
-          "upstream_entry_points": [
-            {
-              "line": 99,
-              "text": "override def run(): Seq[InternalRow] = {"
-            },
-            {
-              "line": 114,
-              "text": ").run(session)"
-            },
-            {
-              "line": 116,
-              "text": "super.run()"
-            },
-            {
-              "line": 120,
-              "text": "DropTempViewCommand(Identifier.of(Array.empty, tempViewName)).run(session)"
-            }
-          ],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
+          "pending": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
         }
       },
       {
@@ -13605,15 +13515,15 @@
         "component": "算子",
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
-        "status": "待讨论",
-        "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
+        "status": "方案成型",
+        "next": "先沿既有runtime/Session/metadata/Task职责供给真实provider与跨query生命周期；当前仅写代码，后续验证须另按用户指示进行。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：源table cache拥有缓存数据、统计、扫描、materialize/uncache，和Exchange或结果游标保留不同。；实际已有：现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。；确认缺口：NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。；待核：补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。；依据：src/cli/native_read_session.cpp:51、src/cli/native_read_session.cpp:280、src/execution/adaptive/adaptive_spark_plan_exec.cpp:103、src/execution/query_execution.cpp:523；本轮静态复核，未修改实现或运行测试。",
+        "note": "已有Uncache节点接入同Session唯一managed CacheManager与具名PP；源码包含uncache/cascade依赖与重规划顺序，实际provider和跨query释放尚未供给。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。 生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
         "published": false,
-        "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
+        "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。",
         "accepted": false,
         "documents": [
-          "/Users/dekker/.codex/worktrees/d3da/cspark/docs/reference/spark-plan.md#operator-migration-register",
+          "docs/reference/spark-plan.md#sql-cache-lifecycle",
           "https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala#L127"
         ],
         "depends_on": [],
@@ -13621,31 +13531,28 @@
         "coverage_records": [],
         "source": "sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala:127",
         "implementation_files": [
-          "src/cli/native_read_session.cpp",
-          "src/execution/adaptive/adaptive_spark_plan_exec.cpp",
-          "src/execution/query_execution.cpp"
+          "src/execution/datasources/v2/cache_table_exec.cpp",
+          "src/execution/cache_manager.cpp"
         ],
-        "completed_scope": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。",
+        "completed_scope": "已有Uncache节点接入同Session唯一managed CacheManager与具名PP；源码包含uncache/cascade依赖与重规划顺序，实际provider和跨query释放尚未供给。",
         "goal": "承接 UncacheTableExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：未发现同名声明；等价实现待核，不等同未实现；执行：待核对实际消费者；验证：未对齐专项报告。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
-          "NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。"
+          "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。"
         ],
         "pending_verification": [
-          "补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。"
+          "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
         ],
         "consumers": [
-          "src/cli/native_read_session.cpp:51",
-          "src/cli/native_read_session.cpp:280",
-          "src/execution/adaptive/adaptive_spark_plan_exec.cpp:103",
-          "src/execution/query_execution.cpp:523"
+          "src/execution/datasources/v2/cache_table_exec.cpp",
+          "src/execution/cache_manager.cpp"
         ],
         "existing_validation": [],
         "test_sources": [],
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
           "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "snapshot": "HEAD 产品源码；文档包含已有未提交修改，未改产品实现",
+          "snapshot": "2026-11-26当前缓存源码整包；未build/test/review",
           "upstream": {
             "project": "Apache Spark",
             "version": "4.0.1",
@@ -13667,8 +13574,8 @@
             ]
           },
           "previous_status": "待讨论",
-          "method": "静态源码/调用方/既有报告核查；未编译、未运行测试",
-          "status_basis": "已有底座，算子主链未接：现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。 尚缺：NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
+          "method": "源码owner与同包实现状态同步，未执行检查",
+          "status_basis": "已有Uncache节点接入同Session唯一managed CacheManager与具名PP；源码包含uncache/cascade依赖与重规划顺序，实际provider和跨query释放尚未供给。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。",
           "name_search": {
             "src": [],
             "include": [],
@@ -13678,67 +13585,33 @@
           "upstream_test_navigation": []
         },
         "basic_implementation": {
-          "classification": "已有底座，算子主链未接",
-          "at": "2026-11-25T18:44:55+08:00",
-          "basis": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。 NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
-          "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+          "classification": "已确认缓存源码主体，生产provider未供给/未验收",
+          "at": "2026-11-26",
+          "basis": "已有Uncache节点接入同Session唯一managed CacheManager与具名PP；源码包含uncache/cascade依赖与重规划顺序，实际provider和跨query释放尚未供给。",
+          "scope": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
         },
         "status_revision": {
-          "at": "2026-11-25T18:35:47+08:00",
-          "previous": "方案成型",
-          "current": "待讨论",
-          "reason": "用户要求无基本实现或未核实基本实现者归待讨论；已确认主体者才方案成型。"
+          "at": "2026-11-26",
+          "previous": "待讨论",
+          "current": "方案成型",
+          "reason": "完整源码与必要调用关系已集成；生产provider尚缺，无验证/验收升级。"
         },
         "basic_followup": {
-          "kind": "已有底座，算子主链未接",
+          "kind": "完整源码包已接入，生产runtime仍缺",
           "source_contract": "源table cache拥有缓存数据、统计、扫描、materialize/uncache，和Exchange或结果游标保留不同。",
-          "existing": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。",
-          "confirmed_gap": "NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
+          "existing": "已有Uncache节点接入同Session唯一managed CacheManager与具名PP；源码包含uncache/cascade依赖与重规划顺序，实际provider和跨query释放尚未供给。",
+          "confirmed_gap": "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
           "evidence": [
             {
-              "path": "src/cli/native_read_session.cpp",
-              "line": 51,
-              "symbol_or_gate": "native read cache registration/reuse policy is unsupported",
-              "excerpt": "    if (policy != NativeReadCachePolicy::DisabledRegistration)\n        throw e::UnsupportedQueryExecutionPath(\"native read cache registration/reuse policy is unsupported\");\n    return policy;\n}\nNativeReadSessionOptions require_options(NativeReadSessionOptions options) {\n    for (const auto &rule : options.normalization_rules)",
-              "file_sha256": "dbf89be169514498ee243e10b82f766f687a365f00fb9da9d6aac4c709b5fc75"
+              "path": "src/execution/datasources/v2/cache_table_exec.cpp",
+              "symbol_or_gate": "本包当前源码，未编译验证"
             },
             {
-              "path": "src/cli/native_read_session.cpp",
-              "line": 280,
-              "symbol_or_gate": "NativeReadSession::use_cached_data",
-              "excerpt": "}\nNativeReadSession::LogicalPtr NativeReadSession::use_cached_data(LogicalPtr normalized) const {\n    (void)require_policy(fields_.get<6>());\n    check_for_batch(normalized);\n    return normalized; // Actual bounded cache owner has no registrable entries.\n}",
-              "file_sha256": "dbf89be169514498ee243e10b82f766f687a365f00fb9da9d6aac4c709b5fc75"
-            },
-            {
-              "path": "src/execution/adaptive/adaptive_spark_plan_exec.cpp",
-              "line": 103,
-              "symbol_or_gate": "InMemoryTableScanLike",
-              "excerpt": "    }\n    // InMemoryTableScanLike/TableCacheQueryStageExec do not exist in the native\n    // node domain yet. Their separate source branch is not translated here.\n    if (auto stage = access.cast<const QueryStageExec>(plan)) {\n        assert_stage_not_failed(stage);\n        return {stage, stage->is_materialized(), {}};",
-              "file_sha256": "68f2a04d2d828aa3c2c0f3cbae44bd7cbf12d54868fc48e86bc3a482d3ceaf2d"
-            },
-            {
-              "path": "src/execution/query_execution.cpp",
-              "line": 523,
-              "symbol_or_gate": "eager CommandResult/native command collection unavailable",
-              "excerpt": "    if (plan->tree_pattern_bits().contains_pattern(c::TreePattern::COMMAND))\n        throw UnsupportedQueryExecutionPath(\"eager CommandResult/native command collection unavailable\");\n    return plan;\n}\nPlanningBorrow<const SparkPlanner> QueryExecution::planner() const { return session()->planner(); }\nQueryExecution::PhysicalRules QueryExecution::preparations() const {",
-              "file_sha256": "66dfa8d0916f597cae94ff9176d52b12856329e31593cf29ee537cafe9853659"
+              "path": "src/execution/cache_manager.cpp",
+              "symbol_or_gate": "本包当前源码，未编译验证"
             }
           ],
-          "pending": "补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。",
-          "at": "2026-11-25T18:44:55+08:00",
-          "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "upstream_commit": "29434ea766b0fc3c3bf6eaadb43a8f931133649e",
-          "upstream_source": "sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala",
-          "upstream_line": 127,
-          "upstream_body_sha256": "f9ed01ae4f93ca08e6d25fe27c1253a3933f1771cbb195a9119dfcc3f8af36bc",
-          "upstream_entry_points": [
-            {
-              "line": 130,
-              "text": "override def run(): Seq[InternalRow] = {"
-            }
-          ],
-          "scope": "固定源本节点主体/相关方法与当前实际入口、调用链、封闭分派核查；不宣称所有辅助类/上游测试已审完；没有运行测试。",
-          "normal_failure_boundary": "源码正向消费者与明确拒绝均记录在evidence；原生计算/表提交仍沿既有owner，未知不转为成功或回退旧链。"
+          "pending": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
         }
       },
       {
@@ -28558,6 +28431,42 @@
           "status": "changes-requested",
           "finding": "taskCommitTime直接传递driver metric；原作者修正中，尚未复核关闭。"
         }
+      },
+      {
+        "id": "CORE-SQL-CACHE-LIFECYCLE",
+        "title": "翻译完整SQL缓存生命周期源码包",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-AQE",
+        "component": "AQE",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-SQL-CACHE-LIFECYCLE",
+        "source": "Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e：CacheManager.scala、InMemoryRelation.scala/CachedRDDBuilder、CachedBatchSerializer/SimpleMetrics/Default、InMemoryTableScanExec.scala、InMemoryScans、CacheTableExec与LP/分析、QueryStageExec/AdaptiveSparkPlanExec的TableCache分支及Session协作。",
+        "goal": "保缓存匹配/登记/失效与重规划、lazy buffer/统计门槛、实际批次扫描、命令顺序和AQE非Shuffle物化；继续复用DuckDB计算及既有执行权威。",
+        "acceptance": "完整源码与生产provider分开验收，真实持久化/跨query持有输入/失效释放及Session/命令/AQE全partition异步物化具有实际消费者；后续具名验证按用户授权执行，不能用空provider或结果保留冒充共享表缓存。",
+        "status": "方案成型",
+        "published": false,
+        "accepted": false,
+        "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。",
+        "next": "按原owner继续供给实际缓存runtime、跨query输入/持有与Session/命令/Stage宿主；当前仅写代码，不启动验证。",
+        "note": "完整缓存生命周期源码包已接入CacheManager、CachedRDDBuilder/InMemoryRelation、serializer、Scan/InMemoryScans策略、CacheTable LP/PP命令、AQE TableCache与Session受管共享入口；实现边界见唯一owner docs/reference/spark-plan.md#sql-cache-lifecycle。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。 生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
+        "documents": [
+          "docs/reference/spark-plan.md#sql-cache-lifecycle"
+        ],
+        "related_task_ids": [
+          "OPERATOR-InMemoryTableScanExec",
+          "OPERATOR-CacheTableExec",
+          "OPERATOR-CacheTableAsSelectExec",
+          "OPERATOR-UncacheTableExec"
+        ],
+        "depends_on": [
+          "CORE-COMMAND-SQL-EXECUTION"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
       }
     ],
     "legacy_entries": [
@@ -30067,11 +29976,14 @@
           "source_line": 53,
           "source_blob": "cbd60804b27e81a207bdcd190b8e0e3567a632fc",
           "group": "关系/执行节点",
-          "implementation_files": [],
-          "translation": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。",
-          "execution": "src/cli/native_read_session.cpp:51；src/cli/native_read_session.cpp:280；src/execution/adaptive/adaptive_spark_plan_exec.cpp:103；src/execution/query_execution.cpp:523",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。 待核：补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。",
+          "implementation_files": [
+            "src/execution/columnar/in_memory_table_scan_exec.cpp",
+            "src/execution/columnar/in_memory_scans.cpp"
+          ],
+          "translation": "Scan与InMemoryTableScanLike正式源码已接，保relation字段身份映射、分布/排序、row/columnar读取与Task副本指标；批统计裁剪保守保留未知batch，上层全部行谓词不被替代。",
+          "execution": "src/execution/columnar/in_memory_table_scan_exec.cpp；src/execution/columnar/in_memory_scans.cpp",
+          "verification": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。",
+          "remaining": "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
           "issue": "OPERATOR-InMemoryTableScanExec",
           "parents": [
             "InMemoryTableScanLike"
@@ -30080,12 +29992,11 @@
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
           "scope": "required",
           "basic_implementation": {
-            "classification": "已有底座，算子主链未接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。 NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "已确认缓存源码主体，未验收",
+            "basis": "Scan与InMemoryTableScanLike正式源码已接，保relation字段身份映射、分布/排序、row/columnar读取与Task副本指标；批统计裁剪保守保留未知batch，上层全部行谓词不被替代。",
+            "scope": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
           },
-          "followup_kind": "已有底座，算子主链未接"
+          "followup_kind": "完整源码包已接入，生产runtime仍缺"
         },
         {
           "name": "ExecutedCommandExec",
@@ -30375,11 +30286,14 @@
           "source_line": 78,
           "source_blob": "2e295200e9ce9af6b6a87fc0a1d0b360a7a98aac",
           "group": "来源/命令（PG或存储承接待核）",
-          "implementation_files": [],
-          "translation": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。",
-          "execution": "src/cli/native_read_session.cpp:51；src/cli/native_read_session.cpp:280；src/execution/adaptive/adaptive_spark_plan_exec.cpp:103；src/execution/query_execution.cpp:523",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。 待核：补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。",
+          "implementation_files": [
+            "src/catalyst/analysis/cache_table_analysis.cpp",
+            "src/execution/datasources/v2/cache_table_exec.cpp"
+          ],
+          "translation": "CacheTable LP/分析及具名PP已接，按同QE analyzed/normalized登记、storage/LAZY选项、非LAZY count与失败uncache源顺序调用typed host。",
+          "execution": "src/catalyst/analysis/cache_table_analysis.cpp；src/execution/datasources/v2/cache_table_exec.cpp",
+          "verification": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。",
+          "remaining": "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
           "issue": "OPERATOR-CacheTableExec",
           "parents": [
             "BaseCacheTableExec"
@@ -30388,12 +30302,11 @@
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
           "scope": "required",
           "basic_implementation": {
-            "classification": "已有底座，算子主链未接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。 NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "已确认缓存源码主体，未验收",
+            "basis": "CacheTable LP/分析及具名PP已接，按同QE analyzed/normalized登记、storage/LAZY选项、非LAZY count与失败uncache源顺序调用typed host。",
+            "scope": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
           },
-          "followup_kind": "已有底座，算子主链未接"
+          "followup_kind": "完整源码包已接入，生产runtime仍缺"
         },
         {
           "name": "CacheTableAsSelectExec",
@@ -30401,11 +30314,14 @@
           "source_line": 88,
           "source_blob": "2e295200e9ce9af6b6a87fc0a1d0b360a7a98aac",
           "group": "来源/命令（PG或存储承接待核）",
-          "implementation_files": [],
-          "translation": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。",
-          "execution": "src/cli/native_read_session.cpp:51；src/cli/native_read_session.cpp:280；src/execution/adaptive/adaptive_spark_plan_exec.cpp:103；src/execution/query_execution.cpp:523",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。 待核：补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。",
+          "implementation_files": [
+            "src/catalyst/analysis/cache_table_analysis.cpp",
+            "src/execution/datasources/v2/cache_table_exec.cpp"
+          ],
+          "translation": "CacheTableAsSelect LP/分析及具名PP已接，保临时函数依赖、建view/登记/count及失败删除view的源生命周期；具体tempview/count host尚缺。",
+          "execution": "src/catalyst/analysis/cache_table_analysis.cpp；src/execution/datasources/v2/cache_table_exec.cpp",
+          "verification": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。",
+          "remaining": "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
           "issue": "OPERATOR-CacheTableAsSelectExec",
           "parents": [
             "BaseCacheTableExec"
@@ -30414,12 +30330,11 @@
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
           "scope": "required",
           "basic_implementation": {
-            "classification": "已有底座，算子主链未接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。 NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "已确认缓存源码主体，未验收",
+            "basis": "CacheTableAsSelect LP/分析及具名PP已接，保临时函数依赖、建view/登记/count及失败删除view的源生命周期；具体tempview/count host尚缺。",
+            "scope": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
           },
-          "followup_kind": "已有底座，算子主链未接"
+          "followup_kind": "完整源码包已接入，生产runtime仍缺"
         },
         {
           "name": "UncacheTableExec",
@@ -30427,11 +30342,14 @@
           "source_line": 127,
           "source_blob": "2e295200e9ce9af6b6a87fc0a1d0b360a7a98aac",
           "group": "来源/命令（PG或存储承接待核）",
-          "implementation_files": [],
-          "translation": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。",
-          "execution": "src/cli/native_read_session.cpp:51；src/cli/native_read_session.cpp:280；src/execution/adaptive/adaptive_spark_plan_exec.cpp:103；src/execution/query_execution.cpp:523",
-          "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。 待核：补缓存注册/失效、统计、数据/owner持有及具体命令；旧AQE Stage通过不认证表缓存。",
+          "implementation_files": [
+            "src/execution/datasources/v2/cache_table_exec.cpp",
+            "src/execution/cache_manager.cpp"
+          ],
+          "translation": "已有Uncache节点接入同Session唯一managed CacheManager与具名PP；源码包含uncache/cascade依赖与重规划顺序，实际provider和跨query释放尚未供给。",
+          "execution": "src/execution/datasources/v2/cache_table_exec.cpp；src/execution/cache_manager.cpp",
+          "verification": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。",
+          "remaining": "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
           "issue": "OPERATOR-UncacheTableExec",
           "parents": [
             "LeafV2CommandExec"
@@ -30440,12 +30358,11 @@
           "audit_revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
           "scope": "required",
           "basic_implementation": {
-            "classification": "已有底座，算子主链未接",
-            "at": "2026-11-25T18:44:55+08:00",
-            "basis": "现有QueryStage缓存/Exchange复用、结果保留和NativeReadSession缓存接口基础存在。 NativeReadSession仅允许DisabledRegistration，use_cached_data返回原计划；AdaptiveSparkPlanExec明确未翻译InMemoryTableScanLike/TableCache分支。没有实际Spark表缓存装配，不能用结果缓存替代。",
-            "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
+            "classification": "已确认缓存源码主体，未验收",
+            "basis": "已有Uncache节点接入同Session唯一managed CacheManager与具名PP；源码包含uncache/cascade依赖与重规划顺序，实际provider和跨query释放尚未供给。",
+            "scope": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。"
           },
-          "followup_kind": "已有底座，算子主链未接"
+          "followup_kind": "完整源码包已接入，生产runtime仍缺"
         },
         {
           "name": "ContinuousScanExec",
@@ -33581,10 +33498,10 @@
           ],
           "abstract": true,
           "group": "抽象基础合同",
-          "translation": "待核C++直接或等价承接",
-          "execution": "待核实际消费者",
-          "verification": "尚未对齐专项证据",
-          "remaining": "逐项核直接翻译/等价承接与适用证据",
+          "translation": "本包正式抽象接口与真实调用关系已接入，保源缓存扫描/命令职责；不以接口存在证明生产provider已供给。",
+          "execution": "docs/reference/spark-plan.md#sql-cache-lifecycle",
+          "verification": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。",
+          "remaining": "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
           "implementation_files": [],
           "issue": "OP-INVENTORY"
         },
@@ -33613,10 +33530,10 @@
           ],
           "abstract": true,
           "group": "抽象基础合同",
-          "translation": "待核C++直接或等价承接",
-          "execution": "待核实际消费者",
-          "verification": "尚未对齐专项证据",
-          "remaining": "逐项核直接翻译/等价承接与适用证据",
+          "translation": "本包正式抽象接口与真实调用关系已接入，保源缓存扫描/命令职责；不以接口存在证明生产provider已供给。",
+          "execution": "docs/reference/spark-plan.md#sql-cache-lifecycle",
+          "verification": "本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。",
+          "remaining": "生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
           "implementation_files": [],
           "issue": "OP-INVENTORY"
         },

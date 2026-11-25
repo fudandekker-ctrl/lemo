@@ -160,6 +160,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 完整 SQL 缓存生命周期源码包已集成：CacheManager/Builder/Relation/Serializer/Scan、策略、LP/PP 命令、AQE TableCache 与 Session 的职责和必要适配统一归[缓存 owner](../reference/spark-plan.md#sql-cache-lifecycle)，不在路线图重复机制全文。当前仅源码存在；生产持久化、跨 query 分区持有/输入与释放、Session clone、catalog/hint、count/tempview、path/FileIndex、columnstats 和全 partition Stage submit provider 全部尚缺，不能由已有 Shuffle/结果保留推导缓存可用。本包未新增 wire 或另选 Attempt/输出权威。依用户“只写代码”要求，本包未 build/test、未新增 tests、未 review，未验收，不登记通过或完成比例。完整源码包已本地 commit `17c440990`，pending publication，尚未 push/发布；同一完整包及相关原 operator 卡在[进度总表](spark-tracker/index.html)同步，后续先沿原职责供给生产 provider。
+
 2026-11-25 Command/完成结果/SQLMetrics/SQLExecution 源码批次：按固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 已落 CommandResult LP/PP、Executed/DataWriting/V2 成功 lazy 结果、QE ALL/NON_ROOT/SKIP/eager、SQLExecution ID/root/registry/配置与事件、Context 指标和 native 完成结果切片 RDD；必要适配及完整缺口归[原 owner](../reference/spark-plan.md#sql-command-execution)。源码及本轮接缝修正已随 `af15980ba` 推送远端 main，并保留同期聚合、Expand、AQE 改动。独立源码审查发现的 Task 写统计共享 driver 指标已修正并复核；此为静态证据，整批未验收。
 
 用户最新指示为**只写代码，不编译或测试**，优先于此前集中验证计划。已停止正在运行的主工程构建，后续不启动环境准备、构建或测试，直到用户重新要求。先前工程检查成功仅覆盖其具名快照；首轮产品编译发现接缝错误后已作源码修正，第二轮由用户要求中止，不能写为编译通过或产品测试通过。原始回执保留于 `runs/dev-prepare/20261125-spark-command-batch-build-r3/report.json` 和 `runs/dev-prepare/20261125-spark-command-batch-build-r4/report.json`（后者 runner 记录 signal -15，实际原因为用户要求停止）；最终 Decimal/JSON factory 头声明修订未重新准备或验证。按完整缓存模块及其依赖继续源码翻译，不围绕验证/环境逐缺口迭代。
