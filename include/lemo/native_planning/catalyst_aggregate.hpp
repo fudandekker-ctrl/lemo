@@ -28,7 +28,7 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_un
 enum class NativeCountRole { None, Arguments, Star };
 NativeCountRole native_count_role(const catalyst::AggregateFunction &);
 // Exact two-set COUNT DISTINCT closure: two integer columns, no SQL FILTER,
-// grouping or regular aggregates. Recognition uses identities, never names.
+// regular aggregates, at most one integer grouping key. Uses identities, never names.
 bool native_two_count_distinct_input(const catalyst::Aggregate &);
 bool native_two_count_distinct_expansion(const catalyst::Expand::Projections &,
     const catalyst::LogicalPlan::Attributes &, const catalyst::LogicalPlan::Attributes &);

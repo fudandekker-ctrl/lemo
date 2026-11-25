@@ -298,7 +298,7 @@ private:
                 "Catalyst ingress Aggregate grouping key requires INTEGER or BIGINT");
             groups.push_back(attribute);outputs.push_back(attribute);
         }
-        const bool two_distinct = block.groups.empty() && block.grouping_sets.empty() && block.aggregates.size() == 2 &&
+        const bool two_distinct = block.groups.size() <= 1 && block.grouping_sets.empty() && block.aggregates.size() == 2 &&
             std::all_of(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
                 return call.distinct && call.function == "count" && !call.filter && call.arguments.size() == 1;
             });
