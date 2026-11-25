@@ -2483,9 +2483,9 @@
       "goal": "保聚合前后位置、canonical grouping复用、输出身份、列顺序、hint与非确定性拒绝。",
       "acceptance": "两完整rule按源顺序接线；实际原生计算、collector与整条提取链另验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "4808efc96已推送main；仅源码发布，未编译/测试/review。",
       "next": "继续固定源通用ExtractPythonUDFs及其逻辑Eval节点，随后UDTF模块。",
       "note": "execution层拥有规则；前置Aggregate不去重，Grouping按canonical结构共享属性；无新状态或协议。",
       "documents": [

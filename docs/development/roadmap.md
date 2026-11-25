@@ -160,7 +160,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 ExtractPythonUDFFromAggregate 与 ExtractGroupingPythonUDFFromAggregate 两个完整规则已按固定源写入，保聚合前后提取、canonical grouping 复用、输出身份与 hint；按源接在 Join 提取/笛卡尔积检查之后，见[原 owner](../reference/optimizer-framework.md#python-aggregate-extraction)。剩余通用 UDF/UDTF 提取与实际执行未闭合。本轮不编译/测试/review。
+2026-11-26 ExtractPythonUDFFromAggregate 与 ExtractGroupingPythonUDFFromAggregate 两个完整规则已按固定源写入并以 `4808efc96` 推送 main，保聚合前后提取、canonical grouping 复用、输出身份与 hint；按源接在 Join 提取/笛卡尔积检查之后，见[原 owner](../reference/optimizer-framework.md#python-aggregate-extraction)。剩余通用 UDF/UDTF 提取与实际执行未闭合。本轮不编译/测试/review。
 
 2026-11-26 PythonUDF scalar 表达式依赖及 ExtractPythonUDFFromJoinCondition 整规则已按固定源写入并以 `fdd03b566` 推送 main，保跨侧判定、AND/OR、非 InnerLike 拒绝与后继笛卡尔积检查，见[原 owner](../reference/optimizer-framework.md#python-join-condition-extraction)。原生函数复用既有描述符；Aggregate/Grouping 源码已接续；通用 UDF/UDTF 提取和物理执行未闭合。本轮不编译/测试/review。
 
