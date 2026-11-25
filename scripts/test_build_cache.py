@@ -429,13 +429,16 @@ class Contracts(unittest.TestCase):
     def test_known_legacy_grpc_recipe_is_read_only_and_still_checks_every_artifact(self):
         import copy
         root = Path(build_cache.__file__).resolve().parents[1]
-        expected = build_cache.identity(root, 'Debug')
+        current = build_cache.identity(root, 'Debug')
+        expected = copy.deepcopy(current)
+        expected['sources']['scripts/grpc-build-recipe.json'] = build_cache.LEGACY_GRPC_RECIPE_SHA256
         recorded = copy.deepcopy(expected)
         recorded['sources'].pop('scripts/grpc-build-recipe.json')
         recorded['sources'].update({
             'scripts/bootstrap_grpc.py': 'adce363f132003b34d449203cad251a9a27d5e66435cf26028f69dd679095a70',
             'scripts/build_cache.py': '347ca523534ddf6df6e8438ffae27a4b651f12915ecf07247568d53b13b9ec6c'})
         self.assertTrue(build_cache.matching_identity(recorded, expected))
+        self.assertFalse(build_cache.matching_identity(recorded, current))
         with tempfile.TemporaryDirectory() as temp:
             prefix = Path(temp) / '.deps/test-runner/grpc-builds/legacy/install'
             prefix.mkdir(parents=True)
@@ -463,18 +466,18 @@ class Contracts(unittest.TestCase):
             changed[field] = 'different'
             self.assertFalse(build_cache.matching_identity(recorded, changed))
 
-    def test_grpc_recipe_preserves_preexisting_build_contract(self):
+    def test_grpc_recipe_uses_current_cmake_options_and_invalidates_legacy_identity(self):
         root = Path(build_cache.__file__).resolve().parents[1]
         recipe = json.loads((root / 'scripts/grpc-build-recipe.json').read_text())
-        self.assertEqual(build_cache.sha(root / 'scripts/grpc-build-recipe.json'),
-                         build_cache.LEGACY_GRPC_RECIPE_SHA256)
+        self.assertNotEqual(build_cache.sha(root / 'scripts/grpc-build-recipe.json'),
+                            build_cache.LEGACY_GRPC_RECIPE_SHA256)
         self.assertEqual(recipe['project'].format_map({'root': '/project'}),
                          'cmake_minimum_required(VERSION 3.20)\nproject(lemo_grpc LANGUAGES C CXX)\n'
                          'set(CMAKE_CXX_STANDARD 17)\nset(CMAKE_POSITION_INDEPENDENT_CODE ON)\n'
                          'set(LEMO_GRPC_INSTALL ON)\ninclude("/project/cmake/GrpcSource.cmake")\n')
         self.assertEqual(recipe['configure'], ['cmake', '-S', '{project}', '-B', '{build}', '-G', 'Ninja',
                          '-DCMAKE_BUILD_TYPE={build_type}', '-DCMAKE_INSTALL_PREFIX={prefix}',
-                         '-DCSPARK_GRPC_SOURCE={source}', '-DCMAKE_C_COMPILER={cc}', '-DCMAKE_CXX_COMPILER={cxx}',
+                         '-DLEMO_GRPC_SOURCE={source}', '-DCMAKE_C_COMPILER={cc}', '-DCMAKE_CXX_COMPILER={cxx}',
                          '-DCMAKE_C_COMPILER_LAUNCHER={launcher}', '-DCMAKE_CXX_COMPILER_LAUNCHER={launcher}'])
         self.assertEqual(recipe['build'], ['cmake', '--build', '{build}', '-j', '{jobs}', '--target', 'install'])
 

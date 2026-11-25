@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/native_planning/catalyst_set_operations.hpp"
 #include "lemo/catalyst/optimizer/optimizer_services.hpp"
 #include "lemo/catalyst/optimizer/check_cartesian_products.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
@@ -125,7 +126,7 @@ public:
             check_cartesian_products_batch(), replace_update_fields_expression_batch(), rewrite_subquery_batch(), infer_filters_batch(), push_extra_predicate_through_join_batch(), optimize_one_row_plan_batch(), normalize_floating_numbers_batch()};
     }
     void check_missing() const {
-        const std::vector<Factory> missing{&BatchProbe::replace_operators_batch,
+        const std::vector<Factory> missing{
             &BatchProbe::decimal_optimizations_batch,
             &BatchProbe::object_expressions_optimization_batch};
         for (const auto factory : missing) {
@@ -195,10 +196,21 @@ void native_batch_assembly() {
     OptimizerServices::Arguments service_args;
     service_args.local_relations=make<lemo::NativeLocalRelationEvaluator>(connection);
     service_args.cross_join_enabled=false;
+    service_args.set_operations=make<lemo::NativeSetOperationBackend>(connection);
     auto services=make<OptimizerServices>(service_args);
     lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "9");
     OptimizerSettings settings; settings.services = services;
     auto probe=make<BatchProbe>(settings);
+    const auto replacements = probe->replace_operators_batch();
+    const std::vector<std::string> replacement_names{"RewriteExceptAll", "RewriteIntersectAll",
+        "ReplaceIntersectWithSemiJoin", "ReplaceExceptWithFilter", "ReplaceExceptWithAntiJoin",
+        "ReplaceDistinctWithAggregate", "ReplaceDeduplicateWithAggregate"};
+    check(replacements.rules.size() == replacement_names.size(), "complete seven-rule Replace Operators group");
+    for (size_t i = 0; i < replacement_names.size(); ++i)
+        check(replacements.rules[i]->rule_name() == "org.apache.spark.sql.catalyst.optimizer." + replacement_names[i],
+            "Replace Operators preserves fixed source order");
+    check(replacements.strategy.kind == Optimizer::Strategy::Kind::FixedPoint &&
+        replacements.strategy.max_iterations == 9, "Replace Operators uses configured fixed point");
     const auto groups = probe->available();
     const std::vector<std::string> names{"Rewrite With expression", "Eliminate Distinct", "Inline CTE",
         "Union", "LocalRelation early", "Pullup Correlated Expressions", "Subquery", "Aggregate", "Clean Up Temporary CTE Info",
@@ -399,8 +411,15 @@ void explicit_native_assembly_exclusions() {
         refuses([&] { optimizer->object_expressions_optimization_batch(); }, required);
     }
     configure({"ReplaceExceptWithFilter"});
-    refuses([&] { optimizer->replace_operators_batch(); }, "ReplaceExceptWithFilter");
-    check(!optimizer->excluded_rules_for_assembly().count(prefix + "ReplaceExceptWithFilter"), "required missing lowering remains protected");
+    refuses([&] { optimizer->replace_operators_batch(); }, "native set-operation backend");
+    check(!optimizer->excluded_rules_for_assembly().count(prefix + "ReplaceExceptWithFilter"), "required lowering remains protected");
+    auto complete_args = native_args;
+    complete_args.set_operations = make<lemo::NativeSetOperationBackend>(connection);
+    OptimizerSettings complete_settings;
+    complete_settings.services = make<OptimizerServices>(complete_args);
+    auto complete = make<BatchProbe>(complete_settings)->replace_operators_batch();
+    check(complete.rules.size() == 7 && complete.rules[3]->rule_name() == prefix + "ReplaceExceptWithFilter",
+        "protected rule remains constructed with its actual backend despite exclusion request");
     auto no_window_args=native_args;no_window_args.window_functions={};
     auto no_window=make<OptimizerServices>(no_window_args);
     OptimizerSettings absent; absent.services = no_window; auto missing_backend=make<BatchProbe>(absent);

@@ -121,8 +121,8 @@
 
 1. OP1已有控制合同复用；主线程先核查询级 `OptimizerServices` 的实际消费者/环境身份，补缺的公共服务合同。动态迭代/排除已完成，不再次重做配置框架。
 2. OP2基线六条中的LikeSimplification已按获批资格迁入限定native域；当前未迁五条为 OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、UnwrapCastInBinaryComparison、OptimizeCsvJsonExprs。分别依赖Rand种子/边界、整数重排错误域、对象节点/身份、Cast比较及IN资格、JSON/CSV表达式/schema。后两者helper/suite及对象族native边界尚待完整核实；不能承诺只改一条规则文件。
-3. OP3基线缺 ReplaceExceptWithFilter、DecimalAggregates、Object原四规则、OptimizeOneRowPlan、NormalizeFloatingNumbers 五组；单行组已按下述边界完成，本批NormalizeFloatingNumbers原Once/标量规则已接，复杂递归仍待补，ReplaceExcept/Decimal/Object三组仍完整缺失。对象组与EliminateSerialization共享前置；Decimal需聚合/窗口精度资格；浮点需Join/Window键的equality/hash资格。已有节点/服务先复用，不默认重写引擎。
-4. 既有 PushFoldableIntoBranches、ReplaceExceptWithFilter 等反例的必要保护按原owner等待适配决定；已批准适配不再反复询问。未合格域明确拒绝，不能靠删规则、空批次或静默旧链接通。
+3. OP3基线缺 ReplaceExceptWithFilter、DecimalAggregates、Object原四规则、OptimizeOneRowPlan、NormalizeFloatingNumbers 五组；单行组已按下述边界完成，本批NormalizeFloatingNumbers原Once/标量规则已接，复杂递归仍待补，ReplaceExceptWithFilter及原七规则装配现已接入（运行验证见规则owner），Decimal/Object仍缺。对象组与EliminateSerialization共享前置；Decimal需聚合/窗口精度资格；浮点需Join/Window键的equality/hash资格。已有节点/服务先复用，不默认重写引擎。
+4. 既有 PushFoldableIntoBranches 等反例的必要保护按原owner等待适配决定；ReplaceExceptWithFilter残留Filter保护已明确并实现，验证状态归原owner；已批准适配不再反复询问。未合格域明确拒绝，不能靠删规则、空批次或静默旧链接通。
 5. 主线程在原位置装配完整列表，验证两轮共享列表/扩展、必要规则保护、可选禁用仍合法、子查询递归、配置/检查/错误合同。随后才能评估核心Optimizer模块闭合；SparkOptimizer扫描/core、真实Session供给与生产接入仍独立属于OP4/QE2。
 
 原近期单行包预算回顾：**OptimizeOneRowPlan原四分支＋原默认单行组**，直接消费者为 `default_batches.optimize_one_row_plan_batch`，也为后续AQE复用规则；依赖已有Sort/Aggregate、maxRows/maxRowsPerPartition、groupOnly、AggregateExpression复制/身份及RuleId；仅新增原streaming配置与规则，不扩Task接口。先核源suite及native结果资格，若存在语义差异先停在保护边界讨论。预算 **1–2完整批次**（实现/装配与集中验证，可合一）；本批由独立规则/测试文件实现与主线程公共配置/装配集成完成，共计1完整批次，落在原1–2批安排内；未触及公共Task协议。结构与原生Project验证已补，DISTINCT原生聚合与失败表达式域未验证，保留原owner。下次升级核心Optimizer仍要求其余五规则/三组、已迁浮点复杂递归等必要资格与完整默认组合，而不是这一规则通过。

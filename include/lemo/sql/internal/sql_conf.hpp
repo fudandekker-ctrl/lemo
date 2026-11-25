@@ -103,6 +103,7 @@ public:
         ExistingScope scope(std::move(conf));
         return std::forward<F>(action)();
     }
+    bool replace_except_with_filter() const;
     bool cbo_enabled() const;
     bool join_reorder_enabled() const;
     int32_t join_reorder_dp_threshold() const;

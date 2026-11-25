@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/replace_operators.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
@@ -26,12 +27,20 @@
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/execution/planning_heap.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/random_expressions.hpp"
 #include <iostream>
 namespace {
 using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class F> auto closure(const Captures &captures,F fn) {auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
+class ConfigurationRuntime final : public lemo::sql::internal::SQLConfRuntime {
+public:
+    bool is_scheduler_event_loop_thread() const override { return false; }
+    bool is_testing() const override { return true; }
+};
 namespace d = duckdb;
 using Plan = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
@@ -96,6 +105,95 @@ void distinct_rules(const Backend &backend) {
     auto held = make<ScalarSubquery>(make<Intersect>(l, r, false));
     auto host = make<Project>(Project::ProjectList{make<Alias>(held, "held")}, make<OneRowRelation>());
     check(intersect->apply(host) == host, "ordinary replacement does not descend into held plans");
+}
+class ReplaceBatch final : public Optimizer {
+    struct GCArgs { BaseGCArgs base; };
+    friend struct lemo::catalyst::NodeFactory<ReplaceBatch>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Backend backend) {
+        OptimizerServices::Arguments native;
+        native.set_operations = backend;
+        OptimizerSettings settings;
+        settings.services = NodeFactory<OptimizerServices>::make(access, native);
+        return {prepare_base(access, {}, settings)};
+    }
+public:
+    ReplaceBatch(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Optimizer(access, std::move(args.base)) {}
+    std::vector<Batch> default_batches() const override { return {replace_operators_batch()}; }
+};
+// Fixed ReplaceOperatorSuite: same-source Filter/Project shapes, identity
+// mapping, NULL protection and the AntiJoin alternative.
+void except_filter_rule(const Backend &backend, d::Connection &connection) {
+    auto rule = make<ReplaceExceptWithFilter>();
+    auto left = relation({attr("a"), attr("b")});
+    auto right = as<LocalRelation>(left->new_instance());
+    auto pred = [&](const LogicalPlan::Ptr &input, int index, int value) -> Expr {
+        lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq(input->output()));
+        return compiler.bind_comparison(make<GreaterThan>(input->output()[index], make<Literal>(d::Value::INTEGER(value))));
+    };
+    auto project_all = [&](const Plan &input) -> Plan {
+        const auto output = input->output();
+        return make<Project>(Project::ProjectList(output.begin(), output.end()), input);
+    };
+    const Plan lf = make<Filter>(pred(left, 1, 1), left);
+    const Plan rf = make<Filter>(pred(right, 1, 0), make<Filter>(pred(right, 0, 1), right));
+    const std::vector<std::pair<Plan, Plan>> shapes{
+        {lf, rf}, {left, rf}, {project_all(left), project_all(rf)},
+        {lf, project_all(rf)}, {project_all(lf), rf}};
+    for (const auto &shape : shapes) {
+        auto input = make<Except>(shape.first, shape.second, false);
+        auto result = as<Distinct>(rule->apply(input));
+        auto filter = as<Filter>(result->child());
+        auto coalesce = as<Coalesce>(as<Not>(filter->condition())->child());
+        check(filter->child() == shape.first && coalesce->children().size() == 2 &&
+            as<Literal>(coalesce->children()[1])->value() == d::Value::BOOLEAN(false), "source left input and NULL-to-false protection");
+        check(!as<And>(coalesce->children()[0])->references().intersect(right->output_set()).size(),
+            "right ExprIds replaced by actual left output");
+        check(coalesce->children()[0]->references().subset_of(shape.first->output_set()), "rewritten references in left scope");
+        (void)lemo::CatalystExpressionCompiler(connection, AttributeSeq(shape.first->output())).compile(filter->condition());
+        output_is(result, shape.first->output());
+        check(rule->apply(result) == result, "replacement is stable");
+    }
+    auto input = make<Except>(left, rf, false);
+    auto batch = make<ReplaceBatch>(backend);
+    auto grouped = as<Aggregate>(batch->execute(input));
+    check(bool(cast<const Filter>(grouped->child())), "real seven-rule fixed point lowers eligible EXCEPT through Filter then Aggregate");
+    check(!grouped->exists([](const Plan &node) { return bool(cast<const Except>(node)) || bool(cast<const Distinct>(node)); }),
+        "batch leaves no mandatory EXCEPT/Distinct lowering");
+    auto configuration = lemo::sql::internal::SQLConf::get();
+    check(configuration->replace_except_with_filter(), "source default enables EXCEPT filter replacement");
+    configuration->set_conf_string("spark.sql.optimizer.replaceExceptWithFilter", "false");
+    check(rule->apply(input) == input, "query configuration disables optional replacement");
+    auto grouped_fallback = as<Aggregate>(batch->execute(input));
+    check(bool(cast<const LeftAnti>(as<Join>(grouped_fallback->child())->join_type())),
+        "real complete batch lowers disabled replacement to Aggregate/AntiJoin");
+    auto fallback = as<Join>(as<Distinct>(make<ReplaceExceptWithAntiJoin>(backend)->apply(input))->child());
+    check(bool(cast<const LeftAnti>(fallback->join_type())), "disabled optimization retains real AntiJoin lowering");
+    configuration->unset_conf("spark.sql.optimizer.replaceExceptWithFilter");
+    auto all = make<Except>(left, rf, true);
+    check(rule->apply(all) == all, "ALL excluded");
+    // Two empty LocalRelations are semantically equal regardless of names.
+    // A singleton projected source is genuinely different from the empty left.
+    auto other_source = make<Project>(Project::ProjectList{
+        make<Alias>(make<Literal>(d::Value::INTEGER(1)), "x"),
+        make<Alias>(make<Literal>(d::Value::INTEGER(2)), "y")}, make<OneRowRelation>());
+    auto different = make<Except>(left, make<Filter>(Literal::true_literal(), other_source), false);
+    check(rule->apply(different) == different, "different projected source excluded");
+    auto duplicate_left = project_all(left);
+    duplicate_left = make<Project>(Project::ProjectList{left->output()[0], left->output()[0]}, left);
+    auto duplicate_right = make<Project>(Project::ProjectList{right->output()[0], right->output()[0]}, rf);
+    auto duplicates = make<Except>(duplicate_left, duplicate_right, false);
+    check(rule->apply(duplicates) == duplicates, "duplicate left output names excluded");
+    auto narrow_left = make<Project>(Project::ProjectList{left->output()[0]}, left);
+    auto narrow_right = make<Project>(Project::ProjectList{right->output()[0]}, make<Filter>(pred(right, 1, 0), right));
+    auto hidden = make<Except>(narrow_left, narrow_right, false);
+    check(rule->apply(hidden) == hidden, "right predicate absent from left output excluded");
+    auto subquery_filter = make<Filter>(make<IsNotNull>(make<ScalarSubquery>(make<Project>(Project::ProjectList{right->output()[0]}, right))), right);
+    auto subquery = make<Except>(left, subquery_filter, false);
+    check(rule->apply(subquery) == subquery, "held subquery expressions excluded");
+    auto random_filter = make<Filter>(make<IsNotNull>(make<Rand>(make<Literal>(d::Value::BIGINT(1)))), right);
+    auto random = make<Except>(left, random_filter, false);
+    check(rule->apply(random) == random, "nondeterministic predicate excluded");
+    rejects([&] { rule->apply(nullptr); }, "null replacement plan rejected");
 }
 void deduplicate_rule(const Backend &backend, d::Connection &connection) {
     auto rule=make<ReplaceDeduplicateWithAggregate>(backend);
@@ -241,10 +339,10 @@ void invalid_inputs(const Backend &backend) {
 }
 } // namespace
 int main() {
-    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
+    try {lemo::sql::internal::SQLConf::set_runtime(std::make_shared<ConfigurationRuntime>());lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
         d::DuckDB database(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto connection=lease.get();
         auto backend=make<lemo::NativeSetOperationBackend>(lease);
-        distinct_rules(backend); deduplicate_rule(backend, *connection); all_rules(backend, *connection);
+        distinct_rules(backend); except_filter_rule(backend, *connection); deduplicate_rule(backend, *connection); all_rules(backend, *connection);
         generator_contract(*connection); native_formula_oracle(*connection); invalid_inputs(backend);
         });std::cout << "ReplaceOperators source structure and native formula contracts passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
