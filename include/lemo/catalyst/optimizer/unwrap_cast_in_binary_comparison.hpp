@@ -19,26 +19,33 @@
 #include "lemo/catalyst/trees/planning_callable.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "lemo/catalyst/expressions/in_set.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include "lemo/catalyst/rules/rule.hpp"
 namespace lemo::catalyst {
-// Candidate signed-integral widening domain; not installed in default batches.
+// Candidate bounded numeric widening domain; not installed in default batches.
 class UnwrapCastInBinaryComparison final : public Rule<LogicalPlan> {
 public:
     using ComparisonBinder = PlanningClosure<PlanningBorrow<const BinaryComparison>(
         PlanningBorrow<const BinaryComparison>)>;
     using InBinder = PlanningClosure<PlanningBorrow<const In>(PlanningBorrow<const In>)>;
     using InSetBinder = PlanningClosure<PlanningBorrow<const InSet>(PlanningBorrow<const InSet>)>;
+    // Trusted query-native proof: lossless column cast plus exact constant round trip.
+    using FloatingLiteral = PlanningClosure<std::optional<duckdb::Value>(
+        PlanningBorrow<const Cast>, PlanningBorrow<const Literal>)>;
 private:
     using Stored = typename FieldCodec<ComparisonBinder>::Stored;
     using InStored = typename FieldCodec<InBinder>::Stored;
     using InSetStored = typename FieldCodec<InSetBinder>::Stored;
-    struct GCArgs { std::string name; std::tuple<Stored, InStored, InSetStored> fields; };
+    using FloatingStored = typename FieldCodec<FloatingLiteral>::Stored;
+    struct GCArgs { std::string name; std::tuple<Stored, InStored, InSetStored, FloatingStored> fields; };
     friend struct NodeFactory<UnwrapCastInBinaryComparison>;
-    static GCArgs prepare(PlanningOwnerAccess &access, ComparisonBinder binder = {}, InBinder in = {}, InSetBinder in_set = {}) {
+    static GCArgs prepare(PlanningOwnerAccess &access, ComparisonBinder binder = {}, InBinder in = {}, InSetBinder in_set = {}, FloatingLiteral floating = {}) {
         return {"org.apache.spark.sql.catalyst.optimizer.UnwrapCastInBinaryComparison",
             {FieldCodec<ComparisonBinder>::store(access, std::move(binder)),
-                FieldCodec<InBinder>::store(access, std::move(in)), FieldCodec<InSetBinder>::store(access, std::move(in_set))}};
+                FieldCodec<InBinder>::store(access, std::move(in)), FieldCodec<InSetBinder>::store(access, std::move(in_set)),
+                FieldCodec<FloatingLiteral>::store(access, std::move(floating))}};
     }
 public:
     UnwrapCastInBinaryComparison(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -51,6 +58,6 @@ private:
     ComparisonBinder binder() const {
         auto access = CurrentAccess::get(); return FieldRead<Stored>::read(access, fields_.get<0>());
     }
-    PlanningFields<Stored, InStored, InSetStored> fields_;
+    PlanningFields<Stored, InStored, InSetStored, FloatingStored> fields_;
 };
 } // namespace lemo::catalyst
