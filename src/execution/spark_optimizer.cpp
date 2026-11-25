@@ -45,6 +45,7 @@
 #include "lemo/execution/datasources/v2/group_based_row_level_operation_scan_planning.hpp"
 #include "lemo/execution/datasources/v2/optimize_metadata_only_delete_from_table.hpp"
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/python/extract_python_udfs.hpp"
 #include "lemo/execution/dynamicpruning/partition_pruning.hpp"
 #include "lemo/execution/dynamicpruning/row_level_operation_runtime_group_filtering.hpp"
 #include "lemo/execution/dynamicpruning/cleanup_dynamic_pruning_filters.hpp"
@@ -169,12 +170,14 @@ SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
     if (has_read_profile()) return {"Extract Python UDFs", once, {
         catalyst::NodeFactory<catalyst::ExtractPythonUDFFromJoinCondition>::make(access),
         catalyst::NodeFactory<catalyst::CheckCartesianProducts>::make(access, services().cross_join_enabled),
+        catalyst::NodeFactory<python::ExtractPythonUDFFromAggregate>::make(access),
+        catalyst::NodeFactory<python::ExtractGroupingPythonUDFFromAggregate>::make(access),
         catalyst::NodeFactory<catalyst::ColumnPruning>::make(access, services().column_pruning),
         catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, services().limit_push_down),
         catalyst::NodeFactory<catalyst::PushPredicateThroughNonJoin>::make(access, services().predicate_comparisons),
         catalyst::NodeFactory<catalyst::PushProjectionThroughLimit>::make(access),
         catalyst::NodeFactory<catalyst::RemoveNoopOperators>::make(access)}};
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Extract Python UDFs: ExtractPythonUDFFromAggregate, ExtractGroupingPythonUDFFromAggregate, ExtractPythonUDFs and ExtractPythonUDTFs are not assembled; Join-condition extraction and the following CheckCartesianProducts are implemented");
+    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Extract Python UDFs: ExtractPythonUDFs and ExtractPythonUDTFs are not assembled; Join-condition, aggregate and grouping extraction are implemented in source order");
 }
 SparkOptimizer::Batch SparkOptimizer::infer_window_group_limit_batch() const {
     auto access = catalyst::CurrentAccess::get();

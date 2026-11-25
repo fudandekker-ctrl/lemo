@@ -1027,3 +1027,6 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 
 
 PythonUDF scalar 描述与 PythonFuncExpression 元数据角色归表达式模块，复用 NativeScalarFunction，不依赖执行库；ExtractPythonUDFFromJoinCondition 归 optimizer，PredicateHelper 的延后提取分支归 logical-plan，SparkOptimizer 仅按源排序装配。描述符不拥有 Python 进程、计算内核或 Task 协议；实现/未接边界见[提取 owner](optimizer-framework.md#python-join-condition-extraction)。
+
+
+`execution/python/extract_python_udfs.hpp/.cpp` 中 Aggregate/Grouping 提取保固定上游 execution 层归属，归 `lemo_spark_execution`，只依赖现有 Catalyst 规则/逻辑图/表达式库；不把 Catalyst optimizer 反向连接到 execution。两条完整规则及剩余批次边界归[Aggregate 提取 owner](optimizer-framework.md#python-aggregate-extraction)。

@@ -2457,13 +2457,44 @@
       "published": true,
       "accepted": false,
       "delivery": "fdd03b566已推送main；仅源码发布，未编译/测试/review。",
-      "next": "按固定源继续Aggregate/Grouping/UDF/UDTF提取完整模块及其必要逻辑依赖。",
+      "next": "Aggregate/Grouping完整规则源码已接入；继续通用UDF/UDTF提取及其必要逻辑依赖。",
       "note": "函数元数据复用NativeScalarFunction；无Python进程或计算实现。仅read-profile加入完整规则，full批次仍拒绝未装模块。",
       "documents": [
         "docs/reference/optimizer-framework.md#python-join-condition-extraction"
       ],
       "related_task_ids": [],
       "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-PYTHON-AGGREGATE-EXTRACTION",
+      "title": "翻译完整 Aggregate 与 Grouping Python UDF 提取规则",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-PYTHON-AGGREGATE-EXTRACTION",
+      "source": "固定Spark4.0.1 ExtractPythonUDFs.scala两个rule全文及SparkOptimizer顺序，PythonUDFSuite SPARK-28445源码。",
+      "goal": "保聚合前后位置、canonical grouping复用、输出身份、列顺序、hint与非确定性拒绝。",
+      "acceptance": "两完整rule按源顺序接线；实际原生计算、collector与整条提取链另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "继续固定源通用ExtractPythonUDFs及其逻辑Eval节点，随后UDTF模块。",
+      "note": "execution层拥有规则；前置Aggregate不去重，Grouping按canonical结构共享属性；无新状态或协议。",
+      "documents": [
+        "docs/reference/optimizer-framework.md#python-aggregate-extraction"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-PYTHON-JOIN-CONDITION-EXTRACTION"
+      ],
       "reports": [],
       "updated": "2026-11-26"
     }
