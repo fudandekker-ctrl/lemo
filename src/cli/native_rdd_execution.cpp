@@ -1151,6 +1151,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         const auto expand=e::CurrentAccess::get().cast<const e::ExpandExec>(region.root->region());
         const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary);
         const bool aggregate_body=aggregate && region.root==aggregate;
+        const bool expanded_partial = aggregate_body && aggregate->phase_binding()->phase() == c::AggregateMode::Partial &&
+            bool(native_expand_input(*aggregate->parent()));
         const bool final_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Final;
         const auto aggregate_shuffle=final_aggregate?aggregate_shuffle_reader(aggregate):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
         const bool direct_final_aggregate=final_aggregate && aggregate_shuffle && aggregate->parent()==aggregate_shuffle;
@@ -1182,8 +1184,12 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         };
         if(!united_body && !union_after_cutoff && !expand_after_cutoff)for(const auto parent_index:region.parents) {
             const auto &parent=outputs.at(parent_index);const auto &attributes=parent.layout->business_attributes();
-            for(size_t i=0;i<attributes.size();++i)
+            for(size_t i=0;i<attributes.size();++i) {
+                // AttributeSeq binds the first occurrence. The complete input
+                // port still retains every generated ordinal and fresh ValueId.
+                if (expanded_partial && input_columns.count(attributes[i]->expr_id())) continue;
                 inherit(attributes[i]->expr_id(),parent.output.columns.at(parent.layout->business_to_storage().at(i)));
+            }
         }
         p::Columns source_output_columns;
         if(source) {

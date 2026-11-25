@@ -577,7 +577,7 @@ Partitioning 本身不是 Expression：Hash/Range 按实际 Expression 身份进
 <a id="native-expand-codec-decision"></a>
 ### Expand 的版本化 native 执行资格
 
-**状态：首域源码已接入，未编译、未运行测试，尚未验收。** 本节承接 `OP-EXPAND`；开放 actual Expand 及下文限定的确定性 Project/Filter 消费者，保持正实际分区域、非零业务输出、固定 Source/确定性 Project/Filter 输入及确定性 projections。完整 GroupingSets、多 DISTINCT 聚合、其它上方消费者、无源/零分区、非确定求值、表输出及 Parquet 字段映射仍未开放，不能据本项接线升级整个算子家族。
+**状态：首域源码已接入，未编译、未运行测试，尚未验收。** 本节承接 `OP-EXPAND`；开放 actual Expand、下文限定的确定性 Project/Filter 消费者及[普通 COUNT 分阶段聚合](#native-expand-count)，保持正实际分区域、非零业务输出、固定 Source/确定性 Project/Filter 输入及确定性 projections。完整 GroupingSets、多 DISTINCT 聚合、其它上方消费者、无源/零分区、非确定求值、表输出及 Parquet 字段映射仍未开放，不能据本项接线升级整个算子家族。
 
 执行沿 `ExpandExec::do_execute → SparkPlanRDDBackend::expand → NativeNarrowPlanningRDD → SQLExecutionRDD → native_rdd_execution → Worker/DuckDB`。Narrow 表示真实 OneToOne 分区依赖，保留父 Partition 与 Task 数，不表示逐行保留。Spark 的 `UnknownPartitioning(0)` 和空输出排序不变；每个展开输出 ordinal 都获得 fresh ValueId，即使沿用 seed 的 ExprId 也不能继承原值。Analyzer/Optimizer 仅把 projections 作为输入表达式校验，output 是新槽声明；类型、NULL 性及 annotations 由实际绑定表达式与声明核对。
 
@@ -592,7 +592,7 @@ EP 复用 `GeneratorSpec(function="spark_expand", seed=PerSeedRow, partitioned_s
 <a id="native-expand-consumers"></a>
 ### Expand 上方的 Project/Filter
 
-**源码已接入，未编译、未运行测试，尚未验收。** 在原固定 Source/确定性 P/F→Expand、正分区域及非零业务输出基础上，允许上方连续确定性 Project/Filter。Analyzer/Optimizer、QueryExecution ready 与真实 backend 均核对这条祖先链；其它 Sort/Limit/Join/聚合、非确定求值、零业务输出及原来源限制继续拒绝。
+**源码已接入，未编译、未运行测试，尚未验收。** 在原固定 Source/确定性 P/F→Expand、正分区域及非零业务输出基础上，允许上方连续确定性 Project/Filter。Analyzer/Optimizer、QueryExecution ready 与真实 backend 均核对这条祖先链；其它 Sort/Limit/Join、非确定求值、零业务输出及原来源限制继续拒绝。
 
 `native_expand_input` 定位实际 Expand RDD，逐层核对同查询服务、克隆 PP 孩子及 schema、原 OneToOneDependency、Partition 对象和索引域。普通 Project/Filter 继续通过 Spark 原节点及真实窄 RDD；不建立另一套执行器或数据模型。Expand 每个输出位置的 fresh ValueId 保持，上层按 AttributeSeq 首匹配位置解析引用。EP 按原生生成输出的 ordinal 交接后再投影，不能用 ExprId map 合并不同生成值；别名与重复列名保持业务顺序，Filter 导致合法 NULL 性强化时重新建立准确值合同。对重复 ExprId 跨槽、但 native 仅过滤首匹配位置的非 NULL 强化明确拒绝，不将其余位置误标为非 NULL。
 
@@ -603,6 +603,21 @@ EP 复用 `GeneratorSpec(function="spark_expand", seed=PerSeedRow, partitioned_s
 本批实际读取固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 basicPhysicalOperators.scala 中 ProjectExec/FilterExec 的输出、属性和 NULL 性合同、ExpandExec.scala 的 mapPartitions/UnknownPartitioning，以及 PlannerSuite 的 Expand 结构断言。计算、绑定和局部实现沿 DuckDB 2.0.0；核读 plan_filter.cpp/plan_projection.cpp 与本项目 restore_execution_region 的 owned 计划组合，不迁移 Spark JVM codegen/逐行计算内核。未运行上游 suites，也不据静态对应声明性能或故障恢复收益。
 
 配套源码扩展原 `native_rdd`：直接 iterator 结果的 NULL/重复/顺序位置、三分区、owner 关闭后执行及 compute 不再编译；拒绝重复 ExprId 的不安全 nullable 强化与零列消费者。原 `native_expand_rdd_execution` 增加重排/别名/重复标签 Project、IS NOT NULL Filter、连续 P/F、原生 IS NULL 计算投影，各自同 EP 重放；断言原三 Task/单 Stage、无额外 Exchange、旧 format82 body 与 Task93、独立 DuckDB SQL 行袋 oracle 和 owner 释放。**所有新增/修改用例均未编译、未执行**；原历史证据不覆盖此候选。完整分组集/Distinct 聚合、其它消费者、更多表达式资格及取消/AQE/恢复仍是后续项。
+
+<a id="native-expand-count"></a>
+### Expand 后的普通 COUNT 分阶段聚合
+
+**源码已接入，未编译、未运行测试，尚未验收。** 在原正分区域、非零输出的固定 Source/P/F→Expand 以及确定性 P/F 消费者之上，新增普通 Hash Partial→Hash Shuffle（单分组键）或 Gather（全局）→Final。允许原生 COUNT(*) 与 COUNT(column)，拒绝 DISTINCT、聚合 FILTER、其它聚合函数、复合分组键、SortAggregate 及多层聚合；不宣称完整 GroupingSets 已接通。
+
+Analyzer/Optimizer 限定单层逻辑聚合，QueryExecution 核对实际 Partial/Exchange/Final 祖先链，backend 与 NativeAggregatePhaseBinding 用冻结原生定义的 `native_count_role` 认证 COUNT 身份，不能凭函数名或 BIGINT 状态认定。Partial 复用原 AggUtils 状态布局，Final 继续认证实际 Partial producer；Spark 只描述分阶段计划、分组及分布。DuckDB 2.0.0 继续拥有 NULL/空输入语义、状态生成、combine/finalize、内存与 spill；不在 C++ 重新计数或加和结果。
+
+Expand 与上层 P/F、Partial 通过已有计算 cutoff 独立编译，EP 的既有窄依赖融合为原 map Task，再跨真实 Exchange 交给 Final。direct Partial export 将已有两片段 P/F Region 展平后追加 Partial 叶子；不嵌套 Region、不扩旧 UNNEST proof、不增加协议或 Stage 类型。仍使用 Region26、Expand format82 和最低 Task93。实际分区域沿原 Source；空结果不能据行数裁掉 map/reducer，COUNT 的状态身份继续独立于共同载体类型。
+
+全局 COUNT(*) 不引用输入列，固定 Spark ColumnPruning 会生成零列 Project/Expand。当前 native Expand 只认证非零输出，因此仅在 ColumnPruning 的空裁剪目标为正输出 Expand 或连续 P/F→Expand 时保留原 child，作为兼容的保守优化选择；不放宽显式零列消费者资格，也不删除 Expand 的 cardinality。其它列裁剪继续沿原规则。
+
+本批读取 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AggUtils.scala `planAggregateWithoutDistinct`、Optimizer.scala `prunedChild`，以及 DataFrameAggregateSuite.scala 的 count/null count/zero count；采用 Partial 状态布局及 Final 必需分布，保留 DuckDB 原生状态替代 Spark JVM buffer 的既定差异。DuckDB 2.0.0 实际核读 `src/function/aggregate/distributive/count.cpp` 的 CountFunction/CountStarFunction、NULL 过滤、Combine/Finalize 与状态布局，以及 `test/sql/aggregate/aggregate_state_export/count_export_state.test` 的状态合并、NULL/空状态和 COUNT/COUNT-star 身份拒绝断言。上游测试未运行；未新增取消、AQE 或恢复机制。
+
+原 `native_aggregate_rdd_execution` 用例源码补充原三 map、四 hash reducer/单 Gather reducer，NULL/重复键、空输入、Expand 上层 P/F、独立 COUNT(*)、直接 Partial export、owner 释放、同 EP 重放和独立 DuckDB UNION ALL/COUNT 行袋 oracle；同时补 DISTINCT/FILTER/复合键/MAX 的资格拒绝。**新增与受影响用例均未编译、未执行**，运行正确性及故障边界仍待验证。
 
 ## EnsureRequirements 普通分布与排序准备
 

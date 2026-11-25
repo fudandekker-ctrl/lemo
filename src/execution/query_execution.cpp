@@ -94,14 +94,39 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             if (expand->output().empty() || expand->projections().empty())
                 throw UnsupportedQueryExecutionPath("native Expand requires nonzero generated output");
             auto consumer = root;
+            std::vector<SparkPlan::Ptr> phases;
             while (consumer != node) {
-                if (!(plan_cast<const ProjectExec>(consumer) || plan_cast<const FilterExec>(consumer)) ||
-                    consumer->output().empty() || consumer->children().size() != 1)
-                    throw UnsupportedQueryExecutionPath("native Expand supports nonzero Project/Filter consumers only");
-                for (const auto &expression : consumer->expressions())
-                    if (!expression || !expression->deterministic())
-                        throw UnsupportedQueryExecutionPath("native Expand requires deterministic Project/Filter consumers");
+                if (plan_cast<const ProjectExec>(consumer) || plan_cast<const FilterExec>(consumer)) {
+                    if (consumer->output().empty())
+                        throw UnsupportedQueryExecutionPath("Expand requires nonzero Project/Filter consumers");
+                    for (const auto &expression : consumer->expressions())
+                        if (!expression || !expression->deterministic())
+                            throw UnsupportedQueryExecutionPath("Expand requires deterministic Project/Filter consumers");
+                } else {
+                    // Aggregate function identity is authenticated by the native
+                    // phase binding. Readiness only checks the distributed shape.
+                    phases.push_back(consumer);
+                }
+                if (consumer->children().size() != 1)
+                    throw UnsupportedQueryExecutionPath("Expand consumer has invalid unary arity");
                 consumer = consumer->children()[0];
+            }
+            if (!phases.empty()) {
+                const auto final = phases.size() == 3 ? plan_cast<const aggregate::HashAggregateExec>(phases[0]) :
+                    PlanningBorrow<const aggregate::HashAggregateExec>{};
+                const auto partial = phases.size() == 3 ? plan_cast<const aggregate::HashAggregateExec>(phases[2]) :
+                    PlanningBorrow<const aggregate::HashAggregateExec>{};
+                const auto valid_phase = [](const auto &aggregate, c::AggregateMode mode) {
+                    if (!aggregate || aggregate->is_streaming() || aggregate->grouping_expressions().size() > 1 ||
+                            aggregate->aggregate_expressions().empty()) return false;
+                    for (const auto &call : aggregate->aggregate_expressions())
+                        if (!call || call->mode() != mode || call->is_distinct() || call->filter()) return false;
+                    return true;
+                };
+                if (!valid_phase(final, c::AggregateMode::Final) || !valid_phase(partial, c::AggregateMode::Partial) ||
+                        !plan_cast<const exchange::ShuffleExchangeExec>(phases[1]) ||
+                        final->child() != phases[1] || phases[1]->children()[0] != phases[2])
+                    throw UnsupportedQueryExecutionPath("Expand requires actual Partial/Shuffle-or-Gather/Final COUNT shape");
             }
             auto input = expand->child();
             while (plan_cast<const ProjectExec>(input) || plan_cast<const FilterExec>(input)) {

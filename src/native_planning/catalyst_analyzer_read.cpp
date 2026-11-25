@@ -311,12 +311,32 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             if (expand->output().empty() || expand->projections().empty())
                 unsupported("native read Expand requires nonzero generated output");
             auto consumer = plan;
+            bool aggregated = false;
             while (consumer != node) {
-                if (!(exact<c::Project>(*consumer) || exact<c::Filter>(*consumer)) || consumer->output().empty())
-                    unsupported("native read Expand supports nonzero Project/Filter consumers only");
-                for (const auto &expression : consumer->expressions())
-                    if (!expression || !expression->deterministic())
-                        unsupported("native read Expand requires deterministic Project/Filter consumers");
+                if (const auto aggregate = c::CurrentAccess::get().cast<const c::Aggregate>(consumer)) {
+                    if (aggregated || aggregate->grouping_expressions().size() > 1)
+                        unsupported("Expand supports one global or single-key COUNT aggregate");
+                    aggregated = true;
+                    size_t calls = 0;
+                    for (const auto &result : aggregate->aggregate_expressions()) result->foreach([&](const c::Expression::Ptr &value) {
+                        if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
+                            ++calls;
+                            const auto function = call->aggregate_function();
+                            if (call->is_distinct() || call->filter() ||
+                                native_count_role(*function) == NativeCountRole::None ||
+                                (!function->children().empty() && (function->children().size() != 1 ||
+                                    !c::CurrentAccess::get().cast<const c::AttributeReference>(function->children()[0]))))
+                                unsupported("Expand supports ordinary native COUNT(*)/COUNT(column) only");
+                        }
+                    });
+                    if (!calls) unsupported("Expand aggregate requires ordinary COUNT functions");
+                } else {
+                    if (!(exact<c::Project>(*consumer) || exact<c::Filter>(*consumer)) || consumer->output().empty())
+                        unsupported("Expand supports nonzero Project/Filter or ordinary COUNT consumers");
+                    for (const auto &expression : consumer->expressions())
+                        if (!expression || !expression->deterministic())
+                            unsupported("Expand requires deterministic Project/Filter consumers");
+                }
                 require(consumer->children().size() == 1, "Expand consumer has invalid unary arity");
                 consumer = consumer->children()[0];
             }

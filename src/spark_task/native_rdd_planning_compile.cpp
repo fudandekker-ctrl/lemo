@@ -367,6 +367,39 @@ NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchPlannin
     return {std::move(checked),1,{{0,1}},std::move(layout)};
 }
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &rdd, const std::optional<Schema> &storage_schema) {
+    const auto aggregate = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(rdd.self());
+    if (aggregate && aggregate->phase_binding()->phase() == c::AggregateMode::Partial &&
+            native_expand_input(*aggregate->parent())) {
+        auto producer = compile_native_rdd_region(*aggregate->parent());
+        NativeRDDRegionSelection selected{rdd.self(), {{rdd.region()->children().at(0), aggregate->parent(),
+            producer.output_layout->storage_schema()}}};
+        auto consumer = compile_native_rdd_region(selected, storage_schema);
+        NativeTaskRegion region;
+        std::vector<std::shared_ptr<const TaskComputationBase>> children;
+        uint32_t input_node = 1;
+        if (producer.computation->region()) {
+            region = *producer.computation->region();
+            require(region.outputs.size() == 1 && region.outputs[0].port == 0,
+                "Expand Partial requires one actual producer output");
+            input_node = region.outputs[0].node;
+            children = producer.computation->children();
+        } else {
+            const auto &input = producer.computation->fragment();
+            require(input.format_version == 82 && input.sources.size() == 1,
+                "Expand Partial lost its qualified generator input");
+            region.nodes.push_back({1, input, {{input.sources[0].port, 0, input.sources[0].port, {}}}});
+            children.push_back(producer.computation);
+        }
+        const auto &output = consumer.computation->fragment();
+        require(output.sources.size() == 1, "Expand Partial requires its complete immediate input");
+        const auto identity = uint32_t(region.nodes.size() + 1);
+        region.nodes.push_back({identity, output, {{output.sources[0].port, input_node, 0, {}}}});
+        region.outputs = {{0, identity}};
+        children.push_back(consumer.computation);
+        auto computation = make_native_region_base(std::move(region), producer.computation->fragment().sources,
+            std::move(children));
+        return {std::move(computation), producer.source_port, std::move(producer.ports), std::move(consumer.output_layout)};
+    }
     if (const auto expand = native_expand_input(rdd); expand && expand != rdd.self()) {
         auto cutoff = rdd.region();
         auto current = rdd.self();
