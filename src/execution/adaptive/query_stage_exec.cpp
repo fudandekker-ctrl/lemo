@@ -29,11 +29,22 @@ QueryStageExec::GCBase QueryStageExec::prepare_stage(PlanningOwnerAccess &access
     auto stored_publication = access.member(publication);
     return {LeafExecNode::prepare_base(access), StageFields{id, stored_plan, std::move(name), stored_outcome, stored_publication}};
 }
+QueryStageExec::GCBase QueryStageExec::prepare_handler_stage(PlanningOwnerAccess &access,
+        int32_t id, Ptr plan, std::string class_name) {
+    if (!plan) throw std::invalid_argument("QueryStageExec requires its retained physical plan");
+    auto publication = MaterializationPublication::create(access);
+    return {LeafExecNode::prepare_base(access), StageFields{id, access.member(plan),
+        std::move(class_name) + "-" + std::to_string(id), cppgc::Member<const MaterializationOutcome>{}, access.member(publication)}};
+}
 QueryStageExec::MaterializationFuture QueryStageExec::materialize() const {
     // No once flag and no result/error publication here. The source concrete
     // Exchange owns job submission; the AQE event owner publishes completion.
     auto future = do_materialize();
-    if (!future.valid() || future.outcome() != outcome()) throw std::logic_error("QueryStageExec materialization returned a foreign outcome");
+    if (!future.valid()) throw std::logic_error("QueryStageExec materialization returned an empty future");
+    auto access = catalyst::CurrentAccess::get();
+    (void)access.member(future.outcome()); // Handler futures must belong to this owner.
+    const auto fixed = outcome();
+    if (fixed && future.outcome() != fixed) throw std::logic_error("QueryStageExec materialization returned a foreign outcome");
     return future;
 }
 std::optional<catalyst::Statistics> QueryStageExec::compute_stats() const {

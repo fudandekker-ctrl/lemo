@@ -16,6 +16,7 @@ class MaterializationOutcome;
 class MaterializationProducerGuard;
 class MaterializationHandle;
 class QueryStageExec;
+class ResultQueryStageSubmission;
 class ShuffleQueryStageCompletion;
 
 // Native wake-up only. The source factory issues this state; neither a result,
@@ -144,6 +145,8 @@ public:
     NativeMaterializationResult get_ready() const;
     NativeMaterializationResult get() const;
 private:
+    friend class ResultQueryStageSubmission;
+    MaterializationFuture owner_future(PlanningOwnerAccess &) const;
     explicit MaterializationHandle(std::shared_ptr<Envelope> value) : envelope_(std::move(value)) {}
     std::shared_ptr<Envelope> envelope_;
 };

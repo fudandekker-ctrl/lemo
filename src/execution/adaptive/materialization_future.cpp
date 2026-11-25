@@ -140,6 +140,10 @@ std::future_status MaterializationHandle::wait_for(std::chrono::nanoseconds dura
         throw std::logic_error("planning owner cannot wait for pending materialization");
     return envelope_->signal.wait_for(duration);
 }
+MaterializationFuture MaterializationHandle::owner_future(PlanningOwnerAccess &access) const {
+    if (!envelope_) throw std::logic_error("empty external materialization handle");
+    return MaterializationFuture(access.borrow(envelope_->root));
+}
 NativeMaterializationResult MaterializationHandle::get_ready() const {
     if (!envelope_) throw std::logic_error("empty external materialization handle");
     const auto envelope = envelope_;

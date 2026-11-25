@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/execution/adaptive/query_stage_exec.hpp"
 #include "cspark/execution/adaptive/broadcast_query_stage_exec.hpp"
+#include "cspark/execution/adaptive/result_query_stage_exec.hpp"
 #include "cspark/execution/adaptive/logical_query_stage.hpp"
 #include "cspark/execution/adaptive/logical_query_stage_strategy.hpp"
 #include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
@@ -140,6 +141,99 @@ protected:
 private:
     c::PlanningFields<StoredAttributes,StoredChildren,bool,bool> fields_;
 };
+class ResultHandlerState final : public e::PlanningHeapObject {
+    using GCArgs = std::tuple<cppgc::Member<const e::SparkPlan>,
+        std::vector<cppgc::Member<const aq::MaterializationOutcome>>>;
+    friend struct c::NodeFactory<ResultHandlerState>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, PP plan,
+            std::vector<aq::MaterializationOutcome::Ptr> outcomes) {
+        std::vector<cppgc::Member<const aq::MaterializationOutcome>> stored;
+        for (const auto &outcome : outcomes) stored.push_back(access.member(outcome));
+        return {access.member(plan), std::move(stored)};
+    }
+public:
+    ResultHandlerState(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), fields_(std::move(args)) {}
+    ~ResultHandlerState() override { ++destroyed; }
+    aq::MaterializationFuture invoke(PP plan) const {
+        auto access = e::CurrentAccess::get();
+        check(plan == access.local(fields_.get<0>()), "resultHandler receives the actual retained plan");
+        const auto index = calls++ % fields_.get<1>().size();
+        return aq::MaterializationFuture(access.local(fields_.get<1>().at(index)));
+    }
+    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
+    mutable size_t calls = 0;
+    inline static std::atomic<size_t> destroyed{0};
+private:
+    c::PlanningFields<cppgc::Member<const e::SparkPlan>,
+        std::vector<cppgc::Member<const aq::MaterializationOutcome>>> fields_;
+};
+void result_handler_stage() {
+    e::PlanningHeapHost host;
+    const auto destroyed = ResultHandlerState::destroyed.load();
+    e::PlanningRoot<const aq::ResultQueryStageExec> root;
+    aq::ResultQueryStageSubmission first, second, failure_submission;
+    aq::MaterializationProducerGuard first_producer, second_producer;
+    const auto expected_error = std::make_exception_ptr(Error("actual resultHandler failure"));
+    uint64_t failure_identity = 0;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        const auto plan = make<Input>(e::SparkPlan::Attributes{});
+        auto a = aq::MaterializationOutcome::from_signal(access, aq::NativeMaterializationSignal::create(), close_failure(access));
+        auto b = aq::MaterializationOutcome::from_signal(access, aq::NativeMaterializationSignal::create(), close_failure(access));
+        first_producer = aq::MaterializationProducerGuard::create(access, a);
+        second_producer = aq::MaterializationProducerGuard::create(access, b);
+        auto state = make<ResultHandlerState>(plan, std::vector<aq::MaterializationOutcome::Ptr>{a, b});
+        auto handler = aq::ResultQueryStageExec::Handler::make(access, std::tuple{state},
+            [](e::PlanningOwnerAccess &, const std::tuple<e::PlanningBorrow<const ResultHandlerState>> &captured, PP actual) {
+                return std::get<0>(captured)->invoke(actual);
+            });
+        rejects([&] { (void)make<aq::ResultQueryStageExec>(81, plan, aq::ResultQueryStageExec::Handler{}); });
+        auto stage = make<aq::ResultQueryStageExec>(81, plan, handler);
+        auto other_handler = aq::ResultQueryStageExec::Handler::make(access, std::tuple{state},
+            [](e::PlanningOwnerAccess &, const std::tuple<e::PlanningBorrow<const ResultHandlerState>> &captured, PP actual) {
+                return std::get<0>(captured)->invoke(actual);
+            });
+        auto other_stage = make<aq::ResultQueryStageExec>(81, plan, other_handler);
+        check(!stage->fast_equals(*other_stage), "Result stage identity retains its actual handler object");
+        check(!stage->outcome() && !stage->is_materialized() && !stage->compute_stats(), "Result stage has no invented fixed outcome or initial publication");
+        first = aq::ResultQueryStageSubmission::start(access, stage);
+        second = aq::ResultQueryStageSubmission::start(access, stage);
+        check(state->calls == 2 && !first.future().ready() && !second.future().ready(), "each materialization delegates to handler without a Stage once flag");
+        rejects([&] { first.publish(); });
+        auto clone = cast<aq::ResultQueryStageExec>(stage->clone());
+        check(clone && clone->id() == 81 && clone->plan() == plan && !clone->is_materialized(), "Result clone retains handler/actual plan and resets publication");
+        (void)clone->materialize();
+        failure_submission = aq::ResultQueryStageSubmission::start(access, clone);
+        check(state->calls == 4, "copy and explicit submissions never cache away handler calls");
+        root = access.export_root(stage);
+        auto failure = c::PlanningFailure::capture(access, expected_error);
+        failure_identity = failure->identity();
+        second_producer.failure(c::PlanningFailure::export_handle(access, failure));
+    });
+    host.collect();
+    check(!first.future().ready() && second.future().ready(), "distinct handler Futures keep independent readiness across frames and GC");
+    first_producer.success(native(TestValue{101}));
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        check(!access.borrow(root)->is_materialized(), "handler readiness does not publish Result stage");
+    });
+    first.publish(); first.publish();
+    rejects([&] { second.publish(); });
+    failure_submission.publish(); failure_submission.publish();
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        const auto stage = access.borrow(root);
+        check(stage->is_materialized() && !stage->has_failed() && stage->compute_stats()->is_runtime,
+            "actual submission event publishes Result stage with source DUMMY runtime stats");
+    });
+    std::exception_ptr actual_error;
+    try { (void)failure_submission.future().get(); } catch (...) { actual_error = std::current_exception(); }
+    check(actual_error == expected_error && failure_identity != 0, "Result submission retains the exact handler error across publication and GC");
+    check(first.future().get().get<TestValue>().value == 101, "Result submission carries actual handler value");
+    root = {}; first = {}; second = {}; failure_submission = {};
+    first_producer.close(); second_producer.close();
+    host.collect();
+    check(ResultHandlerState::destroyed.load() == destroyed + 1, "last explicit submission roots release the traced handler capture graph");
+    host.close();
+}
 class Stage final : public aq::ExchangeQueryStageExec {
     struct GCArgs { GCBase base; std::tuple<c::StatisticsStored> fields; };
     struct Prepared { GCArgs args; };
@@ -670,6 +764,6 @@ int main() {
         cspark::execution::PlanningHeapHost host;
         host.invoke([](cspark::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::logical_stats();});
         host.collect();host.close();
-        stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
+        stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

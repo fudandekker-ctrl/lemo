@@ -35,6 +35,7 @@ public:
     bool is_materialized() const { return publication()->has_result(); }
     catalyst::PlanningFailure::Ptr error() const { return publication()->failure(); }
     bool has_failed() const { return publication()->has_failed(); }
+    // Fixed submission for Exchange stages; handler-based Result stages have no fixed outcome.
     MaterializationOutcome::Ptr outcome() const { return catalyst::CurrentAccess::get().local(fields_.get<3>()); }
     Attributes output() const override { return plan()->output(); }
     catalyst::PartitioningPtr output_partitioning() const override { return plan()->output_partitioning(); }
@@ -52,6 +53,7 @@ protected:
         cppgc::Member<const MaterializationOutcome>, cppgc::Member<const MaterializationPublication>>;
     struct GCBase { LeafExecNode::GCBase base; StageFields fields; };
     static GCBase prepare_stage(PlanningOwnerAccess &, int32_t, Ptr, std::string, MaterializationOutcome::Ptr, MaterializationPublication::Ptr = {});
+    static GCBase prepare_handler_stage(PlanningOwnerAccess &, int32_t, Ptr, std::string);
     QueryStageExec(PlanningOwnerAccess &access, GCBase &&base) noexcept
         : LeafExecNode(access, std::move(base.base)), fields_(std::move(base.fields)) {}
     virtual MaterializationFuture do_materialize() const = 0;
@@ -71,6 +73,7 @@ private:
     friend class AdaptiveSparkPlanExec;
     friend class ShuffleQueryStageCompletion;
     friend class BroadcastQueryStageCompletion;
+    friend class ResultQueryStageSubmission;
     catalyst::PlanningFields<int32_t, cppgc::Member<const SparkPlan>, std::string,
         cppgc::Member<const MaterializationOutcome>, cppgc::Member<const MaterializationPublication>> fields_;
 };
