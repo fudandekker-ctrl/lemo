@@ -30,6 +30,10 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
                 std::optional<CommitContext> context = {});
     ~SqliteStore() override;
     std::function<void(bool)> publication_observer; // false: before CAS, true: durable publication
+    // The service owner bootstraps/migrates once before admitting requests.
+    iceberg::Status InitializeSchema();
+    // Upstream SqlCatalog::Make also calls this: connection setup/readiness
+    // checks only, without a write transaction or legacy-data migration.
     iceberg::Status Initialize() override;
     iceberg::Result<std::vector<std::string>> ListNamespaceNames() override;
     iceberg::Result<std::vector<iceberg::sql::NamespaceProperty>>
@@ -176,6 +180,7 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     std::string catalog_;
     std::optional<CommitContext> context_;
     std::recursive_mutex mutex_;
+    bool initialized_ = false;
     bool transaction_ = false;
     iceberg::Status exec(const char *);
     iceberg::Status mutate(const std::function<iceberg::Status()> &);

@@ -51,6 +51,7 @@ MetadataNamespace InternalIcebergProvider::database(const std::string &name, con
 std::shared_ptr<SqliteStore> InternalIcebergProvider::store(const MetadataTable &t) const {
     auto value = std::make_shared<SqliteStore>(root_ / "catalog.db", manager_.get(t.catalog).id);
     auto status = value->Initialize();
+    if (status) status = value->enable_query_only();
     if (!status) throw MetadataError(MetadataErrorCode::IO, status.error().message);
     return value;
 }

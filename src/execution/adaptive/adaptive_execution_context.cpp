@@ -1,4 +1,5 @@
 #include "lemo/execution/adaptive/adaptive_execution_context.hpp"
+#include <algorithm>
 
 namespace lemo::execution::adaptive {
 namespace {
@@ -57,6 +58,15 @@ PlanningBorrow<const ExchangeQueryStageExec> AdaptiveExecutionContext::cache_sta
 bool AdaptiveExecutionContext::record_shuffle_id(int32_t id) const {
     (void)local_self<AdaptiveExecutionContext>();
     return fields_.get<4>().insert(id).second;
+}
+void AdaptiveExecutionContext::evict_stage(MaterializationOutcome::Ptr outcome) const {
+    auto access = catalyst::CurrentAccess::get();
+    if (!outcome) throw std::invalid_argument("AQE eviction requires an actual invalidated outcome");
+    (void)access.member(outcome);
+    auto &cache = fields_.get<3>();
+    cache.erase(std::remove_if(cache.begin(), cache.end(), [&](const auto &entry) {
+        return access.local(entry.second)->outcome() == outcome;
+    }), cache.end());
 }
 bool AdaptiveExecutionContext::contains_shuffle_id(int32_t id) const {
     (void)local_self<AdaptiveExecutionContext>();

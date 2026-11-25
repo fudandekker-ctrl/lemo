@@ -42,86 +42,71 @@ template<class T, class Node> bool exact(const Node &node) { return typeid(node)
 [[noreturn]] void unsupported(const char *feature) { throw c::UnsupportedAnalysisPath(feature); }
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
 void check_union(const c::Union &node) {
-    if (node.by_name() || node.allow_missing_col() || node.children().size()<2 || node.is_streaming())
+    if (node.by_name() || node.allow_missing_col() || node.children().size() < 2 ||
+            node.children().size() > 128 || node.is_streaming())
         unsupported("native read Union requires ordinary positional batch branches");
-    const auto first=node.children().front()->output();
-    require(!first.empty(),"native read Union requires nonzero business output");
-    std::vector<bool> nullable(first.size(),false);
-    for (const auto &child:node.children()) {
-        auto leaf=child;
-        while (exact<c::Project>(*leaf) || exact<c::Filter>(*leaf) || exact<c::SubqueryAlias>(*leaf)) {
-            for(const auto &expression:leaf->expressions())
-                if(!expression || !expression->deterministic())
+    const auto first = node.children().front()->output();
+    require(first.size() <= 10000, "native read Union exceeds the business output capacity");
+    std::vector<bool> nullable(first.size(), false);
+    for (const auto &child : node.children()) {
+        // P/F retain their row-local evaluation qualification, but the node
+        // beneath them may be any independently supported complete producer.
+        // The ordinary recursive visitor checks that producer's own contract.
+        auto input = child;
+        while (exact<c::Project>(*input) || exact<c::Filter>(*input) || exact<c::SubqueryAlias>(*input)) {
+            for (const auto &expression : input->expressions())
+                if (!expression || !expression->deterministic())
                     unsupported("native read Union requires deterministic Project/Filter branches");
-            require(leaf->children().size()==1,"native read Union branch has invalid unary arity");
-            leaf=leaf->children()[0];
+            require(input->children().size() == 1, "native read Union branch has invalid unary arity");
+            input = input->children()[0];
         }
-        if (const auto aggregate = c::CurrentAccess::get().cast<const c::Aggregate>(leaf)) {
-            require(aggregate->grouping_expressions().size() <= 1, "native Union COUNT supports global or single-key groups");
-            size_t counts = 0;
-            for (const auto &expression : aggregate->aggregate_expressions()) expression->foreach([&](const Expr &value) {
-                if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
-                    require(!call->is_distinct() && !call->filter() &&
-                        native_count_role(*call->aggregate_function()) != NativeCountRole::None,
-                        "native Union aggregate branches require ordinary COUNT");
-                    ++counts;
-                }
-            });
-            require(counts > 0, "native Union aggregate branches require COUNT results");
-            leaf = aggregate->child();
-            while (exact<c::Project>(*leaf) || exact<c::Filter>(*leaf) || exact<c::SubqueryAlias>(*leaf)) {
-                for (const auto &expression : leaf->expressions())
-                    require(expression && expression->deterministic(), "native Union COUNT requires deterministic input");
-                require(leaf->children().size() == 1, "native Union COUNT input arity");
-                leaf = leaf->children()[0];
-            }
-        }
-        if (!(exact<c::DataSourceV2Relation>(*leaf) || exact<c::DataSourceV2ScanRelation>(*leaf)))
-            unsupported("native read Union requires fixed-source P/F or ordinary COUNT branches");
-        const auto fields=child->output();
-        require(fields.size()==first.size(),"native read Union branch output widths differ");
-        for(size_t i=0;i<fields.size();++i) {
+        const auto fields = child->output();
+        require(fields.size() == first.size(), "native read Union branch output widths differ");
+        for (size_t i = 0; i < fields.size(); ++i) {
             require(fields[i] && first[i] && exact<c::AttributeReference>(*fields[i]) && fields[i]->resolved() &&
-                fields[i]->data_type().EqualsIncludingCollation(first[i]->data_type()),
-                "native read Union requires aligned actual attribute types by position");
-            nullable[i]=nullable[i] || fields[i]->nullable();
+                fields[i]->data_type().EqualsIncludingCollation(first[i]->data_type()) &&
+                c::same_type_annotations(fields[i]->type_annotations(), first[i]->type_annotations()),
+                "native read Union requires aligned actual attribute types/annotations by position");
+            nullable[i] = nullable[i] || fields[i]->nullable();
         }
     }
-    const auto output=node.output();
-    require(output.size()==first.size(),"native read Union output width differs from first branch");
-    for(size_t i=0;i<output.size();++i)
-        require(output[i]->expr_id()==first[i]->expr_id() && output[i]->name()==first[i]->name() &&
-            output[i]->metadata()==first[i]->metadata() && output[i]->qualifier()==first[i]->qualifier() &&
-            output[i]->data_type().EqualsIncludingCollation(first[i]->data_type()) && output[i]->nullable()==nullable[i],
+    const auto output = node.output();
+    require(output.size() == first.size(), "native read Union output width differs from first branch");
+    for (size_t i = 0; i < output.size(); ++i)
+        require(output[i] && output[i]->fast_equals(*first[i]->with_nullability(nullable[i])),
             "native read Union output lost first occurrence identity or merged nullability");
-    // Original Union::merge_child_outputs owns nested annotation merging. No
-    // global ExprId uniqueness or branch deduplication is inferred here.
+    // Positional outputs are a local contract; no global ExprId uniqueness,
+    // branch deduplication or Scan/P/F/COUNT whole-query shape is inferred.
 }
-void check_coalesce(const c::Repartition &node, const LP &root) {
-    if (node.num_partitions() <= 0 || node.output().empty() || node.is_streaming())
-        unsupported("native read Coalesce requires its nonempty positive-count batch domain");
-    auto consumer = root;
-    while ((consumer ? &*consumer : nullptr) != &node) {
-        if (!(exact<c::Project>(*consumer) || exact<c::Filter>(*consumer)))
-            unsupported("native read Coalesce consumers require an actual Project/Filter root chain");
-        for (const auto &expression : consumer->expressions())
-            if (!expression || !expression->deterministic())
-                unsupported("native read Coalesce requires deterministic Project/Filter consumers");
-        require(consumer->children().size() == 1, "native read Coalesce consumer has invalid unary arity");
-        consumer = consumer->children()[0];
-    }
-    auto leaf = node.child();
-    while (exact<c::Project>(*leaf) || exact<c::Filter>(*leaf) || exact<c::SubqueryAlias>(*leaf)) {
-        for (const auto &expression : leaf->expressions())
+void check_coalesce(const c::Repartition &node) {
+    if (node.num_partitions() <= 0 || node.is_streaming())
+        unsupported("native read Coalesce requires its positive-count batch domain");
+    auto input = node.child();
+    while (exact<c::Project>(*input) || exact<c::Filter>(*input) || exact<c::SubqueryAlias>(*input)) {
+        for (const auto &expression : input->expressions())
             if (!expression || !expression->deterministic())
                 unsupported("native read Coalesce requires deterministic Project/Filter input");
-        require(leaf->children().size() == 1, "native read Coalesce input has invalid unary arity");
-        leaf = leaf->children()[0];
+        require(input->children().size() == 1, "native read Coalesce input has invalid unary arity");
+        input = input->children()[0];
     }
-    if (!(exact<c::DataSourceV2Relation>(*leaf) || exact<c::DataSourceV2ScanRelation>(*leaf)))
-        unsupported("native read Coalesce requires actual fixed-source Project/Filter input");
-    // Partition counts, preferred locations and group ownership are facts of
-    // the actual RDD. Never infer them from logical statistics or requested count.
+    // Recursive node admission owns the child algorithm. Actual RDD groups,
+    // preferred locations and complete row layouts are proved by the backend,
+    // including zero parents and the Coalesce(1) empty partition guarantee.
+}
+void check_composition_consumer(const LP &node) {
+    if (!(exact<c::Project>(*node) || exact<c::Filter>(*node))) return;
+    auto input = node->children()[0];
+    while (exact<c::Project>(*input) || exact<c::Filter>(*input) || exact<c::SubqueryAlias>(*input)) {
+        require(input->children().size() == 1, "native read row-local consumer has invalid unary arity");
+        input = input->children()[0];
+    }
+    const auto coalesce = c::CurrentAccess::get().cast<const c::Repartition>(input);
+    const bool union_input = exact<c::Union>(*input);
+    if (!union_input && (!coalesce || coalesce->shuffle())) return;
+    for (const auto &expression : node->expressions())
+        if (!expression || !expression->deterministic())
+            unsupported(union_input ? "native read Union requires deterministic Project/Filter consumers" :
+                "native read Coalesce requires deterministic Project/Filter consumers");
 }
 void check_attribute(const c::AttributeReference &attribute, const Attributes &visible) {
     bool found = false;
@@ -346,6 +331,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
     std::function<void(const LP &)> visit;
     visit = [&](const LP &node) {
         require(bool(node), "null native read analysis node");
+        check_composition_consumer(node);
         if (const auto expand = c::CurrentAccess::get().cast<const c::Expand>(node)) {
             if (expand->output().empty() || expand->projections().empty())
                 unsupported("native read Expand requires nonzero generated output");
@@ -461,7 +447,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
         if (!(exact<c::Project>(*node) || exact<c::Filter>(*node) || exact<c::SubqueryAlias>(*node) || exact<c::Sort>(*node) || exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node) || exact<c::Aggregate>(*node) || exact<c::Repartition>(*node) || exact<c::RepartitionByExpression>(*node) || exact<c::Join>(*node)))
             unsupported("native read analysis logical node family is not yet supported");
         if (const auto repartition = c::CurrentAccess::get().cast<const c::Repartition>(node)) {
-            if (!repartition->shuffle()) check_coalesce(*repartition, plan);
+            if (!repartition->shuffle()) check_coalesce(*repartition);
             else if (repartition->num_partitions() != 1)
                 unsupported("native read Shuffle only supports Repartition(1, shuffle=true)");
         }
@@ -502,9 +488,21 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                     ++calls; if (call->is_distinct()) ++distinct_calls;
                 }
             });
-            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && calls == 1 &&
-                aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + 1,
-                "native DISTINCT requires one COUNT result and at most one grouping key");
+            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && (calls == 1 || (calls == 2 && aggregate->grouping_expressions().size() == 1)) &&
+                aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + calls,
+                "native DISTINCT requires one DISTINCT COUNT and optionally one ordinary COUNT with one grouping key");
+            if (distinct_calls && calls == 2) for (const auto &result : aggregate->aggregate_expressions())
+                result->foreach([&](const Expr &value) {
+                    if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
+                        const auto function = c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(call->aggregate_function());
+                        require(function && !call->filter() && native_count_role(*function) != NativeCountRole::None,
+                            "mixed DISTINCT supports only one ordinary native COUNT without FILTER");
+                        for (const auto &arg : function->children())
+                            require(exact<c::AttributeReference>(*arg) && !arg->type_annotations() && !arg->data_type().HasAlias() &&
+                                (arg->data_type() == duckdb::LogicalType::INTEGER || arg->data_type() == duckdb::LogicalType::BIGINT),
+                                "mixed COUNT arguments require INTEGER/BIGINT columns");
+                    }
+                });
             if (distinct_calls) for (const auto &group : aggregate->grouping_expressions())
                 require(exact<c::AttributeReference>(*group) && !group->type_annotations() && !group->data_type().HasAlias() &&
                     (group->data_type() == duckdb::LogicalType::INTEGER || group->data_type() == duckdb::LogicalType::BIGINT),

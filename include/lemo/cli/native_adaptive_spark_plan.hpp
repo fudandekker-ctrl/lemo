@@ -1,0 +1,76 @@
+#pragma once
+#include "lemo/cli/native_source_aqe_observer.hpp"
+#include "lemo/cli/native_rdd_execution.hpp"
+#include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
+
+namespace lemo {
+// Managed, owner-local collaborators. Implementations must retain graph edges
+// as Members, not native callbacks/Roots. These are execution adaptations, not
+// replacements for Spark's default planning, cost or optimizer rule groups.
+class NativeAdaptivePlanServices : public execution::PlanningHeapObject {
+public:
+    using Ptr = execution::PlanningBorrow<const NativeAdaptivePlanServices>;
+    using Rules = std::vector<execution::PlanningBorrow<const catalyst::Rule<execution::SparkPlan>>>;
+    virtual Rules preprocessing_rules(execution::adaptive::AdaptiveExecutionContext::Ptr) const = 0;
+    virtual execution::SparkPlan::Ptr post_stage_creation(execution::SparkPlan::Ptr, bool outputs_columnar) const = 0;
+    struct BroadcastRuntime {
+        execution::adaptive::NativeBroadcastRuntime runtime;
+        execution::adaptive::MaterializationOutcome::Ptr outcome;
+    };
+    virtual BroadcastRuntime broadcast_runtime(execution::PlanningBorrow<const execution::exchange::BroadcastExchangeLike>) const = 0;
+    virtual void register_non_shuffle_submission(execution::adaptive::StageMaterializationSubmission::Ptr) const = 0;
+protected:
+    explicit NativeAdaptivePlanServices(execution::PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+};
+
+// Concrete source controller. Only runtime and non-JVM execution adaptation
+// differ from AdaptiveSparkPlanExec; stage creation/reuse, source rules, cost
+// adoption and queue publication use the inherited implementation.
+class NativeAdaptiveSparkPlanExec final : public execution::adaptive::AdaptiveSparkPlanExec {
+    struct GCArgs {
+        BaseGCArgs base;
+        std::tuple<cppgc::Member<const NativeSourceShuffleStageRegistry>, cppgc::Member<const NativeAdaptivePlanServices>> fields;
+    };
+    friend struct catalyst::NodeFactory<NativeAdaptiveSparkPlanExec>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr,
+        execution::adaptive::AdaptiveExecutionContext::Ptr, execution::adaptive::QueryStageIdGenerator::Ptr,
+        NativeSourceShuffleStageRegistry::Ptr, NativeAdaptivePlanServices::Ptr, bool, bool);
+public:
+    using NativePtr = execution::PlanningBorrow<const NativeAdaptiveSparkPlanExec>;
+    static NativePtr create(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr,
+        execution::adaptive::AdaptiveExecutionContext::Ptr, execution::adaptive::QueryStageIdGenerator::Ptr,
+        NativeSourceShuffleStageRegistry::Ptr, NativeAdaptivePlanServices::Ptr,
+        bool supports_columnar = false, bool is_subquery = false);
+    NativeAdaptiveSparkPlanExec(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : AdaptiveSparkPlanExec(access, std::move(args.base)), native_fields_(std::move(args.fields)) {}
+    NativeSourceShuffleStageRegistry::Ptr registry() const;
+    // Invoke after the native observer revoked the exact selected generation,
+    // before that generation's replacement completion can arrive. No Attempt
+    // or native DAG is created here; the existing runtime owns recomputation.
+    ActionProgress recover_invalidated_shuffles() const;
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return input_plan()->as_code(); }
+    JsonFields json_fields() const override { return {}; }
+    void Trace(cppgc::Visitor *) const override;
+protected:
+    PhysicalRules preprocessing_rules() const override;
+    execution::SparkPlan::Ptr apply_post_stage_creation_rules(execution::SparkPlan::Ptr, bool) const override;
+    ShuffleStageRuntime shuffle_stage_runtime(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const override;
+    BroadcastStageRuntime broadcast_stage_runtime(execution::PlanningBorrow<const execution::exchange::BroadcastExchangeLike>) const override;
+    void on_stage_submitted(execution::adaptive::StageMaterializationSubmission::Ptr) const override;
+    execution::PlanningBorrow<const execution::adaptive::AdaptiveSparkPlanExec> copy_with_input_plan(execution::SparkPlan::Ptr) const override;
+    Ptr copy_with_children(Children) const override;
+    Ptr copy_with_expressions(Expressions) const override;
+    execution::PlanningRDD::Ptr do_execute() const override;
+private:
+    NativeAdaptivePlanServices::Ptr services() const;
+    catalyst::PlanningFields<cppgc::Member<const NativeSourceShuffleStageRegistry>, cppgc::Member<const NativeAdaptivePlanServices>> native_fields_;
+};
+// Per native execution: verify the original lowering, issue a fresh registry
+// and reuse the actual Result controller's Stage-ID domain. Caller exports a
+// Root before leaving this owner frame and supplies the external action driver.
+NativeAdaptiveSparkPlanExec::NativePtr make_native_adaptive_spark_plan(
+    execution::PlanningOwnerAccess &, const NativeRDDExecution &, execution::SparkPlan::Ptr,
+    execution::adaptive::AdaptiveExecutionContext::Ptr, std::shared_ptr<const ExecutionPlanSnapshot>,
+    const NativeAQEControllerContext &, std::vector<NativeShuffleQueryStageBinding>, NativeAdaptivePlanServices::Ptr);
+} // namespace lemo

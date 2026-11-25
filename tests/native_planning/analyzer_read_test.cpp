@@ -283,19 +283,21 @@ void coalesce_profile(d::Connection &connection) {
             planning_node<c::Alias>(planning_node<c::IsNull>(filtered->output()[1]), "computed"),
             planning_node<c::Alias>(filtered->output()[0], "key")}, filtered);
         validate_native_analyzer_read_plan(connection, chain);
-        for (const auto &outside : std::vector<LP>{
-                planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(c::Rand::from_seed(1), "random")}, plan),
-                c::Limit::apply(planning_node<c::Literal>(d::Value::INTEGER(1)), plan),
-                planning_node<c::Repartition>(1, false, plan)})
-            rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection, outside); });
+        rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection,
+            planning_node<c::Project>(c::Project::ProjectList{
+                planning_node<c::Alias>(c::Rand::from_seed(1), "random")}, plan)); });
+        validate_native_analyzer_read_plan(connection,
+            c::Limit::apply(planning_node<c::Literal>(d::Value::INTEGER(1)), plan));
+        validate_native_analyzer_read_plan(connection, planning_node<c::Repartition>(1, false, plan));
     }
     const auto random = planning_node<c::Project>(c::Project::ProjectList{
         planning_node<c::Alias>(c::Rand::from_seed(0), "random")}, input);
     const auto limit = c::Limit::apply(planning_node<c::Literal>(d::Value::INTEGER(2)), input);
-    for (const auto &outside : std::vector<LP>{random, limit, planning_node<c::OneRowRelation>(),
+    rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection,
+        planning_node<c::Repartition>(2, false, random)); });
+    for (const auto &producer : std::vector<LP>{limit, planning_node<c::OneRowRelation>(),
             planning_node<c::Repartition>(1, true, input)})
-        rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection,
-            planning_node<c::Repartition>(2, false, outside)); });
+        validate_native_analyzer_read_plan(connection, planning_node<c::Repartition>(2, false, producer));
 }
 void union_profile(d::Connection &connection) {
     const auto first=read_query(connection),second=read_query(connection);
@@ -310,9 +312,10 @@ void union_profile(d::Connection &connection) {
     for(const auto &outside:std::vector<LP>{
             planning_node<c::Union>(c::LogicalPlan::Children{first,second},true,false),
             planning_node<c::Union>(c::LogicalPlan::Children{first,second},true,true),
-            planning_node<c::Union>(c::LogicalPlan::Children{first}),
-            planning_node<c::Union>(c::LogicalPlan::Children{first,planning_node<c::OneRowRelation>()})})
+            planning_node<c::Union>(c::LogicalPlan::Children{first})})
         rejects<c::UnsupportedAnalysisPath>([&]{validate_native_analyzer_read_plan(connection,outside);});
+    rejects<std::invalid_argument>([&]{validate_native_analyzer_read_plan(connection,
+        planning_node<c::Union>(c::LogicalPlan::Children{first,planning_node<c::OneRowRelation>()}));});
     const auto random=planning_node<c::Project>(c::Project::ProjectList{
         planning_node<c::Alias>(c::Rand::from_seed(0),"random")},first);
     try { validate_native_analyzer_read_plan(connection,planning_node<c::Union>(c::LogicalPlan::Children{random,random}));

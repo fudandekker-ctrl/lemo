@@ -2,6 +2,7 @@
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/limit.hpp"
+#include "lemo/execution/sort_exec.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -413,10 +414,55 @@ void exercise(const TableDefinition &multiple,TableDefinition single,const Table
         auto ambiguous_filter_node=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(nullable_common[1]),nullable_union->region());
         check(!ambiguous_filter_node->output()[0]->nullable() && !ambiguous_filter_node->output()[1]->nullable(),
             "Union refinement fixture did not expose source ExprId-based metadata strengthening");
-        auto ambiguous_filter=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(ambiguous_filter_node,nullable_union));
-        rejects([&]{native_union_input(*ambiguous_filter);},"duplicate-ExprId nullable refinement");
-        rejects([&]{compile_native_rdd_region(consumer_selection(ambiguous_filter,nullable_union));},
+        rejects([&]{backend->filter(ambiguous_filter_node,nullable_union);},
             "duplicate-ExprId nullable refinement");
+        // A grouping cutoff preserves both independent common slots. It must
+        // not hide the same unproved cross-slot NULL fact from the shared
+        // narrow input qualification.
+        auto grouped_node=test::native_rdd::make<e::CoalesceExec>(1,nullable_union->region());
+        auto grouped=test::native_rdd::cast<NativeCoalescedPlanningRDD>(backend->coalesce(grouped_node,nullable_union));
+        auto grouped_bad_filter=test::native_rdd::make<e::FilterExec>(
+            test::native_rdd::make<c::IsNotNull>(grouped->region()->output()[1]),grouped->region());
+        rejects([&]{backend->filter(grouped_bad_filter,grouped);},"duplicate-ExprId nullable refinement");
+        auto grouped_no_refinement_node=test::native_rdd::make<e::FilterExec>(
+            test::native_rdd::make<c::IsNull>(grouped->region()->output()[1]),grouped->region());
+        auto grouped_no_refinement=test::native_rdd::cast<NativeNarrowPlanningRDD>(
+            backend->filter(grouped_no_refinement_node,grouped));
+        check(grouped_no_refinement->get_num_partitions()==1 && grouped_no_refinement->region()->output()[1]->nullable(),
+            "grouped duplicate slots without NULL refinement lost their legal narrow input");
+        (void)compile_native_rdd_region(NativeRDDRegionSelection{grouped_no_refinement,{{
+            grouped_no_refinement->region()->children()[0],grouped,native_rdd_task_output_schema(*grouped)}}});
+
+        // Direct repeated references bind one actual input ordinal. Their
+        // equality remains provable across the ordinary position-preserving
+        // Filter/Sort/Limit/Coalesce chain, including detached physical clones.
+        auto equivalent_node=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+            null_output[0],null_output[0]},null_parent->region());
+        auto equivalent_parent=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->project(equivalent_node,null_parent));
+        check(equivalent_parent->region()->output()[0]->nullable() && equivalent_parent->region()->output()[1]->nullable(),
+            "same-input-slot fixture requires two nullable output occurrences");
+        auto direct_nonnull_node=test::native_rdd::make<e::FilterExec>(
+            test::native_rdd::make<c::IsNotNull>(equivalent_parent->region()->output()[1]),equivalent_parent->region());
+        auto direct_nonnull=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(direct_nonnull_node,equivalent_parent));
+        check(direct_nonnull && !direct_nonnull->region()->output()[0]->nullable() && !direct_nonnull->region()->output()[1]->nullable(),
+            "actual direct repeated-input projection lost its legal NULL refinement");
+        auto equivalent_filter_node=test::native_rdd::make<e::FilterExec>(c::Literal::true_literal(),equivalent_parent->region());
+        auto equivalent_filter=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->filter(equivalent_filter_node,equivalent_parent));
+        auto equivalent_sort_node=test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{
+            test::native_rdd::make<c::SortOrder>(equivalent_filter->region()->output()[0],c::SortDirection::ascending())},
+            false,equivalent_filter->region());
+        auto equivalent_sort=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->sort(equivalent_sort_node,equivalent_filter));
+        auto equivalent_limit_node=test::native_rdd::make<e::LocalLimitExec>(1,equivalent_sort->region());
+        auto equivalent_limit=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->limit(equivalent_limit_node,equivalent_sort));
+        auto equivalent_group_node=test::native_rdd::make<e::CoalesceExec>(1,equivalent_limit->region());
+        auto equivalent_group=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->coalesce(equivalent_group_node,equivalent_limit));
+        auto equivalent_nonnull_node=test::native_rdd::make<e::FilterExec>(
+            test::native_rdd::make<c::IsNotNull>(equivalent_group->region()->output()[1]),equivalent_group->region());
+        auto equivalent_nonnull=test::native_rdd::cast<NativeNarrowPlanningRDD>(
+            backend->filter(equivalent_nonnull_node,equivalent_group));
+        check(equivalent_nonnull && !equivalent_nonnull->region()->output()[0]->nullable() &&
+            !equivalent_nonnull->region()->output()[1]->nullable(),
+            "actual same-input-slot proof was lost across position-preserving narrow and grouping clones");
         auto no_refinement_node=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNull>(nullable_common[1]),nullable_union->region());
         auto no_refinement=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->filter(no_refinement_node,nullable_union));
         check(native_union_input(*no_refinement)==nullable_union && no_refinement->region()->output()[1]->nullable(),

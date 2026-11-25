@@ -1,5 +1,7 @@
 #include "lemo/cli/native_source_aqe_observer.hpp"
+#include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
+#include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
@@ -163,6 +165,14 @@ public:
         return materialize_new_stages(created);
     }
     void consume() const { (void)process_materialization_events({}); }
+    std::vector<a::StageMaterializationSubmission::Ptr> recover() const {
+        retire_shuffle_stages(e::CurrentAccess::get().local(registry_)->invalidated_stages());
+        return materialize_new_stages(create_non_result_query_stages(executed_plan()));
+    }
+    std::vector<a::StageMaterializationSubmission::Ptr> duplicate_submission() const {
+        auto stage = e::CurrentAccess::get().cast<const a::QueryStageExec>(executed_plan());
+        return materialize_new_stages({stage,false,{stage}});
+    }
     mutable int optimizer_calls = 0;
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
@@ -181,6 +191,18 @@ protected:
     e::PlanningRDD::Ptr do_execute() const override { throw std::logic_error("fixture controller does not execute rows"); }
 private:
     cppgc::Member<const NativeSourceShuffleStageRegistry> registry_;
+};
+// Factory contract fixture: missing production collaborators must propagate
+// their actual error, not install reduced rules or an empty candidate driver.
+class UnavailableServices final : public NativeAdaptivePlanServices {
+    using GCArgs = std::tuple<>; friend struct c::NodeFactory<UnavailableServices>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    UnavailableServices(e::PlanningOwnerAccess &access,GCArgs &&) noexcept : NativeAdaptivePlanServices(access) {}
+    Rules preprocessing_rules(a::AdaptiveExecutionContext::Ptr) const override { throw std::logic_error("fixture preprocessing unavailable"); }
+    e::SparkPlan::Ptr post_stage_creation(e::SparkPlan::Ptr,bool) const override { throw std::logic_error("fixture post-stage unavailable"); }
+    BroadcastRuntime broadcast_runtime(e::PlanningBorrow<const e::exchange::BroadcastExchangeLike>) const override { throw std::logic_error("fixture broadcast unavailable"); }
+    void register_non_shuffle_submission(a::StageMaterializationSubmission::Ptr) const override { throw std::logic_error("fixture Result unavailable"); }
 };
 struct Calls { int completed = 0, invalidated = 0, closed = 0, proposals = 0, outcomes = 0; };
 class Decision final : public AdaptiveMaterializationObserver {
@@ -217,7 +239,7 @@ void source_stage_observer_contract(const fs::path &root) {
     auto first = selected(1,0), second = selected(2,1);
     e::PlanningHeapHost host;
     e::PlanningRoot<const NativeSourceShuffleStageRegistry> registry;
-    e::PlanningRoot<const Controller> controller;
+    e::PlanningRoot<const Controller> controller,peer;
     e::PlanningRoot<const a::QueryStageIdGenerator> ids;
     e::PlanningRoot<const a::ShuffleQueryStageExec> stage,old_stage;
     e::PlanningRoot<const e::exchange::ShuffleExchangeExec> exchange;
@@ -241,6 +263,15 @@ void source_stage_observer_contract(const fs::path &root) {
         ids = access.export_root(make<a::QueryStageIdGenerator>());
         start(access);
         require(access.borrow(ids)->current_id()==1,"only controller allocates Stage IDs");
+        auto actual = NativeAdaptiveSparkPlanExec::create(access,shuffle,access.borrow(controller)->context(),access.borrow(ids),
+            access.borrow(registry),make<UnavailableServices>());
+        auto copied = access.cast<const NativeAdaptiveSparkPlanExec>(actual->with_input_plan(shuffle));
+        require(copied && copied!=actual && copied->registry()==actual->registry() && copied->context()==actual->context() &&
+            copied->executed_plan()==shuffle && access.borrow(ids)->current_id()==1,"concrete factory/copy shares exact context and registry without starting an action or allocating a Stage");
+        bool missing=false;
+        try { (void)NativeAdaptiveSparkPlanExec::create(access,shuffle,actual->context(),access.borrow(ids),access.borrow(registry),{}); }
+        catch (const std::invalid_argument &) { missing=true; }
+        require(missing,"concrete factory cannot stand in for missing execution services");
         factory = make_native_source_shuffle_query_stage_observer(access,access.borrow(registry),[calls](auto,auto) { return std::make_unique<Decision>(calls); });
     });
     auto observer = factory(definition,{});
@@ -255,6 +286,7 @@ void source_stage_observer_contract(const fs::path &root) {
         require(access.borrow(ids)->current_id()==1,"observer never allocates substitute Stage IDs");
         require(access.borrow(stage)->outcome()->ready() && !access.borrow(stage)->is_materialized(),"observer settles Future but cannot publish source Stage");
         auto late = make<Controller>(access.borrow(exchange),access.borrow(controller)->context(),access.borrow(registry),access.borrow(ids));
+        peer = access.export_root(late);
         auto late_records = late->start(); require(late_records.size()==1,"unpublished ready Stage can be reused by another source wrapper");
         access.borrow(registry)->attach(late_records[0]);
         try { late->consume(); } catch (const std::logic_error &) {}
@@ -264,20 +296,63 @@ void source_stage_observer_contract(const fs::path &root) {
     });
     require(calls->completed==1 && observer->shuffle_statistics(first,0)->bucket_bytes->size()==5,"source numeric view uses controller publication and actual MapStats");
     observer->completed(2,first); require(calls->completed==1,"duplicate completion does not notify/drain twice");
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        const auto late = access.borrow(controller)->duplicate_submission();
+        access.borrow(registry)->attach(late.at(0)); // Queue an old event before revocation.
+        const auto other = access.borrow(peer)->duplicate_submission();
+        access.borrow(registry)->attach(other.at(0));
+    });
     observer->invalidated(first->statistics.selected.front(),"selected source lost");
+    int32_t recovery_ids=0;
     host.invoke([&](e::PlanningOwnerAccess &access) {
         bool revoked = false; try { (void)access.borrow(stage)->runtime()->runtime_statistics(access.borrow(exchange)); } catch (const std::exception &) { revoked = true; }
         require(revoked,"invalidated source runtime cannot expose stale statistics");
-        old_stage = stage; start(access);
+        old_stage = stage;
+        const auto original_context = access.borrow(controller)->context();
+        require(original_context->find_stage(access.borrow(exchange)->canonicalized())->outcome()==access.borrow(old_stage)->outcome(),
+            "old generation occupies the actual source reuse cache before recovery");
+        auto read=make<a::AQEShuffleReadExec>(access.borrow(old_stage),e::PartitionSpecs{std::make_shared<const e::CoalescedPartitionSpec>(0,5)});
+        read->set_logical_link(access.borrow(exchange)->logical_link());
+        auto unsupported=make<Controller>(read,original_context,access.borrow(registry),access.borrow(ids));
+        require(unsupported->start().empty(),"reader fixture retains its already materialized source Stage");
+        bool reader_rejected=false;
+        try { (void)unsupported->recover(); } catch (const e::UnsupportedQueryExecutionPath &) { reader_rejected=true; }
+        require(reader_rejected && unsupported->executed_plan()==read &&
+            original_context->find_stage(access.borrow(exchange)->canonicalized())->outcome()==access.borrow(old_stage)->outcome(),
+            "old partition-spec reader is rejected before graph or shared-cache mutation");
+        const auto records = access.borrow(controller)->recover();
+        require(records.size()==1 && access.borrow(controller)->context()==original_context,"recovery uses the same controller, action queue and query context");
+        const auto replacement = access.cast<const a::ShuffleQueryStageExec>(records[0]->stage());
+        access.borrow(registry)->attach(records[0]); stage = access.export_root(replacement);
+        require(original_context->find_stage(access.borrow(exchange)->canonicalized())->outcome()==replacement->outcome() &&
+            replacement->outcome()!=access.borrow(old_stage)->outcome() && access.borrow(old_stage)->is_materialized(),
+            "source cache evicts the old outcome without rewriting its historical publication");
+        const auto before=access.borrow(controller)->optimizer_calls;
+        access.borrow(controller)->consume();
+        require(access.borrow(controller)->optimizer_calls==before && !replacement->is_materialized(),"queued retired event cannot publish or replan after recovery");
+        const auto peer_records=access.borrow(peer)->recover();
+        require(peer_records.size()==1,"first controller renewal cannot consume the other controller's invalidation notice");
+        const auto peer_stage=access.cast<const a::ShuffleQueryStageExec>(peer_records[0]->stage());
+        access.borrow(registry)->attach(peer_records[0]);
+        require(peer_stage->outcome()==replacement->outcome() && peer_stage->output()==access.borrow(exchange)->output(),
+            "same-context reused wrapper recovers onto the new actual outcome and preserves its output attributes");
+        const auto peer_before=access.borrow(peer)->optimizer_calls;
+        access.borrow(peer)->consume();
+        require(access.borrow(peer)->optimizer_calls==peer_before && !peer_stage->is_materialized(),"retired event in the second controller queue cannot publish its old generation");
+        recovery_ids=access.borrow(ids)->current_id();
     });
+    observer->invalidated(first->statistics.selected.front(),"late duplicate invalidation");
     observer->completed(2,first); require(calls->completed==1,"superseded generation cannot complete replacement Stage");
-    host.invoke([&](e::PlanningOwnerAccess &access) { require(!access.borrow(stage)->outcome()->ready() && access.borrow(ids)->current_id()==3,
+    host.invoke([&](e::PlanningOwnerAccess &access) { require(!access.borrow(stage)->outcome()->ready() && access.borrow(ids)->current_id()==recovery_ids,
         "old callback cannot settle replacement Future or allocate another Stage"); });
     observer->completed(2,second);
     host.invoke([&](e::PlanningOwnerAccess &access) {
         require(access.borrow(stage)!=access.borrow(old_stage) && !access.borrow(stage)->is_materialized(),"only controller constructs replacement Stage; native readiness remains separate");
         try { access.borrow(controller)->consume(); } catch (const std::logic_error &) {}
         require(access.borrow(stage)->is_materialized(),"fresh generation event reaches replacement controller queue");
+        try { access.borrow(peer)->consume(); } catch (const std::logic_error &) {}
+        require(access.cast<const a::ShuffleQueryStageExec>(access.borrow(peer)->executed_plan())->is_materialized(),
+            "replacement completion reaches the recovered reused wrapper's own source queue");
     });
     require(!observer->prepare_source_revision(definition,3,4) && calls->proposals==1,"decision preparation delegates to actual source owner");
     observer->finish_source_revision(definition,definition,false); require(calls->outcomes==1,"admission outcome forwards to same source owner");
@@ -289,7 +364,7 @@ void source_stage_observer_contract(const fs::path &root) {
     require(rejected && calls->completed==3,"foreign query cannot enter other source completion domains");
     observer->close({}); observer->close({}); observer->completed(2,first); observer->completed(1,other);
     require(calls->closed==1 && calls->completed==3 && !observer->shuffle_statistics(second,0),"close is idempotent and late callbacks cannot publish into another action");
-    observer.reset(); factory={}; stage={}; old_stage={}; controller={}; registry={};
+    observer.reset(); factory={}; stage={}; old_stage={}; controller={}; peer={}; registry={};
     // A cleanup exception in one registered callback cannot strand another
     // source queue sharing the completed native Future.
     e::PlanningRoot<const Controller> sibling;

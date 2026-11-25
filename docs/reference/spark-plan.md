@@ -2,6 +2,54 @@
 
 固定底稿：Spark 4.0.1，提交 29434ea766b0fc3c3bf6eaadb43a8f931133649e。源码来自已校验归档，来源与模块清单见 [Spark 移植对照](spark-porting.md#physical-core)。本页记录已移植部分，不表示物理核心或生产框架完成。
 
+<a id="basic-operator-contract-matrix"></a>
+## 基础算子的输入、组合、属性与空域
+
+本节的有界核查覆盖六类来源、Project/Filter/Union/Coalesce/Sort、行数边界及 Expand/Sample，共 19 个节点或降低职责。邻接的 Exchange、聚合、Join、Window 只检查既有交接，不认证其完整实现；树、表达式、Analyzer、Optimizer、调度恢复及全部批处理算子不属于本节的完整覆盖声明。核查起点为 `07148c5b2`，后续兼容修改的具体边界分别归下文和 [RDD 组合合同](rdd-core.md)。源码和测试断言均为静态阅读，本节不提供编译、运行或全部 SQL 支持证明。
+
+共同链路为实际调用方 → Analyzer/Optimizer 读域校验 → SparkPlanner/必要准备 → QueryExecution 准入 → SparkPlan 的实际子节点 → native PlanningRDD → 原生区域编译 → 既有 Stage/Task。以下组合必须同时满足入口准入、实际父 occurrence、同查询 context/services、完整分区域、布局及绑定证明；局部 compiler 能构造某节点不等于生产入口已接通。`UnknownPartitioning(0)` 是属性未知，不能据此推断 RDD 没有分区。零分区、有分区零行及零列行袋分别保留；公开零列结果仍未开放。
+
+| 算子/职责 | 输入来源与上下游组合 | 输出属性 | 空域、保守路径与明确限制 |
+|---|---|---|---|
+| BatchScan | 固定来源 → NativeFixedScan/Batch/InputPartition → NativeDataSourcePlanningRDD；普通 P/F 包在实际 Scan 外。生产 Scan 要求完整 positional layout，不能用独立 Task 投影测试证明任意裁剪读。 | 未声明排序，分布未知；精确类型、NULL 性、来源及映射在绑定时核验。 | 固定 empty_source 保留一个 typed-empty 输入分区。runtime filter、SPJ/key grouping、reported ordering 及 columnar execute 未接通，非法来源不静默换源。 |
+| FileSourceScan | 当前是 V1 relation 元数据及 bucket 属性节点；native backend 没有真实 V1 reader provider。固定文件 V2 路径不是本节点执行。 | 满足桶布局证明才报告 Hash；排序还要求前缀、单文件桶及未合桶。不适用或关闭 bucketing 则 Unknown/无序。 | 没有可声明的 V1 执行空域；属性计数 0 不是零 Task 证据。认证实际文件布局的 provider 是独立未实现目标。 |
+| RDDScan / OneRow | BasicOperators 只将 OneRowRelation 接为 NativeOneRowPlanningRDD/DummyScan。P/F、已绑定 Limit/Sort、collector、Union/Coalesce、Exchange 的准入见各自 owner。 | 默认 Unknown(0)，保留真实 singleton；不能改写为已证明 Single。 | 零业务列、一行、一个分区；false Filter 变为一分区零行。任意用户 RDD、stream 和外部属性覆盖未接通。 |
+| LocalTableScan | 原生 ColumnDataCollection → query-owned parallelism → 连续 slices → Task 内 ColumnDataGet；P/F、合格 Limit/Sort 与实际输出 Exchange 使用既有来源资格。 | Unknown、无排序；集合的存储顺序不是全局排序保证。 | 空集合零分区；非空为 min(rows,parallelism)。非空零列、stream、缺失配置、超过准入预算或不满足类型/NULL 证明均拒绝。 |
+| Range | 固定起止/步长 → RangeExec → 原生分片 generator；P/F、合格 Limit/Sort、实际输出 Exchange 保持片号和范围身份。 | 非空单片 Single；多片 RangePartitioning；按步长报告方向，原生局部排序兑现保证。 | 真正空 Range 零分区；非空稀疏 Range 可有零行分片，不裁掉片号。缺省分片数来自查询配置；stream、分区预算和原生 signed ordinal 容量之外拒绝。 |
+| EmptyRelation | 空传播的 frozen output → typed empty RDD；logical provenance 不是执行 child。 | Unknown(0)、无序，完整 Schema 保留。 | 零行、零分区，允许零列；不重新绑定/读取 provenance。collector 的独立空结果分区与本叶子不是同一域。 |
+| Project | 实际 child → backend.narrow → 原生投影；来源与已完成输出须通过自身 region/cutoff 资格。 | 输出由 NamedExpression 定义；别名映射分布/排序，无法证明则 Unknown(原计数)/空排序。 | 一对一保持真实分区；零列用私有 carrier，不删行。非确定性求值仍服从实际 occurrence/分支，不能共享或跨组移动。 |
+| Filter | 实际 child → backend.narrow → 原生条件；Union/Coalesce/Window/Expand 等前缀另保完整域证明。 | 保持分布/排序；IsNotNull 等 NULL 收紧必须能证明对应的实际槽，不能只凭重复 ExprId 推断所有槽。 | false 条件产生有分区零行；不自动折为零分区。NULL 收紧与重复槽的共享校验见下文，不将缺少证明伪装成优化不适用。 |
+| Union | 每个实际 branch occurrence 独立求值，按位置拼接；同查询、精确类型/注解、真实依赖及布局须核验；不是按名称自动对齐或 cast。 | 第一分支的字段身份、各分支 NULL 并集；Unknown、无排序。 | 各分支的零行/零分区域保留；零列依赖 row-domain carrier。逻辑读入口要求至少两个分支，与底层物理空 Union 接口分开。独立分支的相同 ExprId 不证明各槽值相同；不按 metadata 相同自动复用。 |
+| Coalesce | 实际父分区组成 many-parent narrow groups；可内联的确定性 Scan P/F 用组内编译，其余必须消费完整 computed cutoff。 | 请求 1 为 Single，其余 Unknown(requested)；清除顺序，不凭原分区布局保留排序。 | 非扩张；通常 min(request,parent)，零父且请求 1 保留一个空组，其余零分区。Sort/LocalLimit 不能越过组边界；不能在失败后改为临时物化。 |
+| Sort | 本地一对一绑定；全局须先满足 OrderedDistribution。普通 Range 采样消费合格固定 Scan 或 Local/Range 的实际标量槽；单固定来源的受控 BIGINT 列加减整数常量由必要 Project 生成键槽。 | 本地保持分布并声明绑定排序；全局顺序依赖已经准备好的完整 Range/Single 域。 | 零行分片保留。Union/Coalesce/Join/Aggregate 的一般 Range 准备、受控加减之外的计算排序键及 forced-spill hook 仍未开放。受控键范围与未运行状态见[terminal owner](planning-kernel.md#native-pg-terminal-clauses)。 |
+| LocalLimit | INTEGER literal → 实际 child → NativeLimitBinding → 原生 LogicalLimit；不做 Gather。 | 透传输出、分布、顺序；one-to-one。 | bound 0 保留实际分区而输出零行；零分区不增片，零列保留 carrier。叠加边界必须使用实际 cutoff，不能在一个 local codec 中重复套用。 |
+| GlobalLimit | 中间 Limit/Offset 降低，必要时 LocalLimit → Single；必须是实际单分区且满足 AllTuples 的父域。 | 输出/顺序透传，完整全局域。 | upper/offset 规范化为 count/skip；offset-only 的 -1 表示 unlimited。未知/多分区先由 EnsureRequirements 准备，不能以局部 limit 充当全局 limit。 |
+| Offset | 无独立 PP；根 ReturnAnswer → CollectLimit(-1,offset)，中间 → GlobalLimit(-1,offset)。 | 由对应执行 owner 声明。 | Final/Global 只应用一次 offset，Candidate 不提前 drop。普通 NativeQuery 的 offset-only 入口尚未接通，PP 路径不等于 PG/CLI 可达。 |
+| CollectLimit | 根 SpecialLimits；单分区直接 Final，多分区按需 Candidate → Single Shuffle → Final，读取实际 computed parent。 | Single，不声明 child ordering。 | 空 bound/零分区产生一个独立空结果分区；offset-only 不做 Candidate reduction。是 TopK 不匹配/超阈值的根回退；Final 上方一般 P/F 尚不等于普通中间算子。 |
+| TakeOrderedAndProject | Sort(+Project)+Limit/Offset 的六种提取；完整 payload 进入 Candidate，仅 Final 做最终投影；phase/布局/排序证明重验。 | Single，alias-aware ordering。 | 空域走独立空结果，空 ordering 可用 bounded slice。执行绑定要求实际 direct slot；单固定来源受控 BIGINT 加减键先经必要 Project，Candidate 保留内部键至 Final。超阈值保留普通 Sort+Collect/Global，回退也须满足 Range 能力，不能吞绑定错误。 |
+| CollectTail | 根 Tail → 分区 Candidate → Single Shuffle → Final；一分区直接 Final，DuckDB 执行 tail。 | Single，不声明 ordering；保留实际迭代域。 | bound 0/零分区独立空结果；零列保留 carrier；内部 Gather 不得冒充 Final。NativeQuery/Analyzer 的普通 Tail API 尚未接通。 |
+| Expand | BasicOperators/DISTINCT 改写 → list/struct/UNNEST 原生编译；生产 seed 限正分区固定 Scan+确定性 P/F，消费者为确定性非零列 P/F及限定 Partial COUNT→Hash→Final。 | Unknown(0)、无排序；每输入行应用全部 projection。 | 局部 compiler 支持空输入/零列行袋，但生产 RDD 明确拒绝零分区/零列输出。Sort/Exchange/Limit、Range/Local/OneRow 及非标量输出须完整资格包，不能删门禁即开放。 |
+| Sample | LP 描述已有；BasicOperators、typed backend 和通用 Task switch 未接用户 Sample。 | 尚无生产执行属性或空域保证。 | 明确未实现。Range 边界采样不等于 Sample；放回、概率区间、seed/分片/重试需独立等价依据。 |
+
+实际核读固定 Spark 的 `basicPhysicalOperators.scala`（Project/Filter/Union/Coalesce/Range/Sample）、`LocalTableScanExec.scala`、`ExistingRDD.scala`、`EmptyRelationExec.scala`、`DataSourceScanExec.scala`、V2 `BatchScanExec.scala`、`limit.scala`、`ExpandExec.scala`、`SparkStrategies.scala` 及 `QueryExecution.scala`/`SparkPlan.scala` 的准备/执行交接。测试依据包括 DataFrameRangeSuite、ConvertToLocalRelationSuite、DataSourceV2Suite、TakeOrderedAndProjectSuite、PlannerSuite、InsertSortForLimitAndOffsetSuite、ResolveGroupingAnalyticsSuite 和 DataFrameSuite 的相关场景；没有执行上游测试，也未审完 V1/V2 reader、SPJ/runtime filter 或全部失败恢复分支。文件版本统一沿用[固定源码索引](spark-porting.md)，不以类名相同作为等价证据。
+
+本地取证入口为 [strategies](../../src/execution/spark_strategies.cpp)、[QE 准入](../../src/execution/query_execution.cpp)、[RDD backend](../../src/spark_task/native_rdd.cpp)、[实际 RDD 与输入校验](../../src/spark_task/native_rdd_planning.cpp)、[绑定及输出布局](../../src/spark_task/native_rdd_planning_bindings.cpp)、[region 编译](../../src/spark_task/native_rdd_planning_compile.cpp)、[Stage 交接](../../src/cli/native_rdd_execution.cpp) 和 [NativeQuery 入口](../../src/native_planning/catalyst_query.cpp)。对应 `tests/duckdb/native_*_rdd_test.cpp`、`tests/execution/query_execution_native_test.cpp` 与 `tests/cli/native_*_rdd_execution_test.cpp` 的断言仅是待运行验证材料，旧报告不认证新增组合。
+
+### 同根因工作的完整交付边界
+
+以下是相关算子事项的合包边界，不另建按 SQL 形状拆分的待办或替代算子 Feature；实现和运行验收分别记录。不同包只有在文件所有权与公共交接已固定时并发，共享布局改动须先统一接口。
+
+| 根因/目标 | 必须一并交付的行为边界 | 归属、依赖及必要断言 |
+|---|---|---|
+| 重复 ExprId 的槽位 NULL 证明 | 实际父槽绑定、共享 Filter 校验、跨透传/分组后的重验、合法同槽重复引用与独立槽拒绝；不按来源家族补防线。 | 下文 Project/Filter 合同；断言覆盖 Union→Coalesce→Filter、无 NULL 强化、真实同槽投影、clone 与透传链。不能把合同失实外推为已复现错误结果。 |
+| 基础算子的组合资格 | QE 节点局部递归、实际父 RDD/依赖/布局资格、Union 分支 occurrence、Coalesce 分组、分区敏感算子的完整 computed cutoff、Stage 编译一起闭合。 | [RDD owner](rdd-core.md)；断言覆盖混合来源、嵌套 Union/Coalesce、空域、组内/组后 Limit/Sort、可选准备关闭及非法绑定。Expand/Window 的独立资格不由此自动开放。 |
+| 排序键及保守排序路径 | 入口计算键、语义绑定、必要隐藏键布局/属性映射、TopK Candidate/Final、普通 Sort/Range 采样及恢复重验。 | 单固定来源的受控 BIGINT 加减键已由[terminal owner](planning-kernel.md#native-pg-terminal-clauses)承接，尚未运行验收；其余表达式/来源仍为未实现目标。依赖真实输入布局，一起覆盖 TopK 选中/不适用、阈值与关闭优化，不能只改 strategy 后仍在 Range 回退失败，不将剩余能力目标误报为普通 SQL 错误结果缺陷。 |
+| Expand 来源与完整输出域 | 来源准入、零分区/零列、row carrier、region/cutoff、上下游 P/F/Limit/Sort/Exchange、COUNT 阶段身份及逐 projection 求值合同。 | 复用基础组合交接；局部 UNNEST 测试不能证明生产域。放宽前须补原生非确定性/异常及类型资格证据，不把相邻聚合族一起纳入。 |
+| 终端 API 与 collector 输出交接 | offset-only/Tail 的入口与 Analyzer/Optimizer、根/中间选择、Final 输出资格、后继消费与一次规范化。 | 保留 Candidate/Shuffle/Final owner；断言覆盖空域、NULL/重复、顺序、offset 只应用一次及伪造 phase 拒绝。当前 PP/RDD 实现不等于普通 SQL API 已开放。 |
+| Sample | 用户 Sample 的选择、原生等价执行、布局/属性、放回与不放回、概率区间、分片 seed、重试及取消。 | 与上述包独立；先补固定 DuckDB 源码依据和冲突适配决定，不能拿 Range 采样或简单随机 Filter 代替。尚未形成可直接实施的原生等价方案。 |
+
+V1 reader provider、任意外部 RDDScan、非空零列 LocalTable 及 V2 runtime filtering/SPJ 各有独立来源合同，保留为矩阵中的未实现目标，不因基础组合修订顺带开放。
+
 <a id="operator-migration-register"></a>
 ## 算子完善：目标、盘点与事项
 
@@ -494,6 +542,8 @@ DISTINCT 标记依 source 不在该内核重新去重，但入口只在调用方
 [ProjectExec / FilterExec](../../include/lemo/execution/basic_physical_operators.hpp)及[实现](../../src/execution/basic_physical_operators.cpp)对应固定 Spark 4.0.1 `basicPhysicalOperators.scala`；[SortExec](../../include/lemo/execution/sort_exec.hpp)及[实现](../../src/execution/sort_exec.cpp)对应 `SortExec.scala`。实际核读各类全文、PredicateHelper 的 isNullIntolerant/outputWithNullability、SortSuite 的基本/NULL 排序，以及 DataFrameSuite 的 SPARK-17957 和 PlannerSuite 的 Project 别名/Shuffle 用例。上游 JVM suite 未执行。
 
 Project 保留 projectList/child 及 output=toAttribute，用与 SortAggregate 相同的 C++ trait 线性组合维持唯一 AliasAware 状态，投影 child 的分区与排序保证；删掉键时只忘记保证，保留分区数，不降为单分区。usedInputs 按源 ExprId 出现次数保留重复引用元信息；该方法不充当 DuckDB 求值安排。Filter 只从顶层 AND 拆出的 IsNotNull 提取事实：孩子必须自身 nullIntolerant 且所有孩子递归成立，引用须属于 child.outputSet，按 ExprId 收紧相应 nullable，其他输出元信息/顺序保留；OR、Coalesce 等不能据根 nullable 推导所有引用非空。Filter 保留 child 的分区/排序。
+
+原生 RDD 的所有 Filter 在共享 narrow 输入资格中逐位置核对上述 NULL 强化，不按叶子或 SQL 形状分派防线。AttributeSeq 只绑定同 ExprId 的首槽；其他 nullable 槽被一并声明为非 NULL 时，须由实际父 RDD 证明与首槽取同一个输入位置，否则在 backend 创建时拒绝。证明仅识别实际 Project 中剥去 Alias 后的直接 AttributeReference 的绑定 ordinal 相同，以及 Filter/Sort/BaseLimit/Coalesce 的原位置透传；每次从实际 owner 重新推导，不保存跨 clone 的凭证，不以 ExprId 或一般表达式等价推定 Union/Expand 的独立槽值相等。没有 NULL 强化的重复引用、仅首槽需强化及已有上述同槽证明的重复投影保持合法；既有 cutoff、分区域和输出布局校验仍分别执行。共享防线覆盖 Union 经 Coalesce 后的 Filter，不再依赖 find_native_union_input 能否穿过分组边界。新增/调整断言见 [native_union_rdd](../../tests/duckdb/native_union_rdd_test.cpp) 与 [native_window_rdd](../../tests/duckdb/native_window_rdd_test.cpp)，本次仅静态核对，未编译、未运行；不据此宣称错误结果已复现或所有输入组合已验收。
 
 Sort 保存 sortOrder/global/child/testSpillFrequency。输出字段及分区不变，outputOrdering 为 sortOrder；global 的 requiredChildDistribution 是 OrderedDistribution，local 为 UnspecifiedDistribution。复制与表达式改写保留所有构造字段和具体表达式类型。JVM CodegenSupport/GeneratedPredicate、UnsafeExternalRowSorter/radix-prefix、指标和 spill/fallback 不迁为 C++计算；这些节点直接 RDD execute 仍明确要求完整 DuckDB Task backend，不能据永久描述宣称生产执行已接通。
 
