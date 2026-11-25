@@ -56,7 +56,6 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             self(self,broadcast->left());self(self,broadcast->right());return;
         }
         if (const auto cartesian = execution::CurrentAccess::get().cast<const e::joins::CartesianProductExec>(node)) {
-            require(!cartesian->condition(), "native Cartesian supports conditionless CROSS JOIN only");
             self(self, cartesian->left()); self(self, cartesian->right()); return;
         }
         const auto merge = execution::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(node);
@@ -969,7 +968,7 @@ execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeCartesianMapP
 NativeCartesianPlanningRDD::GCArgs NativeCartesianPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::SparkPlan::Ptr node, Ptr left, Ptr right) {
     const auto cartesian = access.cast<const execution::joins::CartesianProductExec>(node);
-    require(cartesian && !cartesian->condition() && access.cast<const NativeCartesianMapPlanningRDD>(left) &&
+    require(cartesian && access.cast<const NativeCartesianMapPlanningRDD>(left) &&
         access.cast<const NativeCartesianMapPlanningRDD>(right) && left->context() == right->context() &&
         left->services() == right->services() && cartesian->left()->fast_equals(*left->region()) &&
         cartesian->right()->fast_equals(*right->region()) && same_attributes(cartesian->left()->output(),left->region()->output()) &&
