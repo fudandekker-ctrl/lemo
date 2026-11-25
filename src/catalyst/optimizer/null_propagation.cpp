@@ -58,8 +58,8 @@ std::optional<Expression::Ptr> NullPropagation::propagate(const Expr &expression
             }
         }
     }
-    if (const auto *check = dynamic_cast<const IsNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (!check->child()->nullable() && !check->child()->throwable()) return Literal::false_literal();
-    if (const auto *check = dynamic_cast<const IsNotNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (!check->child()->nullable() && !check->child()->throwable()) return Literal::true_literal();
+    if (const auto *check = dynamic_cast<const IsNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (!check->child()->nullable() && check->child()->deterministic() && !check->child()->throwable()) return Literal::false_literal();
+    if (const auto *check = dynamic_cast<const IsNotNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (!check->child()->nullable() && check->child()->deterministic() && !check->child()->throwable()) return Literal::true_literal();
     if (const auto *equal = dynamic_cast<const EqualNullSafe *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         if (equal->binding_matches_input()) {
             if (null_literal(equal->left())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNull>::make(access, equal->right()); }();
@@ -94,7 +94,10 @@ std::optional<Expression::Ptr> NullPropagation::propagate(const Expr &expression
                 return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Exists>::make(access, in->query()->plan()); }(), typed_null(expression), Literal::false_literal()); }();
         }
     }
-    if (expression->null_intolerant() && [&] { const auto planning_range_0 = expression->children(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), null_literal); }()) return typed_null(expression);
+    // Null intolerance describes the result, not whether earlier native inputs
+    // execute before a NULL argument short-circuits the function.
+    if (expression->null_intolerant() && expression->deterministic() && !expression->throwable() &&
+            [&] { const auto planning_range_0 = expression->children(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), null_literal); }()) return typed_null(expression);
     return {};
 }
 LogicalPlan::Ptr NullPropagation::apply(const Ptr &plan) const {
