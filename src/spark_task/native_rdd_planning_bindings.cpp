@@ -578,8 +578,8 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             "native aggregate RDD currently supports Partial or Final only");
     const bool expanded_input = bool(native_expand_input(*parent));
     if (expanded_input) {
-        require(!is_sort && phase == c::AggregateMode::Partial && request.grouping_expressions.size() <= 1,
-            "Expand aggregation requires ordinary Hash Partial COUNT with at most one grouping key");
+        require(!is_sort && phase == c::AggregateMode::Partial,
+            "Expand aggregation requires ordinary Hash Partial COUNT");
         for (const auto &expression : request.aggregate_expressions) {
             require(expression && expression->mode() == c::AggregateMode::Partial &&
                 !expression->is_distinct() && !expression->filter() &&

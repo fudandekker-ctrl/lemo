@@ -270,7 +270,17 @@ void validate_aggregate(const e::PlanningBorrow<const NativeAggregatePlanningRDD
     require(binding->phase()==c::AggregateMode::Partial || binding->phase()==c::AggregateMode::Final ||
         (binding->is_sort_aggregate() && binding->phase()==c::AggregateMode::Complete),
         "native Aggregate phase is outside qualified Partial/Final/Complete domain");
-    require(binding->group_input_ordinals().size()<=1,"native Final tuple codec is not yet qualified for this EP domain");
+    if (binding->group_input_ordinals().size() > 1) {
+        const auto shuffle = binding->phase() == c::AggregateMode::Final ? aggregate_shuffle_reader(aggregate) :
+            e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
+        const auto partial = binding->phase() == c::AggregateMode::Partial ? aggregate :
+            shuffle ? e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(shuffle->parent()) :
+            e::PlanningBorrow<const NativeAggregatePlanningRDD>{};
+        require(!binding->is_sort_aggregate() && partial &&
+            partial->phase_binding()->phase() == c::AggregateMode::Partial && native_expand_input(*partial->parent()) &&
+            (binding->phase() == c::AggregateMode::Partial || (shuffle && shuffle->hash_binding())),
+            "native composite COUNT requires its qualified Expand Partial and complete Hash Shuffle");
+    }
     if(binding->phase()==c::AggregateMode::Final) {
         const auto shuffle=aggregate_shuffle_reader(aggregate);
         if(shuffle)validate_shuffle(shuffle);

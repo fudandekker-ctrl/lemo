@@ -1071,7 +1071,11 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             {range->range()->start(),range->range()->end(),range->range()->step(),uint32_t(range->get_num_partitions())},input_pipeline,local_limits>0,false,local_sort) :
         local && local->get_num_partitions()>1 ? serialize_native_collection_fragment(connection,plan,uint32_t(local->get_num_partitions()),input_pipeline,local_limits>0,false,local_sort) :
         serialize_native_fragment(connection,plan);
-    if(lineage==NativeRegionLineage::FinalAggregate)attach_native_aggregate_lineage(fragment,plan);
+    if(lineage==NativeRegionLineage::FinalAggregate) {
+        const auto aggregate = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(rdd.self());
+        require(bool(aggregate), "Final lineage lost its actual aggregate owner");
+        attach_native_aggregate_lineage(fragment,plan,aggregate->phase_binding()->group_input_ordinals().size() > 1);
+    }
     if(window) {
         require(fragment.window && !fragment.window_frames && !fragment.composition && fragment.partitioning,
             "native Window fragment differs from its qualified complete capability");

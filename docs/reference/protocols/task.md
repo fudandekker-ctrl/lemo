@@ -912,4 +912,4 @@ format80 为 LocalTable 的 P/F/局部 Limit/Sort pipeline，format81 为对应 
 
 Expand 上方确定性 P/F 的[限定组合](../spark-plan.md#native-expand-consumers)沿已有 Region26 包含原 format82 body 与普通 RowLocal 叶子，继续要求 Task93，不新增或放宽 wire 资格。该接缝由编译端核对实际 PP/RDD 及输入 ordinal，Worker 沿既有 Region 原生计划组合；协议源码未因本组合改变。源码已接入，相关 direct/network 断言未运行。
 
-Expand 后普通 COUNT 的分阶段接入复用 Region26/format82/Task93，direct Partial 组合先展平已有 P/F Region；未新增 wire 格式，资格及未运行验证范围见 [Expand COUNT owner](../spark-plan.md#native-expand-count)。
+Expand 后普通 COUNT 的分阶段接入复用 Region26/format82/Task93，复合键 Final 的字段来源证明沿已有 format62，direct Partial 组合先展平已有 P/F Region；未新增 wire 格式，资格及未运行验证范围见 [Expand COUNT owner](../spark-plan.md#native-expand-count)。

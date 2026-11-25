@@ -117,7 +117,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 const auto partial = phases.size() == 3 ? plan_cast<const aggregate::HashAggregateExec>(phases[2]) :
                     PlanningBorrow<const aggregate::HashAggregateExec>{};
                 const auto valid_phase = [](const auto &aggregate, c::AggregateMode mode) {
-                    if (!aggregate || aggregate->is_streaming() || aggregate->grouping_expressions().size() > 1 ||
+                    if (!aggregate || aggregate->is_streaming() ||
                             aggregate->aggregate_expressions().empty()) return false;
                     for (const auto &call : aggregate->aggregate_expressions())
                         if (!call || call->mode() != mode || call->is_distinct() || call->filter()) return false;

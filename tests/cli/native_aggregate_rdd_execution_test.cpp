@@ -138,14 +138,28 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     }));
     auto logical=build_catalyst_query(*connection,query,provider);
     auto attributes=logical->output();check(attributes.size()==2,"Aggregate fixture input width");
+    const bool composite = expanded >= 3;
     if (expanded) {
         auto nil = make<c::Literal>(d::Value(d::LogicalType::BIGINT));
-        logical = make<c::Expand>(c::Expand::Projections{{attributes[0],attributes[1]},
-            {nil,attributes[1]},{attributes[0],nil}},
-            c::LogicalPlan::Attributes{attributes[0]->with_nullability(true),attributes[1]->with_nullability(true)},logical);
-        if (expanded == 2) {
+        auto output = c::LogicalPlan::Attributes{attributes[0]->with_nullability(true),attributes[1]->with_nullability(true)};
+        c::Expand::Projections projections{{attributes[0],attributes[1]}, {nil,attributes[1]},{attributes[0],nil}};
+        if (composite) {
+            check(grouped, "composite Expand fixture requires grouped COUNT");
+            const auto plain = make<c::Aggregate>(c::LogicalPlan::Expressions{attributes[0],attributes[1]},
+                c::Aggregate::AggregateList{attributes[0],attributes[1],
+                    make<c::Alias>(bind_native_count_star(*connection)->to_aggregate_expression(),"rows")},logical);
+            rejects([&] { validate_native_analyzer_read_plan(*connection,plain); });
+            rejects([&] { validate_native_optimizer_read_plan(*connection,plain,c::OptimizerReadPhase::Before); });
+            output.push_back(make<c::AttributeReference>("grouping_id",d::LogicalType::BIGINT,false));
+            for(size_t i=0;i<projections.size();++i)
+                projections[i].push_back(make<c::Literal>(d::Value::BIGINT(i == 1 ? 1 : 0)));
+        }
+        logical = make<c::Expand>(std::move(projections),output,logical);
+        if (expanded == 2 || expanded == 4) {
             logical = make<c::Filter>(make<c::IsNotNull>(logical->output()[0]),logical);
-            logical = make<c::Project>(c::Project::ProjectList{logical->output()[0],logical->output()[1]},logical);
+            const auto filtered_output = logical->output();
+            c::Project::ProjectList projected_output(filtered_output.begin(),filtered_output.end());
+            logical = make<c::Project>(std::move(projected_output),logical);
         }
         attributes = logical->output();
     }
@@ -155,6 +169,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     c::LogicalPlan::Expressions groups;
     c::Aggregate::AggregateList results;
     if(grouped){groups.push_back(attributes[0]);results.push_back(attributes[0]);}
+    if(composite){groups.push_back(attributes[2]);results.push_back(attributes[2]);}
     if(mixed_false) {
         auto maximum=bind_native_max(*connection,attributes[1]);
         check(maximum->data_type()==d::LogicalType::BIGINT && !maximum->order_dependent(),
@@ -178,7 +193,10 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             rejects([&] { validate_native_analyzer_read_plan(*connection,candidate); });
             rejects([&] { validate_native_optimizer_read_plan(*connection,candidate,c::OptimizerReadPhase::Before); });
         };
-        refused({attributes[0],attributes[1]}, {attributes[0],attributes[1],make<c::Alias>(star,"rows")});
+        const auto tuple = make<c::Aggregate>(c::LogicalPlan::Expressions{attributes[0],attributes[1]},
+            c::Aggregate::AggregateList{attributes[0],attributes[1],make<c::Alias>(star,"rows")},logical);
+        validate_native_analyzer_read_plan(*connection,tuple);
+        validate_native_optimizer_read_plan(*connection,tuple,c::OptimizerReadPhase::Before);
         refused({}, {make<c::Alias>(make<c::AggregateExpression>(count->aggregate_function(),
             c::AggregateMode::Complete,true),"distinct_count")});
         refused({}, {make<c::Alias>(make<c::AggregateExpression>(count->aggregate_function(),
@@ -189,7 +207,8 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     if(projected) {
         const auto output=logical->output();c::Project::ProjectList projection;
         if(grouped)projection.push_back(make<c::Alias>(output[0],"duplicate"));
-        const size_t offset=grouped?1:0;
+        if(composite)projection.push_back(make<c::Alias>(output[1],"duplicate"));
+        const size_t offset=composite?2:grouped?1:0;
         projection.push_back(make<c::Alias>(output[offset],"duplicate"));
         if(!star_only)projection.push_back(make<c::Alias>(output[offset+1],"duplicate"));
         projection.push_back(make<c::Alias>(output[offset],"duplicate"));
@@ -296,6 +315,19 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         check(final->phase_binding()->states()[0]->equals(*states[0]) && final->phase_binding()->states()[1]->equals(*states[1]),
             "Final changed the exact Partial state definitions");
     }
+    if (composite) {
+        check(partial->phase_binding()->group_input_ordinals().size() == 2 &&
+            final->phase_binding()->group_input_ordinals() == std::vector<uint32_t>{0,1} &&
+            shuffle->hash_binding() && shuffle->hash_binding()->input_ordinals() == std::vector<uint32_t>{0,1} &&
+            final->phase_binding()->request().initial_input_buffer_offset == 2,
+            "composite Final lost the complete ordered grouping tuple or state offset");
+        const auto compiled = compile_native_keyed_chain_lineage(NativeRDDRegionSelection{final,
+            {{final->region()->children()[0],shuffle,shuffle->input_schema()}}});
+        const auto &fragment = compiled.computation->fragment();
+        check(fragment.format_version == 62 && fragment.partitioning.scope == NativePartitionScope::HashAggregate &&
+            fragment.partitioning.keys.size() == 2 && fragment.output_lineage.size() >= 2,
+            "composite Final did not retain its existing complete tuple codec proof");
+    }
     const uint32_t reducers=grouped?4:1;
     check(root->get_num_partitions()==int32_t(reducers) && shuffle->get_num_partitions()==int32_t(reducers) &&
         partial->get_num_partitions()==(zero_domain?0:3),"Aggregate changed actual map/reducer domain");
@@ -311,6 +343,9 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     check(maps && reduce && maps->tasks.size()==size_t(zero_domain?0:3) && reduce->tasks.size()==reducers && maps->exchanges.size()==1 &&
         maps->exchanges[0].kind==(grouped?ExchangeKind::Hash:ExchangeKind::Gather) && maps->exchanges[0].buckets==reducers,
         "Aggregate did not retain three original maps and its selected reducer layout");
+    if (composite) check(maps->exchanges[0].hash_fields().size() == 2 &&
+        maps->exchanges[0].hash_fields()[0] != maps->exchanges[0].hash_fields()[1],
+        "composite Shuffle writer dropped or duplicated a grouping slot");
     check(bool(maps->native_fragment),"actual Partial has no native fragment");
     if (expanded) {
         check(maps->native_fragment->format_version == 26 && native_task_protocol(*maps->native_fragment) == 93,
@@ -348,18 +383,18 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             input.shuffle->map_begin==0 && input.shuffle->map_end==uint32_t(zero_domain?0:3) && input.shuffle->bucket_end==bucket+1,
             "Final Task omitted a map or changed original bucket ownership");
     }
-    check(execution.public_schema.fields.size()==size_t((grouped?1:0)+(mixed_false?3:(star_only?(projected?2:1):(projected?3:2)))),"public Aggregate output ordinals lost");
+    check(execution.public_schema.fields.size()==size_t((composite?2:grouped?1:0)+(mixed_false?3:(star_only?(projected?2:1):(projected?3:2)))),"public Aggregate output ordinals lost");
     if(projected)for(const auto &field:execution.public_schema.fields)check(field.name=="duplicate","public repeated labels replaced by storage names");
     check(bool(reduce->native_fragment),"Aggregate reducer has no native fragment");
     for(const auto &field:reduce->native_fragment->output_schema)
         check(field.type.kind!=TypeKind::Uuid,"ordinary COUNT result leaked a private UUID carrier");
     return {std::move(execution),false,runtime,grouped,projected,empty,star_only,mixed_false,zero_domain,expanded};
 }
-std::string oracle_sql(const std::string &source,bool grouped,bool projected,bool empty,bool star_only,bool mixed_false=false) {
-    std::string sql="SELECT ";if(grouped)sql+="key,";
+std::string oracle_sql(const std::string &source,bool grouped,bool projected,bool empty,bool star_only,bool mixed_false=false,bool composite=false) {
+    std::string sql="SELECT ";if(grouped)sql+=composite?"key,grouping_id,":"key,";
     sql+=mixed_false?"count(value) FILTER (WHERE FALSE),max(value) FILTER (WHERE FALSE),count(*)":(star_only?"count(*)":"count(value),count(*)");if(projected)sql+=star_only?",count(*)":",count(value)";
     sql+=" FROM "+source;if(empty)sql+=" WHERE value < -1000";
-    if(grouped)sql+=" GROUP BY key";return sql;
+    if(grouped)sql+=composite?" GROUP BY key,grouping_id":" GROUP BY key";return sql;
 }
 void run(const Directory &directory) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
@@ -395,6 +430,13 @@ void run(const Directory &directory) {
     plans.push_back(compile(fixed,false,false,false,false,true,false,false,false,1));
     plans.push_back(compile(fixed,false,false,true,false,true,false,false,false,1));
     rejects([&] { (void)compile(fixed,true,false,false,true,false,false,false,false,1); });
+    const size_t composite_begin = plans.size();
+    for(unsigned expanded : {3U,4U}) for(bool projected : {false,true}) for(bool empty : {false,true}) {
+        plans.push_back(compile(fixed,true,projected,empty,false,false,false,false,false,expanded));
+        check(plans.back().owner_closed && plans.back().runtime.expired(), "composite Expand COUNT retained planning owners");
+    }
+    plans.push_back(compile(fixed,true,false,false,false,true,false,false,false,3));
+
 
     for(bool grouped:{false,true})plans.push_back(compile(fixed,grouped,false,true,false,false,false,false,true));
     plans.push_back(compile(fixed,false,false,true,false,true,false,false,true));
@@ -410,10 +452,10 @@ void run(const Directory &directory) {
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     // Reuse exactly the compiled artifact for replay; there is no live planner
     // or compile Connection when any Worker begins to execute it.
-    for(size_t iteration=0;iteration<plans.size()+7;++iteration) {
-        const auto plan_index = iteration < plans.size() ? iteration :
-            iteration == plans.size() ? 0 : iteration < plans.size() + 5 ? mixed_begin + iteration - plans.size() - 1 :
-            mixed_begin + 4 + (iteration - plans.size() - 5) * 4;
+    const std::vector<size_t> replay{0,mixed_begin,mixed_begin+1,mixed_begin+2,mixed_begin+3,
+        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4};
+    for(size_t iteration=0;iteration<plans.size()+replay.size();++iteration) {
+        const auto plan_index = iteration < plans.size() ? iteration : replay.at(iteration-plans.size());
         const auto &built=plans[plan_index];
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
         const auto result=coordinator.execute(built.execution.query);
@@ -421,11 +463,14 @@ void run(const Directory &directory) {
         if (built.expanded) {
             auto seed = "SELECT key,value FROM " + source;
             if (built.empty) seed += " WHERE value < -1000";
-            auto expanded = "WITH seed AS MATERIALIZED (" + seed + ") SELECT key,value FROM seed UNION ALL "
+            auto expanded = built.expanded >= 3 ?
+                "WITH seed AS MATERIALIZED (" + seed + ") SELECT key,value,0::BIGINT AS grouping_id FROM seed UNION ALL "
+                "SELECT NULL::BIGINT,value,1::BIGINT FROM seed UNION ALL SELECT key,NULL::BIGINT,0::BIGINT FROM seed" :
+                "WITH seed AS MATERIALIZED (" + seed + ") SELECT key,value FROM seed UNION ALL "
                 "SELECT NULL::BIGINT,value FROM seed UNION ALL SELECT key,NULL::BIGINT FROM seed";
             auto input = "(" + expanded + ")";
-            if (built.expanded == 2) input = "(SELECT * FROM " + input + " WHERE key IS NOT NULL)";
-            expected = oracle_sql(input,built.grouped,built.projected,false,built.star_only);
+            if (built.expanded == 2 || built.expanded == 4) input = "(SELECT * FROM " + input + " WHERE key IS NOT NULL)";
+            expected = oracle_sql(input,built.grouped,built.projected,false,built.star_only,false,built.expanded >= 3);
         }
         const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
@@ -439,6 +484,11 @@ void run(const Directory &directory) {
                     built.execution.public_schema.fields[i].data_type),"mixed FALSE result schema type changed");
             check(oracle.query("SELECT * FROM ("+actual+") a("+(built.grouped?"group_key,":"")+"false_count,false_max,row_count) WHERE false_count IS NULL OR false_count <> 0 OR false_max IS NOT NULL").rows==0,
                 "mixed FALSE COUNT zero or MAX typed NULL was lost");
+        }
+        if (built.expanded == 3 && !built.empty && !built.projected) {
+            const auto names = built.star_only ? "group_key,gid,row_count" : "group_key,gid,nonnull_count,row_count";
+            check(oracle.query("SELECT * FROM (" + actual + ") a(" + names + ") WHERE group_key IS NULL").rows == 2,
+                "real NULL key and generated subtotal NULL collapsed across grouping_id");
         }
         if(built.empty)check(oracle.query(actual).rows==(built.grouped?0:1),"empty global aggregate row was lost or grouped empty result synthesized");
         std::map<uint32_t,std::set<uint32_t>> selected;unsigned selected_attempts=0;

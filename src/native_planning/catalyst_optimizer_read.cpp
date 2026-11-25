@@ -328,8 +328,8 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             bool aggregated = false;
             while (consumer != node) {
                 if (const auto aggregate = c::CurrentAccess::get().cast<const c::Aggregate>(consumer)) {
-                    if (aggregated || aggregate->grouping_expressions().size() > 1)
-                        unsupported("Expand supports one global or single-key COUNT aggregate");
+                    if (aggregated)
+                        unsupported("Expand supports one ordinary COUNT aggregate");
                     aggregated = true;
                     size_t calls = 0;
                     for (const auto &result : aggregate->aggregate_expressions()) result->foreach([&](const c::Expression::Ptr &value) {
@@ -489,8 +489,17 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         }
         const auto aggregate=c::CurrentAccess::get().cast<const c::Aggregate>(node);
         if (aggregate) {
-            if (aggregate->grouping_expressions().size()>1 || aggregate->aggregate_expressions().empty())
-                unsupported("native read Aggregate currently requires global or one ordinary grouping key");
+            if (aggregate->grouping_expressions().size() > 1) {
+                auto input = aggregate->child();
+                while ((exact<c::Project>(*input) || exact<c::Filter>(*input)) && input->children().size() == 1)
+                    input = input->children()[0];
+                if (!exact<c::Expand>(*input))
+                    unsupported("native read composite aggregate requires its qualified Expand input");
+                // The Expand ancestor check authenticates the ordinary COUNT
+                // functions; scalar key qualification stays with the binding.
+            }
+            if (aggregate->aggregate_expressions().empty())
+                unsupported("native read Aggregate requires ordinary function results");
             for (const auto &key:aggregate->grouping_expressions())
                 if (!key || !exact<c::AttributeReference>(*key) || !key->deterministic())
                     unsupported("native read Aggregate requires actual AttributeReference grouping keys");
