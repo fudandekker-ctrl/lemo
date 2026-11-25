@@ -1020,7 +1020,7 @@ spark_query_stage 夹具补三分支、开关、同 context、新 predicate 状�
 <a id="adaptive-production-integration-scope"></a>
 ### 生产 controller 接入边界（范围已确认，接入进行中）
 
-本节范围已由用户确认；候选准入与 Coordinator 分流首批代码已接，完整生产 controller/observer/backend 尚未安装，生产门禁未放开。前述规则/节点实现与本节生产安装分开计证。固定依据仍为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核读 InsertAdaptiveSparkPlan.scala 的 applyInternal/shouldApplyAQE/supportAdaptive/buildSubqueryMap/compileSubquery，以及 AdaptiveSparkPlanExec.withFinalPlanUpdate 的阶段提交、完成事件发布和失败清理。源 controller 使用同一 context 递归准备子查询，完成回调只入队，controller 按事件更新其所创建 Stage 的 result/error 后重规划；不是另一 observer 再创建同一 Exchange 的 Stage。
+本节范围已由用户确认；候选准入、Coordinator 分流与显式 source Shuffle 投递组件代码已接，完整默认生产 controller/observer/backend 组合尚未安装，生产门禁未放开。前述规则/节点实现与本节生产安装分开计证。固定依据仍为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际核读 InsertAdaptiveSparkPlan.scala 的 applyInternal/shouldApplyAQE/supportAdaptive/buildSubqueryMap/compileSubquery，以及 AdaptiveSparkPlanExec.withFinalPlanUpdate 的阶段提交、完成事件发布和失败清理。源 controller 使用同一 context 递归准备子查询，完成回调只入队，controller 按事件更新其所创建 Stage 的 result/error 后重规划；不是另一 observer 再创建同一 Exchange 的 Stage。
 
 **当前主链接缝。** `cli/native_aqe_observer.cpp::ObserverState.fresh/observe` 为真实 Exchange 自行创建 ShuffleQueryStageExec，建立 submission/outcome 并发布 completion；原生 generation 失效会撤销 map-size 可用性，下次物化创建新 Stage。`master/query/coordinator.cpp` 在 DAG 完成回调调用 observer，并通过 `AdaptivePlanState.prepare_revision` 进入现有 native 候选选择，再以 `commit_revision` 将同一已验收快照交给 DAG/OutputTracker/Coordinator 安装。直接把新 AdaptiveSparkPlanExec 插在旁边，会形成不同 Stage/publication 和不同候选决策链。`NativeReadSession` 当前提供 native batch profile，`native_preparations.cpp` 明确拒绝 adaptive/subquery；`NativeSparkPlanRDDBackend` 尚无实际 collection provider。不能仅删除这些拒绝或增加成功占位方法就称接入完成。
 
@@ -1046,4 +1046,24 @@ Coordinator 在 consumer Stage 的 prepare 回合优先检查该模式；source 
 
 固定来源仍为上述 Spark withFinalPlanUpdate 的 source 成本采用/事件回合，以及项目现有 AdaptivePlanState prepare/commit、observer authentication 和 Coordinator install；这里采用 Spark 决策与 native admission/安装分离，不迁入 JVM 同步等待，不新增文件/wire 编码、Stage 类型或恢复账本。已读取现有 typed_execution 的真实 EP coalesce/materialization 断言，并补 source Worker 拒绝、伪造 base/复制 source、generation 错误、声明缺失、admission 中 source 变化、commit 前失效、单次安装和 stale proposal 拒绝断言。未编译、未运行测试/--list/文档或模块检查器；断言存在不是通过，没有本批运行报告。
 
-本批尚未连接 source controller 的实际 Stage registry/completion queue、候选 PP→EP lowering 和 NativeSparkPlanRDDBackend collection。现有 observer 仍为原 native 路径建 Stage，source 模式不能同时复用该建 Stage 行为。后续必须提供实际单一 Stage/publication 接线并完成 generation/close/late event 合同，才能启用 source 模式和移除相应 native 准备拒绝；不得用空候选或 fake completion 宣称已经完成该接入。
+实际 Stage registry/completion queue 现已接下述[同实例投递组件](#source-shuffle-stage-registry)，候选 PP→EP lowering 和 NativeSparkPlanRDDBackend collection 仍未安装。现有 observer 仍为原 native 路径建 Stage，source 模式不能同时复用该建 Stage 行为。后续必须提供实际单一 Stage/publication 接线并完成 generation/close/late event 合同，才能启用 source 模式和移除相应 native 准备拒绝；不得用空候选或 fake completion 宣称已经完成该接入。
+
+
+<a id="source-shuffle-stage-registry"></a>
+### Controller-owned Shuffle Stage registry 与完成投递（代码已接，未编译/运行）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际读取 AdaptiveSparkPlanExec.withFinalPlanUpdate 的 materialize.onComplete、StageSuccess/StageFailure、offer-before-cleanup 与 owner 消费发布；已有 StageMaterializationSubmission/Queue 是该机制的原生适配。本批另核读 DAGScheduler.resubmitFailedStages、FetchFailed 的过期 attempt 排除、unregisterMapOutput，以及 ShuffleMapStage.isAvailable/findMissingPartitions；保留运行时选择/失效/重试所有权，不把观察到 Future ready 当作 Stage publication。
+
+[NativeSourceShuffleStageRegistry](../../include/lemo/cli/native_source_aqe_observer.hpp)限定一次查询执行，按实际 EP、Exchange 绑定、原 mapper Task 顺序、shuffle ID 和 reducer 数发行 native runtime/outcome；当前只接正 mapper、Hash、多 bucket 的既有 native 域。它不分配 Stage ID、不创建 QueryStage、不决定 Attempt 或输出。实际 controller 在 source new_query_stage 中取得该 runtime，创建 Stage 并 materialize；调用方把真实 StageMaterializationSubmission 登记进 registry。登记核对 exact Exchange、同一 issued runtime、同一 outcome，保留 Stage/Submission Member；相同记录重复登记幂等，同 outcome 的实际 source reuse 记录可分别保留。Future 已 ready 而 Stage 尚未发布时，后登记记录也会入其自己的原队列。
+
+`make_native_source_shuffle_query_stage_observer` 为显式 source 工厂，必须提供实际 source decision-owner factory；缺 provider、legacy provider 或另一 query 定义拒绝，不安装空决策 provider。registry 单次 claim，第二次/foreign claim 的失败不能关闭已经运行的第一实例。它是一个执行域的外部 Root lease，重放必须构造新的 controller/registry；不会把 native ProducerGuard、外部 Root、dispatcher 或 EP snapshot 放进 managed 字段。managed registry 仅保存原闭合布局数字/字符串及 Member 图边，外部 envelope 持有实际 ProducerGuard 和 immutable EP。
+
+真实完成继续复用原 native observer 的完整选中物化认证：query/original definition、Stage、完整 Task/Attempt、manifest、empty-bucket/layout、各 port/bucket rows/bytes 与原 mapper 域。通过后只填充对应 outcome，再调用已登记 Submission.deliver_ready，将事件投递到该 source action 队列并沿源清理顺序执行。多记录投递逐条捕获 cleanup 异常并继续其它 source 队列，最后重抛首个实际错误；同一 runtime/outcome 的清理失败不能截断其它已登记 Submission 的完成事件。没有第二份 Stage 或 ShuffleQueryStageCompletion 的直接发布；只有 controller 消费原队列后，实际 Stage 才成为 materialized/failed。数值读取不隐式观察或发布，须匹配 current snapshot 且 source Stage 已发布。源候选准备/安装回执转给同一个实际 decision owner，并保留既有非重入边界；本 registry 未覆盖的同 query Native Stage 完成提示继续转给对应 source adapter，不吞掉其独立完成域，foreign query/Stage 则拒绝。
+
+失效只撤销匹配 selected identity 的 native runtime/派生统计并通知 source driver。旧 publication 为历史事实，不被重写。controller/driver 必须处理当前图/cache，并在创建新 Stage 时显式再次取得 runtime、登记新 Submission；registry 才换代，observer 不自行建替代 Stage。新登记接收严格更新的 generation，旧代/重复回调不能完成新 Future。未完成这种 source 重建而直接收到新代完成会明确拒绝；本组件尚未提供生产 controller 当前图/cache 的恢复接线，不能把 registry 换代断言外推为完整恢复闭环。
+
+关闭时对 pending 的精确 outcome 投递真实失败（正常未完成关闭用预先创建的 close failure），仍只入原队列；全部 native runtime 即使 cleanup 抛错也撤销。source decision owner 仅关闭一次，原实际工作取消仍归 query/runtime owner；已成功的历史结果不改写成失败。关闭后晚到 completed/invalidated 不再通知 driver、不触碰新的 action；启动在 observer 构造前失败时可由 owner 调 abort_before_observer，不能让已提交 Future 永远 pending。构造失败保留实际原因，未取得 claim 的失败不会关闭另一实例。
+
+现有 typed_execution 夹具补实际 ASPE 阶段创建/提交、同实例 Future→队列→source publication、Source Stage ID 计数、ready 后 reuse 登记、pending reuse 的 cleanup 异常 fanout、重复 claim/完成、其它 Stage 提示与 foreign query 拒绝、伪造摘要拒绝、失效撤销、显式 controller 换代与旧事件隔离、决策/回执转发、pending close 原因与启动 abort。夹具的具体 controller 只提供明确的规划/runtime 依赖，并在 source 发布后停止重规划；换代使用显式新 fixture context，不证明生产 cache 恢复。测试目标仅增加 lemo_entry 链接以调用实际 entry observer；生产模块依赖、Task wire、DAG/OutputTracker 权威未变。所有断言未编译/运行，未执行 --list 或文档/模块检查器，无本批运行报告。
+
+该显式 source 工厂尚未由 NativeReadSession/生产 Result action 默认安装；旧工厂仍供原 native 路径并保留其原 Stage 行为，二者不能对同一 source 查询重复挂接。实际 controller factory、当前计划/cache invalidation、AQE PartitionSpec RDD、PP→EP candidate lowering 与 collection backend 仍是后续接线，生产 AQE 门禁未放开。
