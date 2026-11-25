@@ -160,7 +160,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 PythonEvals 四分支、四类 Batch/Arrow scalar/UDTF 物理描述及函数链/具名参数/偏移布局已按固定源写入；SparkPlanner 在V2扫描前装配策略，execute 沿原 typed RDD 边界，见[原 owner](../reference/spark-plan.md#python-evals)。原生 Eval provider/Task lowering 未接，不把源码策略计作计算可运行。本轮不编译/测试/review。
+2026-11-26 PythonEvals 四分支、四类 Batch/Arrow scalar/UDTF 物理描述及函数链/具名参数/偏移布局已按固定源写入并以 `2f73830f0` 推送 main；SparkPlanner 在V2扫描前装配策略，execute 沿原 typed RDD 边界，见[原 owner](../reference/spark-plan.md#python-evals)。原生 Eval provider/Task lowering 未接，不把源码策略计作计算可运行。本轮不编译/测试/review。
 
 2026-11-26 已解析 PythonUDTF/索引与分析元数据描述、Batch/Arrow UDTF 逻辑节点及 ExtractPythonUDTFs 整规则已按固定源写入并以 `7dee5a741` 推送 main；Extract Python UDFs Once 批次现装入全部11条规则，退出旧 read-profile 限制，见[原 owner](../reference/optimizer-framework.md#python-udtf-extraction)。函数身份保公共访问/具体族，复用既有 Generator/UDTF 校验边界。多态/TABLE 分析、原生 provider 及物理计算未接。本轮不编译/测试/review。
 

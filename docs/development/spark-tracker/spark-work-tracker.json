@@ -2576,9 +2576,9 @@
       "goal": "保logical→physical映射、scalar/table输出域、函数链/参数布局、字段寿命及原RDD执行接缝。",
       "acceptance": "源策略/PP/参数机制接入；实际native Eval Task lowering及运行合同另验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "2f73830f0已推送main；仅源码发布，未编译/测试/review。",
       "next": "按完整Native Eval模块接闭合Task region与原生scalar/table执行，保持原物理身份及生命周期。",
       "note": "无Python进程/row codec/第二状态权威；实际provider缺失明确拒绝，非生产计算完成。",
       "documents": [
