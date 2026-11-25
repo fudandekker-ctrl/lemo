@@ -1,7 +1,7 @@
 #include "context_fixture.hpp"
-#include "cspark/rdd/partitioner.hpp"
-#include "cspark/rdd/rdd.hpp"
-#include "cspark/rdd/shuffle_handle.hpp"
+#include "lemo/rdd/partitioner.hpp"
+#include "lemo/rdd/rdd.hpp"
+#include "lemo/rdd/shuffle_handle.hpp"
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -13,9 +13,9 @@
 // and ExchangeSuite have broader Hash/Range/Shuffle tests, not direct coverage
 // of all these control-only classes. No JVM suites or native routing are run.
 namespace {
-namespace r = cspark::rdd;
+namespace r = lemo::rdd;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
-class Context final : public cspark::test::RDDProvenanceContext {
+class Context final : public lemo::test::RDDProvenanceContext {
 public:
     int32_t new_rdd_id() override { return next_++; }
 private:
@@ -23,8 +23,8 @@ private:
 };
 class DefaultRDD : public r::RDD<int> {
 public:
-    explicit DefaultRDD(std::shared_ptr<cspark::SparkContext> context) : RDD(std::move(context),{}) {}
-    IteratorPtr compute(const r::Partition &,cspark::TaskContext &) const override {
+    explicit DefaultRDD(std::shared_ptr<lemo::SparkContext> context) : RDD(std::move(context),{}) {}
+    IteratorPtr compute(const r::Partition &,lemo::TaskContext &) const override {
         throw std::logic_error("metadata fixture has no data backend");
     }
 protected:
@@ -32,19 +32,19 @@ protected:
 };
 class PartitionedRDD final : public DefaultRDD {
 public:
-    PartitionedRDD(std::shared_ptr<cspark::SparkContext> context,r::Partitioner::Ptr partitioner)
+    PartitionedRDD(std::shared_ptr<lemo::SparkContext> context,r::Partitioner::Ptr partitioner)
         : DefaultRDD(std::move(context)),partitioner_(std::move(partitioner)) {}
     r::Partitioner::Ptr partitioner() const override { return partitioner_; }
 private:
     const r::Partitioner::Ptr partitioner_;
 };
-class Handle final : public cspark::shuffle::ShuffleHandle {
+class Handle final : public lemo::shuffle::ShuffleHandle {
 public:
     explicit Handle(int32_t id) : ShuffleHandle(id) {}
 };
 void run() {
     static_assert(std::is_abstract<r::Partitioner>::value,"source Partitioner stays abstract");
-    static_assert(std::is_abstract<cspark::shuffle::ShuffleHandle>::value,"source ShuffleHandle stays abstract");
+    static_assert(std::is_abstract<lemo::shuffle::ShuffleHandle>::value,"source ShuffleHandle stays abstract");
     r::PartitionIdPassthrough first(8),second(8),zero(0),negative(-3);
     const r::Partitioner &polymorphic = first;
     check(polymorphic.num_partitions()==8 && polymorphic.equals(first) && !polymorphic.equals(second),
@@ -70,7 +70,7 @@ void run() {
     check(partitioned->partitioner()==descriptor && partitioned->get_num_partitions()==0,
         "erased RDD view preserves exact descriptor without fabricating computed partition objects");
     for (const auto id : {int32_t(0),int32_t(-1),std::numeric_limits<int32_t>::max()}) {
-        std::shared_ptr<cspark::shuffle::ShuffleHandle> handle=std::make_shared<Handle>(id);
+        std::shared_ptr<lemo::shuffle::ShuffleHandle> handle=std::make_shared<Handle>(id);
         check(handle->shuffle_id()==id,"opaque handle preserves source ID without allocating or registering output facts");
     }
 }

@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/propagate_empty_relation.hpp"
-#include "cspark/catalyst/plans/logical/logical_query_stage.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/optimizer/propagate_empty_relation.hpp"
+#include "lemo/catalyst/plans/logical/logical_query_stage.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
 #include <algorithm>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool PropagateEmptyRelationBase::is_empty(const Ptr &plan) const {
     const auto local = CurrentAccess::get().cast<const LocalRelation>(plan);
     return local && local->max_rows() == 0;
@@ -152,4 +152,4 @@ LogicalPlan::Ptr PropagateEmptyRelation::apply_internal(const Ptr &plan) const {
         return bits.contains_pattern(TreePattern::LOCAL_RELATION) || bits.contains_pattern(TreePattern::TRUE_OR_FALSE_LITERAL);
     }, rule_id(), [&](const Ptr &node) { return common_apply_func(node); });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

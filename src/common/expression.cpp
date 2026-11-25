@@ -1,7 +1,7 @@
-#include "cspark/common/expression.hpp"
+#include "lemo/common/expression.hpp"
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool valid, const char *message) { if (!valid) throw std::invalid_argument(message); }
 }
@@ -40,15 +40,15 @@ Expression decimal_expression(const std::string &value) {
 
 
 
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 
 Expression cast_expression(Expression e,DataType t) {require(bool(e),"missing cast argument");type_sql(t);return cast(e,t);}
 
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 ScalarContract scalar_contract(const std::string &name) {
     static const ScalarContract contracts[]{
         {"repeat","repeat",2,2,ScalarFamily::TextRepeat},
@@ -81,4 +81,4 @@ ScalarContract scalar_contract(const std::string &name) {
     throw std::invalid_argument("unsupported scalar function: "+name);
 }
 
-} // namespace cspark
+} // namespace lemo

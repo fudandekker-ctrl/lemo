@@ -1,11 +1,11 @@
-#include "cspark/catalyst/plans/logical/object.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/plans/logical/object.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
 void check(bool b,const char *s){if(!b)throw std::runtime_error(s);}
 template<class F>void rejects(F f){try{f();}catch(const std::exception &){return;}throw std::runtime_error("expected object plan contract rejection");}
@@ -83,4 +83,4 @@ auto run(){
     return composite;
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){return run();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto plan=access.borrow(root);check(plan->references().contains(*plan->input_obj_attr()) && plan->produced_attributes().contains(*plan->output_obj_attr()) && plan->clone()->fast_equals(*plan),"Root retains object consumer/producer scope and identities across frames");});std::cout<<"Object plan schema contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){return run();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto plan=access.borrow(root);check(plan->references().contains(*plan->input_obj_attr()) && plan->produced_attributes().contains(*plan->output_obj_attr()) && plan->clone()->fast_equals(*plan),"Root retains object consumer/producer scope and identities across frames");});std::cout<<"Object plan schema contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

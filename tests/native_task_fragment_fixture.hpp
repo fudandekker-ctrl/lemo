@@ -1,15 +1,15 @@
 #pragma once
 #include "native_query_fixture.hpp"
 #include "../src/native_planning/query_internal.hpp"
-#include "cspark/native_planning/optimizer.hpp"
+#include "lemo/native_planning/optimizer.hpp"
 #include <duckdb/main/config.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
-#include "cspark/native_planning/task.hpp"
+#include "lemo/native_planning/task.hpp"
 #include <duckdb/main/relation.hpp>
 #include <algorithm>
 #include <stdexcept>
 
-namespace cspark::test {
+namespace lemo::test {
 // Scheduling fan-in fixtures consume every parent in one Task. A real global
 // order preserves the row bag and supplies a complete-input contract; a plain
 // UNION may instead be proven partition-local by the production compiler.
@@ -59,4 +59,4 @@ inline NativeTaskFragment fixed_task_fragment(const NativeQuery &query, const Ta
     return native_task_fragment(serialize_native_fragment(connection,logical),std::move(sources),
         query.native_blocks.at(query.native_root-1).output_schema);
 }
-} // namespace cspark::test
+} // namespace lemo::test

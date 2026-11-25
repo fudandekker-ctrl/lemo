@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include <chrono>
-namespace cspark::execution::adaptive {
+namespace lemo::execution::adaptive {
 QueryStageExec::GCBase QueryStageExec::prepare_stage(PlanningOwnerAccess &access, int32_t id,
         Ptr plan, std::string class_name, MaterializationOutcome::Ptr outcome, MaterializationPublication::Ptr publication) {
     if (!plan) throw std::invalid_argument("QueryStageExec requires its retained physical plan");
@@ -176,4 +176,4 @@ void ShuffleQueryStageCompletion::failure(const ShuffleQueryStageExec &stage, st
     }
     failure(stage, catalyst::PlanningFailure::capture(access, std::move(error)));
 }
-} // namespace cspark::execution::adaptive
+} // namespace lemo::execution::adaptive

@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/v2_commands.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/v2_commands.hpp"
+namespace lemo::catalyst {
 namespace {
 using Attributes = LogicalPlan::Attributes;
 Attributes checked_attributes(const Expression::Children &expressions) {
@@ -198,4 +198,4 @@ LogicalPlan::Ptr UncacheTable::copy_with_children(Children children) const {
 }
 bool UncacheTable::same_parameters(const LogicalPlan &p) const { const auto &other=static_cast<const UncacheTable &>(p);return if_exists()==other.if_exists()&&is_analyzed()==other.is_analyzed()&&(!is_analyzed()||table()->fast_equals(*other.table())); }
 size_t UncacheTable::parameter_hash() const { return size_t(if_exists())^(size_t(is_analyzed())<<1)^(is_analyzed()?table()->hash_code():0); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

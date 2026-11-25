@@ -1,12 +1,12 @@
-#include "cspark/common/startup_trace.hpp"
-#include "cspark/native_planning/analysis.hpp"
-#include "cspark/native_planning/runtime.hpp"
-#include "cspark/duckdb/builtin_identity.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/native_planning/analysis.hpp"
+#include "lemo/native_planning/runtime.hpp"
+#include "lemo/duckdb/builtin_identity.hpp"
 #include <duckdb/main/client_context_state.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <mutex>
-#include "cspark/native_planning/task.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/duckdb/types.hpp"
 #include "query_internal.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/function/scalar_function.hpp>
@@ -23,7 +23,7 @@
 #include <set>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d=duckdb;
 void require(bool value,const std::string &message) {if(!value)throw std::invalid_argument(message);}
@@ -45,7 +45,7 @@ d::unique_ptr<d::FunctionData> observe(d::BindScalarFunctionInput &input) {
     const auto &identity=identity_expression->Cast<d::BoundConstantExpression>().GetValue();
     require(!identity.IsNull() && identity.type().IsIntegral(),"native analysis observer identity constant type");
     const auto id=identity.GetValue<int64_t>();require(id>0 && uint64_t(id)<=UINT32_MAX,"native analysis observer identity range");
-    auto collector_state=input.GetClientContext().registered_state->Get<Observations>("cspark_native_analysis_observations_v1");
+    auto collector_state=input.GetClientContext().registered_state->Get<Observations>("lemo_native_analysis_observations_v1");
     require(bool(collector_state),"native analysis observer outside analysis request");
     auto &function=input.GetBoundFunction();auto &collector=*collector_state;
     const auto &type=arguments[1]->GetReturnType();
@@ -112,7 +112,7 @@ NativeAnalysisResult analyze_native_query(const NativeAnalysisRequest &request,c
         if(!builtin_identities_ready())initialize_builtin_identities(connection);
         native_query_detail::register_public_sum_result(connection);
     }
-    auto observations=connection.context->registered_state->GetOrCreate<Observations>("cspark_native_analysis_observations_v1");
+    auto observations=connection.context->registered_state->GetOrCreate<Observations>("lemo_native_analysis_observations_v1");
     static std::mutex registration_mutex;
     {
         std::lock_guard<std::mutex> guard(registration_mutex);

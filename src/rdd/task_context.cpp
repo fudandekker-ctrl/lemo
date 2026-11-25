@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/rdd/task_context.hpp"
-#include "cspark/rdd/task_metrics.hpp"
-#include "cspark/rdd/metrics_system.hpp"
+#include "lemo/rdd/task_context.hpp"
+#include "lemo/rdd/task_metrics.hpp"
+#include "lemo/rdd/metrics_system.hpp"
 #include <atomic>
 #include <algorithm>
 #include <sstream>
 
-namespace cspark {
+namespace lemo {
 namespace {
 thread_local TaskContext *current_context = nullptr;
 std::recursive_mutex interrupt_monitor;
@@ -269,4 +269,4 @@ void TaskContextImpl::end_resource_creation() {
     interruptible_ = true;
     interrupt_if_required();
 }
-} // namespace cspark
+} // namespace lemo

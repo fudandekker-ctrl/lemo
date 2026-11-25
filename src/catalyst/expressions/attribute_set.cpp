@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+namespace lemo::catalyst {
 bool AttributeEquals::operator()(const AttributePtr &a, const AttributePtr &b) const {
     auto access = execution::CurrentAccess::get();
     const auto left = access.cast<const AttributeReference>(a), right = access.cast<const AttributeReference>(b);
@@ -87,4 +87,4 @@ bool AttributeSet::subset_of(const AttributeSet &other) const {
 }
 bool AttributeSet::operator==(const AttributeSet &other) const { return size() == other.size() && subset_of(other); }
 size_t AttributeSet::hash_code() const { size_t result = 0; for (const auto &a : iterator()) result += AttributeHash{}(a); return result; }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

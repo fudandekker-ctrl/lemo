@@ -1,11 +1,11 @@
-#include "cspark/cli/native_result_stage.hpp"
-#include "cspark/cli/native_materialization_failure.hpp"
-#include "cspark/execution/adaptive/result_query_stage_exec.hpp"
+#include "lemo/cli/native_result_stage.hpp"
+#include "lemo/cli/native_materialization_failure.hpp"
+#include "lemo/execution/adaptive/result_query_stage_exec.hpp"
 #include <mutex>
 #include <thread>
 #include <vector>
 
-namespace cspark::native_result_stage_detail {
+namespace lemo::native_result_stage_detail {
 namespace e = execution;
 namespace aq = execution::adaptive;
 // Reviewed source-issued native outbox. Only weak plan identity and wake signals
@@ -40,8 +40,8 @@ private:
     std::weak_ptr<Dispatch> issued_;
     std::vector<aq::NativeMaterializationSignal> pending_;
 };
-} // namespace cspark::native_result_stage_detail
-namespace cspark::catalyst {
+} // namespace lemo::native_result_stage_detail
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<native_result_stage_detail::Dispatch>> {
     static std::shared_ptr<native_result_stage_detail::Dispatch> prepare(std::shared_ptr<native_result_stage_detail::Dispatch> value) { return value; }
     static void validate(const std::shared_ptr<native_result_stage_detail::Dispatch> &value) {
@@ -50,7 +50,7 @@ template<> struct NativeQualification<std::shared_ptr<native_result_stage_detail
     }
 };
 }
-namespace cspark {
+namespace lemo {
 namespace e = execution;
 namespace aq = execution::adaptive;
 namespace c = catalyst;
@@ -173,4 +173,4 @@ c::PlanningFailureHandle NativeResultStageExecution::failure() const {
     });
     return result;
 }
-} // namespace cspark
+} // namespace lemo

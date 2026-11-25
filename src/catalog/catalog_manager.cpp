@@ -1,7 +1,7 @@
 #include "catalog_manager.hpp"
 #include "sqlite_registry.hpp"
 #include <stdexcept>
-namespace cspark::metadata {
+namespace lemo::metadata {
 namespace {
 struct RegistryErrors {
     static constexpr const char *open_message = "open catalog registry";
@@ -224,4 +224,4 @@ bool CatalogManager::manage(const std::string &operation, const std::string &pay
     catch (...) { throw ManagementUnknown("management committed; reload failed; replay original operation"); }
     return true;
 }
-} // namespace cspark::metadata
+} // namespace lemo::metadata

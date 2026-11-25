@@ -1,27 +1,27 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/cost_based_join_reorder.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
 namespace {
-namespace c = cspark::catalyst; namespace d = duckdb;
+namespace c = lemo::catalyst; namespace d = duckdb;
 using Plan = c::LogicalPlan::Ptr; using Expr = c::Expression::Ptr;
 using Entries = c::AttributeMap<c::ColumnStat>::Entries;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using JoinPlan = c::JoinReorderDP::JoinPlan;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const char *message) {
     try { action(); } catch (const std::exception &e) { if (std::string(e.what()).find(message) != std::string::npos) return; throw; }
     throw std::runtime_error("expected CBO join reorder error");
 }
-class LogState final : public cspark::execution::PlanningHeapObject {
+class LogState final : public lemo::execution::PlanningHeapObject {
     struct GCArgs {std::tuple<std::vector<std::string>> fields;};
     friend struct c::NodeFactory<LogState>;
     static GCArgs prepare(c::PlanningOwnerAccess &){return {{std::vector<std::string>{}}};}
@@ -105,7 +105,7 @@ void assert_closed(const Plan &plan, const c::Expression::Children &conditions, 
 }
 struct Fixture {
     d::DuckDB database{nullptr}; d::Connection connection{database};
-    cspark::CatalystExpressionCompiler compiler{connection, c::AttributeSeq({})};
+    lemo::CatalystExpressionCompiler compiler{connection, c::AttributeSeq({})};
     c::PlanningBorrow<const c::AttributeReference> a=attr("t1.k"), b=attr("t1.v"), cc=attr("t2.k"), e=attr("t3.v"), g=attr("t4.k"), h=attr("t4.v"), i=attr("t5.k"), v=attr("t5.v");
     c::PlanningBorrow<const Source> t1=source(1000,16000,{{a,column(2)},{b,column(10)}}), t2=source(20,240,{{cc,column(5)}}),
         t3=source(100,1200,{{e,column(100)}}), t4=source(2000,32000,{{g,column(2)},{h,column(10)}}),
@@ -321,4 +321,4 @@ void graph_filters_and_star_search(Fixture &f) {
 }
 
 }
-int main(){cspark::test::initialize_planner_conf();try{cspark::test::physical::owner_run([]{Fixture f;source_shapes(f);guards_and_marker(f);cost_contracts(f);graph_filters_and_star_search(f);});std::cout<<"CostBasedJoinReorder/DP source shapes, costs, output, gates and marker contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;source_shapes(f);guards_and_marker(f);cost_contracts(f);graph_filters_and_star_search(f);});std::cout<<"CostBasedJoinReorder/DP source shapes, costs, output, gates and marker contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

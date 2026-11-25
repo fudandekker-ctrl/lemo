@@ -1,17 +1,17 @@
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/bound_attribute.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/lateral_subquery.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/logical_plan_integrity.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/bound_attribute.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/lateral_subquery.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan_integrity.hpp"
 #include <iostream>
 #include "../planning_fixture.hpp"
 namespace {
-using namespace cspark::catalyst;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using namespace lemo::catalyst;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 namespace d = duckdb;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action) {
@@ -19,7 +19,7 @@ template<class F> void rejects(F action) {
     throw std::runtime_error("expected annotation contract rejection");
 }
 void contracts() {
-    auto access = cspark::execution::CurrentAccess::get();
+    auto access = lemo::execution::CurrentAccess::get();
     const auto integer = d::LogicalType::INTEGER;
     const auto inner_type = d::LogicalType::STRUCT({{"value", integer}});
     const auto metadata = MetadataBuilder().put("keep", std::string("yes")).put("drop", true).build();
@@ -123,6 +123,6 @@ void contracts() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { contracts(); }); host.close(); std::cout << "Type annotation contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { contracts(); }); host.close(); std::cout << "Type annotation contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

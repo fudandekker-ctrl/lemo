@@ -1,4 +1,4 @@
-"""Opt-in standalone constructor measurement; no cspark build or timing threshold."""
+"""Opt-in standalone constructor measurement; no lemo build or timing threshold."""
 import json
 import os
 from pathlib import Path
@@ -58,7 +58,7 @@ int main() {
 
 class Initialization(unittest.TestCase):
     def test_measure(self):
-        dependency = Path(os.environ['CSPARK_INIT_DUCKDB_ROOT']).resolve()
+        dependency = Path(os.environ['LEMO_INIT_DUCKDB_ROOT']).resolve()
         self.assertTrue(verify_duckdb(ROOT, dependency), 'Pinned DuckDB provenance mismatch')
         output = ROOT / 'runs' / ('duckdb-initialization-' + uuid.uuid4().hex[:12])
         output.mkdir()

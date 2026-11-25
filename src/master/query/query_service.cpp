@@ -1,28 +1,30 @@
-#include "cspark/common/startup_trace.hpp"
-#include "cspark/common/rpc_trace.hpp"
-#include "cspark/transport/rpc_trace.hpp"
-#include "cspark/common/log_record.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/common/rpc_trace.hpp"
+#include "lemo/transport/rpc_trace.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/transport/server.hpp"
 #include "../../protocol/worker_wire.hpp"
 #include "../../plan/query_wire.hpp"
 #include "../../protocol/result_wire.hpp"
 #include "../../transport/grpc_detail.hpp"
-#include "cspark/plan/native_analysis.hpp"
-#include "cspark/master/query_service.hpp"
-#include "cspark/result/cursor.hpp"
+#include "lemo/plan/native_analysis.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/result/cursor.hpp"
 #include "../../common/runtime_sessions.hpp"
 #include "../../common/durable_metadata.hpp"
-#include "cspark/storage/uri.hpp"
+#include "lemo/storage/uri.hpp"
 #include "../../common/runtime_log.hpp"
-#include "cspark/protocol/query_status.hpp"
-#include "cspark/common/cancellation.hpp"
-#include "cspark/protocol/read_context.hpp"
-#include "cspark/common/wire_text.hpp"
-#include "cspark/master/fifo_queue.hpp"
-#include "cspark/master/task_scheduler.hpp"
-#include "cspark/master/async_work.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/worker/client.hpp"
+#include "lemo/protocol/query_status.hpp"
+#include "lemo/common/cancellation.hpp"
+#include "lemo/protocol/read_context.hpp"
+#include "lemo/common/wire_text.hpp"
+#include "lemo/master/fifo_queue.hpp"
+#include "lemo/master/task_scheduler.hpp"
+#include "lemo/master/async_work.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/worker/client.hpp"
 #include "../../protocol/cluster_detail.hpp"
 #include <condition_variable>
 #include <mutex>
@@ -38,7 +40,7 @@
 #include <sys/file.h>
 #include <unistd.h>
 
-namespace cspark {
+namespace lemo {
 using namespace cluster_protocol;
 namespace fs = std::filesystem;
 struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
@@ -53,6 +55,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         bool cow_update=false;
         std::vector<std::string> rewrite_files;
         std::optional<int64_t> rewrite_partition;
+        std::optional<NativeQuery> overwrite_scope;
         std::vector<std::string> names;
         ResultLimits limits;
         uint64_t sequence=0;
@@ -125,7 +128,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         bool cow_update=false, maintenance=false;
         std::vector<std::string> rewrite_files;
         std::optional<int64_t> rewrite_partition;
-        std::optional<cspark::WriteResult> write_result;
+        std::optional<NativeQuery> overwrite_scope;
+        std::optional<lemo::WriteResult> write_result;
         std::string sqlstate="XX000";
         bool partitioned_result=false;
         uint64_t archive_expiry=0;
@@ -247,10 +251,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         if (::flock(lock_fd,LOCK_EX|LOCK_NB)!=0) { ::close(lock_fd); lock_fd=-1; throw std::runtime_error("Coordinator root already in use"); }
         try {
             service_root=root;log_root=root/"logs";
-            if(const auto value=std::getenv("CSPARK_RESULT_RETENTION_MS")) {
+            if(const auto value=lemo::get_environment("LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS")) {
                 size_t used=0;result_retention_ms=std::stoull(value,&used);
                 require(used==std::string(value).size() && result_retention_ms>=100 && result_retention_ms<=7ULL*24*3600000,
-                    "CSPARK_RESULT_RETENTION_MS must be 100..604800000");
+                    "LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS must be 100..604800000");
             }
             reap_runtime_sessions(service_root,{});
             try {fs::create_directories(log_root);}catch(...) {}
@@ -529,7 +533,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             const auto events=q.diagnostics?q.diagnostics->events.tail(32768):diagnostic(root/q.id/"events.log",32768);
             if(!events.empty())write("events-tail.log",events);
             std::ostringstream record;
-            record<<"CSPARK_QUERY_FAILURE 1\nadvisory 1\nquery "<<std::quoted(q.id)
+            record<<"LEMO_QUERY_FAILURE 1\nadvisory 1\nquery "<<std::quoted(q.id)
                 <<"\nmaster_session "<<std::quoted(master_session)
                 <<"\nexecution_query "<<std::quoted(q.execution_id)
                 <<"\nstate "<<std::quoted(q.state)<<"\nsqlstate "<<std::quoted(q.sqlstate)
@@ -787,7 +791,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 require(protobuf::to_wire(*plan).ByteSizeLong()<=512*1024,"query plan too large");
                 // Preserve owned-value validation and size limits without retaining replay payloads.
                 if(writing){require(call.target.has_value(),"missing INSERT target");target=call.target;
-                    (void)encode_statement(StatementPlan{*plan,target,call.overwrite_partitions,call.cow_delete,call.cow_update,call.rewrite_files,call.rewrite_partition});}
+                    (void)encode_statement(StatementPlan{*plan,target,call.overwrite_partitions,call.cow_delete,call.cow_update,call.rewrite_files,call.rewrite_partition,call.overwrite_scope});}
                 else (void)encode_native_query(*plan);
             }
             std::lock_guard<std::mutex> guard(mutex); require(!stopping,"Coordinator stopping");
@@ -798,6 +802,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             q->partitioned_result=partitioned;q->plan=std::move(*plan);q->insert_target=std::move(target);
             q->overwrite_partitions=call.overwrite_partitions;q->cow_delete=call.cow_delete;q->cow_update=call.cow_update;q->rewrite_files=call.rewrite_files;
             q->rewrite_partition=call.rewrite_partition;
+            q->overwrite_scope=call.overwrite_scope;
             q->maintenance=call.maintenance;
             q->principal=std::move(principal);q->operation=call.operation;q->pg_receipt=call.pg_receipt;
             renew(*q);q->ticket=scheduling_queue.admit(id);queue.push_back(q);
@@ -845,11 +850,11 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
         if (command=="diagnostics") {
             std::ostringstream out;
-            out << scheduling_queue.describe() << '\n' << registry.describe()<<"\nCSPARK_LOGGING 1 "<<logging_status_json()
+            out << scheduling_queue.describe() << '\n' << registry.describe()<<"\nLEMO_LOGGING 1 "<<logging_status_json()
                 << '\n' << task_scheduler->diagnostics();
             std::lock_guard<std::mutex> guard(mutex);
 
-            out << "\nCSPARK_QUERIES 1 " << queries.size();
+            out << "\nLEMO_QUERIES 1 " << queries.size();
             for (const auto &item : queries) out << '\n' << std::quoted(item.first) << ' ' << item.second->state
                 << ' ' << std::quoted(item.second->detail);
             response.diagnostics.set_text(out.str());return response;
@@ -1025,9 +1030,15 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             require(request->ByteSizeLong()<=1024*1024,"cluster request too large");
             require((request->submission_version()==1 && request->overwrite_partitions().empty()) ||
                     (request->submission_version()==2 && !request->overwrite_partitions().empty()) ||
-                    request->submission_version()==3 || request->submission_version()==4 || request->submission_version()==5 || request->submission_version()==6 || request->submission_version()==7,
+                    request->submission_version()==3 || request->submission_version()==4 || request->submission_version()==5 || request->submission_version()==6 || request->submission_version()==7 || request->submission_version()==8,
                     "unsupported write submission version");
             Request call;
+            const bool typed_overwrite = request->submission_version() == 8;
+            require(typed_overwrite == request->has_overwrite_scope(), "invalid typed overwrite envelope");
+            if (typed_overwrite) {
+                require(request->overwrite_partitions().empty(), "typed overwrite cannot combine legacy keys");
+                call.overwrite_scope = protobuf::from_wire(request->overwrite_scope());
+            }
             call.cow_update = request->submission_version() == 5;
             const bool partition_rewrite = request->submission_version()==7;
             require(partition_rewrite == request->has_rewrite_partition(), "invalid rewrite partition envelope");
@@ -1036,7 +1047,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 request->rewrite_files_size() <= 32, "invalid rewrite envelope");
             call.rewrite_files.assign(request->rewrite_files().begin(),request->rewrite_files().end());
             const bool deleting = request->submission_version() == 4 || call.cow_update;
-            require(deleting == request->has_cow_delete() && (deleting || !request->pg_receipt()), "invalid DELETE envelope");
+            require(deleting == request->has_cow_delete() && (deleting || typed_overwrite || !request->pg_receipt()), "invalid DELETE envelope");
             if (deleting) call.cow_delete = StatementPlan::DeleteEquality{request->cow_delete().field_id(),request->cow_delete().value()};
             call.pg_receipt = request->submission_version() == 3 || request->pg_receipt();
             call.overwrite_partitions.assign(request->overwrite_partitions().begin(),request->overwrite_partitions().end());
@@ -1145,7 +1156,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         return q.state=="succeeded" || q.state=="failed" || q.state=="cancelled";
     }
     static wire::QueryStatus status_value(const Query &q) {
-        return protobuf::to_wire(cspark::QueryStatus{q.id,q.state,q.phase_name(),
+        return protobuf::to_wire(lemo::QueryStatus{q.id,q.state,q.phase_name(),
             q.state=="cancelled"?"57014":q.state=="failed"?q.sqlstate:"",q.detail});
     }
     void complete_query_waits() {
@@ -1442,7 +1453,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             check_cancelled();
             auto compiled=[&] {
                 StartupTrace timing("master","query.compile");
-                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled);require(bool(writing->publish),"missing write publication callback");}
+                if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition,q->overwrite_scope},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled);require(bool(writing->publish),"missing write publication callback");}
                 return writing?CompiledQuery(std::move(writing->plan)):plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);
             }();
             struct LifecycleGuard {
@@ -1503,7 +1514,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 auto result=writing->publish(selected,execution->query_id());
                 require(result.operation==q->operation && result.table_id==q->insert_target->snapshot->table_id &&
                         (result.revision>q->insert_target->snapshot->catalog_revision ||
-                         ((!q->overwrite_partitions.empty() || q->cow_delete) && result.rows==0 &&
+                         ((!q->overwrite_partitions.empty() || q->overwrite_scope || q->cow_delete) && result.rows==0 &&
                           result.revision==q->insert_target->snapshot->catalog_revision &&
                           result.metadata==q->insert_target->snapshot->metadata_uri)),"write confirmation mismatch");
                 encode_write_result(result);
@@ -1622,4 +1633,4 @@ std::string ClusterQueryService::submit_maintenance_rewrite(const std::string &o
 void ClusterQueryService::watch_query_drain(const SchedulingWorker &worker,const std::string &query,std::function<void()> closed) {
     impl_->registry.watch_query_drain(worker,query,std::move(closed));
 }
-} // namespace cspark
+} // namespace lemo

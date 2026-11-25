@@ -15,32 +15,32 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/query_execution.hpp"
-#include "cspark/execution/sql_execution_rdd.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/execution/limit.hpp"
-#include "cspark/execution/local_table_scan_exec.hpp"
-#include "cspark/execution/range_exec.hpp"
-#include "cspark/execution/window/window_exec.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/catalyst/expressions/ranking_window_functions.hpp"
-#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/lazy_expression.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/plans/logical/command.hpp"
-#include "cspark/catalyst/plans/logical/return_answer.hpp"
-#include "cspark/common/cancelled.hpp"
+#include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/local_table_scan_exec.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/window/window_exec.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/catalyst/expressions/ranking_window_functions.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/lazy_expression.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/plans/logical/command.hpp"
+#include "lemo/catalyst/plans/logical/return_answer.hpp"
+#include "lemo/common/cancelled.hpp"
 #include <algorithm>
 #include <atomic>
 #include <unordered_set>
-namespace cspark::execution {
+namespace lemo::execution {
 namespace c = catalyst;
 namespace {
 std::atomic<int64_t> next_execution_id{0};
@@ -377,7 +377,7 @@ QueryExecution::LogicalPtr QueryExecution::analyzed() const {
             tracker()->set_analyzed(plan);
             return plan;
         } catch (const std::bad_alloc &) { throw; }
-        catch (const cspark::Cancelled &) { throw; }
+        catch (const lemo::Cancelled &) { throw; }
         catch (...) { tracker()->set_analysis_failed(logical()); throw; }
     });
 }
@@ -541,4 +541,4 @@ QueryExecution::PhysicalPtr QueryExecution::prepare_for_execution(const Physical
     logger.log_batch("Preparations", plan, current);
     return current;
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

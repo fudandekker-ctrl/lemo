@@ -1,5 +1,5 @@
-#include "cspark/rdd/metric_registry.hpp"
-#include "cspark/rdd/exponentially_decaying_reservoir.hpp"
+#include "lemo/rdd/metric_registry.hpp"
+#include "lemo/rdd/exponentially_decaying_reservoir.hpp"
 #include <atomic>
 #include <functional>
 #include <iostream>
@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace {
-namespace m = cspark::metrics;
+namespace m = lemo::metrics;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &text) {
     try { action(); }

@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/name_scope.hpp"
-#include "cspark/catalyst/analysis/resolver/lateral_column_alias_registry_impl.hpp"
-#include "cspark/catalyst/analysis/resolver/lateral_column_alias_prohibited_registry.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolver/name_scope.hpp"
+#include "lemo/catalyst/analysis/resolver/lateral_column_alias_registry_impl.hpp"
+#include "lemo/catalyst/analysis/resolver/lateral_column_alias_prohibited_registry.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+namespace lemo::catalyst {
 NameScope::GCArgs NameScope::prepare(PlanningOwnerAccess &access,std::vector<AttributePtr> output,NameScopeSettings settings){
     auto attributes=AttributeSeq::from_normal_output(output);
     if(!settings.name_comparator)throw std::invalid_argument("empty NameScope name comparator");
@@ -58,4 +58,4 @@ bool NameScope::has_attribute_with_id(const ExprId &id)const{
     auto &cached=fields_.get<4>();if(!cached){Ids ids;for(const auto &attribute:output())ids.insert(attribute->expr_id());cached.emplace(std::move(ids));}return cached->count(id);
 }
 
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

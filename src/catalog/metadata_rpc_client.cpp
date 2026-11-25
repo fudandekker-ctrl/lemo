@@ -1,8 +1,9 @@
-#include "cspark/catalog/metadata_client.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/catalog/metadata_client.hpp"
 #include "metadata_wire.hpp"
-#include "cspark/transport/grpc.hpp"
+#include "lemo/transport/grpc.hpp"
 #include <transport.grpc.pb.h>
-namespace cspark {
+namespace lemo {
 namespace {
 template<class Response,class Request,class Method>
 Response exchange(const Endpoint &endpoint,const Request &request,Method method,
@@ -294,4 +295,4 @@ void MetadataClient::drop_catalog(const std::string &name,const std::string &op)
 void MetadataClient::create_namespace(const std::string &name,const std::string &ns,const std::string &op,const MetadataProperties &props){manage(endpoint_,"namespace-create",op,name,ns,props);}
 void MetadataClient::replace_namespace_properties(const std::string &name,const std::string &ns,const std::string &op,const MetadataProperties &props){manage(endpoint_,"namespace-replace",op,name,ns,props);}
 void MetadataClient::drop_namespace(const std::string &name,const std::string &ns,const std::string &op){manage(endpoint_,"namespace-drop",op,name,ns);}
-} // namespace cspark
+} // namespace lemo

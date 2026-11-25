@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+namespace lemo::catalyst {
 namespace {
 void add_hash(size_t &hash, size_t next) { hash ^= next + (hash << 6) + (hash >> 2); }
 bool equal_expressions(const LogicalPlan::Expressions &a, const LogicalPlan::Expressions &b) {
@@ -335,4 +335,4 @@ UnresolvedWith::JsonFields UnresolvedWith::json_fields() const {
     std::string relations = "["; for (size_t i = 0; i < values.size(); ++i) { if (i) relations += ','; relations += '[' + quote_json(values[i].first) + ',' + values[i].second->to_json() + ']'; }
     return {{"cteRelations", relations + ']'}, {"allowRecursion", boolean(allow_recursion())}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

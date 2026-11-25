@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <limits>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 namespace d = duckdb;
 bool array_type(const d::LogicalType &type) { return type.id() == d::LogicalTypeId::LIST || type.id() == d::LogicalTypeId::ARRAY; }
@@ -120,4 +120,4 @@ bool Stack::same_parameters(const Expression &expression) const {
 size_t Stack::parameter_hash() const { return native_binding() ? std::hash<int32_t>{}(native_binding()->num_rows) ^ (native_binding()->row_expression ? native_binding()->row_expression->hash_code() : 0) ^ 1 : 0; }
 std::string Stack::arg_string(size_t max_fields) const { std::string result; for (size_t i = 0; i < this->children().size() && i < max_fields; ++i) { if (i) result += ", "; result += this->children()[i]->simple_string(max_fields); } return result; }
 Stack::JsonFields Stack::json_fields() const { return {{"nativeNumRows", native_binding() ? std::to_string(native_binding()->num_rows) : "null"}}; }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

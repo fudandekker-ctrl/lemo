@@ -1,28 +1,28 @@
 #include <utility>
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/stats_estimation/project_estimation.hpp"
-#include "cspark/catalyst/plans/logical/stats_estimation/aggregate_estimation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/project_estimation.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/aggregate_estimation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 void check(bool b,const char *message){if(!b)throw std::runtime_error(message);}
 template<class F>void rejects(F f,const char *text){try{f();}catch(const std::exception &e){if(std::string(e.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected estimator error");}
 class Source final:public LeafNode {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<std::vector<cppgc::Member<const Attribute>>,StatisticsStored,int,std::vector<bool>,bool> fields;};friend struct cspark::catalyst::NodeFactory<Source>;
-    static GCArgs prepare(cspark::execution::PlanningOwnerAccess &access,Attributes output,Statistics statistics){auto origin=capture_origin();auto children=prepare_children(access,Children{});return {std::move(origin),std::move(children),{FieldCodec<Attributes>::store(access,std::move(output)),FieldCodec<Statistics>::store(access,std::move(statistics)),0,std::vector<bool>{},false}};}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<std::vector<cppgc::Member<const Attribute>>,StatisticsStored,int,std::vector<bool>,bool> fields;};friend struct lemo::catalyst::NodeFactory<Source>;
+    static GCArgs prepare(lemo::execution::PlanningOwnerAccess &access,Attributes output,Statistics statistics){auto origin=capture_origin();auto children=prepare_children(access,Children{});return {std::move(origin),std::move(children),{FieldCodec<Attributes>::store(access,std::move(output)),FieldCodec<Statistics>::store(access,std::move(statistics)),0,std::vector<bool>{},false}};}
 public:
-    Source(cspark::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    Source(lemo::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{LeafNode::Trace(v);fields_.Trace(v);}
-    Attributes output()const override{auto access=cspark::execution::CurrentAccess::get();return FieldRead<std::vector<cppgc::Member<const Attribute>>>::read(access,fields_.get<0>());}
-    Statistics stats(const StatisticsOptions &options)const override{++fields_.get<2>();fields_.get<3>().push_back(options.cbo_enabled);if(fields_.get<4>())throw std::runtime_error("child facts failed");auto access=cspark::execution::CurrentAccess::get();return FieldRead<StatisticsStored>::read(access,fields_.get<1>());}
+    Attributes output()const override{auto access=lemo::execution::CurrentAccess::get();return FieldRead<std::vector<cppgc::Member<const Attribute>>>::read(access,fields_.get<0>());}
+    Statistics stats(const StatisticsOptions &options)const override{++fields_.get<2>();fields_.get<3>().push_back(options.cbo_enabled);if(fields_.get<4>())throw std::runtime_error("child facts failed");auto access=lemo::execution::CurrentAccess::get();return FieldRead<StatisticsStored>::read(access,fields_.get<1>());}
     std::string node_name()const override{return "CboSourceFixture";}
     std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     int reads()const{return fields_.get<2>();}const std::vector<bool> &flags()const{return fields_.get<3>();}void fail(bool value)const{fields_.get<4>()=value;}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children children)const override{check(children.empty(),"leaf");auto access=cspark::execution::CurrentAccess::get();return make_node<Source>(output(),FieldRead<StatisticsStored>::read(access,fields_.get<1>()));}
+    Ptr copy_with_children(Children children)const override{check(children.empty(),"leaf");auto access=lemo::execution::CurrentAccess::get();return make_node<Source>(output(),FieldRead<StatisticsStored>::read(access,fields_.get<1>()));}
     Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"leaf");return copy_with_children({});}
     bool same_parameters(const LogicalPlan &other)const override{return this==&other;}size_t parameter_hash()const override{return 0;}
 private:mutable PlanningFields<std::vector<cppgc::Member<const Attribute>>,StatisticsStored,int,std::vector<bool>,bool> fields_;
@@ -78,7 +78,7 @@ void aggregate_counts_and_propagation(){
     check(big.row_count==huge*huge && big.size_in_bytes==16*huge*huge,"group products and output bytes preserve BigInt");
 }
 class ConstantProbe final:public UnaryExpression {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<bool> fields;};friend struct cspark::catalyst::NodeFactory<ConstantProbe>;static GCArgs prepare(PlanningOwnerAccess &access,Ptr child,bool deterministic=true){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{std::move(child)}),{deterministic}};}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<bool> fields;};friend struct lemo::catalyst::NodeFactory<ConstantProbe>;static GCArgs prepare(PlanningOwnerAccess &access,Ptr child,bool deterministic=true){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{std::move(child)}),{deterministic}};}
 public:
     ConstantProbe(PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryExpression(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{UnaryExpression::Trace(v);fields_.Trace(v);}
@@ -96,8 +96,8 @@ protected:
     size_t parameter_hash()const override{return fields_.get<0>();}
 private:PlanningFields<bool> fields_;
 };
-class Counter final:public cspark::execution::PlanningHeapObject {
-    struct GCArgs{std::tuple<int> fields;};friend struct cspark::catalyst::NodeFactory<Counter>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
+class Counter final:public lemo::execution::PlanningHeapObject {
+    struct GCArgs{std::tuple<int> fields;};friend struct lemo::catalyst::NodeFactory<Counter>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
 public:Counter(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}void increment()const{++fields_.get<0>();}int value()const{return fields_.get<0>();}
 private:mutable PlanningFields<int> fields_;
 };
@@ -143,4 +143,4 @@ void none_and_fallback(){
     rejects([&]{ProjectEstimation::estimate(*make_node<Project>(Project::ProjectList{a},bad),cbo());},"child facts failed");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](cspark::execution::PlanningOwnerAccess &){project_alias_and_constants();aggregate_counts_and_propagation();alias_evaluation_contract();none_and_fallback();});std::cout<<"ProjectEstimation AggregateEstimation and alias facts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){project_alias_and_constants();aggregate_counts_and_propagation();alias_evaluation_contract();none_and_fallback();});std::cout<<"ProjectEstimation AggregateEstimation and alias facts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

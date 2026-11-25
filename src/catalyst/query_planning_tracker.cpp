@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/query_planning_tracker.hpp"
+#include "lemo/catalyst/query_planning_tracker.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace { thread_local const QueryPlanningTracker *current_tracker = nullptr; }
 const QueryPlanningTracker *QueryPlanningTracker::get() { return current_tracker; }
 QueryPlanningTracker::Scope::Scope(const QueryPlanningTracker &tracker)
@@ -80,4 +80,4 @@ std::vector<std::pair<std::string, QueryPlanningTracker::RuleSummary>> QueryPlan
     result.resize(limit);
     return result;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

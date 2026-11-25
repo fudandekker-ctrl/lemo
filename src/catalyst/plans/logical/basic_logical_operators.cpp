@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 Project::GCArgs Project::prepare(PlanningOwnerAccess &access, ProjectList project_list, Ptr child, AliasProjectionOptions options) {
     Children raw_children{std::move(child)};
     auto origin = capture_origin();
@@ -153,4 +153,4 @@ ExpressionSet Filter::compute_valid_constraints(const ConstraintOptions &options
     }),predicates.end());
     return child()->constraints(options).concat(ExpressionSet(std::move(predicates)).iterator());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

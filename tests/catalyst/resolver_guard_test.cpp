@@ -15,29 +15,29 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/resolver_guard.hpp"
-#include "cspark/catalyst/analysis/resolver/resolver_runner.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/in_subquery.hpp"
-#include "cspark/catalyst/expressions/list_query.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/sql_scripting_local_variable_manager.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/resolver/resolver_guard.hpp"
+#include "lemo/catalyst/analysis/resolver/resolver_runner.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/expressions/list_query.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/sql_scripting_local_variable_manager.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 class GuardPlugin final : public CatalogPlugin {
@@ -195,7 +195,7 @@ void expressions_and_real_runner() {
 }
 } // namespace
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ configuration_and_variables(); operators_and_names(); expressions_and_real_runner(); }); }
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ configuration_and_variables(); operators_and_names(); expressions_and_real_runner(); }); }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

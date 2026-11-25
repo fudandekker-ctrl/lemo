@@ -15,18 +15,18 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/insert_map_sort_expression.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/collection_operations.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/higher_order_functions.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/optimizer/insert_map_sort_expression.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
 #include <duckdb/common/type_visitor.hpp>
 #include <unordered_map>
 #include <algorithm>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 bool contains_map(const duckdb::LogicalType &type) {
     return duckdb::TypeVisitor::Contains(type, [](const duckdb::LogicalType &t) {
@@ -170,4 +170,4 @@ LogicalPlan::Ptr InsertMapSortInRepartitionExpressions::apply(const Ptr &plan) c
             rep->opt_advisory_partition_size(), rep->partition_expression_options()); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

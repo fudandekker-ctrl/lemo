@@ -8,7 +8,7 @@
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 
-namespace cspark::test {
+namespace lemo::test {
 inline void verify_scalar_boundary_contracts() {
     namespace d = duckdb;
     d::DuckDB database(nullptr); d::Connection connection(database);
@@ -58,6 +58,13 @@ inline void verify_scalar_boundary_contracts() {
     const auto ranked = "SELECT k, RANK() OVER (ORDER BY AVG(v)) FROM " + left +
         " GROUP BY k HAVING AVG(v) > " + grouped_scalar;
     if (!inspect(ranked, true)) throw std::runtime_error("ranked grouped scalar guard lost its positive proof");
+    const auto scaled_ranked = "SELECT k, RANK() OVER (ORDER BY AVG(v)) FROM " + left +
+        " GROUP BY k HAVING AVG(v) > 0.9 * " + grouped_scalar;
+    if (!inspect(scaled_ranked, true))
+        throw std::runtime_error("scaled grouped scalar guard lost its positive proof");
+    const auto values = "VALUES ((SELECT max(v) FROM " + left + ")), (" + scalar + "), (NULL::BIGINT)";
+    if (!inspect(values, true))
+        throw std::runtime_error("VALUES scalar inputs lost their separate evaluation domains");
     if (inspect(ordinary, false)) throw std::runtime_error("scalar separation ignored opt-out");
     if (inspect(ordinary, true, GuardChange::CountThreshold))
         throw std::runtime_error("scalar separation accepted a changed count threshold");
@@ -84,4 +91,4 @@ inline void verify_scalar_boundary_contracts() {
         "SELECT k FROM " + left + " WHERE k=" + scalar + " UNION ALL SELECT k FROM " + left + " LIMIT 1"
     }) if (inspect(sql,true)) throw std::runtime_error("unsafe scalar boundary was admitted: " + sql);
 }
-} // namespace cspark::test
+} // namespace lemo::test

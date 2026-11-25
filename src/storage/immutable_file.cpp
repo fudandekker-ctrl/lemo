@@ -1,4 +1,4 @@
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <array>
 #include <chrono>
 #include <optional>
@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-namespace cspark {
+namespace lemo {
 namespace {
 [[noreturn]] void fail(const char *operation) {
     throw std::system_error(errno, std::generic_category(), operation);
@@ -154,4 +154,4 @@ LocalFileReceipt adopt_local_file(const std::filesystem::path &source,
     }
     return {destination, static_cast<uint64_t>(initial.st_size)};
 }
-} // namespace cspark
+} // namespace lemo

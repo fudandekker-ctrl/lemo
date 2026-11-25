@@ -1,12 +1,12 @@
-#include "cspark/native_planning/physical.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/distribution.hpp"
+#include "lemo/native_planning/physical.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/distribution.hpp"
 #include "row_domains.hpp"
 #include "cte_scopes.hpp"
 #include "evaluation_demand.hpp"
 #include "physical_builder.hpp"
 #include <duckdb/planner/operator/logical_filter.hpp>
-#include "cspark/native_planning/range.hpp"
+#include "lemo/native_planning/range.hpp"
 #include <duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_case_expression.hpp>
@@ -14,7 +14,7 @@
 #include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/function/scalar/compressed_materialization_utils.hpp>
 #include <duckdb/planner/operator/logical_cross_product.hpp>
-#include <cspark/native_planning/state.hpp>
+#include <lemo/native_planning/state.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
@@ -65,7 +65,7 @@
 
 #include "physical_closed.hpp"
 
-namespace cspark::native_physical {
+namespace lemo::native_physical {
 bool ClosedRegionBuilder::has_order(d::LogicalOperator &op) {
         if (op.type == d::LogicalOperatorType::LOGICAL_ORDER_BY || op.type == d::LogicalOperatorType::LOGICAL_TOP_N) return true;
         for (auto &child : op.children) if (has_order(*child)) return true;
@@ -241,9 +241,13 @@ ScalarBoundarySelection ClosedRegionBuilder::separable_scalar_ancestors(d::Logic
         using Callback = void (*)(d::DataChunk &, d::ExpressionState &, d::Vector &);
         const auto actual = function.GetFunctionCallback();
         const auto expected = double_multiply->GetFunctionCallback();
+        if (actual.target_type() != expected.target_type() || call.BindInfo()) return false;
         const auto actual_callback = actual.target<Callback>();
         const auto expected_callback = expected.target<Callback>();
-        return actual_callback && expected_callback && *actual_callback == *expected_callback;
+        // Match the existing count-finalizer check for hidden DuckDB RTTI on
+        // Apple Silicon. The pinned DOUBLE overload retains its catalog callback.
+        return actual_callback && expected_callback ? *actual_callback == *expected_callback :
+            !actual_callback && !expected_callback;
     };
     const auto pure = [&](d::LogicalOperator &node, bool retains_complete_evaluation = false) {
         bool result = true;
@@ -341,6 +345,7 @@ ScalarBoundarySelection ClosedRegionBuilder::separable_scalar_ancestors(d::Logic
         bool join = false;
         switch (node.type) {
         case K::LOGICAL_GET: case K::LOGICAL_EMPTY_RESULT:
+        case K::LOGICAL_EXPRESSION_GET:
         case K::LOGICAL_PROJECTION: case K::LOGICAL_FILTER:
         case K::LOGICAL_AGGREGATE_AND_GROUP_BY: case K::LOGICAL_ORDER_BY: case K::LOGICAL_WINDOW:
             break;
@@ -1223,9 +1228,14 @@ p::OutputRef ClosedRegionBuilder::closed_subquery(d::LogicalOperator &op, p::Dra
         }
         return false;
     };
+    const bool sourcefree_domain = native_fragment_sources(op).empty();
     std::function<bool(d::LogicalOperator &, std::set<uint64_t> *)> has_fixed_input =
         [&](d::LogicalOperator &node, std::set<uint64_t> *followed_ctes) {
             if (node.type == d::LogicalOperatorType::LOGICAL_GET && !native_generator_graph(node)) return true;
+            // A mixed closed domain can materialize a pure VALUES build using
+            // ordinary PP constructors. Keep a self-contained root's seed local
+            // so its independent once-only contract remains intact.
+            if (!sourcefree_domain && node.type == d::LogicalOperatorType::LOGICAL_EXPRESSION_GET) return true;
             if (node.type == d::LogicalOperatorType::LOGICAL_CTE_REF) {
                 const auto index = node.Cast<d::LogicalCTERef>().cte_index.index;
                 if (ctx_.has_shared(index)) return true;

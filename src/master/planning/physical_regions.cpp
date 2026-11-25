@@ -1,9 +1,9 @@
 #include "physical_compilation.hpp"
-#include "cspark/common/startup_trace.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include <algorithm>
 #include <tuple>
 
-namespace cspark::physical::compilation {
+namespace lemo::physical::compilation {
 namespace {
 void require(bool value, const std::string &message) {
     if (!value) throw InvalidPhysicalPlan("Execution regions: " + message);
@@ -137,7 +137,14 @@ ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan result,
             for (const auto &task : parent.partitions) narrow &= covered.count(task.id) != 0;
         }
         std::set<uint32_t> targets;
-        for (const auto &entry : assignments) narrow &= targets.insert(entry.second).second;
+        for (const auto &entry : assignments) {
+            narrow &= targets.insert(entry.second).second;
+            // Range Sort owns bucket-indexed tasks. A concatenating consumer
+            // can renumber its branch; keep the materialized boundary when
+            // that would erase the bucket identity from the region envelope.
+            if (parent.request.range && parent.request.range->role == NativeRangeRole::Sort)
+                narrow &= entry.first == entry.second;
+        }
         if (narrow) { successor.emplace(id,sink); task_owners.emplace(id,std::move(assignments)); }
         else {
             auto &owners = task_owners[id];
@@ -505,4 +512,4 @@ LoweringResult lower_execution_regions(PhysicalComputationPlan computations,
     return result;
 }
 
-} // namespace cspark::physical::compilation
+} // namespace lemo::physical::compilation

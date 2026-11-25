@@ -1,9 +1,9 @@
-#include "cspark/cli/native_materialization_failure.hpp"
-#include "cspark/common/cancelled.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/transport/grpc.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/master/query_service.hpp"
+#include "lemo/cli/native_materialization_failure.hpp"
+#include "lemo/common/cancelled.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/transport/grpc.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/master/query_service.hpp"
 #include <filesystem>
 #include <any>
 #include <optional>
@@ -11,30 +11,30 @@
 #include <ios>
 #include <typeinfo>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 // All these exact project errors own only runtime_error text, plus the fields
 // listed below. None adopts a user-controlled shared block or a callback.
-#define CSPARK_MATERIALIZATION_NATIVE_TEXT(Type) \
+#define LEMO_MATERIALIZATION_NATIVE_TEXT(Type) \
 template<> struct ExternalPlanningNativeErrorQualification<Type> { \
     static bool allows(const Type &) { return true; } \
 };
-CSPARK_MATERIALIZATION_NATIVE_TEXT(Cancelled)
-CSPARK_MATERIALIZATION_NATIVE_TEXT(WorkerCapabilityError)
-CSPARK_MATERIALIZATION_NATIVE_TEXT(NetworkError)
-CSPARK_MATERIALIZATION_NATIVE_TEXT(RetryableNetworkError)
-CSPARK_MATERIALIZATION_NATIVE_TEXT(WorkerBusy)
+LEMO_MATERIALIZATION_NATIVE_TEXT(Cancelled)
+LEMO_MATERIALIZATION_NATIVE_TEXT(WorkerCapabilityError)
+LEMO_MATERIALIZATION_NATIVE_TEXT(NetworkError)
+LEMO_MATERIALIZATION_NATIVE_TEXT(RetryableNetworkError)
+LEMO_MATERIALIZATION_NATIVE_TEXT(WorkerBusy)
 // phase enum and optional C API enum, with no engine object or owned pointer.
-CSPARK_MATERIALIZATION_NATIVE_TEXT(DuckDBQueryError)
+LEMO_MATERIALIZATION_NATIVE_TEXT(DuckDBQueryError)
 // The one extra field is its owned sqlstate string.
-CSPARK_MATERIALIZATION_NATIVE_TEXT(ClusterQueryError)
+LEMO_MATERIALIZATION_NATIVE_TEXT(ClusterQueryError)
 // Fixed gRPC 1.76.0 / f5ffb68d: Status holds StatusCode and two owned strings
 // (message and binary details), see grpcpp/impl/status.h. No gRPC call state.
-CSPARK_MATERIALIZATION_NATIVE_TEXT(RpcStatusError)
+LEMO_MATERIALIZATION_NATIVE_TEXT(RpcStatusError)
 // NativeJob receipt any_cast and TaskSetManager::output_hashes.value().
 // The exact standard exception classes carry no data fields.
-CSPARK_MATERIALIZATION_NATIVE_TEXT(std::bad_any_cast)
-CSPARK_MATERIALIZATION_NATIVE_TEXT(std::bad_optional_access)
-#undef CSPARK_MATERIALIZATION_NATIVE_TEXT
+LEMO_MATERIALIZATION_NATIVE_TEXT(std::bad_any_cast)
+LEMO_MATERIALIZATION_NATIVE_TEXT(std::bad_optional_access)
+#undef LEMO_MATERIALIZATION_NATIVE_TEXT
 
 template<> struct ExternalPlanningNativeErrorQualification<std::filesystem::filesystem_error> {
     static bool allows(const std::filesystem::filesystem_error &original) {
@@ -54,9 +54,9 @@ template<> struct ExternalPlanningNativeErrorQualification<std::ios_base::failur
         return &original.code().category() == &std::iostream_category();
     }
 };
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst
 
-namespace cspark {
+namespace lemo {
 catalyst::PlanningFailure::Ptr capture_native_materialization_failure(
         execution::PlanningOwnerAccess &access, std::exception_ptr error) {
     if (!error) throw std::invalid_argument("materialization failure capture requires an actual exception");
@@ -66,28 +66,28 @@ catalyst::PlanningFailure::Ptr capture_native_materialization_failure(
     }
     catch (const std::exception &original) {
         const auto &type = typeid(original);
-#define CSPARK_CAPTURE_MATERIALIZATION_NATIVE(Type) \
+#define LEMO_CAPTURE_MATERIALIZATION_NATIVE(Type) \
         if (type == typeid(Type)) { \
             auto witness = catalyst::PlanningNativeErrorWitness::certify<Type>(error); \
             return catalyst::PlanningFailure::capture_native(access, std::move(error), witness); \
         }
-        CSPARK_CAPTURE_MATERIALIZATION_NATIVE(Cancelled)
-        CSPARK_CAPTURE_MATERIALIZATION_NATIVE(WorkerCapabilityError)
-        CSPARK_CAPTURE_MATERIALIZATION_NATIVE(NetworkError)
-        CSPARK_CAPTURE_MATERIALIZATION_NATIVE(RetryableNetworkError)
-        CSPARK_CAPTURE_MATERIALIZATION_NATIVE(WorkerBusy)
-        CSPARK_CAPTURE_MATERIALIZATION_NATIVE(DuckDBQueryError)
-        CSPARK_CAPTURE_MATERIALIZATION_NATIVE(ClusterQueryError)
-        CSPARK_CAPTURE_MATERIALIZATION_NATIVE(RpcStatusError)
-        CSPARK_CAPTURE_MATERIALIZATION_NATIVE(std::bad_any_cast)
-        CSPARK_CAPTURE_MATERIALIZATION_NATIVE(std::bad_optional_access)
-        CSPARK_CAPTURE_MATERIALIZATION_NATIVE(std::filesystem::filesystem_error)
-        CSPARK_CAPTURE_MATERIALIZATION_NATIVE(std::future_error)
-        CSPARK_CAPTURE_MATERIALIZATION_NATIVE(std::ios_base::failure)
-#undef CSPARK_CAPTURE_MATERIALIZATION_NATIVE
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(Cancelled)
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(WorkerCapabilityError)
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(NetworkError)
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(RetryableNetworkError)
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(WorkerBusy)
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(DuckDBQueryError)
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(ClusterQueryError)
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(RpcStatusError)
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(std::bad_any_cast)
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(std::bad_optional_access)
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(std::filesystem::filesystem_error)
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(std::future_error)
+        LEMO_CAPTURE_MATERIALIZATION_NATIVE(std::ios_base::failure)
+#undef LEMO_CAPTURE_MATERIALIZATION_NATIVE
         // Exact builtins retain the existing low-level checks, including stock
         // system_error categories. This is never a std::exception base waiver.
         return catalyst::PlanningFailure::capture(access, std::move(error));
     }
 }
-} // namespace cspark
+} // namespace lemo

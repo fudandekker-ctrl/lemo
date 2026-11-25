@@ -17,7 +17,7 @@
 extern char **environ;
 
 using namespace iceberg;
-using namespace cspark::metadata;
+using namespace lemo::metadata;
 namespace fs = std::filesystem;
 void check(bool value, const char *message) {
     if (!value)
@@ -89,7 +89,7 @@ int main(int argc, char **argv) {
             }
             return 2;
         }
-        fs::path root = fs::temp_directory_path() / ("cspark-iceberg-store-" + std::to_string(getpid()));
+        fs::path root = fs::temp_directory_path() / ("lemo-iceberg-store-" + std::to_string(getpid()));
         fs::create_directories(root);
         auto database = root / "catalog.db";
         CommitContext create{"create", "create-payload", "stable-table", "db", "t"};
@@ -118,13 +118,13 @@ int main(int argc, char **argv) {
               "read pin mismatch");
         auto loaded = unwrap(writable->LoadTable(id));
         auto properties = unwrap(loaded->NewUpdateProperties());
-        properties->Set("cspark.test", "yes");
+        properties->Set("lemo.test", "yes");
         ok(properties->Commit());
         auto second = unwrap(writer->receipt(update));
         check(second.has_value() && second->metadata_location != first->metadata_location,
               "pointer not advanced");
         // Schema operations protect their base without being parsed as data writes.
-        CommitContext schema_pending{"schema-pending","CSPARK_SCHEMA_ADD 1 fixture","stable-table","db","t",second->metadata_location};
+        CommitContext schema_pending{"schema-pending","LEMO_SCHEMA_ADD 1 fixture","stable-table","db","t",second->metadata_location};
         SqliteStore schema_store(database,"local",schema_pending);ok(schema_store.Initialize());
         ok(schema_store.begin_write(schema_pending,second->metadata_location));
         check(unwrap(schema_store.schema_roots("db","t"))==std::vector<std::string>{second->metadata_location},"pending Schema base not protected");
@@ -317,7 +317,7 @@ int main(int argc, char **argv) {
         ok(owner_store.save_commit_result(owner,"original-result"));
         check(*unwrap(owner_store.commit_result(owner))=="original-result","durable response missing");
         (void)unwrap(owner_store.begin_read_transaction("old-read","db","t"));
-        CommitContext maintenance{"expire","CSPARK_EXPIRE 1 1 2","stable-table","db","t"};
+        CommitContext maintenance{"expire","LEMO_EXPIRE 1 1 2","stable-table","db","t"};
         SqliteStore gc(database,"local",maintenance);ok(gc.Initialize());
         ok(gc.enqueue_maintenance(maintenance,"owner-head"));ok(gc.seal_write(maintenance,"maintenance expiration"));
         ok(gc.mark_committing(maintenance));

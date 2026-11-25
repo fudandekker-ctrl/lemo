@@ -1,3 +1,5 @@
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
 #include "../schema_fixture.hpp"
 // Read the platform declaration before DuckDB defines its internal __restrict macro.
 #include <spawn.h>
@@ -6,17 +8,17 @@
 #include "../rpc_fixture.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
-#include "cspark/worker/server.hpp"
-#include "cspark/master/coordinator.hpp"
-#include "cspark/master/registry.hpp"
-#include "cspark/master/fifo_queue.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/master/stage_statistics.hpp"
-#include "cspark/master/adaptive_plan_state.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/table/table.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/master/coordinator.hpp"
+#include "lemo/master/registry.hpp"
+#include "lemo/master/fifo_queue.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/master/stage_statistics.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/table/table.hpp"
 
 #include <arpa/inet.h>
 #include <algorithm>
@@ -51,11 +53,11 @@ void rejects(const std::function<void()> &action, const std::string &message) {
     check(failed, "accepted " + message);
 }
 
-void verify_statistics(const fs::path &job, const cspark::test::RegisteredCoordinator &query, const cspark::ExecutionPlan &plan) {
+void verify_statistics(const fs::path &job, const lemo::test::RegisteredCoordinator &query, const lemo::ExecutionPlan &plan) {
     std::ifstream input(job/"stage-statistics.txt");std::string line;
-    check(bool(std::getline(input,line)) && line=="cspark_stage_statistics 1","missing live stage statistics");
+    check(bool(std::getline(input,line)) && line=="lemo_stage_statistics 1","missing live stage statistics");
     check(bool(std::getline(input,line)) && line=="validity published_query_only","statistics without successful publication");
-    const auto digest=cspark::make_plan_snapshot(plan,query.query_id())->sha256();
+    const auto digest=lemo::make_plan_snapshot(plan,query.query_id())->sha256();
     check(!fs::exists(job/"execution.plan") && !fs::exists(job/"plan.txt"),"query persisted a diagnostic plan");
     std::set<std::tuple<uint32_t,uint32_t,uint32_t>> selected,expected;
     uint32_t stage=0;
@@ -74,11 +76,11 @@ void verify_statistics(const fs::path &job, const cspark::test::RegisteredCoordi
     check(!selected.empty() && selected==expected,"statistics differ from live selected attempts");
     check(!fs::exists(job/"tasks") && !fs::exists(job/"result-coalescing.plan"),"query persisted restart state");
 }
-void drop_submit_reply(const cspark::Endpoint &endpoint, const std::string &session, const cspark::RemoteTask &task) {
-    struct LostReply : cspark::wire::Worker::Service {
-        std::unique_ptr<cspark::wire::Worker::Stub> upstream;
-        grpc::Status SubmitTask(grpc::ServerContext *, const cspark::wire::SubmitTaskRequest *request,
-                                cspark::wire::Ack *response) override {
+void drop_submit_reply(const lemo::Endpoint &endpoint, const std::string &session, const lemo::RemoteTask &task) {
+    struct LostReply : lemo::wire::Worker::Service {
+        std::unique_ptr<lemo::wire::Worker::Stub> upstream;
+        grpc::Status SubmitTask(grpc::ServerContext *, const lemo::wire::SubmitTaskRequest *request,
+                                lemo::wire::Ack *response) override {
             grpc::ClientContext context;
             context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(3));
             const auto status=upstream->SubmitTask(&context,*request,response);
@@ -86,15 +88,15 @@ void drop_submit_reply(const cspark::Endpoint &endpoint, const std::string &sess
             return {grpc::StatusCode::UNAVAILABLE,"injected lost submit reply"};
         }
     } proxy;
-    proxy.upstream=cspark::wire::Worker::NewStub(grpc::CreateChannel(endpoint.str(),grpc::InsecureChannelCredentials()));
+    proxy.upstream=lemo::wire::Worker::NewStub(grpc::CreateChannel(endpoint.str(),grpc::InsecureChannelCredentials()));
     grpc::ServerBuilder builder;int port=0;
     builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
     builder.RegisterService(&proxy);auto server=builder.BuildAndStart();
     check(server && port>0,"cannot start lost reply proxy");
-    auto stub=cspark::wire::Worker::NewStub(grpc::CreateChannel("127.0.0.1:"+std::to_string(port),grpc::InsecureChannelCredentials()));
+    auto stub=lemo::wire::Worker::NewStub(grpc::CreateChannel("127.0.0.1:"+std::to_string(port),grpc::InsecureChannelCredentials()));
     grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(3));
-    cspark::wire::SubmitTaskRequest request;request.set_incarnation(session);*request.mutable_task()=cspark::protobuf::to_wire(task);
-    cspark::wire::Ack response;
+    lemo::wire::SubmitTaskRequest request;request.set_incarnation(session);*request.mutable_task()=lemo::protobuf::to_wire(task);
+    lemo::wire::Ack response;
     check(stub->SubmitTask(&context,request,&response).error_code()==grpc::StatusCode::UNAVAILABLE,"lost submit reply was delivered");
     server->Shutdown();server->Wait();
 }
@@ -102,7 +104,7 @@ void drop_submit_reply(const cspark::Endpoint &endpoint, const std::string &sess
 struct Worker {
     pid_t pid = -1;
     fs::path root;
-    cspark::Endpoint endpoint;
+    lemo::Endpoint endpoint;
     Worker(const fs::path &executable, fs::path directory) : root(std::move(directory)) {
         fs::create_directories(root);
         const auto fixture_executable = executable.parent_path() / "worker_server_fixture";
@@ -122,8 +124,8 @@ struct Worker {
             std::ifstream ready(root / "endpoint");
             std::string address, session;
             if (ready >> address >> session) {
-                endpoint = cspark::Endpoint::parse(address);
-                try { if (cspark::NetworkClient(endpoint).health() == session) return; } catch (...) {}
+                endpoint = lemo::Endpoint::parse(address);
+                try { if (lemo::NetworkClient(endpoint).health() == session) return; } catch (...) {}
             }
             std::this_thread::sleep_for(10ms);
         }
@@ -143,11 +145,11 @@ std::string scan(const std::vector<fs::path> &files) {
     std::string sql = "read_parquet([";
     for (size_t i = 0; i < files.size(); ++i) {
         if (i) sql += ',';
-        sql += cspark::sql_string(files[i].string());
+        sql += lemo::sql_string(files[i].string());
     }
     return sql + "])";
 }
-int64_t scalar(cspark::DuckDBExecutor &executor, const std::string &sql) {
+int64_t scalar(lemo::DuckDBExecutor &executor, const std::string &sql) {
     int64_t value = -1;
     executor.query(sql, [&](duckdb_data_chunk chunk) {
         value = *static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0)));
@@ -155,7 +157,7 @@ int64_t scalar(cspark::DuckDBExecutor &executor, const std::string &sql) {
     });
     return value;
 }
-void verify(cspark::DuckDBExecutor &executor, const std::vector<fs::path> &inputs, const fs::path &result,
+void verify(lemo::DuckDBExecutor &executor, const std::vector<fs::path> &inputs, const fs::path &result,
             const std::string &map_sql = {}) {
     executor.query("CREATE OR REPLACE TEMP VIEW input AS SELECT * FROM " + scan(inputs));
     const auto expected = map_sql.empty() ?
@@ -168,20 +170,20 @@ void verify(cspark::DuckDBExecutor &executor, const std::vector<fs::path> &input
           "network query differs from single DuckDB");
 }
 
-cspark::RemoteTask simple_task(const std::string &query, const fs::path &file) {
-    cspark::RemoteTask task;
+lemo::RemoteTask simple_task(const std::string &query, const fs::path &file) {
+    lemo::RemoteTask task;
     task.spec.identity = {query, 0, 0, 0};
     task.spec.inputs = {{{},0,"file://"+file.string()}};
-    const cspark::TableDefinition source({"/fixture/input.parquet"},cspark::raw_schema());
-    auto bound=cspark::test::scan_query_fixture("replay_input",source);
+    const lemo::TableDefinition source({"/fixture/input.parquet"},lemo::raw_schema());
+    auto bound=lemo::test::scan_query_fixture("replay_input",source);
     auto &block=bound.native_blocks.front();block.aggregation=true;
-    const auto key=cspark::test::query_column(bound,1,"user_id");block.groups={key};
-    const cspark::DataType decimal{cspark::TypeKind::Decimal,38,0};
-    block.aggregates={{"sum",decimal,{cspark::cast_expression(cspark::test::query_column(bound,1,"amount"),decimal)}}};
-    cspark::test::query_outputs(bound,{{"user_id",key},{"partial_sum",cspark::test::aggregate_reference(decimal,1)}});
-    task.spec.native_fragment=cspark::test::fixed_task_fragment(bound,{{"replay_input",source}});
+    const auto key=lemo::test::query_column(bound,1,"user_id");block.groups={key};
+    const lemo::DataType decimal{lemo::TypeKind::Decimal,38,0};
+    block.aggregates={{"sum",decimal,{lemo::cast_expression(lemo::test::query_column(bound,1,"amount"),decimal)}}};
+    lemo::test::query_outputs(bound,{{"user_id",key},{"partial_sum",lemo::test::aggregate_reference(decimal,1)}});
+    task.spec.native_fragment=lemo::test::fixed_task_fragment(bound,{{"replay_input",source}});
     task.spec.input_ports={{task.spec.native_fragment->sources.at(0).port,{0}}};
-    task.spec.output_ports={{0,cspark::OutputLayout::Hash,2,0,1}};
+    task.spec.output_ports={{0,lemo::OutputLayout::Hash,2,0,1}};
     task.spec.output_directory = "/network/output";
     task.files = {{}};
     return task;
@@ -189,8 +191,8 @@ cspark::RemoteTask simple_task(const std::string &query, const fs::path &file) {
 
 // The fixture owns this fixed Stage/Task topology; only computation is bound
 // and encoded by production APIs. No distributed strategy is selected here.
-cspark::NativeQuery aggregate_query(const cspark::TableDefinition &source, bool final = false) {
-    using namespace cspark;
+lemo::NativeQuery aggregate_query(const lemo::TableDefinition &source, bool final = false) {
+    using namespace lemo;
     auto query=test::scan_query_fixture("task_input",source);
     auto &block=query.native_blocks.front();block.aggregation=true;
     const auto key=test::query_column(query,1,"user_id");block.groups={key};
@@ -199,8 +201,8 @@ cspark::NativeQuery aggregate_query(const cspark::TableDefinition &source, bool 
     test::query_outputs(query,{{"user_id",key},{final?"total":"partial_sum",test::aggregate_reference(decimal,1)}});
     return query;
 }
-cspark::ExecutionPlan aggregate_plan(const std::vector<fs::path> &files, uint32_t partitions = 2) {
-    using namespace cspark;
+lemo::ExecutionPlan aggregate_plan(const std::vector<fs::path> &files, uint32_t partitions = 2) {
+    using namespace lemo;
     const TableDefinition input({"/fixture/input.parquet"},raw_schema());
     const TableDefinition partial({"/fixture/partial.parquet"},partial_sum_schema());
     ExecutionPlan plan;plan.partition_count=partitions;
@@ -223,8 +225,8 @@ cspark::ExecutionPlan aggregate_plan(const std::vector<fs::path> &files, uint32_
     }
     plan.stages={map,reduce};plan.result_stage=1;return plan;
 }
-cspark::NativeTaskFragment combined_fragment() {
-    using namespace cspark;
+lemo::NativeTaskFragment combined_fragment() {
+    using namespace lemo;
     const TableDefinition source({"/fixture/partial.parquet"},partial_sum_schema());
     auto query=test::scan_query_fixture("left",source);
     auto right=query.native_blocks.front();right.inputs[0].source=2;
@@ -242,75 +244,75 @@ cspark::NativeTaskFragment combined_fragment() {
 }
 
 void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
-    const auto storage=std::getenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES");
+    const auto storage=lemo::get_environment("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES");
     check(storage && (std::string(storage)=="0" || std::string(storage)=="1"),
         "recovery fixture requires explicit file (0) or managed spill (1) storage");
     const bool managed=std::string(storage)=="1";
     fs::create_directories(root);
-    cspark::DuckDBExecutor db((root/"spill").string());
+    lemo::DuckDBExecutor db((root/"spill").string());
     const auto a=root/"a.parquet", b=root/"b.parquet";
-    db.query("COPY (SELECT i%4::BIGINT user_id,i::BIGINT amount FROM range(32) t(i)) TO "+cspark::sql_string(a.string())+" (FORMAT PARQUET)");
-    db.query("COPY (SELECT i%4::BIGINT user_id,(i+1)::BIGINT amount FROM range(32) t(i)) TO "+cspark::sql_string(b.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT i%4::BIGINT user_id,i::BIGINT amount FROM range(32) t(i)) TO "+lemo::sql_string(a.string())+" (FORMAT PARQUET)");
+    db.query("COPY (SELECT i%4::BIGINT user_id,(i+1)::BIGINT amount FROM range(32) t(i)) TO "+lemo::sql_string(b.string())+" (FORMAT PARQUET)");
     Worker worker(executable,root/"worker");
-    cspark::NetworkClient client(worker.endpoint);
+    lemo::NetworkClient client(worker.endpoint);
     const auto instance=client.health();
     auto plan=aggregate_plan({a,b},1);
     auto source=plan.stages[0], sibling=plan.stages[0], sink=plan.stages[1];
     source.tasks={source.tasks[0]};
     sibling.id=2; sibling.tasks={sibling.tasks[1]}; sibling.tasks[0].id=0;
-    const cspark::TableDefinition raw({"/fixture/input.parquet"},cspark::raw_schema());
-    auto delayed=cspark::test::delayed_query_fixture(aggregate_query(raw),200000000);
+    const lemo::TableDefinition raw({"/fixture/input.parquet"},lemo::raw_schema());
+    auto delayed=lemo::test::delayed_query_fixture(aggregate_query(raw),200000000);
     auto &work=delayed.native_blocks[1].aggregates[0];
-    work.arguments[0]=cspark::cast_expression(work.arguments[0],work.type);
-    sibling.native_fragment=cspark::test::fixed_task_fragment(delayed,{{"task_input",raw}});
+    work.arguments[0]=lemo::cast_expression(work.arguments[0],work.type);
+    sibling.native_fragment=lemo::test::fixed_task_fragment(delayed,{{"task_input",raw}});
     sibling.tasks[0].input_ports[0].port=sibling.native_fragment->sources.at(0).port;
     // The Union aggregate needs the complete sibling bag. One Gather file
     // preserves the old single-bucket edge without changing the Stage graph.
-    sibling.exchanges={{3,0,cspark::ExchangeKind::Gather,1,0}};
-    sibling.tasks[0].output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
-    cspark::PlanStage middle;middle.id=1;
-    const cspark::TableDefinition partial({"/fixture/partial.parquet"},cspark::partial_sum_schema());
-    middle.native_fragment=cspark::test::fixed_task_fragment(cspark::test::scan_query_fixture("middle",partial),{{"middle",partial}});
-    cspark::PlanTask task;task.id=0;task.inputs={{{},cspark::ProducerPartition{0,0,0}}};
-    task.input_ports={{middle.native_fragment->sources.at(0).port,{0},cspark::PartitionReadKind::Shuffle,1}};
-    task.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};middle.tasks={task};
+    sibling.exchanges={{3,0,lemo::ExchangeKind::Gather,1,0}};
+    sibling.tasks[0].output_ports={{0,lemo::OutputLayout::Single,1,0,0}};
+    lemo::PlanStage middle;middle.id=1;
+    const lemo::TableDefinition partial({"/fixture/partial.parquet"},lemo::partial_sum_schema());
+    middle.native_fragment=lemo::test::fixed_task_fragment(lemo::test::scan_query_fixture("middle",partial),{{"middle",partial}});
+    lemo::PlanTask task;task.id=0;task.inputs={{{},lemo::ProducerPartition{0,0,0}}};
+    task.input_ports={{middle.native_fragment->sources.at(0).port,{0},lemo::PartitionReadKind::Shuffle,1}};
+    task.output_ports={{0,lemo::OutputLayout::Single,1,0,0}};middle.tasks={task};
     sink.id=3;sink.native_fragment=combined_fragment();
-    sink.tasks[0].inputs={{{},cspark::ProducerPartition{1,0,0}},{{},cspark::ProducerPartition{2,0,0}}};
+    sink.tasks[0].inputs={{{},lemo::ProducerPartition{1,0,0}},{{},lemo::ProducerPartition{2,0,0}}};
     sink.tasks[0].input_ports.clear();
     for(const auto &input:sink.native_fragment->sources) {
         check(input.identity=="left" || input.identity=="right","unknown combined source");
         const bool left=input.identity=="left";
-        sink.tasks[0].input_ports.push_back({input.port,{left?0u:1u},left?cspark::PartitionReadKind::Narrow:cspark::PartitionReadKind::Gather,left?0u:3u});
+        sink.tasks[0].input_ports.push_back({input.port,{left?0u:1u},left?lemo::PartitionReadKind::Narrow:lemo::PartitionReadKind::Gather,left?0u:3u});
     }
     plan.stages={source,middle,sibling,sink};plan.result_stage=3;
     // This fixture registers directly and has no status-notification transport.
     // Advertise polling, as RegisteredWorkers does for membership-only hosts.
-    cspark::ClusterRegistry registry(3600000, 500, [](const auto &endpoint, const auto &incarnation) {
-        auto inventory = cspark::NetworkClient(endpoint, 500).inventory(incarnation);
+    lemo::ClusterRegistry registry(3600000, 500, [](const auto &endpoint, const auto &incarnation) {
+        auto inventory = lemo::NetworkClient(endpoint, 500).inventory(incarnation);
         inventory.task_status_protocol = 0;
         return inventory;
     });
-    cspark::FifoTaskQueue fifo;
+    lemo::FifoTaskQueue fifo;
     registry.register_worker(client.inventory(instance).worker_id,instance,worker.endpoint);
     const auto ticket=fifo.admit("concurrent-repair");
     auto hooks=fifo.scheduling(ticket,registry.scheduling());const auto place=hooks.place_offers;
     bool removed=false, repair_started=false, repair_completed=false;
     const auto job=root/"query";
-    hooks.place_offers=[&](auto &offers,size_t start,const cspark::TaskIdentity &id) {
+    hooks.place_offers=[&](auto &offers,size_t start,const lemo::TaskIdentity &id) {
         if(id.stage_id==1 && id.attempt_id==0 && !removed) {
             // This scenario requires a RUNNING unrelated sibling before
             // injecting FetchFailed. Independent preparation may make the
             // consumer ready before that sibling's first Submit is accepted.
-            const cspark::TaskIdentity sibling_id{id.query_id,2,0,0};
+            const lemo::TaskIdentity sibling_id{id.query_id,2,0,0};
             const auto inventory=client.inventory(instance);
             if(std::find(inventory.active_attempts.begin(),inventory.active_attempts.end(),
-                    cspark::remote_task_key(sibling_id))==inventory.active_attempts.end() ||
+                    lemo::remote_task_key(sibling_id))==inventory.active_attempts.end() ||
                 client.status(instance,sibling_id).state!="running") return decltype(place(offers,start,id)){};
         }
         auto assigned=place(offers,start,id);
         if(!assigned)return assigned;
         if(id.stage_id==1 && id.attempt_id==0 && !removed) {
-            const auto key=cspark::remote_task_key({id.query_id,0,0,0});
+            const auto key=lemo::remote_task_key({id.query_id,0,0,0});
             if(managed) {
                 // The managed recovery entry deliberately uses a sub-page
                 // memory budget: the selected block has only a spill copy.
@@ -320,7 +322,7 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
                 check(hashes.size()==1,"managed loss fixture changed output layout");
                 unsigned deleted=0;
                 for(const auto &file:fs::directory_iterator(worker.root/("session-"+instance)/"tasks"/key/"shuffle-blocks"))
-                    if(cspark::fingerprint_local_file(file.path()).sha256==hashes.front()) {
+                    if(lemo::fingerprint_local_file(file.path()).sha256==hashes.front()) {
                         check(fs::remove(file.path()),"cannot remove selected managed spill");++deleted;
                     }
                 check(deleted==1,"selected managed block loss was not injected exactly once");
@@ -338,7 +340,7 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
         }
         return assigned;
     };
-    cspark::test::RegisteredCoordinator query(job,{}, {},hooks);
+    lemo::test::RegisteredCoordinator query(job,{}, {},hooks);
     verify(db,{a,b},query.execute(plan));
     check(removed && repair_started && repair_completed,"concurrent real Worker repair was not exercised");
     std::map<uint32_t,size_t> attempts;
@@ -351,7 +353,7 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
         std::this_thread::sleep_for(5ms);
     }
     for(const auto &attempt:query.attempts())
-        check(!fs::exists(worker.root/("session-"+instance)/"tasks"/cspark::remote_task_key(attempt.identity)),
+        check(!fs::exists(worker.root/("session-"+instance)/"tasks"/lemo::remote_task_key(attempt.identity)),
             "closed repaired query retained an Attempt payload directory");
     fifo.close(ticket);
     std::cout<<"PASS real Worker producer repair completes while unrelated sibling remains running\n";
@@ -360,22 +362,22 @@ void run_concurrent_recovery(const fs::path &executable, const fs::path &root) {
 // Exercise generated stubs independently of the project client wrapper.
 void run_rpc_reuse(const fs::path &root) {
     std::atomic<int> calls{0};
-    cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "reuse");
-    cspark::test_rpc::EchoService echo(server,
+    lemo::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / "reuse");
+    lemo::test_rpc::EchoService echo(server,
         [&](const std::string &payload) -> std::string {
             ++calls;
-            if (payload == "drop") throw cspark::NetworkError("lost reply");
+            if (payload == "drop") throw lemo::NetworkError("lost reply");
             if (payload == "error") throw std::runtime_error("application error");
             return payload;
         });
     server.start();
-    cspark::RpcClient client(server.endpoint(), 500);
+    lemo::RpcClient client(server.endpoint(), 500);
     // Long-call stress belongs to transport_rpc; here check the role lifecycle.
     for (int i = 0; i < 100; ++i)
         check(client.health() == server.incarnation(), "reused health mismatch");
-    rejects([&] { cspark::test_rpc::echo(client,"error"); }, "application error");
-    check(cspark::test_rpc::echo(client,"ok") == "ok", "application error corrupted stream");
-    rejects([&] { cspark::test_rpc::echo(client,"drop"); }, "lost reply");
+    rejects([&] { lemo::test_rpc::echo(client,"error"); }, "application error");
+    check(lemo::test_rpc::echo(client,"ok") == "ok", "application error corrupted stream");
+    rejects([&] { lemo::test_rpc::echo(client,"drop"); }, "lost reply");
     check(calls == 3, "user request was replayed after lost reply");
     check(client.health() == server.incarnation(), "broken stream was reused");
     const auto file = root / "payload";
@@ -387,10 +389,10 @@ void run_rpc_reuse(const fs::path &root) {
     std::vector<std::shared_ptr<grpc::Channel>> channels;
     for(int i=0;i<8;++i) {
         channels.push_back(grpc::CreateChannel(server.endpoint().str(),grpc::InsecureChannelCredentials()));
-        auto stub=cspark::wire::Transport::NewStub(channels.back());
+        auto stub=lemo::wire::Transport::NewStub(channels.back());
         grpc::ClientContext context;context.set_deadline(std::chrono::system_clock::now()+std::chrono::seconds(1));
-        cspark::wire::HealthResponse response;
-        check(stub->Health(&context,cspark::wire::Empty{},&response).ok(),"idle channel setup failed");
+        lemo::wire::HealthResponse response;
+        check(stub->Health(&context,lemo::wire::Empty{},&response).ok(),"idle channel setup failed");
     }
     check(client.health()==server.incarnation(),"idle channels blocked RPC workers");
     std::cout << "PASS gRPC lifecycle, idle channels, errors, no replay and file transfer\n";
@@ -402,28 +404,28 @@ void run_lifecycle(const fs::path &root) {
         // A one-task query must close only its participant, even though both
         // Workers are registered and available throughout execution.
         const auto directory=root/"participant-cleanup";
-        cspark::DuckDBExecutor db((directory/"spill").string());
+        lemo::DuckDBExecutor db((directory/"spill").string());
         const auto file=directory/"input.parquet";
-        db.query("COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO "+cspark::sql_string(file.string())+" (FORMAT PARQUET)");
-        cspark::WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory/"first");first.start();
-        cspark::WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory/"second");second.start();
-        const cspark::TableDefinition source({file},cspark::raw_schema());
-        cspark::PlanStage stage;
-        stage.native_fragment=cspark::test::fixed_task_fragment(cspark::test::scan_query_fixture("input",source),{{"input",source}});
-        cspark::PlanTask task;task.inputs={{"file://"+file.string(),{}}};
+        db.query("COPY (SELECT 1::BIGINT user_id,2::BIGINT amount) TO "+lemo::sql_string(file.string())+" (FORMAT PARQUET)");
+        lemo::WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory/"first");first.start();
+        lemo::WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory/"second");second.start();
+        const lemo::TableDefinition source({file},lemo::raw_schema());
+        lemo::PlanStage stage;
+        stage.native_fragment=lemo::test::fixed_task_fragment(lemo::test::scan_query_fixture("input",source),{{"input",source}});
+        lemo::PlanTask task;task.inputs={{"file://"+file.string(),{}}};
         task.input_ports={{stage.native_fragment->sources.at(0).port,{0}}};
-        task.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};stage.tasks={task};
-        cspark::ExecutionPlan plan;plan.stages={stage};
-        cspark::test::RegisteredCoordinator query(directory/"query",{first.endpoint(),second.endpoint()});
+        task.output_ports={{0,lemo::OutputLayout::Single,1,0,0}};stage.tasks={task};
+        lemo::ExecutionPlan plan;plan.stages={stage};
+        lemo::test::RegisteredCoordinator query(directory/"query",{first.endpoint(),second.endpoint()});
         const auto output=query.execute(plan);
-        check(scalar(db,"SELECT amount FROM read_parquet("+cspark::sql_string(output.string())+")")==2,
+        check(scalar(db,"SELECT amount FROM read_parquet("+lemo::sql_string(output.string())+")")==2,
             "participant cleanup changed query output");
         std::set<std::string> participants;
         for(const auto &attempt:query.attempts())participants.insert(attempt.worker.str());
         check(participants.size()==1,"one-task query used multiple Workers");
         const auto late=simple_task(query.query_id(),file);
         for(auto *worker:{&first,&second}) {
-            cspark::NetworkClient client(worker->endpoint());
+            lemo::NetworkClient client(worker->endpoint());
             if(participants.count(worker->endpoint().str()))
                 rejects([&]{client.submit(worker->incarnation(),late);},"late submission to closed participant");
             else {
@@ -442,14 +444,14 @@ void run_lifecycle(const fs::path &root) {
         const auto exercise = [&](auto &server) {
             server.start();
             if (i % 4 >= 2)
-                check(cspark::RpcClient(server.endpoint(), 3000).health() == server.incarnation(),
+                check(lemo::RpcClient(server.endpoint(), 3000).health() == server.incarnation(),
                       "lifecycle server health mismatch");
         };
         if (i % 2 == 0) {
-            cspark::WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", root / ("lifecycle-" + std::to_string(i)));
+            lemo::WorkerServer server({"127.0.0.1", 0}, "127.0.0.1", root / ("lifecycle-" + std::to_string(i)));
             exercise(server);
         } else {
-            cspark::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / ("lifecycle-" + std::to_string(i)));
+            lemo::NetworkServer server({"127.0.0.1", 0}, "127.0.0.1", root / ("lifecycle-" + std::to_string(i)));
             exercise(server);
         }
     }
@@ -458,17 +460,17 @@ void run_lifecycle(const fs::path &root) {
 }
 
 void run_memory_state(const fs::path &root) {
-    cspark::DuckDBExecutor db((root/"fixture-spill").string());
+    lemo::DuckDBExecutor db((root/"fixture-spill").string());
     const auto source=root/"input.parquet";
-    db.query("COPY (SELECT i::BIGINT user_id, i::BIGINT amount FROM range(100) t(i)) TO "+cspark::sql_string(source.string())+" (FORMAT PARQUET)");
-    cspark::WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker");server.start();
-    cspark::test::RegisteredCoordinator query(root/"query",{server.endpoint()});
+    db.query("COPY (SELECT i::BIGINT user_id, i::BIGINT amount FROM range(100) t(i)) TO "+lemo::sql_string(source.string())+" (FORMAT PARQUET)");
+    lemo::WorkerServer server({"127.0.0.1",0},"127.0.0.1",root/"worker");server.start();
+    lemo::test::RegisteredCoordinator query(root/"query",{server.endpoint()});
     const auto output=query.execute(aggregate_plan({source},4));
     check(!fs::exists(root/"query"/"depot"),"query created a master source depot");
-    int64_t value=0;db.query("SELECT SUM(total)::BIGINT FROM read_parquet("+cspark::sql_string(output.string())+")",[&](duckdb_data_chunk chunk){value=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;});
+    int64_t value=0;db.query("SELECT SUM(total)::BIGINT FROM read_parquet("+lemo::sql_string(output.string())+")",[&](duckdb_data_chunk chunk){value=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;});
     check(value==4950 && !query.attempts().empty(),"memory query lost result or task state");
     check(!query.request_cancel(),"late cancellation overwrote successful publication");
-    cspark::test::RegisteredCoordinator missing(root/"missing-query",{server.endpoint()});
+    lemo::test::RegisteredCoordinator missing(root/"missing-query",{server.endpoint()});
     bool storage_failed=false;
     try {missing.execute(aggregate_plan({root/"missing-storage.parquet"},1));}
     catch(const std::exception &error) {storage_failed=std::string(error.what()).find("shared local input missing")!=std::string::npos;}
@@ -478,12 +480,12 @@ void run_memory_state(const fs::path &root) {
         const auto name=entry.path().filename().string(),ext=entry.path().extension().string();
         check(ext!=".reservation" && ext!=".remote" && ext!=".selected" && name!="execution.context" && name!="stage-rounds" && name!="coordinator.lock","memory query persisted recovery state");
     }
-    cspark::test::RegisteredCoordinator failed(root/"failed",{server.endpoint()});
+    lemo::test::RegisteredCoordinator failed(root/"failed",{server.endpoint()});
     rejects([&]{failed.execute(aggregate_plan({root/"missing.parquet"}));},"missing input");
     check(!fs::exists(root/"failed/query.failed") && !fs::exists(root/"failed/tasks"),"failed query wrote recovery authority");
     check(!failed.request_cancel(true),"pre-commit cancellation overwrote failed execution");
     const auto request=simple_task("dispatch-replay",source);
-    cspark::NetworkClient client(server.endpoint());const auto session=client.health();
+    lemo::NetworkClient client(server.endpoint());const auto session=client.health();
     drop_submit_reply(server.endpoint(),session,request);
     client.submit(session,request);
     const auto deadline=std::chrono::steady_clock::now()+10s;
@@ -501,7 +503,7 @@ void run_memory_state(const fs::path &root) {
     std::cout<<"PASS memory-only outcomes, lost submit reply deduplication and no restart state\n";
 }
 void run_sparse_worker_loss(const fs::path &executable, const fs::path &root) {
-    using namespace cspark;
+    using namespace lemo;
     fs::create_directories(root);
     DuckDBExecutor db((root / "spill").string());
     const auto source = root / "input.parquet";
@@ -552,7 +554,7 @@ void run_sparse_worker_loss(const fs::path &executable, const fs::path &root) {
     std::cout << "PASS sparse Shuffle producer re-dispatched after Worker SIGKILL\n";
 }
 int main(int argc, char **argv) {
-    const auto root = fs::temp_directory_path() / ("cspark network 'quoted'-" + std::to_string(getpid()));
+    const auto root = fs::temp_directory_path() / ("lemo network 'quoted'-" + std::to_string(getpid()));
     try {
         if (argc == 3 && std::string(argv[1]) == "--memory") {
             check(fs::create_directory(root), "fresh memory directory required");
@@ -572,7 +574,7 @@ int main(int argc, char **argv) {
 
 
         if (argc == 4 && std::string(argv[1]) == "--consumer-state") {
-            cspark::NetworkClient client(cspark::Endpoint::parse(argv[2]));
+            lemo::NetworkClient client(lemo::Endpoint::parse(argv[2]));
             std::cout << client.status(client.health(), {argv[3], 1, 0, 0}).state << '\n';
             return 0;
         }

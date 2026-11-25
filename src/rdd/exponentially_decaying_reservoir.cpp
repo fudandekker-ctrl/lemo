@@ -4,14 +4,14 @@
  * Licensed under the Apache License, Version 2.0.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-#include "cspark/rdd/exponentially_decaying_reservoir.hpp"
+#include "lemo/rdd/exponentially_decaying_reservoir.hpp"
 #include "metric_primitives.hpp"
 #include <algorithm>
 #include <cmath>
 #include <random>
 #include <stdexcept>
 #include <unordered_map>
-namespace cspark::metrics {
+namespace lemo::metrics {
 namespace {
 struct LockDepth { size_t reads = 0, writes = 0; };
 thread_local std::unordered_map<const ExponentiallyDecayingReservoir *, LockDepth> lock_depths;

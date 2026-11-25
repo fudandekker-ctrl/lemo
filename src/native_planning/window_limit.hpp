@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <duckdb/function/window_function.hpp>
 
-namespace cspark::native_window_limit {
+namespace lemo::native_window_limit {
 namespace d = duckdb;
 inline bool ranking(const d::BoundWindowExpression &window) {
     if (!window.WindowFunction() || window.AggregateFunction() || window.OrderBy().empty() ||
@@ -71,4 +71,4 @@ inline std::optional<Bound> upper_bound(const d::Expression &expression) {
     if(limit<=0 || limit>1000)return {};
     return Bound{value->Cast<d::BoundColumnRefExpression>().Binding(),static_cast<uint64_t>(limit)};
 }
-} // namespace cspark::native_window_limit
+} // namespace lemo::native_window_limit

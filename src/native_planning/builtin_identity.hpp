@@ -1,8 +1,8 @@
 #pragma once
-#include "cspark/duckdb/builtin_identity.hpp"
-#include "cspark/native_planning/runtime.hpp"
+#include "lemo/duckdb/builtin_identity.hpp"
+#include "lemo/native_planning/runtime.hpp"
 #include <mutex>
-namespace cspark {
+namespace lemo {
 // Service owners capture before publication. Legacy standalone APIs have no
 // such owner: bootstrap the same immutable snapshot once, then release the
 // temporary owner before thread-local engine allocator teardown at process exit.

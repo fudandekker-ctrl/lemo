@@ -1,20 +1,20 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/plans/physical/partitioning.hpp"
-#include "cspark/catalyst/expressions/named_expression.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/physical/partitioning.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 #include <thread>
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace d=duckdb;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Keys=c::Expression::Children;
 void check(bool v,const char *s) {if (!v) throw std::runtime_error(s);}
 template<class F>void rejects(F f,const std::string &s) {try {f();}catch (const std::exception &e) {if (std::string(e.what()).find(s)!=std::string::npos) return;throw;}throw std::runtime_error("expected: "+s);}
 auto attr(const char *name) {return planning_node<c::AttributeReference>(name,d::LogicalType::INTEGER);}
 auto asc(Expr e) {return planning_node<c::SortOrder>(std::move(e),c::SortDirection::ascending());}
-class Mode final : public cspark::execution::PlanningHeapObject,public c::BroadcastMode {
+class Mode final : public lemo::execution::PlanningHeapObject,public c::BroadcastMode {
     struct GCArgs{std::tuple<int> fields;};friend struct c::NodeFactory<Mode>;
     static GCArgs prepare(c::PlanningOwnerAccess &,int value){return {{value}};}
 public:
@@ -126,8 +126,8 @@ void shuffle_specs() {
 
 }
 void concurrent_positions(){
-    cspark::execution::PlanningHeapHost host;
-    cspark::execution::PlanningRoot<const c::HashShuffleSpec> fresh;
+    lemo::execution::PlanningHeapHost host;
+    lemo::execution::PlanningRoot<const c::HashShuffleSpec> fresh;
     host.invoke([&](c::PlanningOwnerAccess &access){auto a=attr("a"),b=attr("b");fresh=access.export_root(make_spec(make_hash({a,b},10),make_clustered({a,b,b})));});
     std::vector<std::thread> readers;
     for(int i=0;i<4;++i)readers.emplace_back([&]{for(int j=0;j<100;++j)check(host.invoke([&](c::PlanningOwnerAccess &access){return access.borrow(fresh)->hash_key_positions()==c::HashShuffleSpec::KeyPositions({{0},{1,2}});}),"lazy key positions concurrent publication");});
@@ -136,5 +136,5 @@ void concurrent_positions(){
 }
 
 }
-int main() {try {cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{distributions();ranges_and_collections();shuffle_specs();});concurrent_positions();std::cout<<"Distribution, Partitioning and batch ShuffleSpec contracts passed\n";return 0;}
+int main() {try {lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{distributions();ranges_and_collections();shuffle_specs();});concurrent_positions();std::cout<<"Distribution, Partitioning and batch ShuffleSpec contracts passed\n";return 0;}
 catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

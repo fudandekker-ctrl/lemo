@@ -15,19 +15,19 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_window_frame.hpp"
-#include "cspark/catalyst/analysis/resolve_window_order.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/expressions/window_functions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/resolve_window_frame.hpp"
+#include "lemo/catalyst/analysis/resolve_window_order.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/window_functions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -114,7 +114,7 @@ struct Fixture {
     duckdb::DuckDB database{nullptr}; duckdb::Connection connection{database};
     PlanningBorrow<const AttributeReference> a = make<AttributeReference>("a", duckdb::LogicalType::BIGINT);
     PlanningBorrow<const LocalRelation> data = make<LocalRelation>(LogicalPlan::Attributes{a});
-    cspark::CatalystExpressionCompiler compiler{connection, AttributeSeq(LogicalPlan::Attributes{a})};
+    lemo::CatalystExpressionCompiler compiler{connection, AttributeSeq(LogicalPlan::Attributes{a})};
     PlanningBorrow<const ResolveWindowFrame> frame=make<ResolveWindowFrame>(); PlanningBorrow<const ResolveWindowOrder> order=make<ResolveWindowOrder>();
     SortOrder::Ordering ordered() { return {compiler.bind_order(make<SortOrder>(a, SortDirection::ascending()))}; }
     auto spec(SortOrder::Ordering order = {}, PlanningBorrow<const WindowFrame> frame = unspecified()) {
@@ -200,7 +200,7 @@ void offset_frames() {
 }
 } // namespace
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ defaults(); required_and_order(); offset_frames(); }); }
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ defaults(); required_and_order(); offset_frames(); }); }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

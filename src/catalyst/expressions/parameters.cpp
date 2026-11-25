@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/parameter.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/parameter.hpp"
+namespace lemo::catalyst {
 Expression::Ptr NamedParameter::copy_with_children(Children c) const {
     auto access = execution::CurrentAccess::get();
     if (!c.empty()) throw std::invalid_argument("NamedParameter has no children");
@@ -27,4 +27,4 @@ Expression::Ptr PosParameter::copy_with_children(Children c) const {
     if (!c.empty()) throw std::invalid_argument("PosParameter has no children");
     return NodeFactory<PosParameter>::make(access, pos());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

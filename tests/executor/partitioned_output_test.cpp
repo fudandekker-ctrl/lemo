@@ -1,5 +1,5 @@
-#include "cspark/executor/output_writer.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/executor/output_writer.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <algorithm>
 #include <duckdb/common/types/data_chunk.hpp>
 #include <filesystem>
@@ -10,7 +10,7 @@
 #include <stdexcept>
 #include <unistd.h>
 
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -294,7 +294,7 @@ int main(int argc,char **argv) {
     if(argc>2 || (argc==2 && std::string(argv[1])!="--slices-only"))return 2;
     const bool slices_only=argc==2;
 
-    const auto root=fs::temp_directory_path()/("cspark-partitioned-output-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-partitioned-output-"+std::to_string(getpid()));
     try {
         require(fs::create_directory(root),"buffer test root exists");
         slice_wrapper_contract(root);

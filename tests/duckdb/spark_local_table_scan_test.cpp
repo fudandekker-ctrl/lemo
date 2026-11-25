@@ -1,14 +1,14 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/spark_task/local_table_scan.hpp"
-#include "cspark/spark_task/region.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/limit.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/spark_task/local_table_scan.hpp"
+#include "lemo/spark_task/region.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
 #include <iostream>
@@ -19,11 +19,11 @@
 // SQL below creates test snapshots/reference results only; production lowering
 // slices/copies native batches and never replans input SQL or evaluates rows.
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using LP = c::LogicalPlan::Ptr;
 using PP = e::SparkPlan::Ptr;
 using Attrs = e::SparkPlan::Attributes;
@@ -55,13 +55,13 @@ public:
     }
     bool equals(const LocalRelationData &other) const override { return this == &other; }
 };
-e::PlanningBorrow<const c::LocalRelationData> snapshot(const cspark::NativePlanningConnection &owner, const std::string &sql) {
+e::PlanningBorrow<const c::LocalRelationData> snapshot(const lemo::NativePlanningConnection &owner, const std::string &sql) {
     auto result = owner.get()->Query(sql); if (result->HasError()) result->ThrowError();
     std::vector<d::unique_ptr<d::DataChunk>> owned;
     while (auto chunk = result->Fetch()) owned.push_back(std::move(chunk));
     std::vector<std::reference_wrapper<d::DataChunk>> refs;
     for (auto &chunk : owned) refs.emplace_back(*chunk);
-    return cspark::catalyst_local_relation_data(std::make_shared<cspark::NativeLocalRelationData>(owner, result->GetTypes(), refs));
+    return lemo::catalyst_local_relation_data(std::make_shared<lemo::NativeLocalRelationData>(owner, result->GetTypes(), refs));
 }
 auto execute(d::Connection &connection, d::unique_ptr<d::LogicalOperator> plan) {
     plan->ResolveOperatorTypes(); auto result = connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(plan)));
@@ -80,7 +80,7 @@ const std::string rows = "SELECT * FROM (VALUES (0::INTEGER,'b'::VARCHAR),(1,NUL
 Attrs attributes() { return {planning_node<c::AttributeReference>("k",d::LogicalType::INTEGER), planning_node<c::AttributeReference>("v",d::LogicalType::VARCHAR)}; }
 void planning_and_slices() {
     d::DuckDB source_db(nullptr), target_db(nullptr);
-    auto owner = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(source_db)); d::Connection target(target_db);
+    auto owner = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(source_db)); d::Connection target(target_db);
     const auto output = attributes(); auto data = snapshot(owner, rows);
     auto logical = planning_node<c::LocalRelation>(output, data);
     auto planner = planning_node<Planner>();
@@ -97,7 +97,7 @@ void planning_and_slices() {
     auto different = planning_node<e::LocalTableScanExec>(output, other_data);
     check(!scan->same_result(*different), "canonical identity distinguishes collection contents/cardinality");
     for (uint64_t offset : {uint64_t(0), uint64_t(4)}) {
-        auto native = cspark::compile_native_local_table_scan(target,*scan,offset,4,d::TableIndex(100));
+        auto native = lemo::compile_native_local_table_scan(target,*scan,offset,4,d::TableIndex(100));
         auto *get = dynamic_cast<d::LogicalColumnDataGet *>(native.get());
         check(get && get->collection && get->collection->Count() == 4 && get->GetColumnBindings().size() == 2,
             "native scan owns only selected Task slice with original two-column layout");
@@ -115,12 +115,12 @@ void planning_and_slices() {
         "real BasicOperators plans complete Project Filter LocalLimit tree without custom relation strategy");
     for (uint64_t offset : {uint64_t(0),uint64_t(4),uint64_t(8)}) {
         uint64_t next_index = 1000; int builds = 0;
-        cspark::NativeTaskRegionOptions options; options.allocate_index = [&] { return d::TableIndex(next_index++); };
+        lemo::NativeTaskRegionOptions options; options.allocate_index = [&] { return d::TableIndex(next_index++); };
         const auto count = offset == 8 ? uint64_t(0) : uint64_t(4);
-        cspark::NativeTaskInputBinding binding{boundary,[&,offset,count](d::Connection &connection,const cspark::NativeTaskIndexAllocator &allocate) {
-            ++builds; return cspark::compile_native_local_table_scan(connection,*boundary,offset,count,allocate());
+        lemo::NativeTaskInputBinding binding{boundary,[&,offset,count](d::Connection &connection,const lemo::NativeTaskIndexAllocator &allocate) {
+            ++builds; return lemo::compile_native_local_table_scan(connection,*boundary,offset,count,allocate());
         }};
-        auto native = cspark::compile_native_task_region(target,physical,{binding},options);
+        auto native = lemo::compile_native_task_region(target,physical,{binding},options);
         auto *cursor = native.get();
         for (auto kind : {d::LogicalOperatorType::LOGICAL_PROJECTION,d::LogicalOperatorType::LOGICAL_LIMIT,
                 d::LogicalOperatorType::LOGICAL_FILTER,d::LogicalOperatorType::LOGICAL_PROJECTION}) {
@@ -131,23 +131,23 @@ void planning_and_slices() {
         auto expected = target.Query("SELECT k,v FROM (" + rows + " LIMIT " + std::to_string(count) + " OFFSET " + std::to_string(offset) + ") slice WHERE v IS NOT NULL LIMIT 3");
         same_rows(*actual,*expected);
     }
-    auto empty = execute(target,cspark::compile_native_local_table_scan(target,*scan,3,0,d::TableIndex(100)));
+    auto empty = execute(target,lemo::compile_native_local_table_scan(target,*scan,3,0,d::TableIndex(100)));
     check(empty->RowCount() == 0 && empty->ColumnCount() == 2,"interior empty slice preserves typed empty schema");
-    rejects([&] { cspark::compile_native_local_table_scan(target,*scan,9,0,d::TableIndex(100)); },"slice");
-    rejects([&] { cspark::compile_native_local_table_scan(target,*scan,8,1,d::TableIndex(100)); },"slice");
-    rejects([&] { cspark::compile_native_local_table_scan(target,*scan,1,std::numeric_limits<uint64_t>::max(),d::TableIndex(100)); },"slice");
+    rejects([&] { lemo::compile_native_local_table_scan(target,*scan,9,0,d::TableIndex(100)); },"slice");
+    rejects([&] { lemo::compile_native_local_table_scan(target,*scan,8,1,d::TableIndex(100)); },"slice");
+    rejects([&] { lemo::compile_native_local_table_scan(target,*scan,1,std::numeric_limits<uint64_t>::max(),d::TableIndex(100)); },"slice");
     rejects([&] { scan->execute(); },"native RDD backend unavailable");
     auto unknown = planning_node<UnknownData>();
     auto unknown_scan=planning_node<e::LocalTableScanExec>(output,unknown);
-    rejects([&] { cspark::compile_native_local_table_scan(target,*unknown_scan,0,0,d::TableIndex(100)); },"unported LocalRelation data provider");
+    rejects([&] { lemo::compile_native_local_table_scan(target,*unknown_scan,0,0,d::TableIndex(100)); },"unported LocalRelation data provider");
     rejects([&] { auto invalid=planning_node<e::LocalTableScanExec>(Attrs{output[0]},data); },"width mismatch");
     auto wrong = planning_node<c::AttributeReference>("wrong",d::LogicalType::BIGINT);
     rejects([&] { auto invalid=planning_node<e::LocalTableScanExec>(Attrs{wrong,output[1]},data); },"type mismatch");
     auto no_rows=planning_node<e::LocalTableScanExec>(output);
-    check(execute(target,cspark::compile_native_local_table_scan(target,*no_rows,0,0,d::TableIndex(100)))->RowCount()==0,
+    check(execute(target,lemo::compile_native_local_table_scan(target,*no_rows,0,0,d::TableIndex(100)))->RowCount()==0,
         "null collection means typed empty data without source owner");
     auto zero_columns=planning_node<e::LocalTableScanExec>(Attrs{});
-    rejects([&] { cspark::compile_native_local_table_scan(target,*zero_columns,0,0,d::TableIndex(100)); },"zero-column");
+    rejects([&] { lemo::compile_native_local_table_scan(target,*zero_columns,0,0,d::TableIndex(100)); },"zero-column");
 }
 void independent_target_ownership() {
     d::DuckDB target_db(nullptr); d::Connection target(target_db);
@@ -157,11 +157,11 @@ void independent_target_ownership() {
         d::DuckDB source_db(nullptr);
         e::PlanningHeapHost source_host;
         source_host.invoke([&](e::PlanningOwnerAccess &){
-            auto owner = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(source_db)); old_owner = owner.get();
+            auto owner = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(source_db)); old_owner = owner.get();
             const std::string long_rows = "SELECT k, repeat(v,80) AS v FROM (" + rows + ") source";
             auto data = snapshot(owner,long_rows);
             auto scan=planning_node<e::LocalTableScanExec>(attributes(),data);
-            detached = cspark::compile_native_local_table_scan(target,*scan,1,6,d::TableIndex(101));
+            detached = lemo::compile_native_local_table_scan(target,*scan,1,6,d::TableIndex(101));
         });
         source_host.collect();source_host.close();
     }
@@ -171,11 +171,11 @@ void independent_target_ownership() {
 }
 void chunk_spanning_slices() {
     d::DuckDB source_db(nullptr), target_db(nullptr);
-    auto owner = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(source_db)); d::Connection target(target_db);
+    auto owner = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(source_db)); d::Connection target(target_db);
     const std::string sql = "SELECT i::INTEGER AS k, CASE WHEN i%7=0 THEN NULL ELSE repeat('chunk',20) END AS v FROM range(5003) t(i) ORDER BY i";
     auto scan=planning_node<e::LocalTableScanExec>(attributes(),snapshot(owner,sql));
     for (const auto &slice : std::vector<std::pair<uint64_t,uint64_t>>{{1997,120},{2117,2000}}) {
-        auto native = cspark::compile_native_local_table_scan(target,*scan,slice.first,slice.second,d::TableIndex(102));
+        auto native = lemo::compile_native_local_table_scan(target,*scan,slice.first,slice.second,d::TableIndex(102));
         auto *get = dynamic_cast<d::LogicalColumnDataGet *>(native.get());
         check(get && get->collection->Count() == slice.second, "chunk-spanning input retains only explicit selected count");
         auto actual = execute(target,std::move(native));
@@ -185,6 +185,6 @@ void chunk_spanning_slices() {
 }
 } // namespace
 int main() {
-    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{planning_and_slices();}); independent_target_ownership(); cspark::test::physical::owner_run([]{chunk_spanning_slices();}); std::cout << "Native LocalTableScan slice/ownership contracts passed\n"; return 0; }
+    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{planning_and_slices();}); independent_target_ownership(); lemo::test::physical::owner_run([]{chunk_spanning_slices();}); std::cout << "Native LocalTableScan slice/ownership contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

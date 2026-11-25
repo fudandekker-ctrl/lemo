@@ -1,12 +1,12 @@
-#include "cspark/native_planning/planning_native_snapshot.hpp"
-#include "cspark/native_planning/catalyst_string_predicate.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_string_predicate.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/settings.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
-namespace cspark {
+namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
 std::string default_collation(d::Connection &connection){
@@ -95,4 +95,4 @@ execution::PlanningBorrow<const c::StringPredicate> bind_native_string_predicate
 d::unique_ptr<d::Expression> restore_native_string_predicate(d::Connection &connection,const c::StringPredicate &expression){
     const auto *definition=expression.binding_matches_input()?dynamic_cast<const Definition *>(expression.function().operator->()):nullptr;if(!definition)throw std::invalid_argument("StringPredicate requires a valid native definition provider");return definition->restore(connection);
 }
-} // namespace cspark
+} // namespace lemo

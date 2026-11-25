@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/sort_order.hpp"
+#include "lemo/catalyst/expressions/sort_order.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 Expression::Children sort_children(Expression::Ptr child, Expression::Children same_order) {
     if (!child) throw std::invalid_argument("null SortOrder child");
@@ -88,4 +88,4 @@ AnyTreeNode::JsonFields SortOrder::json_fields() const {
     for (size_t i = 1; i < this->children().size(); ++i) { if (i > 1) same_order += ','; same_order += this->children()[i]->to_json(); }
     return {{"child", child()->to_json()}, {"direction", quote_json(direction().sql())}, {"nullOrdering", quote_json(null_ordering().sql())}, {"sameOrderExpressions", same_order + ']'},{"nativeBound",binding_matches_input()?"true":"false"}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

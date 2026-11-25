@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/datetime_expressions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+namespace lemo::catalyst {
 namespace {
 ExpectsInputTypes::InputTypes date_days_input_types() {
     return {NativeInputType::exact(duckdb::LogicalType::DATE), NativeInputType::one_of({
@@ -27,4 +27,4 @@ ExpectsInputTypes::InputTypes date_days_input_types() {
 }
 ExpectsInputTypes::InputTypes DateAdd::input_types() const { return date_days_input_types(); }
 ExpectsInputTypes::InputTypes DateSub::input_types() const { return date_days_input_types(); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

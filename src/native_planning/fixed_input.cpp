@@ -1,7 +1,7 @@
-#include "cspark/native_planning/fixed_input.hpp"
-#include "cspark/native_planning/fixed_scan.hpp"
-#include "cspark/plan/source_inputs.hpp"
-namespace cspark {
+#include "lemo/native_planning/fixed_input.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/plan/source_inputs.hpp"
+namespace lemo {
 NativeFileInput NativeFixedInputUris::resolve_locations(const LocationResolver &resolve) const {
     if (!resolve) throw std::invalid_argument("fixed input requires its location resolver");
     auto result = input_;
@@ -26,4 +26,4 @@ NativeFixedInputUris native_fixed_uri_input(const NativeFixedInputPartition &par
     result.empty = result.locations.empty();
     return NativeFixedInputUris(std::move(result));
 }
-} // namespace cspark
+} // namespace lemo

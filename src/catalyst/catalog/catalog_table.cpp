@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/catalog_table.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/catalog/catalog_table.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <algorithm>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 BucketSpec::BucketSpec(int32_t count, std::vector<std::string> bucket, std::vector<std::string> sort, int32_t max_buckets)
     : num_buckets(count), bucket_column_names(std::move(bucket)), sort_column_names(std::move(sort)) {
     if (count <= 0 || count > max_buckets)
@@ -95,4 +95,4 @@ std::map<std::string,std::string> CatalogTable::view_sql_configs() const {
         result.emplace(entry.first.substr(prefix.size()),entry.second);
     return result;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

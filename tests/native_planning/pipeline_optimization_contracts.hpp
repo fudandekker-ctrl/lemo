@@ -1,3 +1,5 @@
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
 // A grouped consumer can use an upstream Join's already proved bucket domain.
 void verify_aggregate_consumer_hash_reuse(const TableCatalog &tables,const fs::path &root,
     WorkerServer &first,WorkerServer &second,DuckDBExecutor &db,const std::string &left) {
@@ -882,7 +884,7 @@ void verify_union_pipeline_execution(const TableCatalog &tables, const fs::path 
         }
         const std::string id = "union-pipeline";
         const auto wire = encode_plan(plan,id);
-        if (enabled) check(wire.rfind("CSPARK_EXECUTION_PLAN 25\n",0)==0,"Union missing versioned Task computations");
+        if (enabled) check(wire.rfind("LEMO_EXECUTION_PLAN 25\n",0)==0,"Union missing versioned Task computations");
         plan = decode_plan(wire,id);
         if (enabled) {
             auto sparse = plan; sparse.stages.back().tasks.front().partition_id = UINT32_MAX;
@@ -1045,7 +1047,7 @@ void verify_composable_optimizations(const TableCatalog &tables, const fs::path 
 }
 void verify_variable_size_broadcast(const fs::path &root, WorkerServer &first,
     WorkerServer &second, DuckDBExecutor &db) {
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     const auto left = root/"size-left.parquet", right = root/"size-right.parquet";
     db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,'one'::VARCHAR,'x'::BLOB),(1,'duplicate','y'),(2,'two','z'),(NULL,'null','n')) t(k,v,payload)) TO " + sql_string(left.string()) + " (FORMAT PARQUET)");
     db.query("COPY (SELECT * FROM (VALUES (1::BIGINT,'match'::VARCHAR,'p'::BLOB),(1,'again','q'),(3,'other','r')) t(k,v,payload)) TO " + sql_string(right.string()) + " (FORMAT PARQUET)");
@@ -1197,14 +1199,14 @@ void verify_automatic_broadcast_execution(TableCatalog tables, const fs::path &r
 // Optional diagnostic against an existing saved plan; not a latency assertion or
 // query rerun. Alternate the two paths to reduce ordering/cache bias.
 void benchmark_aqe_snapshot() {
-    const auto path = std::getenv("CSPARK_AQE_SNAPSHOT_PLAN");
+    const auto path = lemo::get_environment("LEMO_AQE_SNAPSHOT_PLAN");
     if (!path) return;
     std::ifstream input(path);
     check(bool(input), "snapshot benchmark plan missing");
     const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     std::istringstream header(text); std::string magic, field, query; unsigned version = 0;
     header >> magic >> version >> field >> std::quoted(query);
-    check(magic == "CSPARK_EXECUTION_PLAN" && field == "query", "invalid benchmark plan header");
+    check(magic == "LEMO_EXECUTION_PLAN" && field == "query", "invalid benchmark plan header");
     const auto plan = decode_plan(text, query);
     const auto seed = make_plan_snapshot(plan, query);
     check(seed->wire() == text, "snapshot export changed saved plan bytes");
@@ -1347,14 +1349,14 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
         [](const auto &stage) { return !stage.shuffle_reads.empty(); });
     check(sink != plan.stages.end(), "physical grouped aggregate has no adaptive read contract");
     const auto wire = encode_plan(plan, "coalesce-contract");
-    check(wire.rfind("CSPARK_EXECUTION_PLAN 25\n",0) == 0, "Shuffle read requires the current plan wire version");
+    check(wire.rfind("LEMO_EXECUTION_PLAN 25\n",0) == 0, "Shuffle read requires the current plan wire version");
     check(same_adaptive_plan(plan,decode_plan(wire,"coalesce-contract")), "physical read codec round trip");
     NativePlanningOptions disabled_options; disabled_options.adaptive_coalesce = false;
     const auto disabled_plan = compile_native_query(query, tables, 8, disabled_options);
     check(std::none_of(disabled_plan.stages.begin(), disabled_plan.stages.end(),
         [](const auto &stage) { return !stage.shuffle_reads.empty(); }),
         "disabled compilation emitted AQE read contracts");
-    check(encode_plan(disabled_plan,"coalesce-contract").rfind("CSPARK_EXECUTION_PLAN 25\n",0) == 0,
+    check(encode_plan(disabled_plan,"coalesce-contract").rfind("LEMO_EXECUTION_PLAN 25\n",0) == 0,
         "AQE-off compilation lost the mandatory shared dependency encoding");
     // Compare lowering with exactly the same selected physical graph/session.
     // Off must differ only by the absent optional AQE descriptors.
@@ -1394,7 +1396,7 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
         manifests.push_back(std::move(manifest));
     }
     OutputTracker materialization(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
-    cspark::test::register_outputs(materialization,manifests);
+    lemo::test::register_outputs(materialization,manifests);
     const auto &view = *materialization.complete(parent_id);
     auto stale = view; stale.generation = 0;
     rejected = false;
@@ -1418,7 +1420,7 @@ void verify_physical_coalesce(const TableCatalog &tables, const fs::path &root,
     auto large_manifests = manifests;
     for (auto &manifest : large_manifests) for (auto &output : manifest.outputs) output.bytes = 2*1024*1024;
     OutputTracker large_materialization(plan,"coalesce-contract",fingerprint_bytes(wire).sha256);
-    cspark::test::register_outputs(large_materialization,large_manifests);
+    lemo::test::register_outputs(large_materialization,large_manifests);
     const auto &large_view = *large_materialization.complete(parent_id);
     rules.coalesce_parallelism = 8;
     check(!select_adaptive_plan(plan,sink->id,large_view,nullptr,rules,&choice),
@@ -1744,17 +1746,10 @@ void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &
     db.query("COPY (SELECT k::BIGINT k,from_hex('01') v FROM (VALUES (1),(1),(NULL),(2)) t(k)) TO "+sql_string(right.string())+" (FORMAT PARQUET)");
     TableCatalog tables{{"l",TableDefinition(files,schema)},{"r",TableDefinition({right},schema)}};
     auto query=test::join_query_fixture(tables,"l","r");
-    NativeQueryBlock summary;summary.inputs={{0,1,"j",schema}};
-    summary.joins={{1,0,0,NativeJoinKind::Inner,{}}};summary.join_root=1;summary.aggregation=true;
-    summary.aggregates={{"max",{TypeKind::Blob},{bind_column(1,"j",schema,"v")}},{"count_star",{}, {}}};
-    summary.projections={{"mx",test::aggregate_reference({TypeKind::Blob},1)},{"n",test::aggregate_reference({},2)}};
-    summary.output_schema={{1,"mx",{TypeKind::Blob},true},{2,"n",{},false}};
-    query.native_blocks.push_back(summary);query.native_root=2;
+    // The formal Join result is the materialization boundary. A Complete
+    // global summary can no longer serve as a barrier: it would Gather raw
+    // multi-partition Join rows and violate the ordinary admission contract.
     NativePlanningOptions compile;compile.join_strategy=JoinStrategy::Shuffle;
-    // Skew can rewrite an ordinary Join plus a row-local chain. Keep the
-    // downstream aggregate across its Gather instead of fusing a partial
-    // aggregate into the Join's execution region.
-    compile.state_aggregates=false;
     const bool pipeline=true;
     const auto program=compile_native_query(query,tables,8,compile);
     check(program.adaptive && !program.adaptive->regions.empty(),"skew physical region was not retained");
@@ -1769,7 +1764,22 @@ void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &
         const auto result=coordinator.execute(program);
         std::string paths="[";for(size_t i=0;i<files.size();++i){if(i)paths+=",";paths+=sql_string(files[i].string());}paths+="]";
         const auto expected=rows(db,"SELECT hex(max(l.v)),count(*) FROM read_parquet("+paths+") l JOIN read_parquet("+sql_string(right.string())+") r ON l.k=r.k");
-        check(rows(db,"SELECT hex(mx),n FROM read_parquet("+sql_string(result.string())+")")==expected,"runtime skew changed NULL/Join/aggregate result");
+        check(rows(db,"SELECT hex(max(v)),count(*) FROM read_parquet("+sql_string(result.string())+")")==expected,
+            "runtime skew changed NULL/Join result");
+        // Exercise the production aggregate consumer through its legal state
+        // path over the fixed Join result, with its own execution boundary.
+        TableCatalog summary_tables{{"j",TableDefinition({result},schema)}};
+        auto summary=test::scan_query_fixture("j",summary_tables.at("j"));
+        auto &summary_block=summary.native_blocks.front();summary_block.aggregation=true;
+        summary_block.aggregates={{"max",{TypeKind::Blob},{test::query_column(summary,1,"v")}},
+            {"count_star",{}, {}}};
+        test::query_outputs(summary,{{"mx",test::aggregate_reference({TypeKind::Blob},1)},
+            {"n",test::aggregate_reference({},2,false)}});
+        const auto summary_program=compile_native_query(summary,summary_tables,8);
+        test::MetadataCoordinator summary_coordinator(job/"summary",runtime,registry.scheduling(),scheduler);
+        const auto summary_result=summary_coordinator.execute(summary_program);
+        check(rows(db,"SELECT hex(mx),n FROM read_parquet("+sql_string(summary_result.string())+")")==expected,
+            "runtime skew production state summary changed NULL/Join/aggregate result");
         // Materialization events retain measured producer sizes even when a later
         // membership loss revokes an output after its consumer has fetched it.
         drain_logging();
@@ -1782,7 +1792,7 @@ void verify_runtime_skew(const fs::path &root,WorkerServer &first,WorkerServer &
         check(largest>64ULL*1024*1024,"fixture did not materialize a real >64MiB bucket");
         check(enabled?tasks.size()>8:tasks.size()==8,"skew did not change actual dispatched tasks");
     }
-    std::cout<<"PASS real >64MiB hot Shuffle, skew/rule-off, downstream Gather and BLOB max"<<std::endl;
+    std::cout<<"PASS real >64MiB hot Shuffle, skew/rule-off, materialized Join and production BLOB state summary"<<std::endl;
 }
 
 // Two shared sources feed joins on different keys, then a third Join forces
@@ -2083,9 +2093,9 @@ void verify_partition_pair_proofs(TableCatalog tables) {
         check(pair_protocol==37,"partition pairs lost their computation protocol");
         const auto wire=encode_task_spec(spec);
         check(encode_task_spec(decode_task_spec(wire))==wire,"partition pair Task codec mismatch");
-        auto downgraded=wire;const auto expected_header="CSPARK_TASK "+std::to_string(pair_protocol);
+        auto downgraded=wire;const auto expected_header="LEMO_TASK "+std::to_string(pair_protocol);
         const auto header=downgraded.find(expected_header);
-        check(header==0,"partition pair Task version missing");downgraded.replace(header,expected_header.size(),"CSPARK_TASK "+std::to_string(pair_protocol-1));
+        check(header==0,"partition pair Task version missing");downgraded.replace(header,expected_header.size(),"LEMO_TASK "+std::to_string(pair_protocol-1));
         bool downgrade_rejected=false;
         try {(void)decode_task_spec(downgraded);}catch(const std::exception &){downgrade_rejected=true;}
         check(downgrade_rejected,"region accepted downgraded partition pair capability");

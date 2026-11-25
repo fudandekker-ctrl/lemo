@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/pullup_correlated_predicates.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/list_query.hpp"
-#include "cspark/catalyst/plans/logical/supports_subquery.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/pullup_correlated_predicates.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/list_query.hpp"
+#include "lemo/catalyst/plans/logical/supports_subquery.hpp"
+namespace lemo::catalyst {
 namespace {
 using Plan=LogicalPlan::Ptr;using Expr=Expression::Ptr;using Exprs=Expression::Children;
 std::optional<Expr> conjunction(const Exprs &expressions) {
@@ -138,4 +138,4 @@ LogicalPlan::Ptr PullupCorrelatedPredicates::apply(const Ptr &plan) const {
             return {};
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

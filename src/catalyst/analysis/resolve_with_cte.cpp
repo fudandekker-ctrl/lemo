@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_with_cte.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/analysis/unresolved_subquery_column_aliases.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_with_cte.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/unresolved_subquery_column_aliases.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+namespace lemo::catalyst {
 namespace {
 bool has_cte(const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::CTE); }
 }
@@ -128,4 +128,4 @@ void ResolveWithCTE::check_if_self_reference_is_placed_correctly(const Ptr &plan
         for (const auto &child : plan->children()) check_if_self_reference_is_placed_correctly(child, cte_id, allow);
     }
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

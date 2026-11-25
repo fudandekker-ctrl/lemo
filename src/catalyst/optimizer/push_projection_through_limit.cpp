@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/push_projection_through_limit.hpp"
+#include "lemo/catalyst/optimizer/push_projection_through_limit.hpp"
 #include <algorithm>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 LogicalPlan::Ptr PushProjectionThroughLimit::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null PushProjectionThroughLimit plan");
     // Preserve the source's top-down traversal and default (unknown) RuleId.
@@ -39,4 +39,4 @@ LogicalPlan::Ptr PushProjectionThroughLimit::apply(const Ptr &plan) const {
         return global ? global->with_new_children({limit}) : limit;
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

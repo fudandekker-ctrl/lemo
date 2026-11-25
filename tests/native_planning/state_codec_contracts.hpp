@@ -7,8 +7,8 @@
 #include <iostream>
 #pragma once
 // Codec contracts retained on the current PP pipeline test entry point.
-#include "cspark/native_planning/state.hpp"
-#include "cspark/native_planning/distribution.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/native_planning/distribution.hpp"
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/parser/query_node/select_node.hpp>
 #include <duckdb/parser/tableref/emptytableref.hpp>
@@ -25,10 +25,10 @@
 #include <fstream>
 #include <iterator>
 #include <algorithm>
-#include "cspark/native_planning/task.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/duckdb/types.hpp"
 
-namespace cspark::test::state_codec_contracts {
+namespace lemo::test::state_codec_contracts {
 namespace d=duckdb;
 using Rows=std::vector<std::vector<std::string>>;
 inline void require(bool ok, const std::string &message) { if (!ok) throw std::runtime_error(message); }
@@ -81,7 +81,7 @@ inline std::vector<NativeFragmentInput> bind_inputs(d::Connection &connection) {
     return inputs;
 }
 inline Rows run(d::Connection &connection, const NativeFragment &fragment, const std::vector<NativeFragmentInput> &inputs) {
-    auto root=cspark::restore_native_fragment(connection,fragment,inputs);
+    auto root=lemo::restore_native_fragment(connection,fragment,inputs);
     auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
     return collect(*result);
 }
@@ -94,25 +94,25 @@ struct PackedState {
     std::string metadata;
 };
 inline PackedState pack_state(d::Connection &connection,const std::string &call,const std::string &filter={}) {
-    auto exported=cspark::plan_native_query(connection,parse(connection,
-        "SELECT "+call+" EXPORT_STATE FROM cspark_fragment_input_1()"+filter));
-    const auto fragment=cspark::serialize_native_fragment(connection,exported);
+    auto exported=lemo::plan_native_query(connection,parse(connection,
+        "SELECT "+call+" EXPORT_STATE FROM lemo_fragment_input_1()"+filter));
+    const auto fragment=lemo::serialize_native_fragment(connection,exported);
     require(fragment.state_codec,"native state output did not record I/O capability");
-    auto root=cspark::restore_native_fragment(connection,fragment,bind_inputs(connection));
+    auto root=lemo::restore_native_fragment(connection,fragment,bind_inputs(connection));
     auto result=connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
     require(!result->HasError(),result->HasError()?result->GetError():"state producer failed");
     auto chunk=result->Fetch();require(chunk && chunk->size()==1,"state producer cardinality");
-    auto wire=cspark::encode_native_boundary(*chunk);
+    auto wire=lemo::encode_native_boundary(*chunk);
     const auto value = wire->GetValue(0,0);
-    const auto storage = cspark::native_boundary_storage_type(exported.types[0]);
+    const auto storage = lemo::native_boundary_storage_type(exported.types[0]);
     require(storage != d::LogicalType::BLOB || exported.types[0].id() == d::LogicalTypeId::BLOB,
         "non-BLOB state used a transport envelope");
-    return {exported.types[0], value, cspark::native_boundary_metadata({exported.types[0]})};
+    return {exported.types[0], value, lemo::native_boundary_metadata({exported.types[0]})};
 }
 inline Rows decode_state(d::Connection &connection,const PackedState &state) {
-    const auto storage = cspark::native_boundary_storage_type(state.type);
-    const auto metadata = state.metadata.empty() ? cspark::native_boundary_metadata({state.type}) : state.metadata;
-    cspark::NativeBoundaryDecoder decoder({state.type}, {0}, {metadata});
+    const auto storage = lemo::native_boundary_storage_type(state.type);
+    const auto metadata = state.metadata.empty() ? lemo::native_boundary_metadata({state.type}) : state.metadata;
+    lemo::NativeBoundaryDecoder decoder({state.type}, {0}, {metadata});
     d::DataChunk wire;wire.Initialize(d::Allocator::DefaultAllocator(),{storage});
     wire.SetChildCardinality(1);
     wire.SetValue(0,0,state.scalar);
@@ -132,13 +132,13 @@ inline void aggregate_state_contracts() {
     std::vector<Rows> binary_expected;
     {
         d::DuckDB database(nullptr);d::Connection owner(database);setup(owner);
-        cspark::register_native_fragment_source(owner,source_a());
+        lemo::register_native_fragment_source(owner,source_a());
         execute(owner,"PRAGMA disable_optimizer");
         const auto average=pack_state(owner,"avg(v)");
         const auto count=pack_state(owner,"count(v)");
-        require(cspark::native_state_type_identity(average.type)!=cspark::native_state_type_identity(count.type),
+        require(lemo::native_state_type_identity(average.type)!=lemo::native_state_type_identity(count.type),
             "different aggregate states share a PP identity");
-        require(cspark::native_state_type_identity(average.type)==cspark::native_state_type_identity(pack_state(owner,"avg(v)").type),
+        require(lemo::native_state_type_identity(average.type)==lemo::native_state_type_identity(pack_state(owner,"avg(v)").type),
             "same aggregate state changed its PP identity");
         {
             d::MemoryStream bytes;d::BinarySerializer::Serialize(average.type,bytes);
@@ -146,23 +146,23 @@ inline void aggregate_state_contracts() {
             d::BinaryDeserializer decoder(input);decoder.Begin();
             const auto restored=d::LogicalType::Deserialize(decoder);decoder.End();
             require(restored.EqualsIncludingCollation(average.type) &&
-                cspark::native_state_type_identity(restored)==cspark::native_state_type_identity(average.type),
+                lemo::native_state_type_identity(restored)==lemo::native_state_type_identity(average.type),
                 "native type roundtrip reordered state identity");
             auto changed=d::make_uniq<d::ExtensionTypeInfo>(*average.type.GetExtensionInfo());
             changed->properties["function_name"]=d::Value("count");
-            require(cspark::native_state_type_identity(average.type.WithExtensionInfo(std::move(changed)))!=
-                cspark::native_state_type_identity(average.type),"state identity discarded function metadata");
+            require(lemo::native_state_type_identity(average.type.WithExtensionInfo(std::move(changed)))!=
+                lemo::native_state_type_identity(average.type),"state identity discarded function metadata");
         }
-        require(cspark::native_boundary_storage_type(count.type) == d::LogicalType::BIGINT,
+        require(lemo::native_boundary_storage_type(count.type) == d::LogicalType::BIGINT,
             "scalar count state still uses a BLOB envelope");
         require(count.scalar.type() == d::LogicalType::BIGINT,
             "scalar state performed per-value serialization");
-        fails([&] { cspark::NativeBoundaryDecoder decoder({count.type}, {0}, {std::string()}); }, "metadata");
-        auto missing_file = cspark::NativeBoundaryDecoder({count.type}, {0}, {});
+        fails([&] { lemo::NativeBoundaryDecoder decoder({count.type}, {0}, {std::string()}); }, "metadata");
+        auto missing_file = lemo::NativeBoundaryDecoder({count.type}, {0}, {});
         d::DataChunk raw; raw.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::BIGINT});
         raw.SetCardinality(1); raw.SetValue(0, 0, d::Value::BIGINT(4));
         fails([&] { (void)missing_file.decode(raw); }, "no verified file");
-        fails([&] { (void)cspark::decode_native_boundary(raw, {count.type}); }, "verified file metadata");
+        fails([&] { (void)lemo::decode_native_boundary(raw, {count.type}); }, "verified file metadata");
         // Dictionary selection, NULL and constant buffers cross the scalar
         // boundary without converting values to strings or one-row vectors.
         d::DataChunk numbers; numbers.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::BIGINT});
@@ -173,28 +173,28 @@ inline void aggregate_state_contracts() {
         states.data[0].Reinterpret(numbers.data[0]);
         d::SelectionVector selected(3); selected.set_index(0,7); selected.set_index(1,0); selected.set_index(2,4);
         states.Slice(selected,3);
-        auto scalar_wire = cspark::encode_native_boundary(states);
-        cspark::NativeBoundaryDecoder scalar_decoder({count.type}, {0}, {count.metadata});
+        auto scalar_wire = lemo::encode_native_boundary(states);
+        lemo::NativeBoundaryDecoder scalar_decoder({count.type}, {0}, {count.metadata});
         auto scalar_values = scalar_decoder.decode(*scalar_wire);
         require(scalar_values->GetValue(0,0).GetValue<int64_t>() == 7 && scalar_values->GetValue(0,1).IsNull() &&
             scalar_values->GetValue(0,2).GetValue<int64_t>() == 4, "scalar dictionary/NULL state changed");
         d::DataChunk constant; constant.InitializeEmpty({count.type}); constant.SetChildCardinality(16);
         d::Vector constant_numbers(d::Value::BIGINT(9), d::count_t(16));
         constant.data[0].Reinterpret(constant_numbers);
-        auto constant_wire = cspark::encode_native_boundary(constant);
+        auto constant_wire = lemo::encode_native_boundary(constant);
         auto constant_values = scalar_decoder.decode(*constant_wire);
         require(constant_values->GetValue(0,15).GetValue<int64_t>() == 9, "scalar constant state changed");
         const auto count_star = pack_state(owner, "count(*)");
-        fails([&] { cspark::NativeBoundaryDecoder decoder({count.type}, {0}, {count_star.metadata}); }, "function/type mismatch");
+        fails([&] { lemo::NativeBoundaryDecoder decoder({count.type}, {0}, {count_star.metadata}); }, "function/type mismatch");
         auto wrong_build = count.metadata;
-        const auto build = wrong_build.find(cspark::native_fragment_build_id);
+        const auto build = wrong_build.find(lemo::native_fragment_build_id);
         require(build != std::string::npos, "fixture metadata has no build");
         wrong_build[build] ^= 1;
-        fails([&] { cspark::NativeBoundaryDecoder decoder({count.type}, {0}, {wrong_build}); }, "build mismatch");
-        fails([&] { cspark::NativeBoundaryDecoder decoder({count.type}, {0}, {count.metadata, count_star.metadata}); }, "function/type mismatch");
+        fails([&] { lemo::NativeBoundaryDecoder decoder({count.type}, {0}, {wrong_build}); }, "build mismatch");
+        fails([&] { lemo::NativeBoundaryDecoder decoder({count.type}, {0}, {count.metadata, count_star.metadata}); }, "function/type mismatch");
         const auto minimum_text=pack_state(owner,"min(repeat(unused,32))");
         require(minimum_text.type.id()==d::LogicalTypeId::VARCHAR &&
-            cspark::native_boundary_storage_type(minimum_text.type)==d::LogicalType::VARCHAR,
+            lemo::native_boundary_storage_type(minimum_text.type)==d::LogicalType::VARCHAR,
             "native text state did not retain a VARCHAR column");
         values={average,count,pack_state(owner,"avg(v)"," WHERE false"),pack_state(owner,"count(v)"," WHERE false"),
             minimum_text,pack_state(owner,"max(repeat(unused,32))"),pack_state(owner,"min(repeat(unused,32))"," WHERE false")};
@@ -206,9 +206,9 @@ inline void aggregate_state_contracts() {
             for (const auto &filter : {std::string(),std::string(" WHERE false"),std::string(" WHERE v IS NULL")}) {
                 const auto state=pack_state(owner,expression,filter);
                 require(state.type.id()==d::LogicalTypeId::BLOB &&
-                    cspark::native_boundary_storage_type(state.type)==d::LogicalType::BLOB,
+                    lemo::native_boundary_storage_type(state.type)==d::LogicalType::BLOB,
                     "native binary state did not retain a BLOB column");
-                fails([&] { cspark::NativeBoundaryDecoder decoder({minimum_text.type}, {0}, {state.metadata}); },
+                fails([&] { lemo::NativeBoundaryDecoder decoder({minimum_text.type}, {0}, {state.metadata}); },
                     "function/type mismatch");
                 binary_values.push_back(state);
                 auto oracle=owner.Query("SELECT "+expression+" FROM a"+filter);
@@ -219,11 +219,11 @@ inline void aggregate_state_contracts() {
         wrong=average;wrong.metadata[0]^=1;invalid.push_back(wrong);
         wrong=average;wrong.metadata.resize(wrong.metadata.size()/2);invalid.push_back(wrong);
         wrong=average;wrong.metadata+="trailing";invalid.push_back(wrong);
-        auto exported=cspark::plan_native_query(owner,parse(owner,"SELECT avg(v) EXPORT_STATE FROM cspark_fragment_input_1()"));
-        auto downgraded=cspark::serialize_native_fragment(owner,exported);downgraded.state_codec=false;
+        auto exported=lemo::plan_native_query(owner,parse(owner,"SELECT avg(v) EXPORT_STATE FROM lemo_fragment_input_1()"));
+        auto downgraded=lemo::serialize_native_fragment(owner,exported);downgraded.state_codec=false;
         fails([&]{run(owner,downgraded,bind_inputs(owner));},"state format mismatch");
         // The former SQL computation functions must no longer exist.
-        require(owner.Query("SELECT cspark_native_state_pack_v1(1)")->HasError(),"legacy scalar codec still registered");
+        require(owner.Query("SELECT lemo_native_state_pack_v1(1)")->HasError(),"legacy scalar codec still registered");
     }
     d::DuckDB database(nullptr);d::Connection receiver(database);
     const std::vector<Rows> expected{{{"22.5"}},{{"4"}},{{"<NULL>"}},{{"0"}},
@@ -241,7 +241,7 @@ inline void aggregate_state_contracts() {
 // This must fail during execution, rather than turn a failed Fetch into EOF.
 inline void file_read_error_contracts(const std::filesystem::path &directory) {
     d::DuckDB database(nullptr); d::Connection producer(database);
-    setup(producer); cspark::register_native_fragment_source(producer,source_a());
+    setup(producer); lemo::register_native_fragment_source(producer,source_a());
     const auto count=pack_state(producer,"count(v)");
     const auto structure = d::LogicalType::STRUCT({{"k", d::LogicalType::HUGEINT},
         {"u", d::LogicalType::UHUGEINT}, {"nested", d::LogicalType::STRUCT({{"s", d::LogicalType::VARCHAR}})}});
@@ -260,7 +260,7 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
             require(!values->HasError(), "STRUCT Parquet fixture failed");
             auto chunk = values->Fetch();
             expected = {{"<NULL>"}, {chunk->GetValue(0,1).ToString()}};
-            auto wire = cspark::encode_native_boundary(*chunk);
+            auto wire = lemo::encode_native_boundary(*chunk);
             wire_values = {wire->GetValue(0,0), wire->GetValue(0,1)};
         } else if(!type.IsAggregateState()) {
             const auto low=type.id()==d::LogicalTypeId::UHUGEINT?"0":"-170141183460469231731687303715884105728";
@@ -269,14 +269,14 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
             auto values=producer.Query("SELECT CASE WHEN i=0 THEN '"+std::string(low)+"'::"+type.ToString()+
                 " ELSE '"+high+"'::"+type.ToString()+" END v FROM range(2) t(i)");
             expected = {{low},{high}};
-            auto chunk=values->Fetch(); auto wire=cspark::encode_native_boundary(*chunk);
+            auto chunk=values->Fetch(); auto wire=lemo::encode_native_boundary(*chunk);
             wire_values={wire->GetValue(0,0),wire->GetValue(0,1)};
         }
-        const auto metadata=d::Value::BLOB_RAW(cspark::native_boundary_metadata({type})).ToSQLString();
-        const auto storage=cspark::native_boundary_storage_type(type).ToString();
+        const auto metadata=d::Value::BLOB_RAW(lemo::native_boundary_metadata({type})).ToSQLString();
+        const auto storage=lemo::native_boundary_storage_type(type).ToString();
         execute(producer,"COPY (SELECT CAST("+wire_values[0].ToSQLString()+" AS "+storage+") AS v UNION ALL SELECT CAST("+
             wire_values[1].ToSQLString()+" AS "+storage+")) TO "+d::Value(good.string()).ToSQLString()+
-            " (FORMAT PARQUET, KV_METADATA { '"+cspark::native_boundary_metadata_key+"': "+metadata+" })");
+            " (FORMAT PARQUET, KV_METADATA { '"+lemo::native_boundary_metadata_key+"': "+metadata+" })");
         std::ifstream input(good,std::ios::binary);
         std::string bytes((std::istreambuf_iterator<char>(input)),std::istreambuf_iterator<char>());
         require(bytes.size()>12,"invalid Parquet fixture");
@@ -288,16 +288,16 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
         // Footer inspection succeeds even though the data pages cannot be read.
         execute(producer,"SELECT * FROM parquet_kv_metadata("+d::Value(bad.string()).ToSQLString()+")");
         d::Connection receiver(database);
-        cspark::NativeFragmentSource source{1,"private-input@fixed",{"v"},{type}};
-        cspark::register_native_fragment_source(receiver,source);
-        auto body=cspark::plan_native_query(receiver,parse(receiver,"SELECT v FROM cspark_fragment_input_1()"));
-        const auto native=cspark::serialize_native_fragment(receiver,body);
-        const cspark::Schema schema{{1,"v",cspark::encode_duckdb_storage_type(cspark::native_boundary_storage_type(type)),true}};
-        const auto fragment=cspark::native_task_fragment(native,{{1,source.identity,schema}},schema);
+        lemo::NativeFragmentSource source{1,"private-input@fixed",{"v"},{type}};
+        lemo::register_native_fragment_source(receiver,source);
+        auto body=lemo::plan_native_query(receiver,parse(receiver,"SELECT v FROM lemo_fragment_input_1()"));
+        const auto native=lemo::serialize_native_fragment(receiver,body);
+        const lemo::Schema schema{{1,"v",lemo::encode_duckdb_storage_type(lemo::native_boundary_storage_type(type)),true}};
+        const auto fragment=lemo::native_task_fragment(native,{{1,source.identity,schema}},schema);
         const auto run=[&](const std::filesystem::path &file, bool expect_error) {
             // Each task owns a connection and a fixed input-reader registration.
             d::Connection task(database);
-            auto root=cspark::restore_native_task(task,fragment,{{1,{file.string()},false,{}}});
+            auto root=lemo::restore_native_task(task,fragment,{{1,{file.string()},false,{}}});
             auto result=task.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
             if(expect_error) {
                 if(!result->HasError())while(auto chunk=result->Fetch()) { if(!chunk->size())break; }
@@ -311,7 +311,7 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
         run(good,false);
         const auto fixed_files=[&](const NativeTaskFragment &body,const NativeFileInput &files) {
             d::Connection task(database);
-            auto root=cspark::restore_native_task(task,body,{files});
+            auto root=lemo::restore_native_task(task,body,{files});
             auto result=task.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
             return collect(*result);
         };
@@ -352,10 +352,10 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
         auto invalid=batch;invalid.locations={good.string(),missing.string()};
         fails([&]{fixed_files(fragment,invalid);},"missing native boundary metadata");
         const auto wrong=std::filesystem::path(good.string()+".wrong-metadata.parquet");
-        const auto wrong_metadata=d::Value::BLOB_RAW(cspark::native_boundary_metadata({d::LogicalType::BOOLEAN})).ToSQLString();
+        const auto wrong_metadata=d::Value::BLOB_RAW(lemo::native_boundary_metadata({d::LogicalType::BOOLEAN})).ToSQLString();
         execute(producer,"COPY (SELECT * FROM read_parquet("+d::Value(good.string()).ToSQLString()+")) TO "+
             d::Value(wrong.string()).ToSQLString()+" (FORMAT PARQUET, KV_METADATA { '"+
-            cspark::native_boundary_metadata_key+"': "+wrong_metadata+" })");
+            lemo::native_boundary_metadata_key+"': "+wrong_metadata+" })");
         invalid.locations={good.string(),wrong.string()};
         fails([&]{fixed_files(fragment,invalid);},"native boundary function/type mismatch");
         auto corrupt=batch;corrupt.locations={good.string(),bad.string()};
@@ -370,9 +370,9 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
         require(fixed_files(fragment,{1,{good.string(),good.string()},false,
             {ParquetReadRange{0,1},ParquetReadRange{1,2}}})==expected,
             "direct native scan range filter changed fixed file rows");
-        auto count_plan=cspark::plan_native_query(receiver,parse(receiver,
-            "SELECT count(*) n FROM cspark_fragment_input_1()"));
-        const auto projected=cspark::native_task_fragment(cspark::serialize_native_fragment(receiver,count_plan),
+        auto count_plan=lemo::plan_native_query(receiver,parse(receiver,
+            "SELECT count(*) n FROM lemo_fragment_input_1()"));
+        const auto projected=lemo::native_task_fragment(lemo::serialize_native_fragment(receiver,count_plan),
             {{1,source.identity,schema}},{{1,"n",{},false}});
         require(fixed_files(projected,{1,{good.string(),good.string()},false,{}})==Rows{{"4"}},
             "direct native scan failed zero-column projection");
@@ -382,7 +382,7 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
     for (const bool private_first : {false,true}) {
         const auto mixed = directory/(private_first?"private-first-filter-projection.parquet":"mixed-filter-projection.parquet");
         auto values=producer.Query("SELECT i::INTEGER k,(i+1)::HUGEINT v FROM range(3) t(i)");
-        auto batch=values->Fetch();auto wire=cspark::encode_native_boundary(*batch);
+        auto batch=values->Fetch();auto wire=lemo::encode_native_boundary(*batch);
         std::string rows;
         for(size_t i=0;i<3;++i) {
             if(i) rows+=" UNION ALL ";
@@ -390,27 +390,27 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
             rows+="SELECT "+(private_first?value+","+key:key+","+value);
         }
         execute(producer,"COPY ("+rows+") TO "+d::Value(mixed.string()).ToSQLString()+
-            " (FORMAT PARQUET, KV_METADATA { '"+cspark::native_boundary_metadata_key+"': "+
-            d::Value::BLOB_RAW(cspark::native_boundary_metadata(private_first?std::vector<d::LogicalType>{d::LogicalType::HUGEINT,d::LogicalType::INTEGER}:std::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::HUGEINT})).ToSQLString()+" })");
+            " (FORMAT PARQUET, KV_METADATA { '"+lemo::native_boundary_metadata_key+"': "+
+            d::Value::BLOB_RAW(lemo::native_boundary_metadata(private_first?std::vector<d::LogicalType>{d::LogicalType::HUGEINT,d::LogicalType::INTEGER}:std::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::HUGEINT})).ToSQLString()+" })");
         d::Connection receiver(database);
-        const cspark::NativeFragmentSource source{1,"mixed-filter-projection",
+        const lemo::NativeFragmentSource source{1,"mixed-filter-projection",
             private_first?std::vector<std::string>{"v","k"}:std::vector<std::string>{"k","v"},
             private_first?std::vector<d::LogicalType>{d::LogicalType::HUGEINT,d::LogicalType::INTEGER}:std::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::HUGEINT}};
-        cspark::register_native_fragment_source(receiver,source);
-        cspark::Schema schema;
+        lemo::register_native_fragment_source(receiver,source);
+        lemo::Schema schema;
         for(size_t i=0;i<source.types.size();++i) schema.push_back({static_cast<uint32_t>(i+1),source.names[i],
-            cspark::encode_duckdb_storage_type(cspark::native_boundary_storage_type(source.types[i])),true});
+            lemo::encode_duckdb_storage_type(lemo::native_boundary_storage_type(source.types[i])),true});
         const std::vector<std::pair<std::string,Rows>> checks{
-            {"SELECT k FROM cspark_fragment_input_1() WHERE v>1::HUGEINT",{{"1"},{"2"}}},
-            {"SELECT v,k FROM cspark_fragment_input_1() WHERE k>=1",{{"2","1"},{"3","2"}}}};
+            {"SELECT k FROM lemo_fragment_input_1() WHERE v>1::HUGEINT",{{"1"},{"2"}}},
+            {"SELECT v,k FROM lemo_fragment_input_1() WHERE k>=1",{{"2","1"},{"3","2"}}}};
         for(const auto &check:checks) {
-            auto plan=cspark::plan_native_query(receiver,parse(receiver,check.first));
-            auto storage=plan.types;for(auto &type:storage)type=cspark::native_boundary_storage_type(type);
-            auto output=cspark::native_intermediate_schema(storage);
+            auto plan=lemo::plan_native_query(receiver,parse(receiver,check.first));
+            auto storage=plan.types;for(auto &type:storage)type=lemo::native_boundary_storage_type(type);
+            auto output=lemo::native_intermediate_schema(storage);
             for(size_t i=0;i<output.size();++i)output[i].name=plan.names[i].GetIdentifierName();
-            const auto fragment=cspark::native_task_fragment(cspark::serialize_native_fragment(receiver,plan),{{1,source.identity,schema}},output);
+            const auto fragment=lemo::native_task_fragment(lemo::serialize_native_fragment(receiver,plan),{{1,source.identity,schema}},output);
             d::Connection task(database);
-            auto root=cspark::restore_native_task(task,fragment,{{1,{mixed.string()},false,{}}});
+            auto root=lemo::restore_native_task(task,fragment,{{1,{mixed.string()},false,{}}});
             auto result=task.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
             require(collect(*result)==check.second,"private file filter projection changed column identity/type");
         }
@@ -418,7 +418,7 @@ inline void file_read_error_contracts(const std::filesystem::path &directory) {
 
 }
 inline void vector_batch_contracts() {
-    cspark::NativeBoundaryEncoder encoder;
+    lemo::NativeBoundaryEncoder encoder;
     std::vector<d::unique_ptr<d::DataChunk>> batches;
     std::vector<Rows> expected;
     std::vector<d::LogicalType> types;
@@ -457,7 +457,7 @@ inline void vector_batch_contracts() {
     for(size_t batch=0;batch<batches.size();++batch) {
         std::vector<uint64_t> columns;
         for(size_t column=0;column<types.size();++column)columns.push_back(column);
-        cspark::NativeBoundaryDecoder decoder(types,columns,{cspark::native_boundary_metadata(types)});
+        lemo::NativeBoundaryDecoder decoder(types,columns,{lemo::native_boundary_metadata(types)});
         decoder.decode_into(*batches[batch],reused_decoder_output);
         auto decoded=d::make_uniq<d::DataChunk>();decoded->InitializeEmpty(reused_decoder_output.GetTypes());decoded->Reference(reused_decoder_output);
         if(!batch){retained_decoder_output=d::make_uniq<d::DataChunk>();retained_decoder_output->InitializeEmpty(decoded->GetTypes());retained_decoder_output->Reference(*decoded);}
@@ -499,8 +499,8 @@ inline void borrowed_struct_children_contract() {
         auto values=d::FlatVector::GetDataMutable<int64_t>(children[column]);
         for(size_t row=0;row<input.size();++row)values[row]=int64_t(column*2048+row);
     }
-    auto wire=cspark::encode_native_boundary(input);
-    cspark::NativeBoundaryDecoder decoder({type},{0},{cspark::native_boundary_metadata({type})});
+    auto wire=lemo::encode_native_boundary(input);
+    lemo::NativeBoundaryDecoder decoder({type},{0},{lemo::native_boundary_metadata({type})});
     auto decoded=decoder.decode(*wire);
     for(size_t column=0;column<children.size();++column) {
         const auto original=d::FlatVector::GetData<int64_t>(children[column]);
@@ -514,20 +514,20 @@ inline void wide_integer_contracts() {
     borrowed_struct_children_contract();
     vector_batch_contracts();
     fails([&] {
-        cspark::NativeBoundaryDecoder decoder({d::LogicalType::HUGEINT},{0},
-            {cspark::native_boundary_metadata({d::LogicalType::UUID})});
+        lemo::NativeBoundaryDecoder decoder({d::LogicalType::HUGEINT},{0},
+            {lemo::native_boundary_metadata({d::LogicalType::UUID})});
     },"function/type mismatch");
     d::DataChunk unverified;
     unverified.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::UUID});
     unverified.SetChildCardinality(1);
     unverified.SetValue(0,0,d::Value(d::LogicalType::UUID));
-    fails([&] { (void)cspark::decode_native_boundary(unverified,{d::LogicalType::HUGEINT}); },
+    fails([&] { (void)lemo::decode_native_boundary(unverified,{d::LogicalType::HUGEINT}); },
         "verified file metadata");
     fails([&] {
-        cspark::NativeBoundaryDecoder decoder({d::LogicalType::UHUGEINT},{0},
-            {cspark::native_boundary_metadata({d::LogicalType::HUGEINT})});
+        lemo::NativeBoundaryDecoder decoder({d::LogicalType::UHUGEINT},{0},
+            {lemo::native_boundary_metadata({d::LogicalType::HUGEINT})});
     },"function/type mismatch");
-    fails([&] { (void)cspark::decode_native_boundary(unverified,{d::LogicalType::UHUGEINT}); },
+    fails([&] { (void)lemo::decode_native_boundary(unverified,{d::LogicalType::UHUGEINT}); },
         "verified file metadata");
     std::vector<PackedState> values;std::vector<std::string> expected;
     {
@@ -543,15 +543,15 @@ inline void wide_integer_contracts() {
                 const auto literal=number=="NULL"?"NULL":"'"+number+"'";
                 auto result=owner.Query("SELECT CAST("+literal+" AS "+type.ToString()+") x, CAST("+literal+" AS "+type.ToString()+") y");
                 require(!result->HasError(),"wide integer fixture failed");auto chunk=result->Fetch();
-                auto wire=cspark::encode_native_boundary(*chunk);
+                auto wire=lemo::encode_native_boundary(*chunk);
                 const auto left=wire->GetValue(0,0),right=wire->GetValue(1,0);
                 require(left.IsNull()==right.IsNull() && (left.IsNull() || left==right),
                     "equal wide values have different wire values/validity");
                 const auto value=wire->GetValue(0,0);
-                const auto storage=cspark::native_boundary_storage_type(type);
+                const auto storage=lemo::native_boundary_storage_type(type);
                 require(storage==d::LogicalType::UUID,
                     "wide integer selected an unproved storage layout");
-                values.push_back({type,value,cspark::native_boundary_metadata({type})});
+                values.push_back({type,value,lemo::native_boundary_metadata({type})});
 
                 expected.push_back(number=="NULL"?"<NULL>":number);
             }
@@ -567,18 +567,18 @@ inline void struct_hidden_null_contracts() {
     auto &child = d::StructVector::GetEntries(input.data[0])[0];
     child.SetValue(0, d::Value::BIGINT(11)); child.SetValue(1, d::Value::BIGINT(99));
     d::FlatVector::ValidityMutable(input.data[0]).SetAllInvalid(2);
-    auto wire = cspark::encode_native_boundary(input);
+    auto wire = lemo::encode_native_boundary(input);
     d::Vector hashes(d::LogicalType::HASH);
     d::VectorOperations::Hash(wire->data[0], hashes, 2); hashes.Flatten();
     const auto data = d::FlatVector::GetData<d::hash_t>(hashes);
     require(data[0] == data[1], "NULL STRUCT hidden children changed routing");
     require(child.GetValue(0) == d::Value::BIGINT(11) && child.GetValue(1) == d::Value::BIGINT(99),
         "STRUCT I/O mutated borrowed children");
-    fails([&] { (void)cspark::decode_native_boundary(*wire, {type}); }, "verified file metadata");
+    fails([&] { (void)lemo::decode_native_boundary(*wire, {type}); }, "verified file metadata");
     d::DataChunk empty; empty.Initialize(d::Allocator::DefaultAllocator(), {type});
     empty.SetChildCardinality(0);
-    auto empty_wire = cspark::encode_native_boundary(empty);
-    cspark::NativeBoundaryDecoder decoder({type}, {0}, {cspark::native_boundary_metadata({type})});
+    auto empty_wire = lemo::encode_native_boundary(empty);
+    lemo::NativeBoundaryDecoder decoder({type}, {0}, {lemo::native_boundary_metadata({type})});
     require(decoder.decode(*empty_wire)->size() == 0, "empty STRUCT batch changed cardinality");
     auto decoded = decoder.decode(*wire);
     require(decoded->GetValue(0,0).IsNull() && decoded->GetValue(0,1).IsNull(), "STRUCT parent NULL lost");
@@ -586,18 +586,18 @@ inline void struct_hidden_null_contracts() {
 inline void struct_value_contracts() {
     struct_hidden_null_contracts();
     const auto empty_struct = d::LogicalType::STRUCT({});
-    fails([&] { (void)cspark::native_boundary_storage_type(empty_struct); }, "unsupported encoded DuckDB type");
+    fails([&] { (void)lemo::native_boundary_storage_type(empty_struct); }, "unsupported encoded DuckDB type");
     d::DataChunk unsupported; unsupported.Initialize(d::Allocator::DefaultAllocator(), {empty_struct});
     unsupported.SetChildCardinality(1);
-    fails([&] { (void)cspark::encode_native_boundary(unsupported); }, "unsupported encoded DuckDB type");
-    fails([&] { (void)cspark::encode_duckdb_storage_type(empty_struct); }, "");
+    fails([&] { (void)lemo::encode_native_boundary(unsupported); }, "unsupported encoded DuckDB type");
+    fails([&] { (void)lemo::encode_duckdb_storage_type(empty_struct); }, "");
     const auto nested_empty = d::LogicalType::STRUCT({{"empty", empty_struct}});
-    fails([&] { (void)cspark::native_boundary_storage_type(nested_empty); }, "unsupported encoded DuckDB type");
+    fails([&] { (void)lemo::native_boundary_storage_type(nested_empty); }, "unsupported encoded DuckDB type");
     auto deep = d::LogicalType::STRUCT({{"v", d::LogicalType::BIGINT}});
     for (size_t depth = 0; depth < 33; ++depth) deep = d::LogicalType::STRUCT({{"nested", deep}});
-    fails([&] { (void)cspark::native_boundary_storage_type(deep); }, "unsupported encoded DuckDB type");
-    cspark::NativeBoundaryDecoder unsupported_decoder({empty_struct}, {0},
-        {cspark::native_boundary_metadata({empty_struct})});
+    fails([&] { (void)lemo::native_boundary_storage_type(deep); }, "unsupported encoded DuckDB type");
+    lemo::NativeBoundaryDecoder unsupported_decoder({empty_struct}, {0},
+        {lemo::native_boundary_metadata({empty_struct})});
     fails([&] { (void)unsupported_decoder.decode(unsupported); }, "unsupported encoded DuckDB type");
     std::vector<PackedState> values;std::vector<Rows> expected;
     {
@@ -611,7 +611,7 @@ inline void struct_value_contracts() {
         std::vector<d::Value> stored;
         for(const auto &expression:expressions) {
             auto result=owner.Query("SELECT "+expression+" x,"+expression+" y");auto chunk=result->Fetch();
-            auto wire=cspark::encode_native_boundary(*chunk);
+            auto wire=lemo::encode_native_boundary(*chunk);
             const auto left = wire->GetValue(0,0), right = wire->GetValue(1,0);
             require(left.IsNull() == right.IsNull() && (left.IsNull() || left == right),
                 "equal STRUCT values changed across I/O");
@@ -620,12 +620,12 @@ inline void struct_value_contracts() {
             expected.push_back({{chunk->GetValue(0,0).IsNull()?"<NULL>":chunk->GetValue(0,0).ToString()}});
             stored.push_back(wire->GetValue(0,0));
             const auto type=chunk->data[0].GetType();
-            values.push_back({type,wire->GetValue(0,0),cspark::native_boundary_metadata({type})});
+            values.push_back({type,wire->GetValue(0,0),lemo::native_boundary_metadata({type})});
         }
         require(!stored[1].IsNull() && stored[2].IsNull(),"NULL STRUCT collapsed into STRUCT of NULLs");
         for(const auto &expression:{"struct_pack(x := 0.0::DOUBLE)","struct_pack(x := [1,2])"}) {
             auto result=owner.Query(std::string("SELECT ")+expression);auto chunk=result->Fetch();
-            require(!cspark::native_value_codec_type(chunk->data[0].GetType()),"unproven STRUCT equality encoding accepted");
+            require(!lemo::native_value_codec_type(chunk->data[0].GetType()),"unproven STRUCT equality encoding accepted");
         }
     }
     d::DuckDB database(nullptr);d::Connection receiver(database);

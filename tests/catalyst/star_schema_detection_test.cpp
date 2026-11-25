@@ -1,17 +1,17 @@
-#include "cspark/catalyst/optimizer/star_schema_detection.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/plans/logical/hint_nodes.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/optimizer/star_schema_detection.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/plans/logical/hint_nodes.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <cmath>
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 #include <limits>
 
 namespace {
-namespace c = cspark::catalyst;
-using namespace cspark::catalyst;
+namespace c = lemo::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 namespace d = duckdb;
@@ -70,7 +70,7 @@ protected:
 };
 // Instrument immutable reference results; injected failures distinguish eager
 // stage order from a fused per-condition traversal.
-class Events final:public cspark::execution::PlanningHeapObject {
+class Events final:public lemo::execution::PlanningHeapObject {
     struct GCArgs {std::tuple<std::vector<std::string>> fields;};friend struct NodeFactory<Events>;static GCArgs prepare(PlanningOwnerAccess &) {return {{std::vector<std::string>{}}};}
 public:
     Events(PlanningOwnerAccess &access,GCArgs &&args) noexcept : PlanningHeapObject(access),fields_(std::move(args.fields)) {}
@@ -121,7 +121,7 @@ Plans plans_of(const std::vector<c::StarSchemaDetection::Input> &input) {
 struct Fixture {
     d::DuckDB database{nullptr};
     d::Connection connection{database};
-    cspark::CatalystExpressionCompiler compiler{connection, c::AttributeSeq({})};
+    lemo::CatalystExpressionCompiler compiler{connection, c::AttributeSeq({})};
     PlanningBorrow<const c::AttributeReference> f1 = attr("f1_fk1"), f2 = attr("f1_fk2"), f3 = attr("f1_fk3"),
         k1 = attr("d1_pk1"), k2 = attr("d2_pk1"), k3 = attr("d3_pk1"), fk3 = attr("d3_fk1"), sk = attr("s3_pk1");
     PlanningBorrow<const Source> fact = source(6, {{f1, column(3)}, {f2, column(3)}, {f3, column(4)}}),
@@ -281,7 +281,7 @@ void metadata_boundaries(Fixture &f) {
 }
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
         Fixture f;
         source_topologies(f); access_and_selectivity(f); metadata_boundaries(f);
         });std::cout << "StarSchemaDetection source topology, base access, selectivity, CBO and failure boundaries passed\n";

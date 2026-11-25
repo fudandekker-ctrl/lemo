@@ -1,28 +1,28 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/analysis/resolve_union.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/widen_set_operation_types.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/struct_field.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/analysis/resolve_union.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/widen_set_operation_types.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/struct_field.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
 template<class F> void rejects(F f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("expected union resolution rejection"); }
 template<class F> AnalysisException failure(F f, const char *condition) {
@@ -38,11 +38,11 @@ PlanningBorrow<const Union> resolved_union(const ResolveUnion &rule, LogicalPlan
 }
 std::vector<d::Value> project_values(d::Connection &connection, const PlanningBorrow<const Project> &project, const std::vector<d::Value> &values) {
     check(project && project->child()->output().size() == 1 && project->project_list().size() == 1, "one-column execution fixture");
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq(project->child()->output()));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq(project->child()->output()));
     auto native = compiler.compile(project->project_list()[0]);
-    auto snapshot = cspark::snapshot_native_expression(connection, *native);
+    auto snapshot = lemo::snapshot_native_expression(connection, *native);
     d::DuckDB recovered_database(nullptr); d::Connection recovered(recovered_database);
-    auto restored = cspark::restore_native_expression(recovered, snapshot);
+    auto restored = lemo::restore_native_expression(recovered, snapshot);
     d::DataChunk input; input.Initialize(d::Allocator::DefaultAllocator(), {project->child()->output()[0]->data_type()}); input.SetChildCardinality(values.size());
     for (size_t i = 0; i < values.size(); ++i) input.data[0].SetValue(i, values[i]);
     d::Vector output(restored->GetReturnType());
@@ -53,7 +53,7 @@ void equal(const d::Value &a, const d::Value &b, const char *message) { check(d:
 class Resolution final : public RuleExecutor<LogicalPlan> {
     using Rules=std::vector<PlanningBorrow<const Rule<LogicalPlan>>>;
     struct GCArgs{std::tuple<std::vector<cppgc::Member<const Rule<LogicalPlan>>>> fields;};
-    friend struct cspark::catalyst::NodeFactory<Resolution>;
+    friend struct lemo::catalyst::NodeFactory<Resolution>;
     static GCArgs prepare(PlanningOwnerAccess &access,Rules rules){return {{FieldCodec<Rules>::store(access,rules)}};}
 public:
     Resolution(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor(access),fields_(std::move(args.fields)){}
@@ -64,9 +64,9 @@ protected:
 private:PlanningFields<std::vector<cppgc::Member<const Rule<LogicalPlan>>>> fields_;
 };
 void run() {
-    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto binder=ResolveUnion::BindNamedStruct::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &captured,const PlanningBorrow<const CreateNamedStruct> &s)->PlanningBorrow<const CreateNamedStruct>{cspark::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.bind_named_struct(s);});
+    d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto binder=ResolveUnion::BindNamedStruct::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &captured,const PlanningBorrow<const CreateNamedStruct> &s)->PlanningBorrow<const CreateNamedStruct>{lemo::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.bind_named_struct(s);});
     auto rule = planning_node<ResolveUnion>(binder);
     auto left = relation({attr("i"), attr("u", d::LogicalType::DECIMAL(38, 18)), attr("b", d::LogicalType::TINYINT), attr("d", d::LogicalType::DOUBLE)});
     auto right = relation({attr("u", d::LogicalType::DECIMAL(38, 18)), attr("b", d::LogicalType::TINYINT), attr("d", d::LogicalType::DOUBLE), attr("i")});
@@ -98,8 +98,8 @@ void run() {
     auto native_small = relation({attr("i", d::LogicalType::SMALLINT)}), native_big = relation({attr("i", d::LogicalType::BIGINT)});
     auto unchanged_types = resolved_union(*rule, {native_small, native_big}, false);
     check(!unchanged_types->resolved() && planning_cast<const Project>(unchanged_types->children()[1])->project_list()[0] == native_big->output()[0], "ResolveUnion does not coerce primitive types");
-    auto finder=WidenSetOperationTypes::FindWiderType::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &captured,const std::vector<AnnotatedType> &types)->std::optional<AnnotatedType>{cspark::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.find_set_operation_type(types);});
-    auto caster=CastSupport::CastFactory::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &captured,Expression::Ptr value,d::LogicalType type)->PlanningBorrow<const Cast>{cspark::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(std::move(value),std::move(type)));});
+    auto finder=WidenSetOperationTypes::FindWiderType::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &captured,const std::vector<AnnotatedType> &types)->std::optional<AnnotatedType>{lemo::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.find_set_operation_type(types);});
+    auto caster=CastSupport::CastFactory::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &captured,Expression::Ptr value,d::LogicalType type)->PlanningBorrow<const Cast>{lemo::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(std::move(value),std::move(type)));});
     auto widening=planning_node<WidenSetOperationTypes>(finder,caster);
     auto pipeline = planning_node<Resolution>(std::vector<PlanningBorrow<const Rule<LogicalPlan>>>{rule,widening})->execute(planning_node<Union>(LogicalPlan::Children{native_small, native_big}, true, false));
     check(pipeline->resolved() && pipeline->output()[0]->data_type() == d::LogicalType::BIGINT, "actual RuleExecutor performs alignment then native coercion");
@@ -208,4 +208,4 @@ void run() {
     check(rule->apply(analyzed) == analyzed, "analyzed subtree is not traversed");
 }
 }
-int main() { try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{run();}); std::cout << "ResolveUnion source and native composition contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
+int main() { try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();}); std::cout << "ResolveUnion source and native composition contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }

@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/detail/distinct_key_helpers.hpp"
+#include "lemo/catalyst/plans/logical/detail/distinct_key_helpers.hpp"
 #include <unordered_map>
 
-namespace cspark::catalyst::detail {
+namespace lemo::catalyst::detail {
 namespace {
 bool subset_of(const ExpressionSet &left, const ExpressionSet &right) {
     for (const auto &expression : left.iterator()) if (!right.contains(expression)) return false;
@@ -59,4 +59,4 @@ DistinctKeys project_distinct_keys(const DistinctKeys &keys,
     for (const auto &key : keys) if (subset_of(key, output_set)) result.insert(key);
     return result;
 }
-} // namespace cspark::catalyst::detail
+} // namespace lemo::catalyst::detail

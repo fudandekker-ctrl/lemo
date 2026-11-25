@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/reused_subquery_exec.hpp"
-namespace cspark::execution {
+#include "lemo/execution/reused_subquery_exec.hpp"
+namespace lemo::execution {
 ReusedSubqueryExec::Prepared ReusedSubqueryExec::prepare(PlanningOwnerAccess &access,
         PlanningBorrow<const BaseSubqueryExec> child) {
     if (!child) throw std::invalid_argument("ReusedSubqueryExec requires a subquery");
@@ -44,4 +44,4 @@ std::string ReusedSubqueryExec::verbose_string_with_operator_id(size_t fields) c
     return "\n" + formatted_node_name() + "\n" + format_field("Output", output()) + "\n" +
         (arguments.empty() ? "" : "Arguments: " + arguments + "\n");
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

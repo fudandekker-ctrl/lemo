@@ -1,17 +1,17 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/combine_filters.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/optimizer/combine_filters.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace d=duckdb;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Ptr=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
 void check(bool value,const char *message) {if (!value) throw std::runtime_error(message);}
 template<class F>void rejects(F action,const std::string &text) {try {action();}catch (const std::exception &e) {if (std::string(e.what()).find(text)!=std::string::npos) return;throw;}throw std::runtime_error("expected: "+text);}
@@ -147,7 +147,7 @@ void native_selection_and_facts() {
     d::DuckDB database(nullptr);d::Connection connection(database);
     auto a=planning_node<c::AttributeReference>("a",d::LogicalType::BOOLEAN),b=planning_node<c::AttributeReference>("b",d::LogicalType::BOOLEAN),z=planning_node<c::AttributeReference>("z",d::LogicalType::BOOLEAN);
     auto row_id=planning_node<c::AttributeReference>("row",d::LogicalType::INTEGER);Attrs attrs{a,b,z,row_id};auto source=planning_node<Source>(attrs);
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq(attrs));
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq(attrs));
     auto equal_ab=compiler.bind_equality(planning_node<c::EqualTo>(a,b));auto equal_ba=compiler.bind_equality(planning_node<c::EqualTo>(b,a));
     auto eq_inner=filter(equal_ab,source);check(planning_node<c::CombineFilters>()->apply(filter(equal_ba,eq_inner))==eq_inner,"semantic equality removes reversed native equality predicates");
     auto input=d::make_uniq<d::DataChunk>();input->Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN,d::LogicalType::BOOLEAN,d::LogicalType::BOOLEAN,d::LogicalType::INTEGER});input->SetChildCardinality(27);
@@ -176,5 +176,5 @@ void native_selection_and_facts() {
     check(allowed && allowed->child()==source,"actual deterministic native throwing inner is allowed by source mechanism");
 }
 }
-int main() {cspark::test::initialize_planner_conf();try {cspark::test::physical::owner_run([]{rule_contracts();prepared_filter_entry_contracts();native_selection_and_facts();});std::cout<<"CombineFilters source guards and native selections passed\n";return 0;}
+int main() {lemo::test::initialize_planner_conf();try {lemo::test::physical::owner_run([]{rule_contracts();prepared_filter_entry_contracts();native_selection_and_facts();});std::cout<<"CombineFilters source guards and native selections passed\n";return 0;}
 catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

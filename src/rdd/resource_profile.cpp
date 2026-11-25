@@ -16,12 +16,12 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // Sources: core/src/main/scala/org/apache/spark/resource/{ResourceProfile,ExecutorResourceRequest,TaskResourceRequest}.scala.
-#include "cspark/rdd/resource_profile.hpp"
-#include "cspark/rdd/utils.hpp"
-#include "cspark/rdd/shuffle_services.hpp"
-#include "cspark/rdd/resource_utils.hpp"
-#include "cspark/configuration/internal_config.hpp"
-#include "cspark/configuration/spark_exception.hpp"
+#include "lemo/rdd/resource_profile.hpp"
+#include "lemo/rdd/utils.hpp"
+#include "lemo/rdd/shuffle_services.hpp"
+#include "lemo/rdd/resource_utils.hpp"
+#include "lemo/configuration/internal_config.hpp"
+#include "lemo/configuration/spark_exception.hpp"
 #include "resource_arithmetic.hpp"
 #include <atomic>
 #include <cmath>
@@ -29,7 +29,7 @@
 #include <limits>
 #include <stdexcept>
 #include <typeinfo>
-namespace cspark::resource {
+namespace lemo::resource {
 namespace {
 void combine(size_t &seed, size_t value) {
     seed ^= value + size_t(0x9e3779b9) + (seed << 6) + (seed >> 2);

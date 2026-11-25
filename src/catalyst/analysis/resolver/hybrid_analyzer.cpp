@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/hybrid_analyzer.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
-#include "cspark/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-#include "cspark/catalyst/plans/normalize_plan.hpp"
-#include "cspark/common/cancelled.hpp"
+#include "lemo/catalyst/analysis/resolver/hybrid_analyzer.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
+#include "lemo/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/plans/normalize_plan.hpp"
+#include "lemo/common/cancelled.hpp"
 #include <chrono>
 #include <new>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 // Scala NonFatal excludes VM failures, interruption and control flow. Native
 // allocation failure/cancellation escape immediately; unknown non-std throws do
@@ -37,7 +37,7 @@ template<class F> LogicalPlan::Ptr record_resolution(F &&body, std::optional<int
         duration = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
         return result;
     } catch (const std::bad_alloc &) { throw; }
-    catch (const cspark::Cancelled &) { throw; }
+    catch (const lemo::Cancelled &) { throw; }
     catch (const std::exception &) { auto access = CurrentAccess::get(); failure = PlanningFailure::capture_current(access); return {}; }
 }
 } // namespace
@@ -102,4 +102,4 @@ void HybridAnalyzer::validate_logical_plans(const LogicalPlan::Ptr &fixed, const
     if (!normalized.first->fast_equals(*normalized.second))
         throw QueryCompilationErrors::hybrid_analyzer_logical_plan_comparison_mismatch(fixed, single);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

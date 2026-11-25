@@ -1,18 +1,18 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/planning/operation_patterns.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/hint_nodes.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/planning/operation_patterns.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/hint_nodes.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 namespace {
-namespace c = cspark::catalyst; namespace d = duckdb;
-using cspark::test::planning_node;
+namespace c = lemo::catalyst; namespace d = duckdb;
+using lemo::test::planning_node;
 using Expr = c::Expression::Ptr; using Plan = c::LogicalPlan::Ptr; using Names = c::CollapseProject::NamedList;
 void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
 class Volatile final : public c::UnaryExpression {
@@ -131,7 +131,7 @@ void run() {
     const std::vector<d::Value> values{d::Value::BOOLEAN(true), d::Value::BOOLEAN(false), d::Value(d::LogicalType::BOOLEAN)};
     for (d::idx_t i = 0; i < 9; ++i) { input.data[0].SetValue(i, values[i / 3]); input.data[1].SetValue(i, values[i % 3]); input.data[2].SetValue(i, d::Value::BOOLEAN(true)); }
     auto project_rows = [&](const Names &names, const c::LogicalPlan::Attributes &attrs, d::DataChunk &rows) {
-        cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq(attrs));
+        lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq(attrs));
         d::vector<d::unique_ptr<d::Expression>> expressions; d::vector<d::LogicalType> types;
         for (const auto &name : names) { expressions.push_back(compiler.compile(name)); types.push_back(name->data_type()); }
         auto output = d::make_uniq<d::DataChunk>(); output->Initialize(d::Allocator::DefaultAllocator(), types);
@@ -139,7 +139,7 @@ void run() {
         return output;
     };
     auto filter_rows = [&](Expr condition, const c::LogicalPlan::Attributes &attrs, d::DataChunk &rows) {
-        cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq(attrs)); auto native = compiler.compile(condition);
+        lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq(attrs)); auto native = compiler.compile(condition);
         auto output = d::make_uniq<d::DataChunk>(); output->Initialize(d::Allocator::DefaultAllocator(), rows.GetTypes());
         connection.context->RunFunctionInTransaction([&] { d::ExpressionExecutor executor(*connection.context, *native); d::SelectionVector selection(rows.size()); const auto count = executor.SelectExpression(rows, selection); output->Slice(rows, selection, count); });
         return output;
@@ -152,5 +152,5 @@ void run() {
     for (d::idx_t column = 0; column < 2; ++column) check(d::Value::NotDistinctFrom(before->GetValue(column, 0), after->GetValue(column, 0)), "native extracted filter/project output differs");
 }
 }
-int main() { try { cspark::test::initialize_planner_conf(); cspark::test::physical::owner_run([]{run();}); std::cout << "OperationHelper/PhysicalOperation/ScanOperation source boundaries and native pipeline passed\n"; }
+int main() { try { lemo::test::initialize_planner_conf(); lemo::test::physical::owner_run([]{run();}); std::cout << "OperationHelper/PhysicalOperation/ScanOperation source boundaries and native pipeline passed\n"; }
 catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

@@ -14,16 +14,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ProcessScheduler(unittest.TestCase):
     def test_100_1000_task_dispatch(self):
-        self.assertEqual(os.environ.get('CSPARK_SCHEDULER_PROCESS_REMOTE'), '1', 'explicit remote opt-in required')
+        self.assertEqual(os.environ.get('LEMO_SCHEDULER_PROCESS_REMOTE'), '1', 'explicit remote opt-in required')
         site = site_config()
         remote = Remote(site)
-        tag = 'cspark-scheduler-process-'+time.strftime('%Y%m%dT%H%M%S', time.gmtime())+'-'+uuid.uuid4().hex[:6]
+        tag = 'lemo-scheduler-process-'+time.strftime('%Y%m%dT%H%M%S', time.gmtime())+'-'+uuid.uuid4().hex[:6]
         out = ROOT/'runs'/tag
         out.mkdir(parents=True)
-        base = os.environ.get('CSPARK_SCHEDULER_PROCESS_RESUME', '/mnt/disk1/'+tag)
-        self.assertRegex(base, r'^/mnt/disk1/cspark-(membership|scheduler)-process-[A-Za-z0-9-]+$')
+        base = os.environ.get('LEMO_SCHEDULER_PROCESS_RESUME', '/mnt/disk1/'+tag)
+        self.assertRegex(base, r'^/mnt/disk1/lemo-(membership|scheduler)-process-[A-Za-z0-9-]+$')
         name = tag
-        suffix=os.environ.get('CSPARK_SCHEDULER_STATE_SUFFIX', 'state')
+        suffix=os.environ.get('LEMO_SCHEDULER_STATE_SUFFIX', 'state')
         self.assertRegex(suffix, r'^[a-z0-9-]+$')
         state_path = base + '/' + suffix
         started = False
@@ -41,7 +41,7 @@ class ProcessScheduler(unittest.TestCase):
             with tarfile.open(archive,'w:gz') as tar:
                 for path in manifest:
                     tar.add(ROOT/path, arcname=path, recursive=False)
-            if 'CSPARK_SCHEDULER_PROCESS_RESUME' not in os.environ:
+            if 'LEMO_SCHEDULER_PROCESS_RESUME' not in os.environ:
                 remote.run(['mkdir','-m','700',base])
                 remote.run(['mkdir',base+'/source',base+'/state'])
             else:
@@ -51,15 +51,15 @@ class ProcessScheduler(unittest.TestCase):
                 remote.run(['mkdir', state_path])
             remote.upload(archive, base+'/source.tar.gz')
             remote.run(['tar','-xzf',base+'/source.tar.gz','-C',base+'/source'])
-            docker(['run','-d','--name',name,'--label','cspark.scheduler-process='+tag,
-                    '--network','host','--cap-drop','DAC_OVERRIDE','--cap-drop','DAC_READ_SEARCH','--cpus','8','--memory',os.environ.get('CSPARK_SCHEDULER_MEMORY','32g'),'--memory-swap',os.environ.get('CSPARK_SCHEDULER_MEMORY','32g'),'--pids-limit',os.environ.get('CSPARK_SCHEDULER_PIDS_LIMIT','120000'),
+            docker(['run','-d','--name',name,'--label','lemo.scheduler-process='+tag,
+                    '--network','host','--cap-drop','DAC_OVERRIDE','--cap-drop','DAC_READ_SEARCH','--cpus','8','--memory',os.environ.get('LEMO_SCHEDULER_MEMORY','32g'),'--memory-swap',os.environ.get('LEMO_SCHEDULER_MEMORY','32g'),'--pids-limit',os.environ.get('LEMO_SCHEDULER_PIDS_LIMIT','120000'),
                     '--ulimit','nofile=65536:65536',
                     '--mount','type=bind,src='+base+'/source,dst=/work',
                     '--mount','type=bind,src='+state_path+',dst=/state',
                     '--mount','type=bind,src=/proc,dst=/host-proc,readonly',
                     '--mount','type=bind,src=/sys/fs/cgroup,dst=/host-cgroup,readonly',
-                    '-e','CSPARK_BENCH_WORKER_MEMORY='+os.environ.get('CSPARK_SCHEDULER_MEMORY','32g'),
-                    '-e','CSPARK_SCHEDULER_ROUNDS='+os.environ.get('CSPARK_SCHEDULER_ROUNDS','3'),
+                    '-e','LEMO_BENCH_WORKER_MEMORY='+os.environ.get('LEMO_SCHEDULER_MEMORY','32g'),
+                    '-e','LEMO_SCHEDULER_ROUNDS='+os.environ.get('LEMO_SCHEDULER_ROUNDS','3'),
                     '--mount','type=bind,src='+site['dependencies']+',dst=/deps,readonly',
                     '--mount','type=bind,src='+site['grpc_archives']+',dst=/grpc-cache,readonly',
                     '-w','/work',site['images']['build'],'sleep','infinity'])
@@ -68,7 +68,7 @@ class ProcessScheduler(unittest.TestCase):
                     'master_busy_admission','master_offer_alignment','master_result_prepublication',
                     'transport_channel_cache','transport_endpoint_reuse','transport_lifecycle_burst','module_boundaries']
             command = ['python3','scripts/run_tests.py','--tests',*checks,
-                       '--prepare-target','cspark','--prepare-target','cluster_service_fixture',
+                       '--prepare-target','lemo','--prepare-target','cluster_service_fixture',
                        '--duckdb-root','/deps/duckdb','--pg-deps','/deps/pg',
                        '--cache-from','/grpc-cache','--build-jobs','8','--jobs','1','--prepare-timeout','3600']
             for label, mode in [('list','--list'),('prepare','--prepare-only')]:
@@ -90,12 +90,12 @@ class ProcessScheduler(unittest.TestCase):
                 if raw:(out/'native-validation.json').write_text(raw)
             docker(['exec',name,'/work/build/test-runner/cluster_service_fixture','--prepare-scale-source','/state/scale-long.parquet'],timeout=120)
             docker(['update','--cpus','16',name])
-            docker(['run','-d','--name',master_name,'--label','cspark.scheduler-process='+tag,
+            docker(['run','-d','--name',master_name,'--label','lemo.scheduler-process='+tag,
                     '--network','host','--cpus','2','--memory','4g','--memory-swap','4g','--pids-limit','512',
                     '--mount','type=bind,src='+base+'/source,dst=/work,readonly',
                     '--mount','type=bind,src='+state_path+',dst=/state',
                     '--mount','type=bind,src='+site['dependencies']+',dst=/deps,readonly',
-                    '-e','CSPARK_SCALE_MEMBERSHIP=1',site['images']['build'],'sh','-c',
+                    '-e','LEMO_SCALE_MEMBERSHIP=1',site['images']['build'],'sh','-c',
                     'exec /work/build/test-runner/cluster_service_fixture /state/master /state/data.parquet 127.0.0.1 > /state/master-process.log 2>&1'])
             master_started=True
             master_state=json.loads(docker(['inspect',master_name]))[0]
@@ -111,8 +111,8 @@ class ProcessScheduler(unittest.TestCase):
                 time.sleep(.2)
             print('REMOTE running 100/1000 Worker short/long task comparison', flush=True)
             # Process output goes to owned remote files, keeping progress observable.
-            docker(['exec','-d','-e','CSPARK_WORKER_THREADS=1','-e','CSPARK_WORKER_SLOTS=1',
-                    '-e','CSPARK_WORKER_MEMORY_BYTES=64000000',name,'sh','-c','python3 scripts/scheduler_process_load.py > /state/progress.log 2>&1; echo $? > /state/exit-code'])
+            docker(['exec','-d','-e','LEMO_WORKER_ENGINE_THREADS=1','-e','LEMO_WORKER_SLOTS=1',
+                    '-e','LEMO_WORKER_ENGINE_MEMORY_BYTES=64000000',name,'sh','-c','python3 scripts/scheduler_process_load.py > /state/progress.log 2>&1; echo $? > /state/exit-code'])
             deadline = time.monotonic()+5400
             while True:
                 progress = remote.run(['tail','-n','2',state_path+'/progress.log'])

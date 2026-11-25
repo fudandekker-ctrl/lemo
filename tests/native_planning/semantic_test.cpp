@@ -1,4 +1,4 @@
-#include "cspark/native_planning/semantic.hpp"
+#include "lemo/native_planning/semantic.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -9,7 +9,7 @@
 
 namespace {
 namespace d = duckdb;
-using namespace cspark;
+using namespace lemo;
 void check(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
 }

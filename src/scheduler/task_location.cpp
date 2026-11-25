@@ -16,10 +16,10 @@
  */
 // C++ adaptation of Apache Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // Source: Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e, core/src/main/scala/org/apache/spark/scheduler/TaskLocation.scala
-#include "cspark/scheduler/task_location.hpp"
+#include "lemo/scheduler/task_location.hpp"
 #include <stdexcept>
 #include <utility>
-namespace cspark::scheduler {
+namespace lemo::scheduler {
 ExecutorCacheTaskLocation::ExecutorCacheTaskLocation(std::string host,std::string executor_id)
     : host_(std::move(host)),executor_id_(std::move(executor_id)) {}
 std::string ExecutorCacheTaskLocation::to_string() const { return executor_location_tag+host_+"_"+executor_id_; }

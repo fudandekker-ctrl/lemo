@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/function_registry.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/function_registry.hpp"
+namespace lemo::catalyst {
 namespace {
 class BuiltinOperatorMetadata final : public execution::PlanningHeapObject {
     using Entries=std::map<std::string,cppgc::Member<const ExpressionInfo>>;
@@ -52,4 +52,4 @@ std::map<std::string,FunctionRegistry::Info> FunctionRegistry::builtin_operators
     const auto metadata=access.host_service<BuiltinOperatorMetadata>("analysis.builtin_operator_metadata",[](PlanningOwnerAccess &a){return NodeFactory<BuiltinOperatorMetadata>::make(a);});
     return metadata->operators();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

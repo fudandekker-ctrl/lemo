@@ -1,14 +1,14 @@
-#include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
-#include "cspark/catalyst/util/schema_utils.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
+#include "lemo/catalyst/util/schema_utils.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast_node(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}namespace d=duckdb;using Plan=LogicalPlan::Ptr;
 void check(bool v,const char *message){if(!v)throw std::runtime_error(message);}
@@ -56,4 +56,4 @@ void run(){
     auto stable=make<RemoveNoopOperators>()->apply(restored);check(stable->fast_equals(*restored),"computed projection remains stable after name restoration");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){run();});std::cout<<"RemoveNoopOperators source shapes and SchemaUtils naming contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){run();});std::cout<<"RemoveNoopOperators source shapes and SchemaUtils naming contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

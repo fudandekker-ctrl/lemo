@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/datetime_operations.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/datetime_operations.hpp"
+namespace lemo::catalyst {
 Expression::Rule DateTimeOperations::transform() const {
     return [helper = helper()](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
         if (!expression->children_resolved()) return {};
@@ -31,4 +31,4 @@ Expression::Rule AnsiDateTimeOperations::transform() const {
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));
     };
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

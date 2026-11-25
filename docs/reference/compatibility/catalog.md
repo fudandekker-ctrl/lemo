@@ -6,7 +6,7 @@
 
 ## 当前接口
 
-`include/cspark/catalog/catalog.hpp` 与 `src/catalog/catalog.cpp` 提供独立服务的持久化后端 `CatalogStore`，现已接入独立 TCP 服务与 C++ 客户端，SQL CLI 已通过扫描适配器接入，参见[扫描适配](../scan-planning.md)。数据库路径必须为绝对路径，父目录由调用者创建；SQLite 数据库置于本地磁盘，持久表数据仍放第三方存储。
+`include/lemo/catalog/catalog.hpp` 与 `src/catalog/catalog.cpp` 提供独立服务的持久化后端 `CatalogStore`，现已接入独立 TCP 服务与 C++ 客户端，SQL CLI 已通过扫描适配器接入，参见[扫描适配](../scan-planning.md)。数据库路径必须为绝对路径，父目录由调用者创建；SQLite 数据库置于本地磁盘，持久表数据仍放第三方存储。
 
 - `commit(request)`：`expected_revision=0` 创建表；后续提交必须匹配当前表身份和修订号。返回新版本快照。
 - `load(name)`：在一个读事务内取得当前元信息 URI 和对应 Schema。
@@ -33,7 +33,7 @@ FileIO/TableFormat/ScanPlanner 已提供本地 Iceberg 读取适配和计划快�
 
 ```sh
 mkdir -p runs/catalog
-./build/cspark catalog-serve 127.0.0.1:9200 "$PWD/runs/catalog/catalog.sqlite" "$PWD/runs/catalog/server"
+./build/lemo catalog-serve 127.0.0.1:9200 "$PWD/runs/catalog/catalog.sqlite" "$PWD/runs/catalog/server"
 ```
 
 端口 0 自动分配；实际地址写入 SESSION_DIRECTORY/endpoint。数据库文件在会话目录之外，可用相同数据库和新的会话目录重启。当前用进程信号停止服务，不提供远程关闭命令。
@@ -177,7 +177,7 @@ For supported local Iceberg tables, the CLI computes references with the same
 collector used by append before sending the backfill:
 
 ```sh
-./build/cspark catalog-backfill-references 127.0.0.1:9000 orders 1 /absolute/.deps/duckdb_extensions
+./build/lemo catalog-backfill-references 127.0.0.1:9000 orders 1 /absolute/.deps/duckdb_extensions
 ```
 
 Run against each required historical revision. This is a trusted-client complete

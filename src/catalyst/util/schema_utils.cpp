@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/util/schema_utils.hpp"
-namespace cspark::catalyst::schema_utils {
+#include "lemo/catalyst/util/schema_utils.hpp"
+namespace lemo::catalyst::schema_utils {
 std::vector<NamedExpressionPtr> restore_original_output_names(
     const std::vector<NamedExpressionPtr> &list, const std::vector<std::string> &names) {
     auto access = execution::CurrentAccess::get();
@@ -28,4 +28,4 @@ std::vector<NamedExpressionPtr> restore_original_output_names(
     }
     return result;
 }
-} // namespace cspark::catalyst::schema_utils
+} // namespace lemo::catalyst::schema_utils

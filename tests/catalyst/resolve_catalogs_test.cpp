@@ -15,26 +15,26 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_catalogs.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/keep_legacy_outputs.hpp"
-#include "cspark/catalyst/plans/logical/v2_resolution_plans.hpp"
-#include "cspark/catalyst/plans/logical/v2_commands.hpp"
-#include "cspark/catalyst/catalog/supports_namespaces.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/resolve_catalogs.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/keep_legacy_outputs.hpp"
+#include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
+#include "lemo/catalyst/plans/logical/v2_commands.hpp"
+#include "lemo/catalyst/catalog/supports_namespaces.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 #include <utility>
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
-    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+    auto access=lemo::execution::CurrentAccess::get();
+    return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 template<class Closure,class... Args> auto make_closure(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
+    auto access=lemo::execution::CurrentAccess::get();
     return Closure::make(access,std::forward<Args>(args)...);
 }
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool b, const char *s) { if (!b) throw std::runtime_error(s); }
 class Plugin : public CatalogPlugin {
@@ -43,7 +43,7 @@ protected:
     static BaseGCArgs prepare_base(){return {"spark_catalog",0};}
     Plugin(PlanningOwnerAccess &access,BaseGCArgs &&args) noexcept:CatalogPlugin(access),fields_(std::move(args)){}
 private:
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Plugin>;
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Plugin>;
     static GCArgs prepare(PlanningOwnerAccess &){return {prepare_base()};}
 public:
     Plugin(PlanningOwnerAccess &access,GCArgs &&args) noexcept:Plugin(access,std::move(args.base)){}
@@ -54,7 +54,7 @@ public:
 private:mutable PlanningFields<std::string,int> fields_;
 };
 class Namespaces final : public Plugin, public SupportsNamespaces {
-    struct GCArgs{BaseGCArgs base;std::tuple<int,std::vector<Namespace>,Properties,bool> fields;};friend struct cspark::catalyst::NodeFactory<Namespaces>;
+    struct GCArgs{BaseGCArgs base;std::tuple<int,std::vector<Namespace>,Properties,bool> fields;};friend struct lemo::catalyst::NodeFactory<Namespaces>;
     static GCArgs prepare(PlanningOwnerAccess &){return {prepare_base(),{0,std::vector<Namespace>{},Properties{{"comment","owned metadata"}},false}};}
 public:
     Namespaces(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Plugin(access,std::move(args.base)),fields_(std::move(args.fields)){}
@@ -75,7 +75,7 @@ private:mutable PlanningFields<int,std::vector<Namespace>,Properties,bool> field
 };
 class Session final : public SessionCatalog {
     using Views=std::vector<std::vector<std::string>>;
-    struct GCArgs{BaseGCArgs base;std::tuple<std::string,Views,int> fields;};friend struct cspark::catalyst::NodeFactory<Session>;
+    struct GCArgs{BaseGCArgs base;std::tuple<std::string,Views,int> fields;};friend struct lemo::catalyst::NodeFactory<Session>;
     static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access),{"db1",Views{},0}};}
 public:
     Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)),fields_(std::move(args.fields)){}
@@ -187,6 +187,6 @@ void variable_guard_and_descriptors() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){namespace_contract(); identifier_contract(); variable_guard_and_descriptors();}); std::cout << "ResolveCatalogs contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){namespace_contract(); identifier_contract(); variable_guard_and_descriptors();}); std::cout << "ResolveCatalogs contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -7,7 +7,7 @@
 #include <mutex>
 #include <map>
 #include <vector>
-namespace cspark::metadata {
+namespace lemo::metadata {
 // Table locations are URIs; the service database and staging remain local.
 // Shared byte transport is rebuilt under the service's C++23 toolchain.
 struct WarehouseIdentity { uint64_t bytes; std::string token; };

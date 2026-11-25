@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/reuse/reuse_exchange_and_subquery.hpp"
-#include "cspark/execution/exchange/exchange.hpp"
-#include "cspark/execution/reused_subquery_exec.hpp"
-#include "cspark/execution/subquery.hpp"
+#include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
+#include "lemo/execution/exchange/exchange.hpp"
+#include "lemo/execution/reused_subquery_exec.hpp"
+#include "lemo/execution/subquery.hpp"
 #include <unordered_map>
-namespace cspark::execution::reuse {
+namespace lemo::execution::reuse {
 namespace c = catalyst;
 namespace {
 struct PlanHash {
@@ -71,4 +71,4 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
     };
     return reuse(reuse, plan);
 }
-} // namespace cspark::execution::reuse
+} // namespace lemo::execution::reuse

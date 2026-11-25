@@ -1,7 +1,7 @@
-#include "cspark/plan/physical_nodes.hpp"
+#include "lemo/plan/physical_nodes.hpp"
 #include <algorithm>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 void require(bool condition, const std::string &message) {
     if (!condition) throw InvalidPhysicalPlan(message);
@@ -611,4 +611,4 @@ PhysicalOutputProperties derive_prepared_output_properties(const PhysicalNode &n
     return node.derive_output_properties(children);
 }
 
-} // namespace cspark::physical
+} // namespace lemo::physical

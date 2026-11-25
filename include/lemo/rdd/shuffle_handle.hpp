@@ -1,0 +1,35 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// C++ adaptation of Apache Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
+// core/shuffle/ShuffleHandle.scala. See third_party/spark for the upstream license.
+#pragma once
+#include <cstdint>
+namespace lemo::shuffle {
+// The source shuffle package's opaque abstract handle. Core runtime ownership
+// stays in lemo_rdd; concrete backends add their own immutable descriptions.
+// No dependency back-link, output locations, registration or data codec here.
+class ShuffleHandle {
+public:
+    virtual ~ShuffleHandle() = 0;
+    int32_t shuffle_id() const { return shuffle_id_; }
+protected:
+    explicit ShuffleHandle(int32_t shuffle_id) : shuffle_id_(shuffle_id) {}
+private:
+    const int32_t shuffle_id_;
+};
+inline ShuffleHandle::~ShuffleHandle() = default;
+} // namespace lemo::shuffle

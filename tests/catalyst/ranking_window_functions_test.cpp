@@ -1,11 +1,11 @@
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/catalyst/analysis/resolve_window_frame.hpp"
-#include "cspark/catalyst/analysis/resolve_window_order.hpp"
-#include "cspark/catalyst/analysis/extract_window_expressions.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/resolve_window_frame.hpp"
+#include "lemo/catalyst/analysis/resolve_window_order.hpp"
+#include "lemo/catalyst/analysis/extract_window_expressions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
@@ -16,10 +16,10 @@
 #include <algorithm>
 #include <iostream>
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 template<class View> auto snapshot(const View &view) { return std::vector<typename View::Ptr>(view.begin(), view.end()); }
 using Expr = c::Expression::Ptr;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
@@ -45,16 +45,16 @@ struct Fixture {
     c::AttributePtr a = planning_node<c::AttributeReference>("a",d::LogicalType::INTEGER);
     c::AttributePtr p = planning_node<c::AttributeReference>("p",d::LogicalType::INTEGER);
     c::AttributeSeq input{c::LogicalPlan::Attributes{a,p}};
-    cspark::CatalystExpressionCompiler compiler{connection,input};
+    lemo::CatalystExpressionCompiler compiler{connection,input};
     c::LogicalPlan::Ptr leaf = planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{a,p});
-    cspark::execution::PlanningBorrow<const c::RankingWindowFunction> function(c::RankingWindowKind kind) {
-        cspark::execution::PlanningBorrow<const c::RankingWindowFunction> raw;
+    lemo::execution::PlanningBorrow<const c::RankingWindowFunction> function(c::RankingWindowKind kind) {
+        lemo::execution::PlanningBorrow<const c::RankingWindowFunction> raw;
         if (kind==c::RankingWindowKind::RowNumber) raw=planning_node<c::RowNumber>();
         else if (kind==c::RankingWindowKind::Rank) raw=planning_node<c::Rank>();
         else raw=planning_node<c::DenseRank>();
-        return cspark::bind_native_ranking_window(connection,raw);
+        return lemo::bind_native_ranking_window(connection,raw);
     }
-    cspark::execution::PlanningBorrow<const c::WindowExpression> analyzed(const cspark::execution::PlanningBorrow<const c::RankingWindowFunction> &function,
+    lemo::execution::PlanningBorrow<const c::WindowExpression> analyzed(const lemo::execution::PlanningBorrow<const c::RankingWindowFunction> &function,
         bool partitioned,bool descending=false,bool nulls_first=true) {
         auto order=compiler.bind_order(planning_node<c::SortOrder>(a,
             descending?c::SortDirection::descending():c::SortDirection::ascending(),
@@ -83,7 +83,7 @@ void structure_and_analysis() {
         rejects([&]{function->input_agg_buffer_attributes();},"native window state");
         const c::TreeNodeTag<std::string> marker{"ranking_bind_origin"};
         function->set_tag_value(marker,std::string("kept"));
-        auto rebound=cspark::bind_native_ranking_window(f.connection,function);
+        auto rebound=lemo::bind_native_ranking_window(f.connection,function);
         check(rebound->get_tag_value(marker)==std::optional<std::string>("kept"),"binding preserves existing tree tags");
         auto wrong_kind=planning_node<c::RowNumber>(f.function(c::RankingWindowKind::DenseRank)->definition());
         check(!wrong_kind->resolved(),"native kind mismatch is not a resolved RowNumber");
@@ -102,20 +102,20 @@ void structure_and_analysis() {
             auto copy=resolved->with_new_children({f.p});
             check(copy->children()[0]==f.p && resolved->children()[0]==f.a && copy->data_type()==d::LogicalType::BIGINT,"immutable rank children copy keeps native zero-argument definition");
             auto mismatch=planning_node<c::WindowExpression>(copy,window->window_spec());
-            rejects([&]{cspark::compile_native_ranking_window_expression(f.connection,*mismatch,f.input);},"ORDER scope mismatch");
+            rejects([&]{lemo::compile_native_ranking_window_expression(f.connection,*mismatch,f.input);},"ORDER scope mismatch");
         }
-        auto native=cspark::compile_native_ranking_window_expression(f.connection,*window,f.input);
+        auto native=lemo::compile_native_ranking_window_expression(f.connection,*window,f.input);
         check(native->GetChildren().empty() && native->Partitions().size()==1 && native->OrderBy().size()==1 &&
             native->WindowStart()==d::WindowBoundary::UNBOUNDED_PRECEDING && native->WindowEnd()==d::WindowBoundary::CURRENT_ROW_ROWS,
             "complete native partition/order/frame with zero SQL function arguments");
         rejects([&]{f.compiler.compile(window);},"Unsupported Catalyst");
         auto wrong_frame=planning_node<c::WindowSpecDefinition>(c::Expression::Children{},snapshot(window->window_spec()->order_spec()),
             planning_node<c::SpecifiedWindowFrame>(c::RangeFrame,planning_node<c::UnboundedPreceding>(),planning_node<c::CurrentRow>()));
-        rejects([&]{cspark::compile_native_ranking_window_expression(f.connection,*planning_node<c::WindowExpression>(resolved,wrong_frame),f.input);},"analyzed ORDER");
+        rejects([&]{lemo::compile_native_ranking_window_expression(f.connection,*planning_node<c::WindowExpression>(resolved,wrong_frame),f.input);},"analyzed ORDER");
         auto unordered=planning_node<c::WindowSpecDefinition>(c::Expression::Children{},c::SortOrder::Ordering{},planning_cast<const c::WindowFunction>(resolved)->frame());
         // RankingWindowFunction is an aggregate identity; WindowFunction is
         // a separate source-role mixin, so inspect it explicitly.
-        rejects([&]{cspark::compile_native_ranking_window_expression(f.connection,*planning_node<c::WindowExpression>(resolved,unordered),f.input);},"analyzed ORDER");
+        rejects([&]{lemo::compile_native_ranking_window_expression(f.connection,*planning_node<c::WindowExpression>(resolved,unordered),f.input);},"analyzed ORDER");
     }
     rejects([&]{planning_node<c::Rank>(c::Expression::Children{nullptr});},"null ranking ORDER");
 }
@@ -126,7 +126,7 @@ std::vector<std::string> execute_native(Fixture &f,const c::WindowExpression &ex
         d::Planner planner(*f.connection.context); planner.CreatePlan(std::move(statements[0])); child=std::move(planner.plan);
     });
     child->ResolveOperatorTypes(); const auto bindings=child->GetColumnBindings();
-    d::unique_ptr<d::Expression> native=cspark::compile_native_ranking_window_expression(f.connection,expression,f.input);
+    d::unique_ptr<d::Expression> native=lemo::compile_native_ranking_window_expression(f.connection,expression,f.input);
     d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(native,[&](auto &reference,auto &node) {
         node=d::make_uniq<d::BoundColumnRefExpression>(reference.GetReturnType(),bindings.at(reference.Index()));
     });
@@ -151,14 +151,14 @@ void native_rows_and_restore() {
         auto empty=f.analyzed(function,false);
         check(execute_native(f,*empty,"SELECT NULL::INTEGER a,NULL::INTEGER p WHERE FALSE").empty(),"empty native input has no window output rows");
     }
-    cspark::execution::PlanningBorrow<const c::RankingWindowFunction> saved;
+    lemo::execution::PlanningBorrow<const c::RankingWindowFunction> saved;
     {
         Fixture producer; saved=producer.function(c::RankingWindowKind::DenseRank);
     }
     auto restored=f.analyzed(saved,true);
     check(execute_native(f,*restored,values).size()==5,"native definition restores in another instance after producer destruction");
     auto changed=f.connection.Query("SET dialect_compatibility_mode='spark'"); check(!changed->HasError(),"native changed dialect fixture");
-    rejects([&]{cspark::compile_native_ranking_window_expression(f.connection,*restored,f.input);},"rebind");
+    rejects([&]{lemo::compile_native_ranking_window_expression(f.connection,*restored,f.input);},"rebind");
 }
 void collated_partitions() {
     for (int mode : {0,1,2}) {
@@ -170,15 +170,15 @@ void collated_partitions() {
         auto a=planning_node<c::AttributeReference>("a",d::LogicalType::INTEGER);
         auto p=planning_node<c::AttributeReference>("p",mode==1?d::LogicalType::VARCHAR_COLLATION("nocase"):d::LogicalType::VARCHAR);
         c::AttributeSeq input(c::LogicalPlan::Attributes{a,p});
-        cspark::CatalystExpressionCompiler compiler(connection,input);
+        lemo::CatalystExpressionCompiler compiler(connection,input);
         const std::string source=std::string("SELECT a,")+(mode==1?"p COLLATE nocase AS p":"p")+
             " FROM (VALUES (1::INTEGER,'A'::VARCHAR),(2,'a'),(3,'B'),(4,'b'),(5,NULL),(6,NULL)) t(a,p)";
         for (auto kind : {c::RankingWindowKind::RowNumber,c::RankingWindowKind::Rank,c::RankingWindowKind::DenseRank}) {
-            cspark::execution::PlanningBorrow<const c::RankingWindowFunction> raw;
+            lemo::execution::PlanningBorrow<const c::RankingWindowFunction> raw;
             if (kind==c::RankingWindowKind::RowNumber) raw=planning_node<c::RowNumber>();
             else if (kind==c::RankingWindowKind::Rank) raw=planning_node<c::Rank>(c::Expression::Children{a});
             else raw=planning_node<c::DenseRank>(c::Expression::Children{a});
-            auto function=cspark::bind_native_ranking_window(connection,raw);
+            auto function=lemo::bind_native_ranking_window(connection,raw);
             auto order=compiler.bind_order(planning_node<c::SortOrder>(a,c::SortDirection::ascending()));
             auto frame=planning_cast<const c::WindowFunction>(function)->frame();
             auto spec=planning_node<c::WindowSpecDefinition>(c::Expression::Children{p},c::SortOrder::Ordering{order},frame);
@@ -189,7 +189,7 @@ void collated_partitions() {
                 d::Planner planner(*connection.context);planner.CreatePlan(std::move(statements[0]));child=std::move(planner.plan);
             });
             child->ResolveOperatorTypes();const auto bindings=child->GetColumnBindings();
-            d::unique_ptr<d::Expression> native=cspark::compile_native_ranking_window_expression(connection,*expression,input);
+            d::unique_ptr<d::Expression> native=lemo::compile_native_ranking_window_expression(connection,*expression,input);
             d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(native,[&](auto &ref,auto &node) {
                 node=d::make_uniq<d::BoundColumnRefExpression>(ref.GetReturnType(),bindings.at(ref.Index()));
             });
@@ -205,21 +205,21 @@ void collated_partitions() {
 }
 
 void definition_across_frames() {
-    cspark::execution::PlanningHeapHost host;
-    cspark::execution::PlanningRoot<const c::RankingWindowFunction> retained;
+    lemo::execution::PlanningHeapHost host;
+    lemo::execution::PlanningRoot<const c::RankingWindowFunction> retained;
     size_t definition_identity = 0;
     c::Origin origin; origin.line = 73; origin.object_name = u"ranking-definition";
     const c::TreeNodeTag<std::string> marker{"rooted-ranking"};
-    host.invoke([&](cspark::execution::PlanningOwnerAccess &access) {
+    host.invoke([&](lemo::execution::PlanningOwnerAccess &access) {
         d::DuckDB database(nullptr); d::Connection connection(database);
         auto raw = c::CurrentOrigin::with_origin(origin, [] { return planning_node<c::DenseRank>(); });
-        auto function = cspark::bind_native_ranking_window(connection, raw);
+        auto function = lemo::bind_native_ranking_window(connection, raw);
         function->set_tag_value(marker, std::string("kept"));
         definition_identity = access.identity_hash(function->definition());
         retained = access.export_root(function);
     });
     host.collect();
-    host.invoke([&](cspark::execution::PlanningOwnerAccess &access) {
+    host.invoke([&](lemo::execution::PlanningOwnerAccess &access) {
         auto function = access.borrow(retained);
         auto cloned = planning_cast<const c::RankingWindowFunction>(function->clone());
         check(function->resolved() && function->origin().line == origin.line &&
@@ -229,7 +229,7 @@ void definition_across_frames() {
             "real Root traces the same managed native definition across GC and clone with Origin and tags");
         Fixture consumer;
         auto expression = consumer.analyzed(function, true);
-        auto native = cspark::compile_native_ranking_window_expression(consumer.connection, *expression, consumer.input);
+        auto native = lemo::compile_native_ranking_window_expression(consumer.connection, *expression, consumer.input);
         check(native->GetReturnType() == d::LogicalType::BIGINT,
             "retained native ranking definition restores after its original connection and frame are destroyed");
     });
@@ -238,8 +238,8 @@ void definition_across_frames() {
 
 }
 int main() { try {
-    cspark::execution::PlanningHeapHost host;
-    host.invoke([](cspark::execution::PlanningOwnerAccess &) {
+    lemo::execution::PlanningHeapHost host;
+    host.invoke([](lemo::execution::PlanningOwnerAccess &) {
         structure_and_analysis(); native_rows_and_restore(); collated_partitions();
     });
     host.close(); definition_across_frames(); return 0; } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;} }

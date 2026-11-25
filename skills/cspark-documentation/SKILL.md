@@ -1,9 +1,9 @@
 ---
 name: cspark-documentation
-description: Use when reviewing or maintaining cspark documentation, checking completion and evidence status, or identifying stale claims, partial work and obsolete plans across owning documents.
+description: Use when reviewing or maintaining lemo documentation, checking completion and evidence status, or identifying stale claims, partial work and obsolete plans across owning documents.
 ---
 
-# cspark 文档审查与维护
+# lemo 文档审查与维护
 
 先读当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[文档归属与维护规则](../../docs/README.md#内容维护规则)、[总体设计](../../docs/design/README.md)，再按问题定位详细设计、参考、能力边界和[模块归属](../../docs/reference/modules.md)。本 skill 提供审查方法，不复制架构合同、目录分工或能力表。历史记录只用于找决策理由和反例，不能替代当前 owner、源码或本次授权。
 

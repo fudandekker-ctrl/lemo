@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/higher_order_functions.hpp"
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
 #include <unordered_map>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 ExpectsInputTypes::InputTypes HigherOrderFunction::input_types() const {
     auto result = argument_types();
     for (const auto &function : function_types()) result.push_back(function);
@@ -140,4 +140,4 @@ Expression::Ptr ArrayTransform::copy_with_children(Children children) const {
     if (children.size() != 2) throw std::invalid_argument("ArrayTransform child arity");
     return NodeFactory<ArrayTransform>::make(access, children[0], children[1]);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

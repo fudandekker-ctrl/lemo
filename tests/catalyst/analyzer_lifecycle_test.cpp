@@ -15,17 +15,17 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include "planner_conf_fixture.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 template<class T,class... Args> auto make(Args&&... args) { auto access=CurrentAccess::get(); return NodeFactory<T>::make(access,std::forward<Args>(args)...); }
 template<class Callback,class Captures,class Fn> Callback closure(const Captures &captures,Fn fn) { auto access=CurrentAccess::get(); return Callback::make(access,captures,fn); }
@@ -48,7 +48,7 @@ public:
     PlanningFailure::Ptr capture_into(PlanningOwnerAccess &access) const override { return capture_exact<DerivedError>(access); }
     const int token = 17;
 };
-class Checker final : public cspark::execution::PlanningHeapObject, public CheckAnalysis {
+class Checker final : public lemo::execution::PlanningHeapObject, public CheckAnalysis {
 public:
     using Body = PlanningClosure<void(const Plan &)>;
 private:
@@ -227,13 +227,13 @@ protected:
 private:PlanningFields<cppgc::Member<const Observe>> fields_;
 };
 // Explicit observation host, matching the existing SQLConf scope fixtures.
-class ConfigurationRuntime final : public cspark::sql::internal::SQLConfRuntime {
+class ConfigurationRuntime final : public lemo::sql::internal::SQLConfRuntime {
 public:
     bool is_scheduler_event_loop_thread() const override { return false; }
     bool is_testing() const override { return true; }
 };
 void inherited_configuration_scope() {
-    namespace sql = cspark::sql::internal;
+    namespace sql = lemo::sql::internal;
     static_assert(std::is_convertible_v<Analyzer *, SQLConfHelper *>,
                   "Analyzer publicly exposes its source SQLConfHelper contract");
     static_assert(std::is_same_v<decltype(std::declval<const Analyzer &>().conf()), sql::SQLConf::Ptr>);
@@ -295,8 +295,8 @@ void analyzer_entry() {
         auto changing = make<Observe>(tracker, true);
         auto limited = make<AnalyzerFixture>(changing, AnalyzerSettings{});
         const auto previous_conf = limited->conf();
-        auto conf = std::make_shared<cspark::sql::internal::SQLConf>();
-        cspark::sql::internal::SQLConf::with_existing_conf(conf, [&] {
+        auto conf = std::make_shared<lemo::sql::internal::SQLConf>();
+        lemo::sql::internal::SQLConf::with_existing_conf(conf, [&] {
             conf->set_conf_string("spark.sql.analyzer.maxIterations", "2");
             rejects<std::runtime_error>([&] { limited->execute_and_track(input, *tracker); }, "spark.sql.analyzer.maxIterations");
             check(changing->calls() == 2, "actual Analyzer execution obeys the active two-iteration limit");
@@ -311,6 +311,6 @@ void analyzer_entry() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){ cspark::test::initialize_planner_conf(); inherited_configuration_scope(); priorities(); lifecycle(); preparation_failures(); analyzer_entry(); }); std::cout << "Analyzer lifecycle passed\n"; }
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){ lemo::test::initialize_planner_conf(); inherited_configuration_scope(); priorities(); lifecycle(); preparation_failures(); analyzer_entry(); }); std::cout << "Analyzer lifecycle passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

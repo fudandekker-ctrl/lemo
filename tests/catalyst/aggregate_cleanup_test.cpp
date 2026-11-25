@@ -15,20 +15,20 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/eliminate_distinct.hpp"
-#include "cspark/catalyst/optimizer/remove_literal_from_group_expressions.hpp"
-#include "cspark/catalyst/optimizer/remove_repetition_from_group_expressions.hpp"
-#include "cspark/catalyst/optimizer/foldable_propagation.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
+#include "lemo/catalyst/optimizer/eliminate_distinct.hpp"
+#include "lemo/catalyst/optimizer/remove_literal_from_group_expressions.hpp"
+#include "lemo/catalyst/optimizer/remove_repetition_from_group_expressions.hpp"
+#include "lemo/catalyst/optimizer/foldable_propagation.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 namespace d = duckdb;
@@ -117,11 +117,11 @@ PlanningBorrow<const AggregateExpression> selected_call(const Plan &plan) {
 void distinct_native_facts(d::Connection &connection) {
     auto rule=make<EliminateDistinct>();
     auto a = attribute("a"); auto input = make<LocalRelation>(LogicalPlan::Attributes{a});
-    auto maximum = cspark::bind_native_max(connection, a);
-    auto first = cspark::bind_native_first(connection, a, false);
-    auto first_nonnull = cspark::bind_native_first(connection, a, true);
-    auto sum = cspark::bind_native_sum(connection, a);
-    auto count = cspark::bind_native_count(connection, a);
+    auto maximum = lemo::bind_native_max(connection, a);
+    auto first = lemo::bind_native_first(connection, a, false);
+    auto first_nonnull = lemo::bind_native_first(connection, a, true);
+    auto sum = lemo::bind_native_sum(connection, a);
+    auto count = lemo::bind_native_count(connection, a);
     check(maximum->duplicate_agnostic() && first->duplicate_agnostic() && first_nonnull->duplicate_agnostic(), "native max/first facts prove duplicate insensitivity");
     check(!sum->duplicate_agnostic() && !count->duplicate_agnostic(), "native sum/count remain duplicate sensitive");
     for (const auto &function : std::vector<PlanningBorrow<const NativeAggregateFunction>>{maximum, first, first_nonnull}) {
@@ -157,9 +157,9 @@ void distinct_native_facts(d::Connection &connection) {
     PlanningBorrow<const NativeAggregateFunction> exported;
     {
         d::DuckDB producer(nullptr); d::Connection producer_connection(producer);
-        exported = cspark::bind_native_max(producer_connection, a);
+        exported = lemo::bind_native_max(producer_connection, a);
     }
-    auto restored = cspark::restore_native_aggregate_function(connection, *exported);
+    auto restored = lemo::restore_native_aggregate_function(connection, *exported);
     check(exported->duplicate_agnostic() && restored->Function().GetDistinctDependent() == d::AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT,
         "frozen native duplicate fact survives independent producer destruction and restore");
 }
@@ -168,7 +168,7 @@ void distinct_child_keys(d::Connection &connection) {
     const auto input = make<LocalRelation>(LogicalPlan::Attributes{a, b});
     auto distinct_on_a = [&] { return make<Aggregate>(Expression::Children{a}, Aggregate::AggregateList{a}, input); };
     for (bool use_count : {false, true}) {
-        auto function = use_count ? cspark::bind_native_count(connection, a) : cspark::bind_native_sum(connection, a);
+        auto function = use_count ? lemo::bind_native_count(connection, a) : lemo::bind_native_sum(connection, a);
         auto child = distinct_on_a();
         auto original = aggregate_plan(child, {}, aggregate_call(function));
         check(!selected_call(make<EliminateDistinct>()->apply(original))->is_distinct(), "child unique key contained in arguments removes COUNT/SUM DISTINCT");
@@ -179,14 +179,14 @@ void distinct_child_keys(d::Connection &connection) {
         auto disabled = aggregate_plan(distinct_on_a(), {}, aggregate_call(function));
         check(make<EliminateDistinct>(off)->apply(disabled) == disabled, "propagation disabled on fresh child retains DISTINCT");
     }
-    auto count = cspark::bind_native_count(connection, a);
+    auto count = lemo::bind_native_count(connection, a);
     auto loses_key = make<Aggregate>(Expression::Children{a}, Aggregate::AggregateList{make<Alias>(count->to_aggregate_expression(), "n")}, input);
-    auto unknown = aggregate_plan(loses_key, {}, aggregate_call(cspark::bind_native_sum(connection, loses_key->output()[0])));
+    auto unknown = aggregate_plan(loses_key, {}, aggregate_call(lemo::bind_native_sum(connection, loses_key->output()[0])));
     check(make<EliminateDistinct>()->apply(unknown) == unknown, "child grouping key missing from output yields no uniqueness proof");
 }
 void grouping_cleanup(d::Connection &connection) {
     auto a = attribute("a"), b = attribute("b"); auto input = make<LocalRelation>(LogicalPlan::Attributes{a, b});
-    auto call = cspark::bind_native_sum(connection, b)->to_aggregate_expression(); auto output = make<Alias>(call, "s"); auto hint = make<Hint>();
+    auto call = lemo::bind_native_sum(connection, b)->to_aggregate_expression(); auto output = make<Alias>(call, "s"); auto hint = make<Hint>();
     auto original = make<Aggregate>(Expression::Children{a, literal(7), literal(9)}, Aggregate::AggregateList{output}, input, hint);
     auto result = cast<const Aggregate>(make<RemoveLiteralFromGroupExpressions>()->apply(original));
     check(result->grouping_expressions() == Expression::Children{a} && result->aggregate_expressions() == original->aggregate_expressions() &&
@@ -231,7 +231,7 @@ void empty_input_oracle(d::Connection &connection) {
 }
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
         d::DuckDB database(nullptr); d::Connection connection(database);
         distinct_native_facts(connection); distinct_child_keys(connection); grouping_cleanup(connection); empty_input_oracle(connection);
         });std::cout << "Aggregate cleanup contracts passed with fixed native semantic facts\n"; return 0;

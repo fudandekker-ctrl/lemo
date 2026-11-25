@@ -8,6 +8,9 @@ from tempfile import NamedTemporaryFile
 from pathlib import Path
 
 
+from parameter_names import NAMES, normalize_fields, canonical_environment
+
+
 RELEASE = Path(__file__).resolve().parents[1]
 
 
@@ -21,14 +24,15 @@ ROLE_FIELDS = {
 
 
 def launch_spec(role, config, release=RELEASE):
+    config = normalize_fields(role, config)
     fields = ROLE_FIELDS[role]
     optional = {'options', 'environment'} if role in ('master', 'worker') else set()
     if not isinstance(config, dict) or not fields <= config.keys() or config.keys() - fields - optional:
         raise ValueError(f'invalid {role} fields (expected {", ".join(sorted(fields))})')
     env = {}
-    binary = str(release / 'bin/cspark')
+    binary = str(release / 'bin/lemo')
     if role == 'master':
-        args = [binary, 'coordinator-serve', config['listen'], config['state_directory'],
+        args = [binary, 'master', config['listen'], config['state_directory'],
                 '--advertise-host', config['advertise_host']]
         for user in config['frontend_roles']:
             args += ['--frontend-role', user]
@@ -38,12 +42,12 @@ def launch_spec(role, config, release=RELEASE):
             for path in paths:
                 args += ['--shared-table', f'{name}={path}']
     elif role == 'worker':
-        args = [binary, 'join-worker', config['master'], config['listen'], config['state_directory'],
+        args = [binary, 'worker', config['master'], config['listen'], config['state_directory'],
                 '--advertise-host', config['advertise_host']]
         for key in ('slots', 'threads', 'memory_bytes'):
-            env['CSPARK_WORKER_' + key.upper()] = str(config[key])
+            env[canonical_environment('LEMO_WORKER_' + key.upper())] = str(config[key])
     elif role == 'metadata':
-        args = [str(release / 'bin/cspark-metadata'), config['listen'], config['state_directory']]
+        args = [str(release / 'bin/lemo-metadata'), config['listen'], config['state_directory']]
         env['LD_LIBRARY_PATH'] = str(release / 'metadata/lib')
     else:
         args = [sys.executable, str(release / 'tools/console/server.py'), '--master', config['master'],
@@ -53,17 +57,27 @@ def launch_spec(role, config, release=RELEASE):
                 '--cleanup-interval-seconds', str(config['cleanup_interval_seconds'])]
         if config['metadata']:
             args += ['--catalog', config['metadata']]
-        env['CSPARK_GRPC_PYTHON'] = str(release / 'generated')
+        env['LEMO_RPC_PYTHON_MODULE_DIRECTORY'] = str(release / 'generated')
+    env = {canonical_environment(key): value for key, value in env.items()}
     if role in ('master', 'worker'):
         for option, values in config.get('options', {}).items():
-            if not option.startswith('--') or option in args or option == '--metadata':
+            canonical = NAMES['cli'][role].get(option, option)
+            used = {NAMES['cli'][role].get(arg, arg) for arg in args}
+            if not option.startswith('--') or canonical in used or canonical == '--master-metadata-endpoint':
                 raise ValueError(f'invalid or duplicate {role} option {option!r}')
             for value in values if isinstance(values, list) else [values]:
-                args += [option, str(value)]
+                args += [option, str(value).lower() if isinstance(value, bool) else str(value)]
         for key, value in config.get('environment', {}).items():
-            if not key.startswith('CSPARK_') or key in env:
+            canonical = canonical_environment(key)
+            if not canonical.startswith('LEMO_') or canonical in {canonical_environment(name) for name in env}:
                 raise ValueError(f'invalid or duplicate {role} environment key {key!r}')
-            env[key] = str(value)
+            env[key] = str(value).lower() if isinstance(value, bool) else str(value)
+    if role in NAMES['cli']:
+        mapping = NAMES['cli'][role]
+        for index in range({'master':4, 'worker':5, 'console':2}[role], len(args), 2):
+            if args[index] in ('--result-retention-seconds', '--cleanup-interval-seconds'):
+                args[index+1] = str(float(args[index+1])*1000)
+            args[index] = mapping.get(args[index], args[index])
     return args, env
 
 
@@ -76,6 +90,7 @@ def main():
     try:
         config = json.loads(path.read_text())
         argv, environment = launch_spec(args.role, config)
+        config = normalize_fields(args.role, config)
         # Publish only the role fields, never arbitrary environment settings.
         snapshot = args.instance_dir / (args.role + '.startup.json')
         with NamedTemporaryFile(mode='w', dir=args.instance_dir, prefix='.startup-', delete=False) as stream:

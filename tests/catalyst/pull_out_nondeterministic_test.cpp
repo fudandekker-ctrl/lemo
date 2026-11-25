@@ -1,27 +1,27 @@
-#include "cspark/catalyst/analysis/pull_out_nondeterministic.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/logical_plan_integrity.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/analysis/pull_out_nondeterministic.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan_integrity.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 #include <utility>
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
-    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+    auto access=lemo::execution::CurrentAccess::get();
+    return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
 using P = LogicalPlan::Ptr;
 using E = Expression::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 // Metadata only. There is no C++ RNG, UDF evaluator or partition state.
 class RandomFixture final : public NondeterministicExpression<LeafExpression> {
-    struct GCArgs{PreparedOrigin origin;LeafLike<Expression>::PreparedChildren children;std::tuple<int64_t> fields;};friend struct cspark::catalyst::NodeFactory<RandomFixture>;
+    struct GCArgs{PreparedOrigin origin;LeafLike<Expression>::PreparedChildren children;std::tuple<int64_t> fields;};friend struct lemo::catalyst::NodeFactory<RandomFixture>;
     static GCArgs prepare(PlanningOwnerAccess &access,int64_t seed){auto origin=capture_origin();return {std::move(origin),LeafLike<Expression>::prepare_children(access,{}),{seed}};}
 public:
     RandomFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:NondeterministicExpression<LeafExpression>(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
@@ -37,7 +37,7 @@ protected:
 private:int64_t seed()const{return fields_.get<0>();}PlanningFields<int64_t> fields_;
 };
 class UserFunctionFixture final : public LeafExpression, public UserDefinedExpression {
-    struct GCArgs{PreparedOrigin origin;LeafLike<Expression>::PreparedChildren children;std::tuple<std::string,bool> fields;};friend struct cspark::catalyst::NodeFactory<UserFunctionFixture>;
+    struct GCArgs{PreparedOrigin origin;LeafLike<Expression>::PreparedChildren children;std::tuple<std::string,bool> fields;};friend struct lemo::catalyst::NodeFactory<UserFunctionFixture>;
     static GCArgs prepare(PlanningOwnerAccess &access,bool deterministic){auto origin=capture_origin();return {std::move(origin),LeafLike<Expression>::prepare_children(access,{}),{"native_udf",deterministic}};}
 public:
     UserFunctionFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafExpression(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
@@ -53,7 +53,7 @@ protected:
 private:PlanningFields<std::string,bool> fields_;
 };
 class NamedRandom final : public NondeterministicExpression<LeafLike<NamedExpression>> {
-    struct GCArgs{PreparedOrigin origin;LeafLike<NamedExpression>::PreparedChildren children;std::tuple<cppgc::Member<const Attribute>> fields;};friend struct cspark::catalyst::NodeFactory<NamedRandom>;
+    struct GCArgs{PreparedOrigin origin;LeafLike<NamedExpression>::PreparedChildren children;std::tuple<cppgc::Member<const Attribute>> fields;};friend struct lemo::catalyst::NodeFactory<NamedRandom>;
     static GCArgs prepare(PlanningOwnerAccess &access,AttributePtr a){auto origin=capture_origin();return {std::move(origin),LeafLike<NamedExpression>::prepare_children(access,{}),{access.member(a)}};}
 public:
     NamedRandom(PlanningOwnerAccess &access,GCArgs &&args)noexcept:NondeterministicExpression<LeafLike<NamedExpression>>(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
@@ -72,7 +72,7 @@ private:AttributePtr a()const{auto access=CurrentAccess::get();return access.loc
 };
 class UnaryFixture final : public UnaryNode {
     using StoredExpressions=std::vector<cppgc::Member<const Expression>>;
-    struct GCArgs{PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;std::tuple<StoredExpressions,bool,bool,bool> fields;};friend struct cspark::catalyst::NodeFactory<UnaryFixture>;
+    struct GCArgs{PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;std::tuple<StoredExpressions,bool,bool,bool> fields;};friend struct lemo::catalyst::NodeFactory<UnaryFixture>;
     static GCArgs prepare(PlanningOwnerAccess &access,P child,Expressions expressions,bool ready=true,bool changed_output=false,bool copy_attributes=false){auto origin=capture_origin();auto children=UnaryLike<LogicalPlan>::prepare_children(access,Children{std::move(child)});return {std::move(origin),std::move(children),{FieldCodec<Expressions>::store(access,std::move(expressions)),ready,changed_output,copy_attributes}};}
 public:
     UnaryFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
@@ -93,7 +93,7 @@ private:
 };
 class UdtfFixture final : public UserDefinedGenerator {
     using StoredChildren=std::vector<cppgc::Member<const Expression>>;
-    struct GCArgs{PreparedOrigin origin;std::tuple<StoredChildren,std::string> fields;};friend struct cspark::catalyst::NodeFactory<UdtfFixture>;
+    struct GCArgs{PreparedOrigin origin;std::tuple<StoredChildren,std::string> fields;};friend struct lemo::catalyst::NodeFactory<UdtfFixture>;
     static GCArgs prepare(PlanningOwnerAccess &){auto origin=capture_origin();return {std::move(origin),{StoredChildren{},"native_udtf"}};}
 public:
     UdtfFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:UserDefinedGenerator(access,std::move(args.origin)),fields_(std::move(args.fields)){}
@@ -109,18 +109,18 @@ protected:
 private:PlanningFields<StoredChildren,std::string> fields_;
 };
 struct Hint final:AggregateHint{
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Hint>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Hint>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:Hint(PlanningOwnerAccess &access,GCArgs &&)noexcept:AggregateHint(access){}
 };
 class ExecutorFixture final : public RuleExecutor<LogicalPlan> {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<ExecutorFixture>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<ExecutorFixture>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:ExecutorFixture(PlanningOwnerAccess &access,GCArgs &&)noexcept:RuleExecutor<LogicalPlan>(access){}
 protected:
     std::string name()const override{return "NondeterministicResolutionFixture";}
     std::vector<Batch>batches()const override{return {{"PullOutNondeterministic",fixed_point(10,true),{make_node<PullOutNondeterministic>()}}};}
 };
-void rule_contracts(cspark::NativePlanningConnection owner) {
-    auto connection=owner.get();cspark::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
+void rule_contracts(lemo::NativePlanningConnection owner) {
+    auto connection=owner.get();lemo::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
     auto rule=make_node<PullOutNondeterministic>();
     auto a = make_node<AttributeReference>("a", d::LogicalType::INTEGER);
     auto b = make_node<AttributeReference>("b", d::LogicalType::INTEGER);
@@ -158,7 +158,7 @@ void rule_contracts(cspark::NativePlanningConnection owner) {
           "grouping extraction keeps aggregate outputs and hints and has no outer Project");
     check(extracted->grouping_expressions()[0]->fast_equals(*output_alias->child()), "structurally equal nondeterministic grouping and output reuse one slot");
     auto access=CurrentAccess::get();
-    auto types=ExprUtils::GroupingTypeCheck::make(access,std::tuple{qualify_native(owner)},[](PlanningOwnerAccess &,const std::tuple<QualifiedNative<cspark::NativePlanningConnection>> &captures,const d::LogicalType &type){auto connection=std::get<0>(captures).get().get();cspark::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));return compiler.check_grouping_type(type);});
+    auto types=ExprUtils::GroupingTypeCheck::make(access,std::tuple{qualify_native(owner)},[](PlanningOwnerAccess &,const std::tuple<QualifiedNative<lemo::NativePlanningConnection>> &captures,const d::LogicalType &type){auto connection=std::get<0>(captures).get().get();lemo::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));return compiler.check_grouping_type(type);});
     check(!LogicalPlanIntegrity::validate_optimized_plan(aggregate, extracted, false, types), "extracted aggregate passes real full structural validation");
     auto duplicate = make_node<UnaryFixture>(leaf, Expression::Children{random, same_random}, true, false, true);
     auto duplicate_outer = CurrentAccess::get().cast<const Project>(rule->apply(duplicate));
@@ -203,9 +203,9 @@ void rule_contracts(cspark::NativePlanningConnection owner) {
 }
 } // namespace
 int main() {
-    try { d::DuckDB db(nullptr);auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));cspark::execution::PlanningHeapHost host;host.invoke([&](PlanningOwnerAccess &){auto connection=owner.get();
-          auto native = cspark::bind_native_scalar(*connection, "main", "random", {});
-          const auto facts = cspark::native_expression_properties(*native);
+    try { d::DuckDB db(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));lemo::execution::PlanningHeapHost host;host.invoke([&](PlanningOwnerAccess &){auto connection=owner.get();
+          auto native = lemo::bind_native_scalar(*connection, "main", "random", {});
+          const auto facts = lemo::native_expression_properties(*native);
           check(facts.volatile_expression && !facts.foldable, "native random property evidence does not evaluate the function");
           rule_contracts(owner);}); std::cout << "Nondeterministic extraction source contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

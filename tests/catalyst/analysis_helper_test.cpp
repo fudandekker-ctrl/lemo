@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/analysis_helper.hpp"
-#include "cspark/catalyst/plans/logical/hints.hpp"
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/plans/logical/analysis_helper.hpp"
+#include "lemo/catalyst/plans/logical/hints.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 #include <thread>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) { auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...); }
 template<class T,class U> auto cast(const U &value) { auto access=CurrentAccess::get();return access.template cast<T>(value); }
 class Plan : public AnalysisHelper<Plan> {
@@ -430,6 +430,6 @@ void subquery_scope_contracts() {
 }
 } // namespace
 int main() {
-    try { cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &) { resolve_and_analyzed_contracts(); context_and_transform_contracts(); metadata_pruning_contracts(); output_and_subquery_contracts(); subquery_scope_contracts(); }); std::cout << "AnalysisHelper contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &) { resolve_and_analyzed_contracts(); context_and_transform_contracts(); metadata_pruning_contracts(); output_and_subquery_contracts(); subquery_scope_contracts(); }); std::cout << "AnalysisHelper contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

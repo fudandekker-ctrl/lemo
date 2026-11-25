@@ -1,5 +1,5 @@
 // Real cppgc host contract; no LogicalPlan/PhysicalPlan migration is claimed.
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <atomic>
 #include <array>
 #include <chrono>
@@ -10,7 +10,7 @@
 #include <type_traits>
 #include <vector>
 namespace {
-using namespace cspark::execution;
+using namespace lemo::execution;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F &&action) {
     try { action(); } catch (const std::logic_error &) { return; }

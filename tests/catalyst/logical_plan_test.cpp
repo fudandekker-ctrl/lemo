@@ -1,13 +1,13 @@
-#include "cspark/catalyst/plans/logical/logical_plan.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
 using Ptr = c::LogicalPlan::Ptr;
 using Exprs = c::LogicalPlan::Expressions;
@@ -285,7 +285,7 @@ void statistics_and_constraints() {
     auto equal=c::UnaryNode::EqualityFactory::make(access,std::tuple<>{},
         [](c::PlanningOwnerAccess &access,const std::tuple<> &,const c::Expression::Ptr &x,const c::Expression::Ptr &y){
             d::DuckDB database(nullptr);d::Connection connection(database);
-            cspark::CatalystExpressionCompiler binder(connection,c::AttributeSeq(Attrs{}));
+            lemo::CatalystExpressionCompiler binder(connection,c::AttributeSeq(Attrs{}));
             return access.cast<const c::EqualNullSafe>(binder.bind_equality(c::NodeFactory<c::EqualNullSafe>::make(access,x,y)));
         });
     auto alias=make<c::Alias>(a,"renamed");
@@ -301,5 +301,5 @@ void statistics_and_constraints() {
     rejects([&]{unary->aliases({alias},wrong);},"did not preserve resolved alias operands");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();resolution_and_metadata();statistics_and_constraints();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){main_contracts();resolution_and_metadata();statistics_and_constraints();});std::cout<<"Formal LogicalPlan contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

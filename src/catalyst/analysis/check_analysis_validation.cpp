@@ -15,38 +15,38 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/parameter.hpp"
-#include "cspark/catalyst/expressions/random_expressions.hpp"
-#include "cspark/catalyst/plans/logical/as_of_join.hpp"
-#include "cspark/catalyst/analysis/resolve_with_cte.hpp"
-#include "cspark/catalyst/analysis/resolve_references_in_aggregate.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/analysis/star.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/catalog/catalog_errors.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-#include "cspark/catalyst/util/string_utils.hpp"
-#include "cspark/catalyst/expressions/higher_order_functions.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/expressions/grouping.hpp"
-#include "cspark/catalyst/expressions/runtime_replaceable.hpp"
-#include "cspark/catalyst/expressions/lateral_column_alias_reference.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/window_functions.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/hint_nodes.hpp"
-#include "cspark/catalyst/plans/logical/plan_helper.hpp"
-#include "cspark/catalyst/plans/logical/unpivot.hpp"
-#include "cspark/catalyst/plans/logical/v2_commands.hpp"
-#include "cspark/catalyst/plans/logical/v2_resolution_plans.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/parameter.hpp"
+#include "lemo/catalyst/expressions/random_expressions.hpp"
+#include "lemo/catalyst/plans/logical/as_of_join.hpp"
+#include "lemo/catalyst/analysis/resolve_with_cte.hpp"
+#include "lemo/catalyst/analysis/resolve_references_in_aggregate.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/analysis/star.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/catalog/catalog_errors.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/util/string_utils.hpp"
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/grouping.hpp"
+#include "lemo/catalyst/expressions/runtime_replaceable.hpp"
+#include "lemo/catalyst/expressions/lateral_column_alias_reference.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/window_functions.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/hint_nodes.hpp"
+#include "lemo/catalyst/plans/logical/plan_helper.hpp"
+#include "lemo/catalyst/plans/logical/unpivot.hpp"
+#include "lemo/catalyst/plans/logical/v2_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
 #include <limits>
 #include <cctype>
 #include <unordered_map>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Expr = Expression::Ptr;
 using Plan = LogicalPlan::Ptr;
@@ -392,4 +392,4 @@ void CheckAnalysis::check_analysis0(const Plan &plan) const {
         });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

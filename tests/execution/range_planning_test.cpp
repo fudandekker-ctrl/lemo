@@ -1,10 +1,10 @@
-#include "cspark/catalyst/plans/logical/range.hpp"
-#include "cspark/execution/range_exec.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <iostream>
 #include <limits>
 
@@ -14,8 +14,8 @@
 // SQLConf.scala:3028-3046. This file asserts permanent planning/partition
 // descriptors only, never a C++ row generator or distributed runtime surrogate.
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 namespace d = duckdb;
 using LP = c::LogicalPlan::Ptr;
 using PP = e::SparkPlan::Ptr;
@@ -35,10 +35,10 @@ constexpr int64_t low = std::numeric_limits<int64_t>::min();
 constexpr int64_t high = std::numeric_limits<int64_t>::max();
 class Planner final : public e::SparkPlanner {
     struct GCArgs { std::tuple<std::optional<int32_t>> fields; };
-    friend struct cspark::catalyst::NodeFactory<Planner>;
-    static GCArgs prepare(cspark::execution::PlanningOwnerAccess &, std::optional<int32_t> value = {}) { return {{value}}; }
+    friend struct lemo::catalyst::NodeFactory<Planner>;
+    static GCArgs prepare(lemo::execution::PlanningOwnerAccess &, std::optional<int32_t> value = {}) { return {{value}}; }
 public:
-    Planner(cspark::execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+    Planner(lemo::execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : SparkPlanner(access), fields_(std::move(args.fields)) {}
     std::vector<StrategyPtr> strategies() const override { return {make_node<e::BasicOperators>(fields_.get<0>())}; }
     void Trace(cppgc::Visitor *visitor) const override { SparkPlanner::Trace(visitor); fields_.Trace(visitor); }

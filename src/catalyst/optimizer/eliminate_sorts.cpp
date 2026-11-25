@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/eliminate_sorts.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/nondeterministic.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/optimizer/eliminate_sorts.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/nondeterministic.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include <algorithm>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool EliminateSorts::can_eliminate_sort(const Ptr &plan) {
     if (const auto project = CurrentAccess::get().cast<const Project>(plan))
         return [&] { const auto planning_range_0 = project->project_list(); return std::all_of(planning_range_0.begin(), planning_range_0.end(),
@@ -91,4 +91,4 @@ LogicalPlan::Ptr EliminateSorts::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

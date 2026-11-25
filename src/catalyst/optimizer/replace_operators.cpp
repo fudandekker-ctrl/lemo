@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/replace_operators.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/replicate_rows.hpp"
+#include "lemo/catalyst/optimizer/replace_operators.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/replicate_rows.hpp"
 #include <unordered_map>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 void require_set_inputs(const SetOperation &operation) {
     if (operation.left()->output().size() != operation.right()->output().size()) throw std::logic_error("set-operation input widths differ");
@@ -130,4 +130,4 @@ LogicalPlan::Ptr RewriteIntersectAll::apply(const Ptr &plan) const {
             return replicate(minimum->to_attribute(), output, counted);
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

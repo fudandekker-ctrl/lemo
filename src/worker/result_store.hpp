@@ -1,16 +1,17 @@
+#include "lemo/common/wire_namespace.hpp"
 #pragma once
-#include "cspark/worker/shuffle_io.hpp"
-#include "cspark/result/cursor.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/worker/shuffle_io.hpp"
+#include "lemo/result/cursor.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/transport/server.hpp"
 #include <atomic>
 #include <transport.pb.h>
 #include <chrono>
 #include <map>
 #include <set>
 
-namespace cspark {class HdfsResultEntry;}
-namespace cspark::worker_detail {
+namespace lemo {class HdfsResultEntry;}
+namespace lemo::worker_detail {
 // Acquired under Worker state locking. Its lifetime pins ordinary task output;
 // destroy outside that lock. The store never owns or inspects Attempt receipts.
 struct ResultSource {
@@ -103,4 +104,4 @@ private:
     uint64_t retained_bytes_ = 0;
     static constexpr uint64_t retained_limit_ = 8ULL*1024*1024*1024;
 };
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

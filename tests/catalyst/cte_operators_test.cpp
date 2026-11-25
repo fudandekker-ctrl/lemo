@@ -1,14 +1,14 @@
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 #include <thread>
 #include <set>
 #include <mutex>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}namespace d=duckdb;
 using Plan=LogicalPlan::Ptr;using Attrs=LogicalPlan::Attributes;
@@ -145,4 +145,4 @@ void wrappers_and_visitors() {
     auto attached=cast<const WithCTE>(wrapped->children()[0]);check(attached&&attached->plan()==replacement&&attached->cte_defs()[0]==def,"CTEInChildren wraps each ordinary child without changing command family");
 }
 } // namespace
-int main(){try{cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){references_and_instances();definitions_and_recursive_shapes();wrappers_and_visitors();});std::cout<<"CTE node identities, recursion metadata, wrappers and visitors passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){references_and_instances();definitions_and_recursive_shapes();wrappers_and_visitors();});std::cout<<"CTE node identities, recursion metadata, wrappers and visitors passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

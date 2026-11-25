@@ -1,10 +1,10 @@
-#include "cspark/protocol/worker_resources.hpp"
+#include "lemo/protocol/worker_resources.hpp"
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
 #include <climits>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
 uint64_t number(std::istream &in, uint64_t maximum) {
@@ -34,12 +34,12 @@ void validate_worker_resources(const WorkerResourceConfig &c) {
 }
 std::string encode_worker_resources(const WorkerResourceConfig &c) {
     validate_worker_resources(c); std::ostringstream o;
-    o << "CSPARK_RESOURCES 1 " << std::quoted(c.mode) << ' ' << c.slots << ' ' << c.threads << ' ' << c.memory_bytes
+    o << "LEMO_RESOURCES 1 " << std::quoted(c.mode) << ' ' << c.slots << ' ' << c.threads << ' ' << c.memory_bytes
       << ' ' << bool(c.max_temp_bytes) << ' ' << c.max_temp_bytes.value_or(0) << ' ' << c.process_partial; return o.str();
 }
 WorkerResourceConfig decode_worker_resources(const std::string &wire) {
     require(wire.size()<=32768, "resource config too large"); std::istringstream in(wire); std::string magic;
-    require(bool(in>>magic) && magic=="CSPARK_RESOURCES" && number(in,1)==1, "invalid resource config version");
+    require(bool(in>>magic) && magic=="LEMO_RESOURCES" && number(in,1)==1, "invalid resource config version");
     WorkerResourceConfig c; c.mode=text(in); c.slots=static_cast<uint32_t>(number(in,64));
     c.threads=number(in,INT32_MAX); c.memory_bytes=number(in,INT64_MAX);
     auto has=number(in,1), spill=number(in,INT64_MAX); require(has || !spill, "unexpected spill budget");
@@ -53,16 +53,16 @@ void validate_worker_resource_status(const WorkerResourceStatus &s) {
     validate_worker_resources(s.effective);validate_worker_resources(s.target);
 }
 std::string encode_worker_resource_status(const WorkerResourceStatus &s) {
-    std::ostringstream o; o << "CSPARK_RESOURCE_STATUS 1 " << s.revision << ' ' << s.target_revision << ' '
+    std::ostringstream o; o << "LEMO_RESOURCE_STATUS 1 " << s.revision << ' ' << s.target_revision << ' '
       << std::quoted(s.state) << ' ' << std::quoted(s.request_id) << ' ' << std::quoted(s.error) << ' '
       << std::quoted(encode_worker_resources(s.effective)) << ' ' << std::quoted(encode_worker_resources(s.target)) << ' ' << s.confirmed_revision; return o.str();
 }
 WorkerResourceStatus decode_worker_resource_status(const std::string &wire) {
     require(wire.size()<=65536,"resource status too large"); std::istringstream in(wire); std::string magic;
-    require(bool(in>>magic) && magic=="CSPARK_RESOURCE_STATUS" && number(in,1)==1,"invalid resource status version");
+    require(bool(in>>magic) && magic=="LEMO_RESOURCE_STATUS" && number(in,1)==1,"invalid resource status version");
     WorkerResourceStatus s; s.revision=number(in,UINT64_MAX); s.target_revision=number(in,UINT64_MAX);
     require(s.revision>0 && s.target_revision>=s.revision,"invalid resource revision");
     s.state=text(in); require(s.state=="applied" || s.state=="applying" || s.state=="draining" || s.state=="failed" || s.state=="unavailable", "invalid resource state");
     s.request_id=text(in); s.error=text(in); s.effective=decode_worker_resources(text(in)); s.target=decode_worker_resources(text(in)); s.confirmed_revision=number(in,s.revision); end(in); return s;
 }
-} // namespace cspark
+} // namespace lemo

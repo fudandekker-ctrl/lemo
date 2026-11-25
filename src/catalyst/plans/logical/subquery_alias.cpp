@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 namespace {
 AliasIdentifier multipart_alias(const std::vector<std::string>&parts){if(parts.empty())throw std::invalid_argument("SubqueryAlias requires a nonempty multipart identifier");return AliasIdentifier(parts.back(),{parts.begin(),parts.end()-1});}
 }
@@ -42,4 +42,4 @@ LogicalPlan::Attributes SubqueryAlias::metadata_output()const{
 LogicalPlan::Ptr SubqueryAlias::copy_with_expressions(Expressions e)const{if(!e.empty())throw std::invalid_argument("SubqueryAlias has no expressions");auto access=CurrentAccess::get();return NodeFactory<SubqueryAlias>::make(access, identifier(),child(),alias_projection_options());}
 LogicalPlan::Ptr SubqueryAlias::copy_with_children(Children children)const{auto options=alias_projection_options();if(children.at(0)!=child())options.empty_to_null_ordering_compatible=false;auto access=CurrentAccess::get();return NodeFactory<SubqueryAlias>::make(access, identifier(),children.at(0),options);}
 AnyTreeNode::JsonFields SubqueryAlias::json_fields()const{std::string qualifier="[";for(size_t i=0;i<fields_.get<1>().size();++i){if(i)qualifier+=',';qualifier+=quote_json(fields_.get<1>()[i]);}return {{"name",quote_json(alias())},{"qualifier",qualifier+']'},{"child",child()->to_json()}};}
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

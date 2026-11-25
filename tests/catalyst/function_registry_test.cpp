@@ -15,17 +15,17 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/function_registry.hpp"
-#include "cspark/catalyst/analysis/unresolved_function.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/function_registry.hpp"
+#include "lemo/catalyst/analysis/unresolved_function.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <utility>
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
-    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+    auto access=lemo::execution::CurrentAccess::get();
+    return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Expr = Expression::Ptr;
 using Base = FunctionRegistryBase<Expr>;
 void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
@@ -91,9 +91,9 @@ void info_contract() {
     rejects<std::logic_error>([] { make_node<ExpressionInfo>("Adapter",std::nullopt,"f$","_FUNC_","")->get_usage(); });
 }
 struct BuilderFailure : std::runtime_error { BuilderFailure() : std::runtime_error("builder failed") {} };
-class Counter final : public cspark::execution::PlanningHeapObject {
+class Counter final : public lemo::execution::PlanningHeapObject {
     struct GCArgs {};
-    friend struct cspark::catalyst::NodeFactory<Counter>;
+    friend struct lemo::catalyst::NodeFactory<Counter>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {}; }
 public:
     Counter(PlanningOwnerAccess &access,GCArgs &&) noexcept:PlanningHeapObject(access),fields_(std::tuple<int>{0}) {}
@@ -104,7 +104,7 @@ private:mutable PlanningFields<int> fields_;
 };
 class CountingRegistry final : public SimpleFunctionRegistry {
     struct GCArgs { RegistryGCArgs base; };
-    friend struct cspark::catalyst::NodeFactory<CountingRegistry>;
+    friend struct lemo::catalyst::NodeFactory<CountingRegistry>;
     static GCArgs prepare(PlanningOwnerAccess &access) { return {prepare_base(access)}; }
 public:
     CountingRegistry(PlanningOwnerAccess &access,GCArgs &&args) noexcept:SimpleFunctionRegistry(access,std::move(args.base)),fields_(std::tuple<int>{0}) {}
@@ -116,7 +116,7 @@ private:mutable PlanningFields<int> fields_;
 };
 class NonCloneRegistry final : public FunctionRegistry,public SimpleFunctionRegistryBase<Expr> {
     struct GCArgs { RegistryGCArgs base; };
-    friend struct cspark::catalyst::NodeFactory<NonCloneRegistry>;
+    friend struct lemo::catalyst::NodeFactory<NonCloneRegistry>;
     static GCArgs prepare(PlanningOwnerAccess &access) { return {prepare_base(access)}; }
 public:
     NonCloneRegistry(PlanningOwnerAccess &access,GCArgs &&args) noexcept:FunctionRegistry(access),SimpleFunctionRegistryBase(std::move(args.base)) {}
@@ -181,6 +181,6 @@ void registry_contract() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){identifier_and_node_contract();info_contract();registry_contract();}); std::cout << "Function registry contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){identifier_and_node_contract();info_contract();registry_contract();}); std::cout << "Function registry contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

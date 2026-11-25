@@ -1,5 +1,5 @@
-#include "cspark/executor/executor.hpp"
-#include "cspark/duckdb/builtin_identity.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/duckdb/builtin_identity.hpp"
 #include <duckdb.hpp>
 #include <duckdb/common/file_system.hpp>
 #include <duckdb/main/http/http_transport_manager.hpp>
@@ -11,7 +11,7 @@
 #include <filesystem>
 #include <thread>
 
-namespace cspark {
+namespace lemo {
 namespace {
 struct Statement {
     duckdb_prepared_statement value = nullptr;
@@ -328,4 +328,4 @@ void DuckDBExecutor::set_stop_handler(std::function<void()> handler) {
 }
 
 std::string DuckDBExecutor::version() { return duckdb_library_version(); }
-} // namespace cspark
+} // namespace lemo

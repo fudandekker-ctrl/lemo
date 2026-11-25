@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/optimize_one_row_relation_subquery.hpp"
-#include "cspark/catalyst/analysis/eliminate_subquery_aliases.hpp"
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/lateral_subquery.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/optimize_one_row_relation_subquery.hpp"
+#include "lemo/catalyst/analysis/eliminate_subquery_aliases.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/lateral_subquery.hpp"
+namespace lemo::catalyst {
 namespace {
 Project::ProjectList strip(const Project::ProjectList &list) {
     Project::ProjectList result;
@@ -98,4 +98,4 @@ LogicalPlan::Ptr OptimizeOneRowRelationSubquery::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("OptimizeOneRowRelationSubquery: null plan");
     return options_value().enabled ? rewrite(plan) : plan;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

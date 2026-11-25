@@ -15,20 +15,20 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_natural_and_using_join.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/metadata_attribute.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/resolve_natural_and_using_join.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/metadata_attribute.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -131,7 +131,7 @@ void hidden_and_errors() {
     auto inner = cast<const Project>(f.rule->apply(f.using_join(make<Inner>())));
     auto raw_join = join_child(inner);
     duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq(LogicalPlan::Attributes{f.a,f.lk,f.b,f.rk}));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq(LogicalPlan::Attributes{f.a,f.lk,f.b,f.rk}));
     auto equality = compiler.bind_equality(cast<const BinaryComparison>(*raw_join->condition()));
     auto bound_join = make<Join>(f.left, f.right, raw_join->join_type(), equality, raw_join->hint());
     auto bound = make<Project>(inner->project_list().to_vector(), bound_join);
@@ -160,7 +160,7 @@ void hidden_and_errors() {
 }
 } // namespace
 int main() {
-    try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){join_variants();conditions_and_names();hidden_and_errors();}); }
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){join_variants();conditions_and_names();hidden_and_errors();}); }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

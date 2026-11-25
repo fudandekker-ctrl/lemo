@@ -1,19 +1,19 @@
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &text) {
     try { action(); } catch (const std::exception &error) {
@@ -32,7 +32,7 @@ d::Value sql_value(d::Connection &connection, const std::string &sql) {
 void descriptor_and_binding() {
     d::DuckDB database(nullptr);
     d::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq(std::vector<c::AttributePtr>{}));
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq(std::vector<c::AttributePtr>{}));
     auto text = planning_node<c::Literal>(d::Value("bad"));
     auto raw = planning_node<c::Cast>(text,d::LogicalType::INTEGER);
     check(!raw->resolved() && raw->nullable() && raw->throwable() && !raw->foldable() && !raw->deterministic(),
@@ -88,7 +88,7 @@ void descriptor_and_binding() {
 void native_values() {
     d::DuckDB database(nullptr);
     d::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq(std::vector<c::AttributePtr>{}));
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq(std::vector<c::AttributePtr>{}));
     const std::vector<std::pair<std::string,std::string>> cases{
         {"'42'", "INTEGER"}, {"'bad'", "INTEGER"}, {"'32768'", "SMALLINT"}, {"NULL::VARCHAR", "INTEGER"},
         {"'1.25'", "DECIMAL(12,2)"}, {"1.75::DOUBLE", "INTEGER"}, {"'true'", "BOOLEAN"},
@@ -139,7 +139,7 @@ void batch_short_circuit() {
     d::Connection connection(database);
     auto enabled = planning_node<c::AttributeReference>("enabled",d::LogicalType::BOOLEAN);
     auto text = planning_node<c::AttributeReference>("s",d::LogicalType::VARCHAR);
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({text,enabled}));
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({text,enabled}));
     auto cast = compiler.bind_cast(planning_node<c::Cast>(text,d::LogicalType::INTEGER));
     auto fallback = planning_node<c::Literal>(d::Value::INTEGER(-1));
     auto conditional = planning_node<c::If>(enabled,cast,fallback);
@@ -172,7 +172,7 @@ void batch_short_circuit() {
 }
 void target_schema_annotations() {
     d::DuckDB database(nullptr); d::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
     const auto target = d::LogicalType::STRUCT({{"n", d::LogicalType::BIGINT}});
     auto facts = c::TypeAnnotations::struct_type(target, {{"n", d::LogicalType::BIGINT, true, c::MetadataBuilder().put("target", true).build(), {}}});
     auto source = planning_node<c::Literal>(sql_value(connection, "SELECT {'n':7}"));
@@ -200,8 +200,8 @@ void target_schema_annotations() {
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
-        host.invoke([](cspark::execution::PlanningOwnerAccess &) {
+        lemo::execution::PlanningHeapHost host;
+        host.invoke([](lemo::execution::PlanningOwnerAccess &) {
             target_schema_annotations(); descriptor_and_binding(); native_values(); batch_short_circuit();
         });
         host.close();

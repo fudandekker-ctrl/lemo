@@ -1,34 +1,34 @@
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
-#include "cspark/catalyst/optimizer/join_selection_helper.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/catalyst/optimizer/join_selection_helper.hpp"
 #include "native_rdd_fixture.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/fixed_input.hpp"
-#include "cspark/executor/native_plan.hpp"
-#include "cspark/storage/storage.hpp"
-#include "cspark/rdd/native_spark_context.hpp"
-#include "cspark/rdd/coalesced_partitioner.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/table/parquet.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/native_planning/fragment.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/hash_contract.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/fixed_input.hpp"
+#include "lemo/executor/native_plan.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
+#include "lemo/rdd/coalesced_partitioner.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/table/parquet.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/hash_contract.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <unistd.h>
 #include <atomic>
 #include <iostream>
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c = catalyst;
 namespace e = execution;
 namespace d = duckdb;
@@ -84,7 +84,7 @@ public:
     }
 };
 } // namespace
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<::Services>> {
     static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value){validate(value);return value;}
     static void validate(const std::shared_ptr<::Services> &value){::Services::validate(value);}
@@ -240,7 +240,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
 int main() {
     fs::path directory;
     try {
-        auto binding = cspark::util::ThreadContext::bind_root();
+        auto binding = lemo::util::ThreadContext::bind_root();
         auto pattern = (fs::temp_directory_path()/"cspark-native-sort-rdd-XXXXXX").string();
         if (!mkdtemp(pattern.data())) throw std::runtime_error("fixture directory"); directory = pattern;
         DuckDBExecutor writer((directory/"writer").string());

@@ -16,12 +16,12 @@
  */
 // C++ adaptation of Apache Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // Source: Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e, core/src/main/scala/org/apache/spark/storage/RDDInfo.scala
-#include "cspark/rdd/rdd_info.hpp"
-#include "cspark/rdd/rdd_base.hpp"
-#include "cspark/rdd/shuffle_services.hpp"
+#include "lemo/rdd/rdd_info.hpp"
+#include "lemo/rdd/rdd_base.hpp"
+#include "lemo/rdd/shuffle_services.hpp"
 #include <limits>
 #include <stdexcept>
-namespace cspark::storage {
+namespace lemo::storage {
 RDDInfo::RDDInfo(int32_t id,std::string name,int32_t num_partitions,StorageLevel::Ptr storage_level,
     bool is_barrier,std::vector<int32_t> parent_ids,std::string call_site,Scope scope,
     rdd::DeterministicLevel deterministic_level)

@@ -1,10 +1,10 @@
 // Typed external facade over the same tracked PlanningFailure record.
-#include "cspark/catalyst/extended_analysis_exception.hpp"
-#include "cspark/catalyst/analysis/planning_failure_value.hpp"
-#include "cspark/catalyst/analysis/planning_native_error.hpp"
-#include "cspark/common/cancelled.hpp"
+#include "lemo/catalyst/extended_analysis_exception.hpp"
+#include "lemo/catalyst/analysis/planning_failure_value.hpp"
+#include "lemo/catalyst/analysis/planning_native_error.hpp"
+#include "lemo/common/cancelled.hpp"
 #include <typeinfo>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 PlanningFailureHandle export_annotated_failure(const AnalysisException &error, LogicalPlan::Ptr plan) {
     auto access = execution::CurrentAccess::get();
@@ -46,4 +46,4 @@ ExtendedAnalysisException::ExtendedAnalysisException(const AnalysisException &er
     : AnalysisException(export_annotated_failure(error, std::move(plan))) {}
 ExtendedAnalysisException::ExtendedAnalysisException(PlanningFailureHandle handle) : AnalysisException(std::move(handle)) {}
 std::string ExtendedAnalysisException::get_message() const { return failure().formatted_message(); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,21 +1,21 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/analysis/integral_division_type_coercion.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/analysis/integral_division_type_coercion.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb.hpp>
 #include <iostream>
 #include <limits>
 namespace {
-using namespace cspark::catalyst; namespace d = duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+using namespace lemo::catalyst; namespace d = duckdb;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 using E = Expression::Ptr; using P = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F f, const std::string &text) {
@@ -33,7 +33,7 @@ E lit(d::Value value) { return planning_node<Literal>(std::move(value)); }
 P project(E e) { return planning_node<Project>(Project::ProjectList{planning_node<Alias>(e, "quotient")}, planning_node<OneRowRelation>()); }
 E value(const P &p) { return as<Alias>(as<Project>(p)->project_list()[0])->child(); }
 class Batch final : public RuleExecutor<LogicalPlan> {
-    struct GCArgs{std::tuple<cppgc::Member<const IntegralDivision>> fields;};friend struct cspark::catalyst::NodeFactory<Batch>;
+    struct GCArgs{std::tuple<cppgc::Member<const IntegralDivision>> fields;};friend struct lemo::catalyst::NodeFactory<Batch>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const IntegralDivision> rule){return {{access.member(rule)}};}
 public:
     Batch(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor(access),fields_(std::move(args.fields)){}
@@ -43,8 +43,8 @@ protected:
     std::vector<RuleExecutor<LogicalPlan>::Batch> batches() const override {auto access=CurrentAccess::get();return {{"Resolution",fixed_point(3,true,"integralDivisionTestMaxIterations"),{access.local(fields_.get<0>())}}};}
 private:PlanningFields<cppgc::Member<const IntegralDivision>> fields_;
 };
-class CastOrder final:public cspark::execution::PlanningHeapObject {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<CastOrder>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+class CastOrder final:public lemo::execution::PlanningHeapObject {
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<CastOrder>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
     CastOrder(PlanningOwnerAccess &access,GCArgs &&)noexcept:PlanningHeapObject(access){}
     void record(const E &value)const{fields_.get<0>().push_back(CurrentAccess::get().member(value));}
@@ -53,10 +53,10 @@ public:
 private:mutable PlanningFields<std::vector<cppgc::Member<const Expression>>> fields_{std::tuple<std::vector<cppgc::Member<const Expression>>>{}};
 };
 void source_cases() {
-    d::DuckDB db(nullptr);auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &connection=*owner.get();cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
+    d::DuckDB db(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &connection=*owner.get();lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
     auto order=planning_node<CastOrder>();auto access=CurrentAccess::get();
-    using Capture=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,PlanningBorrow<const CastOrder>>;
-    auto factory=CastSupport::CastFactory::make(access,Capture{qualify_native(owner),order},[](PlanningOwnerAccess &,const Capture &values,E e,d::LogicalType type)->PlanningBorrow<const Cast>{std::get<1>(values)->record(e);cspark::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(e,type));});
+    using Capture=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,PlanningBorrow<const CastOrder>>;
+    auto factory=CastSupport::CastFactory::make(access,Capture{qualify_native(owner),order},[](PlanningOwnerAccess &,const Capture &values,E e,d::LogicalType type)->PlanningBorrow<const Cast>{std::get<1>(values)->record(e);lemo::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(e,type));});
     auto helper = planning_node<IntegralDivisionTypeCoercion>(factory);
     auto rule = planning_node<IntegralDivision>(helper, true); auto batch=planning_node<Batch>(rule);
     const std::vector<std::pair<d::Value, d::Value>> cases{
@@ -81,7 +81,7 @@ void source_cases() {
         check(result->data_type() == d::LogicalType::BIGINT && result->nullable() && result->symbol() == "/" && result->sql_operator() == "div", "fixed Long type, DivModLike nullability and original SQL roles");
         check(result->get_tag_value(TreeNodeTag<std::string>{"division-test"}) == std::optional<std::string>("kept") && as<Alias>(as<Project>(result_plan)->project_list()[0])->expr_id() == alias->expr_id(), "tags and alias identity preserved");
         check(raw->left() == left && raw->right() == right && batch->execute(result_plan)->fast_equals(*result_plan), "immutable original and stable FixedPoint");
-        auto bound = cspark::bind_native_binary_arithmetic(connection, result);
+        auto bound = lemo::bind_native_binary_arithmetic(connection, result);
         check(bound->resolved() && compiler.evaluate_constant(bound) == d::Value::BIGINT(2), "rule Casts feed real native integer-divide binder/compiler");
     }
     for (const auto type : {d::LogicalType::SQLNULL, d::LogicalType::DOUBLE, d::LogicalType::UTINYINT, d::LogicalType::HUGEINT}) {
@@ -90,7 +90,7 @@ void source_cases() {
     }
     auto dv = lit(sql_value(connection,"SELECT 2::DECIMAL(6,2)")); auto dec = planning_node<IntegralDivide>(dv,dv);
     check(helper->apply(dec) == dec && dec->input_type().accepts_type(dv->data_type()), "Decimal descriptor family is retained without reimplementing precision");
-    rejects([&] { cspark::bind_native_binary_arithmetic(connection, dec); }, "qualified unannotated BIGINT");
+    rejects([&] { lemo::bind_native_binary_arithmetic(connection, dec); }, "qualified unannotated BIGINT");
     auto alias_type = d::LogicalType(d::LogicalType::INTEGER).WithAlias("SignedDomain"); auto aliased = lit(d::Value(alias_type)); auto ad = planning_node<IntegralDivide>(aliased,aliased);
     check(helper->apply(ad) == ad, "aliased native integer is not exact source IntegerType");
     auto unresolved = planning_node<IntegralDivide>(planning_node<UnresolvedAttribute>(std::vector<std::string>{"x"}),lit(d::Value::INTEGER(2)));
@@ -104,8 +104,8 @@ void source_cases() {
     rejects([&] { invalid->apply(planning_node<IntegralDivide>(lit(d::Value::INTEGER(2)),lit(d::Value::INTEGER(1)))); }, "incompatible descriptor");
 }
 void native_errors_and_lifetime() {
-    d::DuckDB db(nullptr); d::Connection connection(db); cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto bind = [&](E left,E right,EvalMode mode=EvalMode::Ansi) { return cspark::bind_native_binary_arithmetic(connection,planning_node<IntegralDivide>(left,right,mode)); };
+    d::DuckDB db(nullptr); d::Connection connection(db); lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto bind = [&](E left,E right,EvalMode mode=EvalMode::Ansi) { return lemo::bind_native_binary_arithmetic(connection,planning_node<IntegralDivide>(left,right,mode)); };
     auto longlit = [](int64_t n) { return lit(d::Value::BIGINT(n)); };
     for (auto pair : std::vector<std::pair<int64_t,int64_t>>{{3,2},{-3,2},{3,-2},{-3,-2},{std::numeric_limits<int64_t>::max(),1}}) {
         auto expr = bind(longlit(pair.first),longlit(pair.second)); auto oracle = sql_value(connection,"SELECT "+std::to_string(pair.first)+"::BIGINT // "+std::to_string(pair.second)+"::BIGINT");
@@ -126,15 +126,15 @@ void native_errors_and_lifetime() {
     auto ordered=bind(a,b), swapped=bind(b,a); check(!ordered->can_commute() && !ordered->semantic_equals(*swapped), "nonfoldable division stays ordered");
     auto stale=as<IntegralDivide>(ordered->with_new_children({lit(d::Value::DOUBLE(1)),b}));
     check(!stale->binding_matches_input() && !stale->resolved(), "changed input type invalidates native definition"); rejects([&] { compiler.compile(stale); }, "requires a resolved expression");
-    rejects([&] { cspark::restore_native_binary_arithmetic(connection,*stale); }, "valid native definition provider");
+    rejects([&] { lemo::restore_native_binary_arithmetic(connection,*stale); }, "valid native definition provider");
     check(!planning_node<IntegralDivide>(a,b,EvalMode::Legacy,ordered->function())->binding_matches_input(), "mode mismatched native facts cannot be reused");
     check(!planning_node<IntegralDivide>(longlit(1),longlit(1),EvalMode::Legacy)->check_divide_overflow() && as<IntegralDivide>(ordered)->check_divide_overflow(), "source overflow flag uses exact Long and mode");
     PlanningBorrow<const BinaryArithmetic> retained;
-    { d::DuckDB producer_db(nullptr);d::Connection producer(producer_db);retained=cspark::bind_native_binary_arithmetic(producer,planning_node<IntegralDivide>(longlit(7),longlit(2))); }
+    { d::DuckDB producer_db(nullptr);d::Connection producer(producer_db);retained=lemo::bind_native_binary_arithmetic(producer,planning_node<IntegralDivide>(longlit(7),longlit(2))); }
     check(compiler.evaluate_constant(retained)==d::Value::BIGINT(3), "owned native descriptor restores after producer database destroyed");
     auto setting=connection.Query("SET error_on_division_by_zero=false"); check(!setting->HasError(), "native setting fixture");
     rejects([&] { bind(longlit(7),longlit(2)); }, "error_on_division_by_zero=true");
     rejects([&] { compiler.evaluate_constant(retained); }, "error_on_division_by_zero=true");
 }
 }
-int main() { try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{source_cases();native_errors_and_lifetime();});std::cout << "IntegralDivision source rule and native contracts passed\n"; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } }
+int main() { try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{source_cases();native_errors_and_lifetime();});std::cout << "IntegralDivision source rule and native contracts passed\n"; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } }

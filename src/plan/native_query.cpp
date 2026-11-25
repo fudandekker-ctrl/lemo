@@ -1,11 +1,11 @@
-#include "cspark/plan/native_query.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/plan/native_query.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <fstream>
 #include <iterator>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::invalid_argument(message); }
 void validate_execution_purpose(const NativeQuery &query) {
@@ -21,7 +21,7 @@ void validate_native_query(const NativeQuery &query) {
 std::string encode_native_query(const NativeQuery &query) {
     validate_execution_purpose(query);
     std::ostringstream out;
-    out << "CSPARK_NATIVE_QUERY " << query.native_query_version << ' '
+    out << "LEMO_NATIVE_QUERY " << query.native_query_version << ' '
         << std::quoted(encode_native_composition(query));
     auto result = out.str();
     require(result.size() <= 4 * 1024 * 1024 && result.find('\0') == std::string::npos, "native query wire limit");
@@ -31,7 +31,7 @@ NativeQuery decode_native_query(const std::string &wire) {
     require(wire.size() <= 4 * 1024 * 1024 && wire.find('\0') == std::string::npos, "native query wire limit");
     std::istringstream in(wire);
     std::string magic, version;
-    require(bool(in >> magic >> version) && magic == "CSPARK_NATIVE_QUERY", "native query envelope required");
+    require(bool(in >> magic >> version) && magic == "LEMO_NATIVE_QUERY", "native query envelope required");
     const auto number = wire_text::integer(version, 23);
     require(number >= 9, "retired native query version");
     const auto payload = wire_text::quoted(in);
@@ -48,4 +48,4 @@ NativeQuery read_native_query(const std::filesystem::path &path) {
     std::string wire{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
     return decode_native_query(wire);
 }
-} // namespace cspark
+} // namespace lemo

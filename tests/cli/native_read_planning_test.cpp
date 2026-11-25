@@ -15,24 +15,24 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/cli/native_read_planning.hpp"
-#include "cspark/execution/experimental_methods.hpp"
-#include "cspark/master/query_service.hpp"
-#include "cspark/master/planning.hpp"
-#include "cspark/native_planning/compilation_identity.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
-#include "cspark/common/cancellation.hpp"
-#include "cspark/cli/query_planning.hpp"
-#include "cspark/spark_task/native_rdd_services.hpp"
+#include "lemo/cli/native_read_planning.hpp"
+#include "lemo/execution/experimental_methods.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/native_planning/compilation_identity.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
+#include "lemo/common/cancellation.hpp"
+#include "lemo/cli/query_planning.hpp"
+#include "lemo/spark_task/native_rdd_services.hpp"
 #include <thread>
 #include <future>
 #include <mutex>
 #include "../native_query_fixture.hpp"
 #include <iostream>
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c = catalyst;
 namespace p = physical;
 namespace e = execution;

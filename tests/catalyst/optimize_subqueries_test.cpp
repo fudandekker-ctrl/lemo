@@ -16,26 +16,26 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/plans/logical/subquery.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 class ProbeOptimizer final : public Optimizer {
 public:using RecursiveAction=PlanningClosure<Ptr(const PlanningBorrow<const Subquery> &)>;
 private:
     using StoredAction=FieldCodec<RecursiveAction>::Stored;
-    struct GCArgs{BaseGCArgs base;std::tuple<std::vector<cppgc::Member<const Subquery>>,StoredAction> fields;};friend struct cspark::catalyst::NodeFactory<ProbeOptimizer>;
+    struct GCArgs{BaseGCArgs base;std::tuple<std::vector<cppgc::Member<const Subquery>>,StoredAction> fields;};friend struct lemo::catalyst::NodeFactory<ProbeOptimizer>;
     static GCArgs prepare(PlanningOwnerAccess &access,OptimizerSettings settings={}){return {prepare_base(access,{},std::move(settings)),{std::vector<cppgc::Member<const Subquery>>{},FieldCodec<RecursiveAction>::store(access,RecursiveAction{})}};}
 public:
     ProbeOptimizer(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)),fields_(std::move(args.fields)){}
@@ -169,8 +169,8 @@ void invariants_and_failures() {
     catch (const std::runtime_error &e) { check(std::string(e.what()) == "recursive optimizer failure", "recursive exception propagates unchanged"); }
 }
 }
-int main() { cspark::test::initialize_planner_conf();
-    try {cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){ordinary_and_nested(); protected_aggregate_and_identity(); invariants_and_failures();});}
+int main() { lemo::test::initialize_planner_conf();
+    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){ordinary_and_nested(); protected_aggregate_and_identity(); invariants_and_failures();});}
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

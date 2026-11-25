@@ -27,9 +27,9 @@ class Fixture:
     def __init__(self,args):
         self.args=args;self.processes=[];self.logs=[];self.pg_started=False
         self.root=Path(tempfile.mkdtemp(prefix='console-resident-test-',dir=ROOT/'runs'))
-        self.frontend=self.root/'frontend';self.socket=Path(tempfile.mkdtemp(prefix='cspark-web-pg-'))
+        self.frontend=self.root/'frontend';self.socket=Path(tempfile.mkdtemp(prefix='lemo-web-pg-'))
         self.config=None;self.server=None
-        self.environment={k:v for k,v in os.environ.items() if k not in ('CSPARK_PRIVATE_PG_DEBUG','CSPARK_FRONTEND_DSN','PGPASSWORD')}
+        self.environment={k:v for k,v in os.environ.items() if k not in ('LEMO_PRIVATE_PG_DEBUG','LEMO_FRONTEND_DSN','PGPASSWORD')}
         print('artifacts='+str(self.root),flush=True)
     def run(self,argv,env=None):
         result=subprocess.run(list(map(str,argv)),env=env or self.environment,capture_output=True,text=True,timeout=90)
@@ -59,10 +59,10 @@ class Fixture:
         # Prepare Catalog fixture data directly; query execution starts only at the resident master.
         self.run([Path(a.binary).parent/'metadata_seed_fixture',self.catalog,data,'3000'])
         self.seed_reads=self.read_transactions()
-        self.master=self.start([a.binary,'coordinator-serve','127.0.0.1:0',self.root/'master',
+        self.master=self.start([a.binary,'master','127.0.0.1:0',self.root/'master',
                                 '--metadata',self.catalog,'--catalog-table','orders=local.default.orders',
                                 '--frontend-role',getpass.getuser()],'coordinator')
-        self.workers=[self.start([a.binary,'join-worker',self.master,'127.0.0.1:0',self.root/('worker-'+str(i))],'worker') for i in range(2)]
+        self.workers=[self.start([a.binary,'worker',self.master,'127.0.0.1:0',self.root/('worker-'+str(i))],'worker') for i in range(2)]
         deployment=self.root/'console-deployment.json'
         missing_worker='127.0.0.1:1'
         deployment.write_text(json.dumps({'name':'fixture','commit':'fixture-version','release':'fixture-bundle',
@@ -151,10 +151,10 @@ class Fixture:
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary',type=Path,default=ROOT/'build/cspark')
+    parser.add_argument('--binary',type=Path,default=ROOT/'build/lemo')
     parser.add_argument('--metadata',type=Path,required=True)
     parser.add_argument('--pg-deps',type=Path,default=ROOT/'.deps/pg-portal')
-    parser.add_argument('--pg-module',type=Path,default=ROOT/'build/cspark_pg.so')
+    parser.add_argument('--pg-module',type=Path,default=ROOT/'build/lemo_pg.so')
     parser.add_argument('--preview',action='store_true',help='Keep the independently provisioned fixture alive')
     args=parser.parse_args();fixture=Fixture(args);passed=[]
     try:
@@ -167,10 +167,11 @@ def main():
         assert next(s for s in state['services'] if s['role']=='frontend')['protocol']=='PostgreSQL'
         configuration=state['configuration']
         pg=configuration['postgresql']
-        assert set(pg)=={'postgres_version','portal_abi','master','user','settings','mappings'}
+        assert set(pg)=={'postgres_version','portal_abi','master','user','settings','auth_rules','mappings'}
+        assert isinstance(pg['auth_rules'],list) and pg['auth_rules']
         assert pg['postgres_version']=='17.4' and pg['portal_abi']==2 and pg['master']==fixture.master
         assert pg['settings']['port']==str(fixture.config['port']) and pg['settings']['listen_addresses']=='127.0.0.1'
-        assert pg['settings']['max_connections'] and pg['settings']['cspark.batch_rows']
+        assert pg['settings']['max_connections'] and pg['settings']['lemo.query_result_batch_rows']
         assert configuration['master']['endpoint']==fixture.master and configuration['master']['sources'][0]['source']=='orders'
         assert configuration['catalog']['endpoint']==fixture.catalog and configuration['catalog']['directories'][0]['name']=='local'
         assert all(s['state']=='在线' for s in state['services']) and not state['processes']
@@ -239,7 +240,7 @@ def main():
         pid=connection.pid
         try:
             assert connection.query('SELECT COUNT(*) FROM business.orders')==[['3000']]
-            external_id=connection.query("SELECT current_setting('cspark.last_query_id')")[0][0]
+            external_id=connection.query("SELECT current_setting('lemo.session_last_query_id')")[0][0]
         finally:connection.close()
         deadline=time.monotonic()+10
         while time.monotonic()<deadline:
@@ -285,7 +286,7 @@ def main():
         connection=PgLibrary(fixture.config['install']).connect(fixture.config)
         try:
             assert connection.query('SELECT COUNT(*) FROM business.orders')==[['3000']]
-            external_id=connection.query("SELECT current_setting('cspark.last_query_id')")[0][0]
+            external_id=connection.query("SELECT current_setting('lemo.session_last_query_id')")[0][0]
         finally:connection.close()
         assert rpc(fixture.catalog)
         passed.append('Web shutdown leaves catalog, frontend, master and Workers alive and queryable')

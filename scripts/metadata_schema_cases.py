@@ -51,7 +51,7 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     candidate = str(candidate_file)
     if before.startswith('hdfs://'):
         candidate = old['location'] + '/data/schema-old-write/stage-0-task-0-attempt-0.parquet'
-        target = urllib.parse.urlsplit(env['CSPARK_HDFS_ENDPOINT'])
+        target = urllib.parse.urlsplit(env['LEMO_STORAGE_HDFS_WEB_ENDPOINT'])
         conn = HTTPConnection(target.hostname, target.port, timeout=20)
         conn.request('PUT', '/webhdfs/v1' + urllib.parse.urlsplit(candidate).path + '?op=CREATE&overwrite=false&user.name=schema-test')
         reply = conn.getresponse();redirect = reply.getheader('Location');reply.read();assert reply.status == 307 and redirect
@@ -304,7 +304,7 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     faults['ddl_block_recover'] = False
     deadline = time.monotonic() + 10
     while True:
-        diagnostics = json.loads(query('SELECT pg_catalog.cspark_ddl_status()')[0][0])
+        diagnostics = json.loads(query('SELECT pg_catalog.lemo_ddl_status()')[0][0])
         if any(d['operation'] == old_operation and d['message'] and 'without inheritance' in d['message'] for d in diagnostics): break
         assert time.monotonic() < deadline, ('inheritance recovery was not rejected', diagnostics)
         time.sleep(.05)
@@ -317,7 +317,7 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
     faults['ddl_block_recover'] = False
     deadline = time.monotonic() + 10
     while True:
-        diagnostics = json.loads(query('SELECT pg_catalog.cspark_ddl_status()')[0][0])
+        diagnostics = json.loads(query('SELECT pg_catalog.lemo_ddl_status()')[0][0])
         if any(d['operation'] == old_operation and d['mapping'] == old_mapping and d['message'] and 'removed' in d['message'] for d in diagnostics): break
         assert time.monotonic() < deadline, ('mapping replacement was not diagnosed', diagnostics)
         time.sleep(.05)
@@ -332,7 +332,7 @@ def exercise(binary, metadata, endpoint, store, root, schema, env, service, star
         time.sleep(.05)
     assert query('SELECT COUNT(*),COUNT(replacement_new) FROM business.schema_orders') == [['6', '0']]
     assert query('SELECT COUNT(*) FROM business.schema_orders WHERE replacement_new = 1::bigint') == [['0']]
-    diagnostics = json.loads(query('SELECT pg_catalog.cspark_ddl_status()')[0][0])
+    diagnostics = json.loads(query('SELECT pg_catalog.lemo_ddl_status()')[0][0])
     assert any(d['operation'] == old_operation and d['outcome'] == 'mapping_removed' for d in diagnostics)
     for name, kind in (('flag', 'boolean'), ('day_value', 'date'), ('exact_value', 'numeric(38,6)'),
                        ('int_value', 'integer'), ('text_value', 'text')):

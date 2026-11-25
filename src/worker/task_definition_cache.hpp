@@ -1,5 +1,6 @@
+#include "lemo/common/environment.hpp"
 #pragma once
-#include "cspark/protocol/task.hpp"
+#include "lemo/protocol/task.hpp"
 #include <map>
 #include <mutex>
 #include <cstdlib>
@@ -7,7 +8,7 @@
 #include <tuple>
 #include <vector>
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 // Metadata only. Entries never own Attempt state, artifacts or mutable engine plans.
 template<class Value> class TaskMetadataCache {
 public:
@@ -29,7 +30,7 @@ private:
     struct Record {std::shared_ptr<Charge> charge;std::shared_ptr<const Value> base;};
     std::shared_ptr<State> state_=std::make_shared<State>();
     static uint64_t limit(const char *name,uint64_t fallback) {
-        const auto text=std::getenv(name);if(!text)return fallback;
+        const auto text=lemo::get_environment(name);if(!text)return fallback;
         uint64_t value=0;auto end=text+std::char_traits<char>::length(text);auto parsed=std::from_chars(text,end,value);
         if(parsed.ec!=std::errc{} || parsed.ptr!=end || value>(1ULL<<34))throw std::invalid_argument("invalid definition cache limit");
         return value;
@@ -37,7 +38,7 @@ private:
     const uint64_t total_,query_;
 public:
     bool enabled() const {return total_ && query_;}
-    explicit TaskMetadataCache(const char *total="CSPARK_TASK_DEFINITION_CACHE_BYTES",const char *query="CSPARK_TASK_DEFINITION_QUERY_BYTES")
+    explicit TaskMetadataCache(const char *total="LEMO_WORKER_DEFINITION_CACHE_BYTES",const char *query="LEMO_WORKER_DEFINITION_CACHE_PER_QUERY_BYTES")
         :total_(limit(total,64ULL<<20)),query_(limit(query,32ULL<<20)) {}
     ~TaskMetadataCache() {
         // Break Entry -> Record -> Charge -> State ownership before dropping

@@ -1,15 +1,15 @@
 #include <unistd.h>
-#include "cspark/native_planning/fixed_scan.hpp"
-#include "cspark/native_planning/query.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/catalyst/expressions/named_expression.hpp"
-#include "cspark/table/parquet.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/catalyst/connector/read/supports_report_statistics.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
-#include "cspark/catalyst/optimizer/cost_based_join_reorder.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/native_planning/query.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
+#include "lemo/table/parquet.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include <cppgc/member.h>
 #include <cppgc/visitor.h>
 #include <limits>
@@ -20,16 +20,16 @@
 // visitor.h:85-103 registers
 // HandleWeak, and visitor.h:407-411 clears an unmarked target through ClearFromGC.
 // No generic weak codec or production weak-handle API is introduced.
-namespace cspark::catalyst {
-template<> struct PlanningFieldTraits<cppgc::WeakMember<const ::cspark::NativeFixedInput>> {
+namespace lemo::catalyst {
+template<> struct PlanningFieldTraits<cppgc::WeakMember<const ::lemo::NativeFixedInput>> {
     static constexpr bool allowed=true;
-    static void trace(cppgc::Visitor *visitor,const cppgc::WeakMember<const ::cspark::NativeFixedInput> &value){visitor->Trace(value);}
-    static void pin_into(PlanningOwnerAccess &access,const cppgc::WeakMember<const ::cspark::NativeFixedInput> &){(void)access.frame_stamp();}
+    static void trace(cppgc::Visitor *visitor,const cppgc::WeakMember<const ::lemo::NativeFixedInput> &value){visitor->Trace(value);}
+    static void pin_into(PlanningOwnerAccess &access,const cppgc::WeakMember<const ::lemo::NativeFixedInput> &){(void)access.frame_stamp();}
 };
 }
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c = catalyst;
 namespace p = physical;
 namespace v = execution::datasources::v2;

@@ -23,7 +23,7 @@ python3 scripts/prepare_dev.py
 PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["pg"])')
 ```
 
-预期得到 `build/test-runner/cspark`、`build/test-runner/cspark_pg.so`；`PG_DEPS` 指向独立依赖包中的 PG 安装，后面的终端也需设置同一变量。DuckDB 固定为 v2.0.0，PG 固定为 17.4 并应用仓库 Portal 补丁；脚本核对下载摘要和补丁来源，不使用系统 PG 替代。依赖缓存、归档导入和时间边界见[统一入口](../testing/runner.md#编译缓存与固定依赖复用)。
+预期得到 `build/test-runner/lemo`、`build/test-runner/lemo_pg.so`；`PG_DEPS` 指向独立依赖包中的 PG 安装，后面的终端也需设置同一变量。DuckDB 固定为 v2.0.0，PG 固定为 17.4 并应用仓库 Portal 补丁；脚本核对下载摘要和补丁来源，不使用系统 PG 替代。依赖缓存、归档导入和时间边界见[统一入口](../testing/runner.md#编译缓存与固定依赖复用)。
 
 这里使用默认 Debug，不作为性能测量配置。构建失败先检查系统依赖和 runner 输出的日志，不进入后续启动步骤。已有 PG 安装的补丁不匹配时，按[升级隔离](deployment/frontend.md#升级与部署隔离)保留原安装；新的包身份不会覆盖旧包。
 
@@ -47,7 +47,7 @@ from pathlib import Path
 password = getpass.getpass('本次 PG 密码: ')
 if not password or '\n' in password or '\r' in password:
     raise SystemExit('密码须为非空单行')
-path = Path.home() / '.cspark-first-sql-password'
+path = Path.home() / '.lemo-first-sql-password'
 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 with os.fdopen(fd, 'w') as output:
     output.write(password + '\n')
@@ -58,7 +58,7 @@ PY
 ## 3. 生成演示数据
 
 ```sh
-./build/test-runner/cspark demo-data runs/first-sql/input
+./build/test-runner/lemo demo-data runs/first-sql/input
 ```
 
 预期打印 `demo inputs=...`，生成 `a.parquet` 和 `b.parquet`。两份文件合计 200000 行，均含 BIGINT 字段 `user_id`、`amount`：对整数 `i=0..199999`，分别取 `i % 1000` 和 `i % 97`。后续必须把两份文件都注册到同一来源 `orders`。
@@ -70,7 +70,7 @@ PY
 终端 A：
 
 ```sh
-./build/test-runner/cspark coordinator-serve 127.0.0.1:19090 runs/first-sql/master \
+./build/test-runner/lemo master 127.0.0.1:19090 runs/first-sql/master \
   --shared-table orders=runs/first-sql/input/a.parquet \
   --shared-table orders=runs/first-sql/input/b.parquet \
   --frontend-role "$(id -un)"
@@ -79,26 +79,26 @@ PY
 终端 B：
 
 ```sh
-./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/first-sql/worker-a
+./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19091 runs/first-sql/worker-a
 ```
 
 终端 C：
 
 ```sh
-./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/first-sql/worker-b
+./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19092 runs/first-sql/worker-b
 ```
 
 终端 D 用于其余管理操作：
 
 ```sh
-./build/test-runner/cspark cluster-members 127.0.0.1:19090
+./build/test-runner/lemo cluster-members 127.0.0.1:19090
 ```
 
-等待两个 Worker 完成注册，确认出现两个不同 Worker ID、对应 19091/19092 的 endpoint 和有效成员状态。未设置资源环境变量时，预期各 Worker 为 shared 模式、2 个槽位、总线程预算 4、总内存预算 512000000 字节。若父终端设置过 `CSPARK_WORKER_*`，以实际生效配置为准，可进一步读取：
+等待两个 Worker 完成注册，确认出现两个不同 Worker ID、对应 19091/19092 的 endpoint 和有效成员状态。未设置资源环境变量时，预期各 Worker 为 shared 模式、2 个槽位、总线程预算 4、总内存预算 512000000 字节。若父终端设置过 `LEMO_WORKER_*`，以实际生效配置为准，可进一步读取：
 
 ```sh
-./build/test-runner/cspark worker-resources 127.0.0.1:19091
-./build/test-runner/cspark worker-resources 127.0.0.1:19092
+./build/test-runner/lemo worker-resources 127.0.0.1:19091
+./build/test-runner/lemo worker-resources 127.0.0.1:19092
 ```
 
 资源语义与修改方法见[Worker 指南](deployment/worker.md)。本机示例全部使用回环地址；跨机器需要另外配置可达地址和文件服务，见[集群指南](deployment/cluster.md)。
@@ -109,18 +109,18 @@ PY
 
 ```sh
 python3 scripts/pg_frontend.py init runs/first-sql/frontend \
-  --deps "$PG_DEPS" --module "$PWD/build/test-runner/cspark_pg.so" \
+  --deps "$PG_DEPS" --module "$PWD/build/test-runner/lemo_pg.so" \
   --master 127.0.0.1:19090 --port 55432 \
   --user "$(id -un)" \
   --socket-dir "$PWD/runs/first-sql/pg-socket" \
-  --password-file "$HOME/.cspark-first-sql-password"
+  --password-file "$HOME/.lemo-first-sql-password"
 
 python3 scripts/pg_frontend.py start runs/first-sql/frontend \
-  --password-file "$HOME/.cspark-first-sql-password"
+  --password-file "$HOME/.lemo-first-sql-password"
 
 python3 scripts/pg_frontend.py bind runs/first-sql/frontend \
   --schema business --relation orders --source orders \
-  --password-file "$HOME/.cspark-first-sql-password"
+  --password-file "$HOME/.lemo-first-sql-password"
 ```
 
 预期依次看到 `Initialized resident frontend`、`Resident frontend socket`、`Bound business.orders to orders`。socket 路径应保持简短，避免系统 Unix socket 路径长度限制；仓库路径很长时，为 init 选择一个当前用户独占的短目录，并在下方 psql 命令中使用同一路径。
@@ -149,7 +149,7 @@ bind 创建 Foreign Table 映射，不复制演示数据到 PG。PG 用户与 ma
 
 预期按顺序返回 user_id 为 0、1、2、3、4 的五行，每行 `n = 200`。只有两次结果均符合预期，才能确认这次部署的演示查询闭环。
 
-普通 psql 查询直接走常驻 PG，无需设置 `CSPARK_FRONTEND_DSN` 或开启私有 PG debug。CLI compile-only/explain 入口另见[SQL 指南](sql.md)。
+普通 psql 查询直接走常驻 PG，无需设置 `LEMO_FRONTEND_DSN` 或开启私有 PG debug。CLI compile-only/explain 入口另见[SQL 指南](sql.md)。
 
 ## 7. 常见故障的下一步
 

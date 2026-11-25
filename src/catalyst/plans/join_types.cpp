@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/join_types.hpp"
+#include "lemo/catalyst/plans/join_types.hpp"
 #include <typeindex>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 std::string lower_ascii(std::string text) {
     // Supported tokens are ASCII. Do not consult the process locale or trim.
@@ -140,4 +140,4 @@ AsOfJoinDirection AsOfJoinDirection::parse(const std::string &direction) {
     if (token == "nearest") return Nearest;
     throw JoinTypeAnalysisError("AS_OF_JOIN.UNSUPPORTED_DIRECTION", "42604", {{"direction", direction}, {"supported", quoted_supported(supported())}});
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

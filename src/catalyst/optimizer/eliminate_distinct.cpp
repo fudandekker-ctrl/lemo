@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/eliminate_distinct.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/eliminate_distinct.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr EliminateDistinct::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null EliminateDistinct plan");
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
@@ -47,4 +47,4 @@ LogicalPlan::Ptr EliminateDistinct::apply(const Ptr &plan) const {
         });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

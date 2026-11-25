@@ -1,26 +1,26 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/optimizer/replace_null_with_false_in_predicate.hpp"
-#include "cspark/catalyst/optimizer/null_propagation.hpp"
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/catalyst/optimizer/simplify_conditionals.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/optimizer/replace_null_with_false_in_predicate.hpp"
+#include "lemo/catalyst/optimizer/null_propagation.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/optimizer/simplify_conditionals.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <algorithm>
 #include <duckdb/common/error_data.hpp>
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -40,7 +40,7 @@ template<class F> void rejects(F &&action,const char *text) {
 void guard_rejects(const Expr &expression) {
     rejects([&]{make<ReplaceNullWithFalseInPredicate>()->apply(filtered(expression));},"requires nonempty deterministic nonthrowing");
 }
-void conversion_error(cspark::CatalystExpressionCompiler &compiler, const Expression::Ptr &expression) {
+void conversion_error(lemo::CatalystExpressionCompiler &compiler, const Expression::Ptr &expression) {
     const auto evaluated = compiler.evaluate_for_folding(expression);
     check(bool(evaluated.error()), "original native predicate must retain an execution error");
     try { std::rethrow_exception(evaluated.error()); }
@@ -56,7 +56,7 @@ Expr rewritten(Expr expression) { return condition(make<ReplaceNullWithFalseInPr
 
 void native_qualification() {
     d::DuckDB database(nullptr); d::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
     auto literal = [](d::Value value) { return make<Literal>(std::move(value)); };
     auto nil = literal(d::Value(d::LogicalType::INTEGER));
     auto bad = compiler.bind_cast(make<Cast>(literal(d::Value("bad")),d::LogicalType::INTEGER));
@@ -89,7 +89,7 @@ void native_qualification() {
     }
 
     auto text = make<AttributeReference>("text",d::LogicalType::VARCHAR);
-    cspark::CatalystExpressionCompiler row_compiler(connection,AttributeSeq({text}));
+    lemo::CatalystExpressionCompiler row_compiler(connection,AttributeSeq({text}));
     auto row_cast = row_compiler.bind_cast(make<Cast>(text,d::LogicalType::INTEGER));
     Expression::Children row_membership{
         row_compiler.bind_in(make<In>(row_cast,Expression::Children{nil})),
@@ -139,7 +139,7 @@ void native_qualification() {
     }
     std::cout << "native NOT IN/INSET cast error versus fixed-source FALSE candidate confirmed\n";
 }
-class WarningState final:public cspark::execution::PlanningHeapObject {
+class WarningState final:public lemo::execution::PlanningHeapObject {
     struct GCArgs{std::tuple<std::vector<std::string>>fields;};friend struct NodeFactory<WarningState>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{std::vector<std::string>{}}};}
 public:
@@ -191,12 +191,12 @@ class SourceBatch final : public Optimizer {
     using EvaluatorStored=typename FieldCodec<ConstantEvaluator>::Stored;
     using EqualityStored=typename FieldCodec<SimplifyConditionals::EqualityFactory>::Stored;
     struct GCArgs{BaseGCArgs base;std::tuple<EvaluatorStored,EqualityStored>fields;};friend struct NodeFactory<SourceBatch>;
-    static GCArgs prepare(PlanningOwnerAccess &access,const cspark::NativePlanningConnection &lease,AttributePtr b,OptimizerSettings settings={}) {
+    static GCArgs prepare(PlanningOwnerAccess &access,const lemo::NativePlanningConnection &lease,AttributePtr b,OptimizerSettings settings={}) {
         auto base=prepare_base(access,{},std::move(settings));
-        using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,AttributePtr>;
+        using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,AttributePtr>;
         Captures captures{qualify_native(lease),b};
-        auto eval=ConstantEvaluator::make(access,captures,[](PlanningOwnerAccess &,const Captures &c,const Expr &e){return cspark::CatalystExpressionCompiler(*std::get<0>(c).get().get(),AttributeSeq({std::get<1>(c)})).evaluate_for_folding(e);});
-        auto equality=SimplifyConditionals::EqualityFactory::make(access,captures,[](PlanningOwnerAccess &,const Captures &c,const Expr &left,const Expr &right){return planning_cast<const EqualNullSafe>(cspark::CatalystExpressionCompiler(*std::get<0>(c).get().get(),AttributeSeq({std::get<1>(c)})).bind_comparison(make<EqualNullSafe>(left,right)));});
+        auto eval=ConstantEvaluator::make(access,captures,[](PlanningOwnerAccess &,const Captures &c,const Expr &e){return lemo::CatalystExpressionCompiler(*std::get<0>(c).get().get(),AttributeSeq({std::get<1>(c)})).evaluate_for_folding(e);});
+        auto equality=SimplifyConditionals::EqualityFactory::make(access,captures,[](PlanningOwnerAccess &,const Captures &c,const Expr &left,const Expr &right){return planning_cast<const EqualNullSafe>(lemo::CatalystExpressionCompiler(*std::get<0>(c).get().get(),AttributeSeq({std::get<1>(c)})).bind_comparison(make<EqualNullSafe>(left,right)));});
         return {std::move(base),{FieldCodec<ConstantEvaluator>::store(access,eval),FieldCodec<SimplifyConditionals::EqualityFactory>::store(access,equality)}};
     }
 public:
@@ -212,9 +212,9 @@ public:
 private: PlanningFields<EvaluatorStored,EqualityStored>fields_;
 };
 void native_results_and_combinations() {
-    d::DuckDB database(nullptr);auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*lease.get();
+    d::DuckDB database(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*lease.get();
     auto b=make<AttributeReference>("b",d::LogicalType::BOOLEAN);
-    cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({b}));
+    lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({b}));
     Expr nil=boolean_null(),no=Literal::false_literal(),yes=Literal::true_literal();
     Expression::Children candidates{nil,make<And>(b,nil),make<Or>(b,nil),
         make<If>(b,nil,yes),make<CaseWhen>(CaseWhen::Branches{{b,nil}},yes)};
@@ -237,7 +237,7 @@ void native_results_and_combinations() {
     check(simplified->fast_equals(*no),"source five-rule fixed point consumes rewritten Boolean If");
 
     {
-        using Conf = cspark::sql::internal::SQLConf;
+        using Conf = lemo::sql::internal::SQLConf;
         auto excluded_conf = Conf::get()->clone();
         excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.ReplaceNullWithFalseInPredicate");
         Conf::with_existing_conf(excluded_conf, [&] {
@@ -256,4 +256,4 @@ void native_results_and_combinations() {
 }
 
 }
-int main() { cspark::test::initialize_planner_conf(); try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){native_qualification(); structural_contracts(); native_results_and_combinations();});return 0; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }
+int main() { lemo::test::initialize_planner_conf(); try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){native_qualification(); structural_contracts(); native_results_and_combinations();});return 0; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }

@@ -1,12 +1,12 @@
-#include "cspark/configuration/config_builder.hpp"
-#include "cspark/configuration/spark_conf.hpp"
-#include "cspark/configuration/java_utils.hpp"
+#include "lemo/configuration/config_builder.hpp"
+#include "lemo/configuration/spark_conf.hpp"
+#include "lemo/configuration/java_utils.hpp"
 #include <iostream>
 #include <limits>
 #include <cmath>
 #include <locale>
 namespace {
-namespace c = cspark::internal::config;
+namespace c = lemo::internal::config;
 void check(bool value, const char *text) { if (!value) throw std::runtime_error(text); }
 template<class F> void rejects(F action, const std::string &text) {
     try { action(); }
@@ -14,7 +14,7 @@ template<class F> void rejects(F action, const std::string &text) {
     throw std::runtime_error("expected builder refusal: " + text);
 }
 void primitives() {
-    cspark::SparkConf conf(false);
+    lemo::SparkConf conf(false);
     auto integer = c::ConfigBuilder::create("spark.builder.int")->int_conf().create_with_default(1);
     auto large = c::ConfigBuilder::create("spark.builder.long")->long_conf().create_with_default(int64_t(7));
     auto flag = c::ConfigBuilder::create("spark.builder.bool")->boolean_conf().create_with_default(false);
@@ -37,7 +37,7 @@ void primitives() {
 
 }
 void doubles() {
-    cspark::SparkConf conf(false);
+    lemo::SparkConf conf(false);
     const auto exact=std::nextafter(0.7,1.0);
     auto entry=c::ConfigBuilder::create("spark.builder.double")->double_conf().create_with_default(exact);
     check(conf.get(*entry)==exact,"double default does not lose binary64 precision");
@@ -75,8 +75,8 @@ void doubles() {
         entry->string_converter(std::numeric_limits<double>::quiet_NaN())=="NaN","special double display remains parseable Java syntax");
 }
 void bytes() {
-    using cspark::network::util::ByteUnit;
-    using cspark::network::util::JavaUtils;
+    using lemo::network::util::ByteUnit;
+    using lemo::network::util::JavaUtils;
     check(ByteUnit::PiB.to_gib(1073741824) == int64_t(1) << 50, "convert directly between units without intermediate byte overflow");
     check(ByteUnit::BYTE.to_kib(-1025) == -1, "division truncates toward zero");
     check(ByteUnit::KiB.convert_to(INT64_MIN, ByteUnit::BYTE) == 0, "negative conversion preserves Java wrap without signed UB");
@@ -96,7 +96,7 @@ void bytes() {
     catch (const c::NumberFormatError &) { throw std::runtime_error("conversion overflow must not acquire NumberFormat wrapper"); }
     catch (const std::invalid_argument &error) { check(std::string(error.what()).find("Conversion of") == 0, "conversion overflow error identity"); }
     rejects([] { JavaUtils::byte_string_as_bytes("1K"); }, "Unicode byte suffix");
-    cspark::SparkConf conf(false);
+    lemo::SparkConf conf(false);
     auto entry = c::ConfigBuilder::create("spark.builder.bytes")->bytes_conf(ByteUnit::KiB).create_with_default_string("1m");
     check(conf.get(*entry) == 1024, "upstream bytes default consumed by SparkConf");
     conf.set(entry->key, "1k");check(conf.get(*entry) == 1, "upstream bytes suffix");
@@ -110,8 +110,8 @@ void bytes() {
     rejects([&] { parent->bytes_conf(ByteUnit::BYTE); }, "spark.builder.bytes.prepend type must be string");
 }
 void times() {
-    using cspark::util::TimeUnit;
-    using cspark::network::util::JavaUtils;
+    using lemo::util::TimeUnit;
+    using lemo::network::util::JavaUtils;
     check(JavaUtils::time_string_as_sec("-1") == -1 && JavaUtils::time_string_as_ms("0") == 0, "source signed time and zero");
     for (const auto &value : {"1s", "1000ms", "1000000us"})
         check(JavaUtils::time_string_as_sec(value) == 1, "source suffix conversions");
@@ -132,7 +132,7 @@ void times() {
     rejects([] { JavaUtils::time_string_as_ms("1ns"); }, "Invalid suffix: \"ns\"");
     rejects([] { JavaUtils::time_string_as_ms("9223372036854775808bad"); }, "For input string: \"9223372036854775808\"");
     rejects([] { JavaUtils::time_string_as_ms("1K"); }, "Unicode time suffix");
-    cspark::SparkConf conf(false);
+    lemo::SparkConf conf(false);
     auto seconds = c::ConfigBuilder::create("spark.builder.time.seconds")->time_conf(TimeUnit::SECONDS).create_with_default_string("1h");
     check(conf.get(*seconds) == 3600, "upstream ConfigEntrySuite time default");
     conf.set(seconds->key, "1m");check(conf.get(*seconds) == 60, "timeConf consumed by actual SparkConf");
@@ -146,7 +146,7 @@ void times() {
     rejects([&] { parent->time_conf(TimeUnit::SECONDS); }, "type must be string");
 }
 void parents_and_transforms() {
-    cspark::SparkConf conf(false);
+    lemo::SparkConf conf(false);
     auto parent = c::ConfigBuilder::create("spark.builder.metadata");
     auto typed = parent->string_conf();
     parent->internal().doc("later doc").version("4.0.1").with_alternative("spark.builder.old");
@@ -170,7 +170,7 @@ void parents_and_transforms() {
     check(retained.create_with_default(3)->default_value() == 3, "typed builder owns original parent beyond native local variable");
 }
 void validations_and_publication() {
-    cspark::SparkConf conf(false);
+    lemo::SparkConf conf(false);
     auto parent = c::ConfigBuilder::create("spark.builder.checked");
     auto calls = std::make_shared<int>(0);
     auto typed = parent->int_conf().transform([calls](int32_t value) { ++*calls;return value; })
@@ -206,7 +206,7 @@ void validations_and_publication() {
     check(!c::ConfigEntryNode::find_entry(structured->key), "unsupported structured error does not publish a fake checked entry");
 }
 void sequences_prepend_and_fallback() {
-    cspark::SparkConf conf(false);
+    lemo::SparkConf conf(false);
     auto seq = c::ConfigBuilder::create("spark.builder.seq")->int_conf().to_sequence().create_with_default(std::vector<int32_t>{});
     conf.set(seq->key, "1,,2, 3 , , 4,2");check(conf.get(*seq) == std::vector<int32_t>{1,2,3,4,2}, "sequence trims/drops empties but preserves order and repeats");
     conf.set(*seq, std::vector<int32_t>{5,6});check(conf.get_option(seq->key) == "5,6" && conf.get(*seq) == std::vector<int32_t>{5,6}, "sequence uses original element string converter");

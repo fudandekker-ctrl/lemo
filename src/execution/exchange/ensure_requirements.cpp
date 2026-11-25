@@ -15,18 +15,18 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/execution/exchange/broadcast_exchange_exec.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/catalyst/plans/logical/logical_plan.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <algorithm>
 #include <unordered_map>
 #include <set>
-#include "cspark/execution/joins/sort_merge_join_exec.hpp"
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 
-namespace cspark::execution::exchange {
+namespace lemo::execution::exchange {
 namespace c = catalyst;
 EnsureRequirements::StoredOptions EnsureRequirements::store_options(PlanningOwnerAccess &access,
         EnsureRequirementsOptions options) {
@@ -212,4 +212,4 @@ SparkPlan::Ptr EnsureRequirements::apply(const SparkPlan::Ptr &plan) const {
         ShuffleOrigin::REPARTITION_BY_NUM : ShuffleOrigin::REPARTITION_BY_COL;
     return ensure_distribution_and_ordering({}, {prepared}, {required_distribution()}, {{}}, origin).at(0);
 }
-} // namespace cspark::execution::exchange
+} // namespace lemo::execution::exchange

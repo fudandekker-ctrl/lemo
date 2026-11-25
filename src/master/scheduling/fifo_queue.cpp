@@ -1,12 +1,12 @@
-#include "cspark/common/log_record.hpp"
-#include "cspark/protocol/log_context.hpp"
-#include "cspark/master/fifo_queue.hpp"
-#include "cspark/master/scheduling.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/protocol/log_context.hpp"
+#include "lemo/master/fifo_queue.hpp"
+#include "lemo/master/scheduling.hpp"
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 uint64_t FifoTaskQueue::admit(const std::string &query) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto ticket = next_query_++;
@@ -64,7 +64,7 @@ SchedulingHooks FifoTaskQueue::scheduling(uint64_t ticket, SchedulingHooks resou
 std::string FifoTaskQueue::describe() const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::ostringstream out;
-    out << "CSPARK_SCHEDULING 1 FIFO " << queries_.size();
+    out << "LEMO_SCHEDULING 1 FIFO " << queries_.size();
     if (diagnostic_failed_) out << " diagnostic_failed=1";
     for (const auto &item : queries_) {
         const auto &query = item.second;
@@ -75,4 +75,4 @@ std::string FifoTaskQueue::describe() const {
     }
     return out.str();
 }
-} // namespace cspark
+} // namespace lemo

@@ -15,31 +15,31 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/pipe_operators.hpp"
-#include "cspark/catalyst/analysis/column_resolution_helper.hpp"
-#include "cspark/catalyst/catalog/identifier.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/unresolved_extract_value.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/pipe_operators.hpp"
+#include "lemo/catalyst/analysis/column_resolution_helper.hpp"
+#include "lemo/catalyst/catalog/identifier.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/unresolved_extract_value.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 void check(bool v, const char *message) { if (!v) throw std::runtime_error(message); }
 template<class Error, class F> void rejects(F action, const char *message) {
     try { action(); } catch (const Error &) { return; }
     throw std::runtime_error(message);
 }
 class Session final : public SessionCatalog {
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Session>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access)};}
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Session>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access)};}
 public:
     Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
     std::string get_current_database()const override{return "default";}
@@ -47,15 +47,15 @@ public:
     void set_current_database_with_name_check(const std::string &s,const std::function<void(const std::string &)> &f)const override{f(s);}
 };
 class Plugin final : public CatalogPlugin {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
     Plugin(PlanningOwnerAccess &access,GCArgs &&)noexcept:CatalogPlugin(access){}
     void initialize(std::string,CaseInsensitiveStringMap)const override{}
     std::string name()const override{return "spark_catalog";}
 };
 ColumnResolutionSettings exact_settings(){auto access=CurrentAccess::get();return {PlanningClosure<bool(const std::string &,const std::string &)>::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;}),true};}
-class Helper final : public cspark::execution::PlanningHeapObject,public ColumnResolutionHelper {
-    struct GCArgs{GCBase base;};friend struct cspark::catalyst::NodeFactory<Helper>;static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,ColumnResolutionSettings settings){return {prepare_base(access,catalog,std::move(settings))};}
+class Helper final : public lemo::execution::PlanningHeapObject,public ColumnResolutionHelper {
+    struct GCArgs{GCBase base;};friend struct lemo::catalyst::NodeFactory<Helper>;static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,ColumnResolutionSettings settings){return {prepare_base(access,catalog,std::move(settings))};}
 public:
     Helper(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),ColumnResolutionHelper(access,std::move(args.base)){}
     void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);ColumnResolutionHelper::Trace(v);}
@@ -66,7 +66,7 @@ public:
 };
 auto attr(std::vector<std::string> parts) { return make_node<UnresolvedAttribute>(std::move(parts)); }
 class FailurePlan final : public LeafNode {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct cspark::catalyst::NodeFactory<FailurePlan>;static GCArgs prepare(PlanningOwnerAccess &access){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{})};}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct lemo::catalyst::NodeFactory<FailurePlan>;static GCArgs prepare(PlanningOwnerAccess &access){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{})};}
 public:
     FailurePlan(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)){}
     Attributes output() const override { return {}; }
@@ -85,8 +85,8 @@ protected:
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
-        using namespace cspark::catalyst;
+        lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
+        using namespace lemo::catalyst;
         auto manager = make_node<CatalogManager>(make_node<Plugin>(), make_node<Session>());
         auto helper=make_node<Helper>(manager,exact_settings());
         auto a = make_node<AttributeReference>("a", duckdb::LogicalType::INTEGER, false);

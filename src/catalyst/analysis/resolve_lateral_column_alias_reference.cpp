@@ -15,18 +15,18 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_lateral_column_alias_reference.hpp"
-#include "cspark/catalyst/analysis/unresolved_having.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/expressions/lateral_column_alias_reference.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-#include "cspark/catalyst/util/pretty_expression.hpp"
+#include "lemo/catalyst/analysis/resolve_lateral_column_alias_reference.hpp"
+#include "lemo/catalyst/analysis/unresolved_having.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/lateral_column_alias_reference.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/catalyst/util/pretty_expression.hpp"
 #include <unordered_map>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 bool contains_lca(const Expression::Ptr &e) { return e->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE); }
 std::vector<LogicalPlan::Named> named_list(const Expression::Children &expressions) {
@@ -139,4 +139,4 @@ LogicalPlan::Ptr ResolveLateralColumnAliasReference::apply0(const Ptr &plan) con
     }
     return plan->map_children([&](const Ptr &child){return apply0(child);});
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

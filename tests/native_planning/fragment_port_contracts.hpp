@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/native_planning/fragment.hpp"
+#include "lemo/native_planning/fragment.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/relation.hpp>
 #include <duckdb/main/relation/table_function_relation.hpp>
@@ -7,7 +7,7 @@
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <stdexcept>
 
-namespace cspark::test {
+namespace lemo::test {
 inline void verify_fragment_port_contracts() {
     namespace d = duckdb;
     const auto check = [](bool valid, const char *message) {
@@ -107,4 +107,4 @@ inline void verify_fragment_port_contracts() {
         auto schema = inputs(); schema[0].source.names[0] = "forged"; rejects(std::move(schema));
     }
 }
-} // namespace cspark::test
+} // namespace lemo::test

@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/decorrelate_inner_query.hpp"
-#include "cspark/catalyst/plans/logical/domain_join.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/decorrelate_inner_query.hpp"
+#include "lemo/catalyst/plans/logical/domain_join.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -116,10 +116,10 @@ void deduplicate_contract(const DomainJoinRewriteOptions &options){
     check(identity.first==inner && identity.second[0]==condition,"no collision returns original plan/conditions");
 }
 }
-int main(){try{duckdb::DuckDB db(nullptr);auto lease=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
- cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
- using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>>;
- DomainJoinRewriteOptions options;options.bind_comparison=closure<CorrelationComparisonBinder>(Captures{qualify_native(lease)},[](PlanningOwnerAccess &,const Captures &captures,PlanningBorrow<const BinaryComparison> e){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).bind_comparison(e);});
+int main(){try{duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
+ lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
+ using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+ DomainJoinRewriteOptions options;options.bind_comparison=closure<CorrelationComparisonBinder>(Captures{qualify_native(lease)},[](PlanningOwnerAccess &,const Captures &captures,PlanningBorrow<const BinaryComparison> e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).bind_comparison(e);});
  node_contract();rewrite_and_guards(options);set_ops(options);deduplicate_contract(options);
  });std::cout<<"DomainJoin node and lowering contracts passed\n";return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

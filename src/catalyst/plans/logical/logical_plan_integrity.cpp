@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/logical_plan_integrity.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/command.hpp"
-#include "cspark/catalyst/analysis/multi_instance_relation.hpp"
-#include "cspark/catalyst/plans/logical/plan_helper.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan_integrity.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/command.hpp"
+#include "lemo/catalyst/analysis/multi_instance_relation.hpp"
+#include "lemo/catalyst/plans/logical/plan_helper.hpp"
 #include <unordered_map>
 #include <unordered_set>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool LogicalPlanIntegrity::can_get_output_attrs(const LogicalPlan &plan) {
     if (!plan.resolved()) return false;
     for (const auto &expression : plan.expressions()) {
@@ -167,4 +167,4 @@ std::optional<std::string> LogicalPlanIntegrity::validate_optimized_plan(
     }
     return error;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

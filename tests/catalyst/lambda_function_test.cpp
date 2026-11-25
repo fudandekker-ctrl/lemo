@@ -1,18 +1,18 @@
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 #include <thread>
 #include <set>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class Function> void rejects(Function function) {
     try { function(); } catch (const std::exception &) { return; }
@@ -75,11 +75,11 @@ void run() {
     check(replaced->hidden() && replaced->function() == body && replaced->arguments()[0] == local, "child rewrite preserves named shape and hidden state");
 }
 void identity_across_frames() {
-    cspark::execution::PlanningHeapHost host;
-    cspark::execution::PlanningRoot<const NamedLambdaVariable> retained;
+    lemo::execution::PlanningHeapHost host;
+    lemo::execution::PlanningRoot<const NamedLambdaVariable> retained;
     NamedLambdaVariable::Identity expired_identity;
     size_t value_identity = 0, companion_identity = 0;
-    host.invoke([&](cspark::execution::PlanningOwnerAccess &access) {
+    host.invoke([&](lemo::execution::PlanningOwnerAccess &access) {
         auto variable = planning_node<NamedLambdaVariable>("retained", d::LogicalType::INTEGER, true);
         expired_identity = variable->value_identity();
         value_identity = access.identity_hash(expired_identity);
@@ -87,7 +87,7 @@ void identity_across_frames() {
         retained = access.export_root(variable);
     });
     host.collect();
-    host.invoke([&](cspark::execution::PlanningOwnerAccess &access) {
+    host.invoke([&](lemo::execution::PlanningOwnerAccess &access) {
         auto variable = access.borrow(retained);
         auto copied = planning_cast<const NamedLambdaVariable>(variable->clone());
         auto fresh = planning_cast<const NamedLambdaVariable>(variable->new_instance());
@@ -107,8 +107,8 @@ void identity_across_frames() {
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
-        host.invoke([](cspark::execution::PlanningOwnerAccess &) { run(); });
+        lemo::execution::PlanningHeapHost host;
+        host.invoke([](lemo::execution::PlanningOwnerAccess &) { run(); });
         host.close();
         identity_across_frames();
         std::cout << "Lambda planning contracts passed\n"; return 0; }

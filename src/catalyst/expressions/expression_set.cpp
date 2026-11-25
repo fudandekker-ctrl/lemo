@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/expression_set.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/expression_set.hpp"
+namespace lemo::catalyst {
 ExpressionSet ExpressionSet::from_stored(ExpressionSetStored stored) {
     auto access = execution::CurrentAccess::get(); return ExpressionSet(FrameLocal<ExpressionSetStored>::load(access, stored));
 }
@@ -81,4 +81,4 @@ bool ExpressionSet::operator==(const ExpressionSet &other) const {
 size_t ExpressionSet::hash_code() const {
     auto access = execution::CurrentAccess::get(); size_t hash = 0; for (const auto &e : state(access).fields_.get<0>()) hash += access.local(e)->hash_code(); return hash;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,6 +1,6 @@
 #include "detail.hpp"
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 using namespace transport_detail;
 std::string Endpoint::str() const { return host + ":" + std::to_string(port); }
@@ -15,4 +15,4 @@ Endpoint Endpoint::parse(const std::string &value) {
     return {host, static_cast<uint16_t>(port)};
 }
 
-} // namespace cspark
+} // namespace lemo

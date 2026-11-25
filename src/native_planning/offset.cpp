@@ -1,4 +1,4 @@
-#include "cspark/native_planning/offset.hpp"
+#include "lemo/native_planning/offset.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/common/vector/constant_vector.hpp>
@@ -21,7 +21,7 @@
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <mutex>
 #include <stdexcept>
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d = duckdb;
 constexpr const char *partition_function = "__cspark_task_partition_id_v1";

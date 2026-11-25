@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Spark 4.0.1 Utils resource helpers and dispatcher error exit.
-#include "cspark/rdd/utils.hpp"
-#include "cspark/rdd/rdd_base.hpp"
-#include "cspark/rdd/thread_interruption.hpp"
-#include "cspark/rdd/control_throwable.hpp"
+#include "lemo/rdd/utils.hpp"
+#include "lemo/rdd/rdd_base.hpp"
+#include "lemo/rdd/thread_interruption.hpp"
+#include "lemo/rdd/control_throwable.hpp"
 #include <iostream>
-#include "cspark/configuration/internal_config.hpp"
-#include "cspark/configuration/java_utils.hpp"
-namespace cspark::util {
+#include "lemo/configuration/internal_config.hpp"
+#include "lemo/configuration/java_utils.hpp"
+namespace lemo::util {
 void Utils::try_or_stop_spark_context(const std::shared_ptr<SparkContext> &context, const std::function<void()> &body) {
     try { body(); }
     catch (const control::ControlThrowable &) { throw; }

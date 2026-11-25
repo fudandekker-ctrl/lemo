@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of fixed Spark 4.0.1 SQLConf.scala:146-241.
-#include "cspark/sql/internal/sql_conf.hpp"
-#include "cspark/sql/internal/sql_conf_module.hpp"
-#include "cspark/sql/internal/read_only_sql_conf.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/sql/internal/sql_conf_module.hpp"
+#include "lemo/sql/internal/read_only_sql_conf.hpp"
 #include <exception>
-namespace cspark::sql::internal {
+namespace lemo::sql::internal {
 namespace {
 struct ScopeRuntime {
     std::mutex mutex;
@@ -59,7 +59,7 @@ std::optional<bool> SQLConf::testing_mode() {
 }
 SQLConf::Ptr SQLConf::get() {
     (void)SQLConfModule::get();
-    if (auto *task = cspark::TaskContext::get()) {
+    if (auto *task = lemo::TaskContext::get()) {
         if (existing_conf_) return existing_conf_;
         auto owned = task->weak_from_this().lock();
         if (!owned) throw UnsupportedSQLConfPath("active TaskContext requires shared ownership");
@@ -82,4 +82,4 @@ SQLConf::Ptr SQLConf::get() {
     }
     return (*getter)(); // Execute the actual session getter outside the publication lock.
 }
-} // namespace cspark::sql::internal
+} // namespace lemo::sql::internal

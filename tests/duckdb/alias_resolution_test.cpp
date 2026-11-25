@@ -1,22 +1,22 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/analysis/alias_resolution.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/expressions/runtime_replaceable.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/util/pretty_expression.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/analysis/alias_resolution.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/runtime_replaceable.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/util/pretty_expression.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class Function> void rejects(Function function) {
     try { function(); } catch (const std::exception &) { return; }
@@ -24,7 +24,7 @@ template<class Function> void rejects(Function function) {
 }
 // Schema-only fixture. It cannot generate rows or execute a kernel.
 class GeneratorFixture final : public Generator {
-    struct GCArgs{PreparedOrigin origin;bool ready;};friend struct cspark::catalyst::NodeFactory<GeneratorFixture>;
+    struct GCArgs{PreparedOrigin origin;bool ready;};friend struct lemo::catalyst::NodeFactory<GeneratorFixture>;
     static GCArgs prepare(PlanningOwnerAccess &,bool ready=true){return {capture_origin(),ready};}
 public:
     GeneratorFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Generator(access,std::move(args.origin)),ready_(args.ready){}
@@ -49,7 +49,7 @@ private:
 class RuntimeFixture final : public InheritAnalysisRules {
     using StoredParameters=std::vector<cppgc::Member<const Expression>>;
     struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<StoredParameters,bool> fields;};
-    friend struct cspark::catalyst::NodeFactory<RuntimeFixture>;
+    friend struct lemo::catalyst::NodeFactory<RuntimeFixture>;
     static GCArgs prepare(PlanningOwnerAccess &access,Children parameters,Ptr replacement,bool custom=false){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{std::move(replacement)}),{FieldCodec<Children>::store(access,parameters),custom}};}
 public:
     RuntimeFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:InheritAnalysisRules(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
@@ -83,8 +83,8 @@ protected:
 private:
     PlanningFields<StoredParameters,bool> fields_;
 };
-class AliasCount final:public cspark::execution::PlanningHeapObject{
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<AliasCount>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+class AliasCount final:public lemo::execution::PlanningHeapObject{
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<AliasCount>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:AliasCount(PlanningOwnerAccess &access,GCArgs &&)noexcept:PlanningHeapObject(access){}mutable int value=0;
 };
 Expression::Ptr resolve(Expression::Ptr child, UnresolvedAlias::AliasFunctionPtr function = {}) {
@@ -141,7 +141,7 @@ void run() {
     check(AliasResolution::resolve(pending_outer) == pending_outer, "outer wrapper deferred until inner generator resolves");
     d::DuckDB database(nullptr);
     d::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({attribute}));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({attribute}));
     auto cast = compiler.bind_cast(planning_node<Cast>(attribute, d::LogicalType::BIGINT));
     check(alias(cast, function)->name() == attribute->name() && generated == 0, "Cast NamedExpression name wins over custom callback");
     check(to_pretty_sql(cast) == "a b", "implicit casts omitted in naming");
@@ -194,6 +194,6 @@ void run() {
 }
 }
 int main() {
-    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{run();}); std::cout << "Alias resolution contracts passed\n"; return 0; }
+    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();}); std::cout << "Alias resolution contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

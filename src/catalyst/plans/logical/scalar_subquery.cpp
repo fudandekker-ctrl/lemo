@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+namespace lemo::catalyst {
 std::shared_ptr<const HintInfo> NativeQualification<std::shared_ptr<const HintInfo>>::prepare(std::shared_ptr<const HintInfo> hint) {
     return hint ? std::make_shared<const HintInfo>(*hint) : std::shared_ptr<const HintInfo>{};
 }
@@ -90,4 +90,4 @@ ScalarSubquery::JsonFields ScalarSubquery::json_fields() const {
     auto flag = [](const std::optional<bool> &value) { return value ? (*value ? "true" : "false") : "null"; };
     return {{"exprId", std::to_string(expr_id().id)}, {"mayHaveCountBug", flag(may_have_count_bug())}, {"needSingleJoin", flag(need_single_join())}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

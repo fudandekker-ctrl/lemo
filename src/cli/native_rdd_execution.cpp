@@ -1,39 +1,39 @@
-#include "cspark/cli/native_rdd_execution.hpp"
-#include "cspark/cli/native_aqe_observer.hpp"
-#include "cspark/cli/native_job_compilation.hpp"
-#include "cspark/execution/sql_execution_rdd.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/execution/local_table_scan_exec.hpp"
-#include "cspark/execution/range_exec.hpp"
-#include "cspark/execution/limit.hpp"
-#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/native_planning/aggregate_state_binding.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
-#include "cspark/catalyst/plans/join_types.hpp"
+#include "lemo/cli/native_rdd_execution.hpp"
+#include "lemo/cli/native_aqe_observer.hpp"
+#include "lemo/cli/native_job_compilation.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/local_table_scan_exec.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/native_planning/aggregate_state_binding.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/catalyst/plans/join_types.hpp"
 #include <functional>
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/spark_task/native_rdd_planning.hpp"
-#include "cspark/spark_task/native_window_rdd.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/hash_contract.hpp"
-#include "cspark/master/execution_regions.hpp"
-#include "cspark/master/planning.hpp"
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
-#include "cspark/sql/internal/sql_conf.hpp"
-#include "cspark/plan/source_inputs.hpp"
-#include "cspark/plan/capacity.hpp"
-#include "cspark/rdd/dependency.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/spark_task/native_rdd_planning.hpp"
+#include "lemo/spark_task/native_window_rdd.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/hash_contract.hpp"
+#include "lemo/master/execution_regions.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/plan/source_inputs.hpp"
+#include "lemo/plan/capacity.hpp"
+#include "lemo/rdd/dependency.hpp"
 #include <algorithm>
 #include <set>
 #include <typeinfo>
 #include <unordered_map>
 #include <unordered_set>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace p = physical;
 namespace pc = p::compilation;
@@ -564,7 +564,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-SHJ/Sort/Partial-Final parent");
     one_to_one(sql, root->native_core());
     require(!root->region()->output().empty(), "native RDD EP does not expose a zero-column public result");
-    const auto conf=::cspark::sql::internal::SQLConf::get();
+    const auto conf=::lemo::sql::internal::SQLConf::get();
     AdaptiveShuffleReadPolicy read_policy;
     read_policy.enabled=conf->adaptive_execution_enabled();
     read_policy.coalesce=conf->coalesce_shuffle_partitions_enabled();
@@ -600,7 +600,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     // actually consumes coalescing policy; unrelated source plans remain legal.
     if(eligible_shuffle && read_policy.enabled && read_policy.coalesce &&
             conf->contains("spark.sql.adaptive.coalescePartitions.minPartitionNum"))
-        throw ::cspark::sql::internal::UnsupportedSQLConfPath("native AQE explicit coalesced minimum partition count is not yet qualified");
+        throw ::lemo::sql::internal::UnsupportedSQLConfPath("native AQE explicit coalesced minimum partition count is not yet qualified");
     const auto lineage = regions(root);
     // Only a selected grouped Final's actual Hash input chain receives the
     // additional value-identity proof. Ordinary Sort/reader compilation keeps
@@ -1793,4 +1793,4 @@ bool NativeResultPlanBinding::matches(execution::PlanningOwnerAccess &access,
     return validation_ && plan && query.validation == validation_ &&
         access.matches_identity(plan_, plan) && execution_plan_matches_validation(query, validation_);
 }
-} // namespace cspark
+} // namespace lemo

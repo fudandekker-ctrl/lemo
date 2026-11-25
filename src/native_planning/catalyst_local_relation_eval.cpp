@@ -1,10 +1,10 @@
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <algorithm>
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 namespace c = catalyst;
 namespace {
@@ -86,4 +86,4 @@ execution::PlanningBorrow<const c::LocalRelationData> NativeLocalRelationEvaluat
     }, static_cast<d::idx_t>(std::max<int32_t>(0, limit)));
     return snapshot(connection(), types(local.output()), output);
 }
-} // namespace cspark
+} // namespace lemo

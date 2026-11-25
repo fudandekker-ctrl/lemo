@@ -15,18 +15,18 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_union.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/higher_order_functions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/resolve_union.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/common/string_util.hpp>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 namespace d = duckdb;
 bool array_type(const d::LogicalType &type) { return type.id() == d::LogicalTypeId::LIST || type.id() == d::LogicalTypeId::ARRAY; }
@@ -171,4 +171,4 @@ LogicalPlan::Ptr ResolveUnion::apply(const Ptr &plan) const {
             return result;
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

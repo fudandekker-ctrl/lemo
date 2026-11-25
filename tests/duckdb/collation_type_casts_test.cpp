@@ -15,31 +15,31 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/native_planning/catalyst_collation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
-#include "cspark/catalyst/analysis/resolve_window_frame.hpp"
-#include "cspark/catalyst/analysis/resolve_window_order.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/star.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/sort_order.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/catalyst/analysis/resolve_window_frame.hpp"
+#include "lemo/catalyst/analysis/resolve_window_order.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/star.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/sort_order.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <iostream>
 #include "../planning_fixture.hpp"
 namespace {
-namespace c=cspark::catalyst;
+namespace c=lemo::catalyst;
 namespace d=duckdb;
 using Expr=c::Expression::Ptr;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool value,const char *message) { if(!value)throw std::runtime_error(message); }
 template<class F> std::string failure(F action) {
     try { action(); } catch(const std::exception &error) { return error.what(); }
@@ -63,7 +63,7 @@ void equal_values(const std::vector<d::Value> &actual,const std::vector<d::Value
 }
 std::vector<d::Value> compiled(d::Connection &connection,const Expr &expression,
         const c::LogicalPlan::Attributes &input,const std::string &sql) {
-    auto bound=cspark::CatalystExpressionCompiler(connection,c::AttributeSeq(input)).compile(expression);
+    auto bound=lemo::CatalystExpressionCompiler(connection,c::AttributeSeq(input)).compile(expression);
     auto result=connection.Query(sql);if(result->HasError())throw std::runtime_error(result->GetError());
     check(result->GetTypes().size()==input.size(),"native comparison input width");
     for(size_t i=0;i<input.size();++i)check(result->GetTypes()[i].EqualsIncludingCollation(input[i]->data_type()),"native comparison input collation");
@@ -78,8 +78,8 @@ std::vector<d::Value> compiled(d::Connection &connection,const Expr &expression,
     return values;
 }
 struct Inputs {
-    cspark::execution::PlanningBorrow<const c::AttributeReference> left,right;
-    cspark::execution::PlanningBorrow<const c::LocalRelation> relation;
+    lemo::execution::PlanningBorrow<const c::AttributeReference> left,right;
+    lemo::execution::PlanningBorrow<const c::LocalRelation> relation;
     explicit Inputs(d::LogicalType type) {
         left=planning_node<c::AttributeReference>("l",type,true);
         right=planning_node<c::AttributeReference>("r",type,true);
@@ -87,7 +87,7 @@ struct Inputs {
     }
     c::LogicalPlan::Attributes attributes() const { return {left,right}; }
 };
-cspark::execution::PlanningBorrow<const c::BinaryComparison> comparison(const Inputs &input,int operation) {
+lemo::execution::PlanningBorrow<const c::BinaryComparison> comparison(const Inputs &input,int operation) {
     switch(operation) {
     case 0:return planning_node<c::EqualTo>(input.left,input.right);
     case 1:return planning_node<c::EqualNullSafe>(input.left,input.right);
@@ -102,11 +102,11 @@ std::string rows(const std::string &collation) {
     return "SELECT l"+suffix+" l,r"+suffix+" r FROM (VALUES ('AA','aa'),('a','b'),('same','same'),"
         "(NULL::VARCHAR,'x'),('x',NULL::VARCHAR),(NULL::VARCHAR,NULL::VARCHAR))v(l,r)";
 }
-void actual_string_collations(cspark::NativePlanningConnection lease) {
+void actual_string_collations(lemo::NativePlanningConnection lease) {
     auto &connection=*lease.get();
-    auto access=cspark::execution::CurrentAccess::get();
+    auto access=lemo::execution::CurrentAccess::get();
     const std::vector<std::string> operations{"=","IS NOT DISTINCT FROM","<","<=",">",">="};
-    auto provider=cspark::make_native_collation_type_coercion(access,lease);
+    auto provider=lemo::make_native_collation_type_coercion(access,lease);
     auto rule=planning_node<c::CollationTypeCasts>(provider);
     for(const auto &default_collation:{"","nocase"}) {
         command(connection,"SET default_collation='"+std::string(default_collation)+"'");
@@ -135,10 +135,10 @@ void actual_string_collations(cspark::NativePlanningConnection lease) {
     }
     command(connection,"SET default_collation=''");
 }
-void syntax_and_rejections(cspark::NativePlanningConnection lease) {
+void syntax_and_rejections(lemo::NativePlanningConnection lease) {
     auto &connection=*lease.get();
-    auto access=cspark::execution::CurrentAccess::get();
-    auto provider=cspark::make_native_collation_type_coercion(access,lease);
+    auto access=lemo::execution::CurrentAccess::get();
+    auto provider=lemo::make_native_collation_type_coercion(access,lease);
     auto unresolved=planning_node<c::UnresolvedAttribute>(std::vector<std::string>{"field"});
     auto literal=planning_node<c::Literal>(d::Value("text"));
     auto alias=planning_node<c::Alias>(literal,"field");
@@ -149,13 +149,13 @@ void syntax_and_rejections(cspark::NativePlanningConnection lease) {
     check(!unresolved->resolved() && !unresolved_alias->resolved() && !star->resolved(),"syntax pass does not grant resolved status");
     check(provider(literal)==literal && provider(alias)==alias,"collation-neutral typed leaves retain identity");
     auto unbound_order=planning_node<c::SortOrder>(literal,c::SortDirection::ascending());
-    const auto order=cspark::CatalystExpressionCompiler(connection,c::AttributeSeq({})).bind_order(unbound_order);
+    const auto order=lemo::CatalystExpressionCompiler(connection,c::AttributeSeq({})).bind_order(unbound_order);
     check(provider(order)==order && order->binding_matches_input(),
         "CollationTypeCasts preserves the original bound SortOrder wrapper and capability facts");
     check(failure([&]{provider(unbound_order);}).find("SortOrder")!=std::string::npos,
         "SortOrder passthrough must not manufacture missing native ordering capability");
     auto argument=planning_node<c::AttributeReference>("value",d::LogicalType::INTEGER);
-    const auto count=cspark::bind_native_count(connection,argument);
+    const auto count=lemo::bind_native_count(connection,argument);
     const auto aggregate=count->to_aggregate_expression();
     check(provider(count)==count && provider(aggregate)==aggregate,
         "collation prepass preserves qualified native aggregate definitions and original wrappers");
@@ -170,16 +170,16 @@ void syntax_and_rejections(cspark::NativePlanningConnection lease) {
     check(failure([&] { provider(planning_node<c::Cast>(literal,d::LogicalType::INTEGER)); }).find("expression Cast")!=std::string::npos,"unsupported expression family is not treated as identity");
     check(failure([&] { provider(planning_node<c::EqualTo>(literal,planning_node<c::Literal>(d::Value::INTEGER(1)))); }).find("heterogeneous")!=std::string::npos,"heterogeneous comparison requires explicit coercion");
     check(failure([&] { provider({}); }).find("null native collation")!=std::string::npos,"null semantic input rejected");
-    Inputs invalid(d::LogicalType::VARCHAR_COLLATION("cspark_missing_collation"));
+    Inputs invalid(d::LogicalType::VARCHAR_COLLATION("lemo_missing_collation"));
     const auto native_error=failure([&] { provider(comparison(invalid,0)); });
-    const auto sql_error=failure([&] { sql_values(connection,"SELECT l=r FROM ("+rows("cspark_missing_collation")+")v"); });
-    check(native_error.find("cspark_missing_collation")!=std::string::npos && sql_error.find("cspark_missing_collation")!=std::string::npos,
+    const auto sql_error=failure([&] { sql_values(connection,"SELECT l=r FROM ("+rows("lemo_missing_collation")+")v"); });
+    check(native_error.find("lemo_missing_collation")!=std::string::npos && sql_error.find("lemo_missing_collation")!=std::string::npos,
         "actual native invalid-collation errors escape and agree with independent SQL refusal");
 }
 class PretendRankingDefinition final : public c::NativeRankingWindowDefinition {
     using Fields=c::PlanningFields<c::QualifiedNative<d::LogicalType>>;
     struct GCArgs { Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<PretendRankingDefinition>;
+    friend struct lemo::catalyst::NodeFactory<PretendRankingDefinition>;
     static GCArgs prepare(Access &) { return {Fields(std::make_tuple(c::qualify_native(d::LogicalType(d::LogicalType::BIGINT))))}; }
 public:
     PretendRankingDefinition(Access &access,GCArgs &&args) noexcept : NativeRankingWindowDefinition(access),fields_(std::move(args.fields)) {}
@@ -193,14 +193,14 @@ public:
 private:
     Fields fields_;
 };
-void window_syntax_and_native_definition(cspark::NativePlanningConnection lease) {
+void window_syntax_and_native_definition(lemo::NativePlanningConnection lease) {
     auto &connection=*lease.get();
-    auto access=cspark::execution::CurrentAccess::get();
-    auto provider=cspark::make_native_collation_type_coercion(access,lease);
+    auto access=lemo::execution::CurrentAccess::get();
+    auto provider=lemo::make_native_collation_type_coercion(access,lease);
     auto rule=planning_node<c::CollationTypeCasts>(provider);
     auto key=planning_node<c::AttributeReference>("key",d::LogicalType::BIGINT,true);
     auto input=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{key});
-    auto order=cspark::CatalystExpressionCompiler(connection,c::AttributeSeq({key})).bind_order(
+    auto order=lemo::CatalystExpressionCompiler(connection,c::AttributeSeq({key})).bind_order(
         planning_node<c::SortOrder>(key,c::SortDirection::ascending(),c::NullOrdering::nulls_first()));
     const auto raw_frame=planning_node<c::UnspecifiedFrame>();
     const auto raw_spec=planning_node<c::WindowSpecDefinition>(c::Expression::Children{},c::SortOrder::Ordering{order},raw_frame);
@@ -212,11 +212,11 @@ void window_syntax_and_native_definition(cspark::NativePlanningConnection lease)
             planning_node<c::CurrentRow>(),planning_node<c::UnboundedFollowing>()})
         check(provider(boundary)==boundary,"special Window boundaries are non-scalar unchanged syntax");
     for(int kind=0;kind<3;++kind) {
-        cspark::execution::PlanningBorrow<const c::RankingWindowFunction> function;
+        lemo::execution::PlanningBorrow<const c::RankingWindowFunction> function;
         if(kind==0)function=planning_node<c::RowNumber>();
         else if(kind==1)function=planning_node<c::Rank>();
         else function=planning_node<c::DenseRank>();
-        function=cspark::bind_native_ranking_window(connection,function);
+        function=lemo::bind_native_ranking_window(connection,function);
         check(provider(function)==function,"native ranking collation authentication must preserve the actual function");
         auto expression=planning_node<c::WindowExpression>(function,raw_spec);
         auto alias=planning_node<c::Alias>(expression,"ranking");
@@ -240,7 +240,7 @@ void window_syntax_and_native_definition(cspark::NativePlanningConnection lease)
             "post-resolution collation did not preserve complete actual native Window syntax");
         if(kind)check(actual_function->children().size()==1 && actual_function->children()[0]->fast_equals(*key),
             "original ResolveWindowOrder must retain actual internal Rank ordering through collation");
-        (void)cspark::compile_native_ranking_window_expression(connection,*actual,c::AttributeSeq({key}));
+        (void)lemo::compile_native_ranking_window_expression(connection,*actual,c::AttributeSeq({key}));
         check(after_alias->expr_id()==alias->expr_id() && actual->data_type()==d::LogicalType::BIGINT &&
             planning_cast<const c::UnspecifiedFrame>(expression->window_spec()->frame_specification()),
             "collation/granted analysis must not mutate original input or native ranking return type");
@@ -274,12 +274,12 @@ void window_syntax_and_native_definition(cspark::NativePlanningConnection lease)
     check(partial && *partial==fake_window && !fake_window->resolved(),
         "collation rule must preserve the original unresolved-parent short circuit");
 }
-void owned_binding_after_query_connection(cspark::execution::PlanningHeapHost &host,d::DuckDB &database) {
-    cspark::execution::PlanningRoot<const c::BinaryComparison> bound;
+void owned_binding_after_query_connection(lemo::execution::PlanningHeapHost &host,d::DuckDB &database) {
+    lemo::execution::PlanningRoot<const c::BinaryComparison> bound;
     host.invoke([&](Access &access) {
         Inputs input(d::LogicalType::VARCHAR_COLLATION("nocase"));
-        auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
-        auto provider=cspark::make_native_collation_type_coercion(access,lease);
+        auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto provider=lemo::make_native_collation_type_coercion(access,lease);
         bound=access.export_root(planning_cast<const c::BinaryComparison>(provider(comparison(input,0))));
     });
     // Collect the provider and its controlled query Connection attachment after
@@ -298,9 +298,9 @@ void owned_binding_after_query_connection(cspark::execution::PlanningHeapHost &h
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);cspark::execution::PlanningHeapHost host;
+    try { d::DuckDB database(nullptr);lemo::execution::PlanningHeapHost host;
         host.invoke([&](Access &) {
-            auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+            auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
             actual_string_collations(lease);syntax_and_rejections(lease);window_syntax_and_native_definition(lease);
         });
         owned_binding_after_query_connection(host,database);host.close(); }

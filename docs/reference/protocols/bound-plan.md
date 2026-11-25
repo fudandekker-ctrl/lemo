@@ -10,7 +10,7 @@
 | SourceBinding | 来源名称、Schema、可选固定 SourceSnapshot | 可执行查询、物理文件清单、优化或调度决策 |
 | StatementPlan | 一个 NativeQuery 及单个可选 SourceBinding INSERT 目标 | 嵌套 INSERT、PG 本地执行授权 |
 
-实现入口为 [NativeQuery](../../../include/cspark/plan/native_query.hpp)、[来源绑定](../../../include/cspark/plan/source_binding.hpp)和 [Statement](../../../include/cspark/plan/statement.hpp)。权限和来源刷新由 [frontend–master](frontend-master.md)合同维护。
+实现入口为 [NativeQuery](../../../include/lemo/plan/native_query.hpp)、[来源绑定](../../../include/lemo/plan/source_binding.hpp)和 [Statement](../../../include/lemo/plan/statement.hpp)。权限和来源刷新由 [frontend–master](frontend-master.md)合同维护。
 
 ## 查询编码
 
@@ -20,7 +20,7 @@ NativeQuery 使用 `CSPARK_NATIVE_QUERY VERSION "PAYLOAD"`，准入版本为查�
 
 版本准入使用载荷的 `native_query_version` 和内层 composition 版本。原生片段及分析请求/结果分别校验其版本。分析模板由 `native_analysis_only` 隔离，不能进入执行编码、Statement 或编译入口。
 
-文本读写上限 4 MiB；RPC 与 PG C ABI 使用更窄的 512 KiB 预算。native 版本、内层版本、结果 Schema 和作用域必须相互一致；分析模板不能作为执行查询。旧 `CSPARK_BOUND_PLAN`、native v1 的历史包装以及分析 magic 均不能通过生产查询解码入口。
+文本读写上限 4 MiB；RPC 与 PG C ABI 使用更窄的 512 KiB 预算。native 版本、内层版本、结果 Schema 和作用域必须相互一致；分析模板不能作为执行查询。旧 `LEMO_BOUND_PLAN`、native v1 的历史包装以及分析 magic 均不能通过生产查询解码入口。
 
 网络 `NativeQuery` 消息仅包含独立 native payload，不保留旧图/线性字段，也不能混入 SourceBinding。内部协议要求匹配构建的 frontend/master，不提供旧查询消息与新消息混用的滚动兼容保证。
 

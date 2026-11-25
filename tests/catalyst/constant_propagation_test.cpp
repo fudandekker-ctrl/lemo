@@ -1,21 +1,21 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/constant_propagation.hpp"
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/constant_propagation.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 
 // Expected structure follows Spark 4.0.1 ConstantPropagationSuite, independently
 // of the later ConstantFolding / BooleanSimplification effects.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Expr = Expression::Ptr;
 using LP = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -27,9 +27,9 @@ template<class F> void rejects(F action, const char *fragment) {
 }
 template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
-ConstantEvaluator evaluator(const cspark::NativePlanningConnection &connection,LogicalPlan::Attributes attrs){
-    auto access=CurrentAccess::get();using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,LogicalPlan::Attributes>;
-    return ConstantEvaluator::make(access,Captures(qualify_native(connection),std::move(attrs)),[](PlanningOwnerAccess &,const Captures &captures,const Expr &e){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq(std::get<1>(captures))).evaluate_for_folding(e);});
+ConstantEvaluator evaluator(const lemo::NativePlanningConnection &connection,LogicalPlan::Attributes attrs){
+    auto access=CurrentAccess::get();using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,LogicalPlan::Attributes>;
+    return ConstantEvaluator::make(access,Captures(qualify_native(connection),std::move(attrs)),[](PlanningOwnerAccess &,const Captures &captures,const Expr &e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq(std::get<1>(captures))).evaluate_for_folding(e);});
 }
 Expr num(int value) { return make<Literal>(duckdb::Value::INTEGER(value)); }
 Expr both(Expr a, Expr b) { return make<And>(a,b); }
@@ -38,14 +38,14 @@ Expr negate(Expr a) { return make<Not>(a); }
 Expr condition(const LP &plan) { return cast<const Filter>(plan)->condition(); }
 struct Fixture {
     duckdb::DuckDB database{nullptr};
-    cspark::NativePlanningConnection lease;
+    lemo::NativePlanningConnection lease;
     duckdb::Connection &connection;
     AttributePtr a = make<AttributeReference>("a",duckdb::LogicalType::INTEGER);
     AttributePtr b = make<AttributeReference>("b",duckdb::LogicalType::INTEGER);
     AttributePtr d = make<AttributeReference>("d",duckdb::LogicalType::INTEGER,false);
-    cspark::CatalystExpressionCompiler compiler{connection,AttributeSeq({a,b,d})};
+    lemo::CatalystExpressionCompiler compiler{connection,AttributeSeq({a,b,d})};
     LP leaf = make<LocalRelation>(LogicalPlan::Attributes{a,b,d});
-    explicit Fixture(duckdb::DuckDB *retained_database=nullptr):lease(cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(retained_database?*retained_database:database))),connection(*lease.get()){}
+    explicit Fixture(duckdb::DuckDB *retained_database=nullptr):lease(lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(retained_database?*retained_database:database))),connection(*lease.get()){}
     Expr eq(Expr l, Expr r, bool safe=false) {
         return compiler.bind_comparison(safe ? PlanningBorrow<const BinaryComparison>(make<EqualNullSafe>(l,r)) :
             PlanningBorrow<const BinaryComparison>(make<EqualTo>(l,r)));
@@ -56,7 +56,7 @@ struct Fixture {
         // Bind a generic two-slot native kernel once. Independent expected
         // trees then retain exactly the same definition as immutable rewrites;
         // rebinding literal-specialized kernels would compare different facts.
-        if (!add_template) add_template=cspark::bind_native_binary_arithmetic(connection,make<Add>(a,b,EvalMode::Ansi));
+        if (!add_template) add_template=lemo::bind_native_binary_arithmetic(connection,make<Add>(a,b,EvalMode::Ansi));
         return add_template->with_new_children({l,r});
     }
     LP filter(Expr e) { return make<Filter>(e,leaf); }
@@ -153,7 +153,7 @@ auto combinations_and_native(duckdb::DuckDB &database) {
     auto input=f.filter(both(f.eq(f.a,f.add(f.b,num(1))),f.eq(f.b,num(10))));
     auto expected=both(f.eq(f.a,num(11)),f.eq(f.b,num(10)));
     check(condition(executor->execute(input))->fast_equals(*expected),"source FixedPoint + ConstantFolding + BooleanSimplification");
-    auto specialized=cspark::bind_native_binary_arithmetic(f.connection,make<Add>(f.b,num(1),EvalMode::Ansi));
+    auto specialized=lemo::bind_native_binary_arithmetic(f.connection,make<Add>(f.b,num(1),EvalMode::Ansi));
     auto specialized_input=f.filter(both(f.eq(f.a,specialized),f.eq(f.b,num(10))));
     auto specialized_output=condition(make<ConstantPropagation>()->apply(specialized_input));
     auto rewritten_add=cast<const BinaryArithmetic>(specialized_output->children()[0]->children()[1]);
@@ -217,7 +217,7 @@ auto combinations_and_native(duckdb::DuckDB &database) {
     OptimizerSettings settings;
     auto simple=f.filter(both(f.eq(f.a,num(1)),f.gt(f.b,f.a)));
     {
-        using Conf = cspark::sql::internal::SQLConf;
+        using Conf = lemo::sql::internal::SQLConf;
         auto excluded_conf = Conf::get()->clone();
         excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.ConstantPropagation");
         Conf::with_existing_conf(excluded_conf, [&] {
@@ -238,7 +238,7 @@ auto combinations_and_native(duckdb::DuckDB &database) {
     return executor;
 }
 }
-int main() { cspark::test::initialize_planner_conf();
-    try { duckdb::DuckDB database(nullptr);cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){source_structure();return combinations_and_native(database);});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto plan=make<Filter>(make<And>(Literal::true_literal(),Literal::false_literal()),make<OneRowRelation>());auto output=access.borrow(root)->execute(plan);check(condition(output)->fast_equals(*Literal::false_literal()),"Root retains actual executor and native closure captures across frames");}); std::cout<<"constant propagation contracts passed\n"; return 0; }
+int main() { lemo::test::initialize_planner_conf();
+    try { duckdb::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){source_structure();return combinations_and_native(database);});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto plan=make<Filter>(make<And>(Literal::true_literal(),Literal::false_literal()),make<OneRowRelation>());auto output=access.borrow(root)->execute(plan);check(condition(output)->fast_equals(*Literal::false_literal()),"Root retains actual executor and native closure captures across frames");}); std::cout<<"constant propagation contracts passed\n"; return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n'; return 1; }
 }

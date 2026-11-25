@@ -15,29 +15,29 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/native_preparations.hpp"
-#include "cspark/execution/range_exec.hpp"
-#include "cspark/execution/query_execution.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/spark_strategies.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/execution/limit.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/execution/joins/sort_merge_join_exec.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <iostream>
 #include "managed_physical_fixture.hpp"
 
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 namespace d = duckdb;
-using cspark::test::physical::make;
-using cspark::test::physical::cast;
+using lemo::test::physical::make;
+using lemo::test::physical::cast;
 using PP = e::SparkPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class Function> void rejects(Function function, const std::string &expected) {
@@ -288,7 +288,7 @@ void capability_failures() {
 }
 int main() {
     try {
-        cspark::test::physical::owner_run([] {
+        lemo::test::physical::owner_run([] {
             source_order_and_required_preparation();
             join_and_limit_requirements();
             capability_failures();

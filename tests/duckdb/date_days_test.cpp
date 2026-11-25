@@ -1,13 +1,13 @@
-#include "cspark/catalyst/analysis/resolve_binary_arithmetic.hpp"
-#include "cspark/catalyst/analysis/binary_arithmetic_with_datetime_resolver.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/expressions/datetime_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/analysis/resolve_binary_arithmetic.hpp"
+#include "lemo/catalyst/analysis/binary_arithmetic_with_datetime_resolver.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb.hpp>
 #include <duckdb/common/types/date.hpp>
 #include <duckdb/execution/expression_executor.hpp>
@@ -15,11 +15,11 @@
 #include <iostream>
 #include "../planning_fixture.hpp"
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using E = Expression::Ptr;
 using P = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -89,7 +89,7 @@ void descriptions_and_resolution() {
 void native_values() {
     d::DuckDB database(nullptr);
     d::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
     for (const auto &days : {d::Value::TINYINT(1), d::Value::SMALLINT(1), d::Value::INTEGER(1),
          d::Value::INTEGER(-365), d::Value::INTEGER(32768), d::Value::INTEGER(-32769)}) {
         const auto text = days.ToString();
@@ -122,15 +122,15 @@ void new_instance_rows() {
         d::DuckDB old_database(nullptr);
         d::Connection old_connection(old_database);
         description = value(planning_node<ResolveBinaryArithmetic>()->apply(project(planning_node<Add>(date("2016-02-28"), number(1)))));
-        cspark::CatalystExpressionCompiler(old_connection, AttributeSeq({})).compile(description);
+        lemo::CatalystExpressionCompiler(old_connection, AttributeSeq({})).compile(description);
     }
     d::DuckDB database(nullptr);
     d::Connection connection(database);
-    check(same(cspark::CatalystExpressionCompiler(connection, AttributeSeq({})).evaluate_constant(description), oracle(connection, "SELECT DATE '2016-02-29'")), "permanent date description binds in a new native instance");
+    check(same(lemo::CatalystExpressionCompiler(connection, AttributeSeq({})).evaluate_constant(description), oracle(connection, "SELECT DATE '2016-02-29'")), "permanent date description binds in a new native instance");
     auto a = planning_node<AttributeReference>("d", d::LogicalType::DATE);
     auto b = planning_node<AttributeReference>("n", d::LogicalType::INTEGER);
     auto result = value(planning_node<ResolveBinaryArithmetic>()->apply(project(planning_node<Add>(a, b))));
-    auto native = cspark::CatalystExpressionCompiler(connection, AttributeSeq({a, b})).compile(result);
+    auto native = lemo::CatalystExpressionCompiler(connection, AttributeSeq({a, b})).compile(result);
     d::DataChunk input;
     input.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::DATE, d::LogicalType::INTEGER});
     input.SetChildCardinality(4);
@@ -150,7 +150,7 @@ void new_instance_rows() {
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;host.invoke([](Access &) { descriptions_and_resolution(); native_values(); new_instance_rows(); });host.close();
+        lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { descriptions_and_resolution(); native_values(); new_instance_rows(); });host.close();
         std::cout << "date day resolution and native execution contracts passed\n";
         return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

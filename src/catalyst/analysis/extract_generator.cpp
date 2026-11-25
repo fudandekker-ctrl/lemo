@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/extract_generator.hpp"
-#include "cspark/catalyst/analysis/resolve_generate.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/analysis/star.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/extract_generator.hpp"
+#include "lemo/catalyst/analysis/resolve_generate.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/analysis/star.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 namespace {
 Expression::Ptr trim_alias(const LogicalPlan::Named &expression) {
     if (const auto alias = CurrentAccess::get().cast<const UnresolvedAlias>(expression)) return alias->child();
@@ -155,4 +155,4 @@ LogicalPlan::Ptr ExtractGenerator::apply(const Ptr &plan) const {
             return {};
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

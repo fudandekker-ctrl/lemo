@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
-#include "cspark/catalyst/util/schema_utils.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
+#include "lemo/catalyst/util/schema_utils.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr RemoveNoopOperators::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null RemoveNoopOperators plan");
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
@@ -41,4 +41,4 @@ LogicalPlan::Ptr RemoveNoopOperators::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/session_catalog.hpp"
-#include "cspark/catalyst/analysis/function_registry.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/catalog/session_catalog.hpp"
+#include "lemo/catalyst/analysis/function_registry.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+namespace lemo::catalyst {
 namespace {
 std::string lower_operator_name(std::string name) {
     for (auto &c : name) {
@@ -79,4 +79,4 @@ PlanningBorrow<const ExpressionInfo> SessionCatalog::lookup_builtin_or_temp_func
 PlanningBorrow<const ExpressionInfo> SessionCatalog::lookup_builtin_or_temp_table_function(const std::string &) const {
     throw UnsupportedAnalysisPath("SessionCatalog TableFunctionRegistry metadata lookup");
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

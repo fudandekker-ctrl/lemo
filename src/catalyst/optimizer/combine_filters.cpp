@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/combine_filters.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/combine_filters.hpp"
+namespace lemo::catalyst {
 std::optional<LogicalPlan::Ptr> CombineFilters::apply_locally(const Ptr &node) const {
     const auto *outer=dynamic_cast<const Filter *>([&] { const auto planning_checked_borrow = node; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
     if (!outer) return {};
@@ -51,4 +51,4 @@ LogicalPlan::Ptr CombineFilters::apply(const Ptr &plan) const {
     return plan->transform_with_pruning([](const TreePatternBits &bits) {return bits.contains_pattern(TreePattern::FILTER);},
         rule_id(),[&](const Ptr &node) {return apply_locally(node);});
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

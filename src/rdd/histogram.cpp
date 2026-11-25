@@ -4,9 +4,9 @@
  * Licensed under the Apache License, Version 2.0.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-#include "cspark/rdd/histogram.hpp"
+#include "lemo/rdd/histogram.hpp"
 #include <stdexcept>
-namespace cspark::metrics {
+namespace lemo::metrics {
 Histogram::Histogram(std::shared_ptr<Reservoir> reservoir) : reservoir_(std::move(reservoir)) {
     if (!reservoir_) throw std::invalid_argument("null Histogram Reservoir");
 }

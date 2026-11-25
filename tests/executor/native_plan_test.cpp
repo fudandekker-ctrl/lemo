@@ -1,5 +1,5 @@
-#include "cspark/executor/executor.hpp"
-#include "cspark/executor/native_plan.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/executor/native_plan.hpp"
 #include "duckdb/main/relation.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/bound_statement.hpp"
@@ -41,40 +41,40 @@ public:
     void ResolveTypes() override { types = {duckdb::LogicalType::BIGINT}; }
 };
 
-void native_error_contract(cspark::DuckDBExecutor &executor) {
+void native_error_contract(lemo::DuckDBExecutor &executor) {
     const std::string message = "native prepare diagnostic";
     const duckdb::ConversionException original(message);
     bool failed = false;
     try {
-        executor.query(cspark::DuckDBPlan{[&](duckdb::Connection &) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
+        executor.query(lemo::DuckDBPlan{[&](duckdb::Connection &) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
             throw original;
         }});
-    } catch (const cspark::DuckDBQueryError &error) {
-        failed = error.phase() == cspark::DuckDBQueryPhase::Prepare &&
+    } catch (const lemo::DuckDBQueryError &error) {
+        failed = error.phase() == lemo::DuckDBQueryPhase::Prepare &&
             error.type() == DUCKDB_ERROR_CONVERSION && error.what() == std::string(original.what());
     }
     require(failed && executor.query("SELECT 42").rows == 1, "native Prepare lost error type/message or connection");
     failed = false;
     try {
-        executor.query(cspark::DuckDBPlan{[](duckdb::Connection &) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
+        executor.query(lemo::DuckDBPlan{[](duckdb::Connection &) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
             return duckdb::make_uniq<FailingPhysicalPlan>();
         }});
-    } catch (const cspark::DuckDBQueryError &error) {
-        failed = error.phase() == cspark::DuckDBQueryPhase::Pending && error.type() == DUCKDB_ERROR_IO &&
+    } catch (const lemo::DuckDBQueryError &error) {
+        failed = error.phase() == lemo::DuckDBQueryPhase::Pending && error.type() == DUCKDB_ERROR_IO &&
             std::string(error.what()).find("native pending diagnostic") != std::string::npos;
     }
     require(failed && executor.query("SELECT 42").rows == 1, "native Pending lost error type/message or connection");
     bool cancelled = false;
     try {
-        executor.query(cspark::DuckDBPlan{[&](duckdb::Connection &) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
+        executor.query(lemo::DuckDBPlan{[&](duckdb::Connection &) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
             executor.request_cancel();
             throw original;
         }});
-    } catch (const cspark::Cancelled &) { cancelled = true; }
+    } catch (const lemo::Cancelled &) { cancelled = true; }
     require(cancelled && executor.query("SELECT 42").rows == 1, "native typed error overrode cancellation");
 }
 
-cspark::DuckDBPlan scan(const std::string &path, int64_t threshold, bool aggregate = false) {
+lemo::DuckDBPlan scan(const std::string &path, int64_t threshold, bool aggregate = false) {
     return {[=](duckdb::Connection &connection) {
         using namespace duckdb;
         // TableFunction binds scan metadata with the connection's transaction
@@ -116,12 +116,12 @@ cspark::DuckDBPlan scan(const std::string &path, int64_t threshold, bool aggrega
         return root;
     }};
 }
-cspark::DuckDBPlan window_root(const std::string &path) {
+lemo::DuckDBPlan window_root(const std::string &path) {
     return {[=](duckdb::Connection &connection) {
         using namespace duckdb;
         unique_ptr<LogicalOperator> root;
         auto statements = connection.ExtractStatements("SELECT k, avg(k) OVER (PARTITION BY k % 3) FROM read_parquet(" +
-            cspark::sql_string(path) + ")");
+            lemo::sql_string(path) + ")");
         connection.context->RunFunctionInTransaction([&] {
             auto binder = Binder::CreateBinder(*connection.context);
             auto bound = binder->Bind(*statements.front());
@@ -138,7 +138,7 @@ cspark::DuckDBPlan window_root(const std::string &path) {
 }
 // shape: balanced, right-deep, left-deep. The projection above the Union also
 // checks that the externally referenced table binding is preserved.
-cspark::DuckDBPlan union_plan(std::vector<std::string> paths, unsigned shape, bool distinct_right = false,
+lemo::DuckDBPlan union_plan(std::vector<std::string> paths, unsigned shape, bool distinct_right = false,
                              bool enormous_tail = false, bool failing_tail = false, bool ordered = false) {
     return {[=](duckdb::Connection &connection) {
         using namespace duckdb;
@@ -176,9 +176,9 @@ cspark::DuckDBPlan union_plan(std::vector<std::string> paths, unsigned shape, bo
     }};
 }
 void streaming_union_contract(const std::filesystem::path &directory) {
-    auto instance = std::make_shared<cspark::DuckDBInstance>((directory/"union-spill").string(),cspark::ExecutorResources{});
-    cspark::DuckDBExecutor executor(instance), observer(instance);
-    const auto preserves_order = [](cspark::DuckDBExecutor &query) {
+    auto instance = std::make_shared<lemo::DuckDBInstance>((directory/"union-spill").string(),lemo::ExecutorResources{});
+    lemo::DuckDBExecutor executor(instance), observer(instance);
+    const auto preserves_order = [](lemo::DuckDBExecutor &query) {
         bool setting = false;
         query.query("SELECT current_setting('preserve_insertion_order')",[&](duckdb_data_chunk chunk) {
             setting = reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0,0).GetValue<bool>();return true;
@@ -189,9 +189,9 @@ void streaming_union_contract(const std::filesystem::path &directory) {
     executor.query("SET SESSION preserve_insertion_order=true");
     const auto a = (directory/"union-a.parquet").string(), b = (directory/"union-b.parquet").string(),
         empty = (directory/"union-empty.parquet").string();
-    executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(NULL)) t(k)) TO "+cspark::sql_string(a)+" (FORMAT PARQUET)");
-    executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (2),(NULL)) t(k)) TO "+cspark::sql_string(b)+" (FORMAT PARQUET)");
-    executor.query("COPY (SELECT 0::BIGINT k WHERE false) TO "+cspark::sql_string(empty)+" (FORMAT PARQUET)");
+    executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (1),(1),(NULL)) t(k)) TO "+lemo::sql_string(a)+" (FORMAT PARQUET)");
+    executor.query("COPY (SELECT k::BIGINT k FROM (VALUES (2),(NULL)) t(k)) TO "+lemo::sql_string(b)+" (FORMAT PARQUET)");
+    executor.query("COPY (SELECT 0::BIGINT k WHERE false) TO "+lemo::sql_string(empty)+" (FORMAT PARQUET)");
     for (unsigned shape = 0;shape < 3;++shape) {
         std::vector<std::optional<int64_t>> actual;
         const auto stats = executor.query(union_plan({a,b,empty,a,empty,b,a,empty},shape),[&](duckdb_data_chunk chunk) {
@@ -212,7 +212,7 @@ void streaming_union_contract(const std::filesystem::path &directory) {
     require(executor.query(union_plan({a,a,b},1,true)).rows == 6,"streaming Union changed a DISTINCT boundary");
     const auto large = (directory/"union-large.parquet").string();
     executor.query("COPY (SELECT CASE WHEN i%1000=0 THEN NULL ELSE i%97 END::BIGINT k FROM range(250000) t(i)) TO "+
-        cspark::sql_string(large)+" (FORMAT PARQUET)");
+        lemo::sql_string(large)+" (FORMAT PARQUET)");
     int64_t expected_sum = 0, actual_sum = 0;uint64_t nulls = 0;
     for (int64_t i=0;i<250000;++i) if (i%1000) expected_sum += i%97;
     const auto large_stats = executor.query(union_plan({large,empty,large,large,large,large,empty,large},0),[&](duckdb_data_chunk chunk) {
@@ -237,8 +237,8 @@ void streaming_union_contract(const std::filesystem::path &directory) {
     require(ordered == std::vector<std::optional<int64_t>>({2,2,1,1,1,1,{},{},{},{}}),"native Union changed explicit ORDER BY");
     bool failed = false;
     try {executor.query(union_plan({a,b,a,b},0,false,false,true));}
-    catch (const cspark::DuckDBQueryError &error) {
-        failed = error.phase() == cspark::DuckDBQueryPhase::Fetch && error.type() == DUCKDB_ERROR_CONVERSION;
+    catch (const lemo::DuckDBQueryError &error) {
+        failed = error.phase() == lemo::DuckDBQueryPhase::Fetch && error.type() == DUCKDB_ERROR_CONVERSION;
     }
     require(failed && preserves_order(executor),"late Union error was lost or did not restore the connection setting");
     executor.query("SET SESSION preserve_insertion_order=false");
@@ -251,7 +251,7 @@ void streaming_union_contract(const std::filesystem::path &directory) {
     auto running = std::async(std::launch::async,[&] {
         try {
             executor.query(union_plan({a,b,empty,a},0,false,true),[&](duckdb_data_chunk) {callback = true;return false;});
-        } catch (const cspark::Cancelled &) {return true;}
+        } catch (const lemo::Cancelled &) {return true;}
         return false;
     });
     const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(5);
@@ -267,17 +267,17 @@ void streaming_union_contract(const std::filesystem::path &directory) {
 }
 int main() {
     namespace fs = std::filesystem;
-    const auto directory = fs::temp_directory_path() / ("cspark-native-plan-" + std::to_string(getpid()));
+    const auto directory = fs::temp_directory_path() / ("lemo-native-plan-" + std::to_string(getpid()));
     try {
         fs::create_directories(directory);
-        cspark::DuckDBExecutor executor((directory / "spill").string());
+        lemo::DuckDBExecutor executor((directory / "spill").string());
         native_error_contract(executor);
         const auto input = (directory / "input.parquet").string();
         // Auxiliary SQL creates input only; tested compute uses native operators.
         executor.query("COPY (SELECT CASE WHEN i % 100 = 0 THEN NULL ELSE i END::BIGINT AS k FROM range(10000) t(i)) TO " +
-            cspark::sql_string(input) + " (FORMAT PARQUET)");
+            lemo::sql_string(input) + " (FORMAT PARQUET)");
         {
-            using namespace cspark;
+            using namespace lemo;
             using namespace duckdb;
             DataChunk chunk;chunk.Initialize(Allocator::DefaultAllocator(),{LogicalType::BIGINT});
             chunk.SetCardinality(3);
@@ -296,11 +296,11 @@ int main() {
         }
         int64_t sum = 0;
         {
-            cspark::Schema output{{1,"k",{cspark::TypeKind::BigInt},true},
-                                  {2,"average",{cspark::TypeKind::Double},true}};
+            lemo::Schema output{{1,"k",{lemo::TypeKind::BigInt},true},
+                                  {2,"average",{lemo::TypeKind::Double},true}};
             size_t rows = 0;
             executor.query(window_root(input), [&](duckdb_data_chunk chunk) {
-                cspark::validate_chunk(chunk, output);
+                lemo::validate_chunk(chunk, output);
                 auto &batch = *reinterpret_cast<duckdb::DataChunk *>(chunk);
                 for (duckdb::idx_t row = 0; row < batch.size(); ++row) {
                     if (batch.GetValue(0,row).IsNull()) {
@@ -338,13 +338,13 @@ int main() {
         require(null_sum, "empty native aggregate must return NULL");
         bool cancelled = false;
         try { executor.query(scan(input, 0), [](duckdb_data_chunk) { return false; }); }
-        catch (const cspark::Cancelled &) { cancelled = true; }
+        catch (const lemo::Cancelled &) { cancelled = true; }
         require(cancelled && executor.query(scan(input, 10000)).rows == 0, "native callback cancellation cleanup");
         bool failed = false;
-        try { executor.query(cspark::DuckDBPlan{[](duckdb::Connection &) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
+        try { executor.query(lemo::DuckDBPlan{[](duckdb::Connection &) -> duckdb::unique_ptr<duckdb::LogicalOperator> {
             throw std::invalid_argument("invalid typed input");
-        }}); } catch (const cspark::DuckDBQueryError &e) {
-            failed = e.phase() == cspark::DuckDBQueryPhase::Prepare && !e.type() &&
+        }}); } catch (const lemo::DuckDBQueryError &e) {
+            failed = e.phase() == lemo::DuckDBQueryPhase::Prepare && !e.type() &&
                 std::string(e.what()) == "invalid typed input";
         }
         require(failed && executor.query("SELECT 42").rows == 1, "native bind failure cleanup");
@@ -352,7 +352,7 @@ int main() {
         // interruption on the same task connection, followed by a healthy query.
         auto running = std::async(std::launch::async, [&] {
             try { executor.query(scan("", 0, true)); return false; }
-            catch (const cspark::Cancelled &) { return true; }
+            catch (const lemo::Cancelled &) { return true; }
         });
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (running.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready) {
@@ -361,17 +361,17 @@ int main() {
         }
         require(running.get() && executor.query(scan(input, 10000)).rows == 0, "native compute cancel cleanup");
         const auto wrong = (directory / "wrong.parquet").string();
-        executor.query("COPY (SELECT 'text' AS k) TO " + cspark::sql_string(wrong) + " (FORMAT PARQUET)");
+        executor.query("COPY (SELECT 'text' AS k) TO " + lemo::sql_string(wrong) + " (FORMAT PARQUET)");
         failed = false;
         try { executor.query(scan(wrong, 0)); }
-        catch (const cspark::DuckDBQueryError &e) {
-            failed = e.phase() == cspark::DuckDBQueryPhase::Prepare &&
+        catch (const lemo::DuckDBQueryError &e) {
+            failed = e.phase() == lemo::DuckDBQueryPhase::Prepare &&
                 std::string(e.what()).find("expected BIGINT") != std::string::npos;
         }
         require(failed && executor.query(scan(input, 10000)).rows == 0, "native wrong input type cleanup");
         streaming_union_contract(directory);
         executor.request_stop(); cancelled = false;
-        try { executor.query(scan(input, 0)); } catch (const cspark::Cancelled &) { cancelled = true; }
+        try { executor.query(scan(input, 0)); } catch (const lemo::Cancelled &) { cancelled = true; }
         require(cancelled, "native permanent stop");
         std::cout << "PASS native scan/filter/project/aggregate, NULL, empty, batches, cancel, cleanup\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; fs::remove_all(directory); return 1; }

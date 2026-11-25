@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/list_query.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/list_query.hpp"
+namespace lemo::catalyst {
 template<> bool SubqueryExpression<LogicalPlan>::has_in_or_correlated_exists_subquery(const Expression &expression) {
     return expression.exists([](const Expression::Ptr &e) {
         auto access = execution::CurrentAccess::get();
@@ -26,4 +26,4 @@ template<> bool SubqueryExpression<LogicalPlan>::has_in_or_correlated_exists_sub
         return exists && exists->is_correlated();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

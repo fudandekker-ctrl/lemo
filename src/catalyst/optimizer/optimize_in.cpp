@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/optimize_in.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/optimizer/optimize_in.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 std::optional<Expression::Ptr> OptimizeIn::optimize(const Expression::Ptr &expression) const {
     const auto node = CurrentAccess::get().cast<const In>(expression);
     if (!node) return {};
@@ -84,4 +84,4 @@ LogicalPlan::Ptr OptimizeIn::apply(const Ptr &plan) const {
         });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

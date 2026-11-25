@@ -1,16 +1,16 @@
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/spark_task/input.hpp"
-#include "cspark/spark_task/aggregate.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/duckdb/types.hpp"
-#include "cspark/executor/native_plan.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/execution/spark_strategies.hpp"
-#include "cspark/execution/spark_planner_backend.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/spark_task/input.hpp"
+#include "lemo/spark_task/aggregate.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/duckdb/types.hpp"
+#include "lemo/executor/native_plan.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/execution/spark_planner_backend.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/parallel/async_result.hpp>
@@ -18,7 +18,7 @@
 #include <iostream>
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c = catalyst;
 namespace d = duckdb;
 namespace a = execution::aggregate;

@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/apply_default_collation_to_string_type.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
-#include "cspark/catalyst/plans/logical/command.hpp"
-#include "cspark/catalyst/plans/logical/view.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/apply_default_collation_to_string_type.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+#include "lemo/catalyst/plans/logical/command.hpp"
+#include "lemo/catalyst/plans/logical/view.hpp"
+namespace lemo::catalyst {
 void ApplyDefaultCollationToStringType::check_native_read_domain(const Ptr &plan) {
     plan->foreach([](const Ptr &node) {
         // Source root DDL dispatch and AlterColumns preprocessing require
@@ -52,4 +52,4 @@ LogicalPlan::Ptr ApplyDefaultCollationToStringType::apply(const Ptr &plan) const
     // replace existing native collation, aliases, ExprIds, origin or tags.
     return plan;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,6 +1,6 @@
 # 集群成员、资源与生命周期接口
 
-内部网络使用 `Cluster` / `Worker` 类型化 gRPC 方法；结构定义见 `proto/transport.proto`、`proto/values.proto`。不使用 CSPARK_CLUSTER、命令号或嵌套引号信封。通用资源和超时见[transport](transport.md)。
+内部网络使用 `Cluster` / `Worker` 类型化 gRPC 方法；结构定义见 `proto/transport.proto`、`proto/values.proto`。不使用 LEMO_CLUSTER、命令号或嵌套引号信封。通用资源和超时见[transport](transport.md)。
 
 开发阶段所有组件统一构建并重启，不维护跨版本混部路径。Worker 宣告当前最高消息协议 Task76；Region 按实际内部计算协议校验，V1/V2 拒绝。见[Region 协议](task.md#原生多输出区域)。
 
@@ -103,15 +103,15 @@ Members 的 occupied 是最近已接纳 inventory 中的活动 Attempt 与 maste
 
 Shuffle 的数据与失败行为见[功能契约](../../design/execution/shuffle.md#shuffle-functional-contract)，选中块绑定、存储、传输及代码风险见[Shuffle 架构](../../design/execution/shuffle.md#shuffle-architecture)；本节维护具体输入准入配置。
 
-广播先按 `(query,id,version)` 统一共享，再选择 payload 内存/磁盘驻留。内存使用 `CSPARK_SHUFFLE_MEMORY_BYTES` 的 Worker 全局预算，磁盘默认 256 MiB，由 `CSPARK_BROADCAST_CACHE_BYTES` 调整，0 关闭广播磁盘驻留；内存开关独立。完整对象校验后发布，消费租约保护共享副本；内存、磁盘或身份不足时可驱逐空闲条目，并在锁外删除后重做完整准入；已驻留对象及其退役标记按一个身份计数。驱逐后仍不能满足预算、4096 个身份或 64 个在途加载的上限时回退原校验私有下载，不等待缓存容量。成功共享的字节不重复计入 Task 私有暂存。`unpersist` 保留对象有效性，`destroy` 围栏精确版本，两者均排空读者并在删除成功后归还预算；生命周期和身份合同见[通用 Broadcast](../../design/execution/shuffle.md#通用-broadcast-对象共享与生命周期)。
+广播先按 `(query,id,version)` 统一共享，再选择 payload 内存/磁盘驻留。内存使用 `LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES` 的 Worker 全局预算，磁盘默认 256 MiB，由 `LEMO_WORKER_BROADCAST_CACHE_BYTES` 调整，0 关闭广播磁盘驻留；内存开关独立。完整对象校验后发布，消费租约保护共享副本；内存、磁盘或身份不足时可驱逐空闲条目，并在锁外删除后重做完整准入；已驻留对象及其退役标记按一个身份计数。驱逐后仍不能满足预算、4096 个身份或 64 个在途加载的上限时回退原校验私有下载，不等待缓存容量。成功共享的字节不重复计入 Task 私有暂存。`unpersist` 保留对象有效性，`destroy` 围栏精确版本，两者均排空读者并在删除成功后归还预算；生命周期和身份合同见[通用 Broadcast](../../design/execution/shuffle.md#通用-broadcast-对象共享与生命周期)。
 
 业务来源只用 Worker 可读 URI，不占用广播 payload 缓存或 Shuffle 下载暂存。旧来源 RPC 分类值1、文本 `source` 及专用范围源缓存已退役；值1在 protobuf 保留，不能重新分配。现行 Worker 的 source_fetch_ns/source_bytes 为历史观测槽，保持0，不表示 Worker 的直接存储读取耗时或字节。
 
 查询关闭后等待全部任务退出，再在原 reap 流程删除广播副本；有租约或删除失败时保留条目和容量，不提前确认完整清理。只复用查询内 Parquet payload，不共享 DuckDB hash table，不跨查询/Worker 重启持久复用；缓存预算独立于下述私有下载预算和 DuckDB spill。
 
-普通同 Worker 的有效 Exchange 输出按 artifact key 在本进程借用原文件或容器区间，不发起自下载（`CSPARK_SHUFFLE_LOCAL_READ=0` 可独立退回原 RPC/磁盘路径）；长度和选中摘要仍核对，读者退出前不能删除原文件。普通远端已选 Exchange 输入优先使用任务内存缓冲，`CSPARK_SHUFFLE_MEMORY_BYTES` 默认为268435456字节（256MiB），0关闭；Worker 所有任务与广播共享接收中和驻留缓冲额度，块过大、额度不足或分配失败时直接落盘。数据仍须完整获取和校验后才开始计算，内存额度与 DuckDB 内存、磁盘暂存分别计账。
+普通同 Worker 的有效 Exchange 输出按 artifact key 在本进程借用原文件或容器区间，不发起自下载（`LEMO_WORKER_SHUFFLE_LOCAL_READ_ENABLED=0` 可独立退回原 RPC/磁盘路径）；长度和选中摘要仍核对，读者退出前不能删除原文件。普通远端已选 Exchange 输入优先使用任务内存缓冲，`LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES` 默认为268435456字节（256MiB），0关闭；Worker 所有任务与广播共享接收中和驻留缓冲额度，块过大、额度不足或分配失败时直接落盘。数据仍须完整获取和校验后才开始计算，内存额度与 DuckDB 内存、磁盘暂存分别计账。
 
-文件输入在计算前并发预取：每任务最多 4 个读取线程，共享每 Worker 最多 4 个读取/校验许可，以及每个实际来源端点最多 2 个许可；两种额度原子申请，端点等待不占全局许可。主位置失败先归还原额度，再按镜像实际端点申请；成功许可覆盖摘要校验，广播/分区配对重复块缓存首次下载共用。暂存预留覆盖整个任务仍需磁盘私有副本的完整文件输入集合（排除 URI、empty、本地借用、内存和广播缓存命中），默认 8 GiB，可在启动 Worker 时用正整数 `CSPARK_SHUFFLE_STAGING_BYTES` 调整；任务自身超过预算明确失败，容量暂时不足则等待，并响应取消及停机。不会部分预留输入集合后继续占用更多空间。
+文件输入在计算前并发预取：每任务最多 4 个读取线程，共享每 Worker 最多 4 个读取/校验许可，以及每个实际来源端点最多 2 个许可；两种额度原子申请，端点等待不占全局许可。主位置失败先归还原额度，再按镜像实际端点申请；成功许可覆盖摘要校验，广播/分区配对重复块缓存首次下载共用。暂存预留覆盖整个任务仍需磁盘私有副本的完整文件输入集合（排除 URI、empty、本地借用、内存和广播缓存命中），默认 8 GiB，可在启动 Worker 时用正整数 `LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES` 调整；任务自身超过预算明确失败，容量暂时不足则等待，并响应取消及停机。不会部分预留输入集合后继续占用更多空间。
 
 预留覆盖私有下载暂存文件与完整输入，任务退出后删除私有 inputs 目录，再释放容量；删除失败保留预留；后续取消清理确认整任务目录删除成功时立即归还，仍失败则继续保留到查询清理确认移除。保留 Attempt 去重记录不再延长已删除输入的额度占用。下载每 64 KiB 检查取消，单次连接/收取仍受现有 3000 ms RPC 超时约束。此预算不含 DuckDB spill、URI 读取缓存、生产输出或恢复文件；文件系统剩余空间检查也不能保证其他进程不会耗尽磁盘。
 
@@ -141,7 +141,7 @@ Coordinator 使用现有 RetainResult / RenewResult 方法并发准备，不新�
 
 结果保留不占计算槽，续租不接受已经过期/撤销的条目；后台约 100 ms 检查周期触发到期撤销与排空，删除失败保留额度继续重试，最后一个发送者退出也触发清理。此周期不保证实时回收/取消上限。保留仅在当前 Worker 进程代内有效，不提供跨重启结果恢复，旧 session 文件不被新进程自动重新发布，取得独占根目录锁后回收旧临时 session，失败在维护线程重试。正常 QueryService/PG 已接入该保留及逐分区获取；消费续租与远端保留续租分开，见结果交付契约。
 
-Master 的 `execute_result(plan, QueryResultDelivery::RemotePartitions)` 保留选中的 Worker 结果后，在原 terminal mutex 内裁决发布完成，通过内存对象交付清单、字节数和摘要；不下载最终 payload，也不创建结果清单控制文件。内存清单最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底；发布完成后的普通租约归 QueryService 持有。仅显式设置 `CSPARK_AQE_TELEMETRY_DIR` 时尽力导出 `result-remote.txt`，该诊断文件不参与发布裁决、清理或恢复。
+Master 的 `execute_result(plan, QueryResultDelivery::RemotePartitions)` 保留选中的 Worker 结果后，在原 terminal mutex 内裁决发布完成，通过内存对象交付清单、字节数和摘要；不下载最终 payload，也不创建结果清单控制文件。内存清单最多 10000 条/4 MiB，绑定 query、stage/task/attempt、输出下标、owner/incarnation/key/bytes/SHA。发布前失败按 Worker 的 release_query 批量尝试回收，通信不确定由 TTL 兜底；发布完成后的普通租约归 QueryService 持有。仅显式设置 `LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY` 时尽力导出 `result-remote.txt`，该诊断文件不参与发布裁决、清理或恢复。
 
 发布前的 hold/renew 按协议状态区分：连接失效或状态 2（输出/租约不可用、原文件失效）交给原 DAGScheduler.output_lost，放弃本轮保留并按单调 Attempt/既有重试预算重算，再准备完整清单；状态 1 的畸形请求、manifest/保留身份冲突和容量不足保持终态失败，不据错误文字猜重试。准备与发布分开，Publishing 以后不会进入此循环。并发同身份 hold 在摘要后再次检查已有保留，可幂等续租，不能覆盖其他身份。确认与发布之间仍可能发生 Worker 失效，消费阶段按原失败规则处理。
 
@@ -166,7 +166,7 @@ Worker output_metadata 的摘要读取现在在成功且未关闭的条目上取
 
 ## Worker 输出块驻留
 
-`CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES` 默认536870912（每Worker 512MiB），开启内存优先的受管输出块；显式设为0恢复原文件输出，范围0..INT64_MAX。`CSPARK_SHUFFLE_OUTPUT_DISK_BYTES` 默认8589934592（8GiB），允许0，独立限制该store的spill；内存开关关闭时不使用此磁盘预算。二者在WorkerNode启动时读取，不由运行时DuckDB资源更新修改。输入缓冲的 `CSPARK_SHUFFLE_MEMORY_BYTES`、私有下载暂存、Broadcast缓存及DuckDB执行/spill均保持原独立预算，不能把其中任一额度解释成进程RSS或整机磁盘上限；部署需为它们的并存留出空间。
+`LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES` 默认536870912（每Worker 512MiB），开启内存优先的受管输出块；显式设为0恢复原文件输出，范围0..INT64_MAX。`LEMO_WORKER_SHUFFLE_OUTPUT_DISK_BYTES` 默认8589934592（8GiB），允许0，独立限制该store的spill；内存开关关闭时不使用此磁盘预算。二者在WorkerNode启动时读取，不由运行时DuckDB资源更新修改。输入缓冲的 `LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES`、私有下载暂存、Broadcast缓存及DuckDB执行/spill均保持原独立预算，不能把其中任一额度解释成进程RSS或整机磁盘上限；部署需为它们的并存留出空间。
 
 完整内存块可以发布，无需等待备份；压力触发后台迁移，尚未封存的输出在内存不足时可同步转入磁盘。磁盘预算0只适合工作集确实容纳于内存的配置；额度不足明确失败，不承诺永不背压或自动丢弃其他有效块。失败与后台删除重试、读者持有及结果/表边界见[块存储合同](../../design/execution/shuffle.md#shuffle-block-storage)。内存输出、同机借用和输入内存三个开关可独立关闭；远端仍按原字节协议及摘要验收，不要求相同存储介质。
 

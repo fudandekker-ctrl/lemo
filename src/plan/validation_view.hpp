@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/plan/plan.hpp"
+#include "lemo/plan/plan.hpp"
 #include <deque>
 #include <iterator>
 #include <map>
@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <type_traits>
 
-namespace cspark::validation_detail {
+namespace lemo::validation_detail {
 struct Context { const void *owner=nullptr, *item=nullptr; size_t offset=0; };
 template<class T> class Range {
 public:

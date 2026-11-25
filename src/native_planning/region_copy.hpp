@@ -3,7 +3,7 @@
 #include <duckdb/planner/logical_operator.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 
-namespace cspark::native_physical {
+namespace lemo::native_physical {
 // Match pinned DuckDB Binder::Bind(LogicalPlanStatement)'s table-index walk.
 // Boundary children are replaced before this private skeleton is resolved or run.
 inline duckdb::TableIndex region_max_table_index(const duckdb::LogicalOperator &op) {

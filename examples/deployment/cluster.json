@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "example-sf10-v1",
-  "root": "/srv/cspark/example-sf10-v1",
+  "root": "/srv/lemo/example-sf10-v1",
   "control": "192.0.2.10",
   "uid": 1001,
   "pg_user": "bench",
@@ -15,7 +15,7 @@
   "tables": {
     "orders": [
       {
-        "path": "/data/cspark/orders.parquet",
+        "path": "/data/lemo/orders.parquet",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     ]

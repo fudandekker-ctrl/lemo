@@ -148,9 +148,9 @@ def main():
     parser.add_argument('--dataset', required=True, type=Path, help='create if absent; reuse checked manifest otherwise')
     parser.add_argument('--queries-dir', type=Path, help='read-only original SQL directory; all 99 hashes must match the repository pin')
     parser.add_argument('--scale', type=float, default=.01)
-    parser.add_argument('--binary', type=Path, default=ROOT / 'build/cspark')
+    parser.add_argument('--binary', type=Path, default=ROOT / 'build/test-runner/lemo')
     parser.add_argument('--deps', type=Path, default=ROOT / '.deps/pg-internal')
-    parser.add_argument('--module', type=Path, default=ROOT / 'build/cspark_pg.so')
+    parser.add_argument('--module', type=Path, default=ROOT / 'build/test-runner/lemo_pg.so')
     parser.add_argument('--timeout', type=int, default=20)
     parser.add_argument('--frontend-rpc-timeout-ms', type=int, default=500, help='explicit frontend RPC budget; default unchanged')
     parser.add_argument('--aqe', choices=('on', 'off'), default='on')
@@ -260,7 +260,7 @@ def main():
         ddls = []
         for table in manifest['tables']:
             name = table['name']
-            mapping, errors, _, _ = client.query('SELECT pg_catalog.cspark_source_ddl(' +
+            mapping, errors, _, _ = client.query('SELECT pg_catalog.lemo_source_ddl(' +
                                            ','.join(literal(x) for x in ('business', name, name)) + ')')
             report['source_mapping'].append({'table': name, 'status': 'rejected' if errors else 'accepted', 'errors': errors,
                                             'provisioning': 'exact_type_diagnostic' if errors else 'source_ddl'})
@@ -289,7 +289,7 @@ def main():
                     row['oracle_error'] = reference.stderr
             except subprocess.TimeoutExpired:
                 row['oracle'] = 'timeout'
-            compiled, errors, _, _ = client.query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')
+            compiled, errors, _, _ = client.query('SELECT pg_catalog.lemo_compile(' + literal(sql) + ')')
             if args.telemetry and not errors:
                 (output / f'q{number:02}-bound.plan').write_text(compiled[0][0])
             row['compile'] = 'rejected' if errors else 'accepted'

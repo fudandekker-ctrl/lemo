@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <cstring>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using IdSet = std::unordered_set<ExprId, ExprIdHash>;
 struct IdSetHash {
@@ -97,4 +97,4 @@ PlanningBorrow<const Expand> Expand::from_grouping_sets(const std::vector<Attrib
     projected.insert(projected.end(), group_by_aliases.begin(), group_by_aliases.end());
     return NodeFactory<Expand>::make(access, projections, output, NodeFactory<Project>::make(access, projected, child));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

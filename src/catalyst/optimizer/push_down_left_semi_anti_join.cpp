@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/push_down_left_semi_anti_join.hpp"
-#include "cspark/catalyst/optimizer/push_predicate_through_non_join.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/optimizer/push_down_left_semi_anti_join.hpp"
+#include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include <algorithm>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 bool left_semi_or_anti(const Join &join) {
     return dynamic_cast<const LeftSemi *>([&] { const auto planning_checked_borrow = join.join_type(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const LeftAnti *>([&] { const auto planning_checked_borrow = join.join_type(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
@@ -182,4 +182,4 @@ LogicalPlan::Ptr PushLeftSemiLeftAntiThroughJoin::apply(const Ptr &plan) const {
         return node;
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

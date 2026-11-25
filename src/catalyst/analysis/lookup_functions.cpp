@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/lookup_functions.hpp"
-#include "cspark/catalyst/catalog/function_catalog.hpp"
+#include "lemo/catalyst/analysis/lookup_functions.hpp"
+#include "lemo/catalyst/catalog/function_catalog.hpp"
 #include <set>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 LookupFunctions::GCArgs LookupFunctions::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> manager,PlanningBorrow<const RelationResolution> relations,
     PlanningBorrow<const FunctionResolution> functions,bool sensitive,LookupCatalogSettings settings) {
     std::string name="org.apache.spark.sql.catalyst.analysis.Analyzer$LookupFunctions";
@@ -55,4 +55,4 @@ LogicalPlan::Ptr LookupFunctions::apply(const Ptr &plan) const {
         throw QueryCompilationErrors::unresolved_routine_error(function->name_parts(), {"system.builtin", "system.session", path}, function->origin());
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

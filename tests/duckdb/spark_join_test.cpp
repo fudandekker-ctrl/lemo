@@ -1,23 +1,23 @@
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/spark_task/join.hpp"
-#include "cspark/execution/spark_strategies.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/spark_task/region.hpp"
-#include "cspark/execution/joins/sort_merge_join_exec.hpp"
-#include "cspark/execution/joins/cartesian_product_exec.hpp"
-#include "cspark/execution/joins/broadcast_hash_join_exec.hpp"
-#include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/sort_exec.hpp"
+#include "lemo/spark_task/join.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/spark_task/region.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/sort_exec.hpp"
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
@@ -28,9 +28,9 @@
 #include <algorithm>
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace j=e::joins;namespace d=duckdb;
-using cspark::test::physical::make;
-using cspark::test::physical::cast;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace j=e::joins;namespace d=duckdb;
+using lemo::test::physical::make;
+using lemo::test::physical::cast;
 using Attrs=e::SparkPlan::Attributes;
 using Rows=std::vector<std::vector<d::Value>>;
 const char *phase="ordinary Join cases";
@@ -94,7 +94,7 @@ public:
 private:c::PlanningFields<cppgc::Member<const c::HintErrorHandler>> fields_;
 };
 auto attr(const char *name,const d::LogicalType &type=d::LogicalType::INTEGER){return make<c::AttributeReference>(name,type);}
-d::unique_ptr<d::LogicalOperator> values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &attribute:output)types.push_back(attribute->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"fixture row layout");d::vector<d::unique_ptr<d::Expression>> items;
@@ -112,10 +112,10 @@ void expect(d::QueryResult &result,std::vector<std::string> rows){
         message+=" expected ";for(const auto &row:rows)message+="["+row+"]";throw std::runtime_error(message);}
 }
 d::unique_ptr<d::LogicalOperator> region(d::Connection &con,e::SparkPlan::Ptr plan,e::SparkPlan::Ptr left,e::SparkPlan::Ptr right,Rows lrows,Rows rrows){
-    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
-    cspark::NativeTaskInputBinding l{left,[=](d::Connection &,const auto &allocate){return values(left->output(),lrows,allocate);}};
-    cspark::NativeTaskInputBinding r{right,[=](d::Connection &,const auto &allocate){return values(right->output(),rrows,allocate);}};
-    return cspark::compile_native_task_region(con,plan,{l,r},options);
+    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
+    lemo::NativeTaskInputBinding l{left,[=](d::Connection &,const auto &allocate){return values(left->output(),lrows,allocate);}};
+    lemo::NativeTaskInputBinding r{right,[=](d::Connection &,const auto &allocate){return values(right->output(),rrows,allocate);}};
+    return lemo::compile_native_task_region(con,plan,{l,r},options);
 }
 void run(){
     d::DuckDB db(nullptr);d::Connection con(db);
@@ -123,7 +123,7 @@ void run(){
     auto left=make<Input>(Attrs{a,lv}),right=make<Input>(Attrs{b,rv});
     auto null=d::Value(d::LogicalType::INTEGER);
     Rows lrows{{1,10},{1,20},{2,30},{null,40},{3,null}},rrows{{1,15},{1,25},{2,null},{null,50},{4,60}};
-    Attrs combined{a,lv,b,rv};cspark::CatalystExpressionCompiler compiler(con,c::AttributeSeq(combined));
+    Attrs combined{a,lv,b,rv};lemo::CatalystExpressionCompiler compiler(con,c::AttributeSeq(combined));
     auto condition=compiler.bind_comparison(make<c::LessThan>(lv,rv));
     struct Case{c::JoinType::Ptr type;std::vector<std::string> rows;};
     const std::vector<std::string> matched{"1|10|1|15","1|10|1|25","1|20|1|25"};
@@ -364,18 +364,18 @@ void run(){
     phase="CartesianProduct generated RHS";
     auto tag=attr("tag"),noise=attr("noise",d::LogicalType::DOUBLE);auto generated=make<Input>(Attrs{tag,noise});
     auto generated_cross=make<j::CartesianProductExec>(left,generated,std::nullopt);
-    uint64_t generated_index=3000;cspark::NativeTaskRegionOptions generated_options;generated_options.allocate_index=[&]{return d::TableIndex(generated_index++);};
-    cspark::NativeTaskInputBinding original_input{left,[&](d::Connection &,const auto &allocate){return values(left->output(),{{1,10},{2,20},{3,30}},allocate);}};
-    cspark::NativeTaskInputBinding generated_input{generated,[&](d::Connection &cx,const auto &allocate)->d::unique_ptr<d::LogicalOperator>{
+    uint64_t generated_index=3000;lemo::NativeTaskRegionOptions generated_options;generated_options.allocate_index=[&]{return d::TableIndex(generated_index++);};
+    lemo::NativeTaskInputBinding original_input{left,[&](d::Connection &,const auto &allocate){return values(left->output(),{{1,10},{2,20},{3,30}},allocate);}};
+    lemo::NativeTaskInputBinding generated_input{generated,[&](d::Connection &cx,const auto &allocate)->d::unique_ptr<d::LogicalOperator>{
         d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
         for(int i=0;i<2;++i){
             d::vector<d::unique_ptr<d::Expression>> row;row.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(i)));
-            row.push_back(cspark::bind_native_scalar(cx,"main","random",{}));expressions.push_back(std::move(row));
+            row.push_back(lemo::bind_native_scalar(cx,"main","random",{}));expressions.push_back(std::move(row));
         }
         const auto index=allocate();auto native=d::make_uniq<d::LogicalExpressionGet>(index,d::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::DOUBLE},std::move(expressions));
         native->children.push_back(d::make_uniq<d::LogicalDummyScan>(allocate()));return native;
     }};
-    result=execute(con,cspark::compile_native_task_region(con,generated_cross,{original_input,generated_input},generated_options));
+    result=execute(con,lemo::compile_native_task_region(con,generated_cross,{original_input,generated_input},generated_options));
     check(result->RowCount()==6,"generated Cartesian RHS produces all pairs");
     std::optional<double> first_values[2];int occurrences[2]={0,0};
     for(size_t row=0;row<result->RowCount();++row){
@@ -391,7 +391,7 @@ void run(){
     pair_count->Complete();if(pair_count->HasError())pair_count->ThrowError();check(pair_count->RowCount()==3,"native barrier fixture matches three pairs");
     auto sequence=con.Query("SELECT currval('fixture_join_sequence')");sequence->Complete();if(sequence->HasError())sequence->ThrowError();
     check(sequence->Collection().GetValue(0,0).GetValue<int64_t>()==3,"native observable ON must remain in pair domain through planning and optimizer");
-    auto seed=cspark::bind_native_callable(con,"main","setseed",c::AnnotatedType(d::LogicalType::DOUBLE));
+    auto seed=lemo::bind_native_callable(con,"main","setseed",c::AnnotatedType(d::LogicalType::DOUBLE));
     auto double_value=compiler.bind_cast(make<c::Cast>(lv,d::LogicalType::DOUBLE));
     auto seed_call=make<c::ApplyFunctionExpression>(seed,c::Expression::Children{double_value});
     auto volatile_on=make<c::IsNull>(seed_call);
@@ -402,7 +402,7 @@ void run(){
     check(conditions.size()==2 && d::ExpressionBarrier::Contains(conditions[1].GetJoinExpression()),"observable ON carries native optimizer barrier");
     result=execute(con,std::move(volatile_native));check(result->RowCount()==3,"volatile native ON executes with all matching pairs");
     auto message=attr("message",d::LogicalType::VARCHAR);auto error_left=make<Input>(Attrs{a,message});
-    auto error_fn=cspark::bind_native_callable(con,"main","error",c::AnnotatedType(d::LogicalType::VARCHAR));
+    auto error_fn=lemo::bind_native_callable(con,"main","error",c::AnnotatedType(d::LogicalType::VARCHAR));
     auto error_call=make<c::ApplyFunctionExpression>(error_fn,c::Expression::Children{message});
     auto error_on=make<c::IsNull>(error_call);
     auto error_join=make<j::ShuffledHashJoinExec>(e::SparkPlan::Expressions{a},e::SparkPlan::Expressions{b},make<c::Inner>(),c::BuildRight,error_on,error_left,right);
@@ -426,4 +426,4 @@ void run(){
     rejects([&]{region(con,unmet,multi_left,right,lrows,rrows);},"unmet physical");
 }
 }
-int main(){cspark::test::initialize_planner_conf();try{cspark::test::physical::owner_run([]{run();});std::cout<<"Native shuffled join Task compilation passed\n";}catch(const std::exception &error){std::cerr<<phase<<": "<<error.what()<<'\n';return 1;}}
+int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{run();});std::cout<<"Native shuffled join Task compilation passed\n";}catch(const std::exception &error){std::cerr<<phase<<": "<<error.what()<<'\n';return 1;}}

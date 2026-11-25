@@ -1,7 +1,7 @@
-#include "cspark/common/startup_trace.hpp"
-#include "cspark/cli/sql_execution.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/cli/sql_execution.hpp"
 
-namespace cspark {
+namespace lemo {
 namespace {
 bool same_fixed_snapshot(const std::optional<SourceSnapshot> &a, const std::optional<SourceSnapshot> &b) {
     return bool(a)==bool(b) && (!a || (a->table_id==b->table_id &&
@@ -44,4 +44,4 @@ NativePlanningOptions native_entry_options(JoinStrategy strategy,
     NativePlanningOptions options; options.join_strategy = strategy; options.optimizer = std::move(optimizer);
     return options;
 }
-} // namespace cspark
+} // namespace lemo

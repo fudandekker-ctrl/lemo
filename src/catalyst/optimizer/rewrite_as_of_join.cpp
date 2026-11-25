@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/rewrite_as_of_join.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/rewrite_as_of_join.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr RewriteAsOfJoin::apply(const Ptr &plan) const {
     if(!plan)throw std::invalid_argument("null RewriteAsOfJoin plan");
     return plan->transform_up_with_new_output([&](const Ptr &p)->std::optional<std::pair<Ptr,LogicalPlan::AttrMapping>> {
@@ -54,4 +54,4 @@ LogicalPlan::Ptr RewriteAsOfJoin::apply(const Ptr &plan) const {
         return std::make_pair(result,std::move(mapping));
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

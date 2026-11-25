@@ -15,35 +15,35 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/plans/logical/v2_resolution_plans.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/sql_scripting_local_variable_manager.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/sql_scripting_local_variable_manager.hpp"
 #include <future>
 #include <iostream>
 #include <utility>
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
-    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+    auto access=lemo::execution::CurrentAccess::get();
+    return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 VariableDefinition definition(const std::string &name, int value) {
     return {Identifier::of({"session"}, name), "DEFAULT " + std::to_string(value),
             make_node<Literal>(duckdb::Value::INTEGER(value))};
 }
 class Plugin final : public CatalogPlugin {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
     Plugin(PlanningOwnerAccess &access,GCArgs &&)noexcept:CatalogPlugin(access){}
     void initialize(std::string,CaseInsensitiveStringMap)const override{}
     std::string name()const override{return "spark_catalog";}
 };
 class Session final : public SessionCatalog {
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Session>;
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Session>;
     static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access)};}
 public:
     Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
@@ -103,7 +103,7 @@ void state_and_errors() {
           qualified->identifier()->name() == "MiXeD.name" && manager->is_empty() == empty_before,
           "source qualification returns system/session metadata without normalizing, parsing or mutating variable state");
 }
-void catalog_ownership_and_atomic_create(cspark::execution::PlanningHeapHost &host){
+void catalog_ownership_and_atomic_create(lemo::execution::PlanningHeapHost &host){
     auto root=host.export_root([](PlanningOwnerAccess &access){
         auto plugin=NodeFactory<Plugin>::make(access);auto session=NodeFactory<Session>::make(access);
         auto first=NodeFactory<CatalogManager>::make(access,plugin,session),second=NodeFactory<CatalogManager>::make(access,plugin,session);
@@ -145,7 +145,7 @@ void lexical_context() {
     int &reference = handle->run_with([&]() -> int & { return value; });
     check(&reference == &value && !Context::get(), "reference results preserved across restore");
 }
-void lexical_dispatch_and_host_isolation(cspark::execution::PlanningHeapHost &host){
+void lexical_dispatch_and_host_isolation(lemo::execution::PlanningHeapHost &host){
     using Context=SqlScriptingLocalVariableManager;
     auto manager_root=host.export_root([](PlanningOwnerAccess &access){auto outer=NodeFactory<TempVariableManager>::make(access);outer->create({"v"},definition("v",1),false);return outer;});
     auto handle_root=host.export_root([&](PlanningOwnerAccess &access){return Context::create(access.borrow(manager_root));});
@@ -162,7 +162,7 @@ void lexical_dispatch_and_host_isolation(cspark::execution::PlanningHeapHost &ho
             check(!Context::get(),"worker invocation restores initial absent state");return true;
         });});check(worker.get(),"cross-frame rooted handle is reusable");
     }
-    cspark::execution::PlanningHeapHost independent;
+    lemo::execution::PlanningHeapHost independent;
     std::promise<void> outer_active, independent_done;
     auto outer_ready=outer_active.get_future();auto other_finished=independent_done.get_future();
     auto original=std::async(std::launch::async,[&]{
@@ -184,7 +184,7 @@ void lexical_dispatch_and_host_isolation(cspark::execution::PlanningHeapHost &ho
 
 } // namespace
 int main() {
-    try {cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){state_and_errors();lexical_context();});catalog_ownership_and_atomic_create(host);lexical_dispatch_and_host_isolation(host);}
+    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){state_and_errors();lexical_context();});catalog_ownership_and_atomic_create(host);lexical_dispatch_and_host_isolation(host);}
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

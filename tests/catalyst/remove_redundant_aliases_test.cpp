@@ -1,23 +1,23 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/remove_redundant_aliases.hpp"
-#include "cspark/catalyst/optimizer/push_projection_through_union.hpp"
-#include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/subquery.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/remove_redundant_aliases.hpp"
+#include "lemo/catalyst/optimizer/push_projection_through_union.hpp"
+#include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 
 // Spark 4.0.1 fixed Optimizer.scala and RemoveRedundantAliasAndProjectSuite.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Expr=Expression::Ptr;
 using LP=LogicalPlan::Ptr;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
@@ -65,19 +65,19 @@ public:
 private:PlanningFields<>fields_;
 };
 struct Fixture{
-    duckdb::DuckDB database{nullptr};cspark::NativePlanningConnection lease;duckdb::Connection &connection;
-    explicit Fixture(duckdb::DuckDB *retained=nullptr):lease(cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(retained?*retained:database))),connection(*lease.get()){}
+    duckdb::DuckDB database{nullptr};lemo::NativePlanningConnection lease;duckdb::Connection &connection;
+    explicit Fixture(duckdb::DuckDB *retained=nullptr):lease(lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(retained?*retained:database))),connection(*lease.get()){}
     AttributePtr a=attr("a"),b=attr("b");
     LP leaf=make<LocalRelation>(LogicalPlan::Attributes{a,b});
-    cspark::CatalystExpressionCompiler compiler{connection,AttributeSeq({a,b})};
+    lemo::CatalystExpressionCompiler compiler{connection,AttributeSeq({a,b})};
     Expr eq(Expr left,Expr right){return compiler.bind_comparison(make<EqualTo>(left,right));}
     auto services(){
         auto access=CurrentAccess::get();OptimizerServices::Arguments args;
-        using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,LogicalPlan::Attributes>;
+        using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,LogicalPlan::Attributes>;
         auto captures=Captures(qualify_native(lease),LogicalPlan::Attributes{a,b});
-        args.predicate_subqueries.domain.bind_comparison=CorrelationComparisonBinder::make(access,captures,[](PlanningOwnerAccess &,const Captures &values,PlanningBorrow<const BinaryComparison> e)->PlanningBorrow<const BinaryComparison>{return cspark::CatalystExpressionCompiler(*std::get<0>(values).get().get(),AttributeSeq(std::get<1>(values))).bind_comparison(e);});
-        args.predicate_subqueries.first=decltype(args.predicate_subqueries.first)::make(access,captures,[](PlanningOwnerAccess &,const Captures &values,Expr e)->PlanningBorrow<const AggregateFunction>{return cspark::bind_native_first(*std::get<0>(values).get().get(),e,false);});
-        args.limit_push_down.bind_add=LimitPushDownOptions::AddBinder::make(access,captures,[](PlanningOwnerAccess &access,const Captures &values,const PlanningBorrow<const Add> &e)->PlanningBorrow<const Add>{return access.cast<const Add>(cspark::bind_native_binary_arithmetic(*std::get<0>(values).get().get(),e));});
+        args.predicate_subqueries.domain.bind_comparison=CorrelationComparisonBinder::make(access,captures,[](PlanningOwnerAccess &,const Captures &values,PlanningBorrow<const BinaryComparison> e)->PlanningBorrow<const BinaryComparison>{return lemo::CatalystExpressionCompiler(*std::get<0>(values).get().get(),AttributeSeq(std::get<1>(values))).bind_comparison(e);});
+        args.predicate_subqueries.first=decltype(args.predicate_subqueries.first)::make(access,captures,[](PlanningOwnerAccess &,const Captures &values,Expr e)->PlanningBorrow<const AggregateFunction>{return lemo::bind_native_first(*std::get<0>(values).get().get(),e,false);});
+        args.limit_push_down.bind_add=LimitPushDownOptions::AddBinder::make(access,captures,[](PlanningOwnerAccess &access,const Captures &values,const PlanningBorrow<const Add> &e)->PlanningBorrow<const Add>{return access.cast<const Add>(lemo::bind_native_binary_arithmetic(*std::get<0>(values).get().get(),e));});
         return make<OptimizerServices>(args);
     }
 };
@@ -91,7 +91,7 @@ void ordinary_and_metadata(){
     check(make<SourceBatch>()->execute(p)==f.leaf,"source three-rule fixed point removes no-op Project");
     auto reordered=cast<const Project>(make<SourceBatch>()->execute(project({pb,pa},f.leaf)));
     check(reordered && reordered->project_list().to_vector()==Project::ProjectList({f.b,f.a}),"column order remains observable");
-    auto calculation=cspark::bind_native_binary_arithmetic(f.connection,make<Add>(f.b,number(1),EvalMode::Ansi));
+    auto calculation=lemo::bind_native_binary_arithmetic(f.connection,make<Add>(f.b,number(1),EvalMode::Ansi));
     auto computed=alias(calculation,"calculated");
     auto mixed=cast<const Project>(make<SourceBatch>()->execute(project({pa,computed},f.leaf)));
     check(mixed && mixed->project_list()[0]==f.a && mixed->project_list()[1]==computed,"source mixed computed Project retains calculation and cleans only attribute alias");
@@ -113,7 +113,7 @@ void ordinary_and_metadata(){
     auto lhs=cast<const AttributeReference>(out->condition()->children()[0]);
     check(lhs && lhs->expr_id()==f.a->expr_id() && lhs->name()=="presentation","ordinary mapping retains reference-place name");
     check(out->get_tag_value(tag)==filter->get_tag_value(tag),"plan tags retained");
-    auto sum=cspark::bind_native_sum(f.connection,f.b)->to_aggregate_expression();
+    auto sum=lemo::bind_native_sum(f.connection,f.b)->to_aggregate_expression();
     auto agg=make<Aggregate>(LogicalPlan::Expressions{pa},Aggregate::AggregateList{pa,alias(sum,"sum")},f.leaf);
     auto agg_out=cast<const Aggregate>(rule->apply(agg));
     check(agg_out->grouping_expressions()[0]==f.a && agg_out->aggregate_expressions()[0]==f.a &&
@@ -206,9 +206,9 @@ auto original_rewrite_batch(duckdb::DuckDB &database){
     auto p=project({alias(f.a,"a"),alias(f.b,"b")},f.leaf);
     check(optimizer->execute(p)==f.leaf,"real assembled batch removes alias-only Project");
     {
-        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        auto exclusion_conf = lemo::sql::internal::SQLConf::get()->clone();
         exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAliases");
-        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+        lemo::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
             check(make<RewriteBatch>(settings)->execute(p)->fast_equals(*p),"actual Optimizer exclusion leaves aliases");
         });
     }
@@ -231,5 +231,5 @@ auto original_rewrite_batch(duckdb::DuckDB &database){
     return optimizer;
 }
 }
-int main(){ cspark::test::initialize_planner_conf();try{duckdb::DuckDB database(nullptr);cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){ordinary_and_metadata();sequential_join_union_and_subquery();subquery_reference_switch();return original_rewrite_batch(database);});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto a=attr("retained");auto leaf=make<LocalRelation>(LogicalPlan::Attributes{a});auto optimizer=access.borrow(root);check(optimizer->batch().rules.size()==7 && optimizer->execute(project({alias(a,"retained")},leaf))==leaf,"Root retains seven-rule services and actual alias cleanup across frames");});
+int main(){ lemo::test::initialize_planner_conf();try{duckdb::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){ordinary_and_metadata();sequential_join_union_and_subquery();subquery_reference_switch();return original_rewrite_batch(database);});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto a=attr("retained");auto leaf=make<LocalRelation>(LogicalPlan::Attributes{a});auto optimizer=access.borrow(root);check(optimizer->batch().rules.size()==7 && optimizer->execute(project({alias(a,"retained")},leaf))==leaf,"Root retains seven-rule services and actual alias cleanup across frames");});
     std::cout<<"redundant aliases and original RewriteSubquery contracts passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

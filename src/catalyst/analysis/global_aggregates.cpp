@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/global_aggregates.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/global_aggregates.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <unordered_set>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool GlobalAggregates::contains_aggregates(const Expression::Children &expressions) {
     // Spark uses Set[Expression], not semantic/canonicalized equality.
     std::unordered_set<Expression::Ptr, ExpressionHash, StructuralExpressionEquals> windowed;
@@ -57,4 +57,4 @@ LogicalPlan::Ptr GlobalAggregates::apply(const Ptr &plan) const {
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, LogicalPlan::Expressions{}, project_list.to_vector(), project->child()); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

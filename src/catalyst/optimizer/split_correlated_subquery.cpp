@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
+namespace lemo::catalyst {
 RewriteCorrelatedScalarSubquery::SplitSubquery RewriteCorrelatedScalarSubquery::split_subquery(const LogicalPlan::Ptr &plan) {
     if (!plan) throw std::invalid_argument("null scalar subquery plan");
     SplitSubquery result;
@@ -36,4 +36,4 @@ RewriteCorrelatedScalarSubquery::SplitSubquery RewriteCorrelatedScalarSubquery::
         throw std::invalid_argument("unexpected operator in correlated scalar subquery: " + bottom->node_name());
     }
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

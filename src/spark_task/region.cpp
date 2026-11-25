@@ -1,13 +1,13 @@
-#include "cspark/spark_task/join.hpp"
-#include "cspark/execution/joins/sort_merge_join_exec.hpp"
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
-#include "cspark/spark_task/region.hpp"
-#include "cspark/spark_task/native_window_rdd.hpp"
-#include "cspark/spark_task/unary.hpp"
-#include "cspark/spark_task/expand.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/execution/spark_strategies.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/spark_task/join.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/spark_task/region.hpp"
+#include "lemo/spark_task/native_window_rdd.hpp"
+#include "lemo/spark_task/unary.hpp"
+#include "lemo/spark_task/expand.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
@@ -15,7 +15,7 @@
 #include <duckdb/planner/expression_iterator.hpp>
 #include <unordered_map>
 #include <unordered_set>
-namespace cspark {
+namespace lemo {
 namespace {
 namespace e=execution;namespace c=catalyst;namespace d=duckdb;
 void require(bool condition,const char *message){if(!condition)throw std::invalid_argument(message);}
@@ -178,4 +178,4 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
     auto sealed=d::make_uniq<d::LogicalProjection>(allocate(),std::move(projection));sealed->children.push_back(std::move(result));
     validate_layout(*root,*sealed);return sealed;
 }
-} // namespace cspark
+} // namespace lemo

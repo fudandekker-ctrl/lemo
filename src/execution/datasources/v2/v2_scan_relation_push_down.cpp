@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
-#include "cspark/catalyst/catalog/supports_read.hpp"
-namespace cspark::execution::datasources::v2 {
+#include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
+#include "lemo/catalyst/catalog/supports_read.hpp"
+namespace lemo::execution::datasources::v2 {
 namespace c = catalyst;
 V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null V2ScanRelationPushDown input");
@@ -39,4 +39,4 @@ V2ScanRelationPushDown::Ptr V2ScanRelationPushDown::apply(const Ptr &plan) const
         return result;
     });
 }
-} // namespace cspark::execution::datasources::v2
+} // namespace lemo::execution::datasources::v2

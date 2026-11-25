@@ -1,15 +1,16 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "result_store.hpp"
-#include "cspark/worker/hdfs_results.hpp"
+#include "lemo/worker/hdfs_results.hpp"
 #include "staging_cleanup.hpp"
 #include "../common/durable_metadata.hpp"
-#include "cspark/common/wire_text.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/storage/hdfs.hpp"
+#include "lemo/common/wire_text.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/storage/hdfs.hpp"
 #include <algorithm>
 #include <array>
 #include <fstream>
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 namespace fs = std::filesystem;
 using wire_text::require;
 using wire_text::valid_key;
@@ -415,4 +416,4 @@ void ResultStore::close_reader(const std::string &key, const std::string &cursor
         }
     }
 }
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

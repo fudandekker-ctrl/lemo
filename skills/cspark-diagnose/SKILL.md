@@ -1,11 +1,11 @@
 ---
 name: cspark-diagnose
-description: Use when investigating cspark errors, incorrect results, hangs, timeouts, preparation failures or regressions. Separate observations from causal hypotheses, trace the current production path and propose discriminating checks. Read-only diagnosis does not authorize reproduction, repairs or service changes.
+description: Use when investigating lemo errors, incorrect results, hangs, timeouts, preparation failures or regressions. Separate observations from causal hypotheses, trace the current production path and propose discriminating checks. Read-only diagnosis does not authorize reproduction, repairs or service changes.
 ---
 
-# cspark 故障定位
+# lemo 故障定位
 
-读取当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[模块归属](../../docs/reference/modules.md)及故障相关 owner。部署与查询状态查[集群指南](../../docs/guides/deployment/cluster.md)，查询失败与诊断资料查[恢复指南](../../docs/guides/recovery.md)。历史记录只提供假设、取证入口与反例，不证明当前根因、能力或操作授权；不把其他项目的 JVM/线程模型套入 cspark。
+读取当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[模块归属](../../docs/reference/modules.md)及故障相关 owner。部署与查询状态查[集群指南](../../docs/guides/deployment/cluster.md)，查询失败与诊断资料查[恢复指南](../../docs/guides/recovery.md)。历史记录只提供假设、取证入口与反例，不证明当前根因、能力或操作授权；不把其他项目的 JVM/线程模型套入 lemo。
 
 ## 先固定现场与范围
 

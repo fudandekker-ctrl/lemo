@@ -1,7 +1,7 @@
-#include "cspark/native_planning/planning_native_snapshot.hpp"
-#include "cspark/native_planning/catalyst_value_window.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_value_window.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
@@ -10,7 +10,7 @@
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <tuple>
-namespace cspark {
+namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
 auto callbacks(const d::WindowFunctionCallbacks &f){return std::tie(f.bind,f.bounds,f.sharing,f.global,f.local,f.sink,f.finalize,f.evaluate,f.can_stream,f.streaming_state,f.stream,f.serialize,f.deserialize);}
@@ -127,4 +127,4 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_nth_value_window_expressi
     for(const auto &partition:spec->partition_spec()){auto key=prepare_native_grouping_key(connection,compiler.compile(partition));result->PartitionsMutable().push_back(std::move(key.key));}
     for(const auto &order:spec->order_spec())result->OrderByMutable().push_back(compiler.compile_order(*order));return result;
 }
-} // namespace cspark
+} // namespace lemo

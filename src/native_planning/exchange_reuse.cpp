@@ -1,4 +1,4 @@
-#include "cspark/native_planning/physical.hpp"
+#include "lemo/native_planning/physical.hpp"
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
@@ -12,7 +12,7 @@
 #include <sstream>
 #include <unordered_map>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace p = physical;
 namespace d = duckdb;
@@ -352,4 +352,4 @@ bool verify_native_exchange_reuse(const NativePlanningSession &owner,
     }
     return true;
 }
-} // namespace cspark
+} // namespace lemo

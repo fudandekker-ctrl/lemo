@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/view.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/view.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+namespace lemo::catalyst {
 View::GCArgs View::prepare(PlanningOwnerAccess &access, CatalogTable desc, bool temporary, Ptr body) {
     Children raw_children{body};
     auto origin = capture_origin();
@@ -54,4 +54,4 @@ LogicalPlan::Ptr View::do_canonicalize() const {
     }
     return child()->canonicalized();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,27 +1,27 @@
 #include "../registered_cluster_fixture.hpp"
 #include "../native_sort_aggregate_fixture.hpp"
-#include "cspark/cli/query_planning.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/master/native_job.hpp"
-#include "cspark/scheduler/job_listener.hpp"
+#include "lemo/cli/query_planning.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/master/native_job.hpp"
+#include "lemo/scheduler/job_listener.hpp"
 #include <set>
-#include "cspark/common/fingerprint.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/common/fingerprint.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <iostream>
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace f=test::sort_aggregate;
 struct Built {std::optional<NativeRDDExecution> execution;bool complete,empty,enabled;std::weak_ptr<NativePlanningRuntime> runtime;};
 Built compile(const TableDefinition &fixed,bool enabled,bool complete,bool empty,bool cleanup_enabled=true) {
     try {
-        cspark::execution::PlanningHeapHost heap;
+        lemo::execution::PlanningHeapHost heap;
         std::optional<NativeRDDExecution> execution;
         std::weak_ptr<NativePlanningRuntime> runtime;
-        heap.invoke([&](cspark::execution::PlanningOwnerAccess &access) {
+        heap.invoke([&](lemo::execution::PlanningOwnerAccess &access) {
             auto owner_root=util::ThreadContext::bind_root();
             f::Fixture fixture(access,fixed,enabled,complete,empty,false,cleanup_enabled);
             runtime=fixture.runtime;
-            auto core=cspark::execution::export_execution_rdd(fixture.wrapper);
+            auto core=lemo::execution::export_execution_rdd(fixture.wrapper);
             f::check(core==fixture.wrapper->sql_core(),"SortAggregate export changed its original SQLExecutionRDD core");
             execution.emplace(lower_native_rdd_execution(fixture.wrapper,{physical::PlanId(211),0},physical::SessionId(212)));
         });

@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/string_expressions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/string_expressions.hpp"
+namespace lemo::catalyst {
 bool CaseConversionExpression::binding_matches_input() const {
     if(!this->function() || !child()->resolved() || this->function()->kind()!=kind())return false;
     const auto inputs=this->function()->input_types();
@@ -207,4 +207,4 @@ bool Chr::same_parameters(const Expression &expression) const {
     const auto &other=static_cast<const Chr&>(expression);
     return bool(this->function())==bool(other.function()) && (!this->function() || this->function()->equals(*other.function()));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

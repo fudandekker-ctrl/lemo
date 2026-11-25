@@ -17,25 +17,25 @@
 // Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // CheckAnalysis.scala checkAnalysis/checkAnalysis0/checkCollectedMetrics;
 // AnalysisErrorSuite.scala limit/offset and SPARK-48871 regression cases.
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/grouping.hpp"
-#include "cspark/catalyst/expressions/nondeterministic.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/unpivot.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/grouping.hpp"
+#include "lemo/catalyst/expressions/nondeterministic.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/unpivot.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb.hpp>
 #include <iostream>
 #include <utility>
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <limits>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -63,7 +63,7 @@ auto row() { return make_node<OneRowRelation>(); }
 std::string quoted(const Expression &e) { return AnyTreeNode::quote_json(e.sql()); }
 // Pure metadata aggregate: the validator must never request aggregate buffers or execute it.
 class MetadataAggregate final : public AggregateFunction {
-    struct GCArgs{PreparedOrigin origin;std::tuple<std::vector<cppgc::Member<const Expression>>> fields;};friend struct cspark::catalyst::NodeFactory<MetadataAggregate>;static GCArgs prepare(PlanningOwnerAccess &access,Children children){auto origin=capture_origin();return {std::move(origin),{FieldCodec<Children>::store(access,std::move(children))}};}
+    struct GCArgs{PreparedOrigin origin;std::tuple<std::vector<cppgc::Member<const Expression>>> fields;};friend struct lemo::catalyst::NodeFactory<MetadataAggregate>;static GCArgs prepare(PlanningOwnerAccess &access,Children children){auto origin=capture_origin();return {std::move(origin),{FieldCodec<Children>::store(access,std::move(children))}};}
 public:MetadataAggregate(PlanningOwnerAccess &access,GCArgs &&args)noexcept:AggregateFunction(access,std::move(args.origin)),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{AggregateFunction::Trace(v);fields_.Trace(v);}PlanningChildrenView<const Expression> children()const override{return member_view(fields_.get<0>());}
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     bool nullable() const override { return true; }
@@ -86,7 +86,7 @@ auto aggregate(Expr e, bool distinct = false, std::optional<Expr> filter = {}) {
         AggregateMode::Complete, distinct, std::move(filter));
 }
 class MetadataRandom final:public NondeterministicExpression<LeafExpression> {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct cspark::catalyst::NodeFactory<MetadataRandom>;static GCArgs prepare(PlanningOwnerAccess &access){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{})};}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct lemo::catalyst::NodeFactory<MetadataRandom>;static GCArgs prepare(PlanningOwnerAccess &access){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{})};}
 public:MetadataRandom(PlanningOwnerAccess &access,GCArgs &&args)noexcept:NondeterministicExpression<LeafExpression>(access,std::move(args.origin),std::move(args.children)){}
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::BOOLEAN; }
     bool nullable() const override { return false; }
@@ -101,7 +101,7 @@ protected:
 };
 // Metadata-only scalar shape for GROUP BY ALL inference; no native evaluation.
 class MetadataPair final : public BinaryExpression {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct cspark::catalyst::NodeFactory<MetadataPair>;static GCArgs prepare(PlanningOwnerAccess &access,Ptr a,Ptr b){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{std::move(a),std::move(b)})};}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct lemo::catalyst::NodeFactory<MetadataPair>;static GCArgs prepare(PlanningOwnerAccess &access,Ptr a,Ptr b){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{std::move(a),std::move(b)})};}
 public:MetadataPair(PlanningOwnerAccess &access,GCArgs &&args)noexcept:BinaryExpression(access,std::move(args.origin),std::move(args.children)){}
     duckdb::LogicalType data_type() const override { return duckdb::LogicalType::INTEGER; }
     std::string node_name() const override { return "MetadataPair"; }
@@ -116,7 +116,7 @@ protected:
 // Spark's SupportsNonDeterministicExpressionTestOperator analogue. The resolved
 // override also lets the final gate be reached without inventing an unresolved SQL node.
 class MetadataOperator final : public LeafNode, public SupportsNonDeterministicExpression {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<std::vector<cppgc::Member<const Expression>>,bool,bool> fields;};friend struct cspark::catalyst::NodeFactory<MetadataOperator>;static GCArgs prepare(PlanningOwnerAccess &access,Expressions expressions,bool allow,bool resolved=true){auto origin=capture_origin();auto children=prepare_children(access,Children{});return {std::move(origin),std::move(children),{FieldCodec<Expressions>::store(access,std::move(expressions)),allow,resolved}};}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<std::vector<cppgc::Member<const Expression>>,bool,bool> fields;};friend struct lemo::catalyst::NodeFactory<MetadataOperator>;static GCArgs prepare(PlanningOwnerAccess &access,Expressions expressions,bool allow,bool resolved=true){auto origin=capture_origin();auto children=prepare_children(access,Children{});return {std::move(origin),std::move(children),{FieldCodec<Expressions>::store(access,std::move(expressions)),allow,resolved}};}
 public:MetadataOperator(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{LeafNode::Trace(v);fields_.Trace(v);}
     bool allow_non_deterministic_expression() const override { return fields_.get<1>(); }
     bool resolved() const override { return fields_.get<2>(); }
@@ -136,28 +136,28 @@ protected:
 private:
     PlanningFields<std::vector<cppgc::Member<const Expression>>,bool,bool> fields_;
 };
-class Checker final:public cspark::execution::PlanningHeapObject,public CheckAnalysis {
+class Checker final:public lemo::execution::PlanningHeapObject,public CheckAnalysis {
     using StoredChecks=std::vector<FieldCodec<ExtendedCheck>::Stored>;
-    struct GCArgs{GCBase base;std::tuple<StoredChecks> fields;};friend struct cspark::catalyst::NodeFactory<Checker>;static GCArgs prepare(PlanningOwnerAccess &access,CheckAnalysisSettings settings){return {prepare_base(access,SubqueryValidationSettings{},std::move(settings)),{StoredChecks{}}};}
+    struct GCArgs{GCBase base;std::tuple<StoredChecks> fields;};friend struct lemo::catalyst::NodeFactory<Checker>;static GCArgs prepare(PlanningOwnerAccess &access,CheckAnalysisSettings settings){return {prepare_base(access,SubqueryValidationSettings{},std::move(settings)),{StoredChecks{}}};}
 public:Checker(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),CheckAnalysis(access,std::move(args.base)),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);CheckAnalysis::Trace(v);fields_.Trace(v);}
     std::vector<ExtendedCheck> extended_check_rules()const override{auto access=CurrentAccess::get();return FieldRead<StoredChecks>::read(access,fields_.get<0>());}void add_extended(ExtendedCheck check)const{auto access=CurrentAccess::get();fields_.get<0>().push_back(FieldCodec<ExtendedCheck>::store(access,std::move(check)));}
     using CheckAnalysis::check_trailing_comma_in_select;
 protected:bool is_view(const std::vector<std::string> &)const override{throw UnsupportedAnalysisPath("no view catalog in fixture");}
 private:mutable PlanningFields<StoredChecks> fields_;
 };
-class Calls final:public cspark::execution::PlanningHeapObject {
-    struct GCArgs{std::tuple<int> fields;};friend struct cspark::catalyst::NodeFactory<Calls>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
+class Calls final:public lemo::execution::PlanningHeapObject {
+    struct GCArgs{std::tuple<int> fields;};friend struct lemo::catalyst::NodeFactory<Calls>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
 public:Calls(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}void increment()const{++fields_.get<0>();}int value()const{return fields_.get<0>();}
 private:mutable PlanningFields<int> fields_;
 };
 struct Fixture {
     duckdb::DuckDB database{nullptr};
-    cspark::NativePlanningConnection owner=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));duckdb::Connection &connection=*owner.get();
-    cspark::CatalystExpressionCompiler compiler{connection, AttributeSeq({})};
+    lemo::NativePlanningConnection owner=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));duckdb::Connection &connection=*owner.get();
+    lemo::CatalystExpressionCompiler compiler{connection, AttributeSeq({})};
     CheckAnalysisSettings settings() {
         CheckAnalysisSettings s;
-        auto access=CurrentAccess::get();s.grouping_type_check=ExprUtils::GroupingTypeCheck::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &owner,const duckdb::LogicalType &type){cspark::CatalystExpressionCompiler compiler(*owner.get().get(),AttributeSeq({}));return compiler.check_grouping_type(type);});
-        s.constant_evaluator=ConstantEvaluator::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &owner,const Expr &e){cspark::CatalystExpressionCompiler compiler(*owner.get().get(),AttributeSeq({}));return compiler.evaluate_for_folding(e);});
+        auto access=CurrentAccess::get();s.grouping_type_check=ExprUtils::GroupingTypeCheck::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &owner,const duckdb::LogicalType &type){lemo::CatalystExpressionCompiler compiler(*owner.get().get(),AttributeSeq({}));return compiler.check_grouping_type(type);});
+        s.constant_evaluator=ConstantEvaluator::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &owner,const Expr &e){lemo::CatalystExpressionCompiler compiler(*owner.get().get(),AttributeSeq({}));return compiler.evaluate_for_folding(e);});
         s.name_comparator=decltype(s.name_comparator)::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return duckdb::Identifier(a)==duckdb::Identifier(b);});
         // Ordering/set compatibility are deliberately unconfigured in this scope.
         return s;
@@ -315,7 +315,7 @@ void metrics_and_nondeterminism(Fixture &f) {
 } // namespace
 int main() {
     try {
-        cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){Fixture fixture;
+        lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){Fixture fixture;
         lifecycle_and_operator_checks(fixture);
         limits(fixture);
         dependency_guards(fixture);

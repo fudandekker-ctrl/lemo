@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/stats_estimation/aggregate_estimation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/stats_estimation/aggregate_estimation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 std::optional<Statistics> AggregateEstimation::estimate(const Aggregate &aggregate, const StatisticsOptions &options) {
     const auto child = aggregate.child()->stats(options);
     bool column_stats_exist = true;
@@ -44,4 +44,4 @@ std::optional<Statistics> AggregateEstimation::estimate(const Aggregate &aggrega
     const auto output_stats = EstimationUtils::get_output_map(AttributeMap<ColumnStat>(std::move(entries)), aggregate.output());
     return Statistics(EstimationUtils::get_output_size(aggregate.output(), rows, output_stats), rows, output_stats);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

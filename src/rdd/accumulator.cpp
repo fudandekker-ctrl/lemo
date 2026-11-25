@@ -16,15 +16,15 @@
  */
 // C++ adaptation of Apache Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // Source: core/src/main/scala/org/apache/spark/util/AccumulatorV2.scala
-#include "cspark/rdd/accumulator.hpp"
-#include "cspark/rdd/internal_accumulator.hpp"
-#include "cspark/rdd/rdd_base.hpp"
-#include "cspark/rdd/shuffle_services.hpp"
-#include "cspark/rdd/task_context.hpp"
+#include "lemo/rdd/accumulator.hpp"
+#include "lemo/rdd/internal_accumulator.hpp"
+#include "lemo/rdd/rdd_base.hpp"
+#include "lemo/rdd/shuffle_services.hpp"
+#include "lemo/rdd/task_context.hpp"
 #include <limits>
 #include <mutex>
 #include <unordered_map>
-namespace cspark::util {
+namespace lemo::util {
 namespace {
 std::mutex originals_lock;
 std::unordered_map<int64_t, std::weak_ptr<AccumulatorV2Node>> originals;

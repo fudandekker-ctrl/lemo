@@ -1,8 +1,8 @@
-#include "cspark/catalyst/optimizer/combine_filters.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
+#include "lemo/catalyst/optimizer/combine_filters.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/planner.hpp>
@@ -11,10 +11,10 @@
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast_node(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 namespace d = duckdb;
@@ -33,19 +33,19 @@ std::vector<std::string> rows(d::QueryResult &result) {
 // outer Filter after CombineFilters converges. This candidate is an evidence
 // fixture; the production rule/default batch is not installed by this test.
 void counterexample() {
-    d::DuckDB db(nullptr);auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto connection=lease.get();
+    d::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto connection=lease.get();
     const std::string source = "SELECT * FROM (VALUES (0::INTEGER,'1'::VARCHAR),(1,'2')) t(i,s)";
     auto fixture = connection->Query(source); if (fixture->HasError()) fixture->ThrowError();
     auto chunk = fixture->Fetch(); check(chunk && chunk->size() == 2,"native evidence input");
-    auto data = std::make_shared<cspark::NativeLocalRelationData>(lease,fixture->GetTypes(),
+    auto data = std::make_shared<lemo::NativeLocalRelationData>(lease,fixture->GetTypes(),
         std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
     auto i = make<AttributeReference>("i",d::LogicalType::INTEGER);
     auto s = make<AttributeReference>("s",d::LogicalType::VARCHAR);
-    auto left = make<LocalRelation>(LogicalPlan::Attributes{i,s},cspark::catalyst_local_relation_data(data));
+    auto left = make<LocalRelation>(LogicalPlan::Attributes{i,s},lemo::catalyst_local_relation_data(data));
     auto right = cast_node<const LocalRelation>(left->new_instance());
     check(left->same_result(*right) && left->max_rows() == 2,"same native relation identity under fresh attribute IDs");
     auto ri = right->output()[0], rs = right->output()[1];
-    cspark::CatalystExpressionCompiler compiler(*connection,AttributeSeq(right->output()));
+    lemo::CatalystExpressionCompiler compiler(*connection,AttributeSeq(right->output()));
     auto zero = make<Literal>(d::Value::INTEGER(0));
     auto inner_condition = compiler.bind_comparison(make<GreaterThan>(ri,zero));
     auto cast = compiler.bind_cast(make<Cast>(rs,d::LogicalType::INTEGER));
@@ -71,7 +71,7 @@ void counterexample() {
         throw std::logic_error("source eligibility fixture missing left output name");
     });
     auto predicate = make<Not>(make<Coalesce>(Expression::Children{remapped,Literal::false_literal()}));
-    cspark::CatalystExpressionCompiler output_compiler(*connection,AttributeSeq(left->output()));
+    lemo::CatalystExpressionCompiler output_compiler(*connection,AttributeSeq(left->output()));
     auto native = output_compiler.compile(predicate);
     d::unique_ptr<d::LogicalOperator> input;
     auto statements = connection->ExtractStatements(source);
@@ -96,4 +96,4 @@ void counterexample() {
     std::cout << "native counterexample: EXCEPT={0|1|}; source candidate={}\n";
 }
 }
-int main() { try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){counterexample();}); return 0; } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }
+int main() { try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){counterexample();}); return 0; } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }

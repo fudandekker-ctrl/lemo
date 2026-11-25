@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/catalog_v2_util.hpp"
-#include "cspark/catalyst/catalog/catalog_errors.hpp"
+#include "lemo/catalyst/catalog/catalog_v2_util.hpp"
+#include "lemo/catalyst/catalog/catalog_errors.hpp"
 #include <stdexcept>
-#include "cspark/catalyst/plans/query_plan.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/query_plan.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+namespace lemo::catalyst {
 namespace {
 // Java String.split(",") drops trailing empty segments except for a sole empty input.
 std::set<TableWritePrivilege> parse_write_privileges(const std::string &text) {
@@ -93,4 +93,4 @@ bool CatalogV2Util::is_session_catalog(const PlanningBorrow<const CatalogPlugin>
     }
     return name == "spark_catalog";
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

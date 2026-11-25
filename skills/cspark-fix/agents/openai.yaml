@@ -1,4 +1,4 @@
 interface:
-  display_name: "cspark Fix"
-  short_description: "Repair recorded cspark issues and close their evidence gaps"
-  default_prompt: "Use $cspark-fix to repair the selected existing cspark todo, or choose one bounded issue, and complete necessary verification, review and owner updates within the authorized scope."
+  display_name: "lemo Fix"
+  short_description: "Repair recorded lemo issues and close their evidence gaps"
+  default_prompt: "Use $cspark-fix to repair the selected existing lemo todo, or choose one bounded issue, and complete necessary verification, review and owner updates within the authorized scope."

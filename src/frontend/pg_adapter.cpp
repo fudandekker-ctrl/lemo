@@ -1,9 +1,9 @@
-#include "cspark/frontend/pg_bridge.h"
+#include "lemo/frontend/pg_bridge.h"
 #include "pg_plan_handle.hpp"
-#include "cspark/plan/statement.hpp"
-#include "cspark/plan/native_aggregate.hpp"
-#include "cspark/plan/native_range.hpp"
-#include "cspark/plan/native_analysis.hpp"
+#include "lemo/plan/statement.hpp"
+#include "lemo/plan/native_aggregate.hpp"
+#include "lemo/plan/native_range.hpp"
+#include "lemo/plan/native_analysis.hpp"
 #include <charconv>
 #include <algorithm>
 #include <cstring>
@@ -11,37 +11,37 @@
 #include <sstream>
 #include <functional>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok,const char *message){if(!ok)throw std::invalid_argument(message);}
 std::string text(const char *s){require(s && std::strlen(s)<=16384,"invalid PG adapter text");return s;}
 DataType type(uint32_t kind){require(kind<=unsigned(TypeKind::Last),"unsupported PG adapter type");return kind==1?DataType{TypeKind::Decimal,38,0}:DataType{static_cast<TypeKind>(kind)};}
 struct Adapter {
-    const CsparkPgQuery &q;
+    const LemoPgQuery &q;
     std::vector<SourceBinding> seeds;
     unsigned entries=0;
     bool analysis_only=false;
     std::vector<Schema> native_schemas;
     uint32_t native_block_index=0,native_subquery_rhs=0;
-    explicit Adapter(const CsparkPgQuery &query,bool analysis=false):q(query),analysis_only(analysis){
+    explicit Adapter(const LemoPgQuery &query,bool analysis=false):q(query),analysis_only(analysis){
         require(q.native_blocks && q.sources<=128 && (!q.sources || q.bindings) && q.native_block,"invalid PG query dimensions");
         for(uint32_t i=0;i<q.sources;++i){auto seed=decode_source_binding(text_wire(q.bindings[i]));seeds.push_back(std::move(seed));}
     }
     static std::string text_wire(const char *wire){require(wire && std::strlen(wire)<=512*1024,"invalid binding wire size");return wire;}
-    void visit(const CsparkPgExpr *e,unsigned depth){require(e && depth<64 && ++entries<=100000 && e->children<=10000 && (!e->children || e->args),"PG expression limits");}
-    Expression native_expression(const CsparkPgExpr *e,unsigned depth=0){
+    void visit(const LemoPgExpr *e,unsigned depth){require(e && depth<64 && ++entries<=100000 && e->children<=10000 && (!e->children || e->args),"PG expression limits");}
+    Expression native_expression(const LemoPgExpr *e,unsigned depth=0){
         visit(e,depth);
-        if(e->kind==CSPARK_PG_SCALAR && e->value && !std::strcmp(e->value,"__cspark_native_series_value")){
+        if(e->kind==LEMO_PG_SCALAR && e->value && !std::strcmp(e->value,"__cspark_native_series_value")){
             require(q.native_blocks && native_block_index && q.native_block[native_block_index-1].project_set && e->slot==1 && !e->relation && !e->children,"native ProjectSet marker ABI");
             BoundExpression value{ExpressionKind::Scalar,type(e->type),false};value.name=e->value;value.integer=1;return std::make_shared<const BoundExpression>(std::move(value));
         }
-        if(e->kind==CSPARK_PG_SCALAR && e->value &&
+        if(e->kind==LEMO_PG_SCALAR && e->value &&
             (!std::strcmp(e->value,"__cspark_native_outer_ref") || !std::strcmp(e->value,"__cspark_native_subquery") || !std::strcmp(e->value,"__cspark_native_subquery_column"))) {
             require(q.native_blocks && e->slot && !e->relation,"native scoped subquery ABI identity");
             BoundExpression value{ExpressionKind::Scalar,type(e->type),true};value.name=e->value;value.integer=e->slot;
             if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
             if(value.name=="__cspark_native_outer_ref") {
-                require(e->children==1 && e->args[0] && e->args[0]->kind==CSPARK_PG_COLUMN && e->slot<=64,"native outer reference ABI shape");
+                require(e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_COLUMN && e->slot<=64,"native outer reference ABI shape");
                 auto owner=native_block_index;for(uint32_t level=0;level<e->slot;++level){require(owner && owner<=q.native_blocks,"native outer reference ABI depth");owner=q.native_block[owner-1].parent;}require(owner && owner<=q.native_blocks,"native outer reference ABI owner");
                 const auto &block=q.native_block[owner-1];const auto &column=*e->args[0];require(column.relation && column.relation<=block.inputs && block.input,"native outer reference ABI input");
                 const auto &input=block.input[column.relation-1];auto schema=composition_schema(input.schema,input.fields);
@@ -57,7 +57,7 @@ struct Adapter {
             }
             return std::make_shared<const BoundExpression>(std::move(value));
         }
-        if(e->kind==CSPARK_PG_COLUMN) {
+        if(e->kind==LEMO_PG_COLUMN) {
             require(e->relation && e->relation<=native_schemas.size() && e->slot && e->slot<=native_schemas[e->relation-1].size(),"native scoped column position");
             const auto &schema=native_schemas[e->relation-1];const auto &field=schema[e->slot-1];
             const auto widened=widened_integer_type(field.type);
@@ -69,45 +69,45 @@ struct Adapter {
             // signed domain; keep the fixed source Schema and cast the value.
             return unsigned(field.type.kind)==e->type?result:cast_expression(std::move(result),widened);
         }
-        if(e->kind==CSPARK_PG_WINDOW) {
+        if(e->kind==LEMO_PG_WINDOW) {
             require(!e->children && e->slot,"native window reference");
             BoundExpression value{ExpressionKind::Scalar,type(e->type),true};
             if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
             value.name="__cspark_native_window";value.integer=e->slot;
             return std::make_shared<const BoundExpression>(std::move(value));
         }
-        if(e->kind==CSPARK_PG_NATIVE_AGGREGATE) {
+        if(e->kind==LEMO_PG_NATIVE_AGGREGATE) {
             require(!e->children && e->slot,"native aggregate reference");
             BoundExpression value{ExpressionKind::Scalar,type(e->type),true};
             if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
             value.name="__cspark_native_aggregate";value.integer=e->slot;
             return std::make_shared<const BoundExpression>(std::move(value));
         }
-        if(e->kind==CSPARK_PG_SCALAR && e->value && std::strcmp(e->value,"__cspark_native_analysis_numeric")==0){
-            require(e->type==1 && e->precision==38 && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==CSPARK_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native analysis numeric ABI signature");
+        if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__cspark_native_analysis_numeric")==0){
+            require(e->type==1 && e->precision==38 && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native analysis numeric ABI signature");
             auto lexeme=text(e->args[0]->value);validate_native_analysis_numeric(lexeme);BoundExpression value{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};value.name="__cspark_native_analysis_numeric";
             value.children.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},lexeme,0,{}}));return std::make_shared<const BoundExpression>(std::move(value));
         }
-        if(e->kind==CSPARK_PG_SCALAR && e->value && std::strcmp(e->value,"__cspark_native_analysis_expression")==0){
+        if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__cspark_native_analysis_expression")==0){
             require(analysis_only && e->children==1 && e->slot,"native analysis observer ABI signature/context");BoundExpression value{ExpressionKind::Scalar,type(e->type),true};if(e->type==1 && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};value.name="__cspark_native_analysis_expression";value.integer=e->slot;value.children={native_expression(e->args[0],depth+1)};return std::make_shared<const BoundExpression>(std::move(value));
         }
-        if(e->kind==CSPARK_PG_SCALAR && e->value && std::strcmp(e->value,"__cspark_native_range_numeric")==0){
-            require(e->type==1 && e->precision==38 && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==CSPARK_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native RANGE numeric ABI signature");
+        if(e->kind==LEMO_PG_SCALAR && e->value && std::strcmp(e->value,"__cspark_native_range_numeric")==0){
+            require(e->type==1 && e->precision==38 && !e->scale && e->children==1 && e->args[0] && e->args[0]->kind==LEMO_PG_TEXT && e->args[0]->type==3 && !e->args[0]->children,"native RANGE numeric ABI signature");
             BoundExpression value{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};value.name="__cspark_native_range_numeric";
             value.children.push_back(std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},canonical_native_range_numeric(text(e->args[0]->value)),0,{}}));
             return std::make_shared<const BoundExpression>(std::move(value));
         }
-        if(e->kind==CSPARK_PG_GROUPING){
+        if(e->kind==LEMO_PG_GROUPING){
             require(e->children>=1 && e->children<=31 && e->type==unsigned(TypeKind::Integer),"native GROUPING signature");
             BoundExpression value{ExpressionKind::Scalar,{TypeKind::Integer},false};value.name="__cspark_native_grouping";
             for(uint32_t i=0;i<e->children;++i)value.children.push_back(native_expression(e->args[i],depth+1));
             return std::make_shared<const BoundExpression>(std::move(value));
         }
-        if(e->kind==CSPARK_PG_NUMERIC_WIDEN){require(e->children==1,"native numeric cast arity");return native_expression(e->args[0],depth+1);}
+        if(e->kind==LEMO_PG_NUMERIC_WIDEN){require(e->children==1,"native numeric cast arity");return native_expression(e->args[0],depth+1);}
         BoundExpression value{ExpressionKind::Null,type(e->type),true};
         if(e->type==unsigned(TypeKind::Decimal) && e->precision)value.type={TypeKind::Decimal,e->precision,e->scale};
-        if(e->kind==CSPARK_PG_CAST && value.type.kind==TypeKind::Decimal && e->children==1 &&
-            e->args[0]->kind==CSPARK_PG_DECIMAL) {
+        if(e->kind==LEMO_PG_CAST && value.type.kind==TypeKind::Decimal && e->children==1 &&
+            e->args[0]->kind==LEMO_PG_DECIMAL) {
             // The declared fixed cast is the public numeric boundary. Bind the
             // canonical numeric text directly at that boundary instead of first
             // inferring a narrower/different scale from this Portal's value.
@@ -116,22 +116,22 @@ struct Adapter {
         }
         for(uint32_t i=0;i<e->children;++i)value.children.push_back(native_expression(e->args[i],depth+1));
         switch(e->kind){
-        case CSPARK_PG_INTEGER:{value.kind=ExpressionKind::Integer;const auto literal=text(e->value);const auto parsed=std::from_chars(literal.data(),literal.data()+literal.size(),value.integer);require(parsed.ec==std::errc{} && parsed.ptr==literal.data()+literal.size(),"native integer literal");break;}
-        case CSPARK_PG_NULL:break;
-        case CSPARK_PG_BOOLEAN:value.kind=ExpressionKind::BooleanLiteral;require(text(e->value)=="t" || text(e->value)=="f","native boolean literal");value.integer=text(e->value)=="t";break;
-        case CSPARK_PG_DATE:
-        case CSPARK_PG_TEXT: {
+        case LEMO_PG_INTEGER:{value.kind=ExpressionKind::Integer;const auto literal=text(e->value);const auto parsed=std::from_chars(literal.data(),literal.data()+literal.size(),value.integer);require(parsed.ec==std::errc{} && parsed.ptr==literal.data()+literal.size(),"native integer literal");break;}
+        case LEMO_PG_NULL:break;
+        case LEMO_PG_BOOLEAN:value.kind=ExpressionKind::BooleanLiteral;require(text(e->value)=="t" || text(e->value)=="f","native boolean literal");value.integer=text(e->value)=="t";break;
+        case LEMO_PG_DATE:
+        case LEMO_PG_TEXT: {
             const auto literal=text(e->value);
             const auto target=value.type;
-            require(e->kind!=CSPARK_PG_DATE || target.kind==TypeKind::Date,"native date literal type");
+            require(e->kind!=LEMO_PG_DATE || target.kind==TypeKind::Date,"native date literal type");
             require(target.kind==TypeKind::Varchar || target.kind==TypeKind::Date || target.kind==TypeKind::Uuid ||
                 target.kind==TypeKind::Blob || target.kind==TypeKind::Timestamp || target.kind==TypeKind::Time ||
                 target.kind==TypeKind::TimestampTz,"native text literal type");
             value.kind=ExpressionKind::TextLiteral;value.type={TypeKind::Varchar};value.nullable=false;value.name=literal;
             return cast_expression(std::make_shared<const BoundExpression>(std::move(value)),target);
         }
-        case CSPARK_PG_DOUBLE:value.kind=ExpressionKind::DoubleLiteral;value.name=text(e->value);break;
-        case CSPARK_PG_DECIMAL: {
+        case LEMO_PG_DOUBLE:value.kind=ExpressionKind::DoubleLiteral;value.name=text(e->value);break;
+        case LEMO_PG_DECIMAL: {
             const auto literal=text(e->value);
             if(e->precision) {
                 BoundExpression source{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},literal,0,{}};
@@ -143,19 +143,19 @@ struct Adapter {
             BoundExpression source{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},literal,0,{}};
             return cast_expression(std::make_shared<const BoundExpression>(std::move(source)),{TypeKind::Decimal,38,0});
         }
-        case CSPARK_PG_COMPARE:value.kind=ExpressionKind::Compare;value.name=text(e->value);break;
-        case CSPARK_PG_AND:value.kind=ExpressionKind::And;break;
-        case CSPARK_PG_OR:value.kind=ExpressionKind::Or;break;
-        case CSPARK_PG_IS_NULL:value.kind=ExpressionKind::IsNull;break;
-        case CSPARK_PG_IS_NOT_NULL:value.kind=ExpressionKind::IsNotNull;break;
-        case CSPARK_PG_CAST:
+        case LEMO_PG_COMPARE:value.kind=ExpressionKind::Compare;value.name=text(e->value);break;
+        case LEMO_PG_AND:value.kind=ExpressionKind::And;break;
+        case LEMO_PG_OR:value.kind=ExpressionKind::Or;break;
+        case LEMO_PG_IS_NULL:value.kind=ExpressionKind::IsNull;break;
+        case LEMO_PG_IS_NOT_NULL:value.kind=ExpressionKind::IsNotNull;break;
+        case LEMO_PG_CAST:
             value.kind=ExpressionKind::Cast;
             if(e->value) value.name=text(e->value);
             break;
-        case CSPARK_PG_COALESCE:value.kind=ExpressionKind::Coalesce;break;
-        case CSPARK_PG_CASE:value.kind=ExpressionKind::Case;break;
-        case CSPARK_PG_SCALAR:value.kind=ExpressionKind::Scalar;value.name=text(e->value);break;
-        case CSPARK_PG_ARITHMETIC:{const auto op=text(e->value);
+        case LEMO_PG_COALESCE:value.kind=ExpressionKind::Coalesce;break;
+        case LEMO_PG_CASE:value.kind=ExpressionKind::Case;break;
+        case LEMO_PG_SCALAR:value.kind=ExpressionKind::Scalar;value.name=text(e->value);break;
+        case LEMO_PG_ARITHMETIC:{const auto op=text(e->value);
             require(op=="+" || op=="-" || op=="*" || op=="/","unsupported native arithmetic operator");
             require(value.children.size()==2 || ((op=="+" || op=="-") && value.children.size()==1),"native arithmetic arity");
             value.kind=op=="+"?ExpressionKind::Add:op=="-"?ExpressionKind::Subtract:
@@ -167,12 +167,12 @@ struct Adapter {
         }
         return std::make_shared<const BoundExpression>(std::move(value));
     }
-    Schema composition_schema(const CsparkPgField *fields,uint32_t count) {
+    Schema composition_schema(const LemoPgField *fields,uint32_t count) {
         require(fields && count && count<=10000,"native scoped Schema dimensions");Schema schema;
         for(uint32_t i=0;i<count;++i){const auto &f=fields[i];auto t=type(f.type);if(f.type==1)t={TypeKind::Decimal,analysis_only && !f.precision?38:f.precision,f.scale};schema.push_back({f.id,text(f.name),t,bool(f.nullable)});}
         validate_schema(schema);return schema;
     }
-    NativeQueryGenerator native_generator(const CsparkPgNativeGenerator &g){
+    NativeQueryGenerator native_generator(const LemoPgNativeGenerator &g){
         require((g.type==0 || g.type==5) && g.ordinality<=1 && g.start && g.end && g.step,"native generator ABI dimensions");
         return {type(g.type),native_expression(g.start),native_expression(g.end),native_expression(g.step),bool(g.ordinality)};
     }
@@ -214,7 +214,7 @@ struct Adapter {
                 if(w.filter)window.filter=native_expression(w.filter);
                 if(w.start_expression)window.start_expression=native_expression(w.start_expression);
                 if(w.end_expression)window.end_expression=native_expression(w.end_expression);
-                std::function<CalendarOffset(const CsparkPgCalendarOffset *,unsigned)> calendar=[&](const CsparkPgCalendarOffset *v,unsigned depth){
+                std::function<CalendarOffset(const LemoPgCalendarOffset *,unsigned)> calendar=[&](const LemoPgCalendarOffset *v,unsigned depth){
                     require(v && depth<64 && v->operation<=6 && v->arguments<=2 && (!v->arguments || v->args),"native calendar ABI dimensions");CalendarOffset out{v->months,v->days,v->micros,v->infinity};out.operation=v->operation;if(v->factor)out.factor=native_expression(v->factor);for(uint32_t j=0;j<v->arguments;++j)out.arguments.push_back(calendar(v->args[j],depth+1));return out;
                 };
                 if(w.start_calendar)window.start_calendar=calendar(w.start_calendar,0);if(w.end_calendar)window.end_calendar=calendar(w.end_calendar,0);
@@ -252,10 +252,10 @@ struct Adapter {
 
 
 };
-void error(CsparkPgError *out,const char *state,const char *message) noexcept {
+void error(LemoPgError *out,const char *state,const char *message) noexcept {
     if(!out)return;std::strncpy(out->sqlstate,state,5);out->sqlstate[5]=0;std::strncpy(out->message,message,4096);out->message[4096]=0;
 }
-template<class F> void *guard(CsparkPgError *out,F action) noexcept {
+template<class F> void *guard(LemoPgError *out,F action) noexcept {
     try{return action();}catch(const std::bad_alloc &){error(out,"53200","frontend allocation failed");}
     catch(const std::invalid_argument &e){error(out,"0A000",e.what());}catch(const std::exception &e){error(out,"XX000",e.what());}catch(...){error(out,"XX000","unknown frontend exception");}return nullptr;
 }
@@ -265,151 +265,153 @@ PlanHandle *handle(NativeQuery plan){
     result->plan=std::move(plan);return result.release();
 }
 }
-} // namespace cspark
+} // namespace lemo
 extern "C" {
-void *cspark_pg_decode_plan(const char *wire,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
-    auto statement=cspark::decode_statement(cspark::Adapter::text_wire(wire));
-    auto p=std::unique_ptr<cspark::PlanHandle>(cspark::handle(std::move(statement.query)));
+void *lemo_pg_decode_plan(const char *wire,LemoPgError *error){return lemo::guard(error,[&]()->void *{
+    auto statement=lemo::decode_statement(lemo::Adapter::text_wire(wire));
+    auto p=std::unique_ptr<lemo::PlanHandle>(lemo::handle(std::move(statement.query)));
     if(statement.insert_target){p->schema.clear();p->wire=wire;}
     return p.release();
 });}
-void *cspark_pg_delete_plan(const char *query,const char *target,const char *field,int64_t value,int updating,CsparkPgError *error) {
-    return cspark::guard(error,[&]()->void * {
-        cspark::StatementPlan statement{cspark::decode_native_query(cspark::Adapter::text_wire(query)),
-            cspark::decode_source_binding(cspark::Adapter::text_wire(target))};
+void *lemo_pg_delete_plan(const char *query,const char *target,const char *field,int64_t value,int updating,LemoPgError *error) {
+    return lemo::guard(error,[&]()->void * {
+        lemo::StatementPlan statement{lemo::decode_native_query(lemo::Adapter::text_wire(query)),
+            lemo::decode_source_binding(lemo::Adapter::text_wire(target))};
         const auto &schema = statement.insert_target->source_schema;
         const auto column = std::find_if(schema.begin(), schema.end(), [&](const auto &f) { return f.name == field; });
-        cspark::require(column != schema.end(), "DELETE field missing");
-        statement.cow_delete = cspark::StatementPlan::DeleteEquality{column->id,value};
+        lemo::require(column != schema.end(), "DELETE field missing");
+        statement.cow_delete = lemo::StatementPlan::DeleteEquality{column->id,value};
         statement.cow_update = updating;
-        const auto wire = cspark::encode_statement(statement);
-        auto plan = std::unique_ptr<cspark::PlanHandle>(cspark::handle(std::move(statement.query)));
+        const auto wire = lemo::encode_statement(statement);
+        auto plan = std::unique_ptr<lemo::PlanHandle>(lemo::handle(std::move(statement.query)));
         plan->schema.clear();
         plan->wire = wire;
         return plan.release();
     });
 }
-void *cspark_pg_insert_plan(const char *query,const char *target,const char *partitions,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
-    cspark::StatementPlan statement{cspark::decode_native_query(cspark::Adapter::text_wire(query)),
-                                  cspark::decode_source_binding(cspark::Adapter::text_wire(target))};
-    if (partitions) {
+void *lemo_pg_insert_plan(const char *query,const char *target,const char *partitions,LemoPgError *error){return lemo::guard(error,[&]()->void *{
+    lemo::StatementPlan statement{lemo::decode_native_query(lemo::Adapter::text_wire(query)),
+                                  lemo::decode_source_binding(lemo::Adapter::text_wire(target))};
+    if (partitions && std::strncmp(partitions, "LEMO_NATIVE_QUERY", 19) == 0) {
+        statement.overwrite_scope = lemo::decode_native_query(partitions);
+    } else if (partitions) {
         std::istringstream keys(partitions);
         int64_t key;
         while (keys >> key) statement.overwrite_partitions.push_back(key);
-        cspark::require(keys.eof() && !statement.overwrite_partitions.empty(), "invalid overwrite partition list");
+        lemo::require(keys.eof() && !statement.overwrite_partitions.empty(), "invalid overwrite partition list");
     }
-    const auto wire=cspark::encode_statement(statement);
-    auto p=std::unique_ptr<cspark::PlanHandle>(cspark::handle(std::move(statement.query)));
+    const auto wire=lemo::encode_statement(statement);
+    auto p=std::unique_ptr<lemo::PlanHandle>(lemo::handle(std::move(statement.query)));
     p->schema.clear();p->wire=wire;return p.release();
 });}
-void *cspark_pg_binding(const char *wire,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
-    auto binding=cspark::decode_source_binding(cspark::Adapter::text_wire(wire));
-    auto p=std::make_unique<cspark::PlanHandle>();p->schema=binding.source_schema;
-    p->wire=cspark::encode_source_binding(binding);p->binding=std::move(binding);return p.release();
+void *lemo_pg_binding(const char *wire,LemoPgError *error){return lemo::guard(error,[&]()->void *{
+    auto binding=lemo::decode_source_binding(lemo::Adapter::text_wire(wire));
+    auto p=std::make_unique<lemo::PlanHandle>();p->schema=binding.source_schema;
+    p->wire=lemo::encode_source_binding(binding);p->binding=std::move(binding);return p.release();
 });}
-void *cspark_pg_adapt_native_query(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
-    cspark::require(q && q->native_blocks && q->sources<=128,"native Query requires scoped blocks");
-    return cspark::handle(cspark::Adapter(*q).composition_build());
+void *lemo_pg_adapt_native_query(const LemoPgQuery *q,LemoPgError *error){return lemo::guard(error,[&]()->void *{
+    lemo::require(q && q->native_blocks && q->sources<=128,"native Query requires scoped blocks");
+    return lemo::handle(lemo::Adapter(*q).composition_build());
 });}
-void *cspark_pg_adapt_native_analysis(const CsparkPgQuery *q,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
-    cspark::require(q && q->native_blocks,"native analysis requires scoped query");auto result=std::make_unique<cspark::PlanHandle>();result->plan=cspark::Adapter(*q,true).composition_build();result->wire=cspark::encode_native_analysis({result->plan});return result.release();
+void *lemo_pg_adapt_native_analysis(const LemoPgQuery *q,LemoPgError *error){return lemo::guard(error,[&]()->void *{
+    lemo::require(q && q->native_blocks,"native analysis requires scoped query");auto result=std::make_unique<lemo::PlanHandle>();result->plan=lemo::Adapter(*q,true).composition_build();result->wire=lemo::encode_native_analysis({result->plan});return result.release();
 });}
-void *cspark_pg_native_analysis_result(const char *wire,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
-    cspark::require(wire && std::strlen(wire)<=512*1024,"native analysis result wire limit");return new cspark::NativeAnalysisResult(cspark::decode_native_analysis_result(wire));
+void *lemo_pg_native_analysis_result(const char *wire,LemoPgError *error){return lemo::guard(error,[&]()->void *{
+    lemo::require(wire && std::strlen(wire)<=512*1024,"native analysis result wire limit");return new lemo::NativeAnalysisResult(lemo::decode_native_analysis_result(wire));
 });}
-uint32_t cspark_pg_native_analysis_field_count(const void *p){return p?static_cast<const cspark::NativeAnalysisResult *>(p)->fields.size():0;}
-uint32_t cspark_pg_native_analysis_expression_count(const void *p){return p?static_cast<const cspark::NativeAnalysisResult *>(p)->expressions.size():0;}
-int cspark_pg_native_analysis_field(const void *p,uint32_t index,CsparkPgField *out,const char **kernel_type,int *has_public_type){
-    if(!p || !out || !kernel_type || !has_public_type)return 0;const auto &fields=static_cast<const cspark::NativeAnalysisResult *>(p)->fields;if(index>=fields.size())return 0;const auto &f=fields[index];*out={};out->id=index+1;out->name=f.name.c_str();out->nullable=1;*kernel_type=f.type.kernel_type.c_str();*has_public_type=bool(f.type.public_type);if(f.type.public_type){out->type=unsigned(f.type.public_type->kind);out->precision=f.type.public_type->precision;out->scale=f.type.public_type->scale;}return 1;
+uint32_t lemo_pg_native_analysis_field_count(const void *p){return p?static_cast<const lemo::NativeAnalysisResult *>(p)->fields.size():0;}
+uint32_t lemo_pg_native_analysis_expression_count(const void *p){return p?static_cast<const lemo::NativeAnalysisResult *>(p)->expressions.size():0;}
+int lemo_pg_native_analysis_field(const void *p,uint32_t index,LemoPgField *out,const char **kernel_type,int *has_public_type){
+    if(!p || !out || !kernel_type || !has_public_type)return 0;const auto &fields=static_cast<const lemo::NativeAnalysisResult *>(p)->fields;if(index>=fields.size())return 0;const auto &f=fields[index];*out={};out->id=index+1;out->name=f.name.c_str();out->nullable=1;*kernel_type=f.type.kernel_type.c_str();*has_public_type=bool(f.type.public_type);if(f.type.public_type){out->type=unsigned(f.type.public_type->kind);out->precision=f.type.public_type->precision;out->scale=f.type.public_type->scale;}return 1;
 }
-int cspark_pg_native_analysis_expression(const void *p,uint32_t index,CsparkPgField *out,const char **kernel_type,int *has_public_type){
-    if(!p || !out || !kernel_type || !has_public_type)return 0;const auto &types=static_cast<const cspark::NativeAnalysisResult *>(p)->expressions;if(index>=types.size())return 0;const auto &f=types[index];*out={};out->id=f.id;out->name="";out->nullable=1;*kernel_type=f.kernel_type.c_str();*has_public_type=bool(f.public_type);if(f.public_type){out->type=unsigned(f.public_type->kind);out->precision=f.public_type->precision;out->scale=f.public_type->scale;}return 1;
+int lemo_pg_native_analysis_expression(const void *p,uint32_t index,LemoPgField *out,const char **kernel_type,int *has_public_type){
+    if(!p || !out || !kernel_type || !has_public_type)return 0;const auto &types=static_cast<const lemo::NativeAnalysisResult *>(p)->expressions;if(index>=types.size())return 0;const auto &f=types[index];*out={};out->id=f.id;out->name="";out->nullable=1;*kernel_type=f.kernel_type.c_str();*has_public_type=bool(f.public_type);if(f.public_type){out->type=unsigned(f.public_type->kind);out->precision=f.public_type->precision;out->scale=f.public_type->scale;}return 1;
 }
-void cspark_pg_native_analysis_result_free(void *p){delete static_cast<cspark::NativeAnalysisResult *>(p);}
-int cspark_pg_native_signature(const char *cached,const void *bound,CsparkPgError *error){return cspark::guard(error,[&]()->void *{
-    cspark::require(bound && cached && !static_cast<const cspark::PlanHandle *>(bound)->plan.native_analysis_only,"missing native signature or analysis template");
-    const auto expected=cspark::decode_native_query(cached);
-    const auto &actual=static_cast<const cspark::PlanHandle *>(bound)->plan;
-    cspark::require(expected.native_query_version==actual.native_query_version && expected.relational && actual.relational &&
+void lemo_pg_native_analysis_result_free(void *p){delete static_cast<lemo::NativeAnalysisResult *>(p);}
+int lemo_pg_native_signature(const char *cached,const void *bound,LemoPgError *error){return lemo::guard(error,[&]()->void *{
+    lemo::require(bound && cached && !static_cast<const lemo::PlanHandle *>(bound)->plan.native_analysis_only,"missing native signature or analysis template");
+    const auto expected=lemo::decode_native_query(cached);
+    const auto &actual=static_cast<const lemo::PlanHandle *>(bound)->plan;
+    lemo::require(expected.native_query_version==actual.native_query_version && expected.relational && actual.relational &&
         expected.relational->relations.size()==actual.relational->relations.size(),
         "parameter binding changed native query/source signature");
-    std::function<bool(const cspark::Expression &,const cspark::Expression &)> range_signature;
-    range_signature=[&](const cspark::Expression &a,const cspark::Expression &b){
+    std::function<bool(const lemo::Expression &,const lemo::Expression &)> range_signature;
+    range_signature=[&](const lemo::Expression &a,const lemo::Expression &b){
         if(!a || !b)return bool(a)==bool(b);
         // Fixed NUMERIC parameters use a typed NULL in the cached template,
         // and a text-to-DECIMAL literal carrier in this Portal. Both represent
         // one value at the same declared boundary, not a computation change.
-        const auto fixed_numeric_value=[](const cspark::Expression &value){
-            using E=cspark::ExpressionKind;
-            if(value->type.kind!=cspark::TypeKind::Decimal)return false;
+        const auto fixed_numeric_value=[](const lemo::Expression &value){
+            using E=lemo::ExpressionKind;
+            if(value->type.kind!=lemo::TypeKind::Decimal)return false;
             if((value->kind==E::Null || value->kind==E::DecimalLiteral) && value->children.empty())return true;
             if(value->kind!=E::Cast || value->children.size()!=1)return false;
             const auto &child=value->children[0];
             return child && child->children.empty() &&
-                ((child->kind==E::TextLiteral && child->type.kind==cspark::TypeKind::Varchar) ||
+                ((child->kind==E::TextLiteral && child->type.kind==lemo::TypeKind::Varchar) ||
                  ((child->kind==E::Null || child->kind==E::DecimalLiteral) && child->type==value->type));
         };
         if(a->type==b->type && fixed_numeric_value(a) && fixed_numeric_value(b))return true;
         if(a->type!=b->type || a->children.size()!=b->children.size() || a->relation_id!=b->relation_id || a->column_id!=b->column_id || a->qualifier!=b->qualifier)return false;
-        const auto literal=[](cspark::ExpressionKind k){using E=cspark::ExpressionKind;return k==E::Null || k==E::Integer || k==E::BooleanLiteral || k==E::TextLiteral || k==E::DecimalLiteral || k==E::DoubleLiteral;};
+        const auto literal=[](lemo::ExpressionKind k){using E=lemo::ExpressionKind;return k==E::Null || k==E::Integer || k==E::BooleanLiteral || k==E::TextLiteral || k==E::DecimalLiteral || k==E::DoubleLiteral;};
         if(literal(a->kind) && literal(b->kind))return a->children.empty() && b->children.empty();
         if(a->kind!=b->kind || a->name!=b->name || a->integer!=b->integer)return false;
         for(size_t j=0;j<a->children.size();++j)if(!range_signature(a->children[j],b->children[j]))return false;return true;
     };
-    std::function<bool(const cspark::CalendarOffset &,const cspark::CalendarOffset &)> calendar_signature;
-    calendar_signature=[&](const cspark::CalendarOffset &a,const cspark::CalendarOffset &b){
+    std::function<bool(const lemo::CalendarOffset &,const lemo::CalendarOffset &)> calendar_signature;
+    calendar_signature=[&](const lemo::CalendarOffset &a,const lemo::CalendarOffset &b){
         if((a.operation<=1?0:a.operation)!=(b.operation<=1?0:b.operation) || a.arguments.size()!=b.arguments.size() || bool(a.factor)!=bool(b.factor))return false;
         if(a.factor && !range_signature(*a.factor,*b.factor))return false;
         for(size_t j=0;j<a.arguments.size();++j)if(!calendar_signature(a.arguments[j],b.arguments[j]))return false;return true;
     };
-    const auto generator_signature=[&](const cspark::NativeQueryGenerator &a,const cspark::NativeQueryGenerator &b){return a.type==b.type && a.ordinality==b.ordinality && range_signature(a.start,b.start) && range_signature(a.end,b.end) && range_signature(a.step,b.step);};
-    cspark::require(expected.native_root==actual.native_root && expected.native_blocks.size()==actual.native_blocks.size(),"parameter binding changed native scoped query count");
+    const auto generator_signature=[&](const lemo::NativeQueryGenerator &a,const lemo::NativeQueryGenerator &b){return a.type==b.type && a.ordinality==b.ordinality && range_signature(a.start,b.start) && range_signature(a.end,b.end) && range_signature(a.step,b.step);};
+    lemo::require(expected.native_root==actual.native_root && expected.native_blocks.size()==actual.native_blocks.size(),"parameter binding changed native scoped query count");
     for(size_t i=0;i<expected.native_blocks.size();++i){const auto &a=expected.native_blocks[i],&b=actual.native_blocks[i];
-        cspark::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.groups.size()==b.groups.size() && a.grouping_sets==b.grouping_sets && a.order.size()==b.order.size() && a.has_slice==b.has_slice && bool(a.filter)==bool(b.filter) && bool(a.having)==bool(b.having),"parameter binding changed native block signature");
-        cspark::require(a.with_ties==b.with_ties,"parameter binding changed native WITH TIES signature");
-        cspark::require(bool(a.project_set)==bool(b.project_set) && (!a.project_set || (a.project_set->phase==b.project_set->phase && generator_signature(a.project_set->generator,b.project_set->generator))),"parameter binding changed native ProjectSet signature");
-        cspark::require(a.parent==b.parent && a.subqueries.size()==b.subqueries.size(),"parameter binding changed native lexical subquery signature");
-        for(size_t j=0;j<a.subqueries.size();++j){const auto &x=a.subqueries[j],&y=b.subqueries[j];cspark::require(x.kind==y.kind && x.query==y.query && range_signature(x.test,y.test),"parameter binding changed native subquery predicate signature");}
-        cspark::require(a.distinct_on.size()==b.distinct_on.size(),"parameter binding changed native DISTINCT ON count");
+        lemo::require(a.kind==b.kind && a.left==b.left && a.right==b.right && a.materialized==b.materialized && a.distinct==b.distinct && a.aggregation==b.aggregation && a.inputs.size()==b.inputs.size() && a.joins.size()==b.joins.size() && a.join_root==b.join_root && a.output_schema==b.output_schema && a.groups.size()==b.groups.size() && a.grouping_sets==b.grouping_sets && a.order.size()==b.order.size() && a.has_slice==b.has_slice && bool(a.filter)==bool(b.filter) && bool(a.having)==bool(b.having),"parameter binding changed native block signature");
+        lemo::require(a.with_ties==b.with_ties,"parameter binding changed native WITH TIES signature");
+        lemo::require(bool(a.project_set)==bool(b.project_set) && (!a.project_set || (a.project_set->phase==b.project_set->phase && generator_signature(a.project_set->generator,b.project_set->generator))),"parameter binding changed native ProjectSet signature");
+        lemo::require(a.parent==b.parent && a.subqueries.size()==b.subqueries.size(),"parameter binding changed native lexical subquery signature");
+        for(size_t j=0;j<a.subqueries.size();++j){const auto &x=a.subqueries[j],&y=b.subqueries[j];lemo::require(x.kind==y.kind && x.query==y.query && range_signature(x.test,y.test),"parameter binding changed native subquery predicate signature");}
+        lemo::require(a.distinct_on.size()==b.distinct_on.size(),"parameter binding changed native DISTINCT ON count");
         for(size_t j=0;j<a.distinct_on.size();++j)
-            cspark::require(range_signature(a.distinct_on[j],b.distinct_on[j]),"parameter binding changed native DISTINCT ON key signature");
-        cspark::require(a.aggregates.size()==b.aggregates.size(),"parameter binding changed native aggregate count");
+            lemo::require(range_signature(a.distinct_on[j],b.distinct_on[j]),"parameter binding changed native DISTINCT ON key signature");
+        lemo::require(a.aggregates.size()==b.aggregates.size(),"parameter binding changed native aggregate count");
         for(size_t j=0;j<a.aggregates.size();++j){const auto &x=a.aggregates[j],&y=b.aggregates[j];
-            cspark::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() &&
+            lemo::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() &&
                 x.distinct==y.distinct && bool(x.filter)==bool(y.filter),"parameter binding changed native aggregate signature");}
-        cspark::require(a.windows.size()==b.windows.size(),"parameter binding changed native window count");
-        for(size_t j=0;j<a.windows.size();++j){const auto &x=a.windows[j],&y=b.windows[j];cspark::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() && x.partitions.size()==y.partitions.size() && x.order.size()==y.order.size() && x.start==y.start && x.end==y.end && x.frame_unit==y.frame_unit && x.exclusion==y.exclusion && bool(x.filter)==bool(y.filter),"parameter binding changed native window signature");cspark::require(range_signature(x.start_expression,y.start_expression) && range_signature(x.end_expression,y.end_expression) && bool(x.start_calendar)==bool(y.start_calendar) && bool(x.end_calendar)==bool(y.end_calendar) && (!x.start_calendar || calendar_signature(*x.start_calendar,*y.start_calendar)) && (!x.end_calendar || calendar_signature(*x.end_calendar,*y.end_calendar)),"parameter binding changed native RANGE declaration");for(size_t k=0;k<x.order.size();++k)cspark::require(x.order[k].descending==y.order[k].descending && x.order[k].nulls_first==y.order[k].nulls_first,"parameter binding changed native window order");}
+        lemo::require(a.windows.size()==b.windows.size(),"parameter binding changed native window count");
+        for(size_t j=0;j<a.windows.size();++j){const auto &x=a.windows[j],&y=b.windows[j];lemo::require(x.function==y.function && x.type==y.type && x.arguments.size()==y.arguments.size() && x.partitions.size()==y.partitions.size() && x.order.size()==y.order.size() && x.start==y.start && x.end==y.end && x.frame_unit==y.frame_unit && x.exclusion==y.exclusion && bool(x.filter)==bool(y.filter),"parameter binding changed native window signature");lemo::require(range_signature(x.start_expression,y.start_expression) && range_signature(x.end_expression,y.end_expression) && bool(x.start_calendar)==bool(y.start_calendar) && bool(x.end_calendar)==bool(y.end_calendar) && (!x.start_calendar || calendar_signature(*x.start_calendar,*y.start_calendar)) && (!x.end_calendar || calendar_signature(*x.end_calendar,*y.end_calendar)),"parameter binding changed native RANGE declaration");for(size_t k=0;k<x.order.size();++k)lemo::require(x.order[k].descending==y.order[k].descending && x.order[k].nulls_first==y.order[k].nulls_first,"parameter binding changed native window order");}
         for(size_t j=0;j<a.inputs.size();++j){const auto &x=a.inputs[j],&y=b.inputs[j];
-            cspark::require(x.source==y.source && x.query==y.query && x.alias==y.alias && x.schema==y.schema &&
+            lemo::require(x.source==y.source && x.query==y.query && x.alias==y.alias && x.schema==y.schema &&
                 x.kind==y.kind && bool(x.generator)==bool(y.generator) && (!x.generator || generator_signature(*x.generator,*y.generator)) && x.rows.size()==y.rows.size() && x.infer_numeric_columns==y.infer_numeric_columns,
                 "parameter binding changed native input signature");
             for(size_t row=0;row<x.rows.size();++row){
-                cspark::require(x.rows[row].size()==y.rows[row].size(),"parameter binding changed native VALUES row width");
+                lemo::require(x.rows[row].size()==y.rows[row].size(),"parameter binding changed native VALUES row width");
                 for(size_t column=0;column<x.rows[row].size();++column)
-                    cspark::require(range_signature(x.rows[row][column],y.rows[row][column]),"parameter binding changed native VALUES cell signature");
+                    lemo::require(range_signature(x.rows[row][column],y.rows[row][column]),"parameter binding changed native VALUES cell signature");
             }
         }
-        for(size_t j=0;j<a.joins.size();++j)cspark::require(a.joins[j].source==b.joins[j].source && a.joins[j].left==b.joins[j].left && a.joins[j].right==b.joins[j].right && a.joins[j].kind==b.joins[j].kind,"parameter binding changed native scoped Join signature");
-        for(size_t j=0;j<a.order.size();++j)cspark::require(a.order[j].descending==b.order[j].descending && a.order[j].nulls_first==b.order[j].nulls_first,"parameter binding changed native scoped order signature");
+        for(size_t j=0;j<a.joins.size();++j)lemo::require(a.joins[j].source==b.joins[j].source && a.joins[j].left==b.joins[j].left && a.joins[j].right==b.joins[j].right && a.joins[j].kind==b.joins[j].kind,"parameter binding changed native scoped Join signature");
+        for(size_t j=0;j<a.order.size();++j)lemo::require(a.order[j].descending==b.order[j].descending && a.order[j].nulls_first==b.order[j].nulls_first,"parameter binding changed native scoped order signature");
     }
     for(size_t i=0;i<expected.relational->relations.size();++i) {
         const auto &a=expected.relational->relations[i],&b=actual.relational->relations[i];
-        cspark::require(a.id==b.id && a.table==b.table && a.alias==b.alias && a.definition.schema==b.definition.schema,
+        lemo::require(a.id==b.id && a.table==b.table && a.alias==b.alias && a.definition.schema==b.definition.schema,
             "parameter binding changed native source signature");
     }
-    cspark::require(cspark::statement_query_schema(expected)==static_cast<const cspark::PlanHandle *>(bound)->schema,"parameter binding changed native result signature");
+    lemo::require(lemo::statement_query_schema(expected)==static_cast<const lemo::PlanHandle *>(bound)->schema,"parameter binding changed native result signature");
     return const_cast<void *>(bound);
 })?1:0;}
-const char *cspark_pg_plan_wire(const void *p){return p?static_cast<const cspark::PlanHandle *>(p)->wire.c_str():nullptr;}
-const char *cspark_pg_source_name(const void *p){return p && static_cast<const cspark::PlanHandle *>(p)->binding?static_cast<const cspark::PlanHandle *>(p)->binding->source_name.c_str():nullptr;}
-const char *cspark_pg_source_table_id(const void *p){
-    if(!p)return "";const auto &binding=static_cast<const cspark::PlanHandle *>(p)->binding;
+const char *lemo_pg_plan_wire(const void *p){return p?static_cast<const lemo::PlanHandle *>(p)->wire.c_str():nullptr;}
+const char *lemo_pg_source_name(const void *p){return p && static_cast<const lemo::PlanHandle *>(p)->binding?static_cast<const lemo::PlanHandle *>(p)->binding->source_name.c_str():nullptr;}
+const char *lemo_pg_source_table_id(const void *p){
+    if(!p)return "";const auto &binding=static_cast<const lemo::PlanHandle *>(p)->binding;
     return binding && binding->snapshot?binding->snapshot->table_id.c_str():"";
 }
-uint32_t cspark_pg_field_count(const void *p){return p && !static_cast<const cspark::PlanHandle *>(p)->plan.native_analysis_only?static_cast<const cspark::PlanHandle *>(p)->schema.size():0;}
-int cspark_pg_field(const void *p,uint32_t index,CsparkPgField *out){
-    if(!p || !out || static_cast<const cspark::PlanHandle *>(p)->plan.native_analysis_only)return 0;const auto &schema=static_cast<const cspark::PlanHandle *>(p)->schema;if(index>=schema.size())return 0;
+uint32_t lemo_pg_field_count(const void *p){return p && !static_cast<const lemo::PlanHandle *>(p)->plan.native_analysis_only?static_cast<const lemo::PlanHandle *>(p)->schema.size():0;}
+int lemo_pg_field(const void *p,uint32_t index,LemoPgField *out){
+    if(!p || !out || static_cast<const lemo::PlanHandle *>(p)->plan.native_analysis_only)return 0;const auto &schema=static_cast<const lemo::PlanHandle *>(p)->schema;if(index>=schema.size())return 0;
     const auto &f=schema[index];*out={f.id,unsigned(f.type.kind),f.type.precision,f.type.scale,f.nullable,f.name.c_str()};return 1;
 }
-void cspark_pg_plan_free(void *p){delete static_cast<cspark::PlanHandle *>(p);}
+void lemo_pg_plan_free(void *p){delete static_cast<lemo::PlanHandle *>(p);}
 }

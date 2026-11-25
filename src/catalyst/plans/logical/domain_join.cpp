@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/domain_join.hpp"
+#include "lemo/catalyst/plans/logical/domain_join.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 DomainJoin::GCArgs DomainJoin::prepare(PlanningOwnerAccess &access, Attributes attributes, Ptr child,
         JoinType::Ptr join_type, std::optional<Expression::Ptr> condition) {
     Children raw_children{std::move(child)};
@@ -122,4 +122,4 @@ LogicalPlan::JsonFields DomainJoin::json_fields() const {
     return {{"domainAttrs", attrs}, {"joinType", quote_json(join_type()->to_string())},
         {"condition", condition() ? (*condition())->to_json() : "null"}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

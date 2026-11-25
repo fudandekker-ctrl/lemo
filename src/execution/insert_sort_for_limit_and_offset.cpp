@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/insert_sort_for_limit_and_offset.hpp"
-#include "cspark/execution/limit.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::execution {
+#include "lemo/execution/insert_sort_for_limit_and_offset.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::execution {
 namespace c = catalyst;
 namespace {
 using Extracted = std::optional<std::pair<c::SortOrder::Ordering, SparkPlan::Ptr>>;
@@ -85,4 +85,4 @@ SparkPlan::Ptr InsertSortForLimitAndOffset::apply(const Ptr &plan) const {
         return limit->with_new_children({result});
     });
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

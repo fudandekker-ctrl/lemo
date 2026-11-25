@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/decorrelate_inner_query.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/catalyst/plans/logical/domain_join.hpp"
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/window_functions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/decorrelate_inner_query.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/plans/logical/domain_join.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/window_functions.hpp"
+namespace lemo::catalyst {
 namespace {
 using Plan=LogicalPlan::Ptr;using Expr=Expression::Ptr;using Exprs=Expression::Children;
 using Attrs=LogicalPlan::Attributes;using Names=Project::ProjectList;using Map=AttributeMap<AttributePtr>;
@@ -272,4 +272,4 @@ std::pair<LogicalPlan::Ptr,Expression::Children> DecorrelateInnerQuery::apply(co
     auto deduplicated=deduplicate(result.plan,result.conditions,outer->input_set());
     return {deduplicated.first,SubExprUtils::strip_outer_references(deduplicated.second)};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

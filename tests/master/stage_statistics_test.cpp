@@ -1,6 +1,6 @@
 #include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
-#include "cspark/master/stage_statistics.hpp"
+#include "lemo/master/stage_statistics.hpp"
 #include <algorithm>
 #include "../selected_output_fixture.hpp"
 #include <functional>
@@ -8,7 +8,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
-using namespace cspark;
+using namespace lemo;
 void check(bool ok) { if (!ok) throw std::runtime_error("statistics assertion failed"); }
 void rejects(const std::function<void()> &f) {
     bool rejected = false; try { f(); } catch (const std::exception &) { rejected = true; } check(rejected);
@@ -44,7 +44,7 @@ void indexed_task_contract() {
 int main() {
     try {
         indexed_task_contract();
-        const auto plan = cspark::test::native_shuffle_tasks({"a", "b"}, 2);
+        const auto plan = lemo::test::native_shuffle_tasks({"a", "b"}, 2);
         const std::string digest(64, 'a');
         std::vector<ResultManifest> selected{
             {{"q",0,0,2}, {{0,"/objects/a0",0,10},{1,"/objects/a1",3,20}}},
@@ -54,7 +54,7 @@ int main() {
             const auto batch = summarize_stages(plan,"q",digest,{{0,outputs}});
             check(encode_stage_statistics(single)==encode_stage_statistics(batch.at(0)));
             OutputTracker state(plan,"q",digest);
-            cspark::test::register_outputs(state,outputs);
+            lemo::test::register_outputs(state,outputs);
             check(encode_stage_statistics(single)==encode_stage_statistics(state.complete(0)->statistics));
             check(state.complete(0)->generation==1);
             return single;
@@ -63,7 +63,7 @@ int main() {
             rejects([&] { summarize_stage(plan,"q",digest,0,outputs); });
             rejects([&] { summarize_stages(plan,"q",digest,{{0,outputs}}); });
             OutputTracker state(plan,"q",digest);
-            rejects([&] { cspark::test::register_outputs(state,outputs); state.complete(0); });
+            rejects([&] { lemo::test::register_outputs(state,outputs); state.complete(0); });
             check(!state.ready(0));
         };
         const auto result = summarize(selected);
@@ -115,7 +115,7 @@ int main() {
         auto caller_plan=plan;
         OutputTracker fixed(caller_plan,"q",digest);
         caller_plan.stages.clear();
-        cspark::test::register_outputs(fixed,selected);
+        lemo::test::register_outputs(fixed,selected);
         check(encode_stage_statistics(fixed.complete(0)->statistics)==encode_stage_statistics(result));
         const auto retained=fixed.materialization_snapshot(0);
         check(retained.get()==fixed.complete(0));
@@ -124,18 +124,18 @@ int main() {
         fixed.invalidate(selected.front().identity);
         check(!fixed.ready(0) && retained->generation==1);
         check(encode_stage_statistics(retained->statistics)==encode_stage_statistics(result));
-        rejects([&] { cspark::test::register_outputs(fixed,selected); });
+        rejects([&] { lemo::test::register_outputs(fixed,selected); });
         auto retry=selected;retry.front().identity.attempt_id++;
-        cspark::test::register_outputs(fixed,retry);
+        lemo::test::register_outputs(fixed,retry);
         check(fixed.complete(0)->generation==2);
         check(fixed.materialization_snapshot(0).get()!=retained.get());
         check(retained->generation==1 && retained->statistics.selected.front()==selected.front().identity);
         std::shared_ptr<const Materialization> after_owner;
-        {OutputTracker ephemeral(plan,"q",digest);cspark::test::register_outputs(ephemeral,selected);
+        {OutputTracker ephemeral(plan,"q",digest);lemo::test::register_outputs(ephemeral,selected);
             ephemeral.complete(0);after_owner=ephemeral.materialization_snapshot(0);}
         check(encode_stage_statistics(after_owner->statistics)==encode_stage_statistics(result));
 
-        auto scan = cspark::test::native_partitioned_scan({"a"}, 2);
+        auto scan = lemo::test::native_partitioned_scan({"a"}, 2);
         ResultManifest scan_output{{"q",0,0,0},{{0,"scan0",0,32},{1,"scan1",0,32}}};
         check(summarize_stage(scan,"q",digest,0,{scan_output}).port_partitions.at({0,0}).rows == 0);
         scan.stages[0].exchanges.clear();scan.stages[0].tasks[0].output_ports={{0,OutputLayout::Single,1,0,0}};

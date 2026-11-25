@@ -31,7 +31,7 @@ class Load:
 
     def inventory(self, node):
         resources = 'CSPARK_RESOURCES 1 "shared" 2 4 64000000 0 0 0'
-        return ('CSPARK_WORKER_INVENTORY 4 ' + quote(node['id']) +
+        return ('LEMO_WORKER_INVENTORY 4 ' + quote(node['id']) +
                 ' "v2.0.0" 5 10 "duckdb_hash_2_0_0" 2 4 64000000 0 1 1 ' + quote(resources) + ' 1 1')
 
     def inventory_value(self,node):

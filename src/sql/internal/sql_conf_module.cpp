@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // Fixed Spark 4.0.1 SQLConf.scala: API-facing declarations and getters.
-#include "cspark/sql/internal/sql_conf.hpp"
-#include "cspark/sql/internal/sql_conf_module.hpp"
-#include "cspark/sql/internal/sql_api_conf_helper.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/sql/internal/sql_conf_module.hpp"
+#include "lemo/sql/internal/sql_api_conf_helper.hpp"
 #include <cstdlib>
 #include <atomic>
-namespace cspark::sql::internal {
+namespace lemo::sql::internal {
 namespace {
 bool default_ansi() {
     const auto *value = std::getenv("SPARK_ANSI_SQL_MODE");
@@ -70,7 +70,7 @@ SQLConfModule::SQLConfModule()
       case_sensitive_analysis(declaration("spark.sql.caseSensitive", "Whether the query analyzer should be case sensitive or not. Default to case insensitive. It is highly discouraged to turn on case sensitive mode.", "1.4.0", true)->boolean_conf().create_with_default(false)),
       session_local_time_zone(declaration("spark.sql.session.timeZone", "The ID of session local timezone in the format of either region-based zone IDs or zone offsets. Region IDs must have the form 'area/city', such as 'America/Los_Angeles'. Zone offsets must be in the format '(+|-)HH', '(+|-)HH:mm' or '(+|-)HH:mm:ss', e.g '-08', '+01:00' or '-13:33:33'. Also 'UTC' and 'Z' are supported as aliases of '+00:00'. Other short names are not recommended to use because they can be ambiguous.", "2.2.0", false)->string_conf().transform(qualify_timezone).create_with_default_function(default_timezone)),
       streaming_optimize_one_row_plan_enabled(declaration("spark.sql.streaming.optimizeOneRowPlan.enabled", "When true, enable OptimizeOneRowPlan rule for the case where the child is a streaming Dataset. This is a fallback flag to revert the 'incorrect' behavior, hence this configuration must not be used without understanding in depth. Use this only to quickly recover failure in existing query!", "4.0.0", true)->boolean_conf().create_with_default(false)),
-      shuffle_target_postshuffle_input_size(declaration("spark.sql.adaptive.shuffle.targetPostShuffleInputSize", "(Deprecated since Spark 3.0)", "1.6.0", true)->bytes_conf(cspark::network::util::ByteUnit::BYTE).check_value([](int64_t value) { return value > 0; }, "advisoryPartitionSizeInBytes must be positive").create_with_default_string("64MB")),
+      shuffle_target_postshuffle_input_size(declaration("spark.sql.adaptive.shuffle.targetPostShuffleInputSize", "(Deprecated since Spark 3.0)", "1.6.0", true)->bytes_conf(lemo::network::util::ByteUnit::BYTE).check_value([](int64_t value) { return value > 0; }, "advisoryPartitionSizeInBytes must be positive").create_with_default_string("64MB")),
       cbo_enabled(declaration("spark.sql.cbo.enabled", "Enables CBO for estimation of plan statistics when set true.", "2.2.0", false)->boolean_conf().create_with_default(false)),
       join_reorder_enabled(declaration("spark.sql.cbo.joinReorder.enabled", "Enables join reorder in CBO.", "2.2.0", false)->boolean_conf().create_with_default(false)),
       join_reorder_dp_threshold(declaration("spark.sql.cbo.joinReorder.dp.threshold", "The maximum number of joined nodes allowed in the dynamic programming algorithm.", "2.2.0", false)->int_conf().check_value([](int32_t number) { return number > 0; }, "The maximum number must be a positive integer.").create_with_default(12)),
@@ -82,7 +82,7 @@ SQLConfModule::SQLConfModule()
       advisory_partition_size_in_bytes(declaration("spark.sql.adaptive.advisoryPartitionSizeInBytes", "The advisory size in bytes of the shuffle partition during adaptive optimization (when spark.sql.adaptive.enabled is true). It takes effect when Spark coalesces small shuffle partitions or splits skewed shuffle partition.", "3.0.0", false)->fallback_conf(shuffle_target_postshuffle_input_size)),
       coalesce_partitions_enabled(declaration("spark.sql.adaptive.coalescePartitions.enabled", "When true and spark.sql.adaptive.enabled is true, Spark will coalesce contiguous shuffle partitions according to the target size to avoid too many small tasks.", "3.0.0", false)->boolean_conf().create_with_default(true)),
       coalesce_partitions_parallelism_first(declaration("spark.sql.adaptive.coalescePartitions.parallelismFirst", "When true, adapt the coalesced target size according to default cluster parallelism while respecting the minimum partition size.", "3.2.0", false)->boolean_conf().create_with_default(true)),
-      coalesce_partitions_min_partition_size(declaration("spark.sql.adaptive.coalescePartitions.minPartitionSize", "The minimum size of shuffle partitions after coalescing. This is useful when the adaptively calculated target size is too small during partition coalescing.", "3.2.0", false)->bytes_conf(cspark::network::util::ByteUnit::BYTE).check_value([](int64_t value) { return value > 0; }, "minPartitionSize must be positive").create_with_default_string("1MB")),
+      coalesce_partitions_min_partition_size(declaration("spark.sql.adaptive.coalescePartitions.minPartitionSize", "The minimum size of shuffle partitions after coalescing. This is useful when the adaptively calculated target size is too small during partition coalescing.", "3.2.0", false)->bytes_conf(lemo::network::util::ByteUnit::BYTE).check_value([](int64_t value) { return value > 0; }, "minPartitionSize must be positive").create_with_default_string("1MB")),
       ansi_enabled(declaration("spark.sql.ansi.enabled", "When true, Spark SQL uses an ANSI compliant dialect instead of being Hive compliant. For example, Spark will throw an exception at runtime instead of returning null results when the inputs to a SQL operator/function are invalid. For full details of this dialect, you can find them in the section \"ANSI Compliance\" of Spark's documentation. Some ANSI dialect features may be not from the ANSI SQL standard directly, but their behaviors align with ANSI SQL's style", "3.0.0", false)->boolean_conf().create_with_default(default_ansi())),
       enforce_reserved_keywords(declaration("spark.sql.ansi.enforceReservedKeywords", "When true and 'spark.sql.ansi.enabled' is true, the Spark SQL parser enforces the ANSI reserved keywords and forbids SQL queries that use reserved keywords as alias names and/or identifiers for table, view, function, etc.", "3.3.0", false)->boolean_conf().create_with_default(false)),
       double_quoted_identifiers(declaration("spark.sql.ansi.doubleQuotedIdentifiers", "When true and 'spark.sql.ansi.enabled' is true, Spark SQL reads literals enclosed in double quoted (\") as identifiers. When false they are read as string literals.", "3.4.0", false)->boolean_conf().create_with_default(false)),
@@ -159,4 +159,4 @@ LegacyBehaviorPolicy SQLConf::legacy_time_parser_policy() const {
     if (value == "CORRECTED") return LegacyBehaviorPolicy::CORRECTED;
     throw std::logic_error("invalid validated LegacyBehaviorPolicy");
 }
-} // namespace cspark::sql::internal
+} // namespace lemo::sql::internal

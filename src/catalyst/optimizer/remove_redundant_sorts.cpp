@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/remove_redundant_sorts.hpp"
+#include "lemo/catalyst/optimizer/remove_redundant_sorts.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 LogicalPlan::Ptr RemoveRedundantSorts::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null RemoveRedundantSorts plan");
     return recursive_remove_sort(plan, false);
@@ -45,4 +45,4 @@ LogicalPlan::Ptr RemoveRedundantSorts::recursive_remove_sort(const Ptr &plan, bo
     // Unlike EliminateSorts, this flag never crosses an ordinary plan node.
     return plan->map_children([&](const auto &child) { return recursive_remove_sort(child, false); });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

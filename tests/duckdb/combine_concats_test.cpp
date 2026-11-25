@@ -1,31 +1,31 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <duckdb/function/cast/cast_function_set.hpp>
-#include "cspark/catalyst/optimizer/combine_concats.hpp"
-#include "cspark/native_planning/catalyst_concat.hpp"
-#include "cspark/catalyst/optimizer/null_propagation.hpp"
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/catalyst/optimizer/optimize_in.hpp"
-#include "cspark/catalyst/analysis/eliminate_subquery_aliases.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/in_subquery.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/objects/assert_not_null.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/optimizer/combine_concats.hpp"
+#include "lemo/native_planning/catalyst_concat.hpp"
+#include "lemo/catalyst/optimizer/null_propagation.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/optimizer/optimize_in.hpp"
+#include "lemo/catalyst/analysis/eliminate_subquery_aliases.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/objects/assert_not_null.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -40,9 +40,9 @@
 #include <algorithm>
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected NullPropagation rejection");}
@@ -51,7 +51,7 @@ Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
 Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
-    d::DuckDB database{nullptr};cspark::NativePlanningConnection owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));d::Connection &connection=*owner.get();cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};lemo::NativePlanningConnection owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));d::Connection &connection=*owner.get();lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
     e::PlanningBorrow<const c::AttributeReference>a=attr("a"),b=attr("b",false);Plan leaf=planning_node<c::LocalRelation>(Attrs{a,b});
 };
 class Input final:public e::LeafExecNode {
@@ -96,7 +96,7 @@ public:
     void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
 private:c::PlanningFields<Stored> fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -108,9 +108,9 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
-    cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
+    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
+    lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     check(result->GetTypes().size()==1&&result->GetTypes()[0].EqualsIncludingCollation(logical->output()[0]->data_type()),"native scalar Task preserves output type");
     std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
@@ -118,13 +118,13 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
 
 
 using Kind=c::NativeConcatKind;
-auto concat(Fixture &f,c::Expression::Children children,Kind kind=Kind::Operator){return cspark::bind_native_concat(f.connection,std::move(children),kind);}
+auto concat(Fixture &f,c::Expression::Children children,Kind kind=Kind::Operator){return lemo::bind_native_concat(f.connection,std::move(children),kind);}
 auto cast_string(Fixture &f,Expr child){return f.compiler.bind_cast(planning_node<c::Cast>(std::move(child),d::LogicalType::VARCHAR));}
-using NativeCapture=c::QualifiedNative<cspark::NativePlanningConnection>;
-c::CombineConcats::Bindings bindings(const cspark::NativePlanningConnection &owner){auto access=c::CurrentAccess::get();c::CombineConcats::Bindings result;
-    result.can_flatten=decltype(result.can_flatten)::make(access,std::tuple<>{},[](e::PlanningOwnerAccess &,const std::tuple<> &,const c::Concat &outer,const c::Concat &inner)->bool{return cspark::can_flatten_native_concat(outer,inner);});
-    result.can_distribute_cast=decltype(result.can_distribute_cast)::make(access,c::qualify_native(owner),[](e::PlanningOwnerAccess &,const NativeCapture &capture,const c::Concat &outer,const c::Cast &cast,const c::Concat &inner)->bool{return cspark::can_distribute_native_concat_cast(*capture.get().get(),outer,cast,inner);});
-    result.bind_concat=decltype(result.bind_concat)::make(access,c::qualify_native(owner),[](e::PlanningOwnerAccess &,const NativeCapture &capture,const c::Concat &original,c::Expression::Children children)->e::PlanningBorrow<const c::Concat>{return cspark::bind_native_concat(*capture.get().get(),std::move(children),original.function()->kind());});return result;
+using NativeCapture=c::QualifiedNative<lemo::NativePlanningConnection>;
+c::CombineConcats::Bindings bindings(const lemo::NativePlanningConnection &owner){auto access=c::CurrentAccess::get();c::CombineConcats::Bindings result;
+    result.can_flatten=decltype(result.can_flatten)::make(access,std::tuple<>{},[](e::PlanningOwnerAccess &,const std::tuple<> &,const c::Concat &outer,const c::Concat &inner)->bool{return lemo::can_flatten_native_concat(outer,inner);});
+    result.can_distribute_cast=decltype(result.can_distribute_cast)::make(access,c::qualify_native(owner),[](e::PlanningOwnerAccess &,const NativeCapture &capture,const c::Concat &outer,const c::Cast &cast,const c::Concat &inner)->bool{return lemo::can_distribute_native_concat_cast(*capture.get().get(),outer,cast,inner);});
+    result.bind_concat=decltype(result.bind_concat)::make(access,c::qualify_native(owner),[](e::PlanningOwnerAccess &,const NativeCapture &capture,const c::Concat &original,c::Expression::Children children)->e::PlanningBorrow<const c::Concat>{return lemo::bind_native_concat(*capture.get().get(),std::move(children),original.function()->kind());});return result;
 }
 class Executor final:public c::RuleExecutor<c::LogicalPlan> {
     struct GCArgs{std::tuple<NativeCapture> fields;};friend struct c::NodeFactory<Executor>;
@@ -184,14 +184,14 @@ private:c::PlanningFields<cppgc::Member<const c::NativeConcatDefinition>> fields
 void definition_boundaries(Fixture &f){
     auto a=attr("a",true,d::LogicalType::VARCHAR),b=attr("b",true,d::LogicalType::VARCHAR);auto leaf=planning_node<c::LocalRelation>(Attrs{a,b});auto real=concat(f,{a,b});
     auto fake=planning_node<c::Concat>(real->children().to_vector(),planning_node<Lookalike>(real->function()));auto outer=concat(f,{fake,a});
-    check(fake->resolved()&&!cspark::can_flatten_native_concat(*outer,*fake),"public Concat metadata cannot forge the native definition identity");
+    check(fake->resolved()&&!lemo::can_flatten_native_concat(*outer,*fake),"public Concat metadata cannot forge the native definition identity");
     rejects([&]{execute_branch(f,project(fake,leaf),leaf,Rows{{d::Value("a"),d::Value("b")}});},"valid native definition provider");
     Expr frozen;{Fixture producer;frozen=concat(producer,{a,b});}
     Fixture consumer;auto fresh=concat(consumer,{a,b});check(frozen->fast_equals(*fresh),"Concat structural identity remains stable across engine instances");
     Rows rows{{d::Value("a"),d::Value("b")},{d::Value(d::LogicalType::VARCHAR),d::Value("b")}};
     check(execute_branch(consumer,project(frozen,leaf),leaf,rows)==execute_branch(consumer,project(fresh,leaf),leaf,rows),"frozen Concat executes after producer instance destruction");
     auto setting=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"Concat dialect fixture setup");
-    rejects([&]{cspark::restore_native_concat(consumer.connection,static_cast<const c::Concat &>(*frozen));},"binding environment changed");
+    rejects([&]{lemo::restore_native_concat(consumer.connection,static_cast<const c::Concat &>(*frozen));},"binding environment changed");
 }
 bool custom_blob_text(d::Vector &,d::Vector &result,d::idx_t count,d::CastParameters &){result.Reference(d::Value("wrapped"),d::count_t(count));return true;}
 int unused_cast_binds=0;
@@ -246,4 +246,4 @@ void semantic_probes(Fixture &f){
     check(d::Value::NotDistinctFrom(blobs->Collection().GetValue(0,0),blobs->Collection().GetValue(1,0)),"native BLOB escaping is bytewise across UTF8 byte boundaries");
 }
 } // namespace
-int main(){cspark::test::initialize_planner_conf();try{cspark::test::physical::owner_run([]{Fixture f;semantic_probes(f);shapes(f);native_matrix(f);explicit_native_coercion(f);definition_boundaries(f);custom_cast_boundaries();});std::cout<<"Native Concat semantic probes passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;semantic_probes(f);shapes(f);native_matrix(f);explicit_native_coercion(f);definition_boundaries(f);custom_cast_boundaries();});std::cout<<"Native Concat semantic probes passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

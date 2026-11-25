@@ -1,4 +1,5 @@
-#include "cspark/result/cursor.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/result/cursor.hpp"
 #include "../../src/protocol/result_wire.hpp"
 #include <filesystem>
 #include <functional>
@@ -7,12 +8,12 @@
 #include <thread>
 #include <chrono>
 #include <unistd.h>
-using namespace cspark;
+using namespace lemo;
 namespace fs=std::filesystem;
 void check(bool ok) {if(!ok)throw std::runtime_error("result cursor assertion");}
 void rejects(const std::function<void()> &f) {try{f();}catch(const std::exception &){return;}throw std::runtime_error("invalid cursor operation accepted");}
 int main() {
-    auto root=fs::temp_directory_path()/("cspark-result-cursor-"+std::to_string(getpid()));
+    auto root=fs::temp_directory_path()/("lemo-result-cursor-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);auto instance=std::make_shared<DuckDBInstance>((root/"spill").string(),ExecutorResources{1,64000000,{}});
         DuckDBExecutor db(instance);auto file=root/"result.parquet";

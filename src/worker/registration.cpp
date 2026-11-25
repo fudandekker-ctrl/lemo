@@ -1,8 +1,10 @@
-#include "cspark/common/rpc_trace.hpp"
-#include "cspark/client/cluster.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/common/rpc_trace.hpp"
+#include "lemo/client/cluster.hpp"
 #include "../protocol/worker_wire.hpp"
-#include "cspark/transport/client.hpp"
-#include "cspark/worker/registration.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/worker/registration.hpp"
 #include "../protocol/cluster_detail.hpp"
 #include <condition_variable>
 #include <thread>
@@ -10,9 +12,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
-#include "cspark/common/wire_text.hpp"
+#include "lemo/common/wire_text.hpp"
 
-namespace cspark {
+namespace lemo {
 using namespace cluster_protocol;
 struct WorkerRegistration::Impl {
     Endpoint coordinator, endpoint;
@@ -29,7 +31,7 @@ struct WorkerRegistration::Impl {
     Impl(Endpoint address,WorkerServer &server,int ms)
         : coordinator(std::move(address)),endpoint(server.endpoint()),worker_id(server.worker_id()),incarnation(server.incarnation()),interval(ms),worker(server) {
         require(interval>=50 && interval<=60000 && !worker_id.empty(),"invalid heartbeat configuration");
-        if(const auto raw=std::getenv("CSPARK_WORKER_HEARTBEAT_MAX_FAILURES")) {
+        if(const auto raw=lemo::get_environment("LEMO_WORKER_HEARTBEAT_MAX_FAILURES")) {
             const auto value=wire_text::integer(raw,100000);
             require(value>0,"heartbeat failure threshold must be positive");heartbeat_max_failures=static_cast<unsigned>(value);
         }
@@ -132,9 +134,12 @@ struct WorkerRegistration::Impl {
                     if (!updates.empty()) {
                         if (std::chrono::steady_clock::now()>=retry_status) {
                             status_registration=registration;status_batch=std::move(updates);
-                            RpcTraceContext trace_context(status_batch.front().trace_parent);
+                            const auto traced = std::find_if(status_batch.begin(),status_batch.end(),[](const auto &update) {
+                                return valid_rpc_trace_parent(update.trace_parent);
+                            });
+                            RpcTraceContext trace_context(traced==status_batch.end() ? std::string{} : traced->trace_parent);
                             std::vector<RpcTaskTraceLink> links;
-                            if (cspark_query_trace_enabled()) for (const auto &update:status_batch)
+                            if (lemo_query_trace_enabled()) for (const auto &update:status_batch)
                                 links.push_back({update.trace_parent,update.identity.query_id,update.identity.stage_id,update.identity.task_id,update.identity.attempt_id,update.state});
                             RpcTaskTraceLinks trace_links(std::move(links));
                             wire::TaskStatusUpdatesRequest request;request.set_worker_id(worker_id);request.set_incarnation(incarnation);request.set_registration(registration);
@@ -172,4 +177,4 @@ struct WorkerRegistration::Impl {
 WorkerRegistration::WorkerRegistration(Endpoint coordinator,WorkerServer &worker,int interval_ms)
     : impl_(std::make_unique<Impl>(std::move(coordinator),worker,interval_ms)) {}
 WorkerRegistration::~WorkerRegistration()=default;
-} // namespace cspark
+} // namespace lemo

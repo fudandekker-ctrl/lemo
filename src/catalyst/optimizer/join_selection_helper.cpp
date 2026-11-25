@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/join_selection_helper.hpp"
+#include "lemo/catalyst/optimizer/join_selection_helper.hpp"
 #include <limits>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 bool hint_is(const std::optional<HintInfo> &hint, JoinStrategyHint strategy) { return hint && hint->strategy && *hint->strategy == strategy; }
 int64_t long_product(int64_t a, int32_t b) {
@@ -123,4 +123,4 @@ bool JoinSelectionHelper::can_plan_as_broadcast_hash_join(const Join &join, cons
     }
     return bool(ExtractSingleColumnNullAwareAntiJoin::unapply(join,options.optimize_null_aware_anti_join));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

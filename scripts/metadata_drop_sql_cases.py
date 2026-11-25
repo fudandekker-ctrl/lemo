@@ -162,7 +162,7 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
           " LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$")
     faults['ddl_block_recover'] = False
     wait_until(lambda: any(d['operation'] == committed and d['message'] and 'depend' in d['message']
-                           for d in json.loads(query('SELECT pg_catalog.cspark_ddl_status()')[0][0])),
+                           for d in json.loads(query('SELECT pg_catalog.lemo_ddl_status()')[0][0])),
                'recovery skipped native RESTRICT')
     assert latest() == (committed, 0)
     faults['ddl_block_recover'] = True
@@ -175,8 +175,8 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
         errors = trigger_owner.query("CREATE EVENT TRIGGER drop_event ON sql_drop WHEN TAG IN ('DROP FOREIGN TABLE') EXECUTE FUNCTION business.drop_event()")[1]
         assert not errors, errors
         faults['ddl_block_recover'] = False
-        query('SELECT pg_catalog.cspark_recover_ddl()')
-        diagnostics = json.loads(query('SELECT pg_catalog.cspark_ddl_status()')[0][0])
+        query('SELECT pg_catalog.lemo_recover_ddl()')
+        diagnostics = json.loads(query('SELECT pg_catalog.lemo_ddl_status()')[0][0])
         assert any(d['operation'] == committed and d['message'] and 'triggers' in d['message']
                    for d in diagnostics), diagnostics
         assert query("SELECT to_regclass('business.gc_orders') IS NOT NULL") == [['t']]
@@ -191,10 +191,10 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
     query('BEGIN')
     query("ALTER FOREIGN TABLE " + relation + " OPTIONS (SET source 'gc_orders')")
     faults['ddl_block_recover'] = False
-    query('SELECT pg_catalog.cspark_recover_ddl()')
-    query('SELECT pg_catalog.cspark_recover_ddl()')
+    query('SELECT pg_catalog.lemo_recover_ddl()')
+    query('SELECT pg_catalog.lemo_recover_ddl()')
     assert latest() == (committed, 0), 'uncommitted local receipt acknowledged'
-    diagnostics = json.loads(query('SELECT pg_catalog.cspark_ddl_status()')[0][0])
+    diagnostics = json.loads(query('SELECT pg_catalog.lemo_ddl_status()')[0][0])
     assert any(item['operation'] == stale.operation and item['message'] for item in diagnostics)
     assert query("SELECT to_regclass('business.gc_orders') IS NULL") == [['t']]
     query('ROLLBACK')
@@ -254,7 +254,7 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
     assert query('SELECT COUNT(*) FROM ' + relation) == [['0']]
     assert rows("SELECT table_id,metadata FROM ice_tables WHERE name='gc_orders'") == [(final_id, final_head)]
     assert final_id != new_id
-    diagnostics = json.loads(query('SELECT pg_catalog.cspark_ddl_status()')[0][0])
+    diagnostics = json.loads(query('SELECT pg_catalog.lemo_ddl_status()')[0][0])
     assert any(item['operation'] == replaced and item['outcome'] == 'mapping_removed' for item in diagnostics)
     reads_drained()
     (root / 'sql-drop-result.json').write_text(json.dumps({

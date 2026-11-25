@@ -1,16 +1,16 @@
-#include "cspark/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/infer_filters_from_generate.hpp"
-#include "cspark/catalyst/optimizer/infer_filters_from_constraints.hpp"
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/collection_operations.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/catalyst/optimizer/infer_filters_from_generate.hpp"
+#include "lemo/catalyst/optimizer/infer_filters_from_constraints.hpp"
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -23,11 +23,11 @@
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -43,17 +43,17 @@ template<class F> void rejects(F action,const char *part) {
     throw std::runtime_error("expected rejection: "+std::string(part));
 }
 struct Fixture {
-    d::DuckDB db{nullptr}; cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));std::shared_ptr<d::Connection>connection=lease.get();
+    d::DuckDB db{nullptr}; lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));std::shared_ptr<d::Connection>connection=lease.get();
     d::LogicalType element = d::LogicalType::STRUCT({{"x",d::LogicalType::INTEGER},{"y",d::LogicalType::INTEGER}});
     AttributePtr input = make<AttributeReference>("a",d::LogicalType::LIST(element));
     LP leaf = make<LocalRelation>(LogicalPlan::Attributes{input});
-    cspark::CatalystExpressionCompiler compiler{*connection,AttributeSeq({input})};
+    lemo::CatalystExpressionCompiler compiler{*connection,AttributeSeq({input})};
     InferFiltersFromGenerateOptions options() {
         InferFiltersFromGenerateOptions result;
-        using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,AttributePtr>;
+        using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,AttributePtr>;
         Captures captures{qualify_native(lease),input};
-        result.bind_comparison=closure<InferFiltersFromGenerateOptions::ComparisonBinder>(captures,[](PlanningOwnerAccess &,const Captures &captures,PlanningBorrow<const BinaryComparison> node){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures)})).bind_comparison(node);});
-        result.constraints.null_safe_equality=closure<ConstraintOptions::EqualityFactory>(captures,[](PlanningOwnerAccess &,const Captures &captures,const Expr &a,const Expr &b){return as<EqualNullSafe>(cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures)})).bind_comparison(make<EqualNullSafe>(a,b)));});
+        result.bind_comparison=closure<InferFiltersFromGenerateOptions::ComparisonBinder>(captures,[](PlanningOwnerAccess &,const Captures &captures,PlanningBorrow<const BinaryComparison> node){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures)})).bind_comparison(node);});
+        result.constraints.null_safe_equality=closure<ConstraintOptions::EqualityFactory>(captures,[](PlanningOwnerAccess &,const Captures &captures,const Expr &a,const Expr &b){return as<EqualNullSafe>(lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures)})).bind_comparison(make<EqualNullSafe>(a,b)));});
         result.projection.candidate_limit = 7; result.projection.empty_to_null_ordering_compatible = true;
         return result;
     }
@@ -117,7 +117,7 @@ void structure() {
         LogicalPlan::Attributes{make<AttributeReference>("v",d::LogicalType::INTEGER)},f.leaf);
     check(rule->apply(other)==other,"real Stack is outside source generator eligibility");
     auto missing=f.generate(); rejects([&] { make<InferFiltersFromGenerate>()->apply(missing); },"native comparison binding unavailable");
-    auto corrupt=options; corrupt.bind_comparison=closure<InferFiltersFromGenerateOptions::ComparisonBinder>(std::tuple{qualify_native(f.lease),f.input},[](PlanningOwnerAccess &,const std::tuple<QualifiedNative<cspark::NativePlanningConnection>,AttributePtr> &captures,PlanningBorrow<const BinaryComparison> node){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures)})).bind_comparison(make<LessThan>(node->left(),node->right()));});
+    auto corrupt=options; corrupt.bind_comparison=closure<InferFiltersFromGenerateOptions::ComparisonBinder>(std::tuple{qualify_native(f.lease),f.input},[](PlanningOwnerAccess &,const std::tuple<QualifiedNative<lemo::NativePlanningConnection>,AttributePtr> &captures,PlanningBorrow<const BinaryComparison> node){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures)})).bind_comparison(make<LessThan>(node->left(),node->right()));});
     rejects([&] { make<InferFiltersFromGenerate>(corrupt)->apply(f.generate()); },"changed predicate contract");
     auto throwing=options; throwing.bind_comparison=closure<InferFiltersFromGenerateOptions::ComparisonBinder>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,PlanningBorrow<const BinaryComparison>)->PlanningBorrow<const BinaryComparison>{throw std::runtime_error("native binding error");});
     rejects([&] { make<InferFiltersFromGenerate>(throwing)->apply(f.generate()); },"native binding error");
@@ -129,9 +129,9 @@ void structure() {
         batch.rules[0]->rule_name()=="org.apache.spark.sql.catalyst.optimizer.InferFiltersFromGenerate" && batch.rules[1]->rule_name()=="org.apache.spark.sql.catalyst.optimizer.InferFiltersFromConstraints","original two-rule Once batch");
     check(as<Generate>(host->execute(f.generate()))->child()->exists([](const LP &p) { return dynamic_cast<const Filter *>(&*p); }),"actual default batch component consumes Generate");
     {
-        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        auto exclusion_conf = lemo::sql::internal::SQLConf::get()->clone();
         exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.InferFiltersFromGenerate");
-        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+        lemo::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
             auto fresh=f.generate();
             check(make<Host>(settings)->execute(fresh)==fresh,"ordinary rule exclusion preserves valid original shape");
         });
@@ -169,8 +169,8 @@ void native_data() {
     Fixture f;
     const std::string sql="SELECT l a FROM (VALUES (NULL::STRUCT(x INTEGER,y INTEGER)[]),([]::STRUCT(x INTEGER,y INTEGER)[]),([NULL::STRUCT(x INTEGER,y INTEGER)]),([{'x':1,'y':2},{'x':1,'y':2}])) t(l)";
     auto rows=f.connection->Query(sql); if(rows->HasError())rows->ThrowError(); auto chunk=rows->Fetch();
-    auto data=std::make_shared<cspark::NativeLocalRelationData>(f.lease,rows->GetTypes(),std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
-    auto leaf=make<LocalRelation>(LogicalPlan::Attributes{f.input},cspark::catalyst_local_relation_data(data));
+    auto data=std::make_shared<lemo::NativeLocalRelationData>(f.lease,rows->GetTypes(),std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
+    auto leaf=make<LocalRelation>(LogicalPlan::Attributes{f.input},lemo::catalyst_local_relation_data(data));
     for(bool legacy:{false,true}) {
         auto options=f.options();options.legacy_size_of_null=legacy;
         auto inferred=as<Filter>(as<Generate>(make<InferFiltersFromGenerate>(options)->apply(f.generate(0,false,{},leaf)))->child())->condition();
@@ -187,7 +187,7 @@ void native_data() {
     for(const auto &type:{d::LogicalType::ARRAY(d::LogicalType::INTEGER,2),d::LogicalType::MAP(d::LogicalType::INTEGER,d::LogicalType::INTEGER)}) {
         auto a=make<AttributeReference>("v",type);
         auto expression=f.compiler.bind_comparison(make<GreaterThan>(make<Size>(a),make<Literal>(d::Value::INTEGER(0))));
-        cspark::CatalystExpressionCompiler constants(*f.connection,AttributeSeq(std::vector<AttributePtr>{}));
+        lemo::CatalystExpressionCompiler constants(*f.connection,AttributeSeq(std::vector<AttributePtr>{}));
         auto value=type.id()==d::LogicalTypeId::ARRAY ? d::Value::ARRAY(d::LogicalType::INTEGER,{d::Value::INTEGER(1),d::Value::INTEGER(2)})
             : d::Value::MAP(d::LogicalType::INTEGER,d::LogicalType::INTEGER,{d::Value::INTEGER(1)},{d::Value::INTEGER(2)});
         auto literal=make<Literal>(value);
@@ -196,4 +196,4 @@ void native_data() {
     }
 }
 }
-int main(){ cspark::test::initialize_planner_conf();try{cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){structure();native_data();});std::cout<<"InferFiltersFromGenerate contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){ lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){structure();native_data();});std::cout<<"InferFiltersFromGenerate contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

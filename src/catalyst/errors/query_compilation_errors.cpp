@@ -15,17 +15,17 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-#include "cspark/catalyst/util/pretty_expression.hpp"
-#include "cspark/catalyst/util/attribute_name_parser.hpp"
-#include "cspark/catalyst/expressions/grouping.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/util/pretty_expression.hpp"
+#include "lemo/catalyst/util/attribute_name_parser.hpp"
+#include "lemo/catalyst/expressions/grouping.hpp"
 #include <cmath>
 #include <iomanip>
 #include <limits>
 #include <locale>
 #include <sstream>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 AnalysisException QueryCompilationErrors::up_cast_failure_error(const std::string &from_string, const Expression &from,
     const duckdb::LogicalType &to, const std::vector<std::string> &path) {
     std::string details = "The type path of the target object is:\n";
@@ -263,4 +263,4 @@ AnalysisException QueryCompilationErrors::hybrid_analyzer_logical_plan_compariso
         {{"fixedPointOutput", fixed_point->tree_string()}, {"singlePassOutput", single_pass->tree_string()}},
         Origin{}, "Outputs of fixed-point and single-pass analyzers do not match.");
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,12 +1,12 @@
 // Contract evidence: Spark 4.0.1 AsyncEventQueue.scala and SparkListenerSuite.scala;
 // Scala 2.13.16 ControlThrowable.scala. These fixtures supply only the posting,
 // removal and context-stop roles; they do not implement a LiveListenerBus host.
-#include "cspark/rdd/async_event_queue.hpp"
-#include "cspark/rdd/control_throwable.hpp"
-#include "cspark/rdd/live_listener_bus.hpp"
-#include "cspark/rdd/rdd_base.hpp"
-#include "cspark/rdd/thread_interruption.hpp"
-#include "cspark/rdd/utils.hpp"
+#include "lemo/rdd/async_event_queue.hpp"
+#include "lemo/rdd/control_throwable.hpp"
+#include "lemo/rdd/live_listener_bus.hpp"
+#include "lemo/rdd/rdd_base.hpp"
+#include "lemo/rdd/thread_interruption.hpp"
+#include "lemo/rdd/utils.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -17,9 +17,9 @@
 
 namespace {
 using namespace std::chrono_literals;
-using namespace cspark::scheduler;
-using cspark::SparkConf;
-using cspark::util::ThreadContext;
+using namespace lemo::scheduler;
+using lemo::SparkConf;
+using lemo::util::ThreadContext;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -89,7 +89,7 @@ struct Listener : SparkListener {
         if (callback) callback();
     }
 };
-struct Context : cspark::SparkContext {
+struct Context : lemo::SparkContext {
     std::atomic<int> stops{0};
     std::atomic<bool> marker{true};
     int32_t new_rdd_id() override { throw std::logic_error("not an RDD fixture"); }
@@ -115,15 +115,15 @@ struct Fixture {
         auto queue = std::make_shared<AsyncEventQueue>(name, conf, metrics, bus);
         bus->queues.push_back(queue);return queue;
     }
-    std::shared_ptr<cspark::metrics::Gauge<int32_t>> gauge(const std::string &name = "test") {
-        auto value = std::dynamic_pointer_cast<cspark::metrics::Gauge<int32_t>>(
+    std::shared_ptr<lemo::metrics::Gauge<int32_t>> gauge(const std::string &name = "test") {
+        auto value = std::dynamic_pointer_cast<lemo::metrics::Gauge<int32_t>>(
             metrics->metric_registry()->get_gauges().get("queue." + name + ".size"));
         check(bool(value), "queue size is a typed integer gauge");return value;
     }
-    std::shared_ptr<cspark::metrics::Counter> dropped(const std::string &name = "test") {
+    std::shared_ptr<lemo::metrics::Counter> dropped(const std::string &name = "test") {
         return metrics->metric_registry()->counter("queue." + name + ".numDroppedEvents");
     }
-    std::shared_ptr<cspark::metrics::Timer> timer(const std::string &name = "test") {
+    std::shared_ptr<lemo::metrics::Timer> timer(const std::string &name = "test") {
         return metrics->metric_registry()->timer("queue." + name + ".listenerProcessingTime");
     }
 };
@@ -171,9 +171,9 @@ void bounded_queue_metrics_and_drain() {
     check(gate->await_entered(), "first event reached listener");
     check(f.gauge()->get_value() == 0 && !queue->wait_until_empty(deadline(20)),
         "dequeued in-flight callback is not empty");
-    cspark::util::ThreadInterruption::interrupt_current_thread();bool interrupted=false;
-    try { queue->wait_until_empty(deadline()); } catch (const cspark::util::EventLoopInterrupted &) { interrupted=true; }
-    check(interrupted && !cspark::util::ThreadInterruption::interrupted(),"nonempty wait observes and clears pending native interrupt");
+    lemo::util::ThreadInterruption::interrupt_current_thread();bool interrupted=false;
+    try { queue->wait_until_empty(deadline()); } catch (const lemo::util::EventLoopInterrupted &) { interrupted=true; }
+    check(interrupted && !lemo::util::ThreadInterruption::interrupted(),"nonempty wait observes and clears pending native interrupt");
     post(queue);post(queue);
     check(f.gauge()->get_value() == 1 && f.dropped()->get_count() == 1, "capacity one rejects exactly one excess event");
     check(f.timer()->get_count() == 0, "queue timer completes only after callback returns");
@@ -225,7 +225,7 @@ void self_stop_and_bus_removal() {
 
     auto first = f.make("first"), second = f.make("second");
     auto broken = std::make_shared<Listener>(), good = std::make_shared<Listener>();
-    broken->callback = [] { cspark::util::ThreadInterruption::interrupt_current_thread(); };
+    broken->callback = [] { lemo::util::ThreadInterruption::interrupt_current_thread(); };
     first->add_listener(broken);second->add_listener(broken);first->add_listener(good);
     first->start({});second->start({});post(first);
     check(first->wait_until_empty(deadline()) && f.bus->removals == 1, "interrupted listener invokes parent removal role");
@@ -235,13 +235,13 @@ void self_stop_and_bus_removal() {
         "interruption removes listener from every fixture queue and continues healthy delivery");
 }
 
-struct FailingTimer : cspark::metrics::Timer {
+struct FailingTimer : lemo::metrics::Timer {
     bool fail_start;
     explicit FailingTimer(bool start) : fail_start(start) {}
-    struct Context : cspark::metrics::Timer::Context {
+    struct Context : lemo::metrics::Timer::Context {
         int64_t stop() override { throw std::runtime_error("timer stop failure"); }
     };
-    std::unique_ptr<cspark::metrics::Timer::Context> time() override {
+    std::unique_ptr<lemo::metrics::Timer::Context> time() override {
         if (fail_start) throw std::runtime_error("timer start failure");
         return std::make_unique<Context>();
     }
@@ -279,55 +279,55 @@ void failures_restore_marker_and_keep_pending_count() {
             "marker restored before context stop and failed event count is not falsely decremented");
         check(listener->calls == (kind == 1 ? 0 : 1), "timer start failure precedes callback; other failures follow entry");
         if (kind==0) {
-            cspark::util::ThreadInterruption::interrupt_current_thread();bool interrupted=false;
-            try { queue->stop(); } catch (const cspark::util::EventLoopInterrupted &) { interrupted=true; }
-            check(interrupted && !cspark::util::ThreadInterruption::interrupted(),"poison put observes pending interrupt even when capacity is available");
+            lemo::util::ThreadInterruption::interrupt_current_thread();bool interrupted=false;
+            try { queue->stop(); } catch (const lemo::util::EventLoopInterrupted &) { interrupted=true; }
+            check(interrupted && !lemo::util::ThreadInterruption::interrupted(),"poison put observes pending interrupt even when capacity is available");
         }
         std::weak_ptr<AsyncEventQueue> weak = queue;queue.reset();
         check(eventually([&] { return weak.expired(); }), "failed worker exits and releases its lease without poison");
     }
     check(!LiveListenerBus::within_listener_thread().value(), "parent thread marker remains false");
 }
-struct Control final : cspark::util::control::ControlThrowable {
+struct Control final : lemo::util::control::ControlThrowable {
     std::shared_ptr<int> identity;
     explicit Control(std::shared_ptr<int> value) : identity(std::move(value)) {}
 };
 struct Fatal { std::shared_ptr<int> identity; };
 void utils_exception_policy() {
-    static_assert(std::is_abstract_v<cspark::util::control::ControlThrowable>);
+    static_assert(std::is_abstract_v<lemo::util::control::ControlThrowable>);
     static_assert(!std::is_base_of_v<std::exception, Control>);
     for (bool has_context : {false, true}) {
         auto context = std::make_shared<Context>();
-        std::shared_ptr<cspark::SparkContext> target = has_context ? context : nullptr;
-        cspark::util::Utils::try_or_stop_spark_context(target, [] {});
-        cspark::util::Utils::try_or_stop_spark_context(target, [] { throw std::runtime_error("ordinary"); });
+        std::shared_ptr<lemo::SparkContext> target = has_context ? context : nullptr;
+        lemo::util::Utils::try_or_stop_spark_context(target, [] {});
+        lemo::util::Utils::try_or_stop_spark_context(target, [] { throw std::runtime_error("ordinary"); });
         check(context->stops == (has_context ? 1 : 0), "Utils swallows ordinary error and requests context stop when present");
         auto identity = std::make_shared<int>(42);
         bool fatal = false;
-        try { cspark::util::Utils::try_or_stop_spark_context(target, [identity] { throw Fatal{identity}; }); }
+        try { lemo::util::Utils::try_or_stop_spark_context(target, [identity] { throw Fatal{identity}; }); }
         catch (const Fatal &error) { fatal = error.identity == identity; }
         check(fatal && context->stops == (has_context ? 2 : 0), "fatal native throw retains its identity and requests context stop");
         bool control = false;
-        try { cspark::util::Utils::try_or_stop_spark_context(target, [identity] { throw Control(identity); }); }
+        try { lemo::util::Utils::try_or_stop_spark_context(target, [identity] { throw Control(identity); }); }
         catch (const Control &error) { control = error.identity == identity; }
         check(control && context->stops == (has_context ? 2 : 0), "ControlThrowable preserves identity and bypasses stop entirely");
         bool interrupted = false;
-        try { cspark::util::Utils::try_or_stop_spark_context(target, [] { throw cspark::util::EventLoopInterrupted(); }); }
-        catch (const cspark::util::EventLoopInterrupted &) { interrupted = true; }
+        try { lemo::util::Utils::try_or_stop_spark_context(target, [] { throw lemo::util::EventLoopInterrupted(); }); }
+        catch (const lemo::util::EventLoopInterrupted &) { interrupted = true; }
         check(interrupted && context->stops == (has_context ? 3 : 0), "Utils rethrows interruption after requesting context stop");
         const auto allocation = std::make_exception_ptr(std::bad_alloc());
         std::exception_ptr caught;
-        try { cspark::util::Utils::try_or_stop_spark_context(target, [allocation] { std::rethrow_exception(allocation); }); }
+        try { lemo::util::Utils::try_or_stop_spark_context(target, [allocation] { std::rethrow_exception(allocation); }); }
         catch (...) { caught = std::current_exception(); }
         check(caught == allocation && context->stops == (has_context ? 4 : 0),
             "fatal standard exception retains the exact exception object with or without a context");
     }
 }
-struct MarkingTimer : cspark::metrics::Timer {
-    struct Context : cspark::metrics::Timer::Context {
-        int64_t stop() override { cspark::util::ThreadInterruption::interrupt_current_thread();return 0; }
+struct MarkingTimer : lemo::metrics::Timer {
+    struct Context : lemo::metrics::Timer::Context {
+        int64_t stop() override { lemo::util::ThreadInterruption::interrupt_current_thread();return 0; }
     };
-    std::unique_ptr<cspark::metrics::Timer::Context> time() override { return std::make_unique<Context>(); }
+    std::unique_ptr<lemo::metrics::Timer::Context> time() override { return std::make_unique<Context>(); }
 };
 void interrupted_take_and_control_exit() {
     {
@@ -337,7 +337,7 @@ void interrupted_take_and_control_exit() {
         queue->start(context);post(queue);
         check(eventually([&] { return context->stops.load()==1; }) && queue->await_termination(2000),"next take observes interrupt left by queue timer finally");
         bool interrupted=false;
-        try { std::rethrow_exception(queue->uncaught_error()); } catch (const cspark::util::EventLoopInterrupted &) { interrupted=true; }
+        try { std::rethrow_exception(queue->uncaught_error()); } catch (const lemo::util::EventLoopInterrupted &) { interrupted=true; }
         check(interrupted && !context->marker && queue->wait_until_empty(deadline()),"completed event decrements before interrupted next take and marker restores");
     }
     {
@@ -349,16 +349,16 @@ void interrupted_take_and_control_exit() {
         check(same && context->stops==0 && !queue->wait_until_empty(deadline(10)),"flow control bypasses context stop and does not fake event completion");
     }
 }
-struct CaptureAfterGauge : cspark::metrics::MetricRegistryListenerBase {
-    std::shared_ptr<cspark::util::DynamicVariable<int>> value;
-    explicit CaptureAfterGauge(std::shared_ptr<cspark::util::DynamicVariable<int>> binding)
+struct CaptureAfterGauge : lemo::metrics::MetricRegistryListenerBase {
+    std::shared_ptr<lemo::util::DynamicVariable<int>> value;
+    explicit CaptureAfterGauge(std::shared_ptr<lemo::util::DynamicVariable<int>> binding)
         : value(std::move(binding)) {}
-    void on_gauge_added(const std::string &name, const std::shared_ptr<cspark::metrics::GaugeMetric> &) override {
+    void on_gauge_added(const std::string &name, const std::shared_ptr<lemo::metrics::GaugeMetric> &) override {
         if (name == "queue.capture.size") value->set_value(73);
     }
 };
 void construction_capture_and_null_count() {
-    Fixture f;auto value = std::make_shared<cspark::util::DynamicVariable<int>>(11);
+    Fixture f;auto value = std::make_shared<lemo::util::DynamicVariable<int>>(11);
     auto hook = std::make_shared<CaptureAfterGauge>(value);
     f.metrics->metric_registry()->add_listener(hook);
     auto queue = f.make("capture");

@@ -15,21 +15,21 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/deduplicate_relations.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/object.hpp"
-#include "cspark/catalyst/plans/logical/attach_distributed_sequence.hpp"
-#include "cspark/catalyst/plans/logical/script_transformation.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/expressions/lateral_subquery.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/deduplicate_relations.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/object.hpp"
+#include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
+#include "lemo/catalyst/plans/logical/script_transformation.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/lateral_subquery.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 namespace d = duckdb;
 using Plan = LogicalPlan::Ptr;
 using Names = std::vector<LogicalPlan::Named>;
@@ -161,6 +161,6 @@ void guards() {
 
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){renewal(); collector(); complete_type_mapping(); subqueries(); guards();}); std::cout << "deduplicate relations contracts passed\n"; return 0; }
+    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){renewal(); collector(); complete_type_mapping(); subqueries(); guards();}); std::cout << "deduplicate relations contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

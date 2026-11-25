@@ -1,15 +1,15 @@
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <iostream>
 
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;
+namespace c=lemo::catalyst;namespace d=duckdb;
 using Ptr=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
 void check(bool v,const char *m){if(!v)throw std::runtime_error(m);}
 template<class F>void rejects(F f,const std::string &s){try{f();}catch(const std::exception&e){if(std::string(e.what()).find(s)!=std::string::npos)return;throw;}throw std::runtime_error("expected: "+s);}
@@ -163,7 +163,7 @@ void project_contracts(){
     c::ConstraintOptions options;options.null_safe_equality=c::ConstraintOptions::EqualityFactory::make(access,std::tuple<>{},
         [](c::PlanningOwnerAccess &access,const std::tuple<> &,const Expr &l,const Expr &r){
             d::DuckDB db(nullptr);d::Connection connection(db);
-            cspark::CatalystExpressionCompiler binder(connection,c::AttributeSeq(Attrs{}));
+            lemo::CatalystExpressionCompiler binder(connection,c::AttributeSeq(Attrs{}));
             return access.cast<const c::EqualNullSafe>(binder.bind_equality(c::NodeFactory<c::EqualNullSafe>::make(access,l,r)));
         });
     check(p->constraints(options).contains(make<c::IsNotNull>(alias->to_attribute())),"Project obtains alias constraints through query-scoped native binding");
@@ -247,7 +247,7 @@ void alias_ordering(){
     check(proved->output_ordering().size()==1,"the fixed strip mechanism remains available when a compatible-domain proof is supplied");
     check(proved->with_new_children({strings})->output_ordering().empty(),"changed child invalidates the old context-specific Empty2Null proof");
 }
-void alias_sequence_survives_source_collection(cspark::execution::PlanningHeapHost &host){
+void alias_sequence_survives_source_collection(lemo::execution::PlanningHeapHost &host){
     using Sequence=c::PlanningSequence<Expr>;
     int64_t first_id=0,second_id=0;
     auto root=host.export_root([&](c::PlanningOwnerAccess &){
@@ -268,7 +268,7 @@ void alias_sequence_survives_source_collection(cspark::execution::PlanningHeapHo
     root.reset();host.collect();
 }
 void empty_to_null_native(){
-    d::DuckDB db(nullptr);d::Connection connection(db);cspark::CatalystExpressionCompiler constants(connection,c::AttributeSeq(Attrs{}));
+    d::DuckDB db(nullptr);d::Connection connection(db);lemo::CatalystExpressionCompiler constants(connection,c::AttributeSeq(Attrs{}));
     for(const auto &text:std::vector<d::Value>{d::Value(""),d::Value("abc"),d::Value("中文"),d::Value(d::LogicalType::VARCHAR)}){
         auto e=make<c::Empty2Null>(make<c::Literal>(text));
         auto actual=constants.evaluate_constant(e);
@@ -287,4 +287,4 @@ void empty_to_null_native(){
     check(calls==7,"Empty2Null evaluates its input exactly once per row");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){project_contracts();prepared_project_and_relation_alias_contracts();alias_ordering();empty_to_null_native();});host.collect();alias_sequence_survives_source_collection(host);std::cout<<"Project and alias-aware ordering passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){project_contracts();prepared_project_and_relation_alias_contracts();alias_ordering();empty_to_null_native();});host.collect();alias_sequence_survives_source_collection(host);std::cout<<"Project and alias-aware ordering passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

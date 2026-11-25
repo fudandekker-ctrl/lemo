@@ -1,36 +1,36 @@
 #pragma once
 #include "duckdb/native_rdd_fixture.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/fixed_input.hpp"
-#include "cspark/native_planning/catalyst_query.hpp"
-#include "cspark/native_planning/runtime.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/cli/native_rdd_execution.hpp"
-#include "cspark/rdd/native_spark_context.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
-#include "cspark/execution/native_preparations.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
-#include "cspark/execution/aggregate/agg_utils.hpp"
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
-#include "cspark/spark_task/aggregate.hpp"
-#include "cspark/execution/sql_execution_rdd.hpp"
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/table/parquet.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/fixed_input.hpp"
+#include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/native_planning/runtime.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/cli/native_rdd_execution.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
+#include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/execution/aggregate/agg_utils.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/spark_task/aggregate.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/table/parquet.hpp"
+#include "lemo/executor/executor.hpp"
 #include <atomic>
 #include <set>
 #include <filesystem>
 #include <unistd.h>
-namespace cspark::test::sort_aggregate {
+namespace lemo::test::sort_aggregate {
 namespace c=catalyst; namespace e=execution; namespace a=e::aggregate; namespace d=duckdb;
 inline void check(bool value,const char *message) { if(!value)throw std::runtime_error(message); }
 template<class F> void rejects(F action) {
@@ -74,15 +74,15 @@ private:
     std::weak_ptr<Services> owner_;
     const std::shared_ptr<NativePlanningRuntime> runtime_; const std::shared_ptr<NativeSparkContext> context_;
 };
-} // namespace cspark::test::sort_aggregate
-namespace cspark::catalyst {
+} // namespace lemo::test::sort_aggregate
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<test::sort_aggregate::Services>> {
     using Value=std::shared_ptr<test::sort_aggregate::Services>;
     static Value prepare(Value value){validate(value);return value;}
     static void validate(const Value &value){test::sort_aggregate::Services::validate(value);}
 };
 }
-namespace cspark::test::sort_aggregate {
+namespace lemo::test::sort_aggregate {
 inline a::AggregateExecRequest request(const a::HashAggregateExec &n) {
     return {n.required_child_distribution_expressions(),n.is_streaming(),n.num_shuffle_partitions(),n.grouping_expressions(),
         n.aggregate_expressions(),n.aggregate_attributes(),n.initial_input_buffer_offset(),n.result_expressions(),n.child()};

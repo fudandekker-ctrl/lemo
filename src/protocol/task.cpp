@@ -1,8 +1,8 @@
 #include "task_replay.hpp"
-#include "cspark/protocol/detail/task_binding_validation.hpp"
-#include "cspark/protocol/task.hpp"
-#include "cspark/storage/uri.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/protocol/detail/task_binding_validation.hpp"
+#include "lemo/protocol/task.hpp"
+#include "lemo/storage/uri.hpp"
+#include "lemo/storage/immutable_file.hpp"
 
 #include <charconv>
 #include <algorithm>
@@ -15,7 +15,7 @@
 #include <stdexcept>
 #include <tuple>
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 namespace {
 constexpr uint64_t max_entries = 10000;
@@ -810,7 +810,7 @@ static void validate_region_graph(const NativeTaskRegion &region, const std::vec
 NativeTaskRegion decode_native_region(const NativeTaskFragment &fragment) {
     require(is_native_region(fragment), "not a native execution region");
     std::istringstream in(fragment.payload);
-    field(in,"CSPARK_REGION");const auto version=number(in,3);require(version==3,"retired Region version; V3 required");
+    field(in,"LEMO_REGION");const auto version=number(in,3);require(version==3,"retired Region version; V3 required");
     const auto count=number(in,128);require(count,"region requires a computation");
     NativeTaskRegion result;
     for (uint32_t n=1;n<=count;++n) {
@@ -948,7 +948,7 @@ std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskReg
     validate_region_graph(region,fragment.sources,fragment.output_schema);
     if(children.empty()) for(const auto &node:region.nodes) children.push_back(make_task_computation_base(node.fragment));
     require(children.size()==region.nodes.size(), "region checked computation count");
-    std::ostringstream out;out<<"CSPARK_REGION "<<3<<' '<<region.nodes.size()<<'\n';
+    std::ostringstream out;out<<"LEMO_REGION "<<3<<' '<<region.nodes.size()<<'\n';
     uint32_t protocol=36;
     for(size_t i=0;i<region.nodes.size();++i) {
         const auto &node=region.nodes[i];const auto &child=children[i];
@@ -1001,7 +1001,7 @@ bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol
 }
 namespace {
 void result_task_prefix(std::ostream &out,uint32_t port) {
-    out << "CSPARK_TASK 75\nresult_port " << port << "\nordinary_task\n";
+    out << "LEMO_TASK 75\nresult_port " << port << "\nordinary_task\n";
 }
 std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation,
     const std::function<void(std::ostringstream &,const std::string &)> &computation = {}) {
@@ -1009,7 +1009,7 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
     if(spec.table_output && !spec.table_output->upload_registry.empty()) {
         auto ordinary=spec;ordinary.table_output->upload_registry.clear();
         std::ostringstream wrapped;
-        wrapped << "CSPARK_TASK " << required_task_protocol(spec) << "\nupload_registry "
+        wrapped << "LEMO_TASK " << required_task_protocol(spec) << "\nupload_registry "
                 << std::quoted(spec.table_output->upload_registry) << "\nordinary_task\n"
                 << encode_task_spec_impl(ordinary, include_computation, computation);
         return wrapped.str();
@@ -1026,25 +1026,25 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
         while (std::any_of(ordinary.table_output->schema.begin(),ordinary.table_output->schema.end(),
             [&](const auto &field) { return field.name == marker.name; })) marker.name += "_";
         ordinary.table_output->schema.push_back(std::move(marker));
-        return "CSPARK_TASK 80\nordinary_task\n" + encode_task_spec_impl(ordinary,include_computation,computation);
+        return "LEMO_TASK 80\nordinary_task\n" + encode_task_spec_impl(ordinary,include_computation,computation);
     }
     if(spec.table_output && spec.table_output->identity_partition_source) {
         auto ordinary=spec;
         ordinary.table_output->identity_partition_source=0;
         std::ostringstream wrapped;
-        wrapped<<"CSPARK_TASK 78\npartition_source "<<spec.table_output->identity_partition_source<<"\nordinary_task\n"
+        wrapped<<"LEMO_TASK 78\npartition_source "<<spec.table_output->identity_partition_source<<"\nordinary_task\n"
                <<encode_task_spec_impl(ordinary,include_computation,computation);
         return wrapped.str();
     }
     if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();})) {
-        auto ordinary=spec;std::ostringstream wrapped;wrapped<<"CSPARK_TASK 77\nread_schemas "<<spec.inputs.size()<<'\n';
+        auto ordinary=spec;std::ostringstream wrapped;wrapped<<"LEMO_TASK 77\nread_schemas "<<spec.inputs.size()<<'\n';
         for(auto &input:ordinary.inputs){wrapped<<"mapped "<<!input.parquet_read_schema.empty()<<'\n';if(!input.parquet_read_schema.empty())schema(wrapped,"read_schema",input.parquet_read_schema);input.parquet_read_schema.clear();}
         wrapped<<"ordinary_task\n"<<encode_task_spec_impl(ordinary,include_computation);return wrapped.str();
     }
     if(spec.table_output && !spec.table_output->destination.empty()) {
         auto ordinary=spec; ordinary.table_output->destination.clear();
         std::ostringstream wrapped;
-        wrapped << "CSPARK_TASK 76\ntable_destination " << std::quoted(spec.table_output->destination) << "\nordinary_task\n"
+        wrapped << "LEMO_TASK 76\ntable_destination " << std::quoted(spec.table_output->destination) << "\nordinary_task\n"
                 << encode_task_spec_impl(ordinary,include_computation);
         return wrapped.str();
     }
@@ -1056,7 +1056,7 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
         return wrapped.str();
     }
     std::ostringstream out;
-    out << "CSPARK_TASK " << required_task_protocol(spec) << '\n'; identity(out, spec.identity);
+    out << "LEMO_TASK " << required_task_protocol(spec) << '\n'; identity(out, spec.identity);
     out << "operation local_plan\n";
     out << "table_output " << bool(spec.table_output) << '\n';
     if (spec.table_output) {
@@ -1107,12 +1107,12 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
     require(base_size <= 16 * 1024 * 1024, "task base payload limit");
     require(!text.empty() && text.size() <= 16 * 1024 * 1024 - base_size && text.find('\0') == std::string::npos, "task payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_TASK"); const auto wire_version = number(in, current_task_protocol);
+    field(in, "LEMO_TASK"); const auto wire_version = number(in, current_task_protocol);
     if (wire_version==80) {
         field(in,"ordinary_task"); in >> std::ws;
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
         std::istringstream header(ordinary);
-        field(header, "CSPARK_TASK");
+        field(header, "LEMO_TASK");
         (void)number(header, 77);
         auto spec=decode_task_spec_impl(ordinary,std::move(base));
         require(spec.table_output && !spec.table_output->schema.empty(), "missing UPDATE output contract");
@@ -1126,7 +1126,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         field(in,"ordinary_task");in>>std::ws;
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
         std::istringstream header(ordinary);
-        field(header, "CSPARK_TASK");
+        field(header, "LEMO_TASK");
         const auto nested = number(header, 80);
         require(wire_version == 79 ? nested == 78 : (nested == 76 || nested == 77 || nested == 80),
                 "upload registry wrapped an incompatible Task");
@@ -1141,7 +1141,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         field(in,"partition_source");const auto source=static_cast<uint32_t>(number(in,UINT32_MAX));
         field(in,"ordinary_task");in>>std::ws;
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
-        std::istringstream header(ordinary);field(header,"CSPARK_TASK");(void)number(header,77);
+        std::istringstream header(ordinary);field(header,"LEMO_TASK");(void)number(header,77);
         auto result=decode_task_spec_impl(ordinary,std::move(base));
         require(result.table_output && source,"partitioned task requires a table output and source");
         result.table_output->identity_partition_source=source;
@@ -1151,7 +1151,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         field(in,"read_schemas");const auto count=number(in,10000);std::vector<Schema> mappings;
         for(size_t i=0;i<count;++i){field(in,"mapped");mappings.push_back(number(in,1)?schema(in,"read_schema"):Schema{});}
         field(in,"ordinary_task");in>>std::ws;const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
-        std::istringstream header(ordinary);field(header,"CSPARK_TASK");(void)number(header,76);
+        std::istringstream header(ordinary);field(header,"LEMO_TASK");(void)number(header,76);
         auto result=decode_task_spec_impl(ordinary,std::move(base));require(result.inputs.size()==count,"read schema count mismatch");
         for(size_t i=0;i<count;++i)result.inputs[i].parquet_read_schema=std::move(mappings[i]);
         require(required_task_protocol(result)==77,"empty read wrapper");check_spec(result);return result;
@@ -1161,7 +1161,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         field(in,"table_destination");auto destination=quoted(in);
         require(!destination.empty(),"missing table destination");field(in,"ordinary_task");in >> std::ws;
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
-        std::istringstream header(ordinary);field(header,"CSPARK_TASK");
+        std::istringstream header(ordinary);field(header,"LEMO_TASK");
         const auto inner=number(header,76);header>>std::ws;
         require(inner!=75 && (inner!=76 || header.peek()=='q'),"nested table destination wrapper");
         auto result=decode_task_spec_impl(ordinary,std::move(base));
@@ -1173,7 +1173,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         field(in,"ordinary_task");in >> std::ws;
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
         // A result wrapper contains exactly one ordinary task, never another wrapper.
-        std::istringstream header(ordinary);field(header,"CSPARK_TASK");const auto nested=number(header,current_task_protocol);
+        std::istringstream header(ordinary);field(header,"LEMO_TASK");const auto nested=number(header,current_task_protocol);
         require(nested!=75 && (nested<=76 || nested==82),"nested or unsupported result wrapper");
         auto result=decode_task_spec_impl(ordinary,std::move(base));
         result.result_port=port;check_spec(result);return result;
@@ -1332,7 +1332,7 @@ TaskTextParts task_text_parts(const TaskSpec &spec) {
         auto ordinary=spec;ordinary.table_output->upload_registry.clear();
         auto parts=task_text_parts(ordinary);
         std::ostringstream prefix;
-        prefix << "CSPARK_TASK " << required_task_protocol(spec) << "\nupload_registry "
+        prefix << "LEMO_TASK " << required_task_protocol(spec) << "\nupload_registry "
                << std::quoted(spec.table_output->upload_registry) << "\nordinary_task\n" << parts.prefix;
         parts.prefix=prefix.str();return parts;
     }
@@ -1347,26 +1347,26 @@ TaskTextParts task_text_parts(const TaskSpec &spec) {
             [&](const auto &field) { return field.name == marker.name; })) marker.name += "_";
         ordinary.table_output->schema.push_back(std::move(marker));
         auto parts = task_text_parts(ordinary);
-        parts.prefix = "CSPARK_TASK 80\nordinary_task\n" + parts.prefix;
+        parts.prefix = "LEMO_TASK 80\nordinary_task\n" + parts.prefix;
         return parts;
     }
     if(spec.table_output && spec.table_output->identity_partition_source) {
         check_spec(spec);
         auto ordinary=spec;ordinary.table_output->identity_partition_source=0;
         auto parts=task_text_parts(ordinary);
-        parts.prefix="CSPARK_TASK 78\npartition_source "+std::to_string(spec.table_output->identity_partition_source)+
+        parts.prefix="LEMO_TASK 78\npartition_source "+std::to_string(spec.table_output->identity_partition_source)+
             "\nordinary_task\n"+parts.prefix;
         return parts;
     }
     if(std::any_of(spec.inputs.begin(),spec.inputs.end(),[](const auto &input){return !input.parquet_read_schema.empty();})) {
         check_spec(spec);auto ordinary=spec;std::ostringstream prefix;
-        prefix<<"CSPARK_TASK 77\nread_schemas "<<spec.inputs.size()<<'\n';
+        prefix<<"LEMO_TASK 77\nread_schemas "<<spec.inputs.size()<<'\n';
         for(auto &input:ordinary.inputs){prefix<<"mapped "<<!input.parquet_read_schema.empty()<<'\n';if(!input.parquet_read_schema.empty())schema(prefix,"read_schema",input.parquet_read_schema);input.parquet_read_schema.clear();}
         auto parts=task_text_parts(ordinary);prefix<<"ordinary_task\n"<<parts.prefix;parts.prefix=prefix.str();return parts;
     }
     if(spec.table_output && !spec.table_output->destination.empty()) {
         check_spec(spec);auto ordinary=spec;ordinary.table_output->destination.clear();auto parts=task_text_parts(ordinary);
-        std::ostringstream prefix;prefix<<"CSPARK_TASK 76\ntable_destination "<<std::quoted(spec.table_output->destination)<<"\nordinary_task\n"<<parts.prefix;
+        std::ostringstream prefix;prefix<<"LEMO_TASK 76\ntable_destination "<<std::quoted(spec.table_output->destination)<<"\nordinary_task\n"<<parts.prefix;
         parts.prefix=prefix.str();return parts;
     }
     if(spec.result_port) {
@@ -1419,7 +1419,7 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
             [](const auto &output) { return output.matched_rows.has_value(); });
         require(!counted || (manifest.table_output && manifest.outputs.size() == 1 &&
             !manifest.outputs.front().uri.empty()), "invalid UPDATE result");
-        out << "CSPARK_RESULT " << (counted ? 7 : formatted ? 6 : multipart ? 5 : std::any_of(manifest.outputs.begin(), manifest.outputs.end(), [](const auto &f) { return !f.uri.empty(); }) ? 4 : manifest.table_output ? 3 : 2) << "\n";
+        out << "LEMO_RESULT " << (counted ? 7 : formatted ? 6 : multipart ? 5 : std::any_of(manifest.outputs.begin(), manifest.outputs.end(), [](const auto &f) { return !f.uri.empty(); }) ? 4 : manifest.table_output ? 3 : 2) << "\n";
         identity(out, manifest.identity);
         out << "operation local_plan\n";
         if (manifest.table_output) out << "table_output 1\n";
@@ -1447,7 +1447,7 @@ std::string encode_result_manifest(const ResultManifest &manifest) {
 ResultManifest decode_result_manifest(const std::string &text) {
     require(!text.empty() && text.size() <= 8 * 1024 * 1024 && text.find('\0') == std::string::npos, "result payload limit/NUL");
     std::istringstream in(text);
-    field(in, "CSPARK_RESULT"); auto version = number(in, 7); require(version >= 2, "unsupported result version");
+    field(in, "LEMO_RESULT"); auto version = number(in, 7); require(version >= 2, "unsupported result version");
     ResultManifest manifest;
     manifest.identity = identity(in);
     check_operation(in);
@@ -1576,4 +1576,4 @@ ResultManifest accept_result(const TaskSpec &spec) {
     return result;
 }
 
-} // namespace cspark
+} // namespace lemo

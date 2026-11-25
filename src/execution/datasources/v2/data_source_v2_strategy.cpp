@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/datasources/v2/data_source_v2_strategy.hpp"
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-namespace cspark::execution::datasources::v2 {
+#include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+namespace lemo::execution::datasources::v2 {
 namespace c = catalyst;
 DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPlan::Ptr &plan) const {
     auto access = c::CurrentAccess::get();
@@ -52,4 +52,4 @@ DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPla
     if (!same || !scan->supports_columnar()) result = c::NodeFactory<ProjectExec>::make(access, operation->projects, result);
     return {result};
 }
-} // namespace cspark::execution::datasources::v2
+} // namespace lemo::execution::datasources::v2

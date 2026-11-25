@@ -1,22 +1,22 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/analysis/window_frame_type_coercion.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_type_coercion.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/analysis/window_frame_type_coercion.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_type_coercion.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb.hpp>
 #include <duckdb/function/cast/cast_function_set.hpp>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 using CanCast=WindowFrameTypeCoercionBindings::CanCast;
 using E = Expression::Ptr;
 using P = LogicalPlan::Ptr;
@@ -29,7 +29,7 @@ template<class T, class U> auto as(const PlanningBorrow<U> &p) { auto result = p
 E integer(int n) { return planning_node<Literal>(d::Value::INTEGER(n)); }
 E bigint(int64_t n) { return planning_node<Literal>(d::Value::BIGINT(n)); }
 auto current() { return planning_node<CurrentRow>(); }
-auto order(cspark::CatalystExpressionCompiler &compiler, d::LogicalType type) {
+auto order(lemo::CatalystExpressionCompiler &compiler, d::LogicalType type) {
     return compiler.bind_order(planning_node<SortOrder>(planning_node<AttributeReference>("o", type), SortDirection::ascending()));
 }
 auto spec(SortOrder::Ordering orders, E lower, E upper, Expression::Children partitions = {}, FrameType type = RangeFrame) {
@@ -39,7 +39,7 @@ auto frame(const PlanningBorrow<const WindowSpecDefinition> &s) { return as<Spec
 P project(E e) { return planning_node<Project>(Project::ProjectList{planning_node<Alias>(std::move(e), "w")}, planning_node<OneRowRelation>()); }
 E value(const P &p) { return as<Alias>(as<Project>(p)->project_list()[0])->child(); }
 class Batch final:public RuleExecutor<LogicalPlan>{
-    struct GCArgs{std::tuple<cppgc::Member<const WindowFrameCoercion>> fields;};friend struct cspark::catalyst::NodeFactory<Batch>;
+    struct GCArgs{std::tuple<cppgc::Member<const WindowFrameCoercion>> fields;};friend struct lemo::catalyst::NodeFactory<Batch>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const WindowFrameCoercion> rule){return {{access.member(rule)}};}
 public:Batch(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *visitor)const override{RuleExecutor::Trace(visitor);fields_.Trace(visitor);}
@@ -47,13 +47,13 @@ protected:std::string name()const override{return "WindowFrameCoercionSourceBatc
     std::vector<RuleExecutor<LogicalPlan>::Batch>batches()const override{auto access=CurrentAccess::get();return {{"Resolution",fixed_point(3,true,"windowFrameCoercionTestMaxIterations"),{access.local(fields_.get<0>())}}};}
 private:PlanningFields<cppgc::Member<const WindowFrameCoercion>> fields_;
 };
-class Observations final:public cspark::execution::PlanningHeapObject{
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Observations>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+class Observations final:public lemo::execution::PlanningHeapObject{
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Observations>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:Observations(PlanningOwnerAccess &access,GCArgs &&)noexcept:PlanningHeapObject(access){}mutable int checks=0,casts=0;mutable std::vector<int> sequence;
 };
 void source_gate_and_native_handoff() {
-    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get(); cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto bindings = cspark::native_window_frame_type_coercion_bindings(access,owner); auto helper = planning_node<WindowFrameTypeCoercion>(bindings);
+    d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get(); lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto bindings = lemo::native_window_frame_type_coercion_bindings(access,owner); auto helper = planning_node<WindowFrameTypeCoercion>(bindings);
     auto rule = planning_node<WindowFrameCoercion>(helper, true); auto long_order = order(compiler, d::LogicalType::BIGINT);
     auto unresolved = planning_node<UnresolvedAttribute>(std::vector<std::string>{"p"});
     auto original = spec({long_order}, integer(3), bigint(2147483648LL), {unresolved});
@@ -99,8 +99,8 @@ void source_gate_and_native_handoff() {
 }
 bool never_execute(d::Vector &, d::Vector &, d::idx_t, d::CastParameters &) { throw std::runtime_error("custom cast must not execute"); }
 void qualification_failures_and_lifetime() {
-    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get(); cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto bindings = cspark::native_window_frame_type_coercion_bindings(access,owner); auto long_order = order(compiler, d::LogicalType::BIGINT);
+    d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get(); lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto bindings = lemo::native_window_frame_type_coercion_bindings(access,owner); auto long_order = order(compiler, d::LogicalType::BIGINT);
     auto original = spec({long_order}, integer(-1), integer(2));
     rejects([&] { planning_node<WindowFrameTypeCoercion>()->apply(original); }, "qualification unavailable");
     auto denied = bindings; denied.can_cast = CanCast::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const AnnotatedType &,const AnnotatedType &)->std::optional<bool>{return false;});
@@ -126,12 +126,12 @@ void qualification_failures_and_lifetime() {
     rejects([&] { planning_node<WindowFrameTypeCoercion>(bindings)->apply(original); }, "domain is not qualified");
 }
 void producer_lifetime(){
-    cspark::execution::PlanningHeapHost host;cspark::execution::PlanningRoot<const Expression> descriptor;std::weak_ptr<d::Connection> producer;
-    {d::DuckDB old(nullptr);host.invoke([&](PlanningOwnerAccess &access){auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(old));producer=owner.get();cspark::CatalystExpressionCompiler binder(*owner.get(),AttributeSeq({}));auto helper=planning_node<WindowFrameTypeCoercion>(cspark::native_window_frame_type_coercion_bindings(access,owner));descriptor=access.export_root(frame(as<WindowSpecDefinition>(helper->apply(spec({order(binder,d::LogicalType::BIGINT)},integer(-3),current()))))->lower());});host.collect();check(producer.expired(),"Window boundary descriptor releases producer Connection after owner-frame collection");}
-    host.invoke([&](PlanningOwnerAccess &access){d::DuckDB database(nullptr);d::Connection connection(database);cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));check(compiler.evaluate_constant(access.borrow(descriptor))==d::Value::BIGINT(-3),"Cast descriptor rebinds after originating instance destruction");});descriptor.reset();host.collect();host.close();
+    lemo::execution::PlanningHeapHost host;lemo::execution::PlanningRoot<const Expression> descriptor;std::weak_ptr<d::Connection> producer;
+    {d::DuckDB old(nullptr);host.invoke([&](PlanningOwnerAccess &access){auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(old));producer=owner.get();lemo::CatalystExpressionCompiler binder(*owner.get(),AttributeSeq({}));auto helper=planning_node<WindowFrameTypeCoercion>(lemo::native_window_frame_type_coercion_bindings(access,owner));descriptor=access.export_root(frame(as<WindowSpecDefinition>(helper->apply(spec({order(binder,d::LogicalType::BIGINT)},integer(-3),current()))))->lower());});host.collect();check(producer.expired(),"Window boundary descriptor releases producer Connection after owner-frame collection");}
+    host.invoke([&](PlanningOwnerAccess &access){d::DuckDB database(nullptr);d::Connection connection(database);lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));check(compiler.evaluate_constant(access.borrow(descriptor))==d::Value::BIGINT(-3),"Cast descriptor rebinds after originating instance destruction");});descriptor.reset();host.collect();host.close();
 }
 } // namespace
 int main() {
-    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{source_gate_and_native_handoff(); qualification_failures_and_lifetime();});producer_lifetime(); std::cout << "Window frame type coercion contracts passed\n"; return 0; }
+    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{source_gate_and_native_handoff(); qualification_failures_and_lifetime();});producer_lifetime(); std::cout << "Window frame type coercion contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

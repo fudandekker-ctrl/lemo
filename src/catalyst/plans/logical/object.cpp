@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/object.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/object.hpp"
+namespace lemo::catalyst {
 DeserializeToObject::GCArgs DeserializeToObject::prepare(PlanningOwnerAccess &access,
         Expression::Ptr deserializer, AttributePtr output, Ptr child) {
     Children raw_children{std::move(child)};
@@ -174,4 +174,4 @@ AppendColumns::JsonFields AppendColumns::json_fields() const {
     return {{"function", quote_json(func()->debug_name())}, {"argumentClass", quote_json(argument_class().ToString())},
         {"serializerCount", std::to_string(fields_.get<4>().size())}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

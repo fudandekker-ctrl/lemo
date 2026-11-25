@@ -1,6 +1,6 @@
 // Native binding adaptation of Spark 4.0.1 ArrayTransform planning contract.
 // Fixed DuckDB 2.0.0 owns list execution, captures, index vectors and memory.
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/settings.hpp>
 #include <duckdb/common/enums/dialect_compatibility_mode.hpp>
@@ -10,7 +10,7 @@
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 int32_t native_expression_dialect(d::Connection &connection) {
     return static_cast<int32_t>(d::Settings::Get<d::DialectCompatibilityModeSetting>(*connection.context));
@@ -60,4 +60,4 @@ d::unique_ptr<d::Expression> bind_native_list_transform(d::Connection &connectio
     for (auto &capture : captures) function.GetChildrenMutable().push_back(std::move(capture));
     return result;
 }
-} // namespace cspark
+} // namespace lemo

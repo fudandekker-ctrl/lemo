@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/trees/tree_node.hpp"
-#include "cspark/catalyst/trees/query_context.hpp"
+#include "lemo/catalyst/trees/tree_node.hpp"
+#include "lemo/catalyst/trees/query_context.hpp"
 #include <iostream>
 #include <thread>
 #include <optional>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 struct FailingCopyTagValue { int value; };
 template<> struct TagCodec<FailingCopyTagValue> {
     using Stored = int;
@@ -38,9 +38,9 @@ template<> struct TagCodec<FailingCopyTagValue> {
 
 
 namespace {
-using namespace cspark::catalyst;
-static_assert(std::is_same_v<PlanningChildrenView<const cspark::execution::PlanningHeapObject>,
-    cspark::execution::PlanningMemberView<const cspark::execution::PlanningHeapObject>>);
+using namespace lemo::catalyst;
+static_assert(std::is_same_v<PlanningChildrenView<const lemo::execution::PlanningHeapObject>,
+    lemo::execution::PlanningMemberView<const lemo::execution::PlanningHeapObject>>);
 class Node : public TreeNode<Node> {
 protected:
     Node(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : TreeNode(access, std::move(origin)) {}
@@ -58,7 +58,7 @@ template<class T, class... Args> auto make_node(Args &&...args) {
     return NodeFactory<T>::make(access, std::forward<Args>(args)...);
 }
 class Number final : public LeafLike<Node> {
-    friend struct cspark::catalyst::NodeFactory<Number>;
+    friend struct lemo::catalyst::NodeFactory<Number>;
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<int> fields; };
     struct Prepared { GCArgs args; };
     static Prepared prepare(PlanningOwnerAccess &access, int value) {
@@ -88,7 +88,7 @@ private:
     PlanningFields<int> fields_;
 };
 class Pair final : public BinaryLike<Node> {
-    friend struct cspark::catalyst::NodeFactory<Pair>;
+    friend struct lemo::catalyst::NodeFactory<Pair>;
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<std::string> fields; };
     struct Prepared { GCArgs args; };
     static Prepared prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, std::string name = "Add") {
@@ -115,7 +115,7 @@ private:
     PlanningFields<std::string> fields_;
 };
 class OptionalNode final : public Node {
-    friend struct cspark::catalyst::NodeFactory<OptionalNode>;
+    friend struct lemo::catalyst::NodeFactory<OptionalNode>;
     using Members = std::vector<cppgc::Member<const Node>>;
     struct GCArgs { PreparedOrigin origin; std::tuple<Members, cppgc::Member<const Node>> fields; };
     struct Prepared { GCArgs args; };
@@ -152,7 +152,7 @@ template<size_t N> class FixedNode final : public FixedArityLike<Node, N> {
     using Base = FixedArityLike<Node, N>;
     using PreparedOrigin = typename Base::PreparedOrigin;
     using PreparedChildren = typename Base::PreparedChildren;
-    friend struct cspark::catalyst::NodeFactory<FixedNode<N>>;
+    friend struct lemo::catalyst::NodeFactory<FixedNode<N>>;
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; };
     struct Prepared { GCArgs args; };
     static Prepared prepare(PlanningOwnerAccess &access, Children children) {
@@ -173,7 +173,7 @@ protected:
     Ptr copy_with_children(Children children) const override { return make_node<FixedNode>(std::move(children)); }
 };
 class PreparedUnary final : public UnaryLike<Node> {
-    friend struct cspark::catalyst::NodeFactory<PreparedUnary>;
+    friend struct lemo::catalyst::NodeFactory<PreparedUnary>;
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; };
     struct Prepared { GCArgs args; };
     static Prepared prepare(PlanningOwnerAccess &access, Children children, std::optional<Origin> after_capture = {}) {
@@ -386,7 +386,7 @@ void metadata_and_pruning() {
 }
 using Sequence = PlanningSequence<Ptr>;
 using MultiRule = Node::MultiRule;
-class SynchronizedCache final : public cspark::execution::PlanningHeapObject {
+class SynchronizedCache final : public lemo::execution::PlanningHeapObject {
 public:
     explicit SynchronizedCache(PlanningOwnerAccess &access) noexcept
         : PlanningHeapObject(access), fields_(std::tuple<cppgc::Member<Sequence::State>>{}) {}
@@ -400,7 +400,7 @@ public:
 private:
     PlanningFields<cppgc::Member<Sequence::State>> fields_;
 };
-class SynchronizedSource final : public cspark::execution::PlanningHeapObject {
+class SynchronizedSource final : public lemo::execution::PlanningHeapObject {
 public:
     SynchronizedSource(PlanningOwnerAccess &access, cppgc::Member<SynchronizedCache> cache) noexcept
         : PlanningHeapObject(access), fields_(std::make_tuple(std::move(cache), size_t{0})) {}
@@ -496,7 +496,7 @@ void lazy_contracts() {
     check(retain.size() == 2 && value(retain[0]) == 100 && retain[1]->node_name() == "Add", "non-leaf original alternative");
 }
 void deferred_capture_lifetimes() {
-    cspark::execution::PlanningHeapHost host;
+    lemo::execution::PlanningHeapHost host;
     using Captures = std::tuple<Ptr>;
     std::unique_ptr<Captures> expired_capture;
     auto sequence_root = host.export_root([&](PlanningOwnerAccess &access) {
@@ -535,7 +535,7 @@ static_assert(!LegacyDeferredValueAllowed<std::vector<Ptr>>::value);
 
 void view_lifetime_contracts() {
     using View = PlanningChildrenView<const Node>;
-    cspark::execution::PlanningHeapHost host;
+    lemo::execution::PlanningHeapHost host;
     std::unique_ptr<View> escaped;
     std::unique_ptr<View::const_iterator> escaped_iterator;
     auto external = host.export_root([&](PlanningOwnerAccess &) {
@@ -574,7 +574,7 @@ void view_lifetime_contracts() {
 }
 
 void metadata_owner_boundaries() {
-    cspark::execution::PlanningHeapHost host, foreign;
+    lemo::execution::PlanningHeapHost host, foreign;
     const AnyTreeNode *raw_local = nullptr, *raw_foreign = nullptr;
     auto local = host.export_root([&](PlanningOwnerAccess &) {
         auto node = number(1);
@@ -599,7 +599,7 @@ void metadata_owner_boundaries() {
     local.reset(); other.reset(); host.close(); foreign.close();
 }
 void typed_graph_tags_and_atomic_copy() {
-    cspark::execution::PlanningHeapHost host;
+    lemo::execution::PlanningHeapHost host;
     const auto before = Number::destroyed;
     TreeNodeTag<Ptr> graph_tag{"a_graph"};
     TreeNodeTag<Children> hidden_tag{"b_hidden_output"};
@@ -649,8 +649,8 @@ void typed_graph_tags_and_atomic_copy() {
     check(Number::destroyed == before + 4, "last external roots release all actual tag test nodes");
 }
 void origin_owns_native_control_blocks() {
-    cspark::execution::PlanningHeapHost host;
-    using Root = cspark::execution::PlanningRoot<const Node>;
+    lemo::execution::PlanningHeapHost host;
+    using Root = lemo::execution::PlanningRoot<const Node>;
     std::weak_ptr<Root> external_envelope;
     const auto before = Number::destroyed;
     auto result = host.export_root([&](PlanningOwnerAccess &access) {
@@ -679,6 +679,6 @@ void origin_owns_native_control_blocks() {
 
 } // namespace
 int main() {
-    try { cspark::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { prepared_base_contracts(); structural_contracts(); metadata_and_pruning(); lazy_contracts(); }); host.close(); deferred_capture_lifetimes(); view_lifetime_contracts(); metadata_owner_boundaries(); typed_graph_tags_and_atomic_copy(); origin_owns_native_control_blocks(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { prepared_base_contracts(); structural_contracts(); metadata_and_pruning(); lazy_contracts(); }); host.close(); deferred_capture_lifetimes(); view_lifetime_contracts(); metadata_owner_boundaries(); typed_graph_tags_and_atomic_copy(); origin_owns_native_control_blocks(); std::cout << "Catalyst trees contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

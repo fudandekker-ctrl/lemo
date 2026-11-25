@@ -1,9 +1,9 @@
-#include "cspark/cli/native_result_action.hpp"
-#include "cspark/cli/native_materialization_failure.hpp"
+#include "lemo/cli/native_result_action.hpp"
+#include "lemo/cli/native_materialization_failure.hpp"
 #include <stdexcept>
 #include <thread>
 
-namespace cspark {
+namespace lemo {
 NativeResultActionReceipt::NativeResultActionReceipt(const NativeResultActionPublication &source)
     : query_(source.definition->query()), plan_sha256_(source.definition->sha256()),
       execution_stage_(source.definition->plan().result_stage), output_port_(source.definition->plan().result_port),
@@ -152,4 +152,4 @@ execution::adaptive::NativeMaterializationResult execute_native_result_handler(
         throw std::logic_error("native resultHandler result differs from its actual action publication");
     return aq::NativeMaterializationResult::from(catalyst::qualify_native(NativeResultHandlerValue(std::move(delivered))));
 }
-} // namespace cspark
+} // namespace lemo

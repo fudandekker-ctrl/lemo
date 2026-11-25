@@ -1,10 +1,10 @@
-#include "cspark/plan/physical_nodes.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/plan/physical_nodes.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <algorithm>
 #include <limits>
 #include <set>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 void require(bool condition, const std::string &message) {
     if (!condition) throw InvalidPhysicalPlan(message);
@@ -146,10 +146,10 @@ void check_states(const std::vector<AggregateStateSignature> &states) {
 
 const std::vector<NodeDescriptor> &physical_node_catalog() {
     static const std::vector<NodeDescriptor> catalog = {
-#define CSPARK_PHYSICAL_NODE(id, name, spec, shape, low, high) \
+#define LEMO_PHYSICAL_NODE(id, name, spec, shape, low, high) \
         {PhysicalNodeKind::name, #name, low, high},
-#include "cspark/plan/physical_node_list.inc"
-#undef CSPARK_PHYSICAL_NODE
+#include "lemo/plan/physical_node_list.inc"
+#undef LEMO_PHYSICAL_NODE
     };
     return catalog;
 }
@@ -956,4 +956,4 @@ std::unique_ptr<PartitionedNestedLoopJoinNode> make_partitioned_nested_loop_join
     return std::make_unique<PartitionedNestedLoopJoinNode>(std::move(node),
         PartitionedNestedLoopJoinSpec{type, predicate, stream, build, !build_port});
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

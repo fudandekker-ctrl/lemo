@@ -1,5 +1,5 @@
-#include "cspark/executor/output_writer.hpp"
-#include "cspark/executor/native_plan.hpp"
+#include "lemo/executor/output_writer.hpp"
+#include "lemo/executor/native_plan.hpp"
 #include <duckdb/main/relation.hpp>
 #include <duckdb/main/appender.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -13,7 +13,7 @@
 // Explicit manual experiment, not a correctness test. Run each mode in a fresh
 // process; source generation is excluded from elapsed time but included in RSS.
 int main(int argc, char **argv) {
-    using namespace cspark;
+    using namespace lemo;
     namespace fs = std::filesystem;
     if (argc != 5) { std::cerr << "MODE(legacy|direct) NEW_DIRECTORY ROWS BUCKETS\n"; return 2; }
     try {

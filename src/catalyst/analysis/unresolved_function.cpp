@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/unresolved_function.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/unresolved_function.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+namespace lemo::catalyst {
 namespace {
 Expression::Children collect_children(const Expression::Children &args, const std::optional<Expression::Ptr> &filter,
                                      const SortOrder::Ordering &ordering) {
@@ -84,4 +84,4 @@ size_t UnresolvedFunction::parameter_hash() const {
     for (const auto &part : name_parts()) result ^= std::hash<std::string>{}(part) + 0x9e3779b9 + (result << 6) + (result >> 2);
     return result ^ (size_t(is_distinct()) << 1) ^ (size_t(bool(this->filter())) << 2) ^ (size_t(ignore_nulls()) << 3) ^ (size_t(is_internal()) << 4) ^ ordering_within_group().size();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

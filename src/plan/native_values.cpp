@@ -1,18 +1,18 @@
-#include "cspark/plan/native_scalar.hpp"
-#include "cspark/plan/native_aggregate.hpp"
-#include "cspark/plan/native_range.hpp"
-#include "cspark/plan/native_subquery.hpp"
-#include "cspark/plan/native_analysis.hpp"
+#include "lemo/plan/native_scalar.hpp"
+#include "lemo/plan/native_aggregate.hpp"
+#include "lemo/plan/native_range.hpp"
+#include "lemo/plan/native_subquery.hpp"
+#include "lemo/plan/native_analysis.hpp"
 #include <map>
-#include "cspark/plan/native_query.hpp"
+#include "lemo/plan/native_query.hpp"
 #include "source_binding_validation.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <set>
 #include <algorithm>
 #include <functional>
 #include <sstream>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok,const char *message) {
     if(!ok)throw std::invalid_argument(std::string("native query values: ")+message);
@@ -358,7 +358,7 @@ void validate_native_composition(const NativeQuery &p) {
     require((p.native_query_version==23)==std::any_of(p.native_blocks.begin(),p.native_blocks.end(),[](const auto &block){return block.with_ties;}),"native WITH TIES version mismatch");
 }
 std::string encode_native_composition(const NativeQuery &p) {
-    validate_native_composition(p);std::ostringstream out;out<<"CSPARK_NATIVE_COMPOSITION "<<(p.native_query_version - 8)<<"\nrelations "<<p.relational->relations.size()<<'\n';
+    validate_native_composition(p);std::ostringstream out;out<<"LEMO_NATIVE_COMPOSITION "<<(p.native_query_version - 8)<<"\nrelations "<<p.relational->relations.size()<<'\n';
     for(const auto &r:p.relational->relations){out<<"relation "<<r.id<<' '<<std::quoted(r.table)<<' '<<std::quoted(r.alias)<<"\nsnapshot "<<bool(r.definition.snapshot);if(r.definition.snapshot){const auto &s=*r.definition.snapshot;out<<' '<<std::quoted(s.table_id)<<' '<<s.catalog_revision<<' '<<std::quoted(s.metadata_uri)<<' '<<s.snapshot_id;}out<<'\n';schema(out,r.definition.schema);}
     out<<"blocks "<<p.native_blocks.size()<<' '<<p.native_root<<'\n';
     for(const auto &b:p.native_blocks){
@@ -395,7 +395,7 @@ std::string encode_native_composition(const NativeQuery &p) {
 }
 NativeQuery decode_native_composition(const std::string &wire,bool analysis_only) {
     require(wire.size()<=4*1024*1024 && wire.find('\0')==std::string::npos,"native composition wire limit");Reader r(wire);NativeQuery p;p.native_query_version=9;p.relational=LogicalPlan{};p.native_analysis_only=analysis_only;
-    r.tag("CSPARK_NATIVE_COMPOSITION");const auto version=r.number(15);require(version>=1 && version<=15,"native composition version");p.native_query_version=version + 8;r.tag("relations");auto count=r.number(128);
+    r.tag("LEMO_NATIVE_COMPOSITION");const auto version=r.number(15);require(version>=1 && version<=15,"native composition version");p.native_query_version=version + 8;r.tag("relations");auto count=r.number(128);
     for(uint32_t i=0;i<count;++i){r.tag("relation");BoundRelation s;s.id=r.number(128);s.table=r.text();s.alias=r.text();r.tag("snapshot");if(r.number(1)){SourceSnapshot a;a.table_id=r.text();a.catalog_revision=r.signed_bound();a.metadata_uri=r.text();a.snapshot_id=r.signed_bound();s.definition.snapshot=a;}s.definition.schema=r.schema();p.relational->relations.push_back(std::move(s));}
     r.tag("blocks");count=r.number(128);p.native_root=r.number(128);
     for(uint32_t i=0;i<count;++i){NativeQueryBlock b;r.tag("block");b.kind=static_cast<NativeQueryKind>(r.number(version>=4?6:2));b.left=r.number(128);b.right=r.number(128);b.materialized=r.number(1);b.aggregation=r.number(1);b.distinct=r.number(1);b.output_schema=r.schema();r.tag("inputs");auto n=r.number(32);
@@ -415,4 +415,4 @@ NativeQuery decode_native_composition(const std::string &wire,bool analysis_only
     }r.tag("end");wire_text::finish(r.in);validate_native_composition(p);return p;
 }
 
-} // namespace cspark
+} // namespace lemo

@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/star_schema_detection.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/optimizer/star_schema_detection.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <algorithm>
 #include <cmath>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 struct TableAccessCardinality {
     LogicalPlan::Ptr plan;
@@ -183,4 +183,4 @@ std::vector<StarSchemaDetection::Input> StarSchemaDetection::reorder_star_joins(
     for (const auto &dim : sorted) result.emplace_back(dim.plan, [&] { auto access = CurrentAccess::get(); return NodeFactory<Inner>::make(access); }());
     return result;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

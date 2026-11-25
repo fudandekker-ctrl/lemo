@@ -1,5 +1,5 @@
-#include "cspark/storage/s3_result.hpp"
-#include "cspark/storage/storage.hpp"
+#include "lemo/storage/s3_result.hpp"
+#include "lemo/storage/storage.hpp"
 #include <duckdb.hpp>
 #include <duckdb/common/file_system.hpp>
 #include <duckdb/common/opener_file_system.hpp>
@@ -8,7 +8,7 @@
 #include <duckdb/main/http/http_transport_manager.hpp>
 #include <array>
 
-namespace cspark {
+namespace lemo {
 namespace {
 // Publication policy belongs to this handle only. In particular, never SET
 // extra_http_headers: that setting is GLOBAL in the pinned httpfs version.

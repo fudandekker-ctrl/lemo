@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/unpivot.hpp"
+#include "lemo/catalyst/plans/logical/unpivot.hpp"
 #include <duckdb/common/identifier.hpp>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 void combine(size_t &hash, size_t value) { hash ^= value + 0x9e3779b9 + (hash << 6) + (hash >> 2); }
 }
@@ -142,4 +142,4 @@ Unpivot::JsonFields Unpivot::json_fields() const {
     const auto &ids = fields_.get<0>(); const auto &values = fields_.get<1>();
     return {{"variableColumnName", quote_json(variable_column_name())}, {"idsDefined", ids ? "true" : "false"}, {"valuesDefined", values ? "true" : "false"}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

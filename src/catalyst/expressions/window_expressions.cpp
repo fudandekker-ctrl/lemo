@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+namespace lemo::catalyst {
 namespace {
 TypeCheckResult mismatch(std::string condition, std::map<std::string, std::string> parameters = {}) {
     return {TypeCheckResult::Kind::DataTypeMismatch, std::move(condition), std::move(parameters)};
@@ -175,4 +175,4 @@ Expression::Ptr WindowExpression::copy_with_children(Children c) const {
     if (!spec) throw std::invalid_argument("WindowExpression requires WindowSpecDefinition");
     return NodeFactory<WindowExpression>::make(access, c.at(0), std::move(spec));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

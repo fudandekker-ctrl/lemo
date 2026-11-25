@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/constant_propagation.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/optimizer/constant_propagation.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 bool has_constants(const TreePatternBits &bits) {
     return bits.contains_pattern(TreePattern::LITERAL) &&
@@ -105,4 +105,4 @@ LogicalPlan::Ptr ConstantPropagation::apply(const Ptr &plan) const {
         });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

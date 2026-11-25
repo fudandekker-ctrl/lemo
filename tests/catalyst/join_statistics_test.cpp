@@ -1,25 +1,25 @@
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 #include <utility>
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
-    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+    auto access=lemo::execution::CurrentAccess::get();
+    return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 template<class Closure,class... Args> auto make_closure(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
+    auto access=lemo::execution::CurrentAccess::get();
     return Closure::make(access,std::forward<Args>(args)...);
 }
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool b,const char *m){if(!b)throw std::runtime_error(m);}
 template<class F>void rejects(F f,const char *text){try{f();}catch(const std::exception &e){if(std::string(e.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected missing dependency error");}
 class Source final:public LeafNode {
     using StoredOutput=std::vector<cppgc::Member<const Attribute>>;
-    struct GCArgs{PreparedOrigin origin;LeafLike<LogicalPlan>::PreparedChildren children;std::tuple<StoredOutput,StatisticsStored,StoredDistinctKeys,int,int,bool,bool> fields;};friend struct cspark::catalyst::NodeFactory<Source>;
+    struct GCArgs{PreparedOrigin origin;LeafLike<LogicalPlan>::PreparedChildren children;std::tuple<StoredOutput,StatisticsStored,StoredDistinctKeys,int,int,bool,bool> fields;};friend struct lemo::catalyst::NodeFactory<Source>;
     static GCArgs prepare(PlanningOwnerAccess &access,Attributes output,Statistics stats,DistinctKeys keys={}){auto origin=capture_origin();auto children=LeafLike<LogicalPlan>::prepare_children(access,{});StoredDistinctKeys stored;for(const auto &key:keys)stored.insert(FieldCodec<ExpressionSet>::store(access,key));return {std::move(origin),std::move(children),{FieldCodec<Attributes>::store(access,std::move(output)),FieldCodec<Statistics>::store(access,std::move(stats)),std::move(stored),0,0,false,false}};}
 public:
     Source(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
@@ -111,7 +111,7 @@ void distinct_propagation(){
     check(join(actual_left,actual_right,make_node<Inner>(),eq(a,b))->distinct_keys(disabled).empty(),"Join lazy trait obeys propagation off");
 }
 class CanonicalTrap final:public UnaryExpression {
-    struct GCArgs{PreparedOrigin origin;UnaryLike<Expression>::PreparedChildren children;std::tuple<std::string,int> fields;};friend struct cspark::catalyst::NodeFactory<CanonicalTrap>;
+    struct GCArgs{PreparedOrigin origin;UnaryLike<Expression>::PreparedChildren children;std::tuple<std::string,int> fields;};friend struct lemo::catalyst::NodeFactory<CanonicalTrap>;
     static GCArgs prepare(PlanningOwnerAccess &access,Ptr child,std::string message){Children raw{std::move(child)};auto origin=capture_origin();return {std::move(origin),UnaryLike<Expression>::prepare_children(access,std::move(raw)),{std::move(message),0}};}
 public:
     CanonicalTrap(PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryExpression(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
@@ -160,4 +160,4 @@ void null_safe_and_failures(){
     rejects([&]{join(l,bad_stats,make_node<Inner>(),eq(a,b))->stats({});},"stats failed");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){size_only();distinct_propagation();source_evaluation_order();null_safe_and_failures();});std::cout<<"Join statistics and distinct-key source contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){size_only();distinct_propagation();source_evaluation_order();null_safe_and_failures();});std::cout<<"Join statistics and distinct-key source contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

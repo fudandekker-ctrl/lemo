@@ -1,8 +1,8 @@
-#include "cspark/cli/native_aqe_observer.hpp"
-#include "cspark/execution/adaptive/query_stage_exec.hpp"
-#include "cspark/execution/adaptive/query_stage_id_generator.hpp"
-#include "cspark/catalyst/trees/planning_fields.hpp"
-#include "cspark/cli/native_materialization_failure.hpp"
+#include "lemo/cli/native_aqe_observer.hpp"
+#include "lemo/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/adaptive/query_stage_id_generator.hpp"
+#include "lemo/catalyst/trees/planning_fields.hpp"
+#include "lemo/cli/native_materialization_failure.hpp"
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -10,7 +10,7 @@
 #include <stdexcept>
 #include <tuple>
 
-namespace cspark::native_aqe_detail {
+namespace lemo::native_aqe_detail {
 namespace e = execution;
 namespace aq = execution::adaptive;
 namespace c = catalyst;
@@ -63,8 +63,8 @@ private:
     std::weak_ptr<Submission> issued_;
     std::optional<std::pair<c::BigInt, c::BigInt>> statistics_;
 };
-} // namespace cspark::native_aqe_detail
-namespace cspark::catalyst {
+} // namespace lemo::native_aqe_detail
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<native_aqe_detail::Submission>> {
     static std::shared_ptr<native_aqe_detail::Submission> prepare(std::shared_ptr<native_aqe_detail::Submission> value) { return value; }
     static void validate(const std::shared_ptr<native_aqe_detail::Submission> &value) {
@@ -72,8 +72,8 @@ template<> struct NativeQualification<std::shared_ptr<native_aqe_detail::Submiss
             throw std::invalid_argument("foreign native Shuffle submission source");
     }
 };
-} // namespace cspark::catalyst
-namespace cspark::native_aqe_detail {
+} // namespace lemo::catalyst
+namespace lemo::native_aqe_detail {
 using Binding = NativeShuffleQueryStageBinding;
 using StoredBinding = std::tuple<cppgc::Member<const e::exchange::ShuffleExchangeLike>,
     int32_t, uint32_t, uint32_t, uint32_t, uint32_t>;
@@ -354,8 +354,8 @@ public:
 private:
     const std::shared_ptr<ObserverEnvelope> envelope_;
 };
-} // namespace cspark::native_aqe_detail
-namespace cspark {
+} // namespace lemo::native_aqe_detail
+namespace lemo {
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(std::vector<NativeShuffleQueryStageBinding> bindings) {
     return make_native_shuffle_query_stage_observer(std::move(bindings), execution::CurrentAccess::get().dispatcher());
 }
@@ -380,4 +380,4 @@ NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
         return std::make_unique<OwnerObserver>(std::move(observer));
     };
 }
-} // namespace cspark
+} // namespace lemo

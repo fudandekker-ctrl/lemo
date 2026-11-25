@@ -1,9 +1,9 @@
-#include "cspark/optimizer/runtime_filter.hpp"
-#include "cspark/common/log_record.hpp"
+#include "lemo/optimizer/runtime_filter.hpp"
+#include "lemo/common/log_record.hpp"
 #include <algorithm>
 #include <set>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 bool integer_key(const duckdb::LogicalType &type) {
     using T = duckdb::LogicalTypeId;
@@ -267,4 +267,4 @@ std::vector<RuntimeFilterCandidate> select_runtime_filters(const PhysicalPlan &p
     });
     return result;
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

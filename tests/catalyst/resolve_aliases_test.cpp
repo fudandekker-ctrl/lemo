@@ -1,16 +1,16 @@
-#include "cspark/catalyst/analysis/resolve_aliases.hpp"
-#include "cspark/catalyst/analysis/alias_resolution.hpp"
-#include "cspark/catalyst/plans/logical/pivot.hpp"
-#include "cspark/catalyst/plans/logical/unpivot.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/resolve_aliases.hpp"
+#include "lemo/catalyst/analysis/alias_resolution.hpp"
+#include "lemo/catalyst/plans/logical/pivot.hpp"
+#include "lemo/catalyst/plans/logical/unpivot.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -29,7 +29,7 @@ public:
     void Trace(cppgc::Visitor *v)const override{AggregateHint::Trace(v);fields_.Trace(v);}
 private:PlanningFields<>fields_;
 };
-class Calls final : public cspark::execution::PlanningHeapObject {
+class Calls final : public lemo::execution::PlanningHeapObject {
     struct GCArgs{std::tuple<std::vector<int>>fields;};friend struct NodeFactory<Calls>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{std::vector<int>{}}};}
 public:
@@ -155,6 +155,6 @@ void run() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){run();}); std::cout << "ResolveAliases and Pivot contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){run();}); std::cout << "ResolveAliases and Pivot contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

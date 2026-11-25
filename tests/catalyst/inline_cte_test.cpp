@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/inline_cte.hpp"
-#include "cspark/catalyst/plans/logical/subquery.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/nondeterministic.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/optimizer/inline_cte.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/nondeterministic.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 using Def = PlanningBorrow<const CTERelationDef>;
 using Names = Project::ProjectList;
@@ -108,6 +108,6 @@ void subqueries_and_recursion() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){policy_and_output(); reference_counts(); subqueries_and_recursion();}); std::cout << "inline CTE contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){policy_and_output(); reference_counts(); subqueries_and_recursion();}); std::cout << "inline CTE contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

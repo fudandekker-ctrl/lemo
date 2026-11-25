@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/simplify_binary_comparison.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/simplify_binary_comparison.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+namespace lemo::catalyst {
 namespace {
 std::optional<bool> boolean_literal(const Expression::Ptr &expression) {
     const auto *literal = dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
@@ -78,4 +78,4 @@ LogicalPlan::Ptr SimplifyBinaryComparison::apply(const Ptr &plan) const {
         });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

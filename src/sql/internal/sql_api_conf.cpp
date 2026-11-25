@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // Fixed Spark 4.0.1 SqlApiConf/Helper: separate holder, then explicit core bootstrap.
-#include "cspark/sql/internal/sql_api_conf.hpp"
-#include "cspark/sql/internal/sql_conf.hpp"
-#include "cspark/sql/internal/sql_conf_module.hpp"
-namespace cspark::sql::internal {
+#include "lemo/sql/internal/sql_api_conf.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/sql/internal/sql_conf_module.hpp"
+namespace lemo::sql::internal {
 namespace {
 struct GetterHolder {
     std::mutex mutex;
@@ -66,4 +66,4 @@ LegacyBehaviorPolicy DefaultSqlApiConf::legacy_time_parser_policy() const { retu
 int32_t DefaultSqlApiConf::stack_traces_in_dataframe_context() const { return 1; }
 bool DefaultSqlApiConf::dataframe_query_context_enabled() const { return true; }
 bool DefaultSqlApiConf::legacy_allow_untyped_scala_udfs() const { return false; }
-} // namespace cspark::sql::internal
+} // namespace lemo::sql::internal

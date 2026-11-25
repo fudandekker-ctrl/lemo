@@ -1,23 +1,23 @@
 #include "../native_task_plan_fixture.hpp"
 #include "../selected_output_fixture.hpp"
 #include "../rdd/context_fixture.hpp"
-#include "cspark/master/native_job.hpp"
-#include "cspark/cli/native_result_action.hpp"
-#include "cspark/common/cancelled.hpp"
-#include "cspark/master/stage_outputs.hpp"
-#include "cspark/scheduler/active_job.hpp"
-#include "cspark/scheduler/result_stage.hpp"
-#include "cspark/scheduler/shuffle_map_stage.hpp"
-#include "cspark/rdd/rdd.hpp"
-#include "cspark/rdd/task_metrics.hpp"
-#include "cspark/rdd/accumulator.hpp"
+#include "lemo/master/native_job.hpp"
+#include "lemo/cli/native_result_action.hpp"
+#include "lemo/common/cancelled.hpp"
+#include "lemo/master/stage_outputs.hpp"
+#include "lemo/scheduler/active_job.hpp"
+#include "lemo/scheduler/result_stage.hpp"
+#include "lemo/scheduler/shuffle_map_stage.hpp"
+#include "lemo/rdd/rdd.hpp"
+#include "lemo/rdd/task_metrics.hpp"
+#include "lemo/rdd/accumulator.hpp"
 #include <iostream>
 #include <unistd.h>
 
 // Metadata/ownership contract fixture: real validated StageTaskBase and original
 // OutputTracker selection, without executing payloads or a second scheduler.
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace s = scheduler;
 namespace r = rdd;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }

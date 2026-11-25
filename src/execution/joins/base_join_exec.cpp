@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/joins/base_join_exec.hpp"
+#include "lemo/execution/joins/base_join_exec.hpp"
 
-namespace cspark::execution::joins {
+namespace lemo::execution::joins {
 namespace {
 std::string field(const std::string &label, const SparkPlan::Expressions &keys) {
     std::string result = label + (keys.empty() ? ": [" : " [" + std::to_string(keys.size()) + "]: [");
@@ -38,4 +38,4 @@ std::string BaseJoinExec::verbose_string_with_operator_id(size_t) const {
     return result + "Join type: " + join_type()->to_string() + "\nJoin condition: " +
         (condition() ? (*condition())->simple_string() : "None") + '\n';
 }
-} // namespace cspark::execution::joins
+} // namespace lemo::execution::joins

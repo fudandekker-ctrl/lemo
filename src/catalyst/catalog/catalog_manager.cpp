@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/catalog/supports_namespaces.hpp"
-#include "cspark/catalyst/util/attribute_name_parser.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/catalog/supports_namespaces.hpp"
+#include "lemo/catalyst/util/attribute_name_parser.hpp"
 #include <algorithm>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool catalog_name_equals_ignore_case(const std::string &left, const std::string &right) {
     const auto lower = [](const std::string &text) {
         std::string value = text;
@@ -120,4 +120,4 @@ void CatalogManager::reset() const {
 PlanningBorrow<const TempVariableManager> CatalogManager::temp_variable_manager() const {
     auto access = execution::CurrentAccess::get(); return access.local(fields_.get<6>());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

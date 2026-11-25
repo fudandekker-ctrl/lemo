@@ -18,18 +18,18 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/spark_task/scan.hpp"
-#include "cspark/spark_task/region.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/fixed_scan.hpp"
-#include "cspark/plan/source_inputs.hpp"
-#include "cspark/table/parquet.hpp"
-#include "cspark/storage/storage.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/limit.hpp"
-#include "cspark/execution/joins/cartesian_product_exec.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/executor/native_plan.hpp"
+#include "lemo/spark_task/scan.hpp"
+#include "lemo/spark_task/region.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/plan/source_inputs.hpp"
+#include "lemo/table/parquet.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/executor/native_plan.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <filesystem>
@@ -38,13 +38,13 @@
 #include <algorithm>
 
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 namespace v = e::datasources::v2;
 namespace d = duckdb;
 namespace fs = std::filesystem;
-using cspark::test::planning_node;using cspark::test::planning_cast;
-using Checked = std::shared_ptr<const cspark::TaskComputationBase>;
+using lemo::test::planning_node;using lemo::test::planning_cast;
+using Checked = std::shared_ptr<const lemo::TaskComputationBase>;
 using Rows = std::vector<std::string>;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class Function> void rejects(Function function, const std::string &expected) {
@@ -86,7 +86,7 @@ private:c::PlanningFields<c::QualifiedNative<c::PlanSchema>> fields_;
 };
 struct Boundary {
     e::PlanningBorrow<const v::BatchScanExec> scan;
-    cspark::NativeTaskSource source;
+    lemo::NativeTaskSource source;
     std::vector<uint32_t> mapping;
 };
 Boundary boundary(uint32_t port) {
@@ -98,36 +98,36 @@ Boundary boundary(uint32_t port) {
         {"logical_again", d::LogicalType::BIGINT, true, {}, {}}}};
     auto scan = planning_node<v::BatchScanExec>(output, planning_node<Scan>(schema),
         e::SparkPlan::Expressions{}, std::nullopt, planning_node<Table>(schema));
-    cspark::NativeTaskSource source{port, "same-table@snapshot-11",
+    lemo::NativeTaskSource source{port, "same-table@snapshot-11",
         {{11, "raw_value", {}, true}, {27, "raw_key", {}, true},
-         {41, "unused", {cspark::TypeKind::Varchar}, true}}};
+         {41, "unused", {lemo::TypeKind::Varchar}, true}}};
     return {std::move(scan), std::move(source), {1, 0, 1}};
 }
 Checked compile(const e::SparkPlan::Ptr &root, const std::vector<Boundary> &boundaries, bool local_pipeline = true) {
     d::DuckDB database(nullptr); d::Connection connection(database);
     auto owner = d::Binder::CreateBinder(*connection.context);
-    cspark::NativeTaskRegionOptions options;
+    lemo::NativeTaskRegionOptions options;
     options.allocate_index = [&] { return owner->GenerateTableIndex(); };
-    std::vector<cspark::NativeTaskInputBinding> inputs;
-    std::vector<cspark::NativeTaskSource> sources;
+    std::vector<lemo::NativeTaskInputBinding> inputs;
+    std::vector<lemo::NativeTaskSource> sources;
     for (const auto &binding : boundaries) {
         sources.push_back(binding.source);
-        inputs.push_back({binding.scan, [&, binding](d::Connection &target, const cspark::NativeTaskIndexAllocator &) {
-            return cspark::compile_native_scan_input(target, *binding.scan, binding.source, *owner, binding.mapping);
+        inputs.push_back({binding.scan, [&, binding](d::Connection &target, const lemo::NativeTaskIndexAllocator &) {
+            return lemo::compile_native_scan_input(target, *binding.scan, binding.source, *owner, binding.mapping);
         }});
     }
-    cspark::NativeLogicalPlan plan;
-    plan.root = cspark::compile_native_task_region(connection, root, inputs, options);
+    lemo::NativeLogicalPlan plan;
+    plan.root = lemo::compile_native_task_region(connection, root, inputs, options);
     plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
-    cspark::Schema output;
+    lemo::Schema output;
     for (const auto &attribute : root->output()) {
         plan.names.emplace_back(attribute->name());
         output.push_back({static_cast<uint32_t>(output.size() + 1), attribute->name(),
-            cspark::encode_duckdb_storage_type(attribute->data_type()), attribute->nullable()});
+            lemo::encode_duckdb_storage_type(attribute->data_type()), attribute->nullable()});
     }
-    auto fragment = local_pipeline ? cspark::serialize_native_local_pipeline_fragment(connection, plan) :
-        cspark::serialize_native_fragment(connection, plan);
-    return cspark::finalize_native_task_fragment(fragment, std::move(sources), std::move(output));
+    auto fragment = local_pipeline ? lemo::serialize_native_local_pipeline_fragment(connection, plan) :
+        lemo::serialize_native_fragment(connection, plan);
+    return lemo::finalize_native_task_fragment(fragment, std::move(sources), std::move(output));
 }
 e::SparkPlan::Ptr pipeline(const Boundary &input) {
     const auto columns = input.scan->output();
@@ -146,9 +146,9 @@ std::string row(const d::DataChunk &chunk, d::idx_t index) {
     }
     return value;
 }
-Rows execute(const Checked &checked, const std::vector<cspark::NativeFileInput> &inputs) {
+Rows execute(const Checked &checked, const std::vector<lemo::NativeFileInput> &inputs) {
     d::DuckDB database(nullptr); d::Connection worker(database);
-    auto root = cspark::restore_native_task(worker, checked->fragment(), inputs, {}, checked);
+    auto root = lemo::restore_native_task(worker, checked->fragment(), inputs, {}, checked);
     auto result = worker.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));
     if (result->HasError()) result->ThrowError();
     Rows rows;
@@ -206,42 +206,42 @@ void fixed_partitions_and_replay(const Directory &directory) {
 void binding_contracts() {
     auto input = boundary(1); d::DuckDB database(nullptr); d::Connection connection(database), foreign(database);
     auto owner = d::Binder::CreateBinder(*connection.context);
-    rejects([&] { cspark::compile_native_scan_input(connection, *input.scan, input.source, *owner); }, "type or nullability");
-    rejects([&] { cspark::compile_native_scan_input(connection, *input.scan, input.source, *owner, {1}); }, "mapping width");
-    rejects([&] { cspark::compile_native_scan_input(connection, *input.scan, input.source, *owner, {1, 0, 3}); }, "outside its schema");
-    rejects([&] { cspark::compile_native_scan_input(foreign, *input.scan, input.source, *owner, input.mapping); }, "another connection");
+    rejects([&] { lemo::compile_native_scan_input(connection, *input.scan, input.source, *owner); }, "type or nullability");
+    rejects([&] { lemo::compile_native_scan_input(connection, *input.scan, input.source, *owner, {1}); }, "mapping width");
+    rejects([&] { lemo::compile_native_scan_input(connection, *input.scan, input.source, *owner, {1, 0, 3}); }, "outside its schema");
+    rejects([&] { lemo::compile_native_scan_input(foreign, *input.scan, input.source, *owner, input.mapping); }, "another connection");
     auto wrong = input.source; wrong.schema[0].nullable = true;
-    wrong.schema[0].type = cspark::encode_duckdb_storage_type(d::LogicalType::VARCHAR);
-    rejects([&] { cspark::compile_native_scan_input(connection, *input.scan, wrong, *owner, input.mapping); }, "type or nullability");
+    wrong.schema[0].type = lemo::encode_duckdb_storage_type(d::LogicalType::VARCHAR);
+    rejects([&] { lemo::compile_native_scan_input(connection, *input.scan, wrong, *owner, input.mapping); }, "type or nullability");
 }
 void cancellation(const Directory &directory) {
     d::DuckDB database(nullptr); d::Connection writer(database);
     const auto file = directory.path/"cancel.parquet";
     write(writer, file, "SELECT i::BIGINT raw_value,i::BIGINT raw_key,'unused'::VARCHAR unused FROM range(9000) t(i)");
     const auto input = boundary(1); const auto checked = compile(pipeline(input), {input});
-    auto executor = std::make_shared<cspark::DuckDBExecutor>((directory.path/"cancel-engine").string());
-    cspark::DuckDBPlan plan{[checked, path = file.string()](d::Connection &connection) {
-        return cspark::restore_native_task(connection, checked->fragment(), {{1, {path}, false, {}}}, {}, checked);
+    auto executor = std::make_shared<lemo::DuckDBExecutor>((directory.path/"cancel-engine").string());
+    lemo::DuckDBPlan plan{[checked, path = file.string()](d::Connection &connection) {
+        return lemo::restore_native_task(connection, checked->fragment(), {{1, {path}, false, {}}}, {}, checked);
     }};
-    auto stream = cspark::NativeQueryStream::open(executor, plan);
+    auto stream = lemo::NativeQueryStream::open(executor, plan);
     check(bool(stream->fetch()), "native scan Task produces a real batch before cancellation");
     executor->request_cancel();
     bool cancelled = false;
-    try { while (stream->fetch()) {} } catch (const cspark::Cancelled &) { cancelled = true; }
+    try { while (stream->fetch()) {} } catch (const lemo::Cancelled &) { cancelled = true; }
     check(cancelled, "existing executor cancellation terminates the restored native scan Task");
     stream.reset();
     check(executor->query("SELECT 42").rows == 1, "cancelled native scan releases the execution connection");
 }
-namespace p = cspark::physical;
-Boundary fixed_boundary(uint32_t port, const cspark::TableDefinition &fixed,
-        cspark::NativeFixedSplitProvider split = {}) {
-    cspark::BoundRelation descriptor{9, "orders", "o", fixed};
+namespace p = lemo::physical;
+Boundary fixed_boundary(uint32_t port, const lemo::TableDefinition &fixed,
+        lemo::NativeFixedSplitProvider split = {}) {
+    lemo::BoundRelation descriptor{9, "orders", "o", fixed};
     descriptor.definition.files.clear(); descriptor.definition.object_uris.clear();
     descriptor.definition.file_statistics.clear(); descriptor.definition.file_row_groups.clear();
     auto access=c::CurrentAccess::get();
-    auto builder=split?cspark::make_native_fixed_read_builder(access,{{"orders",fixed}},std::move(split)):
-        cspark::make_native_fixed_read_builder(access,{{"orders",fixed}});
-    auto table=planning_node<cspark::NativeQueryTable>(descriptor,std::move(builder));
+    auto builder=split?lemo::make_native_fixed_read_builder(access,{{"orders",fixed}},std::move(split)):
+        lemo::make_native_fixed_read_builder(access,{{"orders",fixed}});
+    auto table=planning_node<lemo::NativeQueryTable>(descriptor,std::move(builder));
     auto relation = c::DataSourceV2Relation::create(access,table);
     auto scan = table->new_scan_builder(c::CaseInsensitiveStringMap())->build();
     return {planning_node<v::BatchScanExec>(relation->output(), scan, e::SparkPlan::Expressions{},
@@ -256,11 +256,11 @@ e::SparkPlan::Ptr fixed_pipeline(const Boundary &input) {
         planning_node<c::Alias>(columns[1], "again"),
         planning_node<c::Alias>(columns[1], "key")}, filtered);
 }
-cspark::PlanTask fixed_task_input(const c::InputPartition::Ptr &partition, uint32_t port) {
-    const auto fixed = planning_cast<const cspark::NativeFixedInputPartition>(partition);
+lemo::PlanTask fixed_task_input(const c::InputPartition::Ptr &partition, uint32_t port) {
+    const auto fixed = planning_cast<const lemo::NativeFixedInputPartition>(partition);
     check(bool(fixed), "real fixed Scan must publish NativeFixedInputPartition");
     const auto &owner = *fixed->input();
-    cspark::PlanTask task;
+    lemo::PlanTask task;
     p::append_fixed_source_inputs(task.inputs, task.input_ports,
         {owner.ranges(), owner.definition().empty_source}, fixed->partition(), owner.definition().parquet_read_schema, port);
     return task;
@@ -269,13 +269,13 @@ cspark::PlanTask fixed_task_input(const c::InputPartition::Ptr &partition, uint3
 // location/range comes exclusively from the selected PlanInput; no catalog or
 // footer lookup is performed here. StorageScanSession is the production URI
 // adapter, not a test filename parser or alternate file discovery path.
-std::vector<cspark::NativeFileInput> worker_inputs(const cspark::PlanTask &task, cspark::DuckDBExecutor &executor) {
+std::vector<lemo::NativeFileInput> worker_inputs(const lemo::PlanTask &task, lemo::DuckDBExecutor &executor) {
     std::vector<std::string> uris;
     for (const auto &input : task.inputs) uris.push_back(input.uri);
-    cspark::StorageScanSession storage(executor, uris);
-    std::vector<cspark::NativeFileInput> result;
+    lemo::StorageScanSession storage(executor, uris);
+    std::vector<lemo::NativeFileInput> result;
     for (const auto &port : task.input_ports) {
-        cspark::NativeFileInput input; input.port = port.port; bool first = true;
+        lemo::NativeFileInput input; input.port = port.port; bool first = true;
         for (auto index : port.inputs) {
             const auto &selected = task.inputs.at(index);
             check(!selected.producer && !selected.shuffle, "fixed-source fixture cannot consume a producer dependency");
@@ -293,14 +293,14 @@ std::vector<cspark::NativeFileInput> worker_inputs(const cspark::PlanTask &task,
 void source_input_append_contracts() {
     std::vector<p::SourceRange> ranges{{"relative/../source.parquet", p::ReadRange{10,20}},
         {"s3://bucket/key", {}}, {"file:///kept/../verbatim.parquet", p::ReadRange{0,100}}};
-    const cspark::Schema schema{{71,"retained",{},true}};
-    cspark::PlanTask task; task.inputs.push_back({}); task.inputs[0].empty = true;
+    const lemo::Schema schema{{71,"retained",{},true}};
+    lemo::PlanTask task; task.inputs.push_back({}); task.inputs[0].empty = true;
     task.input_ports.push_back({42,{0}});
     p::append_fixed_source_inputs(task.inputs, task.input_ports, {ranges,false},
         {99,{{2,p::ReadRange{30,40}},{0,{}},{1,{}}}}, schema, 7);
     check(task.inputs.size() == 4 && task.input_ports.size() == 2 && task.input_ports[0].port == 42 &&
         task.input_ports[1].port == 7 && task.input_ports[1].inputs == std::vector<uint32_t>({1,2,3}) &&
-        task.input_ports[1].kind == cspark::PartitionReadKind::Source,
+        task.input_ports[1].kind == lemo::PartitionReadKind::Source,
         "append changed existing vectors, native port or slice occurrence order");
     check(task.inputs[1].uri == "file:///kept/../verbatim.parquet" && task.inputs[1].range->begin == 30 &&
         task.inputs[1].range->end == 40 && task.inputs[2].uri == "file://" + fs::absolute("relative/../source.parquet").lexically_normal().string() &&
@@ -327,21 +327,21 @@ void real_fixed_partitions_to_tasks(const Directory &directory) {
         const auto sql = "COPY (SELECT CASE WHEN i%3=0 THEN NULL ELSE i*10+" + std::to_string(file*100000) +
             " END::BIGINT raw_value,CASE WHEN i%11=0 THEN NULL ELSE i+" + std::to_string(file*5000) +
             " END::BIGINT raw_key,'unused'::VARCHAR unused FROM range(5000) t(i)) TO " +
-            cspark::sql_string(path.string()) + " (FORMAT PARQUET,ROW_GROUP_SIZE 2048)";
+            lemo::sql_string(path.string()) + " (FORMAT PARQUET,ROW_GROUP_SIZE 2048)";
         auto result = writer.Query(sql); if (result->HasError()) result->ThrowError();
     }
-    auto actual = cspark::discover_parquet_table({first,second,first});
-    actual.snapshot = cspark::SourceSnapshot{"table-uuid",11,"hdfs://nn/metadata-11.json",19};
+    auto actual = lemo::discover_parquet_table({first,second,first});
+    actual.snapshot = lemo::SourceSnapshot{"table-uuid",11,"hdfs://nn/metadata-11.json",19};
     Rows expected;
     for (unsigned file : {0U,1U,0U}) for (unsigned i = 0; i < 5000; ++i) if (i%11) {
         const auto key = std::to_string(i+file*5000);
         expected.push_back((i%3 ? std::to_string(i*10+file*100000) : "NULL") + "|" + key + "|" + key);
     }
     std::sort(expected.begin(), expected.end());
-    cspark::DuckDBExecutor storage_executor((directory.path/"fixed-storage").string());
+    lemo::DuckDBExecutor storage_executor((directory.path/"fixed-storage").string());
     for (unsigned mode = 0; mode < 3; ++mode) {
         auto access=c::CurrentAccess::get();
-        auto split=cspark::NativeFixedSplitProvider::make(access,mode,[](e::PlanningOwnerAccess &,const unsigned &mode,p::SourcePartitionDomain domain) {
+        auto split=lemo::NativeFixedSplitProvider::make(access,mode,[](e::PlanningOwnerAccess &,const unsigned &mode,p::SourcePartitionDomain domain) {
             if (mode == 0) return p::fixed_source_domain_partitions(domain);
             if (mode == 1) return p::parquet_source_domain_partitions(domain, 1);
             return p::pack_source_domain_partitions(domain, p::fixed_source_domain_partitions(domain), UINT64_MAX, 0);
@@ -372,7 +372,7 @@ void real_fixed_partitions_to_tasks(const Directory &directory) {
     // explicit small complete-input fixture does not select production Tasks.
     const auto small = directory.path/"fixed-occurrence.parquet";
     write(writer, small, "SELECT * FROM (VALUES (10::BIGINT,1::BIGINT,'x'::VARCHAR),(20,2,'y'),(NULL,3,'z')) t(raw_value,raw_key,unused)");
-    const auto repeated_table = cspark::discover_parquet_table({small});
+    const auto repeated_table = lemo::discover_parquet_table({small});
     const auto left = fixed_boundary(1, repeated_table), right = fixed_boundary(2, repeated_table);
     auto product = planning_node<e::joins::CartesianProductExec>(left.scan, right.scan);
     e::ProjectExec::NamedList names;
@@ -380,7 +380,7 @@ void real_fixed_partitions_to_tasks(const Directory &directory) {
         names.push_back(planning_node<c::Alias>(attribute, "fixed_occurrence_" + std::to_string(names.size())));
     const auto repeated = compile(planning_node<e::ProjectExec>(names, product), {left,right}, false);
     auto repeated_selected = fixed_task_input(left.scan->input_partitions().front(), 1);
-    const auto right_partition = planning_cast<const cspark::NativeFixedInputPartition>(right.scan->input_partitions().front());
+    const auto right_partition = planning_cast<const lemo::NativeFixedInputPartition>(right.scan->input_partitions().front());
     const auto &right_owner = *right_partition->input();
     p::append_fixed_source_inputs(repeated_selected.inputs, repeated_selected.input_ports,
         {right_owner.ranges(), right_owner.definition().empty_source}, right_partition->partition(),
@@ -407,18 +407,18 @@ void fixed_partition_cancellation(const Directory &directory) {
     d::DuckDB database(nullptr); d::Connection writer(database);
     const auto file = directory.path/"fixed-cancel.parquet";
     write(writer, file, "SELECT i::BIGINT raw_value,i::BIGINT raw_key,'unused'::VARCHAR unused FROM range(9000) t(i)");
-    const auto actual = cspark::discover_parquet_table({file});
+    const auto actual = lemo::discover_parquet_table({file});
     const auto input = fixed_boundary(1, actual); const auto checked = compile(fixed_pipeline(input), {input}, false);
     const auto selected = fixed_task_input(input.scan->input_partitions().front(), 1);
-    auto executor = std::make_shared<cspark::DuckDBExecutor>((directory.path/"fixed-cancel-engine").string());
+    auto executor = std::make_shared<lemo::DuckDBExecutor>((directory.path/"fixed-cancel-engine").string());
     auto files = worker_inputs(selected, *executor);
-    cspark::DuckDBPlan plan{[checked, files](d::Connection &connection) {
-        return cspark::restore_native_task(connection, checked->fragment(), files, {}, checked);
+    lemo::DuckDBPlan plan{[checked, files](d::Connection &connection) {
+        return lemo::restore_native_task(connection, checked->fragment(), files, {}, checked);
     }};
-    auto stream = cspark::NativeQueryStream::open(executor, plan);
+    auto stream = lemo::NativeQueryStream::open(executor, plan);
     check(bool(stream->fetch()), "fixed partition Task must produce a real batch before cancellation");
     executor->request_cancel(); bool cancelled = false;
-    try { while (stream->fetch()) {} } catch (const cspark::Cancelled &) { cancelled = true; }
+    try { while (stream->fetch()) {} } catch (const lemo::Cancelled &) { cancelled = true; }
     check(cancelled, "cancellation did not terminate the Task built from selected PlanInput");
     stream.reset();
     check(executor->query("SELECT 42").rows == 1, "cancelled fixed input did not release the native connection");
@@ -428,7 +428,7 @@ void fixed_partition_cancellation(const Directory &directory) {
 }
 int main() {
     try {
-        cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{
+        lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{
             Directory directory;
             fixed_partitions_and_replay(directory);
             binding_contracts();

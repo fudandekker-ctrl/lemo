@@ -323,7 +323,7 @@ std::optional<BoundedWindowSelection> select_global_bounded_window(const d::Logi
         const auto &v=e->Cast<d::BoundConstantExpression>().GetValue();
         if(v.IsNull())return {};return v.GetValue<int64_t>();
     };
-    const auto safe=[](const d::Expression &e){return !e.CanThrow() && !e.IsVolatile() && e.IsConsistent();};
+    const auto safe=[&](const d::Expression &e){return proven_window_parameter(e);};
     using B=d::WindowBoundary;
     const auto frame=[&](B boundary,const d::Expression *offset) {
         if(boundary==B::CURRENT_ROW_ROWS)return true;
@@ -572,7 +572,7 @@ std::optional<CumulativeWindowSelection> select_global_cumulative_window(const d
     const d::BoundWindowExpression *first=nullptr;bool suffix=false;
     using B=d::WindowBoundary;
     WindowCoordinateOffset endpoint{false,0};
-    const auto safe=[](const d::Expression &e){return !e.CanThrow() && !e.IsVolatile() && e.IsConsistent();};
+    const auto safe=[&](const d::Expression &e){return proven_window_parameter(e);};
     d::vector<d::unique_ptr<d::Expression>> calls;
     for(const auto &e:op.expressions) {
         if(e->GetExpressionClass()!=d::ExpressionClass::BOUND_WINDOW)return {};
@@ -862,7 +862,7 @@ std::optional<StateFrameWindowSelection> select_global_state_frame_window(d::Log
     const d::BoundWindowExpression *first=nullptr;
     std::optional<WindowCoordinateOffset> start,end;
     bool peers=false,ordered=false;
-    const auto safe=[](const d::Expression &e){return !e.CanThrow() && !e.IsVolatile() && e.IsConsistent();};
+    const auto safe=[&](const d::Expression &e){return proven_window_parameter(e);};
     d::vector<d::unique_ptr<d::Expression>> calls;
     for(const auto &expression:op.expressions) {
         if(expression->GetExpressionClass()!=d::ExpressionClass::BOUND_WINDOW)return {};

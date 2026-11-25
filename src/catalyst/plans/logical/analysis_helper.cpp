@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/analysis_helper.hpp"
+#include "lemo/catalyst/plans/logical/analysis_helper.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 struct State { int analyzer = 0, resolve = 0; };
 thread_local State state;
@@ -30,4 +30,4 @@ AnalysisHelperContext::Scope::Scope(bool analyzer) : analyzer_(analyzer) { ++(an
 AnalysisHelperContext::Scope::~Scope() { --(analyzer_ ? state.analyzer : state.resolve); }
 AnalysisHelperContext::TestingScope::TestingScope(bool testing) : previous_(testing_mode.exchange(testing)) {}
 AnalysisHelperContext::TestingScope::~TestingScope() { testing_mode.store(previous_); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

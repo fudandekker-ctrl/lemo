@@ -1,9 +1,9 @@
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
 #include "managed_physical_fixture.hpp"
 
@@ -12,12 +12,12 @@
 // DataFrameSetOperationsSuite.scala:1141-1159,1477-1509. No data executor is
 // provided by these planning fixtures; native coercion precedes physical Union.
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 namespace x = e::exchange;
 namespace d = duckdb;
-using cspark::test::physical::make;
-using cspark::test::physical::cast;
+using lemo::test::physical::make;
+using lemo::test::physical::cast;
 using PP = e::SparkPlan::Ptr;
 using LP = c::LogicalPlan::Ptr;
 using Attributes = e::SparkPlan::Attributes;
@@ -242,6 +242,6 @@ void planning() {
 }
 } // namespace
 int main() {
-    try { cspark::test::physical::owner_run([] { union_output(); modes_and_rejection(); planning(); }); std::cout << "Union/repartition permanent planning contracts passed\n"; return 0; }
+    try { lemo::test::physical::owner_run([] { union_output(); modes_and_rejection(); planning(); }); std::cout << "Union/repartition permanent planning contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

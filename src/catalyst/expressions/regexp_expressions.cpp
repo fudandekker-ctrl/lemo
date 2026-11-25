@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/regexp_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/regexp_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 // Display only: keep Java's full 16-bit Char identity in the tree. An isolated
 // surrogate cannot be rendered as a native UTF-8 SQL string without changing it.
@@ -174,4 +174,4 @@ size_t MultiLikeBase::parameter_hash() const {
     }
     return result;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

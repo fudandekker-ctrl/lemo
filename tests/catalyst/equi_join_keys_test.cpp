@@ -1,17 +1,17 @@
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;using LP=LogicalPlan::Ptr;using Expr=Expression::Ptr;
+using namespace lemo::catalyst;using LP=LogicalPlan::Ptr;using Expr=Expression::Ptr;
 using Extract=ExtractEquiJoinKeys;
 void check(bool b,const char*m){if(!b)throw std::runtime_error(m);}
 template<class F>void rejects(F f){try{f();}catch(const std::exception&){return;}throw std::runtime_error("expected source/factory failure");}
 template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
-class Calls final:public cspark::execution::PlanningHeapObject {
+class Calls final:public lemo::execution::PlanningHeapObject {
     using Members=std::vector<cppgc::Member<const Expression>>;
     struct GCArgs{std::tuple<Members>fields;};friend struct NodeFactory<Calls>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{Members{}}};}
@@ -82,4 +82,4 @@ void types_hints_and_reference_only_scope(){
  check(mixed && mixed->left_keys[0]==l && mixed->right_keys[0]==s,"type coordination remains separate, no Single/gather fallback here");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){ordinary_and_residuals();auto plan=nullsafe_and_factory_contract();types_hints_and_reference_only_scope();return plan;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto plan=access.borrow(root);auto keys=Extract::unapply(*plan,factory([](PlanningOwnerAccess &,const std::tuple<> &,const Expr&){return integer(0);}));const auto predicate=cast<const EqualNullSafe>(*plan->condition());check(keys && keys->left_keys.size()==2 && keys->right_keys.size()==2 && cast<const Coalesce>(keys->left_keys[0])->children()[0]==predicate->left() && cast<const IsNull>(keys->right_keys[1])->child()==predicate->right() && predicate->left()->fast_equals(*plan->left()->output()[0]) && predicate->right()->fast_equals(*plan->right()->output()[0]),"Root retains full null-safe key pairs and actual scope identities across frames");});std::cout<<"ExtractEquiJoinKeys source contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){ordinary_and_residuals();auto plan=nullsafe_and_factory_contract();types_hints_and_reference_only_scope();return plan;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto plan=access.borrow(root);auto keys=Extract::unapply(*plan,factory([](PlanningOwnerAccess &,const std::tuple<> &,const Expr&){return integer(0);}));const auto predicate=cast<const EqualNullSafe>(*plan->condition());check(keys && keys->left_keys.size()==2 && keys->right_keys.size()==2 && cast<const Coalesce>(keys->left_keys[0])->children()[0]==predicate->left() && cast<const IsNull>(keys->right_keys[1])->child()==predicate->right() && predicate->left()->fast_equals(*plan->left()->output()[0]) && predicate->right()->fast_equals(*plan->right()->output()[0]),"Root retains full null-safe key pairs and actual scope identities across frames");});std::cout<<"ExtractEquiJoinKeys source contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

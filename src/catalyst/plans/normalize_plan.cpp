@@ -15,19 +15,19 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/normalize_plan.hpp"
-#include "cspark/catalyst/optimizer/replace_expressions.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/v2_commands.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/lateral_subquery.hpp"
-#include "cspark/catalyst/expressions/list_query.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/random_expressions.hpp"
-#include "cspark/catalyst/expressions/with.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/normalize_plan.hpp"
+#include "lemo/catalyst/optimizer/replace_expressions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/v2_commands.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/lateral_subquery.hpp"
+#include "lemo/catalyst/expressions/list_query.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/random_expressions.hpp"
+#include "lemo/catalyst/expressions/with.hpp"
+namespace lemo::catalyst {
 namespace {
 using Expr = Expression::Ptr;
 AttributePtr normalized_attribute(const AttributeReference &a) {
@@ -143,4 +143,4 @@ PlanningBorrow<const CTERelationRef> CteIdNormalizer::normalize_ref(const Planni
     if (found==mapping_.end()) return r;
     return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<CTERelationRef>::make(planning_access,found->second,r->resolved(),r->output(),r->is_streaming(),r->stats_opt(),r->recursive()); }();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

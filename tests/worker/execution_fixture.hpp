@@ -1,22 +1,22 @@
 #pragma once
 #include "../expression_builders.hpp"
 #include "../registered_cluster_fixture.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/worker/task_input.hpp"
-#include "cspark/worker/worker.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/executor/native_plan.hpp"
-#include "cspark/executor/output_writer.hpp"
-#include "cspark/worker/task_execution.hpp"
-#include "cspark/worker/shuffle_io.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/transport/client.hpp"
-#include "cspark/master/adaptive_plan_state.hpp"
-#include "cspark/native_planning/query.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/worker/task_input.hpp"
+#include "lemo/worker/worker.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/executor/native_plan.hpp"
+#include "lemo/executor/output_writer.hpp"
+#include "lemo/worker/task_execution.hpp"
+#include "lemo/worker/shuffle_io.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/native_planning/query.hpp"
 #include "../native_query_fixture.hpp"
 #include "../native_task_fragment_fixture.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include "../../src/worker/staging_cleanup.hpp"
 #include <chrono>
 #include <thread>
@@ -34,16 +34,16 @@
 #include <unistd.h>
 
 
-namespace cspark::test::worker_contracts {
+namespace lemo::test::worker_contracts {
 inline void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
-inline cspark::Expression column(uint32_t input, const cspark::ColumnField &field) {
-    return std::make_shared<const cspark::BoundExpression>(cspark::BoundExpression{
-        cspark::ExpressionKind::Column, field.type, field.nullable, input, field.id, {}, field.name, 0, {}});
+inline lemo::Expression column(uint32_t input, const lemo::ColumnField &field) {
+    return std::make_shared<const lemo::BoundExpression>(lemo::BoundExpression{
+        lemo::ExpressionKind::Column, field.type, field.nullable, input, field.id, {}, field.name, 0, {}});
 }
-inline void write_native_query_fixture(cspark::NativeQuery query,const std::string &name,
-    const cspark::TableDefinition &fixed,const std::filesystem::path &source,
-    const cspark::Schema &output_schema,const std::filesystem::path &output) {
-    using namespace cspark;
+inline void write_native_query_fixture(lemo::NativeQuery query,const std::string &name,
+    const lemo::TableDefinition &fixed,const std::filesystem::path &source,
+    const lemo::Schema &output_schema,const std::filesystem::path &output) {
+    using namespace lemo;
     query.native_blocks.at(query.native_root-1).output_schema=output_schema;
     const auto fragment=decode_native_task_fragment(encode_native_task_fragment(
         test::fixed_task_fragment(query,{{name,fixed}})));
@@ -56,9 +56,9 @@ inline void write_native_query_fixture(cspark::NativeQuery query,const std::stri
     ParquetOutputWriter writer(executor,output_schema,{output});
     executor.query(plan,[&](duckdb_data_chunk chunk){writer.append(chunk);return true;});writer.finish();
 }
-inline cspark::Expression native_window_reference(const cspark::DataType &type,uint32_t slot,bool nullable) {
-    cspark::BoundExpression value{cspark::ExpressionKind::Scalar,type,nullable};value.name="__cspark_native_window";value.integer=slot;
-    return std::make_shared<const cspark::BoundExpression>(value);
+inline lemo::Expression native_window_reference(const lemo::DataType &type,uint32_t slot,bool nullable) {
+    lemo::BoundExpression value{lemo::ExpressionKind::Scalar,type,nullable};value.name="__cspark_native_window";value.integer=slot;
+    return std::make_shared<const lemo::BoundExpression>(value);
 }
 
 void multi_file_input_contract(const std::filesystem::path &directory);
@@ -66,7 +66,7 @@ void result_store_contract(const std::filesystem::path &directory);
 void native_execution_contract(const std::filesystem::path &directory);
 void native_input_contract(const std::filesystem::path &directory);
 void block_store_contract(const std::filesystem::path &directory);
-void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory,
-    cspark::PartitionWriteMode mode);
+void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path &directory,
+    lemo::PartitionWriteMode mode);
 void shuffle_contract(const std::filesystem::path &directory);
 }

@@ -1,14 +1,14 @@
 #include "task_replay.hpp"
-#include "cspark/protocol/execution_capacity.hpp"
-#include "cspark/protocol/remote_task.hpp"
-#include "cspark/storage/uri.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/protocol/execution_capacity.hpp"
+#include "lemo/protocol/remote_task.hpp"
+#include "lemo/storage/uri.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <algorithm>
 #include <sstream>
 #include <set>
 
-namespace cspark {
+namespace lemo {
 using namespace wire_text;
 void validate_task_result_metadata(const TaskResultMetadata &value,const TaskIdentity &identity) {
     if(value.use_legacy) {require(!value.result && value.sha256.empty() && !value.observation_sequence,"invalid legacy result fallback");return;}
@@ -210,7 +210,7 @@ void write_remote_task(std::ostringstream &out,const RemoteTask &task,
     const bool broadcast = !task.broadcast_inputs.empty();
     const bool classified = verified || broadcast || !task.registration.empty() || std::any_of(task.files.begin(), task.files.end(), [](const auto &file) { return file.origin != InputOrigin::Unknown; });
     const bool objects = classified || std::any_of(task.spec.inputs.begin(), task.spec.inputs.end(), [](const auto &input) { return !input.uri.empty() || input.empty; });
-    out << "CSPARK_REMOTE " << (formatted ? 14 : multipart ? 13 : shared_v12 ? 12 : scan_v11 ? 11 : objects_v10 ? 10 : objects_v9 ? 9 : verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (objects ? 2 : 1)))) << '\n';
+    out << "LEMO_REMOTE " << (formatted ? 14 : multipart ? 13 : shared_v12 ? 12 : scan_v11 ? 11 : objects_v10 ? 10 : objects_v9 ? 9 : verified ? 8 : broadcast ? 7 : (!task.registration.empty() ? 5 : (classified ? 4 : (objects ? 2 : 1)))) << '\n';
     spec(out);out << '\n' << task.files.size() << '\n';
     for (size_t i = 0; i < task.files.size(); ++i) {
         const auto &file = task.files[i];
@@ -297,7 +297,7 @@ TaskReplayProof make_task_replay(const RemoteTask &task,const TaskReplayShare &s
 RemoteTask decode_remote_task(const std::string &text) {
     std::istringstream in(text);
     std::string name, version, count;
-    require(bool(in >> name >> version) && name == "CSPARK_REMOTE", "invalid remote task header");
+    require(bool(in >> name >> version) && name == "LEMO_REMOTE", "invalid remote task header");
     const bool formatted = version == "14";
     const bool multipart = formatted || version == "13";
     if (multipart) version = "12";
@@ -501,4 +501,4 @@ void validate_remote_status(const RemoteStatus &status) {
     require(status.state!="succeeded" || bool(status.result),"successful status lacks result");
 }
 
-} // namespace cspark
+} // namespace lemo

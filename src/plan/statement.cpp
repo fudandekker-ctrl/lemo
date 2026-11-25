@@ -1,10 +1,12 @@
-#include "cspark/plan/statement.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/plan/statement.hpp"
+#include "lemo/common/wire_text.hpp"
+#include "lemo/plan/native_analysis.hpp"
+#include "lemo/plan/native_subquery.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
 #include <set>
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("statement: ") + message);
@@ -36,8 +38,51 @@ Schema statement_query_schema(const NativeQuery &p) {
     validate_native_query(p);
     return p.native_blocks.at(p.native_root-1).output_schema;
 }
+std::vector<Expression> overwrite_scope_literals(const NativeQuery &query) {
+    validate_native_query(query);
+    require((!query.relational || query.relational->relations.empty()) &&
+        query.native_blocks.size() == 1 && query.native_root == 1, "overwrite scope cannot read sources");
+    const auto &block = query.native_blocks.front();
+    require(block.kind == NativeQueryKind::Select && block.inputs.size() == 1 &&
+        !block.filter && !block.having && !block.aggregation && !block.distinct &&
+        !block.has_slice && block.order.empty() && block.windows.empty() &&
+        block.groups.empty() && block.grouping_sets.empty() && block.distinct_on.empty() &&
+        block.subqueries.empty() && !block.project_set && block.projections.size() == 1 &&
+        block.aggregates.empty(), "overwrite scope must be an unfiltered VALUES declaration");
+    const auto &input = block.inputs.front();
+    const auto projection = native_transparent_analysis_expression(block.projections.front().expression);
+    require(input.kind == NativeQueryInputKind::Values && input.schema.size() == 1 &&
+        !input.query && !input.generator && !input.rows.empty() && input.rows.size() <= 10000 &&
+        projection && projection->kind == ExpressionKind::Column &&
+        projection->column_id == input.schema.front().id, "overwrite requires one VALUES column");
+    std::vector<Expression> result;
+    for (const auto &row : input.rows) {
+        require(row.size() == 1, "overwrite scope row width");
+        auto value = native_transparent_analysis_expression(row.front());
+        while (value && value->kind == ExpressionKind::Cast && value->children.size() == 1)
+            value = native_transparent_analysis_expression(value->children.front());
+        if (value && value->kind == ExpressionKind::Scalar && value->name == "__cspark_native_analysis_numeric") {
+            require(value->children.size() == 1 && value->children.front()->kind == ExpressionKind::TextLiteral &&
+                value->children.front()->children.empty(), "overwrite numeric literal signature");
+            validate_native_analysis_numeric(value->children.front()->name);
+            value = value->children.front();
+        }
+        require(value && value->children.empty() &&
+            (value->kind == ExpressionKind::Integer || value->kind == ExpressionKind::Null ||
+             value->kind == ExpressionKind::BooleanLiteral || value->kind == ExpressionKind::TextLiteral ||
+             value->kind == ExpressionKind::DateLiteral || value->kind == ExpressionKind::DecimalLiteral ||
+             value->kind == ExpressionKind::DoubleLiteral), "overwrite scope requires literals and casts");
+        result.push_back(row.front());
+    }
+    return result;
+}
 namespace {
 void validate_statement_body(const StatementPlan &s, const Schema &output) {
+    if (s.overwrite_scope) {
+        require(s.insert_target && s.overwrite_partitions.empty() && !s.cow_delete &&
+            s.rewrite_files.empty(), "typed overwrite cannot combine write modes");
+        (void)overwrite_scope_literals(*s.overwrite_scope);
+    }
     require(!s.rewrite_partition || !s.rewrite_files.empty(), "rewrite partition requires fixed files");
     require(!s.cow_update || s.cow_delete.has_value(), "UPDATE requires equality");
     require(s.overwrite_partitions.size() <= 10000 &&
@@ -135,8 +180,9 @@ std::string encode_statement(const StatementPlan &s) {
     validate_statement(s);
     if (!s.insert_target) return encode_native_query(s.query); // Preserve the SELECT wire contract.
     std::ostringstream out;
-    out << "CSPARK_STATEMENT " << (s.rewrite_partition ? 7 : !s.rewrite_files.empty() ? 6 : s.cow_update ? 5 : s.cow_delete ? 4 : s.overwrite_partitions.empty() ? 2 : 3) << (!s.rewrite_files.empty() ? " REWRITE " : s.cow_update ? " UPDATE " : s.cow_delete ? " DELETE " : " INSERT ") << std::quoted(encode_native_query(s.query)) << ' '
+    out << "LEMO_STATEMENT " << (s.overwrite_scope ? 8 : s.rewrite_partition ? 7 : !s.rewrite_files.empty() ? 6 : s.cow_update ? 5 : s.cow_delete ? 4 : s.overwrite_partitions.empty() ? 2 : 3) << (!s.rewrite_files.empty() ? " REWRITE " : s.cow_update ? " UPDATE " : s.cow_delete ? " DELETE " : " INSERT ") << std::quoted(encode_native_query(s.query)) << ' '
         << std::quoted(encode_source_binding(*s.insert_target));
+    if (s.overwrite_scope) out << ' ' << std::quoted(encode_native_query(*s.overwrite_scope));
     if (s.rewrite_partition) out << ' ' << *s.rewrite_partition;
     if (!s.rewrite_files.empty()) {
         out << ' ' << s.rewrite_files.size();
@@ -152,12 +198,13 @@ std::string encode_statement(const StatementPlan &s) {
     return wire;
 }
 StatementPlan decode_statement(const std::string &wire) {
-    if (wire.rfind("CSPARK_STATEMENT", 0) != 0) return {decode_native_query(wire), {}};
+    if (wire.rfind("LEMO_STATEMENT", 0) != 0) return {decode_native_query(wire), {}};
     require(wire.size() <= 512 * 1024, "statement size limit");
     std::istringstream in(wire); std::string magic, version, command;
     in >> magic >> version >> command;
-    require(magic == "CSPARK_STATEMENT" && (((version == "2" || version == "3") && command == "INSERT") || (version == "4" && command == "DELETE") || (version == "5" && command == "UPDATE") || ((version == "6" || version == "7") && command == "REWRITE")), "statement version/command");
+    require(magic == "LEMO_STATEMENT" && (((version == "2" || version == "3" || version == "8") && command == "INSERT") || (version == "4" && command == "DELETE") || (version == "5" && command == "UPDATE") || ((version == "6" || version == "7") && command == "REWRITE")), "statement version/command");
     StatementPlan s{decode_native_query(wire_text::quoted(in)), decode_source_binding(wire_text::quoted(in))};
+    if (version == "8") s.overwrite_scope = decode_native_query(wire_text::quoted(in));
     if (version == "7") require(bool(in >> s.rewrite_partition.emplace()), "missing rewrite partition");
     if (version == "6" || version == "7") {
         size_t count = 0;
@@ -180,4 +227,4 @@ StatementPlan decode_statement(const std::string &wire) {
     validate_statement_body(s, s.query.native_blocks.at(s.query.native_root - 1).output_schema);
     return s;
 }
-} // namespace cspark
+} // namespace lemo

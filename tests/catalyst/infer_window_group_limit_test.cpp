@@ -1,20 +1,20 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/limit_push_down_through_window.hpp"
-#include "cspark/catalyst/optimizer/infer_window_group_limit.hpp"
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
-#include "cspark/execution/spark_optimizer.hpp"
-#include "cspark/catalyst/optimizer/push_down_predicates.hpp"
+#include "lemo/catalyst/optimizer/limit_push_down_through_window.hpp"
+#include "lemo/catalyst/optimizer/infer_window_group_limit.hpp"
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/execution/spark_optimizer.hpp"
+#include "lemo/catalyst/optimizer/push_down_predicates.hpp"
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include <limits>
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/optimizer/collapse_project.hpp"
-#include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
-#include "cspark/catalyst/optimizer/eliminate_limits.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_least.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/collapse_project.hpp"
+#include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
+#include "lemo/catalyst/optimizer/eliminate_limits.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_least.hpp"
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
@@ -26,12 +26,12 @@
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <algorithm>
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst; namespace d=duckdb;
-using namespace cspark::catalyst;
+namespace c=lemo::catalyst; namespace d=duckdb;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class F> auto closure(const Captures &captures,F function) {auto access=CurrentAccess::get();return Callback::make(access,captures,function);}
@@ -60,17 +60,17 @@ protected:
 private: PlanningFields<Stored> fields_;
 };
 struct Fixture {
-    d::DuckDB database{nullptr}; cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    d::DuckDB database{nullptr}; lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
     std::shared_ptr<d::Connection> connection=lease.get();
     c::AttributePtr a=make<c::AttributeReference>("a",d::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler{*connection,c::AttributeSeq({a})};
+    lemo::CatalystExpressionCompiler compiler{*connection,c::AttributeSeq({a})};
     const std::string source="SELECT * FROM (VALUES (1::INTEGER),(1),(3),(5),(NULL),(9)) t(a)";
     PlanningBorrow<const c::LocalRelation> leaf;
     int next_alias=0;
     Fixture() {
         auto result=connection->Query(source);if(result->HasError()) result->ThrowError();auto chunk=result->Fetch();
-        auto data=std::make_shared<cspark::NativeLocalRelationData>(lease,result->GetTypes(),std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
-        leaf=make<c::LocalRelation>(c::LogicalPlan::Attributes{a},cspark::catalyst_local_relation_data(data));
+        auto data=std::make_shared<lemo::NativeLocalRelationData>(lease,result->GetTypes(),std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
+        leaf=make<c::LocalRelation>(c::LogicalPlan::Attributes{a},lemo::catalyst_local_relation_data(data));
         check(leaf->max_rows()==6,"real native LocalRelation six-row bound");
     }
     PlanningBorrow<const c::Window> window(c::RankingWindowKind kind=c::RankingWindowKind::RowNumber,LP child={},bool partitioned=false,bool descending=false) {
@@ -78,7 +78,7 @@ struct Fixture {
         if(kind==c::RankingWindowKind::RowNumber) raw=make<c::RowNumber>();
         else if(kind==c::RankingWindowKind::Rank) raw=make<c::Rank>(c::Expression::Children{a});
         else raw=make<c::DenseRank>(c::Expression::Children{a});
-        auto function=cspark::bind_native_ranking_window(*connection,raw);
+        auto function=lemo::bind_native_ranking_window(*connection,raw);
         auto order=compiler.bind_order(make<c::SortOrder>(a,descending?c::SortDirection::descending():c::SortDirection::ascending(),c::NullOrdering::nulls_last()));
         auto partitions=partitioned?c::Expression::Children{a}:c::Expression::Children{};
         auto frame=cast<const c::WindowFunction>(function)->frame();
@@ -97,7 +97,7 @@ d::unique_ptr<d::LogicalOperator> lower(Fixture &f,const LP &plan,uint64_t &next
     }
     check(plan->children().size()==1,"native fixture unary domain");
     auto child=lower(f,plan->children()[0],next_table);child->ResolveOperatorTypes();auto bindings=child->GetColumnBindings();
-    cspark::CatalystExpressionCompiler compiler(*f.connection,c::AttributeSeq(plan->children()[0]->output()));
+    lemo::CatalystExpressionCompiler compiler(*f.connection,c::AttributeSeq(plan->children()[0]->output()));
     auto rebase=[&](d::unique_ptr<d::Expression> expression) {
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(expression,[&](auto &ref,auto &node){node=d::make_uniq<d::BoundColumnRefExpression>(ref.GetReturnType(),bindings.at(ref.Index()));});return expression;
     };
@@ -106,7 +106,7 @@ d::unique_ptr<d::LogicalOperator> lower(Fixture &f,const LP &plan,uint64_t &next
         auto native=d::make_uniq<d::LogicalWindow>(d::TableIndex(next_table++));
         for(const auto &named:w->window_expressions()) {
             auto alias=cast<const c::Alias>(named);auto expression=cast<const c::WindowExpression>(alias->child());
-            auto compiled=rebase(cspark::compile_native_ranking_window_expression(*f.connection,*expression,c::AttributeSeq(w->child()->output())));
+            auto compiled=rebase(lemo::compile_native_ranking_window_expression(*f.connection,*expression,c::AttributeSeq(w->child()->output())));
             compiled->SetAlias(d::Identifier(alias->name()));native->expressions.push_back(std::move(compiled));
         }result=std::move(native);
     } else if (auto filter = cast<const c::Filter>(plan)) {
@@ -147,23 +147,23 @@ Expr condition(Fixture &f, const PlanningBorrow<const c::Window> &window, int op
     // The fixed-source shape uses IntegerLiteral. Native BIGINT ranking requires
     // BIGINT comparison literals; that type adaptation is a separately recorded gap.
     if (!native_types) return raw;
-    return cspark::CatalystExpressionCompiler(*f.connection,c::AttributeSeq(window->output())).bind_comparison(raw);
+    return lemo::CatalystExpressionCompiler(*f.connection,c::AttributeSeq(window->output())).bind_comparison(raw);
 }
-class SourceBatch final : public cspark::execution::SparkOptimizer {
+class SourceBatch final : public lemo::execution::SparkOptimizer {
     struct GCArgs {GCBase base;};friend struct NodeFactory<SourceBatch>;
     static GCArgs prepare(PlanningOwnerAccess &access,Fixture &fixture,c::InferWindowGroupLimitOptions options={},c::OptimizerSettings settings={}) {
         auto configured=configure(fixture,options,std::move(settings));
-        return {prepare_optimizer(access,{},{},make<cspark::sql::ExperimentalMethods>(),std::move(configured))};
+        return {prepare_optimizer(access,{},{},make<lemo::sql::ExperimentalMethods>(),std::move(configured))};
     }
     static c::OptimizerSettings configure(Fixture &f,c::InferWindowGroupLimitOptions options,c::OptimizerSettings settings) {
         c::OptimizerServices::Arguments native;native.window_group_limit=options;
-        using Captures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>,c::AttributePtr>;
+        using Captures=std::tuple<c::QualifiedNative<lemo::NativePlanningConnection>,c::AttributePtr>;
         auto captures=Captures{c::qualify_native(f.lease),f.a};
         native.constant_evaluator=closure<c::ConstantEvaluator>(captures,[](PlanningOwnerAccess &,const Captures &captures,const Expr &expression) {
-            cspark::CatalystExpressionCompiler compiler(*std::get<0>(captures).get().get(),c::AttributeSeq({std::get<1>(captures)}));return compiler.evaluate_for_folding(expression);
+            lemo::CatalystExpressionCompiler compiler(*std::get<0>(captures).get().get(),c::AttributeSeq({std::get<1>(captures)}));return compiler.evaluate_for_folding(expression);
         });
         native.bind_least=closure<c::EliminateLimitsOptions::LeastBinder>(captures,[](PlanningOwnerAccess &,const Captures &captures,const PlanningBorrow<const c::Least> &least) {
-            return cspark::bind_native_least(*std::get<0>(captures).get().get(),least);
+            return lemo::bind_native_least(*std::get<0>(captures).get().get(),least);
         });
         settings.services=make<c::OptimizerServices>(std::move(native));return settings;
     }
@@ -236,7 +236,7 @@ void shapes() {
     auto cmp=[&](c::AttributePtr attr,int n){return make<c::LessThanOrEqual>(attr,number(n));};
     auto predicates=make<c::And>(cmp(expressions[0]->to_attribute(),1),cmp(expressions[1]->to_attribute(),3));auto filtered=make<c::Filter>(predicates,mixed);auto selected=cast<const c::Filter>(rule->apply(filtered));auto selected_window=cast<const c::Window>(selected->child());auto selected_group=cast<const c::WindowGroupLimit>(selected_window->child());
     check(selected_group && selected_group->limit()==3 && dynamic_cast<const c::RowNumber *>(selected_group->rank_like_function().operator->()),"prefer RowNumber before smaller Rank limit");
-    auto count_function=cspark::bind_native_count(*f.connection,f.a)->to_aggregate_expression();auto expanding_spec=make<c::WindowSpecDefinition>(rn->partition_spec(),rn->order_spec(),make<c::SpecifiedWindowFrame>(c::RowFrame,make<c::UnboundedPreceding>(),make<c::CurrentRow>()));auto with_count=rn->window_expressions();with_count.push_back(make<c::Alias>(make<c::WindowExpression>(count_function,expanding_spec),"count"));auto mixed_count=make<c::Window>(with_count,rn->partition_spec(),rn->order_spec(),f.leaf);auto count_filter=make<c::Filter>(condition(f,rn,2,2),mixed_count);check(rule->apply(count_filter)!=count_filter,"non-size-based expanding aggregate does not disqualify rank candidate");
+    auto count_function=lemo::bind_native_count(*f.connection,f.a)->to_aggregate_expression();auto expanding_spec=make<c::WindowSpecDefinition>(rn->partition_spec(),rn->order_spec(),make<c::SpecifiedWindowFrame>(c::RowFrame,make<c::UnboundedPreceding>(),make<c::CurrentRow>()));auto with_count=rn->window_expressions();with_count.push_back(make<c::Alias>(make<c::WindowExpression>(count_function,expanding_spec),"count"));auto mixed_count=make<c::Window>(with_count,rn->partition_spec(),rn->order_spec(),f.leaf);auto count_filter=make<c::Filter>(condition(f,rn,2,2),mixed_count);check(rule->apply(count_filter)!=count_filter,"non-size-based expanding aggregate does not disqualify rank candidate");
     auto sized=make<SizedFunction>();auto copied=cast<const SizedFunction>(sized->clone());check(dynamic_cast<const c::WindowFunction *>(sized.operator->()) != nullptr,"RankLike plus SizeBased has one source window-function base");check(copied->n()==sized->n() && !sized->n()->nullable() && sized->n()->name()=="window__partition__size","size-based field captures driver attribute identity across copy");
     auto spec=make<c::WindowSpecDefinition>(rn->partition_spec(),rn->order_spec(),sized->frame());auto with_size=rn->window_expressions();with_size.push_back(make<c::Alias>(make<c::WindowExpression>(sized,spec),"partition_size_fixture"));auto blocked=make<c::Window>(with_size,rn->partition_spec(),rn->order_spec(),f.leaf);auto cannot=make<c::Filter>(condition(f,rn,2,2),blocked);check(rule->apply(cannot)==cannot,"SPARK-46941 size-based function blocks whole Window");
     auto no_order=make<c::Window>(rn->window_expressions(),rn->partition_spec(),c::SortOrder::Ordering{},f.leaf);auto no_sort=make<c::Filter>(condition(f,rn,2,2),no_order);check(rule->apply(no_sort)==no_sort,"nonempty order is mandatory");
@@ -258,12 +258,12 @@ void native_and_batch() {
     auto bounded=c::Limit::apply(number(2),f.window());auto reduced=batch->execute(bounded);
     check(!reduced->fast_equals(*bounded) && execute(f,bounded)==execute(f,reduced),"complete source five-rule Once batch executes real limit-through-window native rewrite");
     {
-        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        auto exclusion_conf = lemo::sql::internal::SQLConf::get()->clone();
         exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit");
-        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+        lemo::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
             auto excluding=make<SourceBatch>(f,c::InferWindowGroupLimitOptions{},settings);auto effective=excluding->batches();check(effective.size()==1 && effective[0].rules.size()==4 && std::none_of(effective[0].rules.begin(),effective[0].rules.end(),[](const auto &rule){return rule->rule_name()=="org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit";}),"actual source batch removes optional inference rule");auto excluded=excluding->execute(original);check(excluded->fast_equals(*original) && execute(f,excluded)==execute(f,original),"optional exclusion keeps legal uninferred native plan");
         });
     }
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){cspark::test::initialize_planner_conf();extraction();shapes();native_and_batch();});}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){lemo::test::initialize_planner_conf();extraction();shapes();native_and_batch();});}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}

@@ -15,21 +15,21 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/logical_plan.hpp"
-#include "cspark/catalyst/plans/logical/pivot.hpp"
-#include "cspark/catalyst/plans/logical/script_transformation.hpp"
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/detail/distinct_key_helpers.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/plans/logical/stats_estimation/project_estimation.hpp"
-#include "cspark/catalyst/plans/logical/stats_estimation/aggregate_estimation.hpp"
-#include "cspark/catalyst/plans/logical/stats_estimation/filter_estimation.hpp"
-#include "cspark/catalyst/plans/logical/stats_estimation/join_estimation.hpp"
-#include "cspark/catalyst/plans/logical/stats_estimation/union_estimation.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan.hpp"
+#include "lemo/catalyst/plans/logical/pivot.hpp"
+#include "lemo/catalyst/plans/logical/script_transformation.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/detail/distinct_key_helpers.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/project_estimation.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/aggregate_estimation.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/filter_estimation.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/join_estimation.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/union_estimation.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 class DefaultStatisticsVisitor final : public LogicalPlanVisitor<Statistics> {
 public:
@@ -274,4 +274,4 @@ DistinctKeys DistinctKeyVisitor<LogicalPlan>::visit(const LogicalPlan &plan,cons
     return DefaultDistinctKeyVisitor(options).visit(plan);
 }
 void dispatch_logical_plan(const LogicalPlan &plan,LogicalPlanVisitorDispatch &visitor) { plan.dispatch(visitor); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,8 +1,8 @@
-#include "cspark/catalyst/plans/logical/script_transformation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/script_transformation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;
+namespace c=lemo::catalyst;namespace d=duckdb;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class T,class... Args>auto make(Args &&...args){auto access=c::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto cast(const c::PlanningBorrow<U> &value){auto access=c::CurrentAccess::get();return access.template cast<T>(value);}
@@ -59,4 +59,4 @@ auto run(){
     return plan;
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){return run();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto plan=access.borrow(root);check(plan->script()=="descriptor-only" && plan->ioschema().input_row_format==c::ScriptInputOutputSchema::Properties({{"k","v"},{"k","duplicate"}}) && plan->references()==plan->child()->output_set() && plan->clone()->fast_equals(*plan),"Root retains complete script descriptor and input scope across frames");});std::cout<<"ScriptTransformation/schema source description and visitor contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){return run();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto plan=access.borrow(root);check(plan->script()=="descriptor-only" && plan->ioschema().input_row_format==c::ScriptInputOutputSchema::Properties({{"k","v"},{"k","duplicate"}}) && plan->references()==plan->child()->output_set() && plan->clone()->fast_equals(*plan),"Root retains complete script descriptor and input scope across frames");});std::cout<<"ScriptTransformation/schema source description and visitor contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -15,27 +15,27 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/cli/native_read_planning.hpp"
-#include "cspark/cli/planning_request_context.hpp"
-#include "cspark/master/query_service.hpp"
-#include "cspark/native_planning/fixed_scan.hpp"
-#include "cspark/native_planning/catalyst_optimizer_read.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/rdd/thread_context.hpp"
-#include "cspark/execution/experimental_methods.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/common/cancelled.hpp"
-#include "cspark/common/log_record.hpp"
+#include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/planning_request_context.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/native_planning/catalyst_optimizer_read.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/rdd/thread_context.hpp"
+#include "lemo/execution/experimental_methods.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/common/cancelled.hpp"
+#include "lemo/common/log_record.hpp"
 #include <iostream>
 #include <sstream>
 #if defined(__unix__) || defined(__APPLE__)
 #include <execinfo.h>
 #include <dlfcn.h>
 #endif
-namespace cspark {
+namespace lemo {
 namespace execution {
 // This entry returns protocol computations and owner-proxied AQE attachments.
 // Other arbitrary NativeRDDExecution producers do not gain an escape guarantee.
@@ -245,4 +245,4 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
         });
     } catch (const std::invalid_argument &error) { throw ClusterQueryError("0A000", error.what()); }
 }
-} // namespace cspark
+} // namespace lemo

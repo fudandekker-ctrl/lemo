@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/query_plan_constraints.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/plans/logical/query_plan_constraints.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Ptr = Expression::Ptr;
 bool attribute(const Ptr &expression) { return CurrentAccess::get().cast<const Attribute>(expression) != nullptr; }
@@ -88,4 +88,4 @@ ExpressionSet ConstraintHelper::construct_is_not_null_constraints(const Expressi
     for (const auto &attribute : output) if (!attribute->nullable()) inferred = inferred.added([&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, attribute); }());
     return inferred.difference(constraints.iterator());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

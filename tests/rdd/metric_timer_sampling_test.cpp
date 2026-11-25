@@ -1,6 +1,6 @@
-#include "cspark/rdd/exponentially_decaying_reservoir.hpp"
-#include "cspark/rdd/listener_bus.hpp"
-#include "cspark/rdd/listener_timer.hpp"
+#include "lemo/rdd/exponentially_decaying_reservoir.hpp"
+#include "lemo/rdd/listener_bus.hpp"
+#include "lemo/rdd/listener_timer.hpp"
 #include <atomic>
 #include <cmath>
 #include <functional>
@@ -13,8 +13,8 @@
 #include <vector>
 
 namespace {
-namespace m = cspark::metrics;
-using cspark::util::TimeUnit;
+namespace m = lemo::metrics;
+using lemo::util::TimeUnit;
 static_assert(!std::is_base_of_v<m::Sampling, m::Reservoir>, "Reservoir retains the independent upstream interface");
 static_assert(std::is_base_of_v<m::Sampling, m::Histogram> && std::is_base_of_v<m::Sampling, m::Timer>);
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -272,7 +272,7 @@ void concurrent_rescale() {
 }
 
 struct Listener { virtual ~Listener() = default;int calls = 0;bool fail = false; };
-class TimedBus final : public cspark::util::ListenerBus<Listener,int> {
+class TimedBus final : public lemo::util::ListenerBus<Listener,int> {
 public:
     TimedBus(std::shared_ptr<m::Timer> timer, std::shared_ptr<ManualClock> clock) : timer_(std::move(timer)),clock_(std::move(clock)) {}
     mutable int errors = 0;

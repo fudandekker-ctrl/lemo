@@ -1,9 +1,9 @@
 #include "fixed_source.hpp"
-#include "cspark/native_planning/query.hpp"
+#include "lemo/native_planning/query.hpp"
 #include <duckdb/common/identifier.hpp>
 #include <algorithm>
 
-namespace cspark::native_query_detail {
+namespace lemo::native_query_detail {
 namespace {
 namespace p = physical;
 namespace d = duckdb;
@@ -67,10 +67,10 @@ std::vector<physical::SourceRange> fixed_source_ranges(const TableDefinition &fi
     for (const auto &uri : fixed.object_uris) add_occurrence(uri);
     return ranges;
 }
-} // namespace cspark::native_query_detail
+} // namespace lemo::native_query_detail
 
-namespace cspark {
+namespace lemo {
 NativeQueryPlanningError::NativeQueryPlanningError(std::string phase_value, std::string code_value, const std::string &reason_value)
     : std::invalid_argument("native planning [" + phase_value + "/" + code_value + "]: " + reason_value),
       phase(std::move(phase_value)), code(std::move(code_value)), reason(reason_value) {}
-} // namespace cspark
+} // namespace lemo

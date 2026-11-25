@@ -16,11 +16,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/sql/internal/sql_conf.hpp"
-#include "cspark/sql/internal/sql_conf_module.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/sql/internal/sql_conf_module.hpp"
 #include <atomic>
 #include <iostream>
-namespace cspark::sql::internal {
+namespace lemo::sql::internal {
 namespace {
 using Registry = std::map<std::string, config::ConfigEntryNode::Ptr>;
 using StaticKeys = std::set<std::string>;
@@ -131,7 +131,7 @@ void SQLConf::require_registered(const config::ConfigEntryNode &entry) {
 void SQLConf::merge_non_static_sql_configs(SQLConf &conf, const Entries &entries) {
     for (const auto &entry : entries) if (!is_static_config_key(entry.first)) conf.set_conf_string(entry.first, entry.second);
 }
-void SQLConf::merge_spark_conf(SQLConf &conf, const cspark::ReadOnlySparkConf &source) {
+void SQLConf::merge_spark_conf(SQLConf &conf, const lemo::ReadOnlySparkConf &source) {
     for (const auto &entry : source.get_all()) conf.set_conf_string(entry.first, entry.second);
 }
 void SQLConf::set_conf_string(const std::string &key, const std::string &value) {
@@ -210,4 +210,4 @@ SQLConf::Ptr SQLConf::copy(const Overrides &entries) const {
     return result;
 }
 bool SQLConf::is_modifiable(const std::string &key) const { return contains_config_key(key) && !is_static_config_key(key); }
-} // namespace cspark::sql::internal
+} // namespace lemo::sql::internal

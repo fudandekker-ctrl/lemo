@@ -1,14 +1,14 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <limits>
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace d=duckdb;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 void check(bool b,const char*m){if(!b)throw std::runtime_error(m);}
 void domain(d::Connection&connection,const d::Value&sentinel,const std::vector<d::Value>&values){
  auto source=[&](const char*name){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(planning_node<c::Literal>(sentinel),name)},planning_node<c::OneRowRelation>());};
@@ -18,7 +18,7 @@ void domain(d::Connection&connection,const d::Value&sentinel,const std::vector<d
  auto defaults=c::DefaultLiteralFactory::make(access,c::qualify_native(sentinel),[](c::PlanningOwnerAccess &,const Native &value,const c::Expression::Ptr &e)->c::PlanningBorrow<const c::Literal>{return planning_node<c::Literal>(value.get(),e->type_annotations());});
  auto extracted=c::ExtractEquiJoinKeys::unapply(*logical,defaults);
  check(extracted && extracted->left_keys.size()==2,"actual extractor produces NULL-safe two-key shape");
- cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+ lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
  for(const auto&lv:values)for(const auto&rv:values){
   auto replace=[&](const c::Expression::Ptr&expression){return expression->transform_down([&](const c::Expression::Ptr&node)->std::optional<c::Expression::Ptr>{
    if(auto a=planning_cast<const c::Attribute>(node)){
@@ -37,7 +37,7 @@ void domain(d::Connection&connection,const d::Value&sentinel,const std::vector<d
  }
 }
 }
-int main(){try{cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{
+int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{
  d::DuckDB database(nullptr);d::Connection connection(database);
  domain(connection,d::Value::INTEGER(0),{d::Value(d::LogicalType::INTEGER),d::Value::INTEGER(0),d::Value::INTEGER(-1),d::Value::INTEGER(1)});
  domain(connection,d::Value(""),{d::Value(d::LogicalType::VARCHAR),d::Value(""),d::Value("x")});

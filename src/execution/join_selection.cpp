@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/spark_strategies.hpp"
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
-#include "cspark/execution/joins/sort_merge_join_exec.hpp"
-#include "cspark/execution/joins/cartesian_product_exec.hpp"
-#include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include <cctype>
 #include <algorithm>
-namespace cspark::execution {
+namespace lemo::execution {
 namespace c = catalyst;
 JoinSelectionConfig::Stored JoinSelectionConfig::store(PlanningOwnerAccess &access, const JoinSelectionConfig &value) {
     return {c::FieldCodec<c::JoinSelectionOptions>::store(access, value.join_selection),
@@ -157,4 +157,4 @@ JoinSelection::Candidates JoinSelection::apply(const c::LogicalPlan::Ptr &plan) 
     const auto side = required ? *required : desired;
     return {c::NodeFactory<joins::BroadcastNestedLoopJoinExec>::make(access, plan_later(left), plan_later(right), side, type, join->condition())};
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

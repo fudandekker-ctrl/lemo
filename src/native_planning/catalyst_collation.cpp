@@ -1,4 +1,4 @@
-#include "cspark/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,26 +16,26 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/native_planning/catalyst_collation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/analysis/star.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/sort_order.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/analysis/star.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/sort_order.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression_binder.hpp>
 #include <duckdb/common/type_visitor.hpp>
-namespace cspark {
+namespace lemo {
 namespace d=duckdb;
 namespace c=catalyst;
 namespace {
@@ -229,4 +229,4 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(
         throw c::UnsupportedAnalysisPath("native CollationTypeCasts expression " + expression->node_name());
     });
 }
-} // namespace cspark
+} // namespace lemo

@@ -1,12 +1,12 @@
-#include "cspark/sql/internal/sql_conf.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include <atomic>
 #include <cmath>
 #include <iostream>
 #include <sstream>
 #include <thread>
 namespace {
-using cspark::sql::internal::SQLConf;
-namespace c = cspark::internal::config;
+using lemo::sql::internal::SQLConf;
+namespace c = lemo::internal::config;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class F> void rejects(F &&action, const char *text) {
     try { action(); } catch (const std::exception &error) {
@@ -279,7 +279,7 @@ void static_merge_and_lifecycle() {
     SQLConf::merge_non_static_sql_configs(conf, {{stat->key, "6"}, {base->key, "10"}});
     check(conf.get_conf_string(stat->key) == "5" && conf.get_conf_string(base->key) == "10", "nonstatic merge filters static; raw setter itself does not reject static");
     check(!conf.is_modifiable(stat->key) && conf.is_modifiable(base->key) && !conf.is_modifiable("unknown"), "modifiable uses SQL registry and static classification");
-    cspark::SparkConf spark(false); spark.set(stat->key, "7"); spark.set("user.merge", "yes");
+    lemo::SparkConf spark(false); spark.set(stat->key, "7"); spark.set("user.merge", "yes");
     SQLConf::merge_spark_conf(conf, spark);
     check(conf.get_conf_string(stat->key) == "7" && conf.get_conf_string("user.merge") == "yes", "SparkConf merge imports all explicit entries including static");
     SQLConf::unregister(*base);

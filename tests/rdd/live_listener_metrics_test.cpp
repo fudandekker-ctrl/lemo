@@ -1,13 +1,13 @@
-#include "cspark/rdd/live_listener_bus_metrics.hpp"
-#include "cspark/rdd/spark_listener_bus.hpp"
-#include "cspark/configuration/internal_config.hpp"
+#include "lemo/rdd/live_listener_bus_metrics.hpp"
+#include "lemo/rdd/spark_listener_bus.hpp"
+#include "lemo/configuration/internal_config.hpp"
 #include <atomic>
 #include <iostream>
 #include <thread>
 #include <vector>
 namespace {
-namespace m=cspark::metrics;
-namespace s=cspark::scheduler;
+namespace m=lemo::metrics;
+namespace s=lemo::scheduler;
 const std::string key="spark.scheduler.listenerbus.metrics.maxListenerClassesTimed";
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action,const std::string &text) {
@@ -25,14 +25,14 @@ protected:
     void log_max_listener_classes(const std::string &,int32_t) const override { ++errors; }
 };
 void source_and_limits() {
-    auto conf=std::make_shared<cspark::SparkConf>(false);auto metrics=std::make_shared<Metrics>(conf);
+    auto conf=std::make_shared<lemo::SparkConf>(false);auto metrics=std::make_shared<Metrics>(conf);
     std::shared_ptr<m::source::Source> source=metrics;
     auto registry=source->metric_registry();
     check(source->source_name()=="LiveListenerBus" && registry==metrics->metric_registry() &&
         registry->counter("numEventsPosted")==metrics->num_events_posted && metrics->num_events_posted->get_count()==0,
         "Source exposes one original registry and original posted counter");
     metrics->num_events_posted->inc();check(registry->counter("numEventsPosted")->get_count()==1,"posted counter is actual state, not a delivered-event counter");
-    check(conf->get(*cspark::internal::config::Package::get().listener_bus_metrics_max_listener_classes_timed)==128,
+    check(conf->get(*lemo::internal::config::Package::get().listener_bus_metrics_max_listener_classes_timed)==128,
         "original typed class-timer default is consumed");
     conf->set(key,"1");auto first=metrics->get_timer_for_listener_class(typeid(First));
     check(first && first==metrics->get_timer_for_listener_class(typeid(First)) &&
@@ -47,7 +47,7 @@ void source_and_limits() {
     registry->remove(m::MetricRegistry::name({"listenerProcessingTime",typeid(First).name()}));
     check(metrics->get_timer_for_listener_class(typeid(First))==first && registry->get_timers().size()==1,
         "class cache keeps its source object after independent manual registry removal, without implicit reregistration");
-    auto disabled_conf=std::make_shared<cspark::SparkConf>(false);disabled_conf->set(key,"0");Metrics disabled(disabled_conf);
+    auto disabled_conf=std::make_shared<lemo::SparkConf>(false);disabled_conf->set(key,"0");Metrics disabled(disabled_conf);
     check(!disabled.get_timer_for_listener_class(typeid(First)) && !disabled.get_timer_for_listener_class(typeid(Second)) &&
         disabled.errors==0 && disabled.metric_registry()->get_timers().size()==0,"SPARK-39973 disabled timers do not log errors or create placeholders");
     disabled_conf->set(key,"-1");
@@ -71,7 +71,7 @@ private:
     const std::shared_ptr<Metrics> metrics_;
 };
 void actual_listener_consumer() {
-    auto metrics=std::make_shared<Metrics>(std::make_shared<cspark::SparkConf>(false));TimedSparkBus bus(metrics);
+    auto metrics=std::make_shared<Metrics>(std::make_shared<lemo::SparkConf>(false));TimedSparkBus bus(metrics);
     auto first=std::make_shared<CountingListener>(),second=std::make_shared<CountingListener>();
     bus.add_listener(first);bus.add_listener(second);bus.post_to_all(std::make_shared<CustomEvent>());
     auto timer=metrics->get_timer_for_listener_class(typeid(CountingListener));
@@ -85,7 +85,7 @@ public:
     void on_timer_added(const std::string &name,const std::shared_ptr<m::Timer> &timer) override { if (added) added(name,timer); }
 };
 void failure_reentry_and_concurrency() {
-    auto conf=std::make_shared<cspark::SparkConf>(false);conf->set(key,"1");Metrics metrics(conf);
+    auto conf=std::make_shared<lemo::SparkConf>(false);conf->set(key,"1");Metrics metrics(conf);
     const auto first_key=m::MetricRegistry::name({"listenerProcessingTime",typeid(First).name()});
     metrics.metric_registry()->counter(first_key);
     rejects([&] { metrics.get_timer_for_listener_class(typeid(First)); },"different type");
@@ -99,7 +99,7 @@ void failure_reentry_and_concurrency() {
     check(first && nested && metrics.metric_registry()->get_timers().size()==2,
         "source synchronized permits reentry and does not repeat class-limit check after registry callbacks");
     metrics.metric_registry()->remove_listener(listener);listener->added={};
-    auto concurrent_conf=std::make_shared<cspark::SparkConf>(false);Metrics concurrent(concurrent_conf);
+    auto concurrent_conf=std::make_shared<lemo::SparkConf>(false);Metrics concurrent(concurrent_conf);
     std::vector<std::shared_ptr<m::Timer>> results(16);std::vector<std::thread> threads;
     for (size_t i=0;i<results.size();++i) threads.emplace_back([&,i] { results[i]=concurrent.get_timer_for_listener_class(typeid(First)); });
     for (auto &thread:threads) thread.join();
@@ -118,7 +118,7 @@ private:
 };
 class Event final : public s::SparkListenerEvent {};
 void real_source_and_dispatch() {
-    auto conf=std::make_shared<cspark::SparkConf>(false);auto metrics=std::make_shared<Metrics>(conf);
+    auto conf=std::make_shared<lemo::SparkConf>(false);auto metrics=std::make_shared<Metrics>(conf);
     auto root=std::make_shared<m::MetricRegistry>();
     std::shared_ptr<m::source::Source> source=metrics;root->register_metric(source->source_name(),source->metric_registry());
     TimedBus bus(metrics);bus.add_listener(std::make_shared<First>());bus.add_listener(std::make_shared<First>());

@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+namespace lemo::catalyst {
 bool UnaryArithmeticExpression::binding_matches_input() const {
     return function() && child()->resolved() && function()->kind() == kind() && function()->fail_on_error() == fail_on_error() &&
         function()->input_types() == std::vector<AnnotatedType>{{child()->data_type(), child()->type_annotations()}};
@@ -116,4 +116,4 @@ Expression::Ptr Multiply::compute_canonicalized() const {
         return Children(node->children().begin(), node->children().end());
     }, [&](Ptr l, Ptr r) { return rebuild(std::move(l), std::move(r), function()); }, commutative_options(), eval_mode());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

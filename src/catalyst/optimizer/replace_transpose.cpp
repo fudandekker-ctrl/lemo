@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/replace_transpose.hpp"
-#include "cspark/catalyst/plans/logical/transpose.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/replace_transpose.hpp"
+#include "lemo/catalyst/plans/logical/transpose.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr ReplaceTranspose::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ReplaceTranspose plan");
     return plan->transform([](const Ptr &p) -> std::optional<Ptr> {
@@ -26,4 +26,4 @@ LogicalPlan::Ptr ReplaceTranspose::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

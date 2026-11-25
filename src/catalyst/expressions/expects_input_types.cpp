@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/expects_input_types.hpp"
+#include "lemo/catalyst/expressions/expects_input_types.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 TypeCheckResult ExpectsInputTypes::check_input_data_types(const Expression::Children &inputs, const InputTypes &types) {
     // The source zip contract checks paired positions only; arity belongs to
     // the expression shape/function binding, not this trait.
@@ -33,4 +33,4 @@ TypeCheckResult ExpectsInputTypes::check_input_data_types(const Expression::Chil
     }
     return {};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

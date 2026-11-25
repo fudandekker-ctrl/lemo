@@ -15,24 +15,24 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/named_expression.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include <iostream>
 #include "../planning_fixture.hpp"
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Expr = Expression::Ptr;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 class Probe final : public LeafExpression {
     using Fields=PlanningFields<bool,bool,bool>;
     struct GCArgs{PreparedOrigin origin;LeafLike<Expression>::PreparedChildren children;Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Probe>;
+    friend struct lemo::catalyst::NodeFactory<Probe>;
     static GCArgs prepare(Access &access,bool foldable,bool deterministic,bool throwable){
         auto origin=capture_origin();auto children=LeafLike<Expression>::prepare_children(access,Children{});
         return {std::move(origin),std::move(children),Fields(std::make_tuple(foldable,deterministic,throwable))};
@@ -107,6 +107,6 @@ void rewrite_and_identity_contracts() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](Access &) { type_and_nullability_contracts(); rewrite_and_identity_contracts(); });host.close(); std::cout << "Null predicate descriptor contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { type_and_nullability_contracts(); rewrite_and_identity_contracts(); });host.close(); std::cout << "Null predicate descriptor contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

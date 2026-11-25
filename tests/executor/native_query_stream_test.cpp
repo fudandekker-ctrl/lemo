@@ -1,5 +1,5 @@
 #include <cstdlib>
-#include "cspark/executor/native_plan.hpp"
+#include "lemo/executor/native_plan.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/client_context_state.hpp>
 #include <duckdb/parser/parser.hpp>
@@ -28,7 +28,7 @@ d::unique_ptr<d::LogicalOperator> bind(d::Connection &connection,const std::stri
     });
     return root;
 }
-cspark::DuckDBPlan plan(const std::string &sql) {
+lemo::DuckDBPlan plan(const std::string &sql) {
     // SQL is fixture input for the engine adapter only. Production callers
     // supply a fully bound native tree; the adapter never parses Task SQL.
     return {[sql](d::Connection &connection) { return bind(connection,sql); }};
@@ -39,9 +39,9 @@ void inspect(const std::shared_ptr<d::DataChunk> &chunk) {
         chunk->GetValue(1,1).GetValue<std::string>()==std::string(1024,'z')+"1","native lease retains long strings and NULL after query close");
 }
 void leases(const Directory &directory) {
-    auto executor=std::make_shared<cspark::DuckDBExecutor>((directory.path/"lease").string());
-    std::weak_ptr<cspark::DuckDBExecutor> weak=executor;
-    auto stream=cspark::NativeQueryStream::open(executor,plan(rows));auto first=stream->fetch();inspect(first);
+    auto executor=std::make_shared<lemo::DuckDBExecutor>((directory.path/"lease").string());
+    std::weak_ptr<lemo::DuckDBExecutor> weak=executor;
+    auto stream=lemo::NativeQueryStream::open(executor,plan(rows));auto first=stream->fetch();inspect(first);
     bool busy=false;try { executor->query("SELECT 1"); } catch (const std::logic_error &) { busy=true; }
     check(busy,"owned cursor preserves one active query per executor");
     stream->close();stream->close();check(!stream->fetch(),"closed stream is idempotent and cannot resume");
@@ -50,17 +50,17 @@ void leases(const Directory &directory) {
     first.reset();check(weak.expired(),"last lease releases native owner without a cursor cycle");
 }
 void drain(const Directory &directory) {
-    auto executor=std::make_shared<cspark::DuckDBExecutor>((directory.path/"drain").string());
-    auto stream=cspark::NativeQueryStream::open(executor,plan(rows));std::shared_ptr<d::DataChunk> first;int64_t next=0;
+    auto executor=std::make_shared<lemo::DuckDBExecutor>((directory.path/"drain").string());
+    auto stream=lemo::NativeQueryStream::open(executor,plan(rows));std::shared_ptr<d::DataChunk> first;int64_t next=0;
     while (auto chunk=stream->fetch()) {
         if (!first) first=chunk;
         for (d::idx_t i=0;i<chunk->size();++i) check(chunk->GetValue(0,i).GetValue<int64_t>()==next++,"pull iterator covers ordered native batches once");
     }
     check(next==9000 && stream->stats().rows==9000 && stream->stats().batches>1 && !stream->fetch(),"EOF closes query and retains exact output statistics");
     check(executor->query("SELECT 42").rows==1,"EOF releases active query even when an earlier native batch is retained");inspect(first);
-    auto empty=cspark::NativeQueryStream::open(executor,plan("SELECT 1::BIGINT WHERE false"));
+    auto empty=lemo::NativeQueryStream::open(executor,plan("SELECT 1::BIGINT WHERE false"));
     check(!empty->fetch() && empty->stats().rows==0 && empty->stats().batches==0,"typed empty stream has no phantom batch");
-    { auto abandoned=cspark::NativeQueryStream::open(executor,plan(rows));check(bool(abandoned->fetch()),"abandoned stream starts a real query"); }
+    { auto abandoned=lemo::NativeQueryStream::open(executor,plan(rows));check(bool(abandoned->fetch()),"abandoned stream starts a real query"); }
     check(executor->query("SELECT 42").rows==1,"cursor destruction releases unfinished native execution");
 }
 class EndFailure final : public d::ClientContextState {
@@ -71,36 +71,36 @@ public:
     }
 };
 void errors(const Directory &directory) {
-    auto executor=std::make_shared<cspark::DuckDBExecutor>((directory.path/"errors").string());
-    bool refused=false;try { cspark::NativeQueryStream::open({},plan(rows)); } catch (const std::invalid_argument &) { refused=true; }
+    auto executor=std::make_shared<lemo::DuckDBExecutor>((directory.path/"errors").string());
+    bool refused=false;try { lemo::NativeQueryStream::open({},plan(rows)); } catch (const std::invalid_argument &) { refused=true; }
     check(refused,"pull stream requires explicit owning executor");
-    refused=false;try { cspark::NativeQueryStream::open(executor,{}); } catch (const std::invalid_argument &) { refused=true; }
+    refused=false;try { lemo::NativeQueryStream::open(executor,{}); } catch (const std::invalid_argument &) { refused=true; }
     check(refused,"missing native binder refuses without reserving the connection");
     bool original=false;
     try {
-        cspark::NativeQueryStream::open(executor,{[](d::Connection &) -> d::unique_ptr<d::LogicalOperator> { throw d::ConversionException("cursor prepare diagnostic"); }});
-    } catch (const cspark::DuckDBQueryError &error) { original=error.phase()==cspark::DuckDBQueryPhase::Prepare && error.type()==DUCKDB_ERROR_CONVERSION; }
+        lemo::NativeQueryStream::open(executor,{[](d::Connection &) -> d::unique_ptr<d::LogicalOperator> { throw d::ConversionException("cursor prepare diagnostic"); }});
+    } catch (const lemo::DuckDBQueryError &error) { original=error.phase()==lemo::DuckDBQueryPhase::Prepare && error.type()==DUCKDB_ERROR_CONVERSION; }
     check(original && executor->query("SELECT 42").rows==1,"Prepare error retains its native type and releases guard");
     original=false;
     try {
-        auto stream=cspark::NativeQueryStream::open(executor,plan("SELECT CASE WHEN i=7 THEN error('cursor row diagnostic') ELSE i END FROM range(9000)t(i)"));
+        auto stream=lemo::NativeQueryStream::open(executor,plan("SELECT CASE WHEN i=7 THEN error('cursor row diagnostic') ELSE i END FROM range(9000)t(i)"));
         while (stream->fetch()) {}
-    } catch (const cspark::DuckDBQueryError &error) {
-        original=(error.phase()==cspark::DuckDBQueryPhase::Fetch || error.phase()==cspark::DuckDBQueryPhase::Pending) &&
+    } catch (const lemo::DuckDBQueryError &error) {
+        original=(error.phase()==lemo::DuckDBQueryPhase::Fetch || error.phase()==lemo::DuckDBQueryPhase::Pending) &&
             std::string(error.what()).find("cursor row diagnostic")!=std::string::npos;
     }
     check(original && executor->query("SELECT 42").rows==1,"native execution failure is not a successful EOF");
-    auto cancelled=cspark::NativeQueryStream::open(executor,plan(rows));auto batch=cancelled->fetch();executor->request_cancel();
-    original=false;try { cancelled->fetch(); } catch (const cspark::Cancelled &) { original=true; }
+    auto cancelled=lemo::NativeQueryStream::open(executor,plan(rows));auto batch=cancelled->fetch();executor->request_cancel();
+    original=false;try { cancelled->fetch(); } catch (const lemo::Cancelled &) { original=true; }
     check(original && executor->query("SELECT 42").rows==1,"cancellation closes cursor and releases one-query guard");inspect(batch);
     d::shared_ptr<EndFailure> hook;
-    cspark::DuckDBPlan with_hook{[&](d::Connection &connection) {
+    lemo::DuckDBPlan with_hook{[&](d::Connection &connection) {
         hook=connection.context->registered_state->GetOrCreate<EndFailure>("cspark-stream-fault");
         return bind(connection,rows);
     }};
-    auto closing=cspark::NativeQueryStream::open(executor,with_hook);auto retained=closing->fetch();hook->armed=true;
-    original=false;try { closing->close(); } catch (const cspark::DuckDBQueryError &error) {
-        original=error.phase()==cspark::DuckDBQueryPhase::Execute && std::string(error.what())=="cursor close diagnostic";
+    auto closing=lemo::NativeQueryStream::open(executor,with_hook);auto retained=closing->fetch();hook->armed=true;
+    original=false;try { closing->close(); } catch (const lemo::DuckDBQueryError &error) {
+        original=error.phase()==lemo::DuckDBQueryPhase::Execute && std::string(error.what())=="cursor close diagnostic";
     }
     check(original && executor->query("SELECT 42").rows==1,"explicit close surfaces cleanup failure and remains reusable");inspect(retained);
     original=false;

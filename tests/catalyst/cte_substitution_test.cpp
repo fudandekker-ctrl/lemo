@@ -15,19 +15,19 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/cte_substitution.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/optimizer/inline_cte.hpp"
-#include "cspark/catalyst/plans/logical/command.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/cte_substitution.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/optimizer/inline_cte.hpp"
+#include "lemo/catalyst/plans/logical/command.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -174,7 +174,7 @@ void expression_subqueries() {
 }
 } // namespace
 int main() {
-    try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){order_visibility_and_identity();grouping_and_precedence();commands_and_recursion();expression_subqueries();}); }
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){order_visibility_and_identity();grouping_and_precedence();commands_and_recursion();expression_subqueries();}); }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

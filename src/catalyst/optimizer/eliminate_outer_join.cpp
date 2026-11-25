@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/eliminate_outer_join.hpp"
-#include "cspark/catalyst/optimizer/eliminate_distinct.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/expressions/bound_attribute.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
+#include "lemo/catalyst/optimizer/eliminate_outer_join.hpp"
+#include "lemo/catalyst/optimizer/eliminate_distinct.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/expressions/bound_attribute.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
 #include <algorithm>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool EliminateOuterJoin::can_filter_out_null(const Expression::Ptr &expression) const {
     if (!expression->deterministic() || SubqueryExpression<LogicalPlan>::has_correlated_subquery(*expression)) return false;
     const auto bound = BindReferences::bind_reference(expression, AttributeSeq(expression->references().to_seq()));
@@ -151,4 +151,4 @@ LogicalPlan::Ptr EliminateOuterJoin::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

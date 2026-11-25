@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/experimental_methods.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/datasources/v2/data_source_v2_strategy.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-namespace cspark::execution {
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/experimental_methods.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+namespace lemo::execution {
 SparkPlannerSettings::Stored SparkPlannerSettings::store(PlanningOwnerAccess &access, const SparkPlannerSettings &value) {
     return {JoinSelectionConfig::store(access, value.join_selection),
         catalyst::FieldCodec<catalyst::CollapseProjectOptions>::store(access, value.scan_projection),
@@ -116,4 +116,4 @@ SparkPlanner::Placeholders SparkPlanner::collect_placeholders(const PhysicalPtr 
         return {};
     });
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

@@ -1,10 +1,10 @@
-#include "cspark/optimizer/physical.hpp"
+#include "lemo/optimizer/physical.hpp"
 #include "../expression_builders.hpp"
 #pragma once
-#include "cspark/cli/query_planning.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include <stdexcept>
 
-namespace cspark::test {
+namespace lemo::test {
 inline void verify_exchange_reuse_contracts(const TableCatalog &tables) {
     namespace p = physical;
     const auto check = [](bool value, const std::string &message) { if (!value) throw std::runtime_error(message); };
@@ -325,4 +325,4 @@ inline void verify_exchange_reuse_contracts(const TableCatalog &tables) {
         }
     }
 }
-} // namespace cspark::test
+} // namespace lemo::test

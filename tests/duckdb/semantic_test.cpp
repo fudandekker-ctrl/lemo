@@ -1,4 +1,4 @@
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <iostream>
@@ -10,7 +10,7 @@
 
 namespace {
 namespace d = duckdb;
-using namespace cspark;
+using namespace lemo;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &message) {
     try { action(); } catch (const std::exception &error) { if (std::string(error.what()).find(message) != std::string::npos) return; throw; }

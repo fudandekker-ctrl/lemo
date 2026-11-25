@@ -1,9 +1,9 @@
-#include "cspark/master/native_job.hpp"
-#include "cspark/master/stage_outputs.hpp"
-#include "cspark/scheduler/active_job.hpp"
-#include "cspark/scheduler/result_stage.hpp"
-#include "cspark/scheduler/shuffle_map_stage.hpp"
-#include "cspark/plan/comparison.hpp"
+#include "lemo/master/native_job.hpp"
+#include "lemo/master/stage_outputs.hpp"
+#include "lemo/scheduler/active_job.hpp"
+#include "lemo/scheduler/result_stage.hpp"
+#include "lemo/scheduler/shuffle_map_stage.hpp"
+#include "lemo/plan/comparison.hpp"
 #include <algorithm>
 #include <chrono>
 #include <limits>
@@ -11,7 +11,7 @@
 #include <set>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace s = scheduler;
 void require(bool value, const char *message) {
@@ -422,4 +422,4 @@ void NativeJobExecution::close(std::exception_ptr error) noexcept {
 }
 std::shared_ptr<const scheduler::ActiveJob> NativeJobExecution::job() const { return impl_->result_job; }
 std::exception_ptr NativeJobExecution::action_failure() const { return impl_->action_error; }
-} // namespace cspark
+} // namespace lemo

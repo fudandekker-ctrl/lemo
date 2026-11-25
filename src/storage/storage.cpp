@@ -1,14 +1,15 @@
-#include "cspark/storage/storage.hpp"
-#include "cspark/storage/hdfs.hpp"
-#include "cspark/storage/hdfs_files.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/storage/hdfs.hpp"
+#include "lemo/storage/hdfs_files.hpp"
 #include "hdfs_read_backend.hpp"
-#include "cspark/storage/uri.hpp"
+#include "lemo/storage/uri.hpp"
 #include <cstdlib>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
-std::string env(const char *name) { const auto value = std::getenv(name); return value ? value : ""; }
+std::string env(const char *name) { const auto value = lemo::get_environment(name); return value ? value : ""; }
 }
 struct StorageScanSession::Impl {
     std::shared_ptr<HdfsReadSession> hdfs;
@@ -60,19 +61,19 @@ void configure_s3(DuckDBExecutor &executor) {
     configure_httpfs(executor);
     const auto key = env("AWS_ACCESS_KEY_ID"), secret = env("AWS_SECRET_ACCESS_KEY");
     if (key.empty() != secret.empty()) throw std::runtime_error("S3 credential pair incomplete");
-    auto ssl = env("CSPARK_S3_USE_SSL"), style = env("CSPARK_S3_URL_STYLE");
+    auto ssl = env("LEMO_STORAGE_S3_SSL_ENABLED"), style = env("LEMO_STORAGE_S3_URL_STYLE");
     if (ssl.empty()) ssl = "true";
     if (style.empty()) style = "vhost";
     if ((ssl != "true" && ssl != "false") || (style != "path" && style != "vhost"))
         throw std::runtime_error("invalid S3 SSL or URL style setting");
     auto region = env("AWS_REGION"); if (region.empty()) region = "us-east-1";
-    std::string sql = "CREATE OR REPLACE SECRET cspark_s3 (TYPE s3, KEY_ID " + sql_string(key) +
+    std::string sql = "CREATE OR REPLACE SECRET lemo_s3 (TYPE s3, KEY_ID " + sql_string(key) +
         ", SECRET " + sql_string(secret) + ", REGION " + sql_string(region) + ", URL_STYLE " + sql_string(style) + ", USE_SSL " + ssl;
-    const auto token = env("AWS_SESSION_TOKEN"), endpoint = env("CSPARK_S3_ENDPOINT");
+    const auto token = env("AWS_SESSION_TOKEN"), endpoint = env("LEMO_STORAGE_S3_ENDPOINT");
     if (!token.empty()) sql += ", SESSION_TOKEN " + sql_string(token);
     if (!endpoint.empty()) sql += ", ENDPOINT " + sql_string(endpoint);
     sql += ")";
-    try { executor.initialize_shared("cspark-s3-secret", [&] { executor.query(sql); }); }
+    try { executor.initialize_shared("lemo-s3-secret", [&] { executor.query(sql); }); }
     catch (...) { throw std::runtime_error("S3 credential configuration failed (details redacted)"); }
 }
-} // namespace cspark
+} // namespace lemo

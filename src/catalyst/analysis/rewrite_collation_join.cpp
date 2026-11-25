@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/rewrite_collation_join.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/higher_order_functions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/rewrite_collation_join.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
+namespace lemo::catalyst {
 Expression::Ptr RewriteCollationJoin::process(const Expression::Ptr &e) const {
     const auto type=e->data_type();const auto facts=e->type_annotations();
     if(backend()->is_binary_stable(AnnotatedType(type,facts)))return e;
@@ -69,4 +69,4 @@ LogicalPlan::Ptr RewriteCollationJoin::apply(const Ptr &plan) const {
         return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Join>::make(planning_access, join->left(),join->right(),join->join_type(),condition,join->hint()); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

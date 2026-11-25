@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/nested_column_aliasing.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/expressions/collection_operations.hpp"
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/optimizer/nested_column_aliasing.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/common/string_util.hpp>
 #include <unordered_set>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Expr = Expression::Ptr;
 using Exprs = Expression::Children;
@@ -230,4 +230,4 @@ std::optional<LogicalPlan::Ptr> GeneratorNestedColumnAliasing::unapply(const Ptr
         if (options_value().nested_schema_pruning_enabled && can_prune_generator(*generate->generator())) return nested->rewrite_plan_if_subset_fields_used(plan, generate->generator()->children().to_vector(), generate->required_child_output());
     return {};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

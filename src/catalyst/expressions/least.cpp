@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/least.hpp"
+#include "lemo/catalyst/expressions/least.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool NativeLeastBinding::operator==(const NativeLeastBinding &other) const {
     return input_type.EqualsIncludingCollation(other.input_type) && consistent == other.consistent &&
         volatile_expression == other.volatile_expression && can_throw == other.can_throw;
@@ -96,4 +96,4 @@ AnyTreeNode::JsonFields Least::json_fields() const {
     for (size_t i = 0; i < this->children().size(); ++i) { if (i) text += ','; text += this->children()[i]->to_json(); }
     return {{"children", text + ']'}, {"nativeBound", binding_matches_input() ? "true" : "false"}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

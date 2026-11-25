@@ -1,30 +1,30 @@
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <limits>
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 #include "../planning_fixture.hpp"
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace d=duckdb;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Children=c::Expression::Children;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F f,const char *text){try{f();}catch(const std::exception &e){if(std::string(e.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected generator rejection");}
 Expr number(int n){return planning_node<c::Literal>(d::Value::INTEGER(n));}
 auto attribute(const char *name,d::LogicalType type,c::TypeAnnotationsPtr annotations={}){return planning_node<c::AttributeReference>(name,std::move(type),true,c::Metadata{},c::ExprId::new_expr_id(),std::vector<std::string>{},std::move(annotations));}
-void shared_facts(cspark::execution::PlanningBorrow<const c::Generator> generator) {
+void shared_facts(lemo::execution::PlanningBorrow<const c::Generator> generator) {
     check(!generator->nullable()&&!generator->foldable()&&generator->tree_pattern_bits().contains_pattern(c::TreePattern::GENERATOR),"Generator own NULL/foldable/pattern source contracts");
     check(generator->data_type()==d::LogicalType::LIST(generator->element_schema())&&generator->type_annotations()->contains_null()==true,"Generator result outer array always default containsNull true");
     auto clone=generator->clone();check(clone!=generator&&clone->fast_equals(*generator)&&clone->hash_code()==generator->hash_code(),"generator structural clone");
 }
 void collection_schemas() {
-    auto access=cspark::execution::CurrentAccess::get();
+    auto access=lemo::execution::CurrentAccess::get();
     const auto nested=d::LogicalType::STRUCT({{"n",d::LogicalType::INTEGER}});
     const auto nested_annotations=c::TypeAnnotations::struct_type(nested,{{"n",d::LogicalType::INTEGER,false,c::MetadataBuilder().put("keep",true).build(),{}}});
     const auto array=d::LogicalType::LIST(nested);
@@ -59,7 +59,7 @@ void collection_schemas() {
     check(outer_generate->output()[0]->nullable()&&outer_generate->output()[1]->nullable(),"Generate outer nullability is separate from generator and field facts");
 }
 void inline_schemas() {
-    auto access=cspark::execution::CurrentAccess::get();
+    auto access=lemo::execution::CurrentAccess::get();
     const auto leaf=d::LogicalType::STRUCT({{"n",d::LogicalType::INTEGER}});const auto list=d::LogicalType::LIST(leaf);const auto map=d::LogicalType::MAP(d::LogicalType::VARCHAR,leaf);
     auto leaf_ann=c::TypeAnnotations::struct_type(leaf,{{"n",d::LogicalType::INTEGER,false,c::MetadataBuilder().put("kept",true).build(),{}}});
     const auto row=d::LogicalType::STRUCT({{"items",list},{"by_key",map}});
@@ -85,7 +85,7 @@ void inline_schemas() {
     shared_facts(strict);shared_facts(nullable);
 }
 void stack_binding() {
-    d::DuckDB database(nullptr);d::Connection connection(database);cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+    d::DuckDB database(nullptr);d::Connection connection(database);lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
     auto raw=planning_node<c::Stack>(Children{number(2),number(1),number(2),number(3)});
     check(raw->has_foldable_num_rows()&&!raw->resolved()&&raw->check_input_data_types().message=="NATIVE_STACK_NUM_ROWS_NOT_BOUND","Stack requires explicit native numRows facts before schema resolution");
     auto stack=compiler.bind_stack(raw);
@@ -123,4 +123,4 @@ void stack_binding() {
     rejects([&]{compiler.compile(stack);},"Unsupported Catalyst expression");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](Access &){collection_schemas();inline_schemas();stack_binding();});host.close();std::cout<<"Generator schema, metadata and native Stack control binding passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](Access &){collection_schemas();inline_schemas();stack_binding();});host.close();std::cout<<"Generator schema, metadata and native Stack control binding passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

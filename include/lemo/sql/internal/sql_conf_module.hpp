@@ -1,0 +1,70 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+// Fixed Spark 4.0.1 SQLConf companion: typed declarations in source order.
+#pragma once
+#include "lemo/configuration/config_builder.hpp"
+namespace lemo::sql::internal {
+class SQLConfModule {
+public:
+    static const SQLConfModule &get();
+    SQLConfModule(const SQLConfModule &) = delete;
+    SQLConfModule &operator=(const SQLConfModule &) = delete;
+    template<class T> using Entry = std::shared_ptr<lemo::internal::config::ConfigEntry<T>>;
+    const Entry<int32_t> analyzer_max_iterations;
+    const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> optimizer_excluded_rules;
+    const Entry<int32_t> optimizer_max_iterations;
+    const Entry<std::string> plan_change_log_level;
+    const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> plan_change_log_rules;
+    const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> plan_change_log_batches;
+    const Entry<bool> plan_change_validation;
+    const Entry<bool> lightweight_plan_change_validation;
+    const Entry<bool> case_sensitive_analysis;
+    const Entry<std::string> session_local_time_zone;
+    const Entry<bool> streaming_optimize_one_row_plan_enabled;
+    const Entry<int64_t> shuffle_target_postshuffle_input_size;
+    const Entry<bool> cbo_enabled;
+    const Entry<bool> join_reorder_enabled;
+    const Entry<int32_t> join_reorder_dp_threshold;
+    const Entry<double> join_reorder_card_weight;
+    const Entry<bool> join_reorder_dp_star_filter;
+    const Entry<double> star_schema_ft_ratio;
+    const Entry<bool> adaptive_execution_enabled;
+    const Entry<bool> adaptive_apply_final_stage_shuffle_optimizations;
+    const Entry<int64_t> advisory_partition_size_in_bytes;
+    const Entry<bool> coalesce_partitions_enabled;
+    const Entry<bool> coalesce_partitions_parallelism_first;
+    const Entry<int64_t> coalesce_partitions_min_partition_size;
+    const Entry<bool> ansi_enabled;
+    const Entry<bool> enforce_reserved_keywords;
+    const Entry<bool> double_quoted_identifiers;
+    const Entry<bool> set_ops_precedence_enforced;
+    const Entry<bool> exponent_literal_as_decimal_enabled;
+    const Entry<bool> allow_negative_scale_of_decimal_enabled;
+    const Entry<bool> legacy_allow_untyped_scala_udfs;
+    const Entry<int32_t> max_to_string_fields;
+    const Entry<std::string> timestamp_type;
+    const Entry<bool> datetime_java8_api_enabled;
+    const Entry<std::string> legacy_time_parser_policy;
+    const Entry<bool> char_varchar_as_string;
+    const Entry<bool> preserve_char_varchar_type_info;
+    const Entry<int32_t> stack_traces_in_dataframe_context;
+    const Entry<bool> dataframe_query_context_enabled;
+private:
+    static lemo::internal::config::ConfigBuilder::Ptr declaration(const std::string &, const std::string &, const std::string &, bool);
+    SQLConfModule();
+};
+} // namespace lemo::sql::internal

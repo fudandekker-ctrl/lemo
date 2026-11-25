@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/struct_field.hpp"
+#include "lemo/catalyst/expressions/struct_field.hpp"
 #include <duckdb/common/identifier.hpp>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 size_t combine(size_t a, size_t b) { return a ^ (b + 0x9e3779b9 + (a << 6) + (a >> 2)); }
 const duckdb::LogicalType &element_type(const duckdb::LogicalType &type) {
@@ -237,4 +237,4 @@ size_t TypeAnnotations::hash_code() const {
     for (const auto &child : children_) hash = combine(hash, type_annotations_hash(child));
     return combine(hash, contains_null_ ? (*contains_null_ ? 2 : 1) : 0);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

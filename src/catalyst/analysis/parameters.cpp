@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/parameters.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/map_sort.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
-#include "cspark/catalyst/plans/logical/command.hpp"
+#include "lemo/catalyst/analysis/parameters.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/map_sort.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+#include "lemo/catalyst/plans/logical/command.hpp"
 #include <set>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Plan = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
@@ -104,4 +104,4 @@ LogicalPlan::Ptr BindParameters::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

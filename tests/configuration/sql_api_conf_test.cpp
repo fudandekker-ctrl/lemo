@@ -1,16 +1,16 @@
-#include "cspark/sql/internal/sql_conf.hpp"
-#include "cspark/sql/internal/sql_conf_module.hpp"
-#include "cspark/sql/internal/sql_api_conf_helper.hpp"
-#include "cspark/sql/internal/read_only_sql_conf.hpp"
-#include "cspark/catalyst/internal/legacy_behavior_policy.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/sql/internal/sql_conf_module.hpp"
+#include "lemo/sql/internal/sql_api_conf_helper.hpp"
+#include "lemo/sql/internal/read_only_sql_conf.hpp"
+#include "lemo/catalyst/internal/legacy_behavior_policy.hpp"
 #include <atomic>
 #include <cstdlib>
 #include <iostream>
 #include <thread>
 #include <type_traits>
 namespace {
-using namespace cspark::sql::internal;
-namespace c = cspark::internal::config;
+using namespace lemo::sql::internal;
+namespace c = lemo::internal::config;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const char *text) {
     try { action(); } catch (const std::exception &error) { if (std::string(error.what()).find(text) != std::string::npos) return; throw; }
@@ -158,7 +158,7 @@ void values_and_bridge() {
     optimizer_exclusion_getter();
     check(api.get() == static_cast<const SqlApiConf *>(sql.get()) && api->ansi_enabled() == expected_ansi() &&
         api->max_to_string_fields() == 25, "API object bootstrap dynamically enters SQLConf, retaining its own defaults");
-    static_assert(std::is_same_v<cspark::catalyst::LegacyBehaviorPolicy, LegacyBehaviorPolicy>);
+    static_assert(std::is_same_v<lemo::catalyst::LegacyBehaviorPolicy, LegacyBehaviorPolicy>);
     const auto &fields = SQLConfModule::get();
     check(fields.case_sensitive_analysis == SQLConf::get_config_entry(SqlApiConfHelper::CASE_SENSITIVE_KEY), "module fields are actual SQL/global registered identities");
     check(c::ConfigEntryNode::find_entry(fields.timestamp_type->key) == fields.timestamp_type &&
@@ -218,15 +218,15 @@ void values_and_bridge() {
     rejects([&] { first->set_conf_string(fields.timestamp_type->key, "t\xc4\xb1mestamp_ntz"); }, "Unicode ROOT");
     rejects([&] { first->session_local_time_zone(); }, "native default time zone");
     rejects([&] { first->set_conf_string(fields.session_local_time_zone->key, "UTC"); }, "native time zone validation");
-    auto properties = std::make_shared<cspark::LocalProperties>();
+    auto properties = std::make_shared<lemo::LocalProperties>();
     properties->set_property(SqlApiConf::ANSI_ENABLED_KEY, "false");
     properties->set_property(fields.enforce_reserved_keywords->key, "invalid-bool");
-    auto task = std::make_shared<cspark::TaskContextImpl>(1, 0, 0, 0, 0, 1, nullptr, properties, nullptr, nullptr, 1);
-    cspark::TaskContext::set_task_context(task.get());
+    auto task = std::make_shared<lemo::TaskContextImpl>(1, 0, 0, 0, 0, 1, nullptr, properties, nullptr, nullptr, 1);
+    lemo::TaskContext::set_task_context(task.get());
     check(dynamic_cast<const ReadOnlySQLConf *>(SqlApiConf::get().get()) && !SqlApiConf::get()->enforce_reserved_keywords(), "task API uses ReadOnlySQLConf and skips invalid child under ANSI=false");
     properties->set_property(SqlApiConf::ANSI_ENABLED_KEY, "true");
     rejects([] { SqlApiConf::get()->enforce_reserved_keywords(); }, "should be boolean");
-    cspark::TaskContext::unset();
+    lemo::TaskContext::unset();
     auto independent = DefaultSqlApiConf::get();
     SqlApiConfHelper::set_conf_getter([independent] { return independent; });
     check(SqlApiConf::get() == independent, "API bootstrap does not overwrite later getter replacements");
@@ -312,6 +312,6 @@ int main(int argc, char **argv) {
             check(SqlApiConf::get().get() == sql.get(), "SQL-first bootstrap installs API dynamic getter");
             runtime->check_no_later_testing();
         } else values_and_bridge();
-    } catch (const std::exception &error) { cspark::TaskContext::unset(); std::cerr << error.what() << '\n'; return 1; }
+    } catch (const std::exception &error) { lemo::TaskContext::unset(); std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

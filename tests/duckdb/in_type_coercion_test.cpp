@@ -1,27 +1,27 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/analysis/in_type_coercion.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/in.hpp"
-#include "cspark/catalyst/expressions/in_subquery.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/optimizer/rewrite_predicate_subquery.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_type_coercion.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/analysis/in_type_coercion.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/optimizer/rewrite_predicate_subquery.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_type_coercion.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/execution/expression_executor.hpp>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using E = Expression::Ptr;
 using P = LogicalPlan::Ptr;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -45,7 +45,7 @@ d::Value oracle(d::Connection &connection, const std::string &sql) {
 bool same(const d::Value &a, const d::Value &b) { return a.type() == b.type() && a.IsNull() == b.IsNull() && (a.IsNull() || a == b); }
 class Batch final : public RuleExecutor<LogicalPlan> {
     struct GCArgs { std::tuple<cppgc::Member<const InConversion>> fields; };
-    friend struct cspark::catalyst::NodeFactory<Batch>;
+    friend struct lemo::catalyst::NodeFactory<Batch>;
     static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const InConversion> rule) { return {{access.member(rule)}}; }
 public:
     Batch(PlanningOwnerAccess &access, GCArgs &&args) noexcept : RuleExecutor(access), fields_(std::move(args.fields)) {}
@@ -56,17 +56,17 @@ protected:
 private:
     PlanningFields<cppgc::Member<const InConversion>> fields_;
 };
-class Counts final : public cspark::execution::PlanningHeapObject {
-    struct GCArgs {}; friend struct cspark::catalyst::NodeFactory<Counts>;
+class Counts final : public lemo::execution::PlanningHeapObject {
+    struct GCArgs {}; friend struct lemo::catalyst::NodeFactory<Counts>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {}; }
 public:
     Counts(PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
     mutable int calls=0, casts=0;
 };
 void list_contracts_and_execution() {
-    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database)); auto &connection=*owner.get(); auto access=CurrentAccess::get();
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto helper = planning_node<InTypeCoercion>(cspark::native_in_type_coercion_bindings(access, owner));
+    d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database)); auto &connection=*owner.get(); auto access=CurrentAccess::get();
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto helper = planning_node<InTypeCoercion>(lemo::native_in_type_coercion_bindings(access, owner));
     auto rule = planning_node<InConversion>(helper, true); auto batch=planning_node<Batch>(rule);
     const std::vector<std::pair<PlanningBorrow<const In>, std::string>> cases{
         {planning_node<In>(integer(2), Expression::Children{real(1.5), real(2), real(2)}), "SELECT 2 IN (1.5::DOUBLE,2::DOUBLE,2::DOUBLE)"},
@@ -100,7 +100,7 @@ void list_contracts_and_execution() {
     check(value(combined->apply(project(cases.front().first)))->fast_equals(*value(rule->apply(project(cases.front().first)))), "production Combined consumes transform without test-only RuleId");
     auto bad = as<In>(helper->apply(planning_node<In>(lit(d::Value("bad")), Expression::Children{integer(1)})));
     rejects([&] { compiler.evaluate_constant(compiler.bind_in(bad)); }, "bad");
-    auto x = attr("x", d::LogicalType::INTEGER); cspark::CatalystExpressionCompiler column_compiler(connection, AttributeSeq({x}));
+    auto x = attr("x", d::LogicalType::INTEGER); lemo::CatalystExpressionCompiler column_compiler(connection, AttributeSeq({x}));
     auto expression = column_compiler.bind_in(as<In>(helper->apply(planning_node<In>(x, Expression::Children{real(2), real(2), lit(d::Value(d::LogicalType::DOUBLE))}))));
     auto native = column_compiler.compile(expression); d::DataChunk input; input.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::INTEGER}); input.SetChildCardinality(4);
     for (size_t i = 0; i < 4; ++i) input.data[0].SetValue(i, i == 2 ? d::Value(d::LogicalType::INTEGER) : d::Value::INTEGER(i == 3 ? 2 : static_cast<int>(i+1)));
@@ -109,8 +109,8 @@ void list_contracts_and_execution() {
     check(output.GetValue(0).IsNull() && output.GetValue(1).GetValue<bool>() && output.GetValue(2).IsNull() && output.GetValue(3).GetValue<bool>(), "native NULL, miss, duplicates and multirow batch");
 }
 void subquery_rewrite_and_consumers() {
-    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database)); auto &connection=*owner.get(); auto access=CurrentAccess::get(); cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto bindings = cspark::native_in_type_coercion_bindings(access, owner); auto helper = planning_node<InTypeCoercion>(bindings); auto rule=planning_node<InConversion>(helper, true);
+    d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database)); auto &connection=*owner.get(); auto access=CurrentAccess::get(); lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto bindings = lemo::native_in_type_coercion_bindings(access, owner); auto helper = planning_node<InTypeCoercion>(bindings); auto rule=planning_node<InConversion>(helper, true);
     auto lhs = attr("outer_value", d::LogicalType::DOUBLE), rhs = attr("right_value", d::LogicalType::INTEGER);
     auto right = planning_node<LocalRelation>(LogicalPlan::Attributes{rhs});
     auto query = planning_node<ListQuery>(right, Expression::Children{}, ExprId::new_expr_id(), 1);
@@ -121,7 +121,7 @@ void subquery_rewrite_and_consumers() {
     check(!converted->native_binding() && !converted->resolved(), "rewritten subquery requires separate native row/order preparation");
     auto bound = compiler.bind_in_subquery(converted); check(bound->resolved(), "actual native IN-subquery preparation consumes coerced types");
     check(helper->apply(bound) == bound && helper->apply(converted) == converted, "resolved and same-typed unbound subqueries do not grow Projects");
-    PredicateSubqueryRewriteOptions options; options.domain.bind_comparison = CorrelationComparisonBinder::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &captured,PlanningBorrow<const BinaryComparison> e)->PlanningBorrow<const BinaryComparison> { cspark::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({})); return compiler.bind_comparison(e); });
+    PredicateSubqueryRewriteOptions options; options.domain.bind_comparison = CorrelationComparisonBinder::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &captured,PlanningBorrow<const BinaryComparison> e)->PlanningBorrow<const BinaryComparison> { lemo::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({})); return compiler.bind_comparison(e); });
     auto joined = planning_node<RewritePredicateSubquery>(options)->apply(planning_node<Filter>(bound, planning_node<LocalRelation>(LogicalPlan::Attributes{lhs})));
     auto joins = joined->collect<PlanningBorrow<const Join>>([](const P &p) -> std::optional<PlanningBorrow<const Join>> { if (auto j = planning_cast<const Join>(p)) return j; return {}; });
     check(joins.size() == 1 && joins[0]->join_type()->sql() == "LEFT SEMI" && joins[0]->condition(), "real predicate-subquery rewrite consumes analyzed coercion into semi join");
@@ -144,12 +144,12 @@ void subquery_rewrite_and_consumers() {
     auto wrong_width = planning_node<InSubquery>(Expression::Children{a}, narrowed_query); check(helper->apply(wrong_width) == wrong_width, "guard uses full plan output width even when childOutputs matches LHS");
     auto unsupported = planning_node<InSubquery>(Expression::Children{attr("d", d::LogicalType::DATE)}, planning_node<ListQuery>(right, Expression::Children{}, ExprId::new_expr_id(), 1));
     check(helper->apply(unsupported) == unsupported, "native no-common pair preserves entire input");
-    cspark::CatalystExpressionCompiler task_compiler(connection, AttributeSeq({lhs}));
+    lemo::CatalystExpressionCompiler task_compiler(connection, AttributeSeq({lhs}));
     rejects([&] { task_compiler.compile(bound); }, "Unsupported");
 }
 void provider_contracts_and_lifetime() {
-    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database)); auto &connection=*owner.get(); auto access=CurrentAccess::get(); cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto bindings = cspark::native_in_type_coercion_bindings(access, owner); auto input = planning_node<In>(integer(1), Expression::Children{real(2)});
+    d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database)); auto &connection=*owner.get(); auto access=CurrentAccess::get(); lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto bindings = lemo::native_in_type_coercion_bindings(access, owner); auto input = planning_node<In>(integer(1), Expression::Children{real(2)});
     auto none = bindings; none.wider_common = InTypeCoercionBindings::FindWiderCommonType::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expression::Children &) -> std::optional<AnnotatedType> { return {}; });
     check(planning_node<InTypeCoercion>(none)->apply(input) == input, "no common list type preserves original");
     auto invalid = bindings; invalid.wider_common = InTypeCoercionBindings::FindWiderCommonType::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expression::Children &) -> std::optional<AnnotatedType> { return AnnotatedType(d::LogicalType(d::LogicalTypeId::INVALID)); });
@@ -172,18 +172,18 @@ void provider_contracts_and_lifetime() {
     check(retained(input).has_value(), "transform owns helper lifetime");
 }
 void producer_lifetime() {
-    cspark::execution::PlanningHeapHost host; cspark::execution::PlanningRoot<const In> description; std::weak_ptr<d::Connection> producer;
+    lemo::execution::PlanningHeapHost host; lemo::execution::PlanningRoot<const In> description; std::weak_ptr<d::Connection> producer;
     { d::DuckDB old(nullptr); host.invoke([&](PlanningOwnerAccess &access) {
-        auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(old)); producer=owner.get();
-        auto helper=planning_node<InTypeCoercion>(cspark::native_in_type_coercion_bindings(access,owner));
+        auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(old)); producer=owner.get();
+        auto helper=planning_node<InTypeCoercion>(lemo::native_in_type_coercion_bindings(access,owner));
         description=access.export_root(as<In>(helper->apply(planning_node<In>(integer(1),Expression::Children{real(2)}))));
     }); host.collect(); check(producer.expired(),"IN native description releases producer Connection after owner-frame collection"); }
-    host.invoke([&](PlanningOwnerAccess &access) { d::DuckDB database(nullptr); d::Connection connection(database); cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
+    host.invoke([&](PlanningOwnerAccess &access) { d::DuckDB database(nullptr); d::Connection connection(database); lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
         check(same(compiler.evaluate_constant(compiler.bind_in(access.borrow(description))),oracle(connection,"SELECT 1::DOUBLE IN (2::DOUBLE)")),"descriptors rebind after producer connection destroyed");
     }); description.reset(); host.collect(); host.close();
 }
 } // namespace
 int main() {
-    try { cspark::test::initialize_planner_conf(); cspark::test::physical::owner_run([]{list_contracts_and_execution(); subquery_rewrite_and_consumers(); provider_contracts_and_lifetime();}); producer_lifetime(); std::cout << "IN type coercion contracts passed\n"; return 0; }
+    try { lemo::test::initialize_planner_conf(); lemo::test::physical::owner_run([]{list_contracts_and_execution(); subquery_rewrite_and_consumers(); provider_contracts_and_lifetime();}); producer_lifetime(); std::cout << "IN type coercion contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

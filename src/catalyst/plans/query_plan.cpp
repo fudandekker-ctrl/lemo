@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/query_plan.hpp"
+#include "lemo/catalyst/plans/query_plan.hpp"
 #include <duckdb/common/identifier.hpp>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 duckdb::LogicalType PlanSchema::data_type() const {
     duckdb::child_list_t<duckdb::LogicalType> children;
     duckdb::identifier_set_t seen;
@@ -35,4 +35,4 @@ PlanningBorrow<const PlanOperatorIds> PlanOperatorIds::get() {
         return NodeFactory<PlanOperatorIds>::make(owner);
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

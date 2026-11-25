@@ -1,5 +1,5 @@
 #include "context_fixture.hpp"
-#include "cspark/rdd/shuffle_dependency.hpp"
+#include "lemo/rdd/shuffle_dependency.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -7,8 +7,8 @@
 #include <type_traits>
 namespace duckdb { class DataChunk; }
 namespace {
-namespace r=cspark::rdd;
-namespace s=cspark::shuffle;
+namespace r=lemo::rdd;
+namespace s=lemo::shuffle;
 using Dep=r::ShuffleDependency<int32_t,int64_t>;
 static_assert(!std::is_copy_constructible<Dep>::value && !std::is_copy_assignable<Dep>::value,
     "registered dependency identity cannot be copied outside its factory");
@@ -43,10 +43,10 @@ public:
         if (null_handle) return {};
         return std::make_shared<Handle>(wrong_id?id+1:id);
     }
-    std::shared_ptr<s::ShuffleWriter> get_writer(const std::shared_ptr<s::ShuffleHandle> &,int64_t,cspark::TaskContext &,std::shared_ptr<s::ShuffleWriteMetricsReporter>) override {
+    std::shared_ptr<s::ShuffleWriter> get_writer(const std::shared_ptr<s::ShuffleHandle> &,int64_t,lemo::TaskContext &,std::shared_ptr<s::ShuffleWriteMetricsReporter>) override {
         throw std::logic_error("control-only fixture has no writer");
     }
-    std::shared_ptr<s::ShuffleReader> get_reader(const std::shared_ptr<s::ShuffleHandle> &,int32_t,int32_t,int32_t,int32_t,cspark::TaskContext &,std::shared_ptr<s::ShuffleReadMetricsReporter>) override {
+    std::shared_ptr<s::ShuffleReader> get_reader(const std::shared_ptr<s::ShuffleHandle> &,int32_t,int32_t,int32_t,int32_t,lemo::TaskContext &,std::shared_ptr<s::ShuffleReadMetricsReporter>) override {
         throw std::logic_error("control-only fixture has no reader");
     }
     bool unregister_shuffle(int32_t) override { throw std::logic_error("control-only fixture has no storage"); }
@@ -56,16 +56,16 @@ public:
     std::weak_ptr<const r::ShuffleDependencyNode> seen;
     bool fail=false,null_handle=false,wrong_id=false;
 };
-class Env final : public cspark::SparkEnv {
+class Env final : public lemo::SparkEnv {
 public:
     Env(Events events,std::shared_ptr<Manager> manager) : events(std::move(events)),manager(std::move(manager)) {}
-    std::shared_ptr<cspark::serializer::Serializer> serializer() const override { events->push_back("default serializer");return {}; }
+    std::shared_ptr<lemo::serializer::Serializer> serializer() const override { events->push_back("default serializer");return {}; }
     std::shared_ptr<s::ShuffleManager> shuffle_manager() const override { return manager; }
     std::shared_ptr<s::ShuffleWriteProcessor> new_shuffle_write_processor() const override { events->push_back("default processor");return {}; }
     Events events;
     std::shared_ptr<Manager> manager;
 };
-class Cleaner final : public cspark::ContextCleaner {
+class Cleaner final : public lemo::ContextCleaner {
 public:
     explicit Cleaner(Events events) : events(std::move(events)) {}
     void register_shuffle_for_cleanup(const std::shared_ptr<const r::ShuffleDependencyNode> &dep) override {
@@ -84,14 +84,14 @@ public:
     void register_shuffle(int32_t) override { events->push_back("driver");if (fail) throw std::runtime_error("driver failure"); }
     Events events;bool fail=false;
 };
-class Context final : public cspark::test::RDDProvenanceContext {
+class Context final : public lemo::test::RDDProvenanceContext {
 public:
     Context() : events(std::make_shared<std::vector<std::string>>()),manager(std::make_shared<Manager>(events)),
         environment(std::make_shared<Env>(events,manager)),cleanup(std::make_shared<Cleaner>(events)),driver(std::make_shared<Driver>(events)) {}
     int32_t new_rdd_id() override { return rdd_id++; }
     int32_t new_shuffle_id() override { events->push_back("id");return shuffle_id++; }
-    std::shared_ptr<cspark::SparkEnv> env() const override { return environment; }
-    std::shared_ptr<cspark::ContextCleaner> cleaner() const override { return cleanup; }
+    std::shared_ptr<lemo::SparkEnv> env() const override { return environment; }
+    std::shared_ptr<lemo::ContextCleaner> cleaner() const override { return cleanup; }
     std::shared_ptr<s::api::ShuffleDriverComponents> shuffle_driver_components() const override { return driver; }
     bool push_based_shuffle_enabled() const override { events->push_back("push config");return push; }
     int32_t rdd_id=0,shuffle_id=0;bool push=false;
@@ -100,7 +100,7 @@ public:
 class Parent final : public r::RDD<Dep::Pair> {
 public:
     explicit Parent(std::shared_ptr<Context> context,Dependencies deps={}) : RDD(context,std::move(deps)),events(context->events) {}
-    IteratorPtr compute(const r::Partition &,cspark::TaskContext &) const override { throw std::logic_error("control fixture cannot compute data"); }
+    IteratorPtr compute(const r::Partition &,lemo::TaskContext &) const override { throw std::logic_error("control fixture cannot compute data"); }
     bool fail=false,barrier=false;Events events;
 protected:
     bool get_is_barrier() const override { return barrier || r::RDD<Dep::Pair>::get_is_barrier(); }
@@ -124,17 +124,17 @@ public:
     std::weak_ptr<const r::ShuffleDependencyNode> seen;
     bool fail=false;
 };
-class BatchContext final : public cspark::test::RDDProvenanceContext {
+class BatchContext final : public lemo::test::RDDProvenanceContext {
 public:
     BatchContext() : events(std::make_shared<std::vector<std::string>>()),
         registration(std::make_shared<Registration>(events)),driver(std::make_shared<Driver>(events)) {}
     int32_t new_rdd_id() override { return rdd_id++; }
     int32_t new_shuffle_id() override { events->push_back("id");return shuffle_id++; }
     std::shared_ptr<s::ShuffleRegistration> shuffle_registration() const override { return registration; }
-    std::shared_ptr<cspark::SparkEnv> env() const override {
+    std::shared_ptr<lemo::SparkEnv> env() const override {
         ++env_calls;throw std::logic_error("batch host has no full SparkEnv");
     }
-    std::shared_ptr<cspark::ContextCleaner> cleaner() const override { return {}; }
+    std::shared_ptr<lemo::ContextCleaner> cleaner() const override { return {}; }
     std::shared_ptr<s::api::ShuffleDriverComponents> shuffle_driver_components() const override { return driver; }
     bool push_based_shuffle_enabled() const override { events->push_back("push config");return false; }
     int32_t rdd_id=0,shuffle_id=0;
@@ -146,7 +146,7 @@ public:
 class BatchParent final : public r::RDD<duckdb::DataChunk> {
 public:
     explicit BatchParent(std::shared_ptr<BatchContext> context) : RDD(context,{}),events(context->events) {}
-    IteratorPtr compute(const r::Partition &,cspark::TaskContext &) const override {
+    IteratorPtr compute(const r::Partition &,lemo::TaskContext &) const override {
         throw std::logic_error("metadata carrier fixture cannot compute batches");
     }
 protected:
@@ -157,7 +157,7 @@ private:
 void native_carrier() {
     auto context=std::make_shared<BatchContext>();auto parent=std::make_shared<BatchParent>(context);
     BatchDep::Options options;
-    options.serializer=std::shared_ptr<cspark::serializer::Serializer>{};
+    options.serializer=std::shared_ptr<lemo::serializer::Serializer>{};
     options.shuffle_writer_processor=std::shared_ptr<s::ShuffleWriteProcessor>{};
     auto dep=BatchDep::create(parent,std::make_shared<r::ConstantPartitioner>(),options);
     check(context->env_calls==0 && *context->events==std::vector<std::string>{"id","registration","partitions","push config","driver"},
@@ -182,7 +182,7 @@ void native_carrier() {
 // Explicit null roles are accepted by Spark's constructor. They are used only
 // for this registration-state fixture, never claimed to be native IO bindings.
 Dep::Options explicit_roles() {
-    Dep::Options options;options.serializer=std::shared_ptr<cspark::serializer::Serializer>{};
+    Dep::Options options;options.serializer=std::shared_ptr<lemo::serializer::Serializer>{};
     options.shuffle_writer_processor=std::shared_ptr<s::ShuffleWriteProcessor>{};return options;
 }
 auto partitioner() { return std::make_shared<r::PartitionIdPassthrough>(7); }

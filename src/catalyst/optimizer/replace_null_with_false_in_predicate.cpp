@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/replace_null_with_false_in_predicate.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/in.hpp"
-#include "cspark/catalyst/expressions/in_set.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/optimizer/replace_null_with_false_in_predicate.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/catalyst/expressions/in_set.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include <iostream>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 bool null_literal(const Expression::Ptr &expression) {
     const auto literal = CurrentAccess::get().cast<const Literal>(expression);
@@ -104,4 +104,4 @@ LogicalPlan::Ptr ReplaceNullWithFalseInPredicate::apply(const Ptr &plan) const {
         });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

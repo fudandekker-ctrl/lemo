@@ -1,12 +1,12 @@
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/duckdb/local_relation_data.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/duckdb/local_relation_data.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
 template<class T, class... Args> auto make(Args&&... args) {
     auto access = CurrentAccess::get();
@@ -22,14 +22,14 @@ template<class F> void rejects(F f) {
     try { f(); } catch (const std::invalid_argument &) { return; }
     throw std::runtime_error("expected LocalRelation contract rejection");
 }
-PlanningBorrow<const LocalRelationData> data(cspark::NativePlanningConnection owner, const std::string &sql) {
+PlanningBorrow<const LocalRelationData> data(lemo::NativePlanningConnection owner, const std::string &sql) {
     auto result = owner.get()->Query(sql);
     if (result->HasError()) throw std::runtime_error(result->GetError());
     std::vector<d::unique_ptr<d::DataChunk>> batches;
     std::vector<std::reference_wrapper<d::DataChunk>> refs;
     while (auto chunk = result->Fetch()) batches.push_back(std::move(chunk));
     for (auto &batch : batches) refs.emplace_back(*batch);
-    return cspark::catalyst_local_relation_data(std::make_shared<cspark::NativeLocalRelationData>(owner, result->GetTypes(), refs));
+    return lemo::catalyst_local_relation_data(std::make_shared<lemo::NativeLocalRelationData>(owner, result->GetTypes(), refs));
 }
 void relation_contracts() {
     auto metadata = MetadataBuilder().put("origin", std::string("fixture")).build();
@@ -51,7 +51,7 @@ void relation_contracts() {
           schema_copy->output()[0]->metadata() == metadata && schema_copy->output()[0]->expr_id() != attr->expr_id(),
           "schema-to-attribute adapter retains annotations and allocates identity");
     auto db = std::make_shared<d::DuckDB>(nullptr);
-    auto owner = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(*db));
+    auto owner = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(*db));
     auto values = data(owner, "VALUES (7::INTEGER), (NULL::INTEGER), (7::INTEGER)");
     auto relation = make<LocalRelation>(LogicalPlan::Attributes{attr}, values);
     check(relation->max_rows() == 3 && relation->arg_string(10).find("<empty>") == std::string::npos,
@@ -94,7 +94,7 @@ void statistics() {
     auto empty = make<LocalRelation>(LogicalPlan::Attributes{attr});
     check(empty->compute_stats({}).size_in_bytes == 0 && empty->compute_stats({}).row_count == BigInt(0),
           "empty local relation statistics retain zero bytes and known zero rows");
-    d::DuckDB db(nullptr); auto owner = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));
+    d::DuckDB db(nullptr); auto owner = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));
     auto relation = make<LocalRelation>(LogicalPlan::Attributes{attr}, data(owner, "VALUES (1), (2), (3), (4), (5), (6)"));
     StatisticsOptions testing; testing.testing = true;
     auto first = relation->stats(testing);
@@ -113,6 +113,6 @@ void statistics() {
 }
 } // namespace
 int main() {
-    try { cspark::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { relation_contracts(); statistics(); }); host.close(); std::cout << "LocalRelation contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { relation_contracts(); statistics(); }); host.close(); std::cout << "LocalRelation contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

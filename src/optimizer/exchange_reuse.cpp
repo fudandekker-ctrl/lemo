@@ -1,6 +1,6 @@
-#include "cspark/optimizer/physical.hpp"
+#include "lemo/optimizer/physical.hpp"
 
-namespace cspark::physical {
+namespace lemo::physical {
 PhysicalExchangeReusePlan select_physical_exchange_reuse(const PreparedPhysicalPlan &prepared,
         const PartitionedPhysicalPlan &partitioned, const ExchangeReuseAnalysis &proof,
         const ExchangeReuseProofVerifier &verify) {
@@ -9,4 +9,4 @@ PhysicalExchangeReusePlan select_physical_exchange_reuse(const PreparedPhysicalP
     for(const auto &candidate:proof.candidates)selected.references_.emplace(candidate.requested,candidate.representative);
     return selected;
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

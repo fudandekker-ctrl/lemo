@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/datetime_type_coercion.hpp"
-#include "cspark/catalyst/expressions/datetime_expressions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/datetime_type_coercion.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+namespace lemo::catalyst {
 namespace {
 bool timestamp_type(const duckdb::LogicalType &type) {
     using Id = duckdb::LogicalTypeId;
@@ -48,4 +48,4 @@ Expression::Ptr DateTimeOperationsTypeCoercion::apply(const Expression::Ptr &exp
 Expression::Ptr AnsiDateTimeOperationsTypeCoercion::apply(const Expression::Ptr &expression) const {
     return coerce_date_start(expression, false, [this](auto child, auto type) { return cast(std::move(child), std::move(type)); });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

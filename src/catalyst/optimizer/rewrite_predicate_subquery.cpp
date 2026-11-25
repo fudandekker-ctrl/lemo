@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/rewrite_predicate_subquery.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/optimizer/rewrite_predicate_subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
 #include <unordered_set>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Plan=LogicalPlan::Ptr;using Expr=Expression::Ptr;using Exprs=Expression::Children;using Attrs=LogicalPlan::Attributes;using Names=Project::ProjectList;
 bool relevant(const Expr &e){return SubqueryExpression<LogicalPlan>::has_in_or_correlated_exists_subquery(*e);}
@@ -144,4 +144,4 @@ LogicalPlan::Ptr RewritePredicateSubquery::apply(const Ptr &plan)const{
   return {};
  });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/pull_out_nested_data_outer_ref_expressions.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/catalyst/util/pretty_expression.hpp"
+#include "lemo/catalyst/optimizer/pull_out_nested_data_outer_ref_expressions.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/util/pretty_expression.hpp"
 #include <unordered_map>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 LogicalPlan::Ptr PullOutNestedDataOuterRefExpressions::rewrite(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("PullOutNestedDataOuterRefExpressions: null plan");
     const auto relevant = [](const TreePatternBits &bits) {
@@ -68,4 +68,4 @@ LogicalPlan::Ptr PullOutNestedDataOuterRefExpressions::apply(const Ptr &plan) co
     if (!plan) throw std::invalid_argument("PullOutNestedDataOuterRefExpressions: null plan");
     return enabled_value() ? rewrite(plan) : plan;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

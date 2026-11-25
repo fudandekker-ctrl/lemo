@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/optimize_one_row_plan.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/sql/internal/sql_conf_module.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/optimize_one_row_plan.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/sql/internal/sql_conf_module.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr OptimizeOneRowPlan::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null OptimizeOneRowPlan plan");
     const bool enable_for_streaming = conf()->get_conf(
@@ -51,4 +51,4 @@ LogicalPlan::Ptr OptimizeOneRowPlan::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

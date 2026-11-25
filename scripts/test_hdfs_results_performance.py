@@ -8,7 +8,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 class HdfsResultPerformance(unittest.TestCase):
     def test_paired_result_sizes(self):
-        config=json.loads(Path(os.environ['CSPARK_HDFS_RESULTS_PERFORMANCE_CONFIG']).read_text())
+        config=json.loads(Path(os.environ['LEMO_HDFS_RESULTS_PERFORMANCE_CONFIG']).read_text())
         from run_tests import source_fingerprint
         self.assertTrue(config['private_instance'])
         self.assertEqual(config['source_sha256'],source_fingerprint(ROOT))

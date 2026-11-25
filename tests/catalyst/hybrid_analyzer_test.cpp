@@ -16,29 +16,29 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/analysis/resolver/hybrid_analyzer.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
-#include "cspark/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/common/cancelled.hpp"
-#include "cspark/common/cancellation.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/resolver/hybrid_analyzer.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
+#include "lemo/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/common/cancelled.hpp"
+#include "lemo/common/cancellation.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 using Bridge=PlanningBorrow<const AnalyzerBridgeState>;
 using Catalog=PlanningBorrow<const CatalogManager>;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class Callback,class Captures,class F> auto closure(const Captures &captures,F fn) {auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
-template<class T> auto local(const cspark::execution::PlanningRoot<T> &root) {auto access=CurrentAccess::get();return access.borrow(root);}
+template<class T> auto local(const lemo::execution::PlanningRoot<T> &root) {auto access=CurrentAccess::get();return access.borrow(root);}
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 auto one_row() { return make<OneRowRelation>(); }
 auto project(int value = 1) {
@@ -125,7 +125,7 @@ public:
     size_t calls() const {return fields_.get<1>();}
 private:mutable PlanningFields<Stored,size_t> fields_;
 };
-class ProbeState final : public cspark::execution::PlanningHeapObject {
+class ProbeState final : public lemo::execution::PlanningHeapObject {
     struct GCArgs {std::tuple<cppgc::Member<const LogicalPlan>,cppgc::Member<const LogicalPlan>,cppgc::Member<const LogicalPlan>,cppgc::Member<const AnalyzerBridgeState>,std::vector<std::string>> fields;};
     friend struct NodeFactory<ProbeState>;
     static GCArgs prepare(PlanningOwnerAccess &access) {return {{access.member(project()),access.member(project()),{},{},{}}};}
@@ -169,7 +169,7 @@ struct FixedFailure : AnalysisException {
         auto source=capture_exact<FixedFailure>(access);
         return PlanningFailure::with_plan(access,source,access.borrow(token),{PlanningFailureKind::ExtendedAnalysis,+[](PlanningFailureHandle handle){throw FixedFailure(std::move(handle));}});
     }
-    cspark::execution::PlanningRoot<const LogicalPlan> token;
+    lemo::execution::PlanningRoot<const LogicalPlan> token;
 };
 struct SingleFailure : AnalysisException {
     SingleFailure() : AnalysisException("SINGLE_FAILURE","XX000",{},Origin{},"single failure") {}
@@ -285,24 +285,24 @@ void fatal_and_interruption() {
         Fixture f;
         f.legacy->set_execution(closure<AnalyzerProbe::Execution>(error,[](PlanningOwnerAccess &access,const int &captured,const Plan &, const QueryPlanningTracker &) -> Plan {
             if (captured == 0) throw std::bad_alloc();
-            if (captured == 1) throw cspark::Cancelled();
+            if (captured == 1) throw lemo::Cancelled();
             throw 17;
         }));
         auto hybrid=make<HybridAnalyzer>(f.legacy, f.guard, f.resolver, f.checks(), true, f.dual());
         bool propagated = false;
         try { hybrid->apply(one_row(), *f.tracker); }
         catch (const std::bad_alloc &) { propagated = error == 0; }
-        catch (const cspark::Cancelled &) { propagated = error == 1; }
+        catch (const lemo::Cancelled &) { propagated = error == 1; }
         catch (int token) { propagated = error == 2 && token == 17; }
         check(propagated && f.resolver->calls() == 0, "fatal/interruption/control flow do not enter second analyzer");
         check(AnalysisContext::get()->get_single_pass_resolver_bridge_state() == old, "fatal unwind restores bridge");
     }
     Fixture f;
     f.legacy->set_execution(closure<AnalyzerProbe::Execution>(std::tuple<>{},[](PlanningOwnerAccess &access,const std::tuple<> &captured,const Plan &, const QueryPlanningTracker &) -> Plan { throw FixedFailure(one_row()); }));
-    f.resolver->set_body(closure<ResolverProbe::Body>(std::tuple<>{},[](PlanningOwnerAccess &access,const std::tuple<> &captured,const Plan &, Bridge) -> Plan { throw cspark::Cancelled(); }));
+    f.resolver->set_body(closure<ResolverProbe::Body>(std::tuple<>{},[](PlanningOwnerAccess &access,const std::tuple<> &captured,const Plan &, Bridge) -> Plan { throw lemo::Cancelled(); }));
     auto hybrid=make<HybridAnalyzer>(f.legacy, f.guard, f.resolver, f.checks(), true, f.dual());
     try { hybrid->apply(one_row(), *f.tracker); throw std::runtime_error("single cancellation masked by fixed failure"); }
-    catch (const cspark::Cancelled &) {}
+    catch (const lemo::Cancelled &) {}
     check(AnalysisContext::get()->get_single_pass_resolver_bridge_state() == old, "single cancellation restores bridge");
     AnalysisContext::get()->set_single_pass_resolver_bridge_state({});
 }
@@ -427,7 +427,7 @@ void nested_bridge_real_resolver_and_tracker() {
 }
 } // namespace
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){cspark::test::initialize_planner_conf();
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){lemo::test::initialize_planner_conf();
         routing_and_state(); failure_precedence_and_cause(); fatal_and_interruption(); comparison_and_timing();
         testing_defaults_and_checked_cause(); nested_bridge_real_resolver_and_tracker();
     });

@@ -4,11 +4,11 @@
  * Licensed under the Apache License, Version 2.0.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-#include "cspark/scheduler/executor_loss_reason.hpp"
-#include "cspark/rdd/executor_exit_code.hpp"
+#include "lemo/scheduler/executor_loss_reason.hpp"
+#include "lemo/rdd/executor_exit_code.hpp"
 #include <utility>
 
-namespace cspark::scheduler {
+namespace lemo::scheduler {
 ExecutorLossReason::ExecutorLossReason(std::string message) : message(std::move(message)) {}
 std::string ExecutorLossReason::to_string() const { return message; }
 

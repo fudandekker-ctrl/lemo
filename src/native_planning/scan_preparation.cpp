@@ -1,15 +1,13 @@
-#include "cspark/native_planning/scan_preparation.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/native_planning/scan_preparation.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <duckdb/main/relation/table_function_relation.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
-#include <duckdb/optimizer/optimizer.hpp>
-#include <duckdb/optimizer/join_filter_pushdown_optimizer.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 void bind_native_scan_keys(d::Connection &connection, d::Binder &binder,
     d::unique_ptr<d::LogicalOperator> &root, const NativeFragmentSource &source,
@@ -47,12 +45,4 @@ void bind_native_scan_keys(d::Connection &connection, d::Binder &binder,
     }
     root->ResolveOperatorTypes();
 }
-void prepare_native_scan_filters(d::Connection &connection, d::LogicalOperator &root) {
-    connection.context->RunFunctionInTransaction([&] {
-        auto binder=d::Binder::CreateBinder(*connection.context);
-        d::Optimizer optimizer(*binder,*connection.context);
-        d::JoinFilterPushdownOptimizer filters(optimizer);
-        filters.VisitOperator(root);
-    });
-}
-} // namespace cspark
+} // namespace lemo

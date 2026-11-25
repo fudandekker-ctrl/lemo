@@ -4,14 +4,14 @@
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/settings.hpp>
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/planning_native_snapshot.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
-namespace cspark {
+namespace lemo {
 namespace c = catalyst;
 namespace d = duckdb;
 namespace {
@@ -363,4 +363,4 @@ d::unique_ptr<d::Expression> bind_native_date_days(d::Connection &connection, bo
         throw std::invalid_argument("native date-days function result/NULL contract differs");
     return result;
 }
-} // namespace cspark
+} // namespace lemo

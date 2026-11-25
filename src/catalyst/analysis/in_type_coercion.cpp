@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/in_type_coercion.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/in.hpp"
-#include "cspark/catalyst/expressions/in_subquery.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/in_type_coercion.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 namespace {
 AnnotatedType type_of(const Expression::Ptr &e) { return {e->data_type(), e->type_annotations()}; }
 void require_complete(const AnnotatedType &type) {
@@ -81,4 +81,4 @@ Expression::Rule InConversion::transform() const {
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));
     };
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

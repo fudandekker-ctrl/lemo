@@ -4,7 +4,7 @@
 #include <memory>
 #include <set>
 #include <stdexcept>
-namespace cspark { namespace hdfs_detail {
+namespace lemo { namespace hdfs_detail {
 inline Status stat(const WebHdfsReader &reader, const std::string &uri) {
     const auto require = [](bool ok, const char *message) { if (!ok) throw std::runtime_error(std::string("HDFS status: ") + message); };
         const auto json = reader.status_json(uri);

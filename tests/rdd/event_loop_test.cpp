@@ -1,4 +1,4 @@
-#include "cspark/rdd/event_loop.hpp"
+#include "lemo/rdd/event_loop.hpp"
 #include <chrono>
 #include <future>
 #include <iostream>
@@ -16,7 +16,7 @@ struct Gate {
     bool wait() { std::unique_lock<std::mutex> guard(lock);return changed.wait_for(guard,2s,[&] { return entered; }); }
     void release() { { std::lock_guard<std::mutex> guard(lock);released=true; }changed.notify_all(); }
 };
-class Loop final : public cspark::util::EventLoop<int> {
+class Loop final : public lemo::util::EventLoop<int> {
 public:
     Loop() : EventLoop("source-test") {}
     std::atomic<int> starts{0},stops{0},received{0},self_wait_refused{0};
@@ -38,7 +38,7 @@ protected:
         { std::lock_guard<std::mutex> guard(lock);events.push_back(event);++received; }changed.notify_all();
         if(receive_gate)receive_gate->park();
         if(stop_receive) { stop();try { await_termination(); } catch(const std::logic_error &) { ++self_wait_refused; } }
-        if(control_interrupt)throw cspark::util::EventLoopInterrupted{};
+        if(control_interrupt)throw lemo::util::EventLoopInterrupted{};
         if(nonstandard)throw 17;
         if(throw_receive)std::rethrow_exception(failure);
     }
@@ -98,7 +98,7 @@ struct Payload { int value; };
 void queue_lifetime() {
     // Queue both objects before dispatching stop: a first-event gate is installed
     // via a payload-free test control subclass below, not by inspecting a queue.
-    class QueueLoop final : public cspark::util::EventLoop<std::shared_ptr<Payload>> {
+    class QueueLoop final : public lemo::util::EventLoop<std::shared_ptr<Payload>> {
     public:
         QueueLoop() : EventLoop("queued-reference") {}
         Gate first,after_stop;std::atomic<int> visits{0};

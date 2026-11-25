@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/in.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <algorithm>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 Expression::Children join_children(Expression::Ptr value, Expression::Children list) {
     if (!value) throw std::invalid_argument("null In value");
@@ -146,4 +146,4 @@ AnyTreeNode::JsonFields In::json_fields() const {
         {"legacyNullInEmptyBehavior", legacy_null_in_empty_behavior() ? "true" : "false"},
         {"nativeBound", binding_matches_input() ? "true" : "false"}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

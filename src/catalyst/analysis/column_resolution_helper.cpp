@@ -15,25 +15,25 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/column_resolution_helper.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-#include "cspark/catalyst/analysis/unresolved_extract_value.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/sql_scripting_local_variable_manager.hpp"
-#include "cspark/catalyst/expressions/lateral_column_alias_reference.hpp"
-#include "cspark/catalyst/analysis/unresolved_having.hpp"
-#include "cspark/catalyst/analysis/temp_resolved_column.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/pipe_operators.hpp"
+#include "lemo/catalyst/analysis/column_resolution_helper.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/analysis/unresolved_extract_value.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/sql_scripting_local_variable_manager.hpp"
+#include "lemo/catalyst/expressions/lateral_column_alias_reference.hpp"
+#include "lemo/catalyst/analysis/unresolved_having.hpp"
+#include "lemo/catalyst/analysis/temp_resolved_column.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/pipe_operators.hpp"
 #include <unordered_map>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 template<class F> auto name_resolution_as_analysis(F &&action) -> decltype(action()) {
     try { return action(); }
@@ -309,4 +309,4 @@ std::pair<ColumnResolutionHelper::Exprs, LogicalPlan::Ptr> ColumnResolutionHelpe
     for (const auto &e : exprs) resolved.push_back(resolve_expression_by_plan_output(e, plan));
     return {std::move(resolved), plan};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

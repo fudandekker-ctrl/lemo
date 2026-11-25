@@ -15,19 +15,19 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/tree_node_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/expression_resolution_context.hpp"
-#include "cspark/catalyst/analysis/resolver/resolved_project_list.hpp"
-#include "cspark/catalyst/analysis/resolver/produces_unresolved_subtree.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/analysis/resolver/tree_node_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/expression_resolution_context.hpp"
+#include "lemo/catalyst/analysis/resolver/resolved_project_list.hpp"
+#include "lemo/catalyst/analysis/resolver/produces_unresolved_subtree.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
 #include <functional>
 #include <iostream>
 #include <utility>
 
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -37,8 +37,8 @@ struct ChildrenHelper : ResolvesExpressionChildren {
 struct SubtreeHelper : ProducesUnresolvedSubtree {
     using ProducesUnresolvedSubtree::with_resolved_subtree;
 };
-class HardCodedResolver final:public cspark::execution::PlanningHeapObject,public TreeNodeResolver<Expression,Expression> {
-    struct GCArgs{std::tuple<cppgc::Member<const Expression>> fields;};friend struct cspark::catalyst::NodeFactory<HardCodedResolver>;static GCArgs prepare(PlanningOwnerAccess &access,Expression::Ptr result){return {{access.member(result)}};}
+class HardCodedResolver final:public lemo::execution::PlanningHeapObject,public TreeNodeResolver<Expression,Expression> {
+    struct GCArgs{std::tuple<cppgc::Member<const Expression>> fields;};friend struct lemo::catalyst::NodeFactory<HardCodedResolver>;static GCArgs prepare(PlanningOwnerAccess &access,Expression::Ptr result){return {{access.member(result)}};}
 public:
     HardCodedResolver(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);TreeNodeResolver<Expression,Expression>::Trace(v);fields_.Trace(v);}
@@ -147,7 +147,7 @@ void subtree_boundaries() {
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
+        lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
         result_contracts();
         child_resolution();
         subtree_boundaries();

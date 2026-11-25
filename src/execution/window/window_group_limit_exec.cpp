@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/window/window_group_limit_exec.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
-namespace cspark::execution::window {
+#include "lemo/execution/window/window_group_limit_exec.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
+namespace lemo::execution::window {
 namespace {
 const char *mode_name(WindowGroupLimitMode mode) {
     switch (mode) {
@@ -112,4 +112,4 @@ SparkPlan::JsonFields WindowGroupLimitExec::json_fields() const {
 PlanningRDD::Ptr WindowGroupLimitExec::do_execute() const {
     throw std::logic_error("WindowGroupLimit requires the complete DuckDB Task backend");
 }
-} // namespace cspark::execution::window
+} // namespace lemo::execution::window

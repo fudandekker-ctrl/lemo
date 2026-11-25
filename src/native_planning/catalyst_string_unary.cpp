@@ -1,12 +1,12 @@
-#include "cspark/native_planning/planning_native_snapshot.hpp"
-#include "cspark/native_planning/catalyst_string_unary.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_string_unary.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/settings.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
-namespace cspark {
+namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
 std::string default_collation(d::Connection &connection){
@@ -113,4 +113,4 @@ execution::PlanningBorrow<const c::Ascii> bind_native_string_unary(d::Connection
 d::unique_ptr<d::Expression> restore_native_string_unary(d::Connection &connection,const c::Ascii &expression){return restore_node(connection,expression);}
 execution::PlanningBorrow<const c::Chr> bind_native_string_unary(d::Connection &connection,const execution::PlanningBorrow<const c::Chr> &expression){return bind_node(connection,expression);}
 d::unique_ptr<d::Expression> restore_native_string_unary(d::Connection &connection,const c::Chr &expression){return restore_node(connection,expression);}
-} // namespace cspark
+} // namespace lemo

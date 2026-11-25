@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/decorrelate_inner_query.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/named_expression.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/decorrelate_inner_query.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+namespace lemo::catalyst {
 bool DecorrelateInnerQuery::can_pull_up_over_agg(const Expression::Ptr &expression) {
     if (!expression) throw std::invalid_argument("null correlation predicate");
     const auto has_attribute = [](const Expression::Ptr &e) {
@@ -41,4 +41,4 @@ bool DecorrelateInnerQuery::can_pull_up_over_agg(const Expression::Ptr &expressi
     }
     return !has_attribute(expression);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

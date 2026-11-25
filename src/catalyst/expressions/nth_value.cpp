@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // Fixed Spark 4.0.1 NthValue descriptor; no C++ window update/evaluation kernel.
-#include "cspark/catalyst/expressions/nth_value.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/nth_value.hpp"
+namespace lemo::catalyst {
 NthValue::Prepared NthValue::prepare(PlanningOwnerAccess &access, Ptr input, Ptr offset, bool ignore_nulls, Definition definition) {
     auto origin = capture_origin();
     auto children = BinaryLike<AggregateFunction>::prepare_children(access, Children{std::move(input), std::move(offset)});
@@ -58,4 +58,4 @@ bool NthValue::same_parameters(const Expression &other) const {
     return ignore_nulls()==nth.ignore_nulls() && ((!definition()&&!nth.definition()) || (definition()&&nth.definition()&&definition()->equals(*nth.definition())));
 }
 size_t NthValue::parameter_hash() const { return std::hash<bool>{}(ignore_nulls())^(definition()?definition()->hash_code():0); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/optimizer/inline_cte.hpp"
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/optimizer/inline_cte.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+namespace lemo::catalyst {
 namespace {
 void assert_no_recursive_cte(const LogicalPlan::Ptr &plan) {
     plan->foreach([](const LogicalPlan::Ptr &p) {
@@ -66,4 +66,4 @@ void CheckAnalysis::check_analysis(const LogicalPlan::Ptr &plan) const {
     }
     plan->set_analyzed();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

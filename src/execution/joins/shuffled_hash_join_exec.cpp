@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
-#include "cspark/execution/spark_plan_rdd_backend.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
 #include <algorithm>
-namespace cspark::execution::joins {
+namespace lemo::execution::joins {
 namespace c = catalyst;
 ShuffledHashJoinExec::Prepared ShuffledHashJoinExec::prepare(PlanningOwnerAccess &access, Expressions left_keys, Expressions right_keys, c::JoinType::Ptr type, c::BuildSide build_side, std::optional<c::Expression::Ptr> condition, Ptr left, Ptr right, bool skew, bool all) {
     if (!type || (condition && !*condition)) throw std::invalid_argument("ShuffledHashJoinExec requires non-null fields");
@@ -112,4 +112,4 @@ c::SortOrder::Ordering ShuffledHashJoinExec::output_ordering() const {
         (c::CurrentAccess::get().cast<const c::RightOuter>(join_type()) && build_side() == c::BuildRight)) return {};
     return HashJoin<ShuffledJoin>::output_ordering();
 }
-} // namespace cspark::execution::joins
+} // namespace lemo::execution::joins

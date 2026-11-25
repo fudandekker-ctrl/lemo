@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/stats_estimation/project_estimation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/stats_estimation/project_estimation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 std::optional<Statistics> ProjectEstimation::estimate(const Project &project, const StatisticsOptions &options) {
     if (!EstimationUtils::row_counts_exist({project.child()}, options)) return {};
     const auto child = project.child()->stats(options);
@@ -31,4 +31,4 @@ std::optional<Statistics> ProjectEstimation::estimate(const Project &project, co
     result.attribute_stats = output_stats;
     return result;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

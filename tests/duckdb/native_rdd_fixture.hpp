@@ -1,7 +1,7 @@
 #pragma once
 #include "../execution/native_query_services_fixture.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-namespace cspark::test::native_rdd {
+#include "lemo/spark_task/native_rdd.hpp"
+namespace lemo::test::native_rdd {
 template<class T, class... Args> execution::PlanningBorrow<const T> make(Args &&...args) {
     return native_query::make<T>(std::forward<Args>(args)...);
 }
@@ -17,13 +17,13 @@ template<class Core> std::shared_ptr<Core> export_core(execution::PlanningRDD::P
     if (!core) throw std::logic_error("native fixture lost its actual RDD core type");
     return core;
 }
-} // namespace cspark::test::native_rdd
+} // namespace lemo::test::native_rdd
 
-#include "cspark/execution/spark_planner_backend.hpp"
-#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
-#include "cspark/spark_task/aggregate.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-namespace cspark::test::native_rdd {
+#include "lemo/execution/spark_planner_backend.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/spark_task/aggregate.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+namespace lemo::test::native_rdd {
 // The UNIT providers formerly supplied only a hint service, or the exact native
 // hash-aggregate constructor. Keep those actual roles explicit and traced.
 class PlannerBackend final : public execution::SparkPlannerBackend {
@@ -64,9 +64,9 @@ private:
     catalyst::PlanningFields<std::optional<catalyst::QualifiedNative<NativePlanningConnection>>,
         cppgc::Member<const catalyst::HintErrorHandler>> fields_;
 };
-} // namespace cspark::test::native_rdd
+} // namespace lemo::test::native_rdd
 
-namespace cspark::test::native_rdd {
+namespace lemo::test::native_rdd {
 // Only native atomic state. No caller-supplied shared block or callback enters
 // this closed value, so copies preserve its one factory-owned counter.
 class Counter final {
@@ -79,7 +79,7 @@ private:
     const std::shared_ptr<std::atomic<int>> value_;
 };
 }
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<test::native_rdd::Counter> {
     static test::native_rdd::Counter prepare(test::native_rdd::Counter value) { return value; }
     static void validate(const test::native_rdd::Counter &) {}

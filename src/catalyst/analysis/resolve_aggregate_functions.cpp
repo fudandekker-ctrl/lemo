@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_aggregate_functions.hpp"
-#include "cspark/catalyst/analysis/temp_resolved_column.hpp"
-#include "cspark/catalyst/analysis/unresolved_having.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_aggregate_functions.hpp"
+#include "lemo/catalyst/analysis/temp_resolved_column.hpp"
+#include "lemo/catalyst/analysis/unresolved_having.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+namespace lemo::catalyst {
 namespace {
 PlanningBorrow<const Sort> rebuild_sort(const PlanningBorrow<const Sort> &sort,const Expression::Children &keys,LogicalPlan::Ptr child) {
     if(keys.size()!=sort->order().size())throw std::logic_error("aggregate sort key arity changed");
@@ -129,4 +129,4 @@ LogicalPlan::Ptr ResolveAggregateFunctions::resolve_operator_with_aggregate(cons
     const auto original=agg->output();
     return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Project>::make(planning_access, Project::ProjectList(original.begin(),original.end()),build(resolved,std::move(child))); }();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

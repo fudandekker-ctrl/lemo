@@ -1,20 +1,20 @@
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/plans/logical/query_plan_constraints.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/plans/logical/query_plan_constraints.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 #include "../planning_fixture.hpp"
 
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr = c::Expression::Ptr;
-using Comparison = cspark::execution::PlanningBorrow<const c::BinaryComparison>;
+using Comparison = lemo::execution::PlanningBorrow<const c::BinaryComparison>;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &message) {
     try { action(); } catch (const std::exception &error) {
@@ -34,7 +34,7 @@ Comparison comparison(int op, Expr l, Expr r) {
 }
 void contracts() {
     d::DuckDB database(nullptr); d::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
     auto a = planning_node<c::AttributeReference>("a",d::LogicalType::INTEGER);
     auto b = planning_node<c::AttributeReference>("b",d::LogicalType::INTEGER);
     for (int op = 0; op < 4; ++op) {
@@ -68,7 +68,7 @@ void contracts() {
     auto self = compiler.bind_comparison(comparison(0,five,five));
     check(self->canonicalized()->node_name() == "LessThan", "strict hash tie does not swap operator");
     check(self->foldable() && !compiler.evaluate_constant(self).GetValue<bool>(),"constant comparison evaluated by native executor");
-    cspark::execution::PlanningBorrow<const c::Literal> null = planning_node<c::Literal>(d::Value(d::LogicalType::BOOLEAN));
+    lemo::execution::PlanningBorrow<const c::Literal> null = planning_node<c::Literal>(d::Value(d::LogicalType::BOOLEAN));
     for (auto value : {c::Literal::true_literal(),c::Literal::false_literal(),null}) {
         auto negated = planning_node<c::Not>(value);
         check(negated->resolved() && negated->null_intolerant() && negated->has_own_pattern(c::TreePattern::NOT),"Not typed trait and pattern");
@@ -106,7 +106,7 @@ void native_batches() {
         auto batch = result->Fetch();
         auto l = planning_node<c::AttributeReference>("l",batch->data[0].GetType());
         auto r = planning_node<c::AttributeReference>("r",batch->data[1].GetType());
-        cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({l,r}));
+        lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({l,r}));
         d::DataChunk input; input.Initialize(d::Allocator::DefaultAllocator(),{l->data_type(),r->data_type()}); input.SetChildCardinality(batch->size());
         for (d::idx_t i = 0; i < batch->size(); ++i) for (d::idx_t col = 0; col < 2; ++col) input.data[col].SetValue(i,batch->GetValue(col,i));
         for (int op = 0; op < 4; ++op) {
@@ -128,7 +128,7 @@ void native_batches() {
     }
     auto collated = d::LogicalType::VARCHAR_COLLATION("nocase");
     auto l = planning_node<c::AttributeReference>("l",collated), r = planning_node<c::AttributeReference>("r",collated);
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({l,r}));
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({l,r}));
     d::DataChunk input; input.Initialize(d::Allocator::DefaultAllocator(),{collated,collated}); input.SetChildCardinality(1);
     input.data[0].SetValue(0,d::Value("A")); input.data[1].SetValue(0,d::Value("a"));
     for (int op = 0; op < 4; ++op) {
@@ -146,7 +146,7 @@ void native_batches() {
 // root, but they are not interchangeable BOOLEAN values under all ancestors.
 void join_null_equivalence() {
     d::DuckDB database(nullptr); d::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
     const std::vector<d::Value> inputs{d::Value(d::LogicalType::INTEGER),d::Value::INTEGER(0),d::Value::INTEGER(1)};
     auto qualifies = [](const d::Value &value) { return !value.IsNull() && value.GetValue<bool>(); };
     size_t value_differences = 0, not_match_differences = 0, null_observer_differences = 0;
@@ -179,5 +179,5 @@ void join_null_equivalence() {
 }
 
 }
-int main() { try { cspark::execution::PlanningHeapHost host; host.invoke([](c::PlanningOwnerAccess &) { contracts(); native_batches(); join_null_equivalence(); }); host.close(); std::cout << "Comparison family contracts and native execution passed\n"; return 0; }
+int main() { try { lemo::execution::PlanningHeapHost host; host.invoke([](c::PlanningOwnerAccess &) { contracts(); native_batches(); join_null_equivalence(); }); host.close(); std::cout << "Comparison family contracts and native execution passed\n"; return 0; }
 catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }

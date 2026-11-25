@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/optimize_repartition.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/optimizer/optimize_repartition.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 LogicalPlan::Ptr OptimizeRepartition::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null OptimizeRepartition plan");
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
@@ -34,4 +34,4 @@ LogicalPlan::Ptr OptimizeRepartition::apply(const Ptr &plan) const {
             1, repartition->opt_advisory_partition_size(), repartition->partition_expression_options()); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

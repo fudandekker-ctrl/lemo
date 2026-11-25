@@ -1,26 +1,26 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/analysis/unpivot_coercion.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/analysis/unpivot_coercion.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 void check(bool b, const char *s) { if (!b) throw std::runtime_error(s); }
 template<class F> void rejects(F f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("expected coercion rejection"); }
 class Resolution final : public RuleExecutor<LogicalPlan> {
     struct GCArgs { std::tuple<cppgc::Member<const UnpivotCoercion>,cppgc::Member<const ResolveUnpivot>> fields; };
-    friend struct cspark::catalyst::NodeFactory<Resolution>;
+    friend struct lemo::catalyst::NodeFactory<Resolution>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const UnpivotCoercion> rule) { auto resolve=planning_node<ResolveUnpivot>();return {{access.member(rule),access.member(resolve)}}; }
 public:
     Resolution(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor(access),fields_(std::move(args.fields)){}
@@ -32,11 +32,11 @@ private:
     PlanningFields<cppgc::Member<const UnpivotCoercion>,cppgc::Member<const ResolveUnpivot>> fields_;
 };
 void run() {
-    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
+    d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
     auto leaf = planning_node<LocalRelation>(LogicalPlan::Attributes{});
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto finder=UnpivotCoercion::FindWiderType::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &captured,const std::vector<AnnotatedType> &types)->std::optional<AnnotatedType>{cspark::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.find_unpivot_type(types);});
-    auto caster=CastSupport::CastFactory::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &captured,Expression::Ptr value,d::LogicalType type)->PlanningBorrow<const Cast>{cspark::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(std::move(value),std::move(type)));});
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto finder=UnpivotCoercion::FindWiderType::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &captured,const std::vector<AnnotatedType> &types)->std::optional<AnnotatedType>{lemo::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.find_unpivot_type(types);});
+    auto caster=CastSupport::CastFactory::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &captured,Expression::Ptr value,d::LogicalType type)->PlanningBorrow<const Cast>{lemo::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(std::move(value),std::move(type)));});
     auto rule = planning_node<UnpivotCoercion>(finder, caster);
     auto small = planning_node<Alias>(planning_node<Literal>(d::Value::SMALLINT(3)), "small");
     auto big = planning_node<Alias>(planning_node<Literal>(d::Value::BIGINT(4)), "big");
@@ -99,10 +99,10 @@ void run() {
 
     auto left = planning_node<AttributeReference>("left",int_tuple,false,Metadata{},ExprId::new_expr_id(),std::vector<std::string>{},left_facts);
     auto right = planning_node<AttributeReference>("right",big_tuple,false,Metadata{},ExprId::new_expr_id(),std::vector<std::string>{},right_facts);
-    cspark::CatalystExpressionCompiler rows_compiler(connection,AttributeSeq({left,right}));
-    using RowsCapture=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,LogicalPlan::Attributes>;
-    auto rows_cast=CastSupport::CastFactory::make(access,RowsCapture{qualify_native(owner),{left,right}},[](PlanningOwnerAccess &,const RowsCapture &captured,Expression::Ptr value,d::LogicalType type)->PlanningBorrow<const Cast>{cspark::CatalystExpressionCompiler compiler(*std::get<0>(captured).get().get(),AttributeSeq(std::get<1>(captured)));return compiler.bind_cast(planning_node<Cast>(value,type));});
-    auto rows_finder=UnpivotCoercion::FindWiderType::make(access,RowsCapture{qualify_native(owner),{left,right}},[](PlanningOwnerAccess &,const RowsCapture &captured,const std::vector<AnnotatedType> &inputs)->std::optional<AnnotatedType>{cspark::CatalystExpressionCompiler compiler(*std::get<0>(captured).get().get(),AttributeSeq(std::get<1>(captured)));return compiler.find_unpivot_type(inputs);});
+    lemo::CatalystExpressionCompiler rows_compiler(connection,AttributeSeq({left,right}));
+    using RowsCapture=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,LogicalPlan::Attributes>;
+    auto rows_cast=CastSupport::CastFactory::make(access,RowsCapture{qualify_native(owner),{left,right}},[](PlanningOwnerAccess &,const RowsCapture &captured,Expression::Ptr value,d::LogicalType type)->PlanningBorrow<const Cast>{lemo::CatalystExpressionCompiler compiler(*std::get<0>(captured).get().get(),AttributeSeq(std::get<1>(captured)));return compiler.bind_cast(planning_node<Cast>(value,type));});
+    auto rows_finder=UnpivotCoercion::FindWiderType::make(access,RowsCapture{qualify_native(owner),{left,right}},[](PlanningOwnerAccess &,const RowsCapture &captured,const std::vector<AnnotatedType> &inputs)->std::optional<AnnotatedType>{lemo::CatalystExpressionCompiler compiler(*std::get<0>(captured).get().get(),AttributeSeq(std::get<1>(captured)));return compiler.find_unpivot_type(inputs);});
     auto rows_rule=planning_node<UnpivotCoercion>(rows_finder,rows_cast);
     auto rows_coerced = planning_cast<const Unpivot>(rows_rule->apply(make({{left},{right}})));
     auto output_expr = rows_coerced->values()->at(0)[0];
@@ -115,4 +115,4 @@ void run() {
     auto analyzed = make({{small},{big}}); analyzed->set_analyzed(); check(rule->apply(analyzed)==analyzed,"analyzed scope skipped");
 }
 }
-int main(){try{cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{run();});std::cout<<"Native Unpivot coercion contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();});std::cout<<"Native Unpivot coercion contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

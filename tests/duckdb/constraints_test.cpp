@@ -1,11 +1,11 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/plans/logical/query_plan_constraints.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/plans/logical/query_plan_constraints.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <atomic>
@@ -13,16 +13,16 @@
 #include <iostream>
 
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
 using Ptr = c::Expression::Ptr;
-using cspark::test::planning_node;
+using lemo::test::planning_node;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class F> void rejects(F action,const std::string &text) {
     try { action(); } catch(const std::exception &error) { if(std::string(error.what()).find(text)!=std::string::npos)return;throw; }
     throw std::runtime_error("expected rejection: "+text);
 }
-class Fixture final:public cspark::execution::PlanningHeapObject,public c::QueryPlanConstraints<Fixture> {
+class Fixture final:public lemo::execution::PlanningHeapObject,public c::QueryPlanConstraints<Fixture> {
     using Output=c::FieldCodec<std::vector<c::AttributePtr>>::Stored;
     using Valid=c::FieldCodec<c::ExpressionSet>::Stored;
     struct GCArgs{std::tuple<Output,Valid> fields;};friend struct c::NodeFactory<Fixture>;
@@ -74,7 +74,7 @@ protected:
 };
 void equality_and_inference() {
     d::DuckDB database(nullptr); d::Connection connection(database);
-    cspark::CatalystExpressionCompiler binder(connection,c::AttributeSeq(std::vector<c::AttributePtr>{}));
+    lemo::CatalystExpressionCompiler binder(connection,c::AttributeSeq(std::vector<c::AttributePtr>{}));
     auto a=planning_node<c::AttributeReference>("a",d::LogicalType::INTEGER);
     auto b=planning_node<c::AttributeReference>("b",d::LogicalType::INTEGER);
     auto z=planning_node<c::AttributeReference>("z",d::LogicalType::INTEGER);
@@ -137,7 +137,7 @@ void equality_and_inference() {
     auto selected=connection.Query("SELECT a,b FROM (VALUES (5,5),(5,5),(5,NULL),(NULL,NULL),(6,6),(5,6)) t(a,b) WHERE a=b AND a=5");
     check(!selected->HasError(),"constraint soundness fixture");
     auto selected_rows=selected->Fetch();check(selected_rows && selected_rows->size()==2,"source predicate keeps duplicate qualifying rows");
-    cspark::CatalystExpressionCompiler row_compiler(connection,c::AttributeSeq({a,b}));
+    lemo::CatalystExpressionCompiler row_compiler(connection,c::AttributeSeq({a,b}));
     auto derived_native=row_compiler.compile(inferred.iterator().at(0));
     connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*connection.context,*derived_native);d::Vector out(d::LogicalType::BOOLEAN);
         executor.ExecuteExpression(*selected_rows,out);
@@ -156,12 +156,12 @@ void equality_and_inference() {
 
 }
 void concurrent_constraints(){
-    cspark::execution::PlanningHeapHost host;
-    cspark::execution::PlanningRoot<const Fixture> shared;
+    lemo::execution::PlanningHeapHost host;
+    lemo::execution::PlanningRoot<const Fixture> shared;
     host.invoke([&](c::PlanningOwnerAccess &access){
         d::DuckDB database(nullptr);d::Connection connection(database);
         auto a=planning_node<c::AttributeReference>("a",d::LogicalType::INTEGER);
-        cspark::CatalystExpressionCompiler binder(connection,c::AttributeSeq({a}));
+        lemo::CatalystExpressionCompiler binder(connection,c::AttributeSeq({a}));
         auto a5=binder.bind_equality(planning_node<c::EqualTo>(a,planning_node<c::Literal>(d::Value::INTEGER(5))));
         shared=access.export_root(planning_node<Fixture>(std::vector<c::AttributePtr>{a},c::ExpressionSet({a5})));
     });
@@ -187,7 +187,7 @@ void native_equality() {
         check(!result->HasError(),"native equality fixture");auto batch=result->Fetch();
         auto l=planning_node<c::AttributeReference>("l",batch->data[0].GetType());
         auto r=planning_node<c::AttributeReference>("r",batch->data[1].GetType());
-        cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({l,r}));
+        lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({l,r}));
         d::DataChunk rows;rows.Initialize(d::Allocator::DefaultAllocator(),{l->data_type(),r->data_type()});rows.SetChildCardinality(batch->size());
         for(d::idx_t i=0;i<batch->size();++i){rows.data[0].SetValue(i,batch->GetValue(0,i));rows.data[1].SetValue(i,batch->GetValue(1,i));}
         for(bool null_safe:{false,true}) {
@@ -200,7 +200,7 @@ void native_equality() {
     }
     auto collated=d::LogicalType::VARCHAR_COLLATION("nocase");
     auto l=planning_node<c::AttributeReference>("l",collated),r=planning_node<c::AttributeReference>("r",collated);
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({l,r}));
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({l,r}));
     auto eq=compiler.bind_equality(planning_node<c::EqualTo>(l,r));
     auto native=compiler.compile(eq);
     check(!eq->supports_constraint_substitution(),"collation equality is executable but does not prove arbitrary value substitution");
@@ -213,5 +213,5 @@ void native_equality() {
     check(c::ConstraintHelper::infer_additional_constraints(c::ExpressionSet({eq,planning_node<c::IsNull>(l)})).empty(),"unproved domains do not drive substitutions");
 }
 }
-int main(){try{cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{equality_and_inference();native_equality();});concurrent_constraints();std::cout<<"Equality and constraint composition passed\n";return 0;}
+int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{equality_and_inference();native_equality();});concurrent_constraints();std::cout<<"Equality and constraint composition passed\n";return 0;}
 catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

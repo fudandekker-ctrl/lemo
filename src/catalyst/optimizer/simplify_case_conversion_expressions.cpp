@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/simplify_case_conversion_expressions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/simplify_case_conversion_expressions.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr SimplifyCaseConversionExpressions::apply(const Ptr &plan)const{
     if(!plan)throw std::invalid_argument("null SimplifyCaseConversionExpressions plan");
     const auto relevant=[](const TreePatternBits &bits){return bits.contains_pattern(TreePattern::UPPER_OR_LOWER);};
@@ -35,4 +35,4 @@ LogicalPlan::Ptr SimplifyCaseConversionExpressions::apply(const Ptr &plan)const{
         });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

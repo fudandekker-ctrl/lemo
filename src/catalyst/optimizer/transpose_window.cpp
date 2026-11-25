@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/transpose_window.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/transpose_window.hpp"
+namespace lemo::catalyst {
 namespace {
 bool windows_compatible(const Window &outer, const Window &inner) {
     if (!outer.references().intersect(inner.window_output_set()).empty()) return false;
@@ -52,4 +52,4 @@ LogicalPlan::Ptr TransposeWindow::apply(const Ptr &plan) const {
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, projects, swapped, project ? project->projection_options() : options_value()); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

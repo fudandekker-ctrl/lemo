@@ -79,6 +79,7 @@ Spark 框架迁移的模块进度唯一归[路线图总表](development/roadmap.
 
 ## 接口与语义参考
 
+- [配置与参数参考](reference/configuration.md)：常用索引、当前入口、作用域/单位、生效与优先关系、旧名到目标名的迁移对照。
 - [运行日志与诊断事件](reference/runtime-observability.md)、[查询结果存储](reference/result-storage.md)。
 
 - [固定 Spark 模块、源码与测试移植清单](reference/spark-porting.md)：固定版本目录、来源核验、对应合同及适配入口。

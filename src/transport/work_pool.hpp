@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-namespace cspark::transport_detail {
+namespace lemo::transport_detail {
 class WorkPool {
 public:
     explicit WorkPool(size_t count, size_t limit = 32)
@@ -66,4 +66,4 @@ private:
     bool stopped_ = false;
     size_t running_ = 0;
 };
-} // namespace cspark::transport_detail
+} // namespace lemo::transport_detail

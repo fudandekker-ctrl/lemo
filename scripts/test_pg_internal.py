@@ -63,10 +63,10 @@ def main():
     p.add_argument('module', type=Path)
     p.add_argument('--native-planning', action='store_true')
     a = p.parse_args()
-    assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG') != '1'
+    assert os.environ.get('LEMO_PRIVATE_PG_DEBUG') != '1'
     binary, deps, module = a.binary.resolve(), a.deps.resolve(), a.module.resolve()
     root = Path(tempfile.mkdtemp(prefix='pg-internal-', dir=ROOT / 'runs'))
-    sockets = Path(tempfile.mkdtemp(prefix='cspark-t02-', dir='/tmp'))
+    sockets = Path(tempfile.mkdtemp(prefix='lemo-t02-', dir='/tmp'))
     frontend, warehouse = root / 'frontend', root / 'warehouse'
     print('artifacts=' + str(root), flush=True)
     children, logs = [], []
@@ -166,7 +166,7 @@ def main():
         source_bag = Counter([(1, 10), (2, None), (None, 30)])
         with CommitFaultProxy(catalog_ep, after_commit=True) as native_proxy:
             native_proxy.dropped = True  # Arm only the specific native commit fault below.
-            _, endpoint = start([binary, 'coordinator-serve', '127.0.0.1:0', root / 'master',
+            _, endpoint = start([binary, 'master', '127.0.0.1:0', root / 'master',
                                  '--catalog', native_proxy.endpoint, '--internal-warehouse', warehouse,
                                  '--internal-table', 'orders=orders', '--shared-table', 'input=' + str(source), '--shared-table', 'other=' + str(source),
                                  '--shared-table', 'input=' + str(source_second), '--shared-table', 'other=' + str(source_second),
@@ -177,9 +177,9 @@ def main():
             # eligible in the same TaskSet, even for this deliberately tiny bag.
             # Keep both Exchange consumers: AQE coalescing would legitimately
             # let only one Worker consume this tiny Shuffle.
-            worker_env = dict(os.environ, CSPARK_WORKER_SLOTS='1')
-            worker, worker_endpoint = start([binary, 'join-worker', endpoint, '127.0.0.1:0', root / 'worker'], 'worker', worker_env)
-            second_worker, second_endpoint = start([binary, 'join-worker', endpoint, '127.0.0.1:0', root / 'worker-second'], 'worker', worker_env)
+            worker_env = dict(os.environ, LEMO_WORKER_SLOTS='1')
+            worker, worker_endpoint = start([binary, 'worker', endpoint, '127.0.0.1:0', root / 'worker'], 'worker', worker_env)
+            second_worker, second_endpoint = start([binary, 'worker', endpoint, '127.0.0.1:0', root / 'worker-second'], 'worker', worker_env)
             assert worker.pid != second_worker.pid and worker_endpoint != second_endpoint
             for _ in range(350):
                 members = run([binary, 'cluster-members', endpoint]).splitlines()[1:]
@@ -213,12 +213,12 @@ def main():
 
             def empty_registry():
                 for _ in range(350):
-                    if 'CSPARK_QUERIES 1 0' in rpc(endpoint, 6, 'CSPARK_CLUSTER 1 diagnostics'):
+                    if 'CSPARK_QUERIES 1 0' in rpc(endpoint, 6, 'LEMO_CLUSTER 1 diagnostics'):
                         return
                     time.sleep(.02)
                 raise AssertionError('query consumption cleanup did not finish')
 
-            query('SET cspark.batch_rows=1')
+            query('SET lemo.query_result_batch_rows=1')
             assert Counter(map(tuple, query('SELECT user_id,SUM(amount) FROM business.input GROUP BY user_id'))) == Counter([
                 ('1', '10'), ('2', None), (None, '30')])
             assert Counter(map(tuple, query('SELECT l.user_id,COUNT(*) FROM business.input l '
@@ -250,14 +250,14 @@ def main():
             assert head() == before_explain
             probe = root / 'portal-probe'
             probe.mkdir()
-            shutil.copy2(ROOT / 'tests/frontend/pg_portal_probe.c', probe / 'cspark_portal_probe.c')
-            (probe / 'Makefile').write_text('MODULES = cspark_portal_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
+            shutil.copy2(ROOT / 'tests/frontend/pg_portal_probe.c', probe / 'lemo_portal_probe.c')
+            (probe / 'Makefile').write_text('MODULES = lemo_portal_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
             run(['make', '-C', probe, 'PG_CONFIG=' + str(deps / 'install/bin/pg_config')])
             quote = lambda value: "'" + str(value).replace("'", "''") + "'"
-            query('CREATE FUNCTION pg_catalog.cspark_insert_probe(text,boolean) RETURNS boolean AS ' +
-                  quote(probe / 'cspark_portal_probe') + ",'cspark_portal_probe' LANGUAGE C STRICT")
-            assert query('SELECT pg_catalog.cspark_insert_probe(' + quote(insert) + ',false)') == [['t']]
-            query('DROP FUNCTION pg_catalog.cspark_insert_probe(text,boolean)')
+            query('CREATE FUNCTION pg_catalog.lemo_insert_probe(text,boolean) RETURNS boolean AS ' +
+                  quote(probe / 'lemo_portal_probe') + ",'lemo_portal_probe' LANGUAGE C STRICT")
+            assert query('SELECT pg_catalog.lemo_insert_probe(' + quote(insert) + ',false)') == [['t']]
+            query('DROP FUNCTION pg_catalog.lemo_insert_probe(text,boolean)')
             assert query('SELECT COUNT(*) FROM business.orders') == [['0']]
             revision = head()
             query('EXPLAIN ' + insert)
@@ -275,7 +275,7 @@ def main():
             client.read_until(b'Z')
             query(insert)
             assert client.tags == ['INSERT 0 3'], client.tags
-            assert query('SHOW cspark.last_query_id')[0][0].startswith('q-')
+            assert query('SHOW lemo.session_last_query_id')[0][0].startswith('q-')
             assert head() == revision + 1 and oracle() == source_bag
             assert query('SELECT COUNT(*) FROM business.orders') == [['3']]
             # Re-executing a prepared statement is a new operation; same Portal Execute is not.
@@ -300,7 +300,7 @@ def main():
                 master_proxy.callback = committed_submit
             mark = master_proxy.arm('submit_write_plan')
             failed(insert, '08007')
-            operation = query('SHOW cspark.last_write_operation')[0][0]
+            operation = query('SHOW lemo.session_last_write_operation')[0][0]
             assert operation.startswith('pg-')
             empty_registry()
             assert len(master_proxy.matching(mark, 'submit_write_plan')) == 1
@@ -437,10 +437,10 @@ def main():
             finally:
                 release.set()
             assert errors and errors[0]['C'] == '08007', errors
-            assert query('SHOW cspark.last_write_operation')[0][0].startswith('pg-')
+            assert query('SHOW lemo.session_last_write_operation')[0][0].startswith('pg-')
             empty_registry()
             assert head() == before and oracle() == expected
-            worker, _ = start([binary, 'join-worker', endpoint, '127.0.0.1:0', root / 'replacement'], 'worker')
+            worker, _ = start([binary, 'worker', endpoint, '127.0.0.1:0', root / 'replacement'], 'worker')
             # Cancel after the native pointer commit: preserve the commit and expose its identity.
             native_proxy.dropped = False
             native_proxy.hold_reply = True
@@ -450,7 +450,7 @@ def main():
             client.cancel()
             _, errors, _, _ = client.read_until(b'Z')
             assert errors and errors[0]['C'] == '08007' and 'operation=' in errors[0]['M'], errors
-            operation = query('SHOW cspark.last_write_operation')[0][0]
+            operation = query('SHOW lemo.session_last_write_operation')[0][0]
             native_proxy.release_reply.set()
             assert native_proxy.reply_released.wait(5)
             empty_registry()
@@ -482,7 +482,7 @@ def main():
                     assert time.monotonic() < deadline, 'PG did not recover after backend SIGKILL'
                     time.sleep(.05)
             assert query('SELECT COUNT(*) FROM business.orders') == [[str(sum(expected.values()))]]
-            stats = query('SELECT pg_catalog.cspark_execution_stats()')[0][0]
+            stats = query('SELECT pg_catalog.lemo_execution_stats()')[0][0]
             assert 'executor_entries=0' in stats and 'custom_scan_plans=0' in stats, stats
             assert not master_proxy.errors, master_proxy.errors
             print('PASS resident native reads/INSERT, command counts, parameters, ACL, replay, cancellation and unknown confirmation')

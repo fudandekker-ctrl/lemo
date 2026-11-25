@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // Fixed Spark 4.0.1 ReplaceCTERefWithRepartition.scala.
-#include "cspark/catalyst/optimizer/replace_cte_ref_with_repartition.hpp"
-#include "cspark/catalyst/analysis/deduplicate_relations.hpp"
-#include "cspark/catalyst/plans/logical/subquery.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/replace_cte_ref_with_repartition.hpp"
+#include "lemo/catalyst/analysis/deduplicate_relations.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr ReplaceCTERefWithRepartition::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ReplaceCTERefWithRepartition plan");
     if (CurrentAccess::get().cast<const Subquery>(plan)) return plan;
@@ -60,4 +60,4 @@ LogicalPlan::Ptr ReplaceCTERefWithRepartition::replace_with_repartition(const Pt
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

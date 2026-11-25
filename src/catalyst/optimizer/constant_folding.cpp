@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/collection_operations.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/conditional_expression.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/conditional_expression.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include <limits>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool ConstantFolding::has_no_side_effect(const Expression::Ptr &expression) {
     if (dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return true;
     if (const auto *cast = dynamic_cast<const Cast *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
@@ -89,4 +89,4 @@ LogicalPlan::Ptr ConstantFolding::apply(const Ptr &plan) const {
         return node->map_expressions([&](const auto &expression) { return constant_folding(expression); });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

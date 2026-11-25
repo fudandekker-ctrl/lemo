@@ -1,12 +1,12 @@
 #include "context_fixture.hpp"
-#include "cspark/scheduler/active_job.hpp"
-#include "cspark/scheduler/result_stage.hpp"
-#include "cspark/scheduler/shuffle_map_stage.hpp"
-#include "cspark/rdd/rdd.hpp"
-#include "cspark/rdd/task_metrics.hpp"
-#include "cspark/rdd/accumulator.hpp"
+#include "lemo/scheduler/active_job.hpp"
+#include "lemo/scheduler/result_stage.hpp"
+#include "lemo/scheduler/shuffle_map_stage.hpp"
+#include "lemo/rdd/rdd.hpp"
+#include "lemo/rdd/task_metrics.hpp"
+#include "lemo/rdd/accumulator.hpp"
 #include <iostream>
-namespace cspark::test {
+namespace lemo::test {
 // Package visibility only for the node fixture. No production graph writer or
 // scheduler is installed; every test backlink is explicitly cleared by RAII.
 class SchedulerStageProbe {
@@ -18,28 +18,28 @@ public:
 };
 }
 namespace {
-namespace s = cspark::scheduler;
-namespace r = cspark::rdd;
+namespace s = lemo::scheduler;
+namespace r = lemo::rdd;
 void check(bool value, const char *text) { if (!value) throw std::runtime_error(text); }
 template<class F> void rejects(F f, const std::string &part) {
     try { f(); } catch (const std::exception &e) { if (std::string(e.what()).find(part) != std::string::npos) return;throw; }
     throw std::runtime_error("expected node refusal");
 }
-class Cleaner final : public cspark::ContextCleaner {
+class Cleaner final : public lemo::ContextCleaner {
 public:
     bool fail = false;std::vector<int64_t> registered;
     void register_shuffle_for_cleanup(const std::shared_ptr<const r::ShuffleDependencyNode> &) override { throw std::logic_error("unused"); }
-    void register_accumulator_for_cleanup(const std::shared_ptr<cspark::util::AccumulatorV2Node> &a) override {
-        check(cspark::util::AccumulatorContext::get(a->id()) == a, "actual accumulator weak registration precedes cleaner");
+    void register_accumulator_for_cleanup(const std::shared_ptr<lemo::util::AccumulatorV2Node> &a) override {
+        check(lemo::util::AccumulatorContext::get(a->id()) == a, "actual accumulator weak registration precedes cleaner");
         registered.push_back(a->id());if (fail) throw std::runtime_error("cleaner failed");
     }
 };
-class Context final : public cspark::test::RDDProvenanceContext {
+class Context final : public lemo::test::RDDProvenanceContext {
 public:
     int32_t next = 0;std::shared_ptr<Cleaner> cleanup = std::make_shared<Cleaner>();
     std::vector<int32_t> storage_reads;
     int32_t new_rdd_id() override { return next++; }
-    std::shared_ptr<cspark::ContextCleaner> cleaner() const override { return cleanup; }
+    std::shared_ptr<lemo::ContextCleaner> cleaner() const override { return cleanup; }
 };
 class Slice final : public r::Partition {
 public: explicit Slice(int32_t i) : i_(i) {} int32_t index() const override { return i_; }
@@ -48,9 +48,9 @@ private: int32_t i_;
 class Input final : public r::RDD<int> {
 public:
     Input(std::shared_ptr<Context> c, int32_t count, Dependencies deps = {}) : RDD(c, std::move(deps)), c_(std::move(c)), count_(count) { set_name("input"); }
-    IteratorPtr compute(const r::Partition &, cspark::TaskContext &) const override { throw std::logic_error("no compute in Stage metadata fixture"); }
+    IteratorPtr compute(const r::Partition &, lemo::TaskContext &) const override { throw std::logic_error("no compute in Stage metadata fixture"); }
     bool indeterminate = false, fail_storage = false;
-    cspark::storage::StorageLevel::Ptr get_storage_level() const override { c_->storage_reads.push_back(id());if (fail_storage) throw std::runtime_error("storage metadata failed");return RDD::get_storage_level(); }
+    lemo::storage::StorageLevel::Ptr get_storage_level() const override { c_->storage_reads.push_back(id());if (fail_storage) throw std::runtime_error("storage metadata failed");return RDD::get_storage_level(); }
 protected:
     Partitions get_partitions() const override { Partitions p;for (int32_t i = 0; i < count_; ++i) p.push_back(std::make_shared<Slice>(i));return p; }
     r::DeterministicLevel get_output_deterministic_level() const override { return indeterminate ? r::DeterministicLevel::INDETERMINATE : RDD::get_output_deterministic_level(); }
@@ -62,8 +62,8 @@ public:
     std::shared_ptr<r::RDDNode> shuffle_rdd() const override { return input_; }
     int32_t shuffle_id() const override { return 79; }
     r::Partitioner::Ptr partitioner() const override { throw std::logic_error("unused"); }
-    std::shared_ptr<cspark::shuffle::ShuffleHandle> shuffle_handle() const override { throw std::logic_error("unused"); }
-    std::shared_ptr<cspark::serializer::Serializer> serializer() const override { throw std::logic_error("unused"); }
+    std::shared_ptr<lemo::shuffle::ShuffleHandle> shuffle_handle() const override { throw std::logic_error("unused"); }
+    std::shared_ptr<lemo::serializer::Serializer> serializer() const override { throw std::logic_error("unused"); }
     bool has_key_ordering() const override { throw std::logic_error("unused"); }
     bool has_aggregator() const override { throw std::logic_error("unused"); }
     bool map_side_combine() const override { throw std::logic_error("unused"); }
@@ -71,10 +71,10 @@ public:
     const MergerLocations &get_merger_locs() const override { throw std::logic_error("unused"); }
     void set_merger_locs(MergerLocations) override { throw std::logic_error("unused"); }
     bool shuffle_merge_finalized() const override { throw std::logic_error("unused"); }
-    std::shared_ptr<cspark::shuffle::ShuffleWriteProcessor> shuffle_writer_processor() const override { throw std::logic_error("unused"); }
+    std::shared_ptr<lemo::shuffle::ShuffleWriteProcessor> shuffle_writer_processor() const override { throw std::logic_error("unused"); }
 private: std::shared_ptr<r::RDDNode> input_;
 };
-class Tracker final : public cspark::MapOutputTrackerMaster {
+class Tracker final : public lemo::MapOutputTrackerMaster {
 public:
     int32_t available = 0;std::optional<std::vector<int32_t>> missing;
     int32_t get_num_available_outputs(int32_t id) const override { check(id == 79, "source shuffle id passed to tracker");return available; }
@@ -82,18 +82,18 @@ public:
 };
 struct ResultLink {
     s::ResultStage &stage;
-    ~ResultLink() { cspark::test::SchedulerStageProbe::clear(stage); }
+    ~ResultLink() { lemo::test::SchedulerStageProbe::clear(stage); }
 };
 struct MapLinks {
     s::ShuffleMapStage &stage;std::vector<s::ActiveJob::Ptr> jobs;
-    ~MapLinks() { for (const auto &job : jobs) cspark::test::SchedulerStageProbe::remove(stage, job); }
+    ~MapLinks() { for (const auto &job : jobs) lemo::test::SchedulerStageProbe::remove(stage, job); }
 };
 void nodes_and_jobs() {
     auto c = std::make_shared<Context>();auto ancestor = std::make_shared<Input>(c, 3);
     auto input = std::make_shared<Input>(c, 6, r::RDDNode::Dependencies{std::make_shared<r::OneToOneDependency<int>>(ancestor)});
-    auto parent = std::make_shared<s::ResultStage>(10, ancestor, s::ResultStage::Function{}, std::vector<int32_t>{0}, std::vector<s::Stage::Ptr>{}, 4, cspark::util::CallSite{"parent", "parent details"}, 1);
+    auto parent = std::make_shared<s::ResultStage>(10, ancestor, s::ResultStage::Function{}, std::vector<int32_t>{0}, std::vector<s::Stage::Ptr>{}, 4, lemo::util::CallSite{"parent", "parent details"}, 1);
     c->storage_reads.clear();
-    auto result = std::make_shared<s::ResultStage>(11, input, s::ResultStage::Function{}, std::vector<int32_t>{2,5}, std::vector<s::Stage::Ptr>{parent}, 7, cspark::util::CallSite{"result", "result details"}, 9);
+    auto result = std::make_shared<s::ResultStage>(11, input, s::ResultStage::Function{}, std::vector<int32_t>{2,5}, std::vector<s::Stage::Ptr>{parent}, 7, lemo::util::CallSite{"result", "result details"}, 9);
     check(result->rdd() == input && !result->native_input() && !result->func(), "actual RDD access remains actual-only");
     const auto info = result->latest_info();
     check(result->num_tasks == 2 && result->num_partitions == 6 && result->first_job_id == 7 && result->resource_profile_id == 9 && result->get_next_attempt_id() == 0, "source Stage task/RDD domains and initial attempt");
@@ -101,31 +101,31 @@ void nodes_and_jobs() {
     check(info->rdd_infos.size() == 2 && info->rdd_infos[0]->id == input->id() && info->rdd_infos[1]->id == ancestor->id() && c->storage_reads == std::vector<int32_t>({ancestor->id(), input->id()}), "fromStage evaluates ancestors first, then returns self-first info order");
     check(info->name == "result" && info->details == "result details" && result->to_string() == "ResultStage 11", "source callsite metadata and result text");
     rejects([&] { result->find_missing_partitions(); }, "no active job");
-    auto job = std::make_shared<s::ActiveJob>(21, result, cspark::util::CallSite::empty(), nullptr, nullptr, c->get_local_properties());
+    auto job = std::make_shared<s::ActiveJob>(21, result, lemo::util::CallSite::empty(), nullptr, nullptr, c->get_local_properties());
     check(job->final_stage == result && job->num_partitions == 2 && job->num_finished == 0 && job->finished == std::vector<bool>({false,false}), "ActiveJob uses selected result domain and real finalStage reference");
     {
-        ResultLink guard{*result};cspark::test::SchedulerStageProbe::set(*result, job);
+        ResultLink guard{*result};lemo::test::SchedulerStageProbe::set(*result, job);
         check(result->find_missing_partitions() == std::vector<int32_t>({0,1}), "missing output indices are not actual RDD partition ids");
         job->finished[0] = true;++job->num_finished;
         check(result->find_missing_partitions() == std::vector<int32_t>{1} && result->partitions.at(1) == 5, "caller maps missing output index to original selected partition");
     }
     check(!result->active_job() && job->final_stage == result, "node removal clears only backlink, not externally retained job finalStage");
     auto dependency = std::make_shared<Dependency>(input);auto tracker = std::make_shared<Tracker>();
-    auto map = std::make_shared<s::ShuffleMapStage>(11, input, 6, std::vector<s::Stage::Ptr>{}, 7, cspark::util::CallSite{"map", "map details"}, dependency, tracker, 9);
+    auto map = std::make_shared<s::ShuffleMapStage>(11, input, 6, std::vector<s::Stage::Ptr>{}, 7, lemo::util::CallSite{"map", "map details"}, dependency, tracker, 9);
     check(map->shuffle_dep() == dependency && map->shuffle_id() == 79, "actual dependency access retains source identity");
     check(map->latest_info()->shuffle_dep_id == 79 && !map->latest_info()->task_metrics, "Scala parameter initialization precedes super: initial map info already has shuffle id");
     check(map->find_missing_partitions() == std::vector<int32_t>({0,1,2,3,4,5}) && !map->is_available(), "unknown tracker falls back to full map domain");
     tracker->missing = std::vector<int32_t>{};tracker->available = 6;map->pending_partitions.insert(0);
     check(map->find_missing_partitions().empty() && map->is_available(), "Some(empty) is complete; pendingPartitions is not output availability authority");
     tracker->missing = std::vector<int32_t>{2,5};check(map->find_missing_partitions() == std::vector<int32_t>({2,5}), "known missing map indices delegated unchanged");
-    auto j1 = std::make_shared<s::ActiveJob>(22, map, cspark::util::CallSite::empty(), nullptr, nullptr, nullptr);
-    auto j2 = std::make_shared<s::ActiveJob>(22, map, cspark::util::CallSite::empty(), nullptr, nullptr, nullptr);
+    auto j1 = std::make_shared<s::ActiveJob>(22, map, lemo::util::CallSite::empty(), nullptr, nullptr, nullptr);
+    auto j2 = std::make_shared<s::ActiveJob>(22, map, lemo::util::CallSite::empty(), nullptr, nullptr, nullptr);
     check(j1->num_partitions == 6 && j1->finished.size() == 6, "map job uses complete RDD domain");
     {
         MapLinks guard{*map,{j1,j2}};
-        cspark::test::SchedulerStageProbe::add(*map,j1);cspark::test::SchedulerStageProbe::add(*map,j2);cspark::test::SchedulerStageProbe::add(*map,j1);
+        lemo::test::SchedulerStageProbe::add(*map,j1);lemo::test::SchedulerStageProbe::add(*map,j2);lemo::test::SchedulerStageProbe::add(*map,j1);
         const auto old = map->map_stage_jobs();check(old == std::vector<s::ActiveJob::Ptr>({j1,j2,j1}), "source map job list prepends and retains duplicates");
-        cspark::test::SchedulerStageProbe::remove(*map,j1);
+        lemo::test::SchedulerStageProbe::remove(*map,j1);
         check(map->map_stage_jobs() == std::vector<s::ActiveJob::Ptr>{j2} && old.size() == 3, "remove all same objects, preserve other object with same jobId and old list snapshot");
     }
     check(map->map_stage_jobs().empty(), "fixture breaks every test backlink before exit");
@@ -136,7 +136,7 @@ void nodes_and_jobs() {
 }
 void attempts() {
     auto c = std::make_shared<Context>();auto input = std::make_shared<Input>(c, 2);
-    auto stage = std::make_shared<s::ResultStage>(30, input, s::ResultStage::Function{}, std::vector<int32_t>{0,1}, std::vector<s::Stage::Ptr>{}, 2, cspark::util::CallSite{"attempt", "details"}, 4);
+    auto stage = std::make_shared<s::ResultStage>(30, input, s::ResultStage::Function{}, std::vector<int32_t>{0,1}, std::vector<s::Stage::Ptr>{}, 2, lemo::util::CallSite{"attempt", "details"}, 4);
     auto initial = stage->latest_info();stage->increase_attempt_id_on_first_skip();stage->increase_attempt_id_on_first_skip();
     check(stage->get_next_attempt_id() == 1 && stage->latest_info() == initial && c->cleanup->registered.empty(), "first skip advances once without metrics or info replacement");
     c->cleanup->fail = true;rejects([&] { stage->make_new_stage_attempt(1); }, "cleaner failed");
@@ -145,7 +145,7 @@ void attempts() {
     s::StageInfo::LocalityPreferences locality{{s::TaskLocation::create("host")}};
     stage->make_new_stage_attempt(1, locality);auto first = stage->latest_info();
     check(first != initial && first->attempt_number() == 1 && first->num_tasks == 1 && first->task_metrics && first->task_locality_preferences == locality && stage->get_next_attempt_id() == 2 && c->cleanup->registered.size() == 38, "real 37 metrics registered before info publication and attempt increment");
-    for (const auto &entry : first->task_metrics->name_to_accums()) check(entry.second->is_registered() && cspark::util::AccumulatorContext::get(entry.second->id()) == entry.second, "attempt metrics preserve original registry identity");
+    for (const auto &entry : first->task_metrics->name_to_accums()) check(entry.second->is_registered() && lemo::util::AccumulatorContext::get(entry.second->id()) == entry.second, "attempt metrics preserve original registry identity");
     stage->failed_attempt_ids.insert(1);stage->clear_failures();check(stage->failed_attempt_ids.empty() && !stage->is_indeterminate(), "source failure set and actual RDD determinism");
     input->fail_storage = true;const auto registrations = c->cleanup->registered.size();
     rejects([&] { stage->make_new_stage_attempt(2); }, "storage metadata failed");
@@ -154,7 +154,7 @@ void attempts() {
     input->fail_storage = false;
     stage->make_new_stage_attempt(2);check(stage->latest_info()->attempt_number() == 2 && stage->latest_info()->task_metrics != first->task_metrics && stage->get_next_attempt_id() == 3, "each attempt owns fresh metrics and current source counter");
     auto unstable = std::make_shared<Input>(c, 1);unstable->indeterminate = true;
-    auto unstable_stage = std::make_shared<s::ResultStage>(31, unstable, s::ResultStage::Function{}, std::vector<int32_t>{0}, std::vector<s::Stage::Ptr>{}, 2, cspark::util::CallSite::empty(), 4);
+    auto unstable_stage = std::make_shared<s::ResultStage>(31, unstable, s::ResultStage::Function{}, std::vector<int32_t>{0}, std::vector<s::Stage::Ptr>{}, 2, lemo::util::CallSite::empty(), 4);
     check(unstable_stage->is_indeterminate(), "Stage cannot classify an indeterminate RDD as determinate");
 }
 class Domain final : public s::NativeStageDomain {
@@ -177,9 +177,9 @@ public:
 };
 s::NativeStageProvenance provenance(const std::shared_ptr<Input> &input, const std::shared_ptr<Context> &context) {
     s::NativeStageProvenance p{input->id(), {"native result", "compiled actual RDD"},
-        {cspark::storage::RDDInfo::from_rdd(*input)}, 7, input->output_deterministic_level(),
+        {lemo::storage::RDDInfo::from_rdd(*input)}, 7, input->output_deterministic_level(),
         [context] {
-            auto metrics = std::make_shared<cspark::executor::TaskMetrics>();
+            auto metrics = std::make_shared<lemo::executor::TaskMetrics>();
             metrics->register_with_context(*context);
             return metrics;
         }};
@@ -190,7 +190,7 @@ void native_nodes() {
     auto actual = std::make_shared<Input>(context, 4);
     std::weak_ptr<Input> weak_rdd = actual;
     auto p = provenance(actual, context);
-    auto external_info = std::const_pointer_cast<cspark::storage::RDDInfo>(p.rdd_infos.front());
+    auto external_info = std::const_pointer_cast<lemo::storage::RDDInfo>(p.rdd_infos.front());
     auto domain = std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{19, 2}});
     auto input = std::make_shared<s::NativeStageInput>(p, domain);
     auto result = std::make_shared<s::ResultStage>(40, input, std::vector<int32_t>{0}, std::vector<s::Stage::Ptr>{}, 8);
@@ -226,7 +226,7 @@ void native_nodes() {
     auto job = std::make_shared<s::ActiveJob>(9, result, p.call_site, nullptr, nullptr, nullptr);
     {
         ResultLink guard{*result};
-        cspark::test::SchedulerStageProbe::set(*result, job);
+        lemo::test::SchedulerStageProbe::set(*result, job);
         check(job->finished.size() == 1 && result->find_missing_partitions() == std::vector<int32_t>{0} && result->partitions.front() == 0,
             "late concrete native Result job sizes finished by current domain and returns source outputId");
         job->finished[0] = true;
@@ -259,7 +259,7 @@ void native_nodes() {
         map->latest_info()->rdd_infos.front()->num_partitions == 4, "retirement rejects dynamic reads while preserving static metadata and parents");
     rejects([&] { map->shuffle_dep(); }, "no runtime dependency");
     auto bad_metrics = p;
-    bad_metrics.make_registered_metrics = [] { return std::make_shared<cspark::executor::TaskMetrics>(); };
+    bad_metrics.make_registered_metrics = [] { return std::make_shared<lemo::executor::TaskMetrics>(); };
     auto unregistered = std::make_shared<s::NativeStageInput>(bad_metrics, domain);
     auto bad = std::make_shared<s::ResultStage>(42, unregistered, std::vector<int32_t>{0}, std::vector<s::Stage::Ptr>{}, 9);
     rejects([&] { bad->observe_native_attempt(1, 1); }, "registered metrics");

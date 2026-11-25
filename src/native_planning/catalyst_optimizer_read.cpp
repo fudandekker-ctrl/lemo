@@ -15,24 +15,24 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/native_planning/catalyst_optimizer_read.hpp"
-#include "cspark/native_planning/fixed_scan.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/native_planning/catalyst_query.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/range.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
+#include "lemo/native_planning/catalyst_optimizer_read.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
 #include <typeinfo>
 #include <unordered_set>
-namespace cspark {
+namespace lemo {
 namespace {
 namespace c = catalyst;
 using LP = c::LogicalPlan::Ptr;
@@ -439,4 +439,4 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
     };
     visit(plan);
 }
-} // namespace cspark
+} // namespace lemo

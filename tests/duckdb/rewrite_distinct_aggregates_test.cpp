@@ -1,24 +1,24 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/optimizer/rewrite_distinct_aggregates.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/execution/aggregate/agg_utils.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/execution/spark_strategies.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/rewrite_distinct_aggregates.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/execution/aggregate/agg_utils.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 namespace {
-namespace c = cspark::catalyst; namespace e = cspark::execution; namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c = lemo::catalyst; namespace e = lemo::execution; namespace d = duckdb;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr = c::Expression::Ptr; using Plan = c::LogicalPlan::Ptr; using Names = c::Aggregate::AggregateList;
 void check(bool b, const char *m) { if (!b) throw std::runtime_error(m); }
 template<class F> void rejects(F f, const char *text) {
@@ -91,13 +91,13 @@ public:
 private:mutable c::PlanningFields<std::vector<cppgc::Member<const e::aggregate::SortAggregateExec>>> fields_;
 };
 void run() {
-    d::DuckDB db(nullptr);auto connection=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));d::Connection &con=*connection.get();
+    d::DuckDB db(nullptr);auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));d::Connection &con=*connection.get();
     auto g = attr("g"), x = attr("x"), y = attr("y"), f = attr("f",d::LogicalType::BOOLEAN);
     c::LogicalPlan::Attributes inputs{g,x,y,f}; auto relation = planning_node<c::LocalRelation>(inputs);
-    cspark::CatalystExpressionCompiler compiler(con,c::AttributeSeq(inputs));
+    lemo::CatalystExpressionCompiler compiler(con,c::AttributeSeq(inputs));
     c::RewriteDistinctAggregateBindings bindings;
-    auto access=c::CurrentAccess::get();using Capture=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>,c::LogicalPlan::Attributes>;
-    bindings.equality=decltype(bindings.equality)::make(access,Capture{c::qualify_native(connection),inputs},[](e::PlanningOwnerAccess &,const Capture &capture,const Expr &l,const Expr &r)->e::PlanningBorrow<const c::EqualTo>{cspark::CatalystExpressionCompiler compiler(*std::get<0>(capture).get().get(),c::AttributeSeq(std::get<1>(capture)));return planning_cast<const c::EqualTo>(compiler.bind_equality(planning_node<c::EqualTo>(l,r)));});
+    auto access=c::CurrentAccess::get();using Capture=std::tuple<c::QualifiedNative<lemo::NativePlanningConnection>,c::LogicalPlan::Attributes>;
+    bindings.equality=decltype(bindings.equality)::make(access,Capture{c::qualify_native(connection),inputs},[](e::PlanningOwnerAccess &,const Capture &capture,const Expr &l,const Expr &r)->e::PlanningBorrow<const c::EqualTo>{lemo::CatalystExpressionCompiler compiler(*std::get<0>(capture).get().get(),c::AttributeSeq(std::get<1>(capture)));return planning_cast<const c::EqualTo>(compiler.bind_equality(planning_node<c::EqualTo>(l,r)));});
     bindings.max=decltype(bindings.max)::make(access,std::tuple<>{},[](e::PlanningOwnerAccess &,const std::tuple<> &,const Expr &child)->c::RewriteDistinctAggregateBindings::Function{return planning_node<Function>(c::Expression::Children{child},"Max");});
     bindings.first=decltype(bindings.first)::make(access,std::tuple<>{},[](e::PlanningOwnerAccess &,const std::tuple<> &,const Expr &child,bool ignore_nulls)->c::RewriteDistinctAggregateBindings::Function{check(ignore_nulls,"First must ignore NULLs");return planning_node<Function>(c::Expression::Children{child},"First",nullptr,ignore_nulls);});
     auto rule=planning_node<c::RewriteDistinctAggregates>(bindings);auto executor=planning_node<Executor>(bindings);
@@ -233,5 +233,5 @@ void run() {
     check(source->child() == relation && filtered->is_distinct() && regular->filter(),"source plans and aggregate identities are immutable");
 }
 }
-int main() {cspark::test::initialize_planner_conf(); try {cspark::test::physical::owner_run([]{run();}); std::cout << "RewriteDistinctAggregates contracts passed\n";return 0;}
+int main() {lemo::test::initialize_planner_conf(); try {lemo::test::physical::owner_run([]{run();}); std::cout << "RewriteDistinctAggregates contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr << e.what() << '\n';return 1;} }

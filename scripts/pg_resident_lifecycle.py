@@ -26,7 +26,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
                   literal, replace_client):
     # The SQL operator group formerly prepared this oracle view implicitly.
     db.execute('CREATE VIEW orders AS SELECT * FROM read_parquet('+literal(file)+')')
-    def diagnostics():return rpc(endpoint,6,'CSPARK_CLUSTER 1 diagnostics')
+    def diagnostics():return rpc(endpoint,6,'LEMO_CLUSTER 1 diagnostics')
     def empty_registry(timeout=6):
         deadline=time.monotonic()+timeout
         while 'CSPARK_QUERIES 1 0' not in diagnostics():
@@ -37,7 +37,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             offset=data.index(b'\0',offset)+1;types.append(struct.unpack_from('!I',data,offset+6)[0]);offset+=18
         return types
     def engine_stats():
-        return {key:int(value) for key,value in (item.split('=') for item in query('SELECT pg_catalog.cspark_execution_stats()')[0][0].split())}
+        return {key:int(value) for key,value in (item.split('=') for item in query('SELECT pg_catalog.lemo_execution_stats()')[0][0].split())}
     assert engine_stats()['backend_pid']==client.key[0]
     # Statement and Portal descriptions must expose the same converted
     # OID and decimal typmod, before either path schedules a Task.
@@ -98,30 +98,30 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     # A separately loaded test probe verifies copyObject and node text
     # roundtrips, then deliberately attempts forbidden Executor dispatch.
     probe_dir=root/'portal-probe';probe_dir.mkdir()
-    shutil.copy2(ROOT/'tests/frontend/pg_portal_probe.c',probe_dir/'cspark_portal_probe.c')
-    (probe_dir/'Makefile').write_text('MODULES = cspark_portal_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
+    shutil.copy2(ROOT/'tests/frontend/pg_portal_probe.c',probe_dir/'lemo_portal_probe.c')
+    (probe_dir/'Makefile').write_text('MODULES = lemo_portal_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
     run(['make','-C',probe_dir,'PG_CONFIG='+str(install/'bin/pg_config')])
-    query('CREATE FUNCTION pg_catalog.cspark_portal_probe(text,boolean) RETURNS boolean AS '+literal(probe_dir/'cspark_portal_probe')+",'cspark_portal_probe' LANGUAGE C STRICT")
-    assert query("SELECT pg_catalog.cspark_portal_probe('SELECT SUM(amount) AS total FROM business.orders',false)")==[['t']]
+    query('CREATE FUNCTION pg_catalog.lemo_portal_probe(text,boolean) RETURNS boolean AS '+literal(probe_dir/'lemo_portal_probe')+",'lemo_portal_probe' LANGUAGE C STRICT")
+    assert query("SELECT pg_catalog.lemo_portal_probe('SELECT SUM(amount) AS total FROM business.orders',false)")==[['t']]
     probe=Client(sockets/'.s.PGSQL.55439');clients.append(probe)
-    _,errors,_,_=probe.query("SELECT pg_catalog.cspark_portal_probe('SELECT COUNT(*) FROM business.orders',true)")
+    _,errors,_,_=probe.query("SELECT pg_catalog.lemo_portal_probe('SELECT COUNT(*) FROM business.orders',true)")
     assert errors and errors[0]['C']=='0A000' and 'cannot enter PG Executor' in errors[0]['M'],errors
-    rows,errors,_,_=probe.query('SELECT pg_catalog.cspark_execution_stats()')
+    rows,errors,_,_=probe.query('SELECT pg_catalog.lemo_execution_stats()')
     assert not errors and 'executor_entries=1' in rows[0][0]
     probe.close();clients.remove(probe)
-    query('CREATE FUNCTION pg_catalog.cspark_parameter_probe(integer) RETURNS boolean AS '+literal(probe_dir/'cspark_portal_probe')+",'cspark_parameter_probe' LANGUAGE C STRICT")
+    query('CREATE FUNCTION pg_catalog.lemo_parameter_probe(integer) RETURNS boolean AS '+literal(probe_dir/'lemo_portal_probe')+",'lemo_parameter_probe' LANGUAGE C STRICT")
     for mode,state in ((0,'0A000'),(1,'42P02'),(2,'42804')):
-        failed('SELECT pg_catalog.cspark_parameter_probe('+str(mode)+')',state)
+        failed('SELECT pg_catalog.lemo_parameter_probe('+str(mode)+')',state)
         assert query('SELECT 1')==[['1']]
-    query('DROP FUNCTION pg_catalog.cspark_parameter_probe(integer)')
-    query('DROP FUNCTION pg_catalog.cspark_portal_probe(text,boolean)')
+    query('DROP FUNCTION pg_catalog.lemo_parameter_probe(integer)')
+    query('DROP FUNCTION pg_catalog.lemo_portal_probe(text,boolean)')
     assert query('SELECT SUM(amount) AS total FROM business.orders')==[[str(db.execute('SELECT SUM(amount) FROM read_parquet('+literal(file)+')').fetchone()[0])]]
     assert query('BEGIN READ ONLY; SELECT COUNT(*) FROM business.orders; SELECT COUNT(*) FROM business.orders; COMMIT')==[['1000'],['1000']]
     assert len(query('SELECT user_id,amount FROM business.orders'))==1000
     assert query('SELECT COUNT(*) AS n FROM business.orders')==[['1000']]
     assert query('SELECT user_id, SUM(amount) AS total FROM business.orders GROUP BY user_id HAVING COUNT(*)>0')
     assert len(query('SELECT l.user_id AS a,r.user_id AS b FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id'))==1000
-    assert query("SELECT pg_catalog.cspark_compile('SELECT SUM(amount) AS total FROM business.orders')")[0][0].startswith('CSPARK_NATIVE_QUERY ')
+    assert query("SELECT pg_catalog.lemo_compile('SELECT SUM(amount) AS total FROM business.orders')")[0][0].startswith('CSPARK_NATIVE_QUERY ')
     assert query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders')
     assert run([install/'bin/psql','-XAt','-h',sockets,'-p','55439','-d','postgres','-c','SELECT COUNT(*) FROM business.orders']).strip()=='1000'
     libraries=list((install/'lib').glob('libpq.dylib'))+list((install/'lib').glob('libpq.so'))
@@ -205,7 +205,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     rows,errors,_,kind=client.read_until(b's');assert not errors and rows==[['253']] and kind==b'C'
     client.socket.sendall(packet(b'S'));client.read_until(b'Z')
     # One Portal pulls bounded source batches once, across Execute suspension.
-    query('SET cspark.batch_rows=4; SET cspark.batch_bytes=2048')
+    query('SET lemo.query_result_batch_rows=4; SET lemo.query_result_batch_bytes=2048')
     parse=b'rows_plan\0SELECT id,amount,label,active,day FROM business.items\0'+struct.pack('!H',0)
     bind=b'rows_portal\0rows_plan\0'+struct.pack('!HHH',0,0,0)
     execute=lambda n:packet(b'E',b'rows_portal\0'+struct.pack('!I',n))
@@ -218,11 +218,11 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     client.socket.sendall(packet(b'S'));client.read_until(b'Z');empty_registry()
     # PG authentication and table privileges stay native. Failed privilege
     # checks must happen before remote context resolution or submission.
-    query("CREATE ROLE cspark_reader LOGIN PASSWORD 'reader-fixture-password'; GRANT USAGE ON SCHEMA business TO cspark_reader")
-    hba=frontend/'data/pg_hba.conf';hba.write_text('local all cspark_reader scram-sha-256\n'+hba.read_text());query('SELECT pg_reload_conf()')
+    query("CREATE ROLE lemo_reader LOGIN PASSWORD 'reader-fixture-password'; GRANT USAGE ON SCHEMA business TO lemo_reader")
+    hba=frontend/'data/pg_hba.conf';hba.write_text('local all lemo_reader scram-sha-256\n'+hba.read_text());query('SELECT pg_reload_conf()')
     pq.PQresultErrorField.argtypes=[ctypes.c_void_p,ctypes.c_int];pq.PQresultErrorField.restype=ctypes.c_char_p
     pq.PQerrorMessage.argtypes=[ctypes.c_void_p];pq.PQerrorMessage.restype=ctypes.c_char_p
-    role_dsn='host='+str(sockets)+' port=55439 dbname=postgres user=cspark_reader password='
+    role_dsn='host='+str(sockets)+' port=55439 dbname=postgres user=lemo_reader password='
     reader=pq.PQconnectdb((role_dsn+'wrong').encode());assert pq.PQstatus(reader)!=0;pq.PQfinish(reader)
     reader=pq.PQconnectdb((role_dsn+'reader-fixture-password').encode());assert pq.PQstatus(reader)==0,pq.PQerrorMessage(reader)
     try:
@@ -232,17 +232,17 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
             result=pq.PQexec(reader,sql)
             try:assert pq.PQresultStatus(result)==7 and pq.PQresultErrorField(result,ord('C'))==b'42501'
             finally:pq.PQclear(result)
-        query('GRANT SELECT ON business.orders TO cspark_reader')
+        query('GRANT SELECT ON business.orders TO lemo_reader')
         result=pq.PQexec(reader,b'SELECT COUNT(*) FROM business.orders')
         try:assert pq.PQresultStatus(result)==2 and pq.PQgetvalue(result,0,0)==b'1000'
         finally:pq.PQclear(result)
     finally:pq.PQfinish(reader)
     empty_registry()
     session_root=next((root/'master').glob('session-*'));before_dispatch=(root/'master'/'logs'/'scheduling.log').read_bytes()
-    explain=query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders');assert any('Cspark Portal' in row[0] for row in explain)
+    explain=query('EXPLAIN SELECT SUM(amount) AS total FROM business.orders');assert any('Lemo Portal' in row[0] for row in explain)
     empty_registry();assert (root/'master'/'logs'/'scheduling.log').read_bytes()==before_dispatch
     analyzed=query('EXPLAIN ANALYZE SELECT COUNT(*) FROM business.orders')
-    assert any('Cspark Portal' in row[0] for row in analyzed) and any('Actual Rows' in row[0] for row in analyzed)
+    assert any('Lemo Portal' in row[0] for row in analyzed) and any('Actual Rows' in row[0] for row in analyzed)
     query('BEGIN READ ONLY; DECLARE forward_cursor NO SCROLL CURSOR FOR SELECT id FROM business.items')
     assert len(query('FETCH FORWARD 2 FROM forward_cursor'))==2
     assert len(query('FETCH FORWARD ALL FROM forward_cursor'))==21
@@ -280,13 +280,13 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     deadline=time.monotonic()+3
     while ' running ' not in diagnostics():assert time.monotonic()<deadline;time.sleep(.01)
     worker_process.kill();worker_process.wait(timeout=3)
-    start([binary,'join-worker',endpoint,'127.0.0.1:0',root/'worker-replacement'],'worker');worker_process=children[-1]
+    start([binary,'worker',endpoint,'127.0.0.1:0',root/'worker-replacement'],'worker');worker_process=children[-1]
     rows,errors,_,_=client.read_until(b'Z');expected_mean=db.execute('SELECT AVG(amount) FROM orders').fetchone()[0]
     assert not errors and rows[0][0]=='1000' and math.isclose(float(rows[0][1]),expected_mean,rel_tol=1e-12),(rows,errors);empty_registry()
     # Disconnect and SIGKILL cover both proactive cleanup and lease fallback.
     def suspended():
         c=Client(sockets/'.s.PGSQL.55439');clients.append(c)
-        assert not c.query('SET cspark.batch_rows=4')[1]
+        assert not c.query('SET lemo.query_result_batch_rows=4')[1]
         parse=b'held\0SELECT id FROM business.items\0'+struct.pack('!H',0);bind=b'held_portal\0held\0'+struct.pack('!HHH',0,0,0)
         c.socket.sendall(packet(b'P',parse)+packet(b'B',bind)+packet(b'E',b'held_portal\0'+struct.pack('!I',2))+packet(b'H'))
         rows,errors,_,kind=c.read_until(b's');assert len(rows)==2 and not errors and kind==b's';assert 'CSPARK_QUERIES 1 1' in diagnostics();return c

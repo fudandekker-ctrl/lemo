@@ -1,32 +1,32 @@
-#include "cspark/catalyst/analysis/resolve_up_cast.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/resolve_up_cast.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/catalyst/trees/planning_callable.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/trees/planning_callable.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb.hpp>
 #include <duckdb/function/cast/cast_function_set.hpp>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using E = Expression::Ptr;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 template<class Error, class F> void rejects(F action, const std::string &message) {
     try { action(); } catch (const Error &e) { if (std::string(e.what()).find(message) != std::string::npos) return; throw; }
     throw std::runtime_error("missing expected rejection: " + message);
 }
-cspark::execution::PlanningBorrow<const LocalRelation> input() { return planning_node<LocalRelation>(LogicalPlan::Attributes{}); }
-cspark::execution::PlanningBorrow<const Project> project(E e, LogicalPlan::Ptr child = input()) {
+lemo::execution::PlanningBorrow<const LocalRelation> input() { return planning_node<LocalRelation>(LogicalPlan::Attributes{}); }
+lemo::execution::PlanningBorrow<const Project> project(E e, LogicalPlan::Ptr child = input()) {
     return planning_node<Project>(Project::ProjectList{planning_node<Alias>(std::move(e), "out")}, std::move(child));
 }
 E value(const LogicalPlan::Ptr &p) {
@@ -35,8 +35,8 @@ E value(const LogicalPlan::Ptr &p) {
 class Executor final : public RuleExecutor<LogicalPlan> {
     using Fields = PlanningFields<StoredBatches>;
     struct GCArgs { Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<Executor>;
-    static GCArgs prepare(PlanningOwnerAccess &access, cspark::execution::PlanningBorrow<const Rule<LogicalPlan>> rule) {
+    friend struct lemo::catalyst::NodeFactory<Executor>;
+    static GCArgs prepare(PlanningOwnerAccess &access, lemo::execution::PlanningBorrow<const Rule<LogicalPlan>> rule) {
         Batch batch{"Resolution component", fixed_point(10, true), {rule}};
         StoredBatches stored;
         stored.push_back(batch.store(access));
@@ -49,7 +49,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { RuleExecutor::Trace(visitor); fields_.Trace(visitor); }
 protected:
     std::vector<Batch> batches() const override {
-        auto access = cspark::execution::CurrentAccess::get();
+        auto access = lemo::execution::CurrentAccess::get();
         std::vector<Batch> result;
         for (const auto &stored : fields_.get<0>()) result.push_back(Batch::load(access, stored));
         return result;
@@ -57,11 +57,11 @@ protected:
 private:
     const Fields fields_;
 };
-class NativeState final : public cspark::execution::PlanningHeapObject {
-    using Fields = PlanningFields<QualifiedNative<cspark::NativePlanningConnection>, int, int>;
+class NativeState final : public lemo::execution::PlanningHeapObject {
+    using Fields = PlanningFields<QualifiedNative<lemo::NativePlanningConnection>, int, int>;
     struct GCArgs { Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<NativeState>;
-    static GCArgs prepare(PlanningOwnerAccess &, cspark::NativePlanningConnection connection) {
+    friend struct lemo::catalyst::NodeFactory<NativeState>;
+    static GCArgs prepare(PlanningOwnerAccess &, lemo::NativePlanningConnection connection) {
         return {Fields(std::make_tuple(qualify_native(std::move(connection)), 0, 0))};
     }
 public:
@@ -72,11 +72,11 @@ public:
     int bindings() const { return fields_.get<2>(); }
     std::optional<bool> qualify(const d::LogicalType &from, const d::LogicalType &to) const {
         ++fields_.get<1>();
-        cspark::CatalystExpressionCompiler compiler(*fields_.get<0>().get().get(), AttributeSeq({}));
+        lemo::CatalystExpressionCompiler compiler(*fields_.get<0>().get().get(), AttributeSeq({}));
         return compiler.qualify_up_cast(from, to);
     }
-    cspark::execution::PlanningBorrow<const Cast> bind(const cspark::execution::PlanningBorrow<const Cast> &cast, bool bad) const {
-        cspark::CatalystExpressionCompiler compiler(*fields_.get<0>().get().get(), AttributeSeq({}));
+    lemo::execution::PlanningBorrow<const Cast> bind(const lemo::execution::PlanningBorrow<const Cast> &cast, bool bad) const {
+        lemo::CatalystExpressionCompiler compiler(*fields_.get<0>().get().get(), AttributeSeq({}));
         if (bad) return compiler.bind_cast(planning_node<Cast>(planning_node<Literal>(d::Value::INTEGER(99)), cast->data_type()));
         ++fields_.get<2>();
         return compiler.bind_cast(cast);
@@ -86,13 +86,13 @@ private:
 };
 struct Fixture {
     d::DuckDB database{nullptr};
-    cspark::NativePlanningConnection lease = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    lemo::NativePlanningConnection lease = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
     d::Connection &connection = *lease.get();
-    cspark::CatalystExpressionCompiler compiler{connection, AttributeSeq({})};
-    cspark::execution::PlanningBorrow<const NativeState> state = planning_node<NativeState>(lease);
-    cspark::execution::PlanningBorrow<const UpCastResolution> resolution(bool loose = false, bool bad = false) {
-        auto access = cspark::execution::CurrentAccess::get();
-        using Captures = std::tuple<cspark::execution::PlanningBorrow<const NativeState>, bool>;
+    lemo::CatalystExpressionCompiler compiler{connection, AttributeSeq({})};
+    lemo::execution::PlanningBorrow<const NativeState> state = planning_node<NativeState>(lease);
+    lemo::execution::PlanningBorrow<const UpCastResolution> resolution(bool loose = false, bool bad = false) {
+        auto access = lemo::execution::CurrentAccess::get();
+        using Captures = std::tuple<lemo::execution::PlanningBorrow<const NativeState>, bool>;
         using Can = decltype(UpCastResolution::NativeBindings::can_up_cast);
         using Bind = decltype(UpCastResolution::NativeBindings::bind_cast);
         Captures captures{state, bad};
@@ -101,7 +101,7 @@ struct Fixture {
             return std::get<1>(values) ? std::optional<bool>(true) : std::get<0>(values)->qualify(from, to);
         });
         auto bind = Bind::make(access, captures, [](PlanningOwnerAccess &, const Captures &values,
-            const cspark::execution::PlanningBorrow<const Cast> &cast) -> cspark::execution::PlanningBorrow<const Cast> {
+            const lemo::execution::PlanningBorrow<const Cast> &cast) -> lemo::execution::PlanningBorrow<const Cast> {
             return std::get<0>(values)->bind(cast, std::get<1>(values));
         });
         return planning_node<UpCastResolution>(UpCastResolution::NativeBindings{can, bind}, loose);
@@ -190,8 +190,8 @@ void decimal_and_contracts() {
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
-        host.invoke([](cspark::execution::PlanningOwnerAccess &) {
+        lemo::execution::PlanningHeapHost host;
+        host.invoke([](lemo::execution::PlanningOwnerAccess &) {
             descriptors_and_traversal(); qualification_and_errors(); decimal_and_contracts();
         });
         host.close();

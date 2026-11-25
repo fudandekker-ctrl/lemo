@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/metadata_attribute.hpp"
+#include "lemo/catalyst/expressions/metadata_attribute.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 execution::PlanningBorrow<const AttributeReference> MetadataAttribute::create(std::string name, duckdb::LogicalType type, bool nullable) {
     auto annotations = metadata(name);
     auto access = execution::CurrentAccess::get();
@@ -55,4 +55,4 @@ AttributePtr MetadataColumnHelper::mark_as_allow_any_access() const {
     if (!qualified_access_only()) return attribute_;
     return attribute_->with_metadata(MetadataBuilder().with_metadata(attribute_->metadata()).remove(qualified_access_only_key).build());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

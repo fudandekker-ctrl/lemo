@@ -1,19 +1,19 @@
-#include "cspark/catalyst/optimizer/limit_push_down.hpp"
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/limit_push_down.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 #include <limits>
 
 // Fixed Spark 4.0.1 / 29434ea: Optimizer.scala800-893,
 // LimitPushdownSuite and EliminateSortsSuite483-492.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -141,7 +141,7 @@ protected:
     std::vector<RuleExecutor<LogicalPlan>::Batch>batches()const override{auto access=CurrentAccess::get();return {{"Limit pushdown",fixed_point(10),{make<LimitPushDown>(FieldRead<LimitPushDownOptionsStored>::read(access,fields_.get<0>())),make<ConstantFolding>(FieldRead<EvaluatorStored>::read(access,fields_.get<1>()))}}};}
 private:PlanningFields<LimitPushDownOptionsStored,EvaluatorStored>fields_;
 };
-class BindCount final:public cspark::execution::PlanningHeapObject {
+class BindCount final:public lemo::execution::PlanningHeapObject {
     struct GCArgs{std::tuple<size_t>fields;};friend struct NodeFactory<BindCount>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
 public:
@@ -150,20 +150,20 @@ public:
     void increment()const{++fields_.get<0>();}size_t value()const{return fields_.get<0>();}
 private:mutable PlanningFields<size_t>fields_;
 };
-void native_offset(cspark::NativePlanningConnection lease) {
+void native_offset(lemo::NativePlanningConnection lease) {
     auto connection=lease.get();Fixture f;auto binds=make<BindCount>();LimitPushDownOptions options;
-    using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,PlanningBorrow<const BindCount>>;
-    options.bind_add=closure<LimitPushDownOptions::AddBinder>(Captures{qualify_native(lease),binds},[](PlanningOwnerAccess &,const Captures &captures,const PlanningBorrow<const Add> &description){std::get<1>(captures)->increment();return cast<const Add>(cspark::bind_native_binary_arithmetic(*std::get<0>(captures).get().get(),description));});
+    using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,PlanningBorrow<const BindCount>>;
+    options.bind_add=closure<LimitPushDownOptions::AddBinder>(Captures{qualify_native(lease),binds},[](PlanningOwnerAccess &,const Captures &captures,const PlanningBorrow<const Add> &description){std::get<1>(captures)->increment();return cast<const Add>(lemo::bind_native_binary_arithmetic(*std::get<0>(captures).get().get(),description));});
     auto rule=make<LimitPushDown>(options); auto le = literal(1), oe = literal(2);
     auto original = make<LocalLimit>(le,make<Offset>(oe,f.left));
     auto result = as<Offset>(rule->apply(original)); auto local = as<LocalLimit>(result->child());
     auto sum = cast<const Add>(local->limit_expr());
     check(sum && sum->left() == le && sum->right() == oe && sum->binding_matches_input() && result->offset_expr() == oe && binds->value() == 1,
         "Offset rewrite binds actual Add, retains operand order/identity, does not fold result");
-    cspark::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
     check(compiler.evaluate_constant(sum).GetValue<int32_t>() == 3,"DuckDB alone computes offset sum");
-    using EvalCaptures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>>;
-    auto evaluator=closure<ConstantEvaluator>(EvalCaptures{qualify_native(lease)},[](PlanningOwnerAccess &,const EvalCaptures &captures,const Expr &e){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(e);});
+    using EvalCaptures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+    auto evaluator=closure<ConstantEvaluator>(EvalCaptures{qualify_native(lease)},[](PlanningOwnerAccess &,const EvalCaptures &captures,const Expr &e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(e);});
     auto batch=make<Batch>(options,evaluator);
     auto folded = as<Offset>(batch->execute(original));
     check(IntegerLiteral::unapply(*as<LocalLimit>(folded->child())->limit_expr()) == 3,"real batch folds bound Add via native evaluator");
@@ -179,8 +179,8 @@ void native_offset(cspark::NativePlanningConnection lease) {
 }
 }
 int main() {
-    try { duckdb::DuckDB database(nullptr);auto lease=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
-        cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){bounds_and_union();joins();aggregate_one();native_offset(lease);});
+    try { duckdb::DuckDB database(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+        lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){bounds_and_union();joins();aggregate_one();native_offset(lease);});
         std::cout << "LimitPushDown contracts and native Add passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

@@ -16,9 +16,9 @@
  */
 // C++ adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // Source: core/src/main/scala/org/apache/spark/SparkEnv.scala:236-251.
-#include "cspark/rdd/shuffle_services.hpp"
+#include "lemo/rdd/shuffle_services.hpp"
 #include <atomic>
-namespace cspark {
+namespace lemo {
 namespace { std::shared_ptr<SparkEnv> current_environment; }
 std::shared_ptr<SparkEnv> SparkEnv::get() {
     return std::atomic_load(&current_environment);
@@ -26,4 +26,4 @@ std::shared_ptr<SparkEnv> SparkEnv::get() {
 void SparkEnv::set(std::shared_ptr<SparkEnv> environment) {
     std::atomic_store(&current_environment, std::move(environment));
 }
-} // namespace cspark
+} // namespace lemo

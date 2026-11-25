@@ -1,6 +1,6 @@
-#include "cspark/native_planning/planning_native_snapshot.hpp"
-#include "cspark/native_planning/catalyst_normalize_floating.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_normalize_floating.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include <functional>
 #include <cstring>
 #include <cstdint>
@@ -27,7 +27,7 @@
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace c = catalyst;
 namespace d = duckdb;
 namespace {
@@ -227,4 +227,4 @@ Native restore_native_normalize_nan_and_zero(d::Connection &connection, const c:
     if (!definition) throw std::invalid_argument("NormalizeNaNAndZero requires a valid native definition provider");
     return definition->restore(connection);
 }
-} // namespace cspark
+} // namespace lemo

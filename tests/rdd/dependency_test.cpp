@@ -1,11 +1,11 @@
-#include "cspark/rdd/partition.hpp"
-#include "cspark/rdd/dependency.hpp"
+#include "lemo/rdd/partition.hpp"
+#include "lemo/rdd/dependency.hpp"
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
 namespace {
-using namespace cspark::rdd;
+using namespace lemo::rdd;
 void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
 class Slice final : public Partition {
 public:

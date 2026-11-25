@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // Native implementation of Java TimeUnit's public saturating conversion contract.
-#include "cspark/configuration/time_unit.hpp"
+#include "lemo/configuration/time_unit.hpp"
 #include <limits>
-namespace cspark::util {
+namespace lemo::util {
 const TimeUnit TimeUnit::NANOSECONDS(1), TimeUnit::MICROSECONDS(1000), TimeUnit::MILLISECONDS(1000000),
     TimeUnit::SECONDS(1000000000), TimeUnit::MINUTES(60000000000), TimeUnit::HOURS(3600000000000), TimeUnit::DAYS(86400000000000);
 int64_t TimeUnit::convert(int64_t value, TimeUnit source) const {

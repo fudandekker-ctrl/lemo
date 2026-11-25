@@ -1,9 +1,9 @@
 #include "physical_builder.hpp"
-#include "cspark/native_planning/hash_contract.hpp"
-#include "cspark/plan/physical_nodes.hpp"
+#include "lemo/native_planning/hash_contract.hpp"
+#include "lemo/plan/physical_nodes.hpp"
 #include <duckdb/main/database.hpp>
-#include "cspark/native_planning/fragment.hpp"
-#include "cspark/native_planning/state.hpp"
+#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/state.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -23,7 +23,7 @@
 #include <atomic>
 #include <limits>
 
-namespace cspark::native_physical {
+namespace lemo::native_physical {
 namespace d = duckdb;
 namespace p = physical;
 void require(bool condition, const std::string &message) {

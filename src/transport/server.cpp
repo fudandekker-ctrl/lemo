@@ -1,16 +1,17 @@
-#include "cspark/transport/rpc_trace.hpp"
-#include "cspark/common/query_trace.h"
-#include "cspark/common/async_log.hpp"
-#include "cspark/common/log_record.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/common/fingerprint.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/transport/rpc_trace.hpp"
+#include "lemo/common/query_trace.h"
+#include "lemo/common/async_log.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/common/fingerprint.hpp"
+#include "lemo/common/cancellation.hpp"
 #include "grpc_detail.hpp"
 #include "work_pool.hpp"
 #include <iostream>
 #include <sys/stat.h>
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 using namespace transport_detail;
 namespace {
@@ -522,4 +523,4 @@ void NetworkServer::start() { start_logging(); impl_->start(); }
 void NetworkServer::stop() { impl_->stop(); }
 void NetworkServer::join() { impl_->join(); }
 void NetworkServer::wait() { impl_->join(); }
-} // namespace cspark
+} // namespace lemo

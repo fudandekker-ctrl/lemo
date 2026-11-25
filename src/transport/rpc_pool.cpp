@@ -1,11 +1,13 @@
-#include "cspark/transport/rpc_trace.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/transport/rpc_trace.hpp"
 #include "grpc_detail.hpp"
-#include "cspark/transport/client.hpp"
+#include "lemo/transport/client.hpp"
 #include <array>
 #include <list>
 #include <unordered_map>
 
-namespace cspark::transport_detail {
+namespace lemo::transport_detail {
 namespace {
 struct Admission {
     std::mutex mutex;
@@ -32,13 +34,13 @@ struct Permit {
     }
 };
 size_t configured_capacity() {
-    const auto *text = std::getenv("CSPARK_RPC_CHANNEL_CACHE_CAPACITY");
+    const auto *text = lemo::get_environment("LEMO_RPC_CHANNEL_CACHE_CAPACITY");
     if (!text) return 128;
     size_t value = 0;
     const auto end = text + std::strlen(text);
     const auto parsed = std::from_chars(text, end, value);
     if (parsed.ec != std::errc{} || parsed.ptr != end || !value || value > 131072)
-        throw std::invalid_argument("CSPARK_RPC_CHANNEL_CACHE_CAPACITY must be 1..131072");
+        throw std::invalid_argument("LEMO_RPC_CHANNEL_CACHE_CAPACITY must be 1..131072");
     return value;
 }
 const std::array<const char *, 3> domains{{"/control", "/lifecycle", "/data"}};
@@ -195,9 +197,9 @@ void unary(const Endpoint &endpoint, int timeout_ms,
     cancelled();
     check_status(status, true);
 }
-} // namespace cspark::transport_detail
+} // namespace lemo::transport_detail
 
-namespace cspark {
+namespace lemo {
 void configure_rpc_channel_cache(size_t capacity) {
     if (!capacity || capacity > 131072) throw std::invalid_argument("RPC channel cache capacity must be 1..131072");
     const auto state = transport_detail::channel_cache();
@@ -230,4 +232,4 @@ std::shared_ptr<void> retain_rpc_peer(const Endpoint &endpoint) {
     }
     return owner;
 }
-} // namespace cspark
+} // namespace lemo

@@ -379,6 +379,9 @@ class Contracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             calls = []
+            (root / 'scripts').mkdir()
+            original = Path(build_cache.__file__).with_name('grpc-build-recipe.json')
+            (root / 'scripts/grpc-build-recipe.json').write_bytes(original.read_bytes())
             expected = {'compiler': 'fixed', 'compilers': {'CC': ['/cc'], 'CXX': ['/c++']}}
             def command(argv):
                 calls.append(argv)
@@ -399,6 +402,81 @@ class Contracts(unittest.TestCase):
                 with patch.object(build_cache, 'identity', return_value=dict(expected, compiler='changed')):
                     second = build_cache.grpc_package(root, root, 'Debug', 2, '', command, True)
                     self.assertNotEqual(first, second)
+
+    def test_grpc_identity_tracks_recipe_not_preparation_helpers(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            original = Path(build_cache.__file__).resolve().parents[1]
+            names = ['scripts/grpc-build-recipe.json', 'scripts/grpc-sources.json',
+                     'cmake/GrpcSource.cmake', 'scripts/bootstrap_grpc.py', 'scripts/build_cache.py']
+            for name in names:
+                target = root / name
+                target.parent.mkdir(exist_ok=True, parents=True)
+                shutil.copyfile(original / name, target)
+            before = build_cache.identity(root, 'Debug')
+            for name in ['scripts/bootstrap_grpc.py', 'scripts/build_cache.py']:
+                (root / name).write_text('changed download/cache handling')
+            with patch.dict(build_cache.os.environ, {'LEMO_DOWNLOADS_DIR': '/other/materials'}):
+                self.assertEqual(before, build_cache.identity(root, 'Debug'))
+            for name in names[:3]:
+                path = root / name
+                content = path.read_bytes()
+                path.write_bytes(content + b'\n')
+                self.assertNotEqual(before, build_cache.identity(root, 'Debug'))
+                path.write_bytes(content)
+
+    def test_known_legacy_grpc_recipe_is_read_only_and_still_checks_every_artifact(self):
+        import copy
+        root = Path(build_cache.__file__).resolve().parents[1]
+        expected = build_cache.identity(root, 'Debug')
+        recorded = copy.deepcopy(expected)
+        recorded['sources'].pop('scripts/grpc-build-recipe.json')
+        recorded['sources'].update({
+            'scripts/bootstrap_grpc.py': 'adce363f132003b34d449203cad251a9a27d5e66435cf26028f69dd679095a70',
+            'scripts/build_cache.py': '347ca523534ddf6df6e8438ffae27a4b651f12915ecf07247568d53b13b9ec6c'})
+        self.assertTrue(build_cache.matching_identity(recorded, expected))
+        with tempfile.TemporaryDirectory() as temp:
+            prefix = Path(temp) / '.deps/test-runner/grpc-builds/legacy/install'
+            prefix.mkdir(parents=True)
+            artifact = prefix / 'lib.a'
+            artifact.write_bytes(b'fixed binary')
+            receipt = prefix / 'cspark-build-receipt.json'
+            receipt.write_text(json.dumps({'identity': recorded, 'files': {'lib.a': build_cache.sha(artifact)}}))
+            receipt_bytes = receipt.read_bytes()
+            with patch.object(build_cache, 'identity', return_value=expected):
+                self.assertEqual(dependency_reuse.grpc_install(root, [Path(temp)], 'Debug'), prefix.resolve())
+                self.assertEqual(dependency_reuse.grpc_install(root, [], 'Debug', prefix), prefix.resolve())
+                artifact.write_bytes(b'corrupt binary')
+                with self.assertRaises(build_cache.BuildCacheError):
+                    dependency_reuse.grpc_install(root, [], 'Debug', prefix)
+            self.assertEqual(receipt.read_bytes(), receipt_bytes)
+        for field in ['scripts/grpc-sources.json', 'cmake/GrpcSource.cmake', 'scripts/grpc-build-recipe.json']:
+            changed = copy.deepcopy(expected)
+            changed['sources'][field] = 'changed'
+            self.assertFalse(build_cache.matching_identity(recorded, changed))
+        unknown = copy.deepcopy(recorded)
+        unknown['sources']['scripts/bootstrap_grpc.py'] = 'unknown'
+        self.assertFalse(build_cache.matching_identity(unknown, expected))
+        for field in ['build_type', 'compilers', 'environment', 'sdk', 'cmake', 'system']:
+            changed = copy.deepcopy(expected)
+            changed[field] = 'different'
+            self.assertFalse(build_cache.matching_identity(recorded, changed))
+
+    def test_grpc_recipe_preserves_preexisting_build_contract(self):
+        root = Path(build_cache.__file__).resolve().parents[1]
+        recipe = json.loads((root / 'scripts/grpc-build-recipe.json').read_text())
+        self.assertEqual(build_cache.sha(root / 'scripts/grpc-build-recipe.json'),
+                         build_cache.LEGACY_GRPC_RECIPE_SHA256)
+        self.assertEqual(recipe['project'].format_map({'root': '/project'}),
+                         'cmake_minimum_required(VERSION 3.20)\nproject(lemo_grpc LANGUAGES C CXX)\n'
+                         'set(CMAKE_CXX_STANDARD 17)\nset(CMAKE_POSITION_INDEPENDENT_CODE ON)\n'
+                         'set(LEMO_GRPC_INSTALL ON)\ninclude("/project/cmake/GrpcSource.cmake")\n')
+        self.assertEqual(recipe['configure'], ['cmake', '-S', '{project}', '-B', '{build}', '-G', 'Ninja',
+                         '-DCMAKE_BUILD_TYPE={build_type}', '-DCMAKE_INSTALL_PREFIX={prefix}',
+                         '-DCSPARK_GRPC_SOURCE={source}', '-DCMAKE_C_COMPILER={cc}', '-DCMAKE_CXX_COMPILER={cxx}',
+                         '-DCMAKE_C_COMPILER_LAUNCHER={launcher}', '-DCMAKE_CXX_COMPILER_LAUNCHER={launcher}'])
+        self.assertEqual(recipe['build'], ['cmake', '--build', '{build}', '-j', '{jobs}', '--target', 'install'])
 
     def test_build_identity_separates_flags_and_build_type(self):
         with patch.object(build_cache.platform, 'platform', return_value='test-system'), \
@@ -461,8 +539,8 @@ class Contracts(unittest.TestCase):
             self.assertTrue(all(command == normalized[0] for command in normalized))
             self.assertEqual([c[-1] for c in commands], ['--list', '--prepare-only'])
             self.assertEqual(commands[1][commands[1].index('--duckdb-dependency-cache') + 1], '/shared')
-            self.assertIn('cspark_pg', commands[1])
-            self.assertIn('cspark', commands[1])
+            self.assertIn('lemo_pg', commands[1])
+            self.assertIn('lemo', commands[1])
         with patch.object(prepare_dev.sys, 'argv', ['prepare_dev.py']), \
                 patch.object(prepare_dev, 'default_jobs', return_value=(2, 2)), \
                 patch.object(prepare_dev.subprocess, 'run', return_value=SimpleNamespace(returncode=2)) as run:

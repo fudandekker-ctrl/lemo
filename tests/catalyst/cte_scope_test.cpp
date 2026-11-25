@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/cte_scope.hpp"
-#include "cspark/catalyst/analysis/resolver/resolves_operator_children.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/analysis/resolver/cte_scope.hpp"
+#include "lemo/catalyst/analysis/resolver/resolves_operator_children.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-template<class Closure,class... Args> auto make_closure(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return Closure::make(access,std::forward<Args>(args)...);}
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class Closure,class... Args> auto make_closure(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return Closure::make(access,std::forward<Args>(args)...);}
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool v,const char *m) { if (!v) throw std::runtime_error(m); }
 auto definition() { return make_node<CTERelationDef>(make_node<OneRowRelation>()); }
 void maps() {
@@ -86,6 +86,6 @@ void children() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){maps();scopes();children();});std::cout<<"CTE scope contracts passed\n";return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){maps();scopes();children();});std::cout<<"CTE scope contracts passed\n";return 0; }
     catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
 }

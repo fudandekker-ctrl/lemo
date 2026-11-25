@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_up_cast.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_up_cast.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr ResolveUpCast::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ResolveUpCast plan");
     const auto has_upcast = [](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::UP_CAST); };
@@ -30,4 +30,4 @@ LogicalPlan::Ptr ResolveUpCast::apply(const Ptr &plan) const {
         });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

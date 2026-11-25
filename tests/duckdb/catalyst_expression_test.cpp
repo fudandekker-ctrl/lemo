@@ -1,29 +1,29 @@
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 #include <core_functions/scalar/generic_functions.hpp>
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
-#include "cspark/duckdb/expression_definition.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include "../planning_fixture.hpp"
 
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
-using cspark::CatalystExpressionCompiler;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::CatalystExpressionCompiler;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &text) {
     try { action(); } catch (const std::exception &error) { if (std::string(error.what()).find(text) != std::string::npos) return; throw; }
@@ -61,11 +61,11 @@ void core_builtin_least_export() {
         });
         const bool all_null = values[0].IsNull() && values[1].IsNull();
         auto expected = all_null ? null_integer : d::Value::INTEGER(3);
-        check(d::Value::NotDistinctFrom(cspark::evaluate_native_constant(connection, *native), expected),
+        check(d::Value::NotDistinctFrom(lemo::evaluate_native_constant(connection, *native), expected),
             "fixed Least builtin executes native INTEGER/null/variadic cases");
-        auto snapshot = cspark::snapshot_native_expression(connection, *native);
-        native = cspark::restore_native_expression(connection, snapshot);
-        check(d::Value::NotDistinctFrom(cspark::evaluate_native_constant(connection, *native), expected),
+        auto snapshot = lemo::snapshot_native_expression(connection, *native);
+        native = lemo::restore_native_expression(connection, snapshot);
+        check(d::Value::NotDistinctFrom(lemo::evaluate_native_constant(connection, *native), expected),
             "fixed Least builtin survives native definition restoration");
     }
 }
@@ -79,7 +79,7 @@ void native_compilation() {
     auto expression = planning_node<c::Alias>(planning_node<c::IsNotNull>(b), "output");
     auto native = compiler.compile(expression);
     check(native->GetReturnType() == d::LogicalType::BOOLEAN && native->GetAlias().GetIdentifierName() == "output", "native output type/name retained");
-    check(!cspark::native_expression_properties(*native).foldable, "native input dependency retained");
+    check(!lemo::native_expression_properties(*native).foldable, "native input dependency retained");
     rejects([&] { compiler.evaluate_constant(expression); }, "deterministic constant");
     d::DataChunk chunk;
     chunk.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::BOOLEAN, d::LogicalType::VARCHAR});
@@ -117,16 +117,16 @@ void native_compilation() {
     // Inject a native-only CAST fixture to probe engine short-circuit behavior;
     // formal Catalyst Cast binding is covered separately by catalyst_cast.
     auto &coalesce_children = coalesce->Cast<d::BoundOperatorExpression>().GetChildrenMutable();
-    coalesce_children[1] = cspark::bind_native_cast(connection, d::make_uniq<d::BoundConstantExpression>(d::Value("bad")), d::LogicalType::INTEGER);
-    check(cspark::evaluate_native_constant(connection, *coalesce).GetValue<int>() == 42, "unselected failing native branch is not evaluated");
+    coalesce_children[1] = lemo::bind_native_cast(connection, d::make_uniq<d::BoundConstantExpression>(d::Value("bad")), d::LogicalType::INTEGER);
+    check(lemo::evaluate_native_constant(connection, *coalesce).GetValue<int>() == 42, "unselected failing native branch is not evaluated");
     coalesce_children[0] = d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::INTEGER));
-    rejects([&] { cspark::evaluate_native_constant(connection, *coalesce); }, "Could not convert");
+    rejects([&] { lemo::evaluate_native_constant(connection, *coalesce); }, "Could not convert");
     auto integer_input = planning_node<c::AttributeReference>("i", d::LogicalType::INTEGER);
     auto text_input = planning_node<c::AttributeReference>("s", d::LogicalType::VARCHAR);
     CatalystExpressionCompiler row_compiler(connection, c::AttributeSeq({integer_input, text_input}));
     auto row_choose = row_compiler.compile(planning_node<c::Coalesce>(c::Expression::Children{integer_input, typed_null}));
     row_choose->Cast<d::BoundOperatorExpression>().GetChildrenMutable()[1] =
-        cspark::bind_native_cast(connection, row_compiler.compile(text_input), d::LogicalType::INTEGER);
+        lemo::bind_native_cast(connection, row_compiler.compile(text_input), d::LogicalType::INTEGER);
     d::DataChunk rows;
     rows.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::INTEGER, d::LogicalType::VARCHAR});
     rows.SetChildCardinality(4);
@@ -218,13 +218,13 @@ void native_conditionals() {
         {first, planning_node<c::Literal>(d::Value(d::LogicalType::INTEGER))}, {second, two}}, zero));
     execute(*null_result, {d::Value(d::LogicalType::INTEGER), d::Value(d::LogicalType::INTEGER), d::Value::INTEGER(2), d::Value::INTEGER(0), d::Value::INTEGER(2), d::Value::INTEGER(0)});
     // Native-only CAST probes; formal Cast has its dedicated binding/execution suite.
-    native->Cast<d::BoundCaseExpression>().CaseChecksMutable()[1].then_expr = cspark::bind_native_cast(connection, compiler.compile(text), d::LogicalType::INTEGER);
+    native->Cast<d::BoundCaseExpression>().CaseChecksMutable()[1].then_expr = lemo::bind_native_cast(connection, compiler.compile(text), d::LogicalType::INTEGER);
     const std::vector<d::Value> cast_expected{d::Value::INTEGER(1), d::Value::INTEGER(1), d::Value::INTEGER(9), d::Value::INTEGER(0), d::Value::INTEGER(11), d::Value::INTEGER(0)};
     execute(*native, cast_expected);
     rows.data[2].SetValue(2, d::Value("bad"));
     rejects([&] { execute(*native, cast_expected); }, "Could not convert");
     auto conditions_native = compiler.compile(tree);
-    conditions_native->Cast<d::BoundCaseExpression>().CaseChecksMutable()[1].when_expr = cspark::bind_native_cast(connection, compiler.compile(text), d::LogicalType::BOOLEAN);
+    conditions_native->Cast<d::BoundCaseExpression>().CaseChecksMutable()[1].when_expr = lemo::bind_native_cast(connection, compiler.compile(text), d::LogicalType::BOOLEAN);
     for (size_t i = 2; i < 6; ++i) rows.data[2].SetValue(i, d::Value(i == 2 || i == 4 ? "true" : "false"));
     execute(*conditions_native, {d::Value::INTEGER(1), d::Value::INTEGER(1), d::Value::INTEGER(2), d::Value::INTEGER(0), d::Value::INTEGER(2), d::Value::INTEGER(0)});
     rows.data[0].SetValue(0, d::Value::BOOLEAN(false));
@@ -437,7 +437,7 @@ void native_order_descriptions() {
             d::vector<d::unique_ptr<d::Expression>> arguments;
             arguments.push_back(bound.expression->Copy());
             arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(modifier)));
-            auto native_key = cspark::bind_native_scalar(connection,"main","create_sort_key",std::move(arguments));
+            auto native_key = lemo::bind_native_scalar(connection,"main","create_sort_key",std::move(arguments));
             auto fixture = connection.Query("SELECT create_sort_key(lower(s), '"+modifier+"') FROM (VALUES ('B'),('a'),(NULL::VARCHAR),('A')) t(s)");
             check(!fixture->HasError(), "native ordered-key fixture");
             auto expected = fixture->Fetch();
@@ -456,8 +456,8 @@ void native_order_descriptions() {
             sort_arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::LIST(native_key->GetReturnType(),std::move(encoded))));
             sort_arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("ASC")));
             sort_arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("NULLS FIRST")));
-            auto sort_encoded = cspark::bind_native_scalar(connection,"main","list_sort",std::move(sort_arguments));
-            auto sorted_keys = cspark::evaluate_native_constant(connection,*sort_encoded);
+            auto sort_encoded = lemo::bind_native_scalar(connection,"main","list_sort",std::move(sort_arguments));
+            auto sorted_keys = lemo::evaluate_native_constant(connection,*sort_encoded);
             auto sorted_fixture = connection.Query("SELECT list(create_sort_key(lower(s), '"+modifier+"') ORDER BY s COLLATE nocase "+modifier+") FROM (VALUES ('B'),('a'),(NULL::VARCHAR),('A')) t(s)");
             check(!sorted_fixture->HasError(), "native ORDER BY collation fixture");
             auto ordered_expected = sorted_fixture->Fetch();
@@ -474,11 +474,11 @@ void native_order_descriptions() {
     rejects([&] { compiler.compile(planning_node<c::SortOrder>(key,c::SortDirection::ascending())); }, "resolved expression");
 }
 
-void native_collection_boundary(cspark::execution::PlanningHeapHost &host) {
+void native_collection_boundary(lemo::execution::PlanningHeapHost &host) {
     d::DuckDB database(nullptr);
     d::Connection connection(database);
-    cspark::execution::PlanningRoot<const c::SortOrder> order_root;
-    cspark::execution::PlanningRoot<const c::Coalesce> constant_root;
+    lemo::execution::PlanningRoot<const c::SortOrder> order_root;
+    lemo::execution::PlanningRoot<const c::Coalesce> constant_root;
     host.invoke([&](Access &access) {
         auto input=planning_node<c::AttributeReference>("retained",d::LogicalType::VARCHAR_COLLATION("nocase"));
         CatalystExpressionCompiler compiler(connection,c::AttributeSeq({input}));
@@ -507,6 +507,6 @@ void native_collection_boundary(cspark::execution::PlanningHeapHost &host) {
 
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host; host.invoke([](Access &) { core_builtin_least_export(); native_compilation(); native_conditionals(); native_struct_fields(); native_array_struct_fields(); native_map_values(); native_order_descriptions(); }); native_collection_boundary(host); host.close(); std::cout << "Catalyst/native expression adapter passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host; host.invoke([](Access &) { core_builtin_least_export(); native_compilation(); native_conditionals(); native_struct_fields(); native_array_struct_fields(); native_map_values(); native_order_descriptions(); }); native_collection_boundary(host); host.close(); std::cout << "Catalyst/native expression adapter passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -1,17 +1,17 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/analysis/conditional_type_coercion.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/native_planning/catalyst_type_coercion.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/analysis/conditional_type_coercion.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/native_planning/catalyst_type_coercion.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
 #include <duckdb/planner/expression_binder.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb.hpp>
@@ -19,9 +19,9 @@
 #include <duckdb/execution/expression_executor.hpp>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 using E = Expression::Ptr;
 using P = LogicalPlan::Ptr;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -43,7 +43,7 @@ bool same(const d::Value &a, const d::Value &b) { return a.type() == b.type() &&
 class Batch final : public RuleExecutor<LogicalPlan> {
     using Rules=std::vector<RuleExecutor<LogicalPlan>::Batch::RulePtr>;
     using Stored=FieldCodec<Rules>::Stored;
-    struct GCArgs{std::tuple<Stored> fields;};friend struct cspark::catalyst::NodeFactory<Batch>;
+    struct GCArgs{std::tuple<Stored> fields;};friend struct lemo::catalyst::NodeFactory<Batch>;
     static GCArgs prepare(PlanningOwnerAccess &access,CombinedTypeCoercionRule::Rules rules){return {{FieldCodec<Rules>::store(access,Rules(rules.begin(),rules.end()))}};}
 public:
     Batch(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor(access),fields_(std::move(args.fields)){}
@@ -54,9 +54,9 @@ protected:
 private:PlanningFields<Stored> fields_;
 };
 void source_sequence_and_native_results() {
-    d::DuckDB database(nullptr);auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto bindings = cspark::native_conditional_type_coercion_bindings(access,owner);
+    d::DuckDB database(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto bindings = lemo::native_conditional_type_coercion_bindings(access,owner);
     auto if_helper = planning_node<IfTypeCoercion>(bindings);
     auto case_helper = planning_node<CaseWhenTypeCoercion>(bindings);
     auto if_rule = planning_node<IfCoercion>(if_helper, true);
@@ -87,7 +87,7 @@ void source_sequence_and_native_results() {
     auto no_match = planning_node<CaseWhen>(CaseWhen::Branches{{boolean(false), integer(1)}, {boolean(false), real(2.5)}});
     check(compiler.evaluate_constant(value(case_rule->apply(project(no_match)))).IsNull(), "absent ELSE returns typed NULL only at execution");
     auto small = planning_node<AttributeReference>("small", d::LogicalType::SMALLINT);
-    cspark::CatalystExpressionCompiler column_compiler(connection, AttributeSeq({small}));
+    lemo::CatalystExpressionCompiler column_compiler(connection, AttributeSeq({small}));
     for (int n : {1, 100000}) {
         auto inferred = if_helper->apply(planning_node<If>(boolean(true), integer(n), small));
         auto expected = oracle(connection, "SELECT CASE WHEN TRUE THEN " + std::to_string(n) + " ELSE s END FROM (VALUES (2::SMALLINT)) t(s)");
@@ -114,10 +114,10 @@ void source_sequence_and_native_results() {
     auto analyzed = project(original); analyzed->set_analyzed(); check(if_rule->apply(analyzed) == analyzed, "analyzed subtree skipped");
 }
 void branch_errors_and_batches() {
-    d::DuckDB database(nullptr);auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
+    d::DuckDB database(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
     auto p = planning_node<AttributeReference>("p", d::LogicalType::BOOLEAN);
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({p}));
-    auto bindings = cspark::native_conditional_type_coercion_bindings(access,owner);
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({p}));
+    auto bindings = lemo::native_conditional_type_coercion_bindings(access,owner);
     auto if_helper = planning_node<IfTypeCoercion>(bindings);
     auto case_helper = planning_node<CaseWhenTypeCoercion>(bindings);
     auto bad = compiler.bind_cast(planning_node<Cast>(lit(d::Value("bad")), d::LogicalType::INTEGER));
@@ -137,7 +137,7 @@ void branch_errors_and_batches() {
 }
 // Metadata only: no C++ evaluator. This node has no qualified native probe.
 class UnknownIntegralBinding final : public LeafExpression {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct cspark::catalyst::NodeFactory<UnknownIntegralBinding>;
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct lemo::catalyst::NodeFactory<UnknownIntegralBinding>;
     static GCArgs prepare(PlanningOwnerAccess &access){return {capture_origin(),prepare_children(access,{})};}
 public:
     UnknownIntegralBinding(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafExpression(access,std::move(args.origin),std::move(args.children)){}
@@ -153,10 +153,10 @@ protected:
     Ptr copy_with_children(Children) const override { return planning_node<UnknownIntegralBinding>(); }
 };
 void literal_probe_boundaries() {
-    d::DuckDB database(nullptr);auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
+    d::DuckDB database(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
     auto small = planning_node<AttributeReference>("s", d::LogicalType::SMALLINT);
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({small}));
-    auto bindings = cspark::native_conditional_type_coercion_bindings(access,owner);
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({small}));
+    auto bindings = lemo::native_conditional_type_coercion_bindings(access,owner);
     auto helper=planning_node<IfTypeCoercion>(bindings);
     auto identity_cast = compiler.bind_cast(planning_node<Cast>(integer(1), d::LogicalType::INTEGER));
     check(identity_cast->native_binding()->identity, "fixture has type-only cast identity");
@@ -165,8 +165,8 @@ void literal_probe_boundaries() {
     auto positive = planning_node<UnaryPositive>(integer(1));
     auto positive_result = helper->apply(planning_node<If>(boolean(true), positive, small));
     check(positive_result->data_type() == d::LogicalType::SMALLINT, "UnaryPositive delegates literal binding to its replacement");
-    auto function = cspark::bind_native_scalar_function(connection, "main", "cast_to_type", {AnnotatedType(d::LogicalType::INTEGER), AnnotatedType(d::LogicalType::INTEGER)});
-    auto definition = cspark::restore_native_scalar_function(connection, *function);
+    auto function = lemo::bind_native_scalar_function(connection, "main", "cast_to_type", {AnnotatedType(d::LogicalType::INTEGER), AnnotatedType(d::LogicalType::INTEGER)});
+    auto definition = lemo::restore_native_scalar_function(connection, *function);
     check(dynamic_cast<const d::BoundReferenceExpression *>(definition.get()) && dynamic_cast<const d::BoundReferenceExpression *>(definition.get())->Index() == 0, "native fixture returns root argument slot");
     auto call = planning_node<ApplyFunctionExpression>(function, Expression::Children{integer(1), integer(0)});
     auto actual_operand = compiler.compile(call);
@@ -183,9 +183,9 @@ void literal_probe_boundaries() {
     rejects([&] { helper->apply(planning_node<If>(boolean(true), planning_node<UnknownIntegralBinding>(), small)); }, "literal-sensitive binding probe");
 }
 void qualification_and_service_contracts() {
-    d::DuckDB database(nullptr);auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto bindings = cspark::native_conditional_type_coercion_bindings(access,owner);
+    d::DuckDB database(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto bindings = lemo::native_conditional_type_coercion_bindings(access,owner);
     auto if_helper = planning_node<IfTypeCoercion>(bindings);
     auto case_helper = planning_node<CaseWhenTypeCoercion>(bindings);
     auto incompatible = planning_node<If>(boolean(true), lit(oracle(connection, "SELECT DATE '2021-01-01'")), integer(1));
@@ -204,7 +204,7 @@ void qualification_and_service_contracts() {
     failed.wider_common = decltype(failed.wider_common)::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expression::Children &,bool)->std::optional<AnnotatedType>{throw std::runtime_error("conditional native failure");});
     rejects([&] { planning_node<CaseWhenTypeCoercion>(failed)->apply(planning_node<CaseWhen>(CaseWhen::Branches{{boolean(true), integer(1)}}, real(2))); }, "conditional native failure");
     auto wrong = bindings;
-    wrong.cast = decltype(wrong.cast)::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &value,E e,d::LogicalType t)->PlanningBorrow<const Cast>{cspark::CatalystExpressionCompiler compiler(*value.get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(std::move(e),std::move(t),CastMode::Try));});
+    wrong.cast = decltype(wrong.cast)::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &value,E e,d::LogicalType t)->PlanningBorrow<const Cast>{lemo::CatalystExpressionCompiler compiler(*value.get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(std::move(e),std::move(t),CastMode::Try));});
     rejects([&] { planning_node<IfTypeCoercion>(wrong)->apply(node); }, "incompatible");
     auto transform = planning_node<IfCoercion>(if_helper)->transform(); check((*transform(node))->children()[0] == node->predicate(), "captured helper outlives temporary rule");
     rejects([&] { (void)RuleIdCollection().get_rule_id(planning_node<IfCoercion>(if_helper)->rule_name()); }, "not registered");
@@ -218,21 +218,21 @@ void qualification_and_service_contracts() {
     check(planning_node<IfTypeCoercion>()->apply(same_shape) == same_shape, "sameType ignores nullability and metadata without querying a common type");
 }
 void producer_lifetime(){
-    cspark::execution::PlanningHeapHost host;
-    cspark::execution::PlanningRoot<const Expression> description;
+    lemo::execution::PlanningHeapHost host;
+    lemo::execution::PlanningRoot<const Expression> description;
     std::weak_ptr<d::Connection> producer;
     {
         d::DuckDB old(nullptr);
         host.invoke([&](PlanningOwnerAccess &access){
-            auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(old));producer=owner.get();
-            auto bindings=cspark::native_conditional_type_coercion_bindings(access,owner);
+            auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(old));producer=owner.get();
+            auto bindings=lemo::native_conditional_type_coercion_bindings(access,owner);
             auto rule=planning_node<IfCoercion>(planning_node<IfTypeCoercion>(bindings),true);
             description=access.export_root(value(rule->apply(project(planning_node<If>(boolean(true),integer(1),real(2))))));
         });
         host.collect();
         check(producer.expired(),"conditional native description releases its producer Connection after owner-frame collection");
     }
-    host.invoke([&](PlanningOwnerAccess &access){d::DuckDB database(nullptr);d::Connection connection(database);cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
+    host.invoke([&](PlanningOwnerAccess &access){d::DuckDB database(nullptr);d::Connection connection(database);lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
         check(same(compiler.evaluate_constant(access.borrow(description)),oracle(connection,"SELECT 1::DOUBLE")),"only the native descriptor crosses producer lifetime");
     });
     description.reset();host.collect();host.close();
@@ -240,6 +240,6 @@ void producer_lifetime(){
 
 }
 int main() {
-    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{source_sequence_and_native_results();branch_errors_and_batches();literal_probe_boundaries();qualification_and_service_contracts();});producer_lifetime(); std::cout << "conditional coercion source contracts passed\n"; return 0; }
+    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{source_sequence_and_native_results();branch_errors_and_batches();literal_probe_boundaries();qualification_and_service_contracts();});producer_lifetime(); std::cout << "conditional coercion source contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

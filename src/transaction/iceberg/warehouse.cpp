@@ -1,6 +1,7 @@
+#include "lemo/common/environment.hpp"
 #include "warehouse.hpp"
-#include "cspark/catalog/metadata_client.hpp"
-#include "cspark/storage/hdfs_writer.hpp"
+#include "lemo/catalog/metadata_client.hpp"
+#include "lemo/storage/hdfs_writer.hpp"
 #include "../../common/durable_metadata.hpp"
 #include <google/protobuf/struct.pb.h>
 #include <google/protobuf/util/json_util.h>
@@ -16,11 +17,11 @@
 #include <fstream>
 extern char **environ;
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 namespace fs = std::filesystem;
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw MetadataError(MetadataErrorCode::IO, message); }
-std::string env(const char *name) { const auto value = std::getenv(name); return value ? value : ""; }
+std::string env(const char *name) { const auto value = lemo::get_environment(name); return value ? value : ""; }
 bool namespace_token(std::string_view token) {
     return token.size() == 64 && token.find_first_not_of("0123456789abcdef") == token.npos;
 }
@@ -30,7 +31,7 @@ std::string inode_alias(const std::string &uri, std::string_view inode) {
 }
 }
 Warehouse::Warehouse(const fs::path &root, bool existing_catalog) : root_(root) {
-    const auto configured = env("CSPARK_METADATA_WAREHOUSE");
+    const auto configured = env("LEMO_METADATA_WAREHOUSE_URI");
     const auto record = root_ / "warehouse.txt";
     if (fs::exists(record)) {
         std::ifstream in(record);
@@ -45,15 +46,15 @@ Warehouse::Warehouse(const fs::path &root, bool existing_catalog) : root_(root) 
     if (location_.rfind("hdfs://", 0) == 0) {
         validate_hdfs_uri(location_);
         require(location_.back() != '/', "warehouse URI must not end in slash");
-        authority_ = env("CSPARK_HDFS_AUTHORITY");
-        user_ = env("CSPARK_HDFS_USER");
+        authority_ = env("LEMO_STORAGE_HDFS_AUTHORITY");
+        user_ = env("LEMO_STORAGE_HDFS_USER");
         const auto slash = location_.find('/', 7);
         require(location_.substr(7, slash - 7) == authority_, "warehouse authority mismatch");
         if (hdfs_backend_uses_webhdfs()) {
-            hdfs_ = std::make_unique<WebHdfsReader>(env("CSPARK_HDFS_ENDPOINT"), authority_, user_);
+            hdfs_ = std::make_unique<WebHdfsReader>(env("LEMO_STORAGE_HDFS_WEB_ENDPOINT"), authority_, user_);
         } else {
             require(native_hdfs_writer_available(), "native HDFS warehouse writer was not built");
-            rpc_endpoint_ = env("CSPARK_HDFS_RPC_ENDPOINT");
+            rpc_endpoint_ = env("LEMO_STORAGE_HDFS_RPC_ENDPOINT");
             hadoop_conf_ = env("HADOOP_CONF_DIR");
             native_hdfs_ = native_hdfs_backend(rpc_endpoint_, authority_, user_, HdfsNativeScope::Warehouse);
         }
@@ -69,9 +70,9 @@ std::shared_ptr<Warehouse> Warehouse::independent_reader(bool maintenance_cache)
     result->cache_directory_=maintenance_cache?"maintenance-cache":cache_directory_;
     if(!maintenance_cache)result->cache_locks_=cache_locks_;
     if (maintenance_cache && remote()) {
-        result->lease_client_ = env("CSPARK_METADATA_HDFS_LEASE_CLIENT");
+        result->lease_client_ = env("LEMO_METADATA_HDFS_LEASE_CLIENT_PATH");
         if (!result->lease_client_.empty()) {
-            result->lease_rpc_ = env("CSPARK_HDFS_RPC_ENDPOINT");
+            result->lease_rpc_ = env("LEMO_STORAGE_HDFS_RPC_ENDPOINT");
             require(fs::path(result->lease_client_).is_absolute() && fs::is_regular_file(result->lease_client_),
                     "HDFS lease recovery requires an absolute Hadoop hdfs executable");
             require(!result->lease_rpc_.empty() && result->lease_rpc_.find(':') != std::string::npos &&

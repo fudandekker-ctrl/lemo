@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/eliminate_window_partitions.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/eliminate_window_partitions.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+namespace lemo::catalyst {
 namespace {
 bool has_foldable(const Expression::Children &expressions) {
     return std::any_of(expressions.begin(), expressions.end(), [](const Expression::Ptr &e) { return e->foldable(); });
@@ -58,4 +58,4 @@ LogicalPlan::Ptr EliminateWindowPartitions::apply(const Ptr &plan) const {
                                         window->child(), window->hint()); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

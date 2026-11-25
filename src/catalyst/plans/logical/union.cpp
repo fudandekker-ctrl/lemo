@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <limits>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 // StructType.unionLikeMerge's annotation half. Native computational types
 // must already be aligned. Field names/metadata come from the left by position;
@@ -228,4 +228,4 @@ std::string Union::code_arguments() const {
     return result+"},"+(by_name()?"true":"false")+','+(allow_missing_col()?"true":"false");
 }
 AnyTreeNode::JsonFields Union::json_fields() const {return {{"byName",by_name()?"true":"false"},{"allowMissingCol",allow_missing_col()?"true":"false"}};}
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

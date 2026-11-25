@@ -15,25 +15,25 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/pullup_correlated_predicates.hpp"
-#include "cspark/catalyst/optimizer/rewrite_lateral_subquery.hpp"
-#include "cspark/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/domain_join.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/v2_commands.hpp"
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/list_query.hpp"
-#include "cspark/catalyst/expressions/in_subquery.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_set_operations.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/pullup_correlated_predicates.hpp"
+#include "lemo/catalyst/optimizer/rewrite_lateral_subquery.hpp"
+#include "lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/domain_join.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/v2_commands.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/list_query.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_set_operations.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -84,7 +84,7 @@ void expression_families(duckdb::Connection&connection,const DecorrelateInnerQue
  auto lh=host(list,input);auto l1=pull->apply(lh);auto ls=subquery<ListQuery>(l1);unchanged_fields(*list,*ls);
  check(ls->num_cols()==1&&ls->legacy_in_subquery_nullability()&&ls->child_outputs().size()==1&&ls->plan()->output().size()==2,"ListQuery original value column count and legacy mode preserved");
  check(pull->apply(l1)->fast_equals(*l1),"ListQuery idempotency");
- auto in=cspark::CatalystExpressionCompiler(connection,AttributeSeq({})).bind_in_subquery(make<InSubquery>(Expression::Children{x},list,true));
+ auto in=lemo::CatalystExpressionCompiler(connection,AttributeSeq({})).bind_in_subquery(make<InSubquery>(Expression::Children{x},list,true));
  auto in_host=make<Filter>(in,input);auto in_result=pull->apply(in_host);auto in_expression=as<InSubquery>(as<Filter>(in_result)->condition());
  check(in_result->resolved() && in_expression->binding_matches_input() && in_expression->query()->num_cols()==1,"IN remains resolved and native binding valid when ListQuery adds hidden columns");
  check(pull->apply(in_result)->fast_equals(*in_result),"IN expression idempotency");
@@ -120,7 +120,7 @@ void legacy_and_join_options(const DecorrelateInnerQueryServices&s){
 }
 void aggregate_flags(duckdb::Connection&connection,const DecorrelateInnerQueryServices&s){
  auto x=attr("x"),a=attr("a");auto input=relation({x});auto filtered=make<Filter>(eq(a,outer_ref(x),s),relation({a}));
- auto count=make<Alias>(cspark::bind_native_count(connection,a)->to_aggregate_expression(),"count");
+ auto count=make<Alias>(lemo::bind_native_count(connection,a)->to_aggregate_expression(),"count");
  auto aggregate=make<Aggregate>(Expression::Children{},Names{count},filtered);
  auto scalar=make<ScalarSubquery>(aggregate,Expression::Children{x});auto h=host(scalar,input);auto pull=make<PullupCorrelatedPredicates>(s);
  auto first=subquery<ScalarSubquery>(pull->apply(h));check(first->may_have_count_bug()==std::optional<bool>(true)&&first->need_single_join()==std::optional<bool>(false),"top-level global aggregate leaves COUNT correction for scalar consumer and proves one row");
@@ -159,13 +159,13 @@ void lateral_pipeline(const DecorrelateInnerQueryServices&s){
  rejects([&]{make<PullupCorrelatedPredicates>(s)->apply(nullptr);},"null pull-up plan rejected");rejects([&]{make<RewriteLateralSubquery>(s.domain)->apply(nullptr);},"null lateral plan rejected");
 }
 }
-int main(){try{duckdb::DuckDB db(nullptr);auto lease=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));auto owner=lease.get();
- cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
- auto backend=make<cspark::NativeSetOperationBackend>(lease);DecorrelateInnerQueryServices s;
- using BackendCaptures=std::tuple<PlanningBorrow<const cspark::NativeSetOperationBackend>>;
+int main(){try{duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));auto owner=lease.get();
+ lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
+ auto backend=make<lemo::NativeSetOperationBackend>(lease);DecorrelateInnerQueryServices s;
+ using BackendCaptures=std::tuple<PlanningBorrow<const lemo::NativeSetOperationBackend>>;
  s.domain.bind_comparison=closure<CorrelationComparisonBinder>(BackendCaptures{backend},[](PlanningOwnerAccess &,const BackendCaptures &captures,PlanningBorrow<const BinaryComparison> e){return std::get<0>(captures)->comparison(e);});
- using EvalCaptures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>>;
- auto evaluator=closure<ConstantEvaluator>(EvalCaptures{qualify_native(lease)},[](PlanningOwnerAccess &,const EvalCaptures &captures,const Expr &e){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(e);});
+ using EvalCaptures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
+ auto evaluator=closure<ConstantEvaluator>(EvalCaptures{qualify_native(lease)},[](PlanningOwnerAccess &,const EvalCaptures &captures,const Expr &e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(e);});
  using ZeroEvaluator=decltype(s.eval_aggregate_on_zero_tuples);
  s.eval_aggregate_on_zero_tuples=closure<ZeroEvaluator>(std::tuple{evaluator},[](PlanningOwnerAccess &,const std::tuple<ConstantEvaluator> &captures,const Aggregate &a){return RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(a,std::get<0>(captures));});
  expression_families(*owner,s);legacy_and_join_options(s);aggregate_flags(*owner,s);lateral_pipeline(s);

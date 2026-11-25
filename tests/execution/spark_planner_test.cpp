@@ -1,24 +1,24 @@
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/joins/cartesian_product_exec.hpp"
-#include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/execution/experimental_methods.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/datasources/v2/data_source_v2_strategy.hpp"
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/plans/logical/return_answer.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/execution/experimental_methods.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/plans/logical/return_answer.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 #include <type_traits>
 #include <atomic>
 #include "managed_physical_fixture.hpp"
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;
-using cspark::test::physical::make;using cspark::test::physical::cast;
+namespace c=lemo::catalyst;namespace e=lemo::execution;
+using lemo::test::physical::make;using lemo::test::physical::cast;
 using LP=c::LogicalPlan::Ptr;using PP=e::SparkPlan::Ptr;using Candidates=std::vector<PP>;
 void check(bool b,const char *m){if(!b)throw std::runtime_error(m);}
 template<class F>void rejects(F f){try{f();}catch(const std::exception&){return;}throw std::runtime_error("expected planning rejection");}
@@ -71,7 +71,7 @@ public:
 private:std::shared_ptr<std::atomic<int>> value_;
 };
 } // namespace
-namespace cspark::catalyst {template<>struct NativeQualification<::LifeCount>{static ::LifeCount prepare(::LifeCount value){validate(value);return value;}static void validate(const ::LifeCount&) {}};}
+namespace lemo::catalyst {template<>struct NativeQualification<::LifeCount>{static ::LifeCount prepare(::LifeCount value){validate(value);return value;}static void validate(const ::LifeCount&) {}};}
 namespace {
 class Planner final:public e::SparkPlanner {
     using StoredStrategies=c::FieldCodec<std::vector<StrategyPtr>>::Stored;
@@ -173,7 +173,7 @@ auto backend(){return make<Backend>();}
 class AssembledPlanner final:public e::SparkPlanner {
     using StoredStrategies=c::FieldCodec<std::vector<StrategyPtr>>::Stored;
     struct GCArgs{GCBase base;};friend struct c::NodeFactory<AssembledPlanner>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access,e::SparkPlannerSettings settings,cspark::sql::ExperimentalMethods::Ptr methods){return {prepare_planner(access,std::move(settings),backend(),methods)};}
+    static GCArgs prepare(e::PlanningOwnerAccess &access,e::SparkPlannerSettings settings,lemo::sql::ExperimentalMethods::Ptr methods){return {prepare_planner(access,std::move(settings),backend(),methods)};}
 public:
     AssembledPlanner(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkPlanner(access,std::move(args.base)),fields_(std::make_tuple(StoredStrategies{})){}
     void extra(std::vector<StrategyPtr> values)const{auto access=c::CurrentAccess::get();fields_.get<0>()=c::FieldCodec<std::vector<StrategyPtr>>::store(access,values);}
@@ -218,7 +218,7 @@ void default_scan_planning() {
     auto alias = make<c::Alias>(source->output()[0], "result");
     auto logical = make<c::Project>(c::Project::ProjectList{alias}, filtered);
     auto planner = make<e::SparkPlanner>(e::SparkPlannerSettings{}, backend(),
-        make<cspark::sql::ExperimentalMethods>());
+        make<lemo::sql::ExperimentalMethods>());
     auto result = planner->plan(make<c::ReturnAnswer>(logical)).next();
     auto project = cast<e::ProjectExec>(result);
     check(bool(project), "default planner selects V2 scan and retains projection");
@@ -233,7 +233,7 @@ void default_scan_planning() {
     rejects([&] { planner->plan(source); });
 }
 void assembled_strategy_order() {
-    auto experimental = make<cspark::sql::ExperimentalMethods>();
+    auto experimental = make<lemo::sql::ExperimentalMethods>();
     e::SparkPlannerSettings settings;
     settings.join_selection.join_selection.num_shuffle_partitions = 17;
     auto planner = make<AssembledPlanner>(settings, experimental);
@@ -309,7 +309,7 @@ void assembled_strategy_order() {
     rejects([&] { unconfigured->settings(); });
 }
 void scan_projection_contracts() {
-    auto planner = make<e::SparkPlanner>(e::SparkPlannerSettings{}, backend(), make<cspark::sql::ExperimentalMethods>());
+    auto planner = make<e::SparkPlanner>(e::SparkPlannerSettings{}, backend(), make<lemo::sql::ExperimentalMethods>());
     auto a = make<c::AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
     auto b = make<c::AttributeReference>("b", duckdb::LogicalType::BOOLEAN);
     e::SparkPlan::Attributes requested;
@@ -405,4 +405,4 @@ void cursor_lifetime() {
 }
 
 }
-int main(){try{cspark::test::physical::owner_run([]{source_nodes();recursive_planning_and_links();candidates_errors_and_lifetime();assembled_strategy_order();scan_projection_contracts();default_scan_planning();});cursor_lifetime();std::cout<<"SparkPlanner source placeholder and logical-link contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::test::physical::owner_run([]{source_nodes();recursive_planning_and_links();candidates_errors_and_lifetime();assembled_strategy_order();scan_projection_contracts();default_scan_planning();});cursor_lifetime();std::cout<<"SparkPlanner source placeholder and logical-link contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -1,21 +1,21 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/unresolved_seed.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/expressions/random_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/with.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/normalize_plan.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/unresolved_seed.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/expressions/random_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/with.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/normalize_plan.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb.hpp>
 #include <limits>
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 namespace d = duckdb;
 using E = Expression::Ptr;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -38,7 +38,7 @@ int64_t seed(const E &e) {
     return literal->value().GetValue<int64_t>();
 }
 class Host final : public Analyzer {
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Host>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access,{})};}
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Host>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access,{})};}
 public:Host(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Analyzer(access,std::move(args.base)){}
     auto owned_rule() const { return resolve_random_seed_rule(); }
 protected:
@@ -67,8 +67,8 @@ void permanent_descriptors() {
     auto bad = make_node<Rand>(make_node<Literal>(d::Value("bad")));
     check(!bad->resolved() && !bad->check_input_data_types().is_success(), "source input type collection rejects VARCHAR seed");
 }
-class Calls final:public cspark::execution::PlanningHeapObject {
-    struct GCArgs{std::tuple<int> fields;};friend struct cspark::catalyst::NodeFactory<Calls>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
+class Calls final:public lemo::execution::PlanningHeapObject {
+    struct GCArgs{std::tuple<int> fields;};friend struct lemo::catalyst::NodeFactory<Calls>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
 public:Calls(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}int increment()const{return fields_.get<0>()++;}int value()const{return fields_.get<0>();}
 private:mutable PlanningFields<int> fields_;
 };
@@ -99,8 +99,8 @@ void rule_and_owner() {
     check(host->owned_rule() == owner && first->resolved() && second->resolved() && host->execute(first) == first, "same Analyzer owns a persistent rule and lazy generator across executions");
     (void)seed(expression(first)); (void)seed(expression(second)); // No probabilistic assertion about distinct values.
 }
-class Checker final:public cspark::execution::PlanningHeapObject,public CheckAnalysis {
-    struct GCArgs{GCBase base;};friend struct cspark::catalyst::NodeFactory<Checker>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access,SubqueryValidationSettings{},CheckAnalysisSettings{})};}
+class Checker final:public lemo::execution::PlanningHeapObject,public CheckAnalysis {
+    struct GCArgs{GCBase base;};friend struct lemo::catalyst::NodeFactory<Checker>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access,SubqueryValidationSettings{},CheckAnalysisSettings{})};}
 public:Checker(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),CheckAnalysis(access,std::move(args.base)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);CheckAnalysis::Trace(v);}
 protected:
     bool is_view(const std::vector<std::string> &) const override { throw UnsupportedAnalysisPath("seed checker fixture has no view catalog"); }
@@ -149,12 +149,12 @@ void normalization_and_native_rejection() {
     auto other = project({make_node<CommonExpressionDef>(literal, CommonExpressionId(9)), make_node<CommonExpressionRef>(CommonExpressionId(4), d::LogicalType::INTEGER, false)});
     check(NormalizePlan::apply(project({definition, reference}))->fast_equals(*NormalizePlan::apply(other)), "original common-expression definition/reference comparison oracle");
     d::DuckDB database(nullptr); d::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
     rejects<std::invalid_argument>([&] { (void)compiler.compile(Rand::from_seed(1)); }, "Rand");
     rejects<std::invalid_argument>([&] { (void)compiler.compile(make_node<Randn>(make_node<Literal>(d::Value::BIGINT(1)))); }, "Randn");
 }
 }
-int main() { cspark::test::initialize_planner_conf();
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){permanent_descriptors(); rule_and_owner(); analysis_seed_validation(); normalization_and_native_rejection();}); std::cout << "random seed contracts passed\n"; return 0; }
+int main() { lemo::test::initialize_planner_conf();
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){permanent_descriptors(); rule_and_owner(); analysis_seed_validation(); normalization_and_native_rejection();}); std::cout << "random seed contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

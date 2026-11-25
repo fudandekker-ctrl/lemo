@@ -1,21 +1,21 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/optimize_join_condition.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/optimize_join_condition.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 
 // Spark 4.0.1 / 29434ea: OptimizeJoinCondition.scala and its suite.
 // Extra context eligibility is the explicitly approved native adaptation.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -78,7 +78,7 @@ class Unassembled final:public Optimizer {
     static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access,{})};}
 public:Unassembled(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)){}
 };
-class BindCount final:public cspark::execution::PlanningHeapObject {
+class BindCount final:public lemo::execution::PlanningHeapObject {
     struct GCArgs{std::tuple<int>fields;};friend struct NodeFactory<BindCount>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
 public:
@@ -89,18 +89,18 @@ private:mutable PlanningFields<int>fields_;
 };
 struct Fixture {
     duckdb::DuckDB database{nullptr};
-    cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
     std::shared_ptr<duckdb::Connection>connection=lease.get();
     AttributePtr a = make<AttributeReference>("key",duckdb::LogicalType::INTEGER);
     AttributePtr b = make<AttributeReference>("key",duckdb::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler{*connection,AttributeSeq({a,b})};
+    lemo::CatalystExpressionCompiler compiler{*connection,AttributeSeq({a,b})};
     LP left = make<LocalRelation>(LogicalPlan::Attributes{a});
     LP right = make<LocalRelation>(LogicalPlan::Attributes{b});
     PlanningBorrow<const BindCount> binds=make<BindCount>();
     OptimizeJoinCondition::EqualityFactory factory(){
-        using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,AttributePtr,AttributePtr,PlanningBorrow<const BindCount>>;
+        using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,AttributePtr,AttributePtr,PlanningBorrow<const BindCount>>;
         return closure<OptimizeJoinCondition::EqualityFactory>(Captures{qualify_native(lease),a,b,binds},[](PlanningOwnerAccess &,const Captures &captures,const Expr &l,const Expr &r){
-            std::get<3>(captures)->increment();return planning_cast<const EqualNullSafe>(cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures),std::get<2>(captures)})).bind_comparison(make<EqualNullSafe>(l,r)));
+            std::get<3>(captures)->increment();return planning_cast<const EqualNullSafe>(lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures),std::get<2>(captures)})).bind_comparison(make<EqualNullSafe>(l,r)));
         });
     }
     Expr pattern(const Expr &l,const Expr &r,bool reverse_or=false,bool reverse_null=false) {
@@ -185,7 +185,7 @@ void contexts_and_failures() {
     rejects([&]{rule->apply({});},"null plan");
     OptimizerSettings settings;
     {
-        using Conf = cspark::sql::internal::SQLConf;
+        using Conf = lemo::sql::internal::SQLConf;
         auto excluded_conf = Conf::get()->clone();
         excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.OptimizeJoinCondition");
         Conf::with_existing_conf(excluded_conf, [&] {
@@ -256,5 +256,5 @@ void native_truth() {
     }
 }
 }
-int main(){ cspark::test::initialize_planner_conf();try{cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){source_shapes();contexts_and_failures();condition_lifetime_and_native_sql();native_truth();});std::cout<<"OptimizeJoinCondition contracts passed\n";return 0;}
+int main(){ lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){source_shapes();contexts_and_failures();condition_lifetime_and_native_sql();native_truth();});std::cout<<"OptimizeJoinCondition contracts passed\n";return 0;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

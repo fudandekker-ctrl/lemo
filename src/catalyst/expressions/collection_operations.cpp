@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/collection_operations.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/collection_operations.hpp"
+namespace lemo::catalyst {
 namespace {
 duckdb::LogicalType map_part_type(const Expression::Ptr &child, bool keys) {
     const auto type = child->data_type();
@@ -84,4 +84,4 @@ bool Concat::same_parameters(const Expression &other) const {
 std::string Concat::arg_string(size_t fields) const {std::string text;for(const auto &child:children()){if(!text.empty())text+=", ";text+=child->simple_string(fields);}return text;}
 std::string Concat::code_arguments() const {std::string text="Seq(";for(size_t i=0;i<children().size();++i){if(i)text+=',';text+=children()[i]->as_code();}return text+')';}
 AnyTreeNode::JsonFields Concat::json_fields() const {std::string json="[";for(size_t i=0;i<children().size();++i){if(i)json+=',';json+=children()[i]->to_json();}return {{"children",json+']'},{"nativeBound",binding_matches_input()?"true":"false"}};}
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

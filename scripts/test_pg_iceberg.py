@@ -44,9 +44,12 @@ def main():
     sql_only = '--sql-ddl-only' in sys.argv
     tpcds_nightly = '--tpcds-nightly-partition' in sys.argv
     tpcds_partition = '--tpcds-partition' in sys.argv or tpcds_nightly
-    pruning_suite = os.environ.get('CSPARK_ICEBERG_PRUNING_SF10_SOURCE') if tpcds_nightly else None
+    pruning_suite = os.environ.get('LEMO_ICEBERG_PRUNING_SF10_SOURCE') if tpcds_nightly else None
     if tpcds_partition:
-        os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '300000' if tpcds_nightly else '180000'
+        os.environ['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'] = '300000' if tpcds_nightly else '180000'
+    typed_rewrite_case = '--local-partition-rewrite-types' in sys.argv
+    local_typed_overwrite = '--local-partition-overwrite-types' in sys.argv
+    typed_overwrite_case = '--pg-partition-overwrite-types' in sys.argv or local_typed_overwrite
     overwrite_case = '--pg-partition-overwrite' in sys.argv
     native_unpartitioned_crash = '--native-unpartitioned-upload-crash' in sys.argv
     native_crash = '--native-upload-crash' in sys.argv or native_unpartitioned_crash
@@ -58,9 +61,9 @@ def main():
     auto_rewrite_case = '--auto-rewrite-case' in sys.argv or auto_rewrite_unsealed or auto_begin_recovery or worker_restart_proof
     partition_rewrite = '--rewrite-partition-files' in sys.argv
     rewrite_case = '--rewrite-files' in sys.argv or partition_rewrite
-    small_case = native_crash or overwrite_case or rewrite_case or auto_rewrite_case
+    small_case = native_crash or overwrite_case or (typed_overwrite_case and not local_typed_overwrite) or rewrite_case or auto_rewrite_case
     if small_case:
-        os.environ['CSPARK_PG_RPC_TIMEOUT_MS'] = '5000'
+        os.environ['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'] = '5000'
     real_hdfs = '--real-hdfs' in sys.argv or small_case
     hdfs_mode = '--hdfs' in sys.argv or real_hdfs
     webhdfs_read = '--webhdfs-read' in sys.argv
@@ -68,13 +71,13 @@ def main():
         assert hdfs_mode
         sys.argv.remove('--webhdfs-read')
     if master_scan and real_hdfs:
-        os.environ.setdefault('CSPARK_PG_RPC_TIMEOUT_MS', '5000')
-    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--native-unpartitioned-upload-crash', '--pg-partition-overwrite', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof', '--tpcds-partition', '--tpcds-nightly-partition')])
+        os.environ.setdefault('LEMO_FRONTEND_PG_RPC_TIMEOUT_MS', '5000')
+    binary, deps, module, metadata = map(lambda p: Path(p).resolve(), [a for a in sys.argv[1:] if a not in ('--hdfs', '--real-hdfs', '--sql-ddl-only', '--native-upload-crash', '--native-unpartitioned-upload-crash', '--pg-partition-overwrite', '--pg-partition-overwrite-types', '--local-partition-overwrite-types', '--local-partition-rewrite-types', '--rewrite-files', '--rewrite-partition-files', '--auto-rewrite-case', '--auto-rewrite-unsealed', '--auto-rewrite-before-handoff', '--auto-rewrite-before-begin', '--auto-rewrite-worker-proof', '--tpcds-partition', '--tpcds-nightly-partition')])
     root = Path(tempfile.mkdtemp(prefix='pg-iceberg-', dir=ROOT / 'runs'))
-    sockets = Path(tempfile.mkdtemp(prefix='cspark-ice-', dir='/tmp'))
+    sockets = Path(tempfile.mkdtemp(prefix='lemo-ice-', dir='/tmp'))
     frontend, store = root / 'frontend', root / 'store'
-    q55_source = os.environ.get('CSPARK_MASTER_SCAN_Q55_SOURCE') if master_scan else None
-    daily_source = os.environ.get('CSPARK_MASTER_SCAN_DAILY_SOURCE') if master_scan else None
+    q55_source = os.environ.get('LEMO_MASTER_SCAN_Q55_SOURCE') if master_scan else None
+    daily_source = os.environ.get('LEMO_MASTER_SCAN_DAILY_SOURCE') if master_scan else None
     assert not (q55_source and daily_source)
     benchmark_source = daily_source or q55_source
     benchmark_prepare = benchmark_source == 'prepare'
@@ -82,8 +85,8 @@ def main():
         benchmark_source = root if benchmark_prepare else Path(benchmark_source).resolve()
         assert benchmark_source.parent == ROOT / 'runs' and benchmark_source.name.startswith('pg-iceberg-')
         store = benchmark_source / 'store'
-        benchmark_dataset = Path(os.environ['CSPARK_TPCDS_SF10_DATASET']).resolve()
-    compact_source = os.environ.get('CSPARK_TPCDS_COMPACT_SOURCE') if tpcds_partition and not tpcds_nightly else None
+        benchmark_dataset = Path(os.environ['LEMO_TPCDS_SF10_DATASET']).resolve()
+    compact_source = os.environ.get('LEMO_TPCDS_COMPACT_SOURCE') if tpcds_partition and not tpcds_nightly else None
     print('artifacts=' + str(root), flush=True)
     children, logs = [], []
     client, proxy, pg_started = None, None, False
@@ -92,7 +95,7 @@ def main():
     acknowledged_commits = set()
     abort_requests = []
     fixture = None
-    child_env = dict(os.environ, CSPARK_METADATA_IO_TRACE='1')
+    child_env = dict(os.environ, LEMO_METADATA_IO_TRACE_ENABLED='1')
     if hdfs_mode:
         if real_hdfs:
             from hdfs_real_fixture import RealHdfsFixture as HdfsFixture
@@ -100,15 +103,15 @@ def main():
             from hdfs_fixture import HdfsFixture
         from pyiceberg.io.pyarrow import PyArrowFileIO
         fixture = HdfsFixture(root / 'hdfs', ready_timeout=100) if small_case else HdfsFixture(root / 'hdfs')
-        child_env.update(CSPARK_METADATA_WAREHOUSE='hdfs://warehouse/tables',
-                         CSPARK_HDFS_ENDPOINT=fixture.endpoint, CSPARK_HDFS_AUTHORITY='warehouse',
-                         CSPARK_HDFS_USER='metadata-user')
+        child_env.update(LEMO_METADATA_WAREHOUSE_URI='hdfs://warehouse/tables',
+                         LEMO_STORAGE_HDFS_WEB_ENDPOINT=fixture.endpoint, LEMO_STORAGE_HDFS_AUTHORITY='warehouse',
+                         LEMO_STORAGE_HDFS_USER='metadata-user')
         if real_hdfs and not webhdfs_read:
-            child_env.pop('CSPARK_HDFS_READ_BACKEND', None)
-            child_env['CSPARK_HDFS_RPC_ENDPOINT'] = f'{fixture.host}:{fixture.ports[0]}'
+            child_env.pop('LEMO_STORAGE_HDFS_READ_BACKEND', None)
+            child_env['LEMO_STORAGE_HDFS_RPC_ENDPOINT'] = f'{fixture.host}:{fixture.ports[0]}'
             scan_backend = 'libhdfspp'
         else:
-            child_env['CSPARK_HDFS_READ_BACKEND'] = 'webhdfs'
+            child_env['LEMO_STORAGE_HDFS_READ_BACKEND'] = 'webhdfs'
             scan_backend = 'webhdfs'
         print(f'HDFS backend (Master/Worker scan, TM warehouse): {scan_backend}', flush=True)
         original_parse = PyArrowFileIO.parse_location
@@ -217,7 +220,7 @@ def main():
                 experiment = prepare(root)
             faults['tpcds_reads'] = []
         if fixture:
-            wrong = dict(child_env, CSPARK_HDFS_AUTHORITY='wrong-authority')
+            wrong = dict(child_env, LEMO_STORAGE_HDFS_AUTHORITY='wrong-authority')
             result = subprocess.run([str(metadata), '127.0.0.1:0', str(store)], env=wrong, capture_output=True, timeout=20)
             assert result.returncode != 0, 'invalid first-boot HDFS configuration accepted'
             # Correcting an unsuccessful first boot must work in the same ROOT.
@@ -236,7 +239,7 @@ def main():
 
         if native_unpartitioned_crash:
             run([binary, 'metadata-create', endpoint, 'local.default.native_crash', 'create-native-crash', schema])
-            child_env['CSPARK_HDFS_TABLE_WRITE'] = 'native'
+            child_env['LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND'] = 'native'
         elif small_case and (not rewrite_case or partition_rewrite):
             from test_iceberg_partition_overwrite_hdfs import create_partitioned_table
             with channel(endpoint) as peer:
@@ -261,7 +264,7 @@ def main():
         def handle(request, context, connection):
             nonlocal overwrite_commit, rewrite_receipt, auto_commit, held_begin, worker_proof_write
             if (overwrite_gate and request.service == 'Metadata' and request.method == 'CommitWrite'
-                    and (request.message.HasField('partition_set_overwrite') or request.message.HasField('cow_delete'))):
+                    and (request.message.HasField('partition_set_overwrite') or request.message.HasField('partition_values_overwrite') or request.message.HasField('cow_delete'))):
                 entered, release = overwrite_gate
                 entered.set()
                 assert release.wait(20), 'overwrite commit gate timed out'
@@ -271,7 +274,7 @@ def main():
                 entered.set()
                 assert release.wait(30), 'rewrite commit gate timed out'
             if (overwrite_case and request.service == 'Metadata' and request.method == 'CommitWrite'
-                    and request.message.HasField('partition_set_overwrite')):
+                    and (request.message.HasField('partition_set_overwrite') or request.message.HasField('partition_values_overwrite'))):
                 overwrite_commit = request.message
 
             if (auto_rewrite_case and not auto_rewrite_unsealed and not auto_begin_recovery and not worker_restart_proof and request.service == 'Metadata' and request.method == 'CommitWrite'
@@ -409,7 +412,7 @@ def main():
 
         proxy = ProxyServer(endpoint, handle)
         proxy.start()
-        coordinator_args = [binary, 'coordinator-serve', '127.0.0.1:0', root / 'master',
+        coordinator_args = [binary, 'master', '127.0.0.1:0', root / 'master',
                             '--metadata', proxy.endpoint, '--internal-table', 'orders=local.default.orders',
                             '--internal-table', 'gc_orders=local.default.gc_orders',
                             '--internal-table', 'cancel_orders=local.default.cancel_orders',
@@ -448,7 +451,7 @@ def main():
         if pruning_suite:
             coordinator_args += ['--iceberg-partition-pruning', experiment['mode']]
         master_scan_contract = master_scan and not tpcds_nightly and not benchmark_source
-        if sql_only or master_scan_contract:
+        if sql_only or master_scan_contract or typed_overwrite_case or typed_rewrite_case:
             run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'dates', 'date-partition-namespace'])
             coordinator_args += ['--managed-namespace', 'dates=local.dates']
         if master_scan_contract:
@@ -460,7 +463,7 @@ def main():
                 coordinator_args += ['--managed-namespace', 'prune=local.default']
         if benchmark_source:
             from metadata_master_scan_cases import DAILY_QUERIES, prepare_daily, prepare_q55_daily
-            daily_case = DAILY_QUERIES[os.environ.get('CSPARK_MASTER_SCAN_DAILY_QUERY', 'q56')] if daily_source else None
+            daily_case = DAILY_QUERIES[os.environ.get('LEMO_MASTER_SCAN_DAILY_QUERY', 'q56')] if daily_source else None
             dimensions = daily_case.dimensions if daily_case else ('date_dim', 'item')
             if benchmark_prepare:
                 run([binary, 'metadata-namespace', endpoint, 'create', 'local', 'tpcds', 'tpcds-namespace'])
@@ -471,29 +474,29 @@ def main():
                     sources = {'q55_sales': root / 'q55-sales.parquet'}
                 for name, path in sources.items():
                     coordinator_args += ['--shared-table', f'{name}={path}']
-            coordinator_args += ['--iceberg-partition-pruning', os.environ['CSPARK_ICEBERG_PRUNING_BENCHMARK']]
+            coordinator_args += ['--iceberg-partition-pruning', os.environ['LEMO_ICEBERG_PRUNING_BENCHMARK']]
             coordinator_args += ['--managed-namespace', 'bench=local.tpcds', '--aqe', 'on',
                                  '--task-timeout-ms', '300000', '--admission-timeout-ms', '300000']
             for dimension in dimensions:
                 for path in sorted((benchmark_dataset / dimension).glob('*.parquet')):
                     coordinator_args += ['--shared-table', f'{dimension}={path}']
-        coordinator_env = dict(child_env, CSPARK_QUERY_TRACE='1') if master_scan else child_env
+        coordinator_env = dict(child_env, LEMO_QUERY_TRACE_ENABLED='1') if master_scan else child_env
         master, master_ep = start(coordinator_args, 'coordinator', coordinator_env)
         workers, worker_endpoints = [], []
-        worker_env = dict(child_env, CSPARK_WORKER_SLOTS='10' if use_default_auto_budget else '1',
-                          CSPARK_HDFS_USER='worker-reader')
+        worker_env = dict(child_env, LEMO_WORKER_SLOTS='10' if use_default_auto_budget else '1',
+                          LEMO_STORAGE_HDFS_USER='worker-reader')
         if native_crash:
-            worker_env.update(CSPARK_HDFS_TABLE_WRITE='native',
-                              CSPARK_HDFS_RPC_ENDPOINT=f'{fixture.host}:{fixture.ports[0]}')
+            worker_env.update(LEMO_STORAGE_HDFS_TABLE_WRITE_BACKEND='native',
+                              LEMO_STORAGE_HDFS_RPC_ENDPOINT=f'{fixture.host}:{fixture.ports[0]}')
         if tpcds_partition:
-            worker_env.update(CSPARK_WORKER_THREADS='2', CSPARK_WORKER_MEMORY_BYTES=str(1024**3))
+            worker_env.update(LEMO_WORKER_ENGINE_THREADS='2', LEMO_WORKER_ENGINE_MEMORY_BYTES=str(1024**3))
         if tpcds_nightly or benchmark_source:
-            worker_env['CSPARK_WORKER_THREADS'] = '2'
-            worker_env.update(CSPARK_WORKER_SLOTS='2', CSPARK_WORKER_MEMORY_BYTES=str(3 * 1024**3))
+            worker_env['LEMO_WORKER_ENGINE_THREADS'] = '2'
+            worker_env.update(LEMO_WORKER_SLOTS='2', LEMO_WORKER_ENGINE_MEMORY_BYTES=str(3 * 1024**3))
         if benchmark_source or pruning_suite or master_scan_contract:
-            worker_env['CSPARK_QUERY_TRACE'] = '1'
+            worker_env['LEMO_QUERY_TRACE_ENABLED'] = '1'
         for n in range(1 if small_case or (tpcds_partition and not tpcds_nightly) else 2):
-            worker, worker_endpoint = start([binary, 'join-worker', master_ep, '127.0.0.1:0', root / f'worker-{n}'],
+            worker, worker_endpoint = start([binary, 'worker', master_ep, '127.0.0.1:0', root / f'worker-{n}'],
                   'worker', worker_env)
             workers.append(worker)
             worker_endpoints.append(worker_endpoint)
@@ -590,7 +593,7 @@ def main():
                                   'coordinator', coordinator_env)
                 coordinator_log = Path(logs[-1].name)
                 for n in range(len(workers)):
-                    start([binary, 'join-worker', master_ep, '127.0.0.1:0', root / f'worker-pruning-off-{n}'],
+                    start([binary, 'worker', master_ep, '127.0.0.1:0', root / f'worker-pruning-off-{n}'],
                           'worker', worker_env)
                 client = new_ddl_client()
                 assert location('events') == events_metadata
@@ -671,7 +674,7 @@ def main():
                     return stat.st_dev, stat.st_ino
 
                 def restart_worker(directory, listen):
-                    process, reported = start([binary, 'join-worker', master_ep, listen, directory,
+                    process, reported = start([binary, 'worker', master_ep, listen, directory,
                                                '--heartbeat-ms', '500'], 'worker', worker_env)
                     return process, reported, identity(logs[-1])
 
@@ -749,7 +752,7 @@ def main():
                     blocked.bind(('127.0.0.1', 0))
                     blocked.listen()
                     unreachable = f'127.0.0.1:{blocked.getsockname()[1]}'
-                    middle, middle_endpoint = start([binary, 'join-worker', unreachable, '127.0.0.1:0',
+                    middle, middle_endpoint = start([binary, 'worker', unreachable, '127.0.0.1:0',
                                                       worker_root, '--heartbeat-ms', '500'], 'worker', worker_env)
                     middle_id, middle_incarnation = identity(logs[-1])
                     middle_inventory = inventory(middle_endpoint, middle_incarnation)
@@ -1062,10 +1065,10 @@ def main():
                 mixed = {next(iter(inputs)), next(iter(files_at(original, 2)))}
                 rejected = subprocess.run(list(map(str, rewrite_args('compact-cross-partition', mixed))),
                                           capture_output=True, text=True, timeout=45)
-                assert rejected.returncode != 0 and 'rewrite input is outside the explicit partition' in rejected.stderr, rejected
-                missing = subprocess.run(list(map(str, rewrite_args('compact-missing-partition', inputs, []))),
-                                         capture_output=True, text=True, timeout=45)
-                assert missing.returncode != 0 and 'partition value must match the table layout' in missing.stderr, missing
+                assert rejected.returncode != 0 and 'rewrite input is outside the selected partition' in rejected.stderr, rejected
+                implicit_mixed = subprocess.run(list(map(str, rewrite_args('compact-cross-partition-no-selector', mixed, []))),
+                                                capture_output=True, text=True, timeout=45)
+                assert implicit_mixed.returncode != 0 and 'cross identity partitions' in implicit_mixed.stderr, implicit_mixed
                 assert head() == original
 
                 def preview(destination):
@@ -1190,13 +1193,61 @@ def main():
                           rows_preserved=True, duplicate_preserved=True, concurrent_append_preserved=True,
                           replaced_input_conflict=True, old_snapshot_readable=True, original_receipt_replayed=True)
             if partition_rewrite:
-                result.update(cross_partition_rejected=True, missing_partition_rejected=True,
+                result.update(cross_partition_rejected=True, implicit_cross_partition_rejected=True,
                               same_partition_append_preserved=True, other_partition_append_preserved=True,
                               preview_stable=True, preview_base_preserved=True, stale_preview_rejected=True,
                               duplicate_operation_rejected=True, different_selection_rejected=True,
                               disconnected_client_receipt=True, conflict_status_persisted=True,
                               sealed_rewrite_resumed_by_id=True)
             (root / 'result.json').write_text(json.dumps(result, indent=2))
+            return
+        if typed_rewrite_case:
+            from metadata_partition_overwrite_cases import exercise_rewrites
+            def compact_type(name, index, paths, mode):
+                args = [binary, 'cluster-rewrite-files', master_ep, getpass.getuser(),
+                        'managed:dates:' + name, f'typed-rewrite-{index}-{mode or "manual"}']
+                if mode == 'preview':
+                    preview = root / f'typed-rewrite-{index}.preview'
+                    preview.write_text(run([binary, 'metadata-preview-rewrite', endpoint,
+                                            'local.dates.' + name, '--automatic']))
+                    return run(args + ['--preview', preview])
+                if mode == 'cross-partition':
+                    result = subprocess.run(list(map(str,args + paths)),capture_output=True,text=True,timeout=45)
+                    assert result.returncode and 'cross identity partitions' in result.stderr, result
+                    return
+                return run(args + paths)
+            evidence = exercise_rewrites(query,location,compact_type)
+            (root / 'result.json').write_text(json.dumps(dict(status='passed',typed_rewrite=evidence),indent=2) + '\n')
+            return
+        if typed_overwrite_case:
+            from metadata_partition_overwrite_cases import exercise_types
+            def restart_typed_metadata():
+                nonlocal service
+                service.kill()
+                service.wait(timeout=10)
+                service, restarted = start([metadata, endpoint, store], 'metadata', child_env)
+                assert restarted == endpoint
+                grpc.channel_ready_future(proxy.connection).result(timeout=10)
+            def typed_concurrent(overwrite_sql, append_sql, expected_error):
+                nonlocal overwrite_gate
+                entered, release = Event(), Event()
+                overwrite_gate = (entered, release)
+                other = new_ddl_client()
+                try:
+                    with ThreadPoolExecutor(max_workers=1) as executor:
+                        future = executor.submit(client.query, overwrite_sql)
+                        try:
+                            assert entered.wait(20), 'typed overwrite never reached TM commit'
+                            assert not other.query(append_sql)[1]
+                        finally:
+                            overwrite_gate = None
+                            release.set()
+                        _, errors, _, _ = future.result(timeout=30)
+                    assert [error['C'] for error in errors] == ([expected_error] if expected_error else []), errors
+                finally:
+                    other.close()
+            evidence = exercise_types(query, failed, location, typed_concurrent, restart_typed_metadata)
+            (root / 'result.json').write_text(json.dumps(dict(status='passed', typed_overwrite=evidence), indent=2) + '\n')
             return
         if overwrite_case:
             insert = 'INSERT INTO business.native_crash SELECT user_id,amount FROM business.input WHERE '
@@ -1247,8 +1298,9 @@ def main():
             query(overwrite('(1),(-9223372036854775808)', 'false'))
             assert location('native_crash') == cleared and client.tags == ['INSERT 0 0']
             failed(overwrite('(1)', 'user_id=2'), '22023')
-            failed(overwrite('(NULL)', 'false'), '0A000')
-            failed('WITH cspark_overwrite_partitions AS '
+            query(overwrite('(NULL)', 'false'))
+            assert location('native_crash') == cleared
+            failed('WITH lemo_overwrite_partitions AS '
                    '(SELECT v FROM (VALUES (1)) AS scope(v) WHERE false) ' + insert + 'false', '0A000')
             query('BEGIN')
             failed(overwrite('(1)', 'false'), '25006')
@@ -1273,12 +1325,12 @@ def main():
             _, errors, _, _ = client.read_until(b'Z')
             assert [error['C'] for error in errors] == ['25006'], errors
             assert location('native_crash') == cleared
-            failed("SET cspark.write_operation = ''", '22023')
-            failed("SET cspark.write_operation = 'invalid'", '22023')
+            failed("SET lemo.query_write_operation_id = ''", '22023')
+            failed("SET lemo.query_write_operation_id = 'invalid'", '22023')
             operation = 'f61207ecdff040c8a243d570152d91ee'
-            lookup = f"SELECT pg_catalog.cspark_write_receipt('{operation}')"
+            lookup = f"SELECT pg_catalog.lemo_write_receipt('{operation}')"
             assert json.loads(query(lookup)[0][0]) == {'state': 'unknown'}
-            query(f"SET cspark.write_operation = '{operation}'")
+            query(f"SET lemo.query_write_operation_id = '{operation}'")
             disconnected = Event()
             def disconnect():
                 client.socket.shutdown(socket.SHUT_RDWR)
@@ -1310,22 +1362,22 @@ def main():
             query('RESET ROLE')
             assert json.loads(query(lookup)[0][0]) == receipt
             assert location('native_crash') == committed
-            query(f"SET cspark.write_operation = '{operation}'")
+            query(f"SET lemo.query_write_operation_id = '{operation}'")
             failed(insert + 'user_id=2', '23505')
-            query('RESET cspark.write_operation')
+            query('RESET lemo.query_write_operation_id')
             assert location('native_crash') == committed and keys() == [1]
             noop_id = 'f61207ecdff040c8a243d570152d91ef'
-            query(f"SET cspark.write_operation = '{noop_id}'")
+            query(f"SET lemo.query_write_operation_id = '{noop_id}'")
             query(overwrite('(2)', 'false'))
-            query('RESET cspark.write_operation')
-            noop = json.loads(query(f"SELECT pg_catalog.cspark_write_receipt('{noop_id}')")[0][0])
+            query('RESET lemo.query_write_operation_id')
+            noop = json.loads(query(f"SELECT pg_catalog.lemo_write_receipt('{noop_id}')")[0][0])
             assert noop == {'state': 'committed', 'receipt': dict(receipt['receipt'], operation=noop_id, rows='0')}, noop
             assert location('native_crash') == committed and keys() == [1]
             append_id = 'f61207ecdff040c8a243d570152d91f0'
-            query(f"SET cspark.write_operation = '{append_id}'")
+            query(f"SET lemo.query_write_operation_id = '{append_id}'")
             query(insert + 'user_id=2')
-            query('RESET cspark.write_operation')
-            appended = json.loads(query(f"SELECT pg_catalog.cspark_write_receipt('{append_id}')")[0][0])
+            query('RESET lemo.query_write_operation_id')
+            appended = json.loads(query(f"SELECT pg_catalog.lemo_write_receipt('{append_id}')")[0][0])
             assert appended['state'] == 'committed' and appended['receipt']['rows'] == '1', appended
             assert appended['receipt']['metadata'] == location('native_crash') != committed and keys() == [1, 2]
             assert json.loads(query(lookup)[0][0]) == receipt
@@ -1333,10 +1385,10 @@ def main():
             # Hold both successful preflight reads until both submissions have
             # passed lookup without seeing a registered operation.
             duplicate_id = 'f61207ecdff040c8a243d570152d91f1'
-            duplicate_lookup = f"SELECT pg_catalog.cspark_write_receipt('{duplicate_id}')"
+            duplicate_lookup = f"SELECT pg_catalog.lemo_write_receipt('{duplicate_id}')"
             second = new_ddl_client()
             try:
-                set_duplicate = f"SET cspark.write_operation = '{duplicate_id}'"
+                set_duplicate = f"SET lemo.query_write_operation_id = '{duplicate_id}'"
                 query(set_duplicate)
                 assert not second.query(set_duplicate)[1]
                 faults['duplicate_preflight'] = Barrier(2)
@@ -1350,7 +1402,7 @@ def main():
             finally:
                 faults.pop('duplicate_preflight', None)
                 second.close()
-            query('RESET cspark.write_operation')
+            query('RESET lemo.query_write_operation_id')
             duplicate = json.loads(query(duplicate_lookup)[0][0])
             before_restart = location('native_crash')
             assert duplicate['state'] == 'committed' and duplicate['receipt']['rows'] == '1', duplicate
@@ -1405,13 +1457,13 @@ def main():
             failed('DELETE FROM business.native_crash WHERE user_id = 1', '0A000')
 
             delete_id = 'f61207ecdff040c8a243d570152d91f2'
-            query(f"SET cspark.write_operation = '{delete_id}'")
+            query(f"SET lemo.query_write_operation_id = '{delete_id}'")
             faults['drop'] = True
             faults['lost'] = False
             query(delete + '2')
             assert faults['lost'] and client.tags == ['DELETE 2'] and order_keys() == Counter([None])
             deleted_head = location('orders')
-            delete_lookup = f"SELECT pg_catalog.cspark_write_receipt('{delete_id}')"
+            delete_lookup = f"SELECT pg_catalog.lemo_write_receipt('{delete_id}')"
             deleted_receipt = json.loads(query(delete_lookup)[0][0])
             assert deleted_receipt['state'] == 'committed' and deleted_receipt['receipt']['rows'] == '2'
             service.kill()
@@ -1422,7 +1474,7 @@ def main():
             grpc.channel_ready_future(proxy.connection).result(timeout=10)
             assert json.loads(query(delete_lookup)[0][0]) == deleted_receipt
             assert location('orders') == deleted_head and order_keys() == Counter([None])
-            query('RESET cspark.write_operation')
+            query('RESET lemo.query_write_operation_id')
             update = 'UPDATE business.orders SET amount = 0.00 WHERE user_id = '
             query(load)
             original = location('orders')
@@ -1445,7 +1497,7 @@ def main():
             finally:
                 other.close()
             update_id = 'f61207ecdff040c8a243d570152d91f3'
-            query(f"SET cspark.write_operation = '{update_id}'")
+            query(f"SET lemo.query_write_operation_id = '{update_id}'")
             faults['drop'] = True
             faults['lost'] = False
             query(update + '1')
@@ -1455,7 +1507,7 @@ def main():
             assert Counter((r['user_id'], r['amount']) for r in rows) == Counter(
                 [(1, Decimal('0')), (1, Decimal('0')), (2, None),
                  (None, Decimal('-0.000001')), (None, Decimal('-0.000001'))])
-            update_lookup = f"SELECT pg_catalog.cspark_write_receipt('{update_id}')"
+            update_lookup = f"SELECT pg_catalog.lemo_write_receipt('{update_id}')"
             updated_receipt = json.loads(query(update_lookup)[0][0])
             assert updated_receipt['state'] == 'committed' and updated_receipt['receipt']['rows'] == '2'
             service.kill()
@@ -1464,7 +1516,7 @@ def main():
             grpc.channel_ready_future(proxy.connection).result(timeout=10)
             assert json.loads(query(update_lookup)[0][0]) == updated_receipt
             assert location('orders') == updated_head
-            query('RESET cspark.write_operation')
+            query('RESET lemo.query_write_operation_id')
             (root / 'result.json').write_text(json.dumps(dict(
                 cow_update_receipt=updated_receipt,
                 cow_delete_receipt=deleted_receipt,
@@ -1487,7 +1539,7 @@ def main():
                     workers[0].wait(timeout=10)
                 finally:
                     release_bind.set()
-                _, address = start([binary, 'join-worker', master_ep, worker_endpoints[0],
+                _, address = start([binary, 'worker', master_ep, worker_endpoints[0],
                                               root / 'worker-0'], 'worker', worker_env)
                 assert address == worker_endpoints[0]
                 result.result(timeout=30)
@@ -1562,16 +1614,16 @@ def main():
                 workers.clear()
                 worker_endpoints.clear()
                 for n in range(2):
-                    worker, worker_endpoint = start([binary, 'join-worker', master_ep, '127.0.0.1:0', root / f'restarted-worker-{n}'],
-                          'worker', dict(child_env, CSPARK_WORKER_SLOTS='1', CSPARK_HDFS_USER='worker-reader'))
+                    worker, worker_endpoint = start([binary, 'worker', master_ep, '127.0.0.1:0', root / f'restarted-worker-{n}'],
+                          'worker', dict(child_env, LEMO_WORKER_SLOTS='1', LEMO_STORAGE_HDFS_USER='worker-reader'))
                     workers.append(worker)
                     worker_endpoints.append(worker_endpoint)
             def replace_worker(worker_endpoint):
                 index=worker_endpoints.index(worker_endpoint)
                 assert workers[index].poll() is not None, 'old Worker is still running'
-                worker, reported = start([binary, 'join-worker', master_ep, worker_endpoint,
+                worker, reported = start([binary, 'worker', master_ep, worker_endpoint,
                                           root / f'restarted-worker-{index}'], 'worker',
-                                         dict(child_env, CSPARK_WORKER_SLOTS='1', CSPARK_HDFS_USER='worker-reader'))
+                                         dict(child_env, LEMO_WORKER_SLOTS='1', LEMO_STORAGE_HDFS_USER='worker-reader'))
                 assert reported == worker_endpoint, (reported, worker_endpoint)
                 workers[index]=worker
             from metadata_create_sql_cases import exercise as exercise_create
@@ -1657,7 +1709,7 @@ def main():
         query(insert)
         expected += bag
         assert faults['lost'] and client.tags == ['INSERT 0 3'] and oracle() == expected
-        op = query('SHOW cspark.last_write_operation')[0][0]
+        op = query('SHOW lemo.session_last_write_operation')[0][0]
         journal = root / 'master/metadata-writes' / op
         assert (journal / 'metadata-write.txt').is_file() and (journal / 'metadata-selected.txt').is_file()
         # Publication receipt remains sufficient after query-owned files are removed.
@@ -1740,10 +1792,10 @@ def main():
                 assert faults['fail'] == method, 'Commit gate did not remain armed through retry'
                 faults['fail'] = None
             assert faults['fail'] is None and location() == before
-            op = query('SHOW cspark.last_write_operation')[0][0]
+            op = query('SHOW lemo.session_last_write_operation')[0][0]
             pending = root / 'master/metadata-writes' / op
             deadline = time.monotonic() + 10
-            while 'CSPARK_QUERIES 1 0' not in rpc(master_ep, 6, 'CSPARK_CLUSTER 1 diagnostics'):
+            while 'CSPARK_QUERIES 1 0' not in rpc(master_ep, 6, 'LEMO_CLUSTER 1 diagnostics'):
                 assert time.monotonic() < deadline, 'failed Query was not released'
                 time.sleep(.02)
             if method == 'BeginWrite':
@@ -1757,7 +1809,7 @@ def main():
             selected = shlex.split((pending / 'metadata-selected.txt').read_text())
             for offset in range(1, len(selected), 8):
                 assert object_path(selected[offset + 4]).is_file(), 'candidate depends on released Query'
-            reuse = hdfs_mode and child_env.get('CSPARK_METADATA_VALIDATION_REUSE') != '0'
+            reuse = hdfs_mode and child_env.get('LEMO_METADATA_VALIDATION_REUSE_ENABLED') != '0'
             if method == 'CommitWrite' and reuse:
                 # Ready survives service restart; damaged proof and changed immutable
                 # objects must reject before any table-head publication.
@@ -1901,7 +1953,7 @@ def main():
             finally:
                 fixture.pause_create = False
                 fixture.create_release.set()
-            cancelled_op = query('SHOW cspark.last_write_operation')[0][0]
+            cancelled_op = query('SHOW lemo.session_last_write_operation')[0][0]
             deadline = time.monotonic() + 10
             while True:
                 replays = [payload for op, payload in abort_requests if op == cancelled_op]
@@ -1944,7 +1996,7 @@ def main():
             query(insert)
             expected += bag
             assert oracle() == expected and location() != before
-            op = query('SHOW cspark.last_write_operation')[0][0]
+            op = query('SHOW lemo.session_last_write_operation')[0][0]
             assert fixture.uncertain_path and '/data/' + op + '/' in fixture.uncertain_path, 'lost reply belongs to another operation'
             uncertain_uri = 'hdfs://warehouse' + fixture.uncertain_path
             checksum = fixture.path(uncertain_uri).read_bytes()
@@ -1960,7 +2012,7 @@ def main():
                 fixture.restart_data_node()
             service.terminate()
             service.wait(timeout=10)
-            wrong = dict(child_env, CSPARK_METADATA_WAREHOUSE='hdfs://warehouse/other')
+            wrong = dict(child_env, LEMO_METADATA_WAREHOUSE_URI='hdfs://warehouse/other')
             result = subprocess.run([str(metadata), endpoint, str(store)], env=wrong, capture_output=True, timeout=20)
             assert result.returncode != 0 and b'warehouse configuration changed' in result.stderr
             service, _ = start([metadata, endpoint, store], 'metadata', child_env)
@@ -1986,7 +2038,7 @@ def main():
                 assert created
                 for path in created:
                     operations = [q['op'][0] for verb, p, q in requests if p == path]
-                    if child_env.get('CSPARK_METADATA_IO_REUSE') != '0':
+                    if child_env.get('LEMO_METADATA_IO_REUSE_ENABLED') != '0':
                         assert operations == ['CREATE', 'CREATE'], ('redundant publication roundtrip', path, operations)
             # Fault assertions follow HadoopStreams.close error propagation and
             # HdfsWriter's close-before-201. No receipt or object acknowledgement
@@ -2001,7 +2053,7 @@ def main():
                     fixture.metadata_fault = None
                 assert location() == before and fixture.metadata_fault_paths
                 assert len(fixture.metadata_fault_paths) == len(set(fixture.metadata_fault_paths)), 'unknown metadata CREATE was retried'
-                op = query('SHOW cspark.last_write_operation')[0][0]
+                op = query('SHOW lemo.session_last_write_operation')[0][0]
                 pending = root / 'master/metadata-writes' / op
                 held = {}
                 with sqlite3.connect(store / 'catalog.db') as db:
@@ -2010,7 +2062,7 @@ def main():
                         obj = db.execute('SELECT bytes,sha256 FROM ice_objects WHERE operation=? AND path=?', (op, uri)).fetchone()
                         assert obj == (-1, ''), ('failed/unknown close was acknowledged', fault, obj)
                         held[uri] = object_path(uri).read_bytes()
-                if fault == 'close' and child_env.get('CSPARK_METADATA_VALIDATION_REUSE') != '0':
+                if fault == 'close' and child_env.get('LEMO_METADATA_VALIDATION_REUSE_ENABLED') != '0':
                     selected = shlex.split((pending / 'metadata-selected.txt').read_text())
                     proof = next(p for p in (store / 'validated-writes').glob('*.txt')
                                  if shlex.split(p.read_text().splitlines()[1])[0] == selected[5])
@@ -2146,7 +2198,7 @@ def main():
                 client.cancel()
                 _, errors, _, _ = client.read_until(b'Z')
                 assert errors, 'write succeeded after losing its Workers'
-                unknown_op = query('SHOW cspark.last_write_operation')[0][0]
+                unknown_op = query('SHOW lemo.session_last_write_operation')[0][0]
                 deadline = time.monotonic() + 10
                 master_log = next(log for log in reversed(logs) if Path(log.name).name.startswith('coordinator-'))
                 while True:

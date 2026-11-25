@@ -1,14 +1,14 @@
-#include "cspark/catalyst/optimizer/push_projection_through_limit.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/optimizer/push_projection_through_limit.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
 #include <iostream>
 
 // Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // PushProjectionThroughLimit.scala:27-38 and its Suite:35-88.
 // Test expression below describes nondeterminism, never evaluates rows.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using LP = LogicalPlan::Ptr;
 void check(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
@@ -114,6 +114,6 @@ void contracts() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){contracts();}); std::cout << "Projection/Limit structural contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){contracts();}); std::cout << "Projection/Limit structural contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

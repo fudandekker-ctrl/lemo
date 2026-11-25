@@ -15,32 +15,32 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/native_planning/catalyst_inline_table.hpp"
-#include "cspark/catalyst/optimizer/eval_inline_tables.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/catalyst/expressions/eval_helper.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/native_planning/catalyst_inline_table.hpp"
+#include "lemo/catalyst/optimizer/eval_inline_tables.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/catalyst/expressions/eval_helper.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 #include <algorithm>
 #include <utility>
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
-    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+    auto access=lemo::execution::CurrentAccess::get();
+    return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 auto integer(int value) { return make_node<Literal>(d::Value::INTEGER(value)); }
 class RuntimeFixture final : public InheritAnalysisRules {
-    struct GCArgs{PreparedOrigin origin;UnaryLike<RuntimeReplaceable>::PreparedChildren children;};friend struct cspark::catalyst::NodeFactory<RuntimeFixture>;
+    struct GCArgs{PreparedOrigin origin;UnaryLike<RuntimeReplaceable>::PreparedChildren children;};friend struct lemo::catalyst::NodeFactory<RuntimeFixture>;
     static GCArgs prepare(PlanningOwnerAccess &access,Ptr child){auto origin=capture_origin();return {std::move(origin),UnaryLike<RuntimeReplaceable>::prepare_children(access,Children{std::move(child)})};}
 public:
     RuntimeFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:InheritAnalysisRules(access,std::move(args.origin),std::move(args.children)){}
@@ -54,7 +54,7 @@ protected:
     bool same_parameters(const Expression &) const override { return true; }
     size_t parameter_hash() const override { return 0; }
 };
-PlanningBorrow<const LocalRelationData> expected_data(cspark::NativePlanningConnection owner,
+PlanningBorrow<const LocalRelationData> expected_data(lemo::NativePlanningConnection owner,
         d::vector<d::LogicalType> types, const std::vector<std::vector<d::Value>> &rows) {
     auto connection=owner.get();
     std::vector<d::unique_ptr<d::DataChunk>> chunks;
@@ -66,15 +66,15 @@ PlanningBorrow<const LocalRelationData> expected_data(cspark::NativePlanningConn
             for (size_t col = 0; col < rows[r].size(); ++col) chunk->data[col].Append(rows[r][col]);
         chunk->SetChildCardinality(count); references.push_back(*chunk); chunks.push_back(std::move(chunk));
     }
-    return cspark::catalyst_local_relation_data(std::make_shared<cspark::NativeLocalRelationData>(owner, types, references));
+    return lemo::catalyst_local_relation_data(std::make_shared<lemo::NativeLocalRelationData>(owner, types, references));
 }
-void contracts(cspark::NativePlanningConnection owner) {
+void contracts(lemo::NativePlanningConnection owner) {
     auto connection=owner.get();
-    auto evaluator = make_node<cspark::NativeInlineTableEvaluator>(owner);
+    auto evaluator = make_node<lemo::NativeInlineTableEvaluator>(owner);
     auto rule=make_node<EvalInlineTables>(evaluator);
     auto a = make_node<AttributeReference>("a", d::LogicalType::BIGINT, true);
     auto text = make_node<Literal>(d::Value("2"));
-    cspark::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
     auto cast = compiler.bind_cast(make_node<Cast>(text, d::LogicalType::BIGINT));
     auto one = make_node<RuntimeFixture>(make_node<Literal>(d::Value::BIGINT(1)));
     auto null_value = make_node<Literal>(d::Value(d::LogicalType::BIGINT));
@@ -135,7 +135,7 @@ void contracts(cspark::NativePlanningConnection owner) {
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));cspark::execution::PlanningHeapHost host;host.invoke([&](PlanningOwnerAccess &){contracts(owner);}); }
+    try { d::DuckDB database(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));lemo::execution::PlanningHeapHost host;host.invoke([&](PlanningOwnerAccess &){contracts(owner);}); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

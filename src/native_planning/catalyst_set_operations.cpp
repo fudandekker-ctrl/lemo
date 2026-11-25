@@ -1,7 +1,7 @@
-#include "cspark/native_planning/catalyst_set_operations.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-namespace cspark {
+#include "lemo/native_planning/catalyst_set_operations.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+namespace lemo {
 namespace c = catalyst;
 void NativeSetOperationBackend::validate_all_keys(const c::LogicalPlan::Attributes &keys) const {
     for (const auto &key : keys) {
@@ -28,4 +28,4 @@ execution::PlanningBorrow<const c::BinaryComparison> NativeSetOperationBackend::
     }
     return compiler.bind_comparison(e);
 }
-} // namespace cspark
+} // namespace lemo

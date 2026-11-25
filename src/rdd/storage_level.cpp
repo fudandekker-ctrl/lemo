@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/rdd/storage_level.hpp"
+#include "lemo/rdd/storage_level.hpp"
 
 #include <map>
 #include <mutex>
 #include <stdexcept>
 #include <tuple>
 
-namespace cspark::storage {
+namespace lemo::storage {
 
 StorageLevel::StorageLevel(bool disk, bool memory, bool offheap, bool deserialized,
                            int32_t replication)
@@ -103,25 +103,25 @@ std::string StorageLevel::description() const {
 
 // Constants, like the Scala vals, are allocated independently of factory cache.
 // Function-local initialization also avoids cross-translation-unit init order.
-#define CSPARK_STORAGE_LEVEL_CONSTANT(name, disk, memory, offheap, deserialized, replication) \
+#define LEMO_STORAGE_LEVEL_CONSTANT(name, disk, memory, offheap, deserialized, replication) \
     StorageLevel::Ptr StorageLevel::name() { \
         static const Ptr value(new StorageLevel(disk, memory, offheap, deserialized, replication)); \
         return value; \
     }
-CSPARK_STORAGE_LEVEL_CONSTANT(none, false, false, false, false, 1)
-CSPARK_STORAGE_LEVEL_CONSTANT(disk_only, true, false, false, false, 1)
-CSPARK_STORAGE_LEVEL_CONSTANT(disk_only_2, true, false, false, false, 2)
-CSPARK_STORAGE_LEVEL_CONSTANT(disk_only_3, true, false, false, false, 3)
-CSPARK_STORAGE_LEVEL_CONSTANT(memory_only, false, true, false, true, 1)
-CSPARK_STORAGE_LEVEL_CONSTANT(memory_only_2, false, true, false, true, 2)
-CSPARK_STORAGE_LEVEL_CONSTANT(memory_only_ser, false, true, false, false, 1)
-CSPARK_STORAGE_LEVEL_CONSTANT(memory_only_ser_2, false, true, false, false, 2)
-CSPARK_STORAGE_LEVEL_CONSTANT(memory_and_disk, true, true, false, true, 1)
-CSPARK_STORAGE_LEVEL_CONSTANT(memory_and_disk_2, true, true, false, true, 2)
-CSPARK_STORAGE_LEVEL_CONSTANT(memory_and_disk_ser, true, true, false, false, 1)
-CSPARK_STORAGE_LEVEL_CONSTANT(memory_and_disk_ser_2, true, true, false, false, 2)
-CSPARK_STORAGE_LEVEL_CONSTANT(off_heap, true, true, true, false, 1)
-#undef CSPARK_STORAGE_LEVEL_CONSTANT
+LEMO_STORAGE_LEVEL_CONSTANT(none, false, false, false, false, 1)
+LEMO_STORAGE_LEVEL_CONSTANT(disk_only, true, false, false, false, 1)
+LEMO_STORAGE_LEVEL_CONSTANT(disk_only_2, true, false, false, false, 2)
+LEMO_STORAGE_LEVEL_CONSTANT(disk_only_3, true, false, false, false, 3)
+LEMO_STORAGE_LEVEL_CONSTANT(memory_only, false, true, false, true, 1)
+LEMO_STORAGE_LEVEL_CONSTANT(memory_only_2, false, true, false, true, 2)
+LEMO_STORAGE_LEVEL_CONSTANT(memory_only_ser, false, true, false, false, 1)
+LEMO_STORAGE_LEVEL_CONSTANT(memory_only_ser_2, false, true, false, false, 2)
+LEMO_STORAGE_LEVEL_CONSTANT(memory_and_disk, true, true, false, true, 1)
+LEMO_STORAGE_LEVEL_CONSTANT(memory_and_disk_2, true, true, false, true, 2)
+LEMO_STORAGE_LEVEL_CONSTANT(memory_and_disk_ser, true, true, false, false, 1)
+LEMO_STORAGE_LEVEL_CONSTANT(memory_and_disk_ser_2, true, true, false, false, 2)
+LEMO_STORAGE_LEVEL_CONSTANT(off_heap, true, true, true, false, 1)
+#undef LEMO_STORAGE_LEVEL_CONSTANT
 
 StorageLevel::Ptr StorageLevelMapper::from_string(const std::string &name) {
     using Factory = StorageLevel::Ptr (*)();
@@ -153,4 +153,4 @@ StorageLevel::Ptr StorageLevel::from_string(const std::string &name) {
 // JVM Externalizable/ObjectInput/ObjectOutput/readResolve are deliberately not
 // ported. from_flags reconstructs native metadata via the same interning path;
 // it is not an on-wire representation, row codec or data-storage implementation.
-} // namespace cspark::storage
+} // namespace lemo::storage

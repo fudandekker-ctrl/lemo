@@ -1,6 +1,6 @@
-#include "cspark/execution/adaptive/adaptive_execution_context.hpp"
+#include "lemo/execution/adaptive/adaptive_execution_context.hpp"
 
-namespace cspark::execution::adaptive {
+namespace lemo::execution::adaptive {
 namespace {
 void require_canonical(PlanningOwnerAccess &access, SparkPlan::Ptr key) {
     if (!key || !key->is_canonicalized_plan())
@@ -62,4 +62,4 @@ bool AdaptiveExecutionContext::contains_shuffle_id(int32_t id) const {
     (void)local_self<AdaptiveExecutionContext>();
     return fields_.get<4>().count(id) != 0;
 }
-} // namespace cspark::execution::adaptive
+} // namespace lemo::execution::adaptive

@@ -4,8 +4,8 @@
  * DynamicVariable adaptation copyright EPFL and Lightbend, Inc. dba Akka.
  * Runtime references are documented in the owning scheduler contract.
  */
-#include "cspark/rdd/native_daemon_thread.hpp"
-#include "cspark/rdd/thread_interruption.hpp"
+#include "lemo/rdd/native_daemon_thread.hpp"
+#include "lemo/rdd/thread_interruption.hpp"
 #include <chrono>
 #include <algorithm>
 #include <condition_variable>
@@ -14,7 +14,7 @@
 #include <optional>
 #include <stdexcept>
 #include <thread>
-namespace cspark::util {
+namespace lemo::util {
 struct NativeDaemonThread::State {
     State(std::string value,std::function<void()> target)
         : name(std::move(value)), body(std::move(target)), inherited(ThreadContext::capture()) {}

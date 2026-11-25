@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/stats_estimation/column_stats_map.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/stats_estimation/column_stats_map.hpp"
+namespace lemo::catalyst {
 bool ColumnStatsMap::contains(const Attribute &attribute) const {
     return updated_.count(attribute.expr_id()) || original_.contains(attribute);
 }
@@ -49,4 +49,4 @@ AttributeMap<ColumnStat> ColumnStatsMap::output_column_stats(const BigInt &befor
     }
     return AttributeMap<ColumnStat>(std::move(entries));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

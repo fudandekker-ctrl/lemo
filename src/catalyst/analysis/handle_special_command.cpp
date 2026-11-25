@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/plans/logical/command.hpp"
-#include "cspark/catalyst/plans/logical/v2_commands.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/plans/logical/command.hpp"
+#include "lemo/catalyst/plans/logical/v2_commands.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 // Source Analyzer owns this rule and its CheckAnalysis authority. It is private
 // and assembled only for that Analyzer's synchronous RuleExecutor batch; the
 // owner edge is a traced Member, not a public detached-rule/checker interface.
@@ -58,4 +58,4 @@ Analyzer::Batch Analyzer::handle_special_command_batch() const {
     auto access = CurrentAccess::get();
     return {"HandleSpecialCommand",once,{NodeFactory<HandleSpecialCommand>::make(access, local_self<Analyzer>())}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

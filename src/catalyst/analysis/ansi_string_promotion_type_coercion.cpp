@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/ansi_string_promotion_type_coercion.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/expressions/datetime_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/ansi_string_promotion_type_coercion.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+namespace lemo::catalyst {
 namespace { bool string(const Expression::Ptr &e) { return e->data_type().id() == duckdb::LogicalTypeId::VARCHAR; } }
 std::optional<AnnotatedType> AnsiStringPromotionTypeCoercion::find_wider_type_for_string(const AnnotatedType &left, const AnnotatedType &right) const {
     if (!wider_value()) throw UnsupportedAnalysisPath("ANSI string wider-type service unavailable");
@@ -79,4 +79,4 @@ Expression::Rule AnsiPromoteStrings::transform() const {
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));
     };
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

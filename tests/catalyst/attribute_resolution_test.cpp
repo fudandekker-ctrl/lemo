@@ -15,23 +15,23 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/bound_attribute.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/expressions/bound_attribute.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/catalyst/expressions/metadata_attribute.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/metadata_attribute.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include <iostream>
 #include <thread>
 #include <atomic>
 #include <exception>
 
 namespace {
-using namespace cspark::catalyst;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using namespace lemo::catalyst;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 auto insensitive = [](const std::string &left, const std::string &right) { return duckdb::Identifier(left) == duckdb::Identifier(right); };
 auto sensitive = [](const std::string &left, const std::string &right) { return left == right; };
@@ -67,10 +67,10 @@ void metadata_contracts() {
     try { MetadataAttributeWithLogicalName::unapply(invalid); } catch (const std::bad_variant_access &) { rejected = true; }
     check(rejected, "malformed logical name is rejected on extraction rather than coerced");
 }
-class AttributeSeqOwner final : public cspark::execution::PlanningHeapObject {
+class AttributeSeqOwner final : public lemo::execution::PlanningHeapObject {
     using Fields=PlanningFields<AttributeSeqStored>;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<AttributeSeqOwner>;
+    friend struct lemo::catalyst::NodeFactory<AttributeSeqOwner>;
     static GCArgs prepare(PlanningOwnerAccess &access,AttributeSeq attributes){
         return {Fields(std::make_tuple(FieldCodec<AttributeSeq>::store(access,std::move(attributes))))};
     }
@@ -78,10 +78,10 @@ public:
     AttributeSeqOwner(PlanningOwnerAccess &access,GCArgs &&args)noexcept
         : PlanningHeapObject(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *visitor)const override{PlanningHeapObject::Trace(visitor);fields_.Trace(visitor);}
-    AttributeSeq attributes()const{auto access=cspark::execution::CurrentAccess::get();return FieldRead<AttributeSeqStored>::read(access,fields_.get<0>());}
+    AttributeSeq attributes()const{auto access=lemo::execution::CurrentAccess::get();return FieldRead<AttributeSeqStored>::read(access,fields_.get<0>());}
 private:const Fields fields_;
 };
-cspark::execution::PlanningRoot<const AttributeSeqOwner> candidate_contracts(PlanningOwnerAccess &access) {
+lemo::execution::PlanningRoot<const AttributeSeqOwner> candidate_contracts(PlanningOwnerAccess &access) {
     auto a = attr("a", {"cat", "db", "t"});
     AttributeSeq short_names({a, a});
     for (const std::vector<std::string> &parts : std::vector<std::vector<std::string>>{{"a"}, {"t", "a"}, {"db", "t", "a"}, {"cat", "db", "t", "a"}}) {
@@ -134,8 +134,8 @@ cspark::execution::PlanningRoot<const AttributeSeqOwner> candidate_contracts(Pla
     auto concurrent=planning_node<AttributeSeqOwner>(AttributeSeq({a}));
     return access.export_root(concurrent);
 }
-void concurrent_candidate_contracts(cspark::execution::PlanningHeapHost &host,
-    const cspark::execution::PlanningRoot<const AttributeSeqOwner> &retained) {
+void concurrent_candidate_contracts(lemo::execution::PlanningHeapHost &host,
+    const lemo::execution::PlanningRoot<const AttributeSeqOwner> &retained) {
     std::atomic<bool> consistent{true};
     std::vector<std::thread> threads;
     std::vector<std::exception_ptr> errors(12);
@@ -185,7 +185,7 @@ void final_resolution_contracts() {
     auto input = planning_node<AttributeReference>("obj", type);
     auto nested = AttributeSeq({input}).resolve({"obj", "INNER", "X"}, insensitive);
     auto alias = planning_cast<const Alias>(nested);
-    auto outer_field = alias ? planning_cast<const GetStructField>(alias->child()) : cspark::execution::PlanningBorrow<const GetStructField>{};
+    auto outer_field = alias ? planning_cast<const GetStructField>(alias->child()) : lemo::execution::PlanningBorrow<const GetStructField>{};
     check(alias && alias->name() == "X" && alias->expr_id() != input->expr_id() && outer_field && outer_field->ordinal() == 0 && outer_field->name() == "X" &&
         planning_cast<const GetStructField>(outer_field->child())->ordinal() == 0, "nested fields fold into ordered extraction chain and final Alias");
     auto missing = error_from([&] { AttributeSeq({input}).resolve({"obj", "missing"}, insensitive); });
@@ -199,7 +199,7 @@ void final_resolution_contracts() {
     check(invalid_base.condition == "INVALID_EXTRACT_BASE_FIELD_TYPE", "scalar nested access rejected");
     auto list = planning_node<AttributeReference>("items", duckdb::LogicalType::LIST(type));
     auto list_resolved = planning_cast<const Alias>(AttributeSeq({list}).resolve({"items", "inner", "x"}, insensitive));
-    auto list_outer = list_resolved ? planning_cast<const GetArrayStructFields>(list_resolved->child()) : cspark::execution::PlanningBorrow<const GetArrayStructFields>{};
+    auto list_outer = list_resolved ? planning_cast<const GetArrayStructFields>(list_resolved->child()) : lemo::execution::PlanningBorrow<const GetArrayStructFields>{};
     check(list_outer && list_outer->num_fields() == 1 && list_outer->contains_null() &&
         planning_cast<const GetArrayStructFields>(list_outer->child())->num_fields() == 2, "array struct fields resolve through native types with conservative element NULL facts");
     auto distinct = attrs.resolve_candidates({"a"}, insensitive, {hidden, hidden}, {});
@@ -242,8 +242,8 @@ void quoted_name_contracts() {
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
-        cspark::execution::PlanningRoot<const AttributeSeqOwner> retained;
+        lemo::execution::PlanningHeapHost host;
+        lemo::execution::PlanningRoot<const AttributeSeqOwner> retained;
         host.invoke([&](PlanningOwnerAccess &access) {
             metadata_contracts(); retained=candidate_contracts(access); final_resolution_contracts(); quoted_name_contracts();
         });

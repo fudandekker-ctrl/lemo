@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_relations.hpp"
-#include "cspark/catalyst/plans/logical/view.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_relations.hpp"
+#include "lemo/catalyst/plans/logical/view.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
+namespace lemo::catalyst {
 ResolveRelations::GCArgs ResolveRelations::prepare(PlanningOwnerAccess &access,PlanningBorrow<const RelationResolution> relations) {
     std::string name="org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveRelations";
     if (!relations) throw std::invalid_argument("null ResolveRelations RelationResolution");
@@ -54,4 +54,4 @@ LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
             return {};
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

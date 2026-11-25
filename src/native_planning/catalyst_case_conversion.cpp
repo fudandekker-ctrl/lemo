@@ -1,13 +1,13 @@
-#include "cspark/native_planning/planning_native_snapshot.hpp"
-#include "cspark/native_planning/catalyst_case_conversion.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_case_conversion.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/function/scalar/string_functions.hpp>
 #include <duckdb/storage/statistics/base_statistics.hpp>
 #include <duckdb/storage/statistics/string_stats.hpp>
-namespace cspark {
+namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
 const char *name(c::CaseConversionKind kind){return kind==c::CaseConversionKind::Upper?"upper":"lower";}
@@ -102,4 +102,4 @@ bool can_collapse_native_case_conversion(const c::CaseConversionExpression &oute
     const auto stats=d::BaseStatistics::FromConstant(literal->value());
     return !d::StringStats::CanContainUnicode(stats);
 }
-} // namespace cspark
+} // namespace lemo

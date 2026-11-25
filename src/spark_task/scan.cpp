@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/spark_task/scan.hpp"
-#include "cspark/spark_task/input.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
-namespace cspark {
+#include "lemo/spark_task/scan.hpp"
+#include "lemo/spark_task/input.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+namespace lemo {
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_scan_input(duckdb::Connection &connection,
     const execution::datasources::v2::BatchScanExec &scan, const NativeTaskSource &source,
     duckdb::Binder &owner, const std::vector<uint32_t> &mapping) {

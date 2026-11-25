@@ -16,24 +16,24 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/cte_substitution.hpp"
-#include "cspark/catalyst/analysis/windows_substitution.hpp"
-#include "cspark/catalyst/analysis/eliminate_unions.hpp"
-#include "cspark/catalyst/analysis/eliminate_lazy_expression.hpp"
-#include "cspark/catalyst/analysis/lazy_expression.hpp"
-#include "cspark/catalyst/analysis/unresolved_ordinal.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/with_window_definition.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/cte_substitution.hpp"
+#include "lemo/catalyst/analysis/windows_substitution.hpp"
+#include "lemo/catalyst/analysis/eliminate_unions.hpp"
+#include "lemo/catalyst/analysis/eliminate_lazy_expression.hpp"
+#include "lemo/catalyst/analysis/lazy_expression.hpp"
+#include "lemo/catalyst/analysis/unresolved_ordinal.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/with_window_definition.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool b, const char *s) { if (!b) throw std::runtime_error(s); }
 auto integer(int n = 1) { return make_node<Literal>(duckdb::Value::INTEGER(n)); }
@@ -48,7 +48,7 @@ Expression::Ptr projected(const Plan &p) {
 auto spec(int marker = 1) { return make_node<WindowSpecDefinition>(Expression::Children{integer(marker)}, SortOrder::Ordering{}, make_node<UnspecifiedFrame>()); }
 auto window(const std::string &name) { return make_node<UnresolvedWindowExpression>(integer(), WindowSpecReference(name)); }
 class BatchHost final : public Analyzer {
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<BatchHost>;static GCArgs prepare(PlanningOwnerAccess &access,AnalyzerSettings settings={}){return {prepare_base(access,{},std::move(settings))};}
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<BatchHost>;static GCArgs prepare(PlanningOwnerAccess &access,AnalyzerSettings settings={}){return {prepare_base(access,{},std::move(settings))};}
 public:
     BatchHost(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Analyzer(access,std::move(args.base)){}
     Batch actual_batch() const { return substitution_batch(); }
@@ -172,8 +172,8 @@ void complete_batch() {
           "all six rules execute through real tracker and scopes restore");
 }
 } // namespace
-int main() { cspark::test::initialize_planner_conf();
-    try {cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){window_contract(); ordinals_and_descriptors(); lazy_and_union(); complete_batch();});}
+int main() { lemo::test::initialize_planner_conf();
+    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){window_contract(); ordinals_and_descriptors(); lazy_and_union(); complete_batch();});}
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

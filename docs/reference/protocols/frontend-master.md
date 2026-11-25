@@ -11,7 +11,7 @@
 | DescribeNative | principal、独立原生分析值（最多512KiB） | 独立分析结果或结构化SQLSTATE；不创建查询/Stage/Task |
 | ExplainPlan | principal、partitions、独立保存计划值（最多512KiB） | 实际规划描述或结构化SQLSTATE；不派发Worker |
 | SubmitPlan / SubmitCursorPlan | submission_version=1、partitions、principal、NativeQuery | QuerySubmission.query_id |
-| SubmitWritePlan | submission_version=1（追加）、2（分区覆盖）、3（客户端操作身份）、4（COW DELETE）或 5（COW UPDATE）；operation_id、partitions、principal、输入 NativeQuery、目标 SourceBinding、可选覆盖集合 | QuerySubmission.query_id |
+| SubmitWritePlan | submission_version=1（追加）、2（分区覆盖）、3（客户端操作身份）、4（COW DELETE）、5（COW UPDATE）、6/7（固定文件合并）或 8（类型化分区覆盖）；operation_id、partitions、principal、输入 NativeQuery、目标 SourceBinding、可选覆盖集合 | QuerySubmission.query_id |
 | ReadContext | principal、去重来源名称列表 | 同序结构化来源绑定 |
 | QueryStatus | request_id | id、state、phase、sqlstate、message |
 | WaitQuery | request_id、wait_ms（1..1000） | 同 QueryStatus；终态立即回复，否则有界等待 |
@@ -37,7 +37,7 @@ PG 的 PlanHandle 直接读取查询中的 `native_analysis_only`，不保存第
 
 PG C ABI 只通过块内输入传递有作用域语义的 alias，已删除无人读取的顶层 aliases 数组。frontend 与 master 须使用匹配构建；结果签名统一从根查询块读取，不再维护顶层 Schema 镜像。
 
-生产查询只接受查询块结构的 NativeQuery v9–v23，旧 v1–v8 和 `CSPARK_NATIVE_VALUES` 已退役并明确拒绝。PG C ABI 也必须提供查询块；单表、Join、聚合、排序和切片均使用块内字段，不再维护顶层平面查询构造或编译回退。
+生产查询只接受查询块结构的 NativeQuery v9–v23，旧 v1–v8 和 `LEMO_NATIVE_VALUES` 已退役并明确拒绝。PG C ABI 也必须提供查询块；单表、Join、聚合、排序和切片均使用块内字段，不再维护顶层平面查询构造或编译回退。
 
 frontend 每次 Bind 刷新固定读取上下文并导出当前 Portal 参数。master 授权并复核来源 Schema/快照，将查询块构造为 DuckDB QueryNode，再交 Binder/Optimizer 和自动 Stage 切分。来源权限、结果 Schema、取消、游标及 Attempt 权威不变。排序表达式已由 PG 解析，整数常量不重新解释为输出列序号。
 
@@ -185,8 +185,8 @@ USING/NATURAL 和 Join alias 不作为新 Worker 算法下发：先使用 PG 17.
 列顺序/标签/NULL 扩展语义。受影响 scope 沿共享 Describe 装配共同类型和调用签名，
 不把 PG 本地 Join、Sort 或 Unique 物理实现当成分布式策略。
 
-C ABI 的 `CsparkPgNativeBlock` 保存 distinct_on 数量和表达式数组。Query19 的 Binder 类型语义由 `native_binder_types` 选择；冗余的 `native_relations` 及其 PG 特性扫描已删除。
-`CsparkPgQuery` 不再重复保存 outputs 或 native_with_ties：输出数量取根查询块，WITH TIES 及 Query23 选择由各查询块的 with_ties 推导，块级布尔值与版本一致性仍严格校验。
+C ABI 的 `LemoPgNativeBlock` 保存 distinct_on 数量和表达式数组。Query19 的 Binder 类型语义由 `native_binder_types` 选择；冗余的 `native_relations` 及其 PG 特性扫描已删除。
+`LemoPgQuery` 不再重复保存 outputs 或 native_with_ties：输出数量取根查询块，WITH TIES 及 Query23 选择由各查询块的 with_ties 推导，块级布尔值与版本一致性仍严格校验。
 `CSPARK_NATIVE_ANALYSIS 1` 同时接受 Query18..21 分析模板及 Composition10..13，结果协议不变。
 Query19 与 Query18 共用 `binder_types` 语义和独立分析 purpose，旧执行载荷不重解释。
 
@@ -219,7 +219,7 @@ PARENT 是词法父块身份，根为0；它不是生产依赖顺序。子查询
 Scalar 的 RHS 必须单列；仅 Any/All 有完整 BOOLEAN test，不能只取第一项比较替代整个条件。
 旧 Query<=19 / Composition<=11 不接受这些字段，不可降级丢弃词法关系。
 
-C ABI 的块尾新增 `parent`、`subqueries` 和 `CsparkPgNativeSubquery` 数组，后者保存 kind/query/test；
+C ABI 的块尾新增 `parent`、`subqueries` 和 `LemoPgNativeSubquery` 数组，后者保存 kind/query/test；
 它们不替换既有来源、输出和参数合同。
 
 私有值描述只在 Query20 有效：`__cspark_native_outer_ref` 保存正词法层数和一个祖先输入 Column，
@@ -289,7 +289,7 @@ VALUES cell SubLinks 沿上述定型交接；复杂量化 owner 的 Parsed Query
 ### 共享原生类型分析 v1
 
 ```text
-CSPARK_CLUSTER 1 describe_native 1 "frontend-principal" "CSPARK_NATIVE_ANALYSIS 1 ..."
+LEMO_CLUSTER 1 describe_native 1 "frontend-principal" "CSPARK_NATIVE_ANALYSIS 1 ..."
 ```
 
 这是 metadata-only Binder 请求，与 `explain_plan` 的分布规划及普通 Submit/Execute 分开。
@@ -340,7 +340,7 @@ Describe 结果不授权执行、隐式 CAST 或能力回退。
 
 错误沿 protobuf `NativeDescribeResponse.error` 保持显式 SQLSTATE；已知 invalid_argument 为 0A000、
 分配失败为 53200、其他已捕获标准异常为 XX000。异步 C ABI 的
-`cspark_pg_describe_native_start` 复用 poll/wait/free，分析结果使用独立 handle/accessor；
+`lemo_pg_describe_native_start` 复用 poll/wait/free，分析结果使用独立 handle/accessor；
 普通 plan field reader 不暴露分析模板字段。
 PG native prepare 已在含 VALUES、Query19 关系特征或 Query20 SubLinks 的作用域树中调用该交接；
 运行载荷不携带观察器或未定型列提示。
@@ -358,7 +358,7 @@ Query18 的普通 VALUES 不放开相关/lateral、series/ProjectSet 或无限/�
 单元格 SubLinks 使用独立的 Query21 定型语义，见下节。
 普通无表 `SELECT 1` 保持 PG 本地分类，不因零来源分析能力改走业务执行。
 
-`cspark_pg_prepare_native_query(ParseState *, Query *)` 对含 VALUES 的 scope 树自底向上处理：
+`lemo_pg_prepare_native_query(ParseState *, Query *)` 对含 VALUES 的 scope 树自底向上处理：
 先分析每个 VALUES input 的整袋共同类型，用合法 PG coercion 装配 coltypes/typmods/collations；
 再刷新派生 Var、CTE 和集合公共列，对当前 scope 的结构化表达式请求真实类型。
 观察结果用于按 PG API 重绑受影响运算符/函数、CASE 等表达式及 sort/group 元数据，
@@ -379,7 +379,7 @@ Statement Describe、Portal Describe 和实际返回共用已冻结签名；不�
 ### 只规划解释 v1
 
 ```text
-CSPARK_CLUSTER 1 explain_plan 1 PARTITIONS "frontend-principal" "CSPARK_BOUND_PLAN ..."
+LEMO_CLUSTER 1 explain_plan 1 PARTITIONS "frontend-principal" "LEMO_BOUND_PLAN ..."
 ```
 
 计划也可使用本页原生 Query 信封。partitions 为 1..10000（原生编译另受 1..4096 合同约束），
@@ -527,4 +527,6 @@ TinyInt（14）、UTinyInt（15）、USmallInt（16）、UInteger（17）、UBig
 
 受管内表 DROP 通过同一 RPC 的 `drop_table` 字段发起，以 `drop` 返回固定旧对象身份和提交结果。首次提交校验注册目标。恢复及确认根据元信息服务保存的原请求定位，保留来源改绑前的操作身份。
 
-手动文件合并通过 `SubmitWritePlan` v6 发送无分区表的固定目标绑定与文件路径集合；v7 用于单个 BIGINT identity 分区，并携带显式分区值。Master 验证查询为该绑定的逐列复制，将扫描限制在读事务已固定的文件集合内。
+`SubmitWritePlan` v8 使用独立的 `overwrite_scope` NativeQuery 表达一个未使用的单列 VALUES 声明，只允许字面量及转换，不读取来源或执行普通查询阶段。旧版本不得携带该字段。保存 Statement 同样使用 v8，保留 v2–v7 读取。PG 在自动提交、READ COMMITTED 和原 DELETE 权限检查下提交；Master 用现有 DuckDB Binder 验证、精确转换为分区列类型，然后交给元信息服务的类型化覆盖载荷。零行无变化回执允许返回原 revision。
+
+手动文件合并通过 `SubmitWritePlan` v6 发送无分区表或同一受管 identity 分区的固定目标绑定与文件路径集合；v7 用于单个 BIGINT identity 分区，并携带显式分区值。Master 验证查询为该绑定的逐列复制，将扫描限制在读事务已固定的文件集合内。

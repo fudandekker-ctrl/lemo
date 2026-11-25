@@ -1,31 +1,31 @@
-#include "cspark/native_planning/catalyst_type_coercion.hpp"
-#include "cspark/native_planning/catalyst_conversion_failure.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/native_planning/catalyst_type_coercion.hpp"
+#include "lemo/native_planning/catalyst_conversion_failure.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/common/error_data.hpp>
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/collection_operations.hpp"
-#include "cspark/catalyst/expressions/least.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/bound_attribute.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/least.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/bound_attribute.hpp"
 #include <duckdb/planner/expression_binder.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
-#include "cspark/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
 #include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/function/scalar/string_functions.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/settings.hpp>
 #include <limits>
-namespace cspark {
+namespace lemo {
 namespace c = catalyst;
 namespace d = duckdb;
 namespace {
@@ -493,4 +493,4 @@ c::StringLiteralTypeCoercion::NativeBindings native_string_literal_type_coercion
     });
     return {std::move(cast), std::move(evaluate)};
 }
-} // namespace cspark
+} // namespace lemo

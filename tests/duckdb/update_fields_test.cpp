@@ -1,19 +1,19 @@
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/catalyst/analysis/unresolved_extract_value.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/unresolved_extract_value.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr = c::Expression::Ptr;
 using Ops = c::UpdateFields::Operations;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -36,7 +36,7 @@ void run() {
         {"b", d::LogicalType::INTEGER, true, {}, {}}});
     auto s = planning_node<c::AttributeReference>("s", type, true, c::Metadata{}, c::ExprId::new_expr_id(), std::vector<std::string>{}, annotations);
     auto value = planning_node<c::AttributeReference>("v", d::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({s, value}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({s, value}));
     auto raw = planning_node<c::UpdateFields>(s, Ops{with("c", value)});
     check(!raw->resolved() && !raw->foldable() && raw->nullable() && raw->children().size() == 2 &&
         raw->children()[1] == raw->field_ops()[0], "source update children include first-class unevaluable operations");
@@ -132,7 +132,7 @@ void run() {
     input.data[0].SetValue(2, d::Value::STRUCT(type, {d::Value::INTEGER(30), d::Value(d::LogicalType::INTEGER)}));
     input.data[1].SetValue(0, d::Value::INTEGER(3)); input.data[1].SetValue(1, d::Value::INTEGER(4)); input.data[1].SetValue(2, d::Value(d::LogicalType::INTEGER));
     auto execute = [&](const Expr &expression, d::Connection &context) {
-        cspark::CatalystExpressionCompiler local(context, c::AttributeSeq({s, value}));
+        lemo::CatalystExpressionCompiler local(context, c::AttributeSeq({s, value}));
         auto native = local.compile(expression); d::Vector output(expression->data_type());
         context.context->RunFunctionInTransaction([&] { d::ExpressionExecutor executor(*context.context, *native); executor.ExecuteExpression(input, output); });
         std::vector<d::Value> values; for (d::idx_t i = 0; i < input.size(); ++i) values.push_back(output.GetValue(i)); return values;
@@ -157,8 +157,8 @@ void run() {
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
-        host.invoke([](cspark::execution::PlanningOwnerAccess &) { run(); });
+        lemo::execution::PlanningHeapHost host;
+        host.invoke([](lemo::execution::PlanningOwnerAccess &) { run(); });
         host.close();
         std::cout << "UpdateFields source field operations and native struct execution passed\n"; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

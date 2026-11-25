@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include <iostream>
 
 namespace {
-namespace c=cspark::catalyst; namespace d=duckdb;
+namespace c=lemo::catalyst; namespace d=duckdb;
 using Ptr=c::LogicalPlan::Ptr; using Expr=c::Expression::Ptr; using Attrs=c::LogicalPlan::Attributes;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action,const std::string &text) {
@@ -150,6 +150,6 @@ auto constraints_and_canonicalization() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){output_contracts();bounds_and_resolution();return constraints_and_canonicalization();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto join=access.borrow(root);check(join->resolved() && join->output().size()==2 && join->hint()==c::JoinHint{c::HintInfo{c::BROADCAST},{}} && join->clone()->fast_equals(*join),"Root retains join children, condition and complete hint value across frames");});std::cout<<"Join logical contracts passed\n";return 0; }
+    try { lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){output_contracts();bounds_and_resolution();return constraints_and_canonicalization();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto join=access.borrow(root);check(join->resolved() && join->output().size()==2 && join->hint()==c::JoinHint{c::HintInfo{c::BROADCAST},{}} && join->clone()->fast_equals(*join),"Root retains join children, condition and complete hint value across frames");});std::cout<<"Join logical contracts passed\n";return 0; }
     catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
 }

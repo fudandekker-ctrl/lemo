@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // Fixed Spark 4.0.1 OptimizeWindowFunctions; native First identity is certified by its owner.
-#include "cspark/catalyst/optimizer/optimize_window_functions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/optimize_window_functions.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr OptimizeWindowFunctions::apply(const Ptr &plan) const {
     if(!plan)throw std::invalid_argument("null OptimizeWindowFunctions plan");
     return plan->resolve_expressions_with_pruning([](const TreePatternBits &bits){return bits.contains_pattern(TreePattern::WINDOW_EXPRESSION);},rule_id(),
@@ -34,4 +34,4 @@ LogicalPlan::Ptr OptimizeWindowFunctions::apply(const Ptr &plan) const {
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<WindowExpression>::make(access, std::move(nth),spec); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

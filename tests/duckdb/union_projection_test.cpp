@@ -1,19 +1,19 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/push_projection_through_union.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/optimizer/push_projection_through_union.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace d=duckdb;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Ptr=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
 void check(bool v,const char *message) {if (!v) throw std::runtime_error(message);}
 template<class F>void rejects(F action,const std::string &text) {try {action();}catch (const std::exception &e) {if (std::string(e.what()).find(text)!=std::string::npos) return;throw;}throw std::runtime_error("expected: "+text);}
@@ -135,10 +135,10 @@ void native_execution() {
     auto condition=planning_node<c::If>(planning_node<c::IsNull>(a),planning_node<c::Literal>(d::Value("fallback")),a);
     auto p=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(condition,"n"),planning_node<c::Alias>(planning_node<c::Literal>(d::Value("dummy")),"c")},u);
     auto rewritten=planning_cast<const c::Union>(planning_node<Executor>()->execute(p));
-    cspark::CatalystExpressionCompiler before(connection,c::AttributeSeq(u->output()));
+    lemo::CatalystExpressionCompiler before(connection,c::AttributeSeq(u->output()));
     for (size_t branch=0;branch<2;++branch) {
         auto projected=planning_cast<const c::Project>(rewritten->children()[branch]);
-        cspark::CatalystExpressionCompiler after(connection,c::AttributeSeq(projected->child()->output()));
+        lemo::CatalystExpressionCompiler after(connection,c::AttributeSeq(projected->child()->output()));
         d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::VARCHAR});input.SetChildCardinality(2);
         input.data[0].SetValue(0,d::Value(branch==0?"left":"right"));input.data[0].SetValue(1,d::Value(d::LogicalType::VARCHAR));
         for (size_t col=0;col<p->project_list().size();++col) {
@@ -151,11 +151,11 @@ void native_execution() {
             });
         }
     }
-    cspark::CatalystExpressionCompiler binder(connection,c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler binder(connection,c::AttributeSeq({}));
     auto bad=binder.bind_cast(planning_node<c::Cast>(planning_node<c::Literal>(d::Value("bad")),d::LogicalType::INTEGER));
     auto throwing=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(bad,"bad")},u);
     check(bad->deterministic() && bad->throwable() && bool(planning_cast<const c::Union>(planning_node<Executor>()->execute(throwing))),"source only guards determinism; deterministic throwing expressions remain eligible");
 }
 }
-int main() {cspark::test::initialize_planner_conf();try {cspark::test::physical::owner_run([]{rewrite_contracts();native_execution();});std::cout<<"Union projection rule, identities and native equivalence passed\n";return 0;}
+int main() {lemo::test::initialize_planner_conf();try {lemo::test::physical::owner_run([]{rewrite_contracts();native_execution();});std::cout<<"Union projection rule, identities and native equivalence passed\n";return 0;}
 catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

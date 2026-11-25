@@ -15,19 +15,19 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/resolution_validator.hpp"
-#include "cspark/catalyst/analysis/resolver/expression_id_assigner.hpp"
-#include "cspark/catalyst/extended_analysis_exception.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/resolver/resolution_validator.hpp"
+#include "lemo/catalyst/analysis/resolver/expression_id_assigner.hpp"
+#include "lemo/catalyst/extended_analysis_exception.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 namespace d=duckdb;
 using Plan=LogicalPlan::Ptr;
@@ -68,7 +68,7 @@ void visibility() {
 void native_types() {
     d::DuckDB db(nullptr);d::Connection connection(db);
     auto a=attr();auto b=attr("b",d::LogicalType::BOOLEAN);
-    cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({a,b}));
+    lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({a,b}));
     auto raw=make<GreaterThan>(a,a);
     invalid(make<Filter>(raw,input(a)),"Input types");
     auto bound=compiler.bind_comparison(raw);
@@ -133,6 +133,6 @@ void mappings() {
 
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ visibility();native_types();unions_and_cte();scopes();mappings(); });std::cout<<"Resolution validation contracts passed\n";return 0; }
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ visibility();native_types();unions_and_cte();scopes();mappings(); });std::cout<<"Resolution validation contracts passed\n";return 0; }
     catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
 }

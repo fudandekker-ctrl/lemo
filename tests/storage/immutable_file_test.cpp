@@ -1,4 +1,4 @@
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <atomic>
 #include <filesystem>
 #include <fstream>
@@ -19,75 +19,75 @@ std::string read(const fs::path &path) {
 void write(const fs::path &path, const std::string &text) { std::ofstream(path, std::ios::binary) << text; }
 void collision(const fs::path &source, const fs::path &target) {
     bool rejected = false;
-    try { cspark::publish_local_file(source, target); }
+    try { lemo::publish_local_file(source, target); }
     catch (const std::system_error &error) { rejected = error.code().value() == EEXIST; }
     require(rejected, "existing destination was not rejected");
 }
 }
 int main() {
-    const auto root = fs::temp_directory_path() / ("cspark-immutable-" + std::to_string(getpid()));
+    const auto root = fs::temp_directory_path() / ("lemo-immutable-" + std::to_string(getpid()));
     try {
         require(fs::create_directory(root), "test directory already exists");
         const auto source = root / "source", target = root / "published";
         std::string original(200000, 'a'); original[65536] = '\0';
-        cspark::FingerprintStream stream;
+        lemo::FingerprintStream stream;
         stream.append("a",1); stream.append(nullptr,0); stream.append("bc",2);
         const auto streamed=stream.finish();
-        require(streamed.bytes==3 && streamed.sha256==cspark::fingerprint_bytes("abc").sha256,"incremental fingerprint mismatch");
+        require(streamed.bytes==3 && streamed.sha256==lemo::fingerprint_bytes("abc").sha256,"incremental fingerprint mismatch");
         bool closed=false;try {stream.append("x",1);}catch(const std::exception &){closed=true;}
         require(closed,"finalized fingerprint accepted more bytes");
-        cspark::FingerprintStream empty;
-        require(empty.finish().sha256==cspark::fingerprint_bytes("").sha256,"empty stream fingerprint mismatch");
+        lemo::FingerprintStream empty;
+        require(empty.finish().sha256==lemo::fingerprint_bytes("").sha256,"empty stream fingerprint mismatch");
         write(source, "abc");
-        require(cspark::fingerprint_local_file(source).sha256 ==
+        require(lemo::fingerprint_local_file(source).sha256 ==
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 known vector mismatch");
         write(source, original);
         write(root / "segments", "leftabcRIGHT");
-        const auto segment = cspark::fingerprint_local_segment(root / "segments", 4, 3);
-        require(segment.bytes == 3 && segment.sha256 == cspark::fingerprint_bytes("abc").sha256,
+        const auto segment = lemo::fingerprint_local_segment(root / "segments", 4, 3);
+        require(segment.bytes == 3 && segment.sha256 == lemo::fingerprint_bytes("abc").sha256,
             "segment fingerprint included neighboring blocks");
-        require(cspark::fingerprint_local_segment(root / "segments", 12, 0).sha256 ==
-            cspark::fingerprint_bytes("").sha256, "empty terminal segment fingerprint");
+        require(lemo::fingerprint_local_segment(root / "segments", 12, 0).sha256 ==
+            lemo::fingerprint_bytes("").sha256, "empty terminal segment fingerprint");
         for (const auto &bounds : {std::pair<uint64_t,uint64_t>{13,0}, {4,9}, {UINT64_MAX,2}}) {
             bool invalid = false;
-            try { cspark::fingerprint_local_segment(root / "segments", bounds.first, bounds.second); }
+            try { lemo::fingerprint_local_segment(root / "segments", bounds.first, bounds.second); }
             catch (const std::runtime_error &) { invalid = true; }
             require(invalid, "out-of-file segment fingerprint accepted");
         }
-        cspark::PublicationTimings measured;
-        const auto direct = cspark::publish_local_bytes(original, root / "direct", &measured);
+        lemo::PublicationTimings measured;
+        const auto direct = lemo::publish_local_bytes(original, root / "direct", &measured);
         require(direct.bytes==original.size() && read(direct.path)==original, "byte publication changed binary payload");
         require(measured.file_sync_ns>0 && measured.directory_sync_ns>0, "byte publication omitted sync observations");
         bool byte_collision=false;
-        try { cspark::publish_local_bytes("replacement", direct.path); } catch(const std::system_error &e) { byte_collision=e.code().value()==EEXIST; }
+        try { lemo::publish_local_bytes("replacement", direct.path); } catch(const std::system_error &e) { byte_collision=e.code().value()==EEXIST; }
         require(byte_collision && read(direct.path)==original, "byte publication replaced immutable output");
-        require(cspark::publish_local_bytes({},root/"direct-empty").bytes==0, "empty byte publication failed");
-        const auto receipt = cspark::publish_local_file(source, target);
+        require(lemo::publish_local_bytes({},root/"direct-empty").bytes==0, "empty byte publication failed");
+        const auto receipt = lemo::publish_local_file(source, target);
         require(receipt.path == target && receipt.bytes == original.size(), "incorrect receipt");
         require(read(target) == original, "copy lost bytes");
-        const auto digest = cspark::fingerprint_local_file(target);
-        require(digest.bytes == original.size() && digest.sha256 == cspark::fingerprint_local_file(source).sha256,
+        const auto digest = lemo::fingerprint_local_file(target);
+        require(digest.bytes == original.size() && digest.sha256 == lemo::fingerprint_local_file(source).sha256,
             "streaming binary hash mismatch");
         struct HashCancelled {};
         unsigned hash_checks = 0;
         bool hash_cancelled = false;
         try {
-            cspark::fingerprint_local_file(target, [&] { if (++hash_checks == 3) throw HashCancelled{}; });
+            lemo::fingerprint_local_file(target, [&] { if (++hash_checks == 3) throw HashCancelled{}; });
         } catch (const HashCancelled &) { hash_cancelled = true; }
         require(hash_cancelled && hash_checks == 3 && read(target) == original,
             "fingerprint did not propagate mid-stream cancellation without changing payload");
         hash_checks = 0;
-        const auto checked_digest = cspark::fingerprint_local_file(target, [&] { ++hash_checks; });
+        const auto checked_digest = lemo::fingerprint_local_file(target, [&] { ++hash_checks; });
         require(hash_checks >= 7 && checked_digest.bytes == digest.bytes && checked_digest.sha256 == digest.sha256,
             "cancellable fingerprint changed hash or skipped chunk checks");
         hash_cancelled = false;
         try {
-            cspark::fingerprint_local_file(root / "absent", [] { throw HashCancelled{}; });
+            lemo::fingerprint_local_file(root / "absent", [] { throw HashCancelled{}; });
         } catch (const HashCancelled &) { hash_cancelled = true; }
         require(hash_cancelled, "fingerprint opened a path before checking cancellation");
         hash_checks = 0; hash_cancelled = false;
         try {
-            cspark::fingerprint_local_segment(target, 1, original.size()-2,
+            lemo::fingerprint_local_segment(target, 1, original.size()-2,
                 [&] { if (++hash_checks == 3) throw HashCancelled{}; });
         } catch (const HashCancelled &) { hash_cancelled = true; }
         require(hash_cancelled, "segment fingerprint ignored cancellation");
@@ -103,28 +103,28 @@ int main() {
         fs::create_directory(root / "directory");
         collision(source, root / "directory");
         bool rejected = false;
-        try { cspark::publish_local_file(root / "link", root / "bad"); }
+        try { lemo::publish_local_file(root / "link", root / "bad"); }
         catch (const std::system_error &) { rejected = true; }
         require(rejected && !fs::exists(root / "bad"), "symlink source accepted");
         require(::mkfifo((root / "fifo").c_str(), 0600) == 0, "FIFO creation failed");
         rejected = false;
-        try { cspark::publish_local_file(root / "fifo", root / "bad"); }
+        try { lemo::publish_local_file(root / "fifo", root / "bad"); }
         catch (const std::invalid_argument &) { rejected = true; }
         require(rejected, "nonregular source accepted");
         write(root / "empty", "");
-        require(cspark::publish_local_file(root / "empty", root / "empty-final").bytes == 0, "empty file failed");
-        require(cspark::fingerprint_local_file(root / "empty-final").sha256 ==
+        require(lemo::publish_local_file(root / "empty", root / "empty-final").bytes == 0, "empty file failed");
+        require(lemo::fingerprint_local_file(root / "empty-final").sha256 ==
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "empty digest mismatch");
         for (const auto &name : {"link", "fifo"}) {
             rejected = false;
-            try { cspark::fingerprint_local_file(root / name); } catch (const std::runtime_error &) { rejected = true; }
+            try { lemo::fingerprint_local_file(root / name); } catch (const std::runtime_error &) { rejected = true; }
             require(rejected, "fingerprint accepted symlink/FIFO");
         }
         std::atomic<int> ready{0};
         const auto contender = [&] {
             ++ready;
             while (ready.load() != 2) std::this_thread::yield();
-            try { cspark::publish_local_file(source, root / "race"); return true; }
+            try { lemo::publish_local_file(source, root / "race"); return true; }
             catch (const std::system_error &error) {
                 if (error.code().value() != EEXIST) throw;
                 return false;
@@ -138,26 +138,26 @@ int main() {
         write(private_file,original);
         struct stat before {}, after {};
         require(::stat(private_file.c_str(),&before)==0,"adoption fixture stat failed");
-        const auto adopted_receipt=cspark::adopt_local_file(private_file,adopted);
+        const auto adopted_receipt=lemo::adopt_local_file(private_file,adopted);
         require(adopted_receipt.path==adopted && adopted_receipt.bytes==original.size() &&
             !fs::exists(private_file) && read(adopted)==original,"adoption lost ownership/bytes");
         require(::stat(adopted.c_str(),&after)==0 && after.st_dev==before.st_dev && after.st_ino==before.st_ino &&
             after.st_nlink==1 && (after.st_mode&0222)==0,"adoption copied or left writable aliases");
         write(private_file,"replacement");
         rejected=false;
-        try{cspark::adopt_local_file(private_file,adopted);}catch(const std::system_error &e){rejected=e.code().value()==EEXIST;}
+        try{lemo::adopt_local_file(private_file,adopted);}catch(const std::system_error &e){rejected=e.code().value()==EEXIST;}
         require(rejected && read(private_file)=="replacement" && read(adopted)==original,"adoption replaced existing target");
         fs::create_hard_link(private_file,root/"private-alias");
         rejected=false;
-        try{cspark::adopt_local_file(private_file,root/"shared-adoption");}catch(const std::invalid_argument &){rejected=true;}
+        try{lemo::adopt_local_file(private_file,root/"shared-adoption");}catch(const std::invalid_argument &){rejected=true;}
         require(rejected && fs::exists(private_file) && !fs::exists(root/"shared-adoption"),"shared inode adopted");
         for(const auto &name:{"link","fifo","directory"}) {
             rejected=false;
-            try{cspark::adopt_local_file(root/name,root/"bad-adoption");}catch(const std::exception &){rejected=true;}
+            try{lemo::adopt_local_file(root/name,root/"bad-adoption");}catch(const std::exception &){rejected=true;}
             require(rejected && !fs::exists(root/"bad-adoption"),"unsafe adoption source accepted");
         }
         write(root/"empty-private","");
-        require(cspark::adopt_local_file(root/"empty-private",root/"empty-adopted").bytes==0 &&
+        require(lemo::adopt_local_file(root/"empty-private",root/"empty-adopted").bytes==0 &&
             !fs::exists(root/"empty-private"),"empty adoption failed");
         for (const auto &entry : fs::directory_iterator(root))
             require(entry.path().filename().string().rfind(".cspark-publish-", 0) != 0, "temporary file leaked");

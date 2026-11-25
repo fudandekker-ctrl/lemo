@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/merge_rows.hpp"
+#include "lemo/catalyst/plans/logical/merge_rows.hpp"
 #include <duckdb/common/string_util.hpp>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 Expression::Children combine(Expression::Ptr condition, Expression::Children first, const Expression::Children &second = {}) {
     if (!condition) throw std::invalid_argument("null MERGE instruction condition");
@@ -215,4 +215,4 @@ size_t MergeRows::parameter_hash() const {
 std::string MergeRows::arg_string(size_t max_fields) const { const auto attributes = output(); return expressions_string(Expressions(attributes.begin(), attributes.end()), max_fields); }
 std::string MergeRows::simple_string(size_t max_fields) const { return "MergeRows" + arg_string(max_fields); }
 MergeRows::JsonFields MergeRows::json_fields() const { return {{"checkCardinality", check_cardinality() ? "true" : "false"}, {"matchedCount", std::to_string(fields_.get<2>().size())}, {"notMatchedCount", std::to_string(fields_.get<3>().size())}, {"notMatchedBySourceCount", std::to_string(fields_.get<4>().size())}}; }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

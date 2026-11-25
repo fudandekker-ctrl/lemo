@@ -16,16 +16,16 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
-#include "cspark/catalyst/analysis/resolver/resolver_extension.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
+#include "lemo/catalyst/analysis/resolver/resolver_extension.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -164,8 +164,8 @@ void fresh_resolver_extensions_and_failure() {
     context->set_single_pass_resolver_bridge_state({});
 }
 } // namespace
-int main() { cspark::test::initialize_planner_conf();
-    try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){analyzed_shortcut();real_paths_and_scope();fresh_resolver_extensions_and_failure();}); }
+int main() { lemo::test::initialize_planner_conf();
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){analyzed_shortcut();real_paths_and_scope();fresh_resolver_extensions_and_failure();}); }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

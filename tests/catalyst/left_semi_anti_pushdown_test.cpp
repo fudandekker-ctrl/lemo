@@ -1,22 +1,22 @@
-#include "cspark/catalyst/optimizer/push_down_left_semi_anti_join.hpp"
-#include "cspark/catalyst/optimizer/combine_filters.hpp"
-#include "cspark/catalyst/optimizer/push_predicate_through_non_join.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/catalyst/optimizer/collapse_project.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/window_functions.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/optimizer/push_down_left_semi_anti_join.hpp"
+#include "lemo/catalyst/optimizer/combine_filters.hpp"
+#include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/optimizer/collapse_project.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/window_functions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 
 // Fixed Spark 4.0.1 / 29434ea: PushDownLeftSemiAntiJoin.scala:35-275;
 // LeftSemiAntiJoinPushDownSuite:32-493. Functions below carry description only.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class F> auto closure(const Captures &captures,F fn) {auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -137,7 +137,7 @@ void project_and_union() {
 }
 void aggregates(duckdb::Connection &connection) {
     Fixture f; auto options = f.options(); auto rule=make<PushDownLeftSemiAntiJoin>(options);
-    auto agg_value = make<Alias>(cspark::bind_native_sum(connection,f.b)->to_aggregate_expression(),"aggregate_output");
+    auto agg_value = make<Alias>(lemo::bind_native_sum(connection,f.b)->to_aggregate_expression(),"aggregate_output");
     auto aggregate = make<Aggregate>(Expression::Children{f.a},Aggregate::AggregateList{f.a,agg_value},f.input);
     auto key = equal(f.a,f.d); auto residual = make<IsNotNull>(agg_value->to_attribute());
     for (bool anti : {false,true}) {
@@ -258,7 +258,7 @@ void combined_batch() {
 }
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
         project_and_union(); aggregates(connection); window_and_unary(); join_directions(); combined_batch();
         });std::cout << "Left semi/anti pushdown contracts passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

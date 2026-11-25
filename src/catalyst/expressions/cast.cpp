@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 void combine(size_t &hash, size_t value) { hash ^= value + 0x9e3779b9 + (hash << 6) + (hash >> 2); }
 }
@@ -143,4 +143,4 @@ AnyTreeNode::JsonFields Cast::json_fields() const {
     return {{"child", child()->to_json()}, {"dataType", quote_json(data_type().ToString())},
         {"evalMode", quote_json(is_try_cast() ? "Try" : "Native")}, {"nativeBound", binding_matches_input() ? "true" : "false"}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

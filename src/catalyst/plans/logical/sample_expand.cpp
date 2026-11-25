@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <iomanip>
 #include <cmath>
 #include <locale>
 #include <limits>
 #include <sstream>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 void combine(size_t &hash, size_t value) { hash ^= value + (hash << 6) + (hash >> 2); }
 }
@@ -139,4 +139,4 @@ std::string Expand::arg_string(size_t fields) const {
     return text + ']';
 }
 Expand::JsonFields Expand::json_fields() const { return {{"projections", std::to_string(fields_.get<0>().size())}, {"outputWidth", std::to_string(fields_.get<1>().size())}}; }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

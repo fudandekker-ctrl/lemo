@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/lateral_subquery.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/lateral_subquery.hpp"
+namespace lemo::catalyst {
 
 execution::PlanningBorrow<const PlanExpression<LogicalPlan>> LateralSubquery::with_new_plan(PlanPtr next) const {
     auto access = execution::CurrentAccess::get();
@@ -63,4 +63,4 @@ std::string LateralSubquery::arg_string(size_t fields) const {
     if (outer_attrs().size() > fields) text += "...";
     return text + "] joinConditions=" + std::to_string(join_cond().size());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

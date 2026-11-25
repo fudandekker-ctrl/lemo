@@ -1,6 +1,6 @@
 #include "context_fixture.hpp"
-#include "cspark/rdd/rdd.hpp"
-#include "cspark/execution/spark_plan.hpp"
+#include "lemo/rdd/rdd.hpp"
+#include "lemo/execution/spark_plan.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <functional>
@@ -8,19 +8,19 @@
 #include <thread>
 
 namespace {
-namespace r = cspark::rdd;
+namespace r = lemo::rdd;
 void check(bool b, const char *m) { if (!b) throw std::runtime_error(m); }
 template<class F> void rejects(F f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("expected RDD failure"); }
-class Context final : public cspark::test::RDDProvenanceContext {
+class Context final : public lemo::test::RDDProvenanceContext {
 public:
     int32_t new_rdd_id() override { return ids++; }
 private: std::atomic<int32_t> ids{0};
 };
-class TaskContext final : public cspark::TaskContextImpl {
+class TaskContext final : public lemo::TaskContextImpl {
 public:
     TaskContext() : TaskContextImpl(1,0,0,7,0,2,{},std::make_shared<LocalProperties>(),{},{},1) {}
-    std::vector<std::shared_ptr<cspark::metrics::source::Source>> get_metrics_sources(const std::string &) const override { throw std::logic_error("not used"); }
-    void register_accumulator(std::shared_ptr<cspark::util::AccumulatorV2Node>) override { throw std::logic_error("not used"); }
+    std::vector<std::shared_ptr<lemo::metrics::source::Source>> get_metrics_sources(const std::string &) const override { throw std::logic_error("not used"); }
+    void register_accumulator(std::shared_ptr<lemo::util::AccumulatorV2Node>) override { throw std::logic_error("not used"); }
 };
 class Slice final : public r::Partition {
 public:
@@ -34,11 +34,11 @@ public:
     using Node = r::RDDNode;
     MetadataRDD(std::shared_ptr<Context> context, int count, Node::Dependencies deps = {}) : r::RDD<T>(std::move(context), std::move(deps)), count_(count) {}
     explicit MetadataRDD(std::shared_ptr<MetadataRDD<T>> parent) : r::RDD<T>(std::static_pointer_cast<r::RDD<T>>(std::move(parent))), count_(2) {}
-    typename r::RDD<T>::IteratorPtr compute(const r::Partition &split, cspark::TaskContext &context) const override { ++computes;seen_split=&split;seen_context=&context;throw std::logic_error("metadata fixture cannot compute data"); }
+    typename r::RDD<T>::IteratorPtr compute(const r::Partition &split, lemo::TaskContext &context) const override { ++computes;seen_split=&split;seen_context=&context;throw std::logic_error("metadata fixture cannot compute data"); }
     mutable int computes=0;
     mutable const r::Partition *seen_split=nullptr;
-    mutable cspark::TaskContext *seen_context=nullptr;
-    typename r::RDD<T>::IteratorPtr cached_probe(const r::Partition &split,cspark::TaskContext &context) const { return this->get_or_compute(split,context); }
+    mutable lemo::TaskContext *seen_context=nullptr;
+    typename r::RDD<T>::IteratorPtr cached_probe(const r::Partition &split,lemo::TaskContext &context) const { return this->get_or_compute(split,context); }
     void attach(std::shared_ptr<r::RDDCheckpointData<T>> data) { this->set_checkpoint_data(std::move(data)); }
     mutable std::atomic<int> partition_reads{0}, dependency_reads{0}, clears{0}, fail_getter{0}, fail_dependencies{0};
     bool malformed = false;
@@ -56,10 +56,10 @@ private: const int count_;
 template<class T> class RecoveryRDD final : public r::CheckpointRDD<T> {
 public:
     explicit RecoveryRDD(std::shared_ptr<Context> context) : r::CheckpointRDD<T>(std::move(context)) {}
-    typename r::RDD<T>::IteratorPtr compute(const r::Partition &split, cspark::TaskContext &context) const override { ++computes;seen_split=&split;seen_context=&context;throw std::logic_error("recovery metadata fixture cannot read data"); }
+    typename r::RDD<T>::IteratorPtr compute(const r::Partition &split, lemo::TaskContext &context) const override { ++computes;seen_split=&split;seen_context=&context;throw std::logic_error("recovery metadata fixture cannot read data"); }
     mutable int computes=0;
     mutable const r::Partition *seen_split=nullptr;
-    mutable cspark::TaskContext *seen_context=nullptr;
+    mutable lemo::TaskContext *seen_context=nullptr;
 protected:
     r::RDDNode::Partitions get_partitions() const override { return slices(2); }
     std::vector<std::string> get_preferred_locations(const r::Partition &) const override { return {"checkpoint"}; }
@@ -94,7 +94,7 @@ private: const std::shared_ptr<std::weak_ptr<r::RDD<int>>> link_;
 };
 // Uses the real SparkPlan execution cache and returns an actual native-element
 // RDD. There is no data computation, scheduler, or Native Task in this fixture.
-class NativeExec final : public cspark::execution::LeafExecNode {
+class NativeExec final : public lemo::execution::LeafExecNode {
 public:
     explicit NativeExec(std::shared_ptr<Context> context) : context_(std::move(context)) {}
     Attributes output() const override { return {}; }
@@ -148,7 +148,7 @@ void run() {
     auto recovered = std::make_shared<RecoveryRDD<int>>(context);
     auto data = std::make_shared<Checkpoint<int>>(original, recovered); original->attach(data);
     TaskContext task_context;
-    check(original->get_storage_level()->equals(*cspark::storage::StorageLevel::none()),"new RDD starts at source NONE, not an implicit native cache");
+    check(original->get_storage_level()->equals(*lemo::storage::StorageLevel::none()),"new RDD starts at source NONE, not an implicit native cache");
     rejects([&] { original->iterator(*before->front(),task_context); });
     check(original->computes==1 && recovered->computes==0 && original->seen_split==before->front().get() && original->seen_context==&task_context,"unmaterialized checkpoint selects original compute with exact split/context, propagating failure");
     rejects([&] { original->cached_probe(*before->front(),task_context); });

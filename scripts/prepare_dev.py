@@ -16,6 +16,7 @@ from test_environment import default_jobs
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--downloads-dir', type=Path, help='Read fixed materials here; default: project downloads/')
     parser.add_argument('--build-jobs', type=positive, default=default_jobs()[1])
     parser.add_argument('--build-keep-going', action='store_true', help='Continue independent main-project Ninja build edges after errors; failures still fail preparation')
     parser.add_argument('--duckdb-parquet-diagnostics', action='store_true')
@@ -34,7 +35,7 @@ def main(argv=None):
     parser.add_argument('--with-hdfspp', action='store_true')
     parser.add_argument('--hdfspp-root', type=Path)
     parser.add_argument('--hdfspp-archive-cache', type=Path)
-    parser.add_argument('--dependencies-only', action='store_true', help='Prepare the independent dependency kit without compiling cspark')
+    parser.add_argument('--dependencies-only', action='store_true', help='Prepare the independent dependency kit without compiling lemo')
     parser.add_argument('--debug-link-mode', choices=['standard', 'fast'], default='fast')
     parser.add_argument('--phase', choices=['all', 'environment', 'build'], default='all')
     parser.add_argument('--jobs', type=positive, default=default_jobs()[0])
@@ -47,8 +48,8 @@ def main(argv=None):
     root = Path(__file__).resolve().parents[1]
     report = Path('runs/dev-prepare') / uuid.uuid4().hex[:12]
     command = [sys.executable, str(root / 'scripts/run_tests.py'),
-               '--tests', 'module_boundaries', '--with-cppgc', '--prepare-target', 'cspark',
-               '--prepare-target', 'cspark_pg', '--build-jobs', str(args.build_jobs),
+               '--tests', 'module_boundaries', '--with-cppgc', '--prepare-target', 'lemo',
+               '--prepare-target', 'lemo_pg', '--build-jobs', str(args.build_jobs),
                '--build-type', args.build_type, '--compiler-cache', args.compiler_cache, '--dependency-reuse', args.dependency_reuse,
                '--report-dir', str(report), '--jobs', str(args.jobs),
                '--prepare-timeout', str(args.prepare_timeout), '--debug-link-mode', args.debug_link_mode]
@@ -60,12 +61,12 @@ def main(argv=None):
         command += ['--with-hdfspp']
     if args.duckdb_parquet_diagnostics:
         command += ['--duckdb-parquet-diagnostics']
-    for name in ('cppgc_root', 'cppgc_dependency_cache', 'hdfs_writer_root', 'hdfs_writer_git_bundle', 'hdfspp_root', 'hdfspp_archive_cache', 'dependency_cache', 'dependency_archive', 'duckdb_dependency_cache', 'duckdb_root', 'pg_deps',
+    for name in ('downloads_dir', 'cppgc_root', 'cppgc_dependency_cache', 'hdfs_writer_root', 'hdfs_writer_git_bundle', 'hdfspp_root', 'hdfspp_archive_cache', 'dependency_cache', 'dependency_archive', 'duckdb_dependency_cache', 'duckdb_root', 'pg_deps',
                  'grpc_prefix', 'cache_from', 'pg_source_archive'):
         if getattr(args, name):
             value = getattr(args, name)
             for item in value if isinstance(value, list) else [value]:
-                command += ['--' + name.replace('_', '-'), str(item)]
+                command += ['--' + name.replace('_', '-'), str(item.expanduser().resolve() if name == 'downloads_dir' else item)]
     if args.dependencies_only:
         if args.phase == 'build':
             parser.error('--dependencies-only cannot be combined with --phase build')

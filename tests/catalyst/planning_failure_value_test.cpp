@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/planning_failure_value.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/planning_failure_value.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
-void structured_fields_and_detachment(cspark::execution::PlanningOwnerAccess &access) {
+void structured_fields_and_detachment(lemo::execution::PlanningOwnerAccess &access) {
     auto sql = std::make_shared<std::u16string>(u"select missing");
     auto trace = std::make_shared<std::vector<StackTraceElement>>(
         std::vector<StackTraceElement>{{u"method", u"description"}});
@@ -67,7 +67,7 @@ void structured_fields_and_detachment(cspark::execution::PlanningOwnerAccess &ac
     check(o.foreign_error_context == std::make_optional(std::make_pair(
         std::u16string(u"python"), std::u16string(u"frame"))), "foreign context");
 }
-void distinct_kinds_and_simple_message(cspark::execution::PlanningOwnerAccess &access) {
+void distinct_kinds_and_simple_message(lemo::execution::PlanningOwnerAccess &access) {
     const AnalysisException base("INTERNAL_ERROR", "XX000", {}, {}, "same message");
     const auto plan = NodeFactory<OneRowRelation>::make(access);
     const auto logical = access.cast<const LogicalPlan>(plan);
@@ -115,8 +115,8 @@ void reject_unknown_types() {
 } // namespace
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
-        host.invoke([](cspark::execution::PlanningOwnerAccess &access) {
+        lemo::execution::PlanningHeapHost host;
+        host.invoke([](lemo::execution::PlanningOwnerAccess &access) {
             structured_fields_and_detachment(access);
             distinct_kinds_and_simple_message(access);
             reject_unknown_types();

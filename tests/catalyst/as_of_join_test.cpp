@@ -15,29 +15,29 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/as_of_join.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/optimizer/rewrite_as_of_join.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/deduplicate_relations.hpp"
-#include "cspark/catalyst/expressions/aggregate/native_aggregate.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/native_planning/catalyst_as_of_join.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/plans/logical/as_of_join.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/optimizer/rewrite_as_of_join.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/deduplicate_relations.hpp"
+#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/native_planning/catalyst_as_of_join.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <array>
 #include <iostream>
 #include <set>
 #include <unordered_set>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto create(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class F> auto closure(const Captures &captures,F fn) {auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -92,9 +92,9 @@ void descriptor_contracts() {
     check(!create<AsOfJoin>(f.left,f.right,asof,std::nullopt,type,order,boolean(false))->resolved() &&
         !create<AsOfJoin>(f.left,f.right,asof,std::nullopt,type,order,create<Literal>(d::Value(d::LogicalType::BOOLEAN)))->resolved(),"false and NULL assertions never publish resolved plan");
 }
-void factory_contracts(std::shared_ptr<d::Connection> connection,const PlanningBorrow<const cspark::NativeAsOfJoinBackend> &backend) {
+void factory_contracts(std::shared_ptr<d::Connection> connection,const PlanningBorrow<const lemo::NativeAsOfJoinBackend> &backend) {
     Fixture f;
-    cspark::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
     const std::array<AsOfJoinDirection,3> directions{Backward,Forward,Nearest};
     // Direct expected truth sets from basicLogicalOperators.scala:2166–2191.
     // Values cover both tolerance endpoints, the exact match and either side.
@@ -137,7 +137,7 @@ std::unordered_set<ExprId,ExprIdHash> outer_ids(const Expr &e) {
     e->foreach([&](const Expr &n){if(const auto outer=cast<const OuterReference>(n))ids.insert(outer->expr_id());});
     return ids;
 }
-class Checker final : public cspark::execution::PlanningHeapObject,public CheckAnalysis {
+class Checker final : public lemo::execution::PlanningHeapObject,public CheckAnalysis {
     struct GCArgs {GCBase base;};friend struct NodeFactory<Checker>;
     static GCArgs prepare(PlanningOwnerAccess &access,CheckAnalysisSettings settings) {return {prepare_base(access,{},std::move(settings))};}
 public:
@@ -146,13 +146,13 @@ public:
 protected:
     bool is_view(const std::vector<std::string> &) const override {return false;}
 };
-void analysis_contracts(cspark::NativePlanningConnection lease,const PlanningBorrow<const cspark::NativeAsOfJoinBackend> &backend) {
+void analysis_contracts(lemo::NativePlanningConnection lease,const PlanningBorrow<const lemo::NativeAsOfJoinBackend> &backend) {
     Fixture f;auto connection=lease.get();
-    cspark::CatalystExpressionCompiler compiler(*connection,AttributeSeq(f.left->output()));
+    lemo::CatalystExpressionCompiler compiler(*connection,AttributeSeq(f.left->output()));
     CheckAnalysisSettings settings;
-    using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,LogicalPlan::Attributes>;
+    using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,LogicalPlan::Attributes>;
     settings.constant_evaluator=closure<ConstantEvaluator>(Captures{qualify_native(lease),f.left->output()},[](PlanningOwnerAccess &,const Captures &captures,const Expr &e) {
-        cspark::CatalystExpressionCompiler compiler(*std::get<0>(captures).get().get(),AttributeSeq(std::get<1>(captures)));return compiler.evaluate_for_folding(e);
+        lemo::CatalystExpressionCompiler compiler(*std::get<0>(captures).get().get(),AttributeSeq(std::get<1>(captures)));return compiler.evaluate_for_folding(e);
     });
     auto checker=create<Checker>(settings);
     auto plan=[&](Expr condition,std::optional<Expr> assertion,Plan right) {
@@ -188,7 +188,7 @@ void analysis_contracts(cspark::NativePlanningConnection lease,const PlanningBor
         deduplicated->left()->output()[0]->expr_id()==f.lt->expr_id() && deduplicated->right()->output()[0]->expr_id()!=f.lt->expr_id() &&
         !self->duplicate_resolved(),"source AsOf self-join consumer deduplicates only right relation and retains original");
 }
-void rewrite_contracts(const PlanningBorrow<const cspark::NativeAsOfJoinBackend> &backend) {
+void rewrite_contracts(const PlanningBorrow<const lemo::NativeAsOfJoinBackend> &backend) {
     Fixture f;auto rule=create<RewriteAsOfJoin>(backend);
     check(rule->rule_name()=="org.apache.spark.sql.catalyst.optimizer.RewriteAsOfJoin","source canonical rule identity");
     auto make=[&](JoinType::Ptr type){return backend->bind(AsOfJoin::create(f.left,f.right,f.lt,f.rt,create<EqualTo>(f.lk,f.rk),std::move(type),integer(2),true,Backward,*backend));};
@@ -240,10 +240,10 @@ void rewrite_contracts(const PlanningBorrow<const cspark::NativeAsOfJoinBackend>
 }
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
         d::DuckDB database(nullptr);
-        auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
-        auto connection=lease.get();auto backend=create<cspark::NativeAsOfJoinBackend>(lease);
+        auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto connection=lease.get();auto backend=create<lemo::NativeAsOfJoinBackend>(lease);
         descriptor_contracts();factory_contracts(connection,backend);analysis_contracts(lease,backend);rewrite_contracts(backend);
     });}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
     return 0;

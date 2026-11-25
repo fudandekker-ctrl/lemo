@@ -1,14 +1,15 @@
-#include "cspark/common/rpc_trace.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/rpc_trace.hpp"
 #include "shuffle_inputs.hpp"
 #include <cstring>
 #include <array>
 #include <cstdlib>
 #include <fcntl.h>
 #include <unistd.h>
-#include "cspark/protocol/log_context.hpp"
-#include "cspark/worker/shuffle_io.hpp"
+#include "lemo/protocol/log_context.hpp"
+#include "lemo/worker/shuffle_io.hpp"
 #include "staging_cleanup.hpp"
-#include "cspark/transport/client.hpp"
+#include "lemo/transport/client.hpp"
 #include <algorithm>
 #include <atomic>
 #include <thread>
@@ -21,10 +22,10 @@
 #include <tuple>
 #include <type_traits>
 #include <limits>
-#include "cspark/common/cancellation.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/common/cancellation.hpp"
+#include "lemo/storage/immutable_file.hpp"
 
-namespace cspark {
+namespace lemo {
 MaterializedShuffleMode parse_materialized_shuffle_mode(const std::string &value) {
     if (value == "direct") return MaterializedShuffleMode::Direct;
     if (value == "consolidated") return MaterializedShuffleMode::Consolidated;
@@ -497,7 +498,7 @@ void download_shuffle_batch(const std::array<const ShuffleReadRequest *,2> &requ
         void open() {
             if(request.memory || fd>=0)return;
             if(std::filesystem::exists(std::filesystem::symlink_status(request.destination)))throw std::runtime_error("download destination exists");
-            auto name=(request.destination.parent_path()/".cspark-download-XXXXXX").string();
+            auto name=(request.destination.parent_path()/".lemo-download-XXXXXX").string();
             fd=::mkstemp(name.data());if(fd>=0){temporary=name;if(::fcntl(fd,F_SETFD,FD_CLOEXEC)<0)throw std::filesystem::filesystem_error("cannot protect download descriptor",temporary,std::error_code(errno,std::generic_category()));}
             if(fd<0)throw std::filesystem::filesystem_error("cannot create download destination",temporary,std::error_code(errno,std::generic_category()));
         }
@@ -694,8 +695,8 @@ struct ShuffleReadBudget::Executor {
     std::atomic<bool> stopping{false};
     std::vector<std::thread> threads;
     explicit Executor(ShuffleReadBudget &owner):budget(owner) {
-        if(const auto *setting=std::getenv("CSPARK_SHUFFLE_BATCH_FETCH")) {
-            if(std::string(setting)!="0" && std::string(setting)!="1")throw std::invalid_argument("invalid CSPARK_SHUFFLE_BATCH_FETCH");
+        if(const auto *setting=lemo::get_environment("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED")) {
+            if(std::string(setting)!="0" && std::string(setting)!="1")throw std::invalid_argument("invalid LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED");
             batch_fetch=std::string(setting)=="1";
         }
         try {
@@ -730,18 +731,32 @@ struct ShuffleReadBudget::Executor {
         std::array<bool,2> settled{{false,false}};
         const auto settle=[&](size_t slot,std::exception_ptr error) {
             if(settled[slot])return;settled[slot]=true;
-            auto &job=jobs[slot];const auto &request=batch->requests[job.index];bool fallback=false;
+            auto &job=jobs[slot];const auto &request=batch->requests[job.index];bool fallback=false,retry=false,busy_retry=false;
             std::exception_ptr failure;
             try {
                 check();
                 if(error)try {std::rethrow_exception(error);}
+                catch(const WorkerBusy &cause) {
+                    check();
+                    if(batch->links[job.index].transfer_retries>=max_transfer_retries) {
+                        if(!job.fallback && !request.source.fallback_key.empty())fallback=true;
+                        else throw ShuffleFetchFailure(request.input,cause.what());
+                    } else {retry=true;busy_retry=true;}
+                }
+                catch(const RetryableNetworkError &cause) {
+                    check();
+                    if(batch->links[job.index].transfer_retries>=max_transfer_retries) {
+                        if(!job.fallback && !request.source.fallback_key.empty())fallback=true;
+                        else throw ShuffleFetchFailure(request.input,cause.what());
+                    } else retry=true;
+                }
                 catch(const NetworkError &cause) {
                     if(!job.fallback && !request.source.fallback_key.empty())fallback=true;
                     else throw ShuffleFetchFailure(request.input,cause.what());
                 }
             } catch(...){failure=std::current_exception();}
             permits[slot].reset();
-            if(!fallback && batch->finished) {
+            if(!fallback && !retry && batch->finished) {
                 {std::lock_guard<std::mutex> lock(budget.mutex_);release_owner(job);}
                 budget.changed_.notify_all();
                 try {batch->finished(request.input,!failure);}catch(...){failure=std::current_exception();}
@@ -754,7 +769,14 @@ struct ShuffleReadBudget::Executor {
                     batch->stopped=true;batch->cancellation.cancel();
                 }
                 release(job);
-                if(fallback && !batch->stopped && !stopping)batch->enqueue(job.index,true);
+                if((fallback || retry) && !batch->stopped && !stopping) {
+                    if(fallback)batch->links[job.index].transfer_retries=0;
+                    if(retry) {
+                        ++batch->links[job.index].transfer_retries;if(busy_retry)++busy_retries;
+                        job.source->ready=Clock::now()+transfer_retry_wait;
+                    }
+                    batch->enqueue(job.index,fallback || job.fallback);
+                }
                 else --batch->remaining;
             }
             budget.changed_.notify_all();
@@ -1084,4 +1106,4 @@ void ShufflePrefetch::finish() {
     impl_->check();
     if(impl_->failure)std::rethrow_exception(impl_->failure);
 }
-} // namespace cspark
+} // namespace lemo

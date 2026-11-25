@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 template<class T> bool is(const JoinType::Ptr &type) { auto access=CurrentAccess::get();return bool(access.cast<const T>(type)); }
 size_t hint_hash(const JoinHint &hint) {
@@ -140,4 +140,4 @@ AnyTreeNode::JsonFields Join::json_fields() const {
     return {{"left",left()->to_json()},{"right",right()->to_json()},{"joinType",quote_json(join_type()->to_string())},
         {"condition",condition() ? (*condition())->to_json() : "null"},{"hint",quote_json(hint().to_string())}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

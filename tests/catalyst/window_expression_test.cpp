@@ -1,17 +1,17 @@
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 template<class View> auto snapshot(const View &view) { return std::vector<typename View::Ptr>(view.begin(), view.end()); }
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 auto number(int64_t n) { return planning_node<Literal>(d::Value::BIGINT(n)); }
@@ -19,7 +19,7 @@ void mismatch(const Expression &e, const std::string &condition) {
     const auto result = e.check_input_data_types();
     check(result.is_failure() && result.message == condition, ("expected " + condition + ", got " + result.message).c_str());
 }
-void frame_contracts(cspark::CatalystExpressionCompiler &compiler) {
+void frame_contracts(lemo::CatalystExpressionCompiler &compiler) {
     auto before = planning_node<UnboundedPreceding>();
     auto after = planning_node<UnboundedFollowing>();
     auto current = planning_node<CurrentRow>();
@@ -63,7 +63,7 @@ void frame_contracts(cspark::CatalystExpressionCompiler &compiler) {
     try { compiler.bind_window_frame(throwing); } catch (const d::Exception &) { failed = true; }
     check(failed, "native constant evaluation errors propagate instead of producing a permissive binding");
 }
-void specification_contracts(cspark::CatalystExpressionCompiler &compiler) {
+void specification_contracts(lemo::CatalystExpressionCompiler &compiler) {
     auto current = planning_node<CurrentRow>();
     auto unspecified = planning_node<WindowSpecDefinition>(Expression::Children{}, SortOrder::Ordering{}, planning_node<UnspecifiedFrame>());
     check(!unspecified->resolved(), "unspecified frame must be replaced in analysis");
@@ -129,10 +129,10 @@ void specification_contracts(cspark::CatalystExpressionCompiler &compiler) {
 } // namespace
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
-        host.invoke([](cspark::execution::PlanningOwnerAccess &) {
+        lemo::execution::PlanningHeapHost host;
+        host.invoke([](lemo::execution::PlanningOwnerAccess &) {
             d::DuckDB database(nullptr); d::Connection connection(database);
-            cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+            lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
             frame_contracts(compiler); specification_contracts(compiler);
         });
         host.close();

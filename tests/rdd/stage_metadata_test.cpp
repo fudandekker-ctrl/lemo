@@ -1,14 +1,14 @@
-#include "cspark/scheduler/stage_info.hpp"
+#include "lemo/scheduler/stage_info.hpp"
 #include <chrono>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
 namespace {
-namespace s=cspark::scheduler;
-namespace r=cspark::rdd;
-using Info=cspark::storage::RDDInfo;
-using Level=cspark::storage::StorageLevel;
+namespace s=lemo::scheduler;
+namespace r=lemo::rdd;
+using Info=lemo::storage::RDDInfo;
+using Level=lemo::storage::StorageLevel;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action,const std::string &text) {
     try { action(); } catch (const std::logic_error &error) { if (std::string(error.what()).find(text)!=std::string::npos) return;throw; }

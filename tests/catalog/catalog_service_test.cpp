@@ -1,17 +1,18 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "../schema_fixture.hpp"
 #include "legacy_receipt_fixture.hpp"
 #include "../catalog_proxy.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/transport/server.hpp"
 #include <atomic>
 #include <fcntl.h>
 #include <iterator>
 #include <map>
-#include "cspark/transport/grpc.hpp"
+#include "lemo/transport/grpc.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/generic/generic_stub.h>
-#include "cspark/worker/client.hpp"
-#include "cspark/catalog/catalog_service.hpp"
-#include "cspark/catalog/metadata_client.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/catalog/catalog_service.hpp"
+#include "lemo/catalog/metadata_client.hpp"
 #include <sstream>
 #include <sys/stat.h>
 #include <chrono>
@@ -23,7 +24,7 @@
 #include <thread>
 #include <unistd.h>
 extern char **environ;
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 struct Service {
@@ -171,7 +172,9 @@ public:
     grpc::Status WriteStatus(grpc::ServerContext *, const wire::MetadataWrite *, wire::Ack *reply) override {
         reply->set_state("preparing"); return record("status");
     }
-    grpc::Status AbortWrite(grpc::ServerContext *, const wire::MetadataWrite *, wire::Ack *) override { return record("abort"); }
+    grpc::Status AbortWrite(grpc::ServerContext *, const wire::MetadataWrite *, wire::Ack *reply) override {
+        reply->set_state("aborted"); return record("abort");
+    }
     grpc::Status ReclaimWrite(grpc::ServerContext *, const wire::MetadataWrite *, wire::Ack *) override { return record("reclaim"); }
 };
 std::pair<int, std::string> metadata_cli(const std::vector<std::string> &arguments, const fs::path &output) {
@@ -247,7 +250,7 @@ void metadata_cli_retirement(const std::string &executable, const fs::path &root
     }
 }
 int main(int argc, char **argv) {
-    const auto root = fs::temp_directory_path() / ("cspark-catalog-service-" + std::to_string(getpid()));
+    const auto root = fs::temp_directory_path() / ("lemo-catalog-service-" + std::to_string(getpid()));
     try {
         check(argc == 2, "missing executable"); fs::create_directories(root);
         reject_retired_recovery_cli(argv[1], root / "retired-cli");
@@ -384,7 +387,7 @@ int main(int argc, char **argv) {
         {
             wire::CatalogCommit invalid;invalid.set_request_id("malformed");
             bool rejected=false;
-            try {(void)cspark::invoke_rpc<wire::CatalogState,wire::Catalog::Stub>(service.endpoint,1000,invalid,&wire::Catalog::Stub::BeginWrite);}
+            try {(void)lemo::invoke_rpc<wire::CatalogState,wire::Catalog::Stub>(service.endpoint,1000,invalid,&wire::Catalog::Stub::BeginWrite);}
             catch(const std::exception &){rejected=true;}
             check(rejected,"missing typed catalog identity/schema accepted");
         }

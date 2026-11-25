@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/eliminate_view.hpp"
-#include "cspark/catalyst/plans/logical/view.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/eliminate_view.hpp"
+#include "lemo/catalyst/plans/logical/view.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr EliminateView::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null EliminateView plan");
     return plan->transform_up([](const Ptr &p) -> std::optional<Ptr> {
@@ -25,4 +25,4 @@ LogicalPlan::Ptr EliminateView::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

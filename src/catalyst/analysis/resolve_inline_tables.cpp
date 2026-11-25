@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_inline_tables.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/expressions/eval_helper.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_inline_tables.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/eval_helper.hpp"
+namespace lemo::catalyst {
 namespace {
 [[noreturn]] void fail(const std::string &kind, std::map<std::string,std::string> params, const Origin &origin) {
     throw AnalysisException("INVALID_INLINE_TABLE."+kind,"42000",std::move(params),origin,kind);
@@ -81,4 +81,4 @@ LogicalPlan::Ptr ResolveInlineTables::apply(const Ptr &plan) const {
             return {};
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

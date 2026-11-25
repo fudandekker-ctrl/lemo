@@ -1,7 +1,7 @@
 #pragma once
-#include "cspark/plan/logical.hpp"
-#include "cspark/plan/source_partitions.hpp"
-namespace cspark::native_query_detail {
+#include "lemo/plan/logical.hpp"
+#include "lemo/plan/source_partitions.hpp"
+namespace lemo::native_query_detail {
 // Pure query-owned descriptor checks; returns a borrowed entry in fixed. Never
 // resolves sources, refreshes a snapshot, scans a file or acquires a read pin.
 const TableDefinition &require_fixed_native_source(const BoundRelation &,
@@ -11,4 +11,4 @@ const TableDefinition &require_fixed_native_source(const BoundRelation &,
 // no SourceId/ValueId or distributed plan is invented here.
 std::vector<physical::SourceRange> fixed_source_ranges(const TableDefinition &,
     const Schema &physical_schema);
-} // namespace cspark::native_query_detail
+} // namespace lemo::native_query_detail

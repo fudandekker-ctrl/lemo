@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/commutative_expression.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/commutative_expression.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
 #include <deque>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 Expression::Children CommutativeExpression::gather_commutative(const Expression::Ptr &expression,const Collector &collect) {
     Expression::Children result;
     std::deque<Expression::Ptr> queue{expression};
@@ -109,4 +109,4 @@ AnyTreeNode::JsonFields MultiCommutativeOp::json_fields() const {
     for (size_t i=0;i<children().size();++i) { if(i)operands+=','; operands+=children()[i]->to_json(); }
     return {{"operands",operands+']'},{"opClass",quote_json(original_root()->node_name())},{"evalMode",eval_mode()?quote_json(*eval_mode()==EvalMode::Legacy?"LEGACY":*eval_mode()==EvalMode::Ansi?"ANSI":"TRY"):"null"}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

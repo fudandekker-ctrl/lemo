@@ -1,23 +1,23 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/analysis/datetime_operations.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/datetime_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/analysis/datetime_operations.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/execution/expression_executor.hpp>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 using E = Expression::Ptr;
 using P = LogicalPlan::Ptr;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
@@ -42,12 +42,12 @@ d::Value query_value(d::Connection &connection, const std::string &sql) {
 bool same(const d::Value &a, const d::Value &b) {
     return a.type() == b.type() && a.IsNull() == b.IsNull() && (a.IsNull() || a == b);
 }
-CastSupport::CastFactory native_factory(const cspark::NativePlanningConnection &owner,LogicalPlan::Attributes attributes={}) {
-    auto access=CurrentAccess::get();using Capture=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,LogicalPlan::Attributes>;
-    return CastSupport::CastFactory::make(access,Capture{qualify_native(owner),std::move(attributes)},[](PlanningOwnerAccess &,const Capture &captured,E e,d::LogicalType type)->PlanningBorrow<const Cast>{cspark::CatalystExpressionCompiler compiler(*std::get<0>(captured).get().get(),AttributeSeq(std::get<1>(captured)));return compiler.bind_cast(planning_node<Cast>(std::move(e),std::move(type)));});
+CastSupport::CastFactory native_factory(const lemo::NativePlanningConnection &owner,LogicalPlan::Attributes attributes={}) {
+    auto access=CurrentAccess::get();using Capture=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,LogicalPlan::Attributes>;
+    return CastSupport::CastFactory::make(access,Capture{qualify_native(owner),std::move(attributes)},[](PlanningOwnerAccess &,const Capture &captured,E e,d::LogicalType type)->PlanningBorrow<const Cast>{lemo::CatalystExpressionCompiler compiler(*std::get<0>(captured).get().get(),AttributeSeq(std::get<1>(captured)));return compiler.bind_cast(planning_node<Cast>(std::move(e),std::move(type)));});
 }
 class SourceCoercionBatch final:public RuleExecutor<LogicalPlan>{
-    struct GCArgs{std::tuple<cppgc::Member<const TypeCoercionRule>> fields;};friend struct cspark::catalyst::NodeFactory<SourceCoercionBatch>;
+    struct GCArgs{std::tuple<cppgc::Member<const TypeCoercionRule>> fields;};friend struct lemo::catalyst::NodeFactory<SourceCoercionBatch>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const TypeCoercionRule> rule){return {{access.member(rule)}};}
 public:SourceCoercionBatch(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *visitor)const override{RuleExecutor::Trace(visitor);fields_.Trace(visitor);}
@@ -55,14 +55,14 @@ protected:std::string name()const override{return "SourceDatetimeCoercionBatch";
     std::vector<Batch>batches()const override{auto access=CurrentAccess::get();return {{"Resolution",fixed_point(3),{access.local(fields_.get<0>())}}};}
 private:PlanningFields<cppgc::Member<const TypeCoercionRule>> fields_;
 };
-class CastCount final:public cspark::execution::PlanningHeapObject{
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<CastCount>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+class CastCount final:public lemo::execution::PlanningHeapObject{
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<CastCount>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:CastCount(PlanningOwnerAccess &access,GCArgs &&)noexcept:PlanningHeapObject(access){}mutable size_t value=0;
 };
 void native_types_and_source_rules() {
     d::DuckDB database(nullptr);
-    auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
     const auto factory = native_factory(owner);
     for (bool ansi : {false, true}) {
         PlanningBorrow<const TypeCoercionRule> rule;
@@ -111,8 +111,8 @@ void native_types_and_source_rules() {
     check(!value(wrong_days)->resolved(), "start-date coercion does not widen unsupported day count");
 }
 void provider_contract_and_composition() {
-    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
     auto factory = native_factory(owner);
     auto node = planning_node<DateAdd>(literal(d::Value("2021-01-01")), days());
     rejects([&] { planning_node<DateTimeOperations>(CastSupport::CastFactory{}, true)->apply(project(node)); }, "not configured");
@@ -120,7 +120,7 @@ void provider_contract_and_composition() {
     auto untouched_plan = project(untouched);
     check(planning_node<DateTimeOperations>(CastSupport::CastFactory{}, true)->apply(untouched_plan) == untouched_plan, "provider unnecessary outside matching source domain");
     rejects([&] { planning_node<DateTimeOperations>(CastSupport::CastFactory::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,E e,d::LogicalType t)->PlanningBorrow<const Cast>{return planning_node<Cast>(std::move(e),std::move(t));}),true)->apply(project(node)); }, "incompatible");
-    rejects([&] { planning_node<DateTimeOperations>(CastSupport::CastFactory::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &captured,E e,d::LogicalType t)->PlanningBorrow<const Cast>{cspark::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(std::move(e),std::move(t),CastMode::Try));}),true)->apply(project(node)); }, "incompatible");
+    rejects([&] { planning_node<DateTimeOperations>(CastSupport::CastFactory::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &captured,E e,d::LogicalType t)->PlanningBorrow<const Cast>{lemo::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(std::move(e),std::move(t),CastMode::Try));}),true)->apply(project(node)); }, "incompatible");
     rejects([&] { planning_node<DateTimeOperations>(CastSupport::CastFactory::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,E,d::LogicalType)->PlanningBorrow<const Cast>{throw std::runtime_error("provider failure");}),true)->apply(project(node)); }, "provider failure");
     rejects([&] { (void)RuleIdCollection().get_rule_id(planning_node<DateTimeOperations>()->rule_name()); }, "not registered");
     rejects([&] { (void)RuleIdCollection().get_rule_id(planning_node<AnsiDateTimeOperations>()->rule_name()); }, "not registered");
@@ -136,10 +136,10 @@ void provider_contract_and_composition() {
           RuleIdCollection(true).get_rule_id(planning_node<AnsiDateTimeOperations>()->rule_name()).value(), "source distinct rule identities");
 }
 void column_rows_and_new_binding() {
-    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
+    d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
     auto start = planning_node<AttributeReference>("start", d::LogicalType::VARCHAR);
     auto count = planning_node<AttributeReference>("days", d::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({start, count}));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({start, count}));
     auto result = planning_node<DateTimeOperations>(native_factory(owner,{start,count}), true)->apply(project(planning_node<DateSub>(start, count)));
     auto native = compiler.compile(value(result));
     d::DataChunk input; input.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::VARCHAR, d::LogicalType::INTEGER}); input.SetChildCardinality(4);
@@ -154,13 +154,13 @@ void column_rows_and_new_binding() {
 
 }
 void producer_lifetime(){
-    cspark::execution::PlanningHeapHost host;cspark::execution::PlanningRoot<const Expression> description;std::weak_ptr<d::Connection> producer;
-    {d::DuckDB old(nullptr);host.invoke([&](PlanningOwnerAccess &access){auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(old));producer=owner.get();description=access.export_root(value(planning_node<DateTimeOperations>(native_factory(owner),true)->apply(project(planning_node<DateAdd>(literal(d::Value("2021-01-01")),days())))));});host.collect();check(producer.expired(),"Datetime native description releases producer Connection after owner-frame collection");}
-    host.invoke([&](PlanningOwnerAccess &access){d::DuckDB database(nullptr);d::Connection connection(database);cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));check(same(compiler.evaluate_constant(access.borrow(description)),query_value(connection,"SELECT DATE '2021-01-04'")),"native cast/date descriptor restores after producer destruction");});description.reset();host.collect();host.close();
+    lemo::execution::PlanningHeapHost host;lemo::execution::PlanningRoot<const Expression> description;std::weak_ptr<d::Connection> producer;
+    {d::DuckDB old(nullptr);host.invoke([&](PlanningOwnerAccess &access){auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(old));producer=owner.get();description=access.export_root(value(planning_node<DateTimeOperations>(native_factory(owner),true)->apply(project(planning_node<DateAdd>(literal(d::Value("2021-01-01")),days())))));});host.collect();check(producer.expired(),"Datetime native description releases producer Connection after owner-frame collection");}
+    host.invoke([&](PlanningOwnerAccess &access){d::DuckDB database(nullptr);d::Connection connection(database);lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));check(same(compiler.evaluate_constant(access.borrow(description)),query_value(connection,"SELECT DATE '2021-01-04'")),"native cast/date descriptor restores after producer destruction");});description.reset();host.collect();host.close();
 }
 
 }
 int main() {
-    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{native_types_and_source_rules(); provider_contract_and_composition(); column_rows_and_new_binding();});producer_lifetime(); std::cout << "datetime coercion source contracts passed\n"; return 0; }
+    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{native_types_and_source_rules(); provider_contract_and_composition(); column_rows_and_new_binding();});producer_lifetime(); std::cout << "datetime coercion source contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

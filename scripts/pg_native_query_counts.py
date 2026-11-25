@@ -31,12 +31,16 @@ def run_counts(*, assert_composition, client, literal, native_advanced_check, qu
         native_count_cases.append(('SELECT user_id,amount,count(user_id,amount) FILTER (WHERE amount>10) OVER '+native_count_frame+' AS n,regr_count(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) OVER '+native_count_frame+' AS r'+native_count_from,'SELECT user_id,amount,count(*) FILTER (WHERE amount>10 AND '+native_count_valid+') OVER '+native_count_frame+' AS n,count(*) FILTER (WHERE '+native_count_valid+') OVER '+native_count_frame+' AS r'+native_count_from))
     native_count_many=','.join(['user_id','amount']*50)
     native_count_cases.append(('SELECT count('+native_count_many+') AS n,count(DISTINCT '+native_count_many+') AS d'+native_count_from,'SELECT count(*) FILTER (WHERE '+native_count_valid+') AS n,count(DISTINCT struct_pack(a:=user_id,b:=amount)) FILTER (WHERE '+native_count_valid+') AS d'+native_count_from))
+    floating_tuples="WITH x(a,b) AS (VALUES (-0.0::double precision,1::double precision),(0.0::double precision,1),('NaN'::double precision,1),('NaN'::double precision,1),('Infinity'::double precision,2),('-Infinity'::double precision,2),(NULL::double precision,1),(1,NULL::double precision),(1,2),(1,3)) "
+    floating_fields='regr_count(a,b) AS n,regr_count(DISTINCT a,b) AS d,regr_count(DISTINCT b,a) AS reverse'
+    floating_oracle='count(*) FILTER (WHERE a IS NOT NULL AND b IS NOT NULL) AS n,count(DISTINCT struct_pack(a:=a,b:=b)) FILTER (WHERE a IS NOT NULL AND b IS NOT NULL) AS d,count(DISTINCT struct_pack(a:=b,b:=a)) FILTER (WHERE a IS NOT NULL AND b IS NOT NULL) AS reverse'
     for native_count_body,native_count_expected in native_count_cases:
         native_advanced_check(native_count_expected,actual=query(native_count_body))
-        native_count_wire=query('SELECT cspark_compile('+literal(native_count_body)+')')[0][0]
+        native_count_wire=query('SELECT lemo_compile('+literal(native_count_body)+')')[0][0]
         assert_composition(native_count_wire)
         # Query version identifies the owned compatibility signature;
         # actual graph features decide existing Task capabilities.
+    native_advanced_check(floating_tuples+'SELECT '+floating_oracle+' FROM x',actual=query(floating_tuples+'SELECT '+floating_fields+' FROM x'))
     _,native_count_arity_error,_,_=client.query('SELECT count('+native_count_many+',user_id)'+native_count_from)
     assert native_count_arity_error and native_count_arity_error[0]['C']=='54023',native_count_arity_error
     native_count_parameter='SELECT user_id,count(user_id,amount,$1::BOOLEAN) FILTER (WHERE amount>$2) AS n,regr_count(amount::DOUBLE PRECISION,user_id::DOUBLE PRECISION) FILTER (WHERE $1) AS r'+native_count_from+' GROUP BY user_id'

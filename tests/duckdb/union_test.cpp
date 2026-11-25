@@ -1,17 +1,17 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 #include <limits>
 
 namespace {
-namespace c=cspark::catalyst;
+namespace c=lemo::catalyst;
 namespace d=duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 using Ptr=c::LogicalPlan::Ptr;
 using Expr=c::Expression::Ptr;
 using Attrs=c::LogicalPlan::Attributes;
@@ -134,7 +134,7 @@ void bounds_stats_and_keys() {
 }
 void constraints() {
     d::DuckDB database(nullptr);d::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
     auto attrs=[](const std::string &prefix) {Attrs result;for (int i=0;i<3;++i) result.push_back(planning_node<c::AttributeReference>(prefix+std::to_string(i),d::LogicalType::INTEGER));return result;};
     auto a=attrs("a"),b=attrs("b"),z=attrs("z");
     auto left=planning_node<Source>(a),right=planning_node<Source>(b),third=planning_node<Source>(z);
@@ -163,5 +163,5 @@ void constraints() {
     auto malformed=planning_node<c::Union>(left,planning_node<Source>(Attrs{b[0]}));rejects([&] {malformed->constraints({});},"constraint output arity");
 }
 }
-int main() {try {cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{structure_and_output();bounds_stats_and_keys();constraints();});std::cout<<"Union structure, attributes, constraints and visitors passed\n";return 0;}
+int main() {try {lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{structure_and_output();bounds_stats_and_keys();constraints();});std::cout<<"Union structure, attributes, constraints and visitors passed\n";return 0;}
 catch (const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}}

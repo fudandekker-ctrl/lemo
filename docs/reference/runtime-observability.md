@@ -35,7 +35,7 @@ QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间�
 | 根目录 `logs/worker.log` / WorkerServer | `attempt_diagnostic`；attempt_key、phase、原错误；失败对象投影为 failure_category 及原输入身份；有引擎诊断时附带 engine、engine_version、engine_phase 和可选 engine_error_code，取消不携带失败对象；写文件失败的 `diagnostic_write_failed` 输出到进程日志 |
 | master 进程日志 | AQE、计时、统计及失败快照导出错误，查询清理未确认；在实际持有时同时记录 master_session/request_id/query_id/cursor_id |
 | Worker 进程日志 | 候选输出发布、HDFS 请求汇总及低层文件清理失败；保留原 Task、路径、计数与错误 |
-| transport 进程日志 | 由统一 `CSPARK_QUERY_TRACE=1` 启用的 `artifact_stream_phase`；endpoint、incarnation、key、phase、steady_ms |
+| transport 进程日志 | 由统一 `LEMO_QUERY_TRACE_ENABLED=1` 启用的 `artifact_stream_phase`；endpoint、incarnation、key、phase、steady_ms |
 | transaction / CLI / metadata 进程日志 | 提交计时导出失败、命令失败与服务入口失败；退出码和提交权威保持 |
 
 TaskStatus 的结构化失败对象保留在 RemoteAttempt 历史和 TaskSet 失败事件中，Coordinator 的 `attempt_state` 日志从同一对象投影类别、输入身份和引擎诊断；原消息仍作为展示文本，不能成为第二份分类依据。TaskStatusUpdates 只通知状态，完整结果/失败仍在终态后取得；通知不新增选择或重试权威。
@@ -67,7 +67,7 @@ artifact 发布者可附加共享的不可变纯值上下文，已有运行日�
 
 Console 和离线分析工具接受当前 JSON 事件，并保留对历史 Attempt 文本事件的读取；当前生产者只写新格式。观察接口仍按原有字节上限取诊断尾部，首条被截断或末条不完整的事件由 Console 忽略。SIGKILL 或崩溃可丢失未刷新的数据或留下末尾残片，不把行级同步解释为持久日志。
 
-以下输出有独立用途，不改写为运行事件：CLI 查询/管理命令结果和帮助；`coordinator=`、`worker=`、`catalog=`、`metadata=` 及 Console ready JSON 等启动握手；Hudi bridge 的 `ready/committed/status` 交接协议；计划、统计快照及事务持久记录；测试、部署和 bootstrap 工具的输出。PG、DuckDB、gRPC、Hudi/JVM、Python 运行时等依赖自身产生的错误、崩溃报告或原始日志（包括捕获到 `bridge.log` 的内容）保留原格式，不把它们当作 cspark 事件重新解析或宣称已迁移其日志系统。
+以下输出有独立用途，不改写为运行事件：CLI 查询/管理命令结果和帮助；`coordinator=`、`worker=`、`catalog=`、`metadata=` 及 Console ready JSON 等启动握手；Hudi bridge 的 `ready/committed/status` 交接协议；计划、统计快照及事务持久记录；测试、部署和 bootstrap 工具的输出。PG、DuckDB、gRPC、Hudi/JVM、Python 运行时等依赖自身产生的错误、崩溃报告或原始日志（包括捕获到 `bridge.log` 的内容）保留原格式，不把它们当作 Lemo 事件重新解析或宣称已迁移其日志系统。
 
 运行事件的请求/执行/Attempt 身份沿上述边界贯通；当前没有额外级别过滤。覆盖与去重边界见下节。
 

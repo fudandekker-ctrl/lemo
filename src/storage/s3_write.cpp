@@ -1,6 +1,7 @@
-#include "cspark/storage/s3_write.hpp"
-#include "cspark/storage/uri.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/storage/s3_write.hpp"
+#include "lemo/storage/uri.hpp"
+#include "lemo/common/cancellation.hpp"
 #include "sha256.hpp"
 #include <curl/curl.h>
 #include <array>
@@ -13,18 +14,18 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(std::string("S3 publication: ") + message); }
-std::string env(const char *name) { const auto p = std::getenv(name); return p ? p : ""; }
+std::string env(const char *name) { const auto p = lemo::get_environment(name); return p ? p : ""; }
 void require_conditional_delete() {
-    const auto capability = env("CSPARK_S3_CONDITIONAL_DELETE");
+    const auto capability = env("LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED");
     require(capability.empty() || capability == "true" || capability == "false",
-        "CSPARK_S3_CONDITIONAL_DELETE must be true or false");
+        "LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED must be true or false");
     // The built-in endpoint uses the AWS contract. Custom services must be
     // qualified explicitly: some accept If-Match but delete unconditionally.
-    require(capability == "true" || (capability.empty() && env("CSPARK_S3_ENDPOINT").empty()),
-        "conditional DELETE support is not enabled; qualify the backend before setting CSPARK_S3_CONDITIONAL_DELETE=true");
+    require(capability == "true" || (capability.empty() && env("LEMO_STORAGE_S3_ENDPOINT").empty()),
+        "conditional DELETE support is not enabled; qualify the backend before setting LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED=true");
 }
 bool clean(const std::string &s) { return s.find_first_of("\r\n") == std::string::npos; }
 struct CurlGlobal {
@@ -79,7 +80,7 @@ struct Request {
         validate_s3_uri(uri);
         const auto slash = uri.find('/', 5);
         const auto bucket = uri.substr(5, slash - 5);
-        auto endpoint = env("CSPARK_S3_ENDPOINT"), region = env("AWS_REGION"), style = env("CSPARK_S3_URL_STYLE"), ssl = env("CSPARK_S3_USE_SSL");
+        auto endpoint = env("LEMO_STORAGE_S3_ENDPOINT"), region = env("AWS_REGION"), style = env("LEMO_STORAGE_S3_URL_STYLE"), ssl = env("LEMO_STORAGE_S3_SSL_ENABLED");
         if (region.empty()) region = "us-east-1";
         if (style.empty()) style = "vhost";
         if (ssl.empty()) ssl = "true";
@@ -347,4 +348,4 @@ S3Removal remove_s3_file(const std::filesystem::path &source, const std::string 
     require(code == CURLE_OK, "reclamation GET incomplete");
     return delete_verified_object(uri, headers);
 }
-} // namespace cspark
+} // namespace lemo

@@ -37,7 +37,8 @@ def digest(path):
 
 def site_config(path=None):
     site = read(path or os.environ.get('CSPARK_NIGHTLY_SITE', DEFAULT_SITE))
-    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_git_bundle') if k in site]):
+    site.setdefault('downloads_dir', site['remote_parent'] + '/cspark-downloads')
+    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_git_bundle','downloads_dir') if k in site]):
         value = site[key]
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+',value) or '..' in Path(value).parts:
             raise ValueError('unsafe site path: '+key)
@@ -122,7 +123,11 @@ class Remote:
     def upload(self,source,target):
         with Path(source).open('rb') as stream:
             command=[*self.prefix,'ssh',*self.options,self.target,shlex.join(['sh','-c','cat > '+shlex.quote(target)])]
-            subprocess.run(command,stdin=stream,capture_output=True,env=self.environment,timeout=300,check=True)
+            # Bundled preparation inputs can exceed 1 GiB. Budget at least
+            # one second per MiB plus setup, retaining the small-file limit.
+            size = os.fstat(stream.fileno()).st_size
+            timeout = max(300, 60 + (size + 1024 * 1024 - 1) // (1024 * 1024))
+            subprocess.run(command,stdin=stream,capture_output=True,env=self.environment,timeout=timeout,check=True)
 
     def download(self,source,target):
         Path(target).write_bytes(self.run(['cat',source],binary=True,timeout=300))
@@ -286,6 +291,9 @@ def snapshot(root,directory):
             # Runtime evidence and managed caches are never source inputs, even
             # when a file below one of these roots was committed to Git.
             if Path(name).parts[0] in ('.deps', 'build', 'runs', '.git'):
+                continue
+            if Path(name).parts[0] == 'downloads' and name not in (
+                    'downloads/manifest.json', 'downloads/README.md', 'downloads/python/requirements-cp312.txt'):
                 continue
             path=root/name
             if not path.is_file():continue
@@ -451,6 +459,8 @@ class Deployment:
 
     def prepare(self,root,config,build_jobs,facts):
         base=self.base
+        self.remote.run(['sha256sum', '-c', '-'], input=
+                        digest(root / 'downloads/manifest.json') + '  ' + self.site['downloads_dir'] + '/manifest.json\n')
         self.remote.run(['mkdir',base])  # refuse collisions, including stale directories
         self.remote.run(['mkdir',base+'/source',base+'/release',base+'/logs',base+'/results',base+'/spark-results',base+'/oracle',base+'/classes',base+'/events',base+'/conf',base+'/worker',base+'/results/telemetry',base+'/spark-local',base+'/spark-work'])
         for file in ('source.tar.gz','source.bundle','source-manifest.json'):
@@ -487,7 +497,7 @@ class Deployment:
         # is absent. Docker would otherwise stop at the first missing mount.
         duckdb_cache = self.site['remote_parent'] + '/cspark-duckdb-packages-v1'
         self.remote.run(['mkdir', '-p', duckdb_cache])
-        mounts = [(duckdb_cache, '/duckdb-cache', False), (base,'/work',False), (base,'/snapshot',True),
+        mounts = [(self.site['downloads_dir'], '/downloads', True), (duckdb_cache, '/duckdb-cache', False), (base,'/work',False), (base,'/snapshot',True),
                   (workspace+'/source','/work/source',False), (workspace,'/build-cache',False),
                   (self.site['pg_archive'],'/pg-source.tar.bz2',True), (self.site['spark'],'/spark',True)]
         cache_settings = compiler_cache_settings(self.site)
@@ -500,11 +510,13 @@ class Deployment:
         r=self.site['resources']
         build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],
                           self.site['build_memory'],mounts+java_mounts(self.site),
-                          env=cache_settings['environment'] if cache_settings else None, network='host')
+                          env={**(cache_settings['environment'] if cache_settings else {}),
+                               'CSPARK_DOWNLOADS_DIR': '/downloads'}, network='host')
         self.docker('exec',build,'python3','-c',sync_script,'/snapshot','/build-cache',timeout=300)
         self.docker('exec','-w','/work/source',build,'sh','-c',
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
         command=['python3','scripts/prepare_dev.py',
+                 '--downloads-dir','/downloads',
                  '--pg-source-archive','/pg-source.tar.bz2','--dependency-reuse','off',
                  '--cache-from','/grpc-cache','--cache-from','/deps',
                  '--build-type','Release',
@@ -557,6 +569,27 @@ class Deployment:
         self.docker('exec',build,'/java/bin/jar','cf','/work/full-runner.jar','-C','/work/classes','.')
         try:
             self.build_step(build, [*command, '--phase'], 'all')
+            if config.get('native_checks'):
+                check_command = [*command]
+                check_command[1] = 'scripts/run_tests.py'
+                check_command[check_command.index('--jobs')+1] = str(len(cpu_list(r['control_cpus'])))
+                relative = 'runs/test-runner/nightly-checks-' + self.run_id
+                check_command += ['--tests', *config['native_checks'], '--report-dir', relative]
+                evidence = self.directory / 'native-checks'
+                evidence.mkdir()
+                try:
+                    preview = self.docker('exec', '-w', '/work/source', build, *check_command, '--list', timeout=60)
+                    (evidence/'selection.json').write_text(preview)
+                    result = self.docker('exec', '-w', '/work/source', build, *check_command, timeout=30000)
+                    (evidence/'runner.log').write_text(result)
+                finally:
+                    for name in self.docker('exec', build, 'ls', '/work/source/'+relative).splitlines():
+                        if name in ('report.json', 'report.html') or re.fullmatch(r'command-[0-9]+\.log', name):
+                            self.remote.download(workspace+'/source/'+relative+'/'+name, evidence/name)
+                # The test runner owns its narrower target receipt. Revalidate
+                # the publishable targets through the same supported entry.
+                self.build_step(build, [*command, '--phase'], 'build')
+
         finally:
             self.collect_compiler_cache(build)
 
@@ -660,7 +693,6 @@ class Deployment:
         if source:
             env['CSPARK_EXTENSION_DIRECTORY']='/extensions'
         if config.get('mode') == 'cspark-trace':
-            env['CSPARK_QUERY_TRACE'] = '1'
             env['CSPARK_SHUFFLE_PARQUET_EXPERIMENT'] = config.get('parquet_experiment','baseline')
             for key, value in config.get('shuffle_output_budgets', {}).items():
                 env['CSPARK_SHUFFLE_OUTPUT_' + key.upper() + '_BYTES'] = str(value)
@@ -848,7 +880,7 @@ def prepared_input(root, path=None):
     return directory, state
 
 
-def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None,trace_skip_oracle=False):
+def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None,trace_skip_oracle=False,native_checks=None):
     root=Path(root).resolve()
     if trace_skip_oracle and not trace_queries:
         raise ValueError('--trace-skip-oracle requires --tpcds-trace')
@@ -862,6 +894,11 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
     if cspark_once and not spark_baseline:
         raise ValueError('cspark 单轮报告需要 --spark-baseline 指向已有完整 nightly 的 Spark 结果；不会重跑 Spark')
     site=site_config(site_path)
+    if downloads_dir is not None:
+        value = str(downloads_dir)
+        if not re.fullmatch(r'/[A-Za-z0-9_./-]+', value) or '..' in Path(value).parts:
+            raise ValueError('downloads-dir must be an absolute remote host path')
+        site['downloads_dir'] = value
     if trace_queries and site.get('object_source'):
         site.pop('hdfs_dataset', None)
     try:
@@ -907,6 +944,7 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
             source_sha=snapshot(root,directory)
             config=make_config(root,site,directory,run_id,source_sha,facts)
             config['duckdb_parquet_diagnostics']=parquet_diagnostics
+            if native_checks: config['native_checks'] = list(native_checks)
             if parquet_experiment is not None:config['parquet_experiment']=parquet_experiment
             config['nightly']['resources']['allocation']=site['_allocation']
             validate_config(config)
@@ -961,7 +999,12 @@ def workflow(root=ROOT,*,check_only=False,prepare_only=False,build_jobs=4,site_p
                 remote.upload(directory/'run.json',deployment.base+'/run.json')
                 progress.update('执行选定 SQL trace，跳过 oracle' if trace_skip_oracle else
                                 '执行选定 SQL trace，随后 oracle；非 nightly' if trace_queries else '执行 cspark 99 SQL 单轮，随后 oracle；非完整 nightly' if cspark_once else '执行双引擎 99 SQL / R0–R3，随后 oracle 和报告')
-                deployment.execute(config)
+                if trace_queries:
+                    from nightly.resource_sampling import ResourceSampling
+                    with ResourceSampling(site, directory):
+                        deployment.execute(config)
+                else:
+                    deployment.execute(config)
                 progress.stop.set()
                 progress.thread.join()
                 if cspark_once or trace_queries:

@@ -18,7 +18,7 @@ def cgroup():
 
 def main():
     root = Path('/state')
-    binary = '/work/build/test-runner/cspark'
+    binary = '/work/build/test-runner/lemo'
     samples = []
     processes = []
     logs = []
@@ -71,7 +71,7 @@ def main():
         for count in (1, 10, 100, 1000):
             begin = time.monotonic()
             for i in range(len(processes)-1, count):
-                launch([binary, 'join-worker', endpoint, '127.0.0.1:0', '/state/worker-%04d' % i], 'worker-%04d' % i)
+                launch([binary, 'worker', endpoint, '127.0.0.1:0', '/state/worker-%04d' % i], 'worker-%04d' % i)
                 time.sleep(.02)
             deadline = time.monotonic()+120
             while True:

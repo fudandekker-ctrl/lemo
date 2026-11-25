@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 Aggregate::GCArgs Aggregate::prepare(PlanningOwnerAccess &access,Expressions grouping,AggregateList aggregates,
         Ptr child,PlanningBorrow<const AggregateHint> hint) {
     Children raw_children{std::move(child)};auto origin=capture_origin();
@@ -89,4 +89,4 @@ AnyTreeNode::JsonFields Aggregate::json_fields() const {
     auto encode=[](const auto &items){std::string result="[";for(size_t i=0;i<items.size();++i){if(i)result+=',';result+=items[i]->to_json();}return result+']';};
     return {{"groupingExpressions",encode(grouping_expressions())},{"aggregateExpressions",encode(aggregate_expressions())},{"child",child()->to_json()},{"hint",hint()?quote_json("AggregateHint"):"null"}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

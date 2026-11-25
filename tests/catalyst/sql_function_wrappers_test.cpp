@@ -15,22 +15,22 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/sql_function_expression.hpp"
-#include "cspark/catalyst/analysis/sql_function_node.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/optimizer/eliminate_sql_function_node.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/analysis/sql_function_expression.hpp"
+#include "lemo/catalyst/analysis/sql_function_node.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/optimizer/eliminate_sql_function_node.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 #include <utility>
 #include <thread>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 namespace d = duckdb;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class Exception, class F> void rejects(F action, const char *message) {
@@ -63,7 +63,7 @@ Expression::Ptr selected(const LogicalPlan::Ptr &plan) {
 // Only a pattern carrier for the source constructor guard: this does not
 // pretend that TABLE argument parsing, resolution or execution is implemented.
 class TableArgumentPattern final:public UnevaluableExpression<LeafExpression> {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct cspark::catalyst::NodeFactory<TableArgumentPattern>;static GCArgs prepare(PlanningOwnerAccess &access){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{})};}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct lemo::catalyst::NodeFactory<TableArgumentPattern>;static GCArgs prepare(PlanningOwnerAccess &access){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{})};}
 public:TableArgumentPattern(PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnevaluableExpression<LeafExpression>(access,std::move(args.origin),std::move(args.children)){}
     d::LogicalType data_type() const override { return d::LogicalType::INTEGER; }
     bool nullable() const override { return true; }
@@ -196,7 +196,7 @@ void plan_and_cleanup_contracts() {
     rejects<CatalystInternalError>([&] { rule->apply(project(make_node<ScalarSubquery>(project(raw)))); }, "unexpanded scalar rejected inside held subquery too");
     rejects<std::invalid_argument>([&] { rule->apply({}); }, "null cleanup input rejected");
     d::DuckDB database(nullptr); d::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
     check(compiler.evaluate_constant(selected(cleaned)) == d::Value::INTEGER(42), "actual native compiler evaluates cleaned body without a second UDF evaluator");
 }
 void context_contracts() {
@@ -223,7 +223,7 @@ void context_contracts() {
 }
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){descriptor_contracts(); expression_contracts(); plan_and_cleanup_contracts();});context_contracts();}
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){descriptor_contracts(); expression_contracts(); plan_and_cleanup_contracts();});context_contracts();}
     catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

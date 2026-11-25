@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/stats_estimation/union_estimation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/stats_estimation/union_estimation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 namespace {
 using Columns = std::vector<LogicalPlan::Attributes>;
 bool type_supported(const duckdb::LogicalType &type) {
@@ -131,4 +131,4 @@ std::optional<Statistics> UnionEstimation::estimate(const Union &plan, const Sta
     }
     return Statistics(std::move(bytes), std::move(rows), AttributeMap<ColumnStat>(std::move(min_max)));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

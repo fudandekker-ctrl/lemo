@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/statistics.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/plans/logical/statistics.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 #include <limits>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 void check(bool value, const std::string &message) { if (!value) throw std::runtime_error(message); }
 void statistics_contracts() {
@@ -106,6 +106,6 @@ void output_and_histogram_contracts() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){statistics_contracts(); column_contracts(); output_and_histogram_contracts();}); std::cout << "Catalyst statistics contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){statistics_contracts(); column_contracts(); output_and_histogram_contracts();}); std::cout << "Catalyst statistics contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

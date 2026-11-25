@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/native_planning/distribution.hpp"
+#include "lemo/native_planning/distribution.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
@@ -14,7 +14,7 @@
 #include <optional>
 #include <set>
 
-namespace cspark::native_query_detail {
+namespace lemo::native_query_detail {
 // Output consumption, not a promise about every expression below this node.
 // Unknown is deliberately distinct from Complete; Filter cannot translate an
 // output prefix into an input row count. None is the merge identity only.
@@ -184,4 +184,4 @@ inline EvaluationDemands evaluation_demands(duckdb::LogicalOperator &root) {
     visit(root, {DemandKind::Complete, 0});
     return result;
 }
-} // namespace cspark::native_query_detail
+} // namespace lemo::native_query_detail

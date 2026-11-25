@@ -15,26 +15,26 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/execution/datasources/v2/data_source_v2_strategy.hpp"
-#include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
-#include "cspark/execution/native_preparations.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/catalyst/catalog/supports_read.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
+#include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
+#include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/catalyst/catalog/supports_read.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <atomic>
 #include <iostream>
 #include <thread>
 #include "managed_physical_fixture.hpp"
 
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 namespace v = e::datasources::v2;
 namespace d = duckdb;
-using cspark::test::physical::make;
-using cspark::test::physical::cast;
+using lemo::test::physical::make;
+using lemo::test::physical::cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class Function> void rejects(Function function, const std::string &message) {
     try { function(); }
@@ -312,9 +312,9 @@ void failures_and_capability_boundaries() {
 }
 int main() {
     try {
-        cspark::test::physical::owner_run(planning_and_occurrences);
+        lemo::test::physical::owner_run(planning_and_occurrences);
         ordinary_lazy_values_and_copy();
-        cspark::test::physical::owner_run(failures_and_capability_boundaries);
+        lemo::test::physical::owner_run(failures_and_capability_boundaries);
         std::cout << "native V2 batch scan planning passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

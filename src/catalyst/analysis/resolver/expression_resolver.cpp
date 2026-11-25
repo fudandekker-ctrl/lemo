@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/function_resolution.hpp"
-#include "cspark/catalyst/analysis/resolver/expression_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/alias_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/function_resolution.hpp"
+#include "lemo/catalyst/analysis/resolver/expression_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/alias_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+namespace lemo::catalyst {
 ExpressionResolver::GCArgs ExpressionResolver::prepare(PlanningOwnerAccess &access,PlanningBorrow<const NameScopeStack> scopes,PlanningBorrow<const FunctionResolution> functions,PlanningBorrow<const PlanLogger> logger,bool lca){
     if(!scopes || !logger)throw std::invalid_argument("null ExpressionResolver dependency");
     auto assigner=NodeFactory<ExpressionIdAssigner>::make(access);
@@ -160,4 +160,4 @@ Expression::Ptr ExpressionResolver::resolve_expression_generically_with_type_coe
 std::vector<PlanningBorrow<const NamedExpression>> ExpressionResolver::resolve_star(const UnresolvedStar &star) const {
     return get_name_scopes()->top()->expand_star(star);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

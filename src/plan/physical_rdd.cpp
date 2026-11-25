@@ -1,12 +1,12 @@
-#include "cspark/plan/capacity.hpp"
-#include "cspark/plan/rdd.hpp"
+#include "lemo/plan/capacity.hpp"
+#include "lemo/plan/rdd.hpp"
 #include <algorithm>
 #include <limits>
 #include <map>
 #include <numeric>
 #include <set>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 void require(bool condition, const std::string &message) {
     if (!condition) throw InvalidPhysicalPlan("physical RDD: " + message);
@@ -534,4 +534,4 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
         } else require(result.partitions.size() == 1, "ordered result requires the prepared Single domain");
     }
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

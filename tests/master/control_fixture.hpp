@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace cspark::test::control {
+namespace lemo::test::control {
 namespace fs = std::filesystem;
 class AsyncGate {
 public:
@@ -23,7 +23,7 @@ public:
 private:
     std::atomic<bool> opened{false};
 };
-class AsyncBackend : public cspark::test::SchedulerBackendFixture {
+class AsyncBackend : public lemo::test::SchedulerBackendFixture {
 public:
     std::vector<SchedulingNode> nodes{{{{"127.0.0.1",1},"instance",true,3,"generation"}}};
     AsyncGate *submit_gate=nullptr, *status_gate=nullptr;
@@ -38,14 +38,14 @@ public:
     void cancel(size_t, const TaskIdentity &) override {}
     bool close_query(size_t, const std::string &) override { return true; }
 };
-} // namespace cspark::test::control
+} // namespace lemo::test::control
 
 void check(bool ok, const char *message);
 template<class F> void rejects(F action) {
     try { action(); } catch (const std::exception &) { return; }
     throw std::runtime_error("invalid transition accepted");
 }
-cspark::RemoteTask simulated_task(const std::string &query, uint32_t stage, uint32_t task);
+lemo::RemoteTask simulated_task(const std::string &query, uint32_t stage, uint32_t task);
 void dispatch_budget_contract();
 void dispatch_pipeline_contract(const std::filesystem::path &root);
 void cancelled_pipeline_preparation();

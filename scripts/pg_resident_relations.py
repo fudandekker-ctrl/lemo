@@ -126,7 +126,7 @@ def run_relations(*, case, db, literal, query, root, typed):
         actual=query(sql)
         equal=len(actual)==len(expected) and all(len(a)==len(b) and all(equal_cell(x,y,f) for x,y,f in zip(a,b,floating)) for a,b in zip(actual,expected))
         if not equal:
-            (root/'operator-mismatch.bound').write_text(query('SELECT pg_catalog.cspark_compile('+literal(sql)+')')[0][0])
+            (root/'operator-mismatch.bound').write_text(query('SELECT pg_catalog.lemo_compile('+literal(sql)+')')[0][0])
         assert equal,(sql,actual,expected)
     union_queries=[
         'SELECT user_id AS x FROM orders WHERE user_id<3 UNION ALL SELECT user_id AS other FROM orders WHERE user_id<3 ORDER BY x',

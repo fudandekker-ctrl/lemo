@@ -1,10 +1,10 @@
-#include "cspark/master/scheduler_backend.hpp"
-#include "cspark/worker/client.hpp"
+#include "lemo/master/scheduler_backend.hpp"
+#include "lemo/worker/client.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <unordered_map>
 
-namespace cspark {
+namespace lemo {
 NetworkSchedulerBackend::NetworkSchedulerBackend(int timeout_ms, SchedulingHooks resources, bool definitions, bool metadata)
     : broadcast_metadata_(metadata), timeout_ms_(timeout_ms), resources_(std::move(resources)) {
     if(definitions)task_definitions_=NetworkClient::definition_state();
@@ -133,4 +133,4 @@ std::future<RemoteStatus> NetworkSchedulerBackend::retire_async(size_t index, co
     const auto node = nodes_.at(index);
     return NetworkClient(node.endpoint, timeout_ms_).retire_async(node.incarnation, identity, fetch_status, std::move(completed));
 }
-} // namespace cspark
+} // namespace lemo

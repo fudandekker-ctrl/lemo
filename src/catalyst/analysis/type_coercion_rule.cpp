@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/type_coercion_rule.hpp"
-#include "cspark/catalyst/expressions/attribute_map.hpp"
+#include "lemo/catalyst/analysis/type_coercion_rule.hpp"
+#include "lemo/catalyst/expressions/attribute_map.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 LogicalPlan::Ptr TypeCoercionRule::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null type coercion plan");
     const auto function = transform();
@@ -91,4 +91,4 @@ Expression::Rule CombinedTypeCoercionRule::transform() const {
         return current != expression ? std::optional<Expression::Ptr>(current) : std::nullopt;
     };
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

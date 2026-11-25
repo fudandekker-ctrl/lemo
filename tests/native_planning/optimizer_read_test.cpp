@@ -15,33 +15,33 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/native_planning/catalyst_optimizer_settings.hpp"
-#include "cspark/catalyst/analysis/function_registry.hpp"
-#include "cspark/native_planning/catalyst_optimizer_read.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/random_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/native_planning/fixed_scan.hpp"
-#include "cspark/execution/spark_optimizer.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/native_planning/catalyst_optimizer_settings.hpp"
+#include "lemo/catalyst/analysis/function_registry.hpp"
+#include "lemo/native_planning/catalyst_optimizer_read.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/random_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/execution/spark_optimizer.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
 #include "../native_query_fixture.hpp"
 #include <algorithm>
 #include <iostream>
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap.hpp"
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c = catalyst;
 namespace e = execution;
 namespace d = duckdb;

@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <unordered_set>
 #include <limits>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 Generate::GCArgs Generate::prepare(PlanningOwnerAccess &access,PlanningBorrow<const Generator> generator,std::vector<int32_t> unrequired,
         bool outer,std::optional<std::string> qualifier,Attributes generated,Ptr child) {
     Children raw_children{std::move(child)};auto origin=capture_origin();auto children=UnaryLike<LogicalPlan>::prepare_children(access,std::move(raw_children));
@@ -110,4 +110,4 @@ Generate::JsonFields Generate::json_fields() const {
     return {{"outer", outer() ? "true" : "false"}, {"qualifier", qualifier() ? quote_json(*qualifier()) : "null"},
             {"generatorOutputCount", std::to_string(fields_.get<4>().size())}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

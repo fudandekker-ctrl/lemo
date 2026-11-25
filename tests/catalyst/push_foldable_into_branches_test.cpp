@@ -1,25 +1,25 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/push_foldable_into_branches.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
-#include "cspark/catalyst/optimizer/simplify_conditionals.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_math.hpp"
-#include "cspark/native_planning/catalyst_string_unary.hpp"
-#include "cspark/native_planning/catalyst_string_predicate.hpp"
-#include "cspark/native_planning/catalyst_case_conversion.hpp"
+#include "lemo/catalyst/optimizer/push_foldable_into_branches.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/catalyst/optimizer/simplify_conditionals.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_math.hpp"
+#include "lemo/native_planning/catalyst_string_unary.hpp"
+#include "lemo/native_planning/catalyst_string_predicate.hpp"
+#include "lemo/native_planning/catalyst_case_conversion.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
 using Expr = c::Expression::Ptr;
 using LP = c::LogicalPlan::Ptr;
@@ -30,15 +30,15 @@ auto number(int value) { return make<c::Literal>(d::Value::INTEGER(value)); }
 auto null_integer() { return make<c::Literal>(d::Value(d::LogicalType::INTEGER)); }
 struct Fixture {
     d::DuckDB database{nullptr};
-    cspark::NativePlanningConnection lease;
+    lemo::NativePlanningConnection lease;
     d::Connection &connection;
     c::AttributePtr a = make<c::AttributeReference>("a",d::LogicalType::INTEGER);
     c::AttributePtr b = make<c::AttributeReference>("b",d::LogicalType::INTEGER);
     c::AttributePtr p = make<c::AttributeReference>("p",d::LogicalType::BOOLEAN);
     c::AttributePtr q = make<c::AttributeReference>("q",d::LogicalType::BOOLEAN);
-    cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({a,b,p,q})};
+    lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({a,b,p,q})};
     LP leaf = make<c::LocalRelation>(c::LogicalPlan::Attributes{a,b,p,q});
-    explicit Fixture(d::DuckDB *retained_database=nullptr):lease(cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(retained_database?*retained_database:database))),connection(*lease.get()){}
+    explicit Fixture(d::DuckDB *retained_database=nullptr):lease(lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(retained_database?*retained_database:database))),connection(*lease.get()){}
     Expr conditional() { return make<c::If>(p,number(2),number(3)); }
     Expr case_when(bool otherwise) {
         return make<c::CaseWhen>(c::CaseWhen::Branches{{p,number(1)},{q,number(2)}},otherwise?number(3):nullptr);
@@ -79,11 +79,11 @@ class SourceBatch final:public c::Optimizer {
     using StoredEval=typename c::FieldCodec<c::ConstantEvaluator>::Stored;using StoredEquality=typename c::FieldCodec<Equality>::Stored;
     struct GCArgs{BaseGCArgs base;std::tuple<StoredEval,StoredEquality>fields;};friend struct c::NodeFactory<SourceBatch>;
     static GCArgs prepare(c::PlanningOwnerAccess &access,Fixture &fixture,c::OptimizerSettings settings={}){
-        using Captures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>,c::LogicalPlan::Attributes>;
+        using Captures=std::tuple<c::QualifiedNative<lemo::NativePlanningConnection>,c::LogicalPlan::Attributes>;
         auto captures=Captures(c::qualify_native(fixture.lease),c::LogicalPlan::Attributes{fixture.a,fixture.b,fixture.p,fixture.q});
-        auto evaluate=c::ConstantEvaluator::make(access,captures,[](c::PlanningOwnerAccess &,const Captures &values,const Expr &e){return cspark::CatalystExpressionCompiler(*std::get<0>(values).get().get(),c::AttributeSeq(std::get<1>(values))).evaluate_for_folding(e);});
+        auto evaluate=c::ConstantEvaluator::make(access,captures,[](c::PlanningOwnerAccess &,const Captures &values,const Expr &e){return lemo::CatalystExpressionCompiler(*std::get<0>(values).get().get(),c::AttributeSeq(std::get<1>(values))).evaluate_for_folding(e);});
         auto equality=Equality::make(access,captures,[](c::PlanningOwnerAccess &access,const Captures &values,const Expr &a,const Expr &b)->c::PlanningBorrow<const c::EqualNullSafe>{
-            cspark::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),c::AttributeSeq(std::get<1>(values)));
+            lemo::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),c::AttributeSeq(std::get<1>(values)));
             return access.cast<const c::EqualNullSafe>(compiler.bind_comparison(c::NodeFactory<c::EqualNullSafe>::make(access,a,b)));
         });
         return {prepare_base(access,{},std::move(settings)),{c::FieldCodec<c::ConstantEvaluator>::store(access,evaluate),c::FieldCodec<Equality>::store(access,equality)}};
@@ -128,15 +128,15 @@ void source_shapes() {
     auto first=f.rewrite(nested);auto second=f.rewrite(first);check(dynamic_cast<const c::If *>(second.operator->()),"repeated passes descend through newly exposed nested branches");
     check(!c::SupportedBinaryExpr::unapply(make<c::And>(f.p,f.q)),"And is not source SupportedBinaryExpr");
     auto comparison=f.equal(if_expression,number(2));check(bool(c::SupportedBinaryExpr::unapply(comparison)),"comparison category retained");
-    auto add=cspark::bind_native_binary_arithmetic(f.connection,make<c::Add>(if_expression,number(4),c::EvalMode::Ansi));
+    auto add=lemo::bind_native_binary_arithmetic(f.connection,make<c::Add>(if_expression,number(4),c::EvalMode::Ansi));
     check(bool(c::SupportedBinaryExpr::unapply(add))&&dynamic_cast<const c::If *>(f.rewrite(add).operator->()),"arithmetic category retained");
-    auto abs=cspark::bind_native_unary_arithmetic(f.connection,make<c::Abs>(if_expression));check(dynamic_cast<const c::If *>(f.rewrite(abs).operator->()),"Abs source unary category retained");
-    auto sine=cspark::bind_native_unary_math(f.connection,make<c::Sin>(if_expression));check(dynamic_cast<const c::If *>(f.rewrite(sine).operator->()),"UnaryMathExpression category retained");
+    auto abs=lemo::bind_native_unary_arithmetic(f.connection,make<c::Abs>(if_expression));check(dynamic_cast<const c::If *>(f.rewrite(abs).operator->()),"Abs source unary category retained");
+    auto sine=lemo::bind_native_unary_math(f.connection,make<c::Sin>(if_expression));check(dynamic_cast<const c::If *>(f.rewrite(sine).operator->()),"UnaryMathExpression category retained");
 }
 void native_right_branch_error_domain() {
     Fixture f;
     auto text=make<c::AttributeReference>("text",d::LogicalType::VARCHAR);
-    cspark::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({text}));
+    lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({text}));
     auto condition=compiler.bind_cast(make<c::Cast>(text,d::LogicalType::BOOLEAN));
     auto branch=make<c::If>(condition,number(1),number(2));
     auto before=compiler.bind_comparison(make<c::EqualTo>(null_integer(),branch));
@@ -158,17 +158,17 @@ auto native_results_and_original_batch(d::DuckDB &database) {
     for(const auto &branch : {f.conditional(),f.case_when(true),f.case_when(false),Expr(make<c::If>(f.p,f.a,null_integer()))}) {
         expressions.push_back(make<c::IsNull>(branch));expressions.push_back(make<c::IsNotNull>(branch));
         expressions.push_back(f.equal(branch,number(2)));expressions.push_back(f.equal(number(2),branch,true));
-        expressions.push_back(cspark::bind_native_binary_arithmetic(f.connection,make<c::Subtract>(number(10),branch,c::EvalMode::Ansi)));
+        expressions.push_back(lemo::bind_native_binary_arithmetic(f.connection,make<c::Subtract>(number(10),branch,c::EvalMode::Ansi)));
         expressions.push_back(f.compiler.bind_cast(make<c::Cast>(branch,d::LogicalType::VARCHAR)));
     }
     auto strings=make<c::If>(f.p,make<c::Literal>(d::Value("ab")),make<c::Literal>(d::Value("bc")));
-    expressions.push_back(cspark::bind_native_string_unary(f.connection,make<c::Length>(strings)));
-    expressions.push_back(cspark::bind_native_string_predicate(f.connection,make<c::StartsWith>(strings,make<c::Literal>(d::Value("a")))));
-    expressions.push_back(cspark::bind_native_case_conversion(f.connection,c::CaseConversionKind::Upper,strings));
-    expressions.push_back(cspark::bind_native_unary_arithmetic(f.connection,make<c::Abs>(f.conditional())));
-    expressions.push_back(cspark::bind_native_unary_math(f.connection,make<c::Sin>(f.conditional())));
-    expressions.push_back(cspark::bind_native_binary_math(f.connection,make<c::Pow>(f.conditional(),number(2))));
-    expressions.push_back(cspark::bind_native_round(f.connection,make<c::Round>(f.conditional(),number(0))));
+    expressions.push_back(lemo::bind_native_string_unary(f.connection,make<c::Length>(strings)));
+    expressions.push_back(lemo::bind_native_string_predicate(f.connection,make<c::StartsWith>(strings,make<c::Literal>(d::Value("a")))));
+    expressions.push_back(lemo::bind_native_case_conversion(f.connection,c::CaseConversionKind::Upper,strings));
+    expressions.push_back(lemo::bind_native_unary_arithmetic(f.connection,make<c::Abs>(f.conditional())));
+    expressions.push_back(lemo::bind_native_unary_math(f.connection,make<c::Sin>(f.conditional())));
+    expressions.push_back(lemo::bind_native_binary_math(f.connection,make<c::Pow>(f.conditional(),number(2))));
+    expressions.push_back(lemo::bind_native_round(f.connection,make<c::Round>(f.conditional(),number(0))));
     const auto ordinary_count=expressions.size();
     auto bad=make<c::Literal>(d::Value("bad"));auto good=make<c::Literal>(d::Value("12"));
     expressions.push_back(f.compiler.bind_cast(make<c::Cast>(make<c::If>(f.p,bad,good),d::LogicalType::INTEGER)));
@@ -200,7 +200,7 @@ auto native_results_and_original_batch(d::DuckDB &database) {
         check(f.outcome(fallible,numbers[1],p,booleans[0])==f.outcome(folded_error_branch,numbers[1],p,booleans[0]),"original batch preserves conditional failed-fold error domain");
 
     {
-        using Conf = cspark::sql::internal::SQLConf;
+        using Conf = lemo::sql::internal::SQLConf;
         auto excluded_conf = Conf::get()->clone();
         excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.PushFoldableIntoBranches");
         Conf::with_existing_conf(excluded_conf, [&] {
@@ -211,8 +211,8 @@ auto native_results_and_original_batch(d::DuckDB &database) {
     return batch;
 }
 }
-int main() { cspark::test::initialize_planner_conf();
-    try {d::DuckDB database(nullptr);cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([&](c::PlanningOwnerAccess &){source_shapes();auto batch=native_results_and_original_batch(database);native_right_branch_error_domain();return batch;});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto batch=access.borrow(root);auto expression=make<c::If>(c::Literal::true_literal(),number(2),number(3));auto plan=make<c::Project>(c::Project::ProjectList{make<c::Alias>(expression,"out")},make<c::OneRowRelation>());auto value=cast<const c::Literal>(Fixture::output(batch->execute(plan)));check(value && value->value()==d::Value::INTEGER(2),"Root retains source batch native callbacks and traced captures across frames");});}
+int main() { lemo::test::initialize_planner_conf();
+    try {d::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([&](c::PlanningOwnerAccess &){source_shapes();auto batch=native_results_and_original_batch(database);native_right_branch_error_domain();return batch;});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto batch=access.borrow(root);auto expression=make<c::If>(c::Literal::true_literal(),number(2),number(3));auto plan=make<c::Project>(c::Project::ProjectList{make<c::Alias>(expression,"out")},make<c::OneRowRelation>());auto value=cast<const c::Literal>(Fixture::output(batch->execute(plan)));check(value && value->value()==d::Value::INTEGER(2),"Root retains source batch native callbacks and traced captures across frames");});}
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
     return 0;
 }

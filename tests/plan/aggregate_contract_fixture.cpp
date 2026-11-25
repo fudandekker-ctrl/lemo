@@ -1,16 +1,16 @@
 #include "../expression_builders.hpp"
-#include "cspark/plan/native_query.hpp"
-#include "cspark/plan/source_binding.hpp"
-#include "cspark/table/table.hpp"
-#include "cspark/catalog/metadata_client.hpp"
+#include "lemo/plan/native_query.hpp"
+#include "lemo/plan/source_binding.hpp"
+#include "lemo/table/table.hpp"
+#include "lemo/catalog/metadata_client.hpp"
 #include <fstream>
 #include <iostream>
 #include <iomanip>
 #include <stdexcept>
 
 namespace {
-cspark::NativeQuery native_service(const cspark::SourceBinding &seed,const std::string &shape) {
-    using namespace cspark;
+lemo::NativeQuery native_service(const lemo::SourceBinding &seed,const std::string &shape) {
+    using namespace lemo;
     if(shape!="service-group" && shape!="service-global" && shape!="service-join")throw std::invalid_argument("native fixture supports service shapes only");
     TableDefinition source;source.schema=seed.source_schema;source.snapshot=seed.snapshot;
     NativeQuery plan;plan.native_query_version=19;plan.native_root=1;plan.relational=LogicalPlan{};
@@ -57,7 +57,7 @@ cspark::NativeQuery native_service(const cspark::SourceBinding &seed,const std::
 
 // Named native service data; source metadata uses the production SourceBinding codec.
 int main(int argc,char **argv) {
-    using namespace cspark;
+    using namespace lemo;
     try {
         if(argc==4 && std::string(argv[1])=="source") {
             std::ofstream out(argv[3]);out<<encode_source_binding(source_binding("orders",discover_parquet_table({argv[2]})));

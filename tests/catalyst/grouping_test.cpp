@@ -15,22 +15,22 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/grouping.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/unresolved_ordinal.hpp"
-#include "cspark/catalyst/analysis/substitute_unresolved_ordinals.hpp"
-#include "cspark/catalyst/analysis/resolve_ordinal_in_order_by_and_group_by.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/grouping.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/unresolved_ordinal.hpp"
+#include "lemo/catalyst/analysis/substitute_unresolved_ordinals.hpp"
+#include "lemo/catalyst/analysis/resolve_ordinal_in_order_by_and_group_by.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
 #include "../planning_fixture.hpp"
 namespace {
-using namespace cspark::catalyst;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using namespace lemo::catalyst;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Groups = BaseGroupingSets::Groups;
 using Children = Expression::Children;
 template<class Range> Children snapshot(const Range &range) { return {range.begin(), range.end()}; }
@@ -124,7 +124,7 @@ void ordinals() {
 }
 } // namespace
 int main() {
-    try { cspark::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { sets_and_order(); copying_and_legacy(); products(); ordinals(); }); host.close(); }
+    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { sets_and_order(); copying_and_legacy(); products(); ordinals(); }); host.close(); }
     catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
     return 0;
 }

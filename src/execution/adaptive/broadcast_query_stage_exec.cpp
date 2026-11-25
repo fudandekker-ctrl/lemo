@@ -1,5 +1,5 @@
-#include "cspark/execution/adaptive/broadcast_query_stage_exec.hpp"
-namespace cspark::execution::adaptive {
+#include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
+namespace lemo::execution::adaptive {
 namespace {
 BroadcastExchangeRuntime::BroadcastPtr actual_broadcast(SparkPlan::Ptr plan) {
     auto access = catalyst::CurrentAccess::get();
@@ -81,4 +81,4 @@ void BroadcastQueryStageCompletion::failure(const BroadcastQueryStageExec &stage
     auto access = catalyst::CurrentAccess::get();
     failure(stage, catalyst::PlanningFailure::capture(access, std::move(error)));
 }
-} // namespace cspark::execution::adaptive
+} // namespace lemo::execution::adaptive

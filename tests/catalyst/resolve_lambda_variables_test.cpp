@@ -1,18 +1,18 @@
-#include "cspark/catalyst/analysis/resolve_lambda_variables.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/analysis/resolve_lambda_variables.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
 #include <iostream>
 #include <utility>
 
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 namespace d = duckdb;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class Function> AnalysisException failure(Function function, const std::string &condition) {
@@ -22,7 +22,7 @@ template<class Function> AnalysisException failure(Function function, const std:
 auto variable(std::string name) { return make_node<UnresolvedNamedLambdaVariable>(std::vector<std::string>{std::move(name)}); }
 auto lambda(std::string name) { auto arg = variable(std::move(name)); return make_node<LambdaFunction>(arg, LambdaFunction::Arguments{arg}); }
 class Resolution final:public RuleExecutor<LogicalPlan> {
-    struct GCArgs{std::tuple<cppgc::Member<const ResolveLambdaVariables>> fields;};friend struct cspark::catalyst::NodeFactory<Resolution>;static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const ResolveLambdaVariables> rule){return {{access.member(rule)}};}
+    struct GCArgs{std::tuple<cppgc::Member<const ResolveLambdaVariables>> fields;};friend struct lemo::catalyst::NodeFactory<Resolution>;static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const ResolveLambdaVariables> rule){return {{access.member(rule)}};}
 public:
     Resolution(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor<LogicalPlan>(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{RuleExecutor<LogicalPlan>::Trace(v);fields_.Trace(v);}
@@ -120,6 +120,6 @@ void run() {
 }
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){run();}); std::cout << "Lambda variable resolution contracts passed\n"; return 0; }
+    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){run();}); std::cout << "Lambda variable resolution contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -1,10 +1,10 @@
 #pragma once
 
 #include "../rdd/context_fixture.hpp"
-#include "cspark/spark_task/native_rdd_services.hpp"
-#include "cspark/rdd/task_context.hpp"
-#include "cspark/storage/storage.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/spark_task/native_rdd_services.hpp"
+#include "lemo/rdd/task_context.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/executor/executor.hpp"
 #include <duckdb.hpp>
 #include <algorithm>
 #include <atomic>
@@ -13,7 +13,7 @@
 #include <thread>
 #include <vector>
 
-namespace cspark::test::native_query {
+namespace lemo::test::native_query {
 struct Trace final {
     std::atomic<int> compilations{0}, executors{0}, leases{0}, live_leases{0}, resolutions{0};
     std::atomic<bool> lease_closed_while_active{false}, fail_compile{false}, fail_lease{false};
@@ -99,16 +99,16 @@ private:
     const std::shared_ptr<SparkHost> context_;
     std::weak_ptr<Services> owner_;
 };
-} // namespace cspark::test::native_query
-namespace cspark::catalyst {
+} // namespace lemo::test::native_query
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<test::native_query::Services>> {
     using Value = std::shared_ptr<test::native_query::Services>;
     static Value prepare(Value value) { validate(value); return value; }
     static void validate(const Value &value) { test::native_query::Services::validate(value); }
 };
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst
 
-namespace cspark::test::native_query {
+namespace lemo::test::native_query {
 inline void check_services_backing(const std::filesystem::path &root) {
     auto services = Services::create(root);
     const auto attachment = NativePlanningServicesAttachment::from(catalyst::qualify_native(services));
@@ -121,12 +121,12 @@ inline void check_services_backing(const std::filesystem::path &root) {
     catch (const std::invalid_argument &) { rejected = true; }
     if (!rejected) throw std::runtime_error("foreign native services control block was admitted");
 }
-} // namespace cspark::test::native_query
+} // namespace lemo::test::native_query
 
-#include "cspark/native_planning/runtime.hpp"
-#include "cspark/rdd/native_spark_context.hpp"
-#include "cspark/catalyst/trees/planning_callable.hpp"
-namespace cspark::test::native_query {
+#include "lemo/native_planning/runtime.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
+#include "lemo/catalyst/trees/planning_callable.hpp"
+namespace lemo::test::native_query {
 // Planning-only provider preserves the exact certified Runtime/Context. All
 // compilation observations belong to owner; no Task service is fabricated.
 class PlanningServices final : public NativeRDDPlanningServices {
@@ -181,11 +181,11 @@ template<class T, class... Args> execution::PlanningBorrow<const T> make(Args &&
 template<class T, class U> execution::PlanningBorrow<const T> cast(execution::PlanningBorrow<U> value) {
     auto access = execution::CurrentAccess::get(); return access.template cast<const T>(value);
 }
-} // namespace cspark::test::native_query
-namespace cspark::catalyst {
+} // namespace lemo::test::native_query
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<test::native_query::PlanningServices>> {
     using Value = std::shared_ptr<test::native_query::PlanningServices>;
     static Value prepare(Value value) { validate(value); return value; }
     static void validate(const Value &value) { test::native_query::PlanningServices::validate(value); }
 };
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,26 +1,26 @@
-#include "cspark/catalyst/optimizer/collapse_project.hpp"
+#include "lemo/catalyst/optimizer/collapse_project.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/optimizer/simplify_extract_value_ops.hpp"
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
-#include "cspark/catalyst/optimizer/simplify_conditionals.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/update_fields.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/simplify_extract_value_ops.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/catalyst/optimizer/simplify_conditionals.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/update_fields.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <limits>
 #include <iostream>
 namespace {
-namespace c = cspark::catalyst; namespace d = duckdb;
+namespace c = lemo::catalyst; namespace d = duckdb;
 using Expr = c::Expression::Ptr; using Plan = c::LogicalPlan::Ptr;
-template<class T, class... Args> auto make(Args &&...args) { return cspark::test::planning_node<T>(std::forward<Args>(args)...); }
-template<class T, class U> auto cast(const c::PlanningBorrow<U> &value) { return cspark::test::planning_cast<T>(value); }
+template<class T, class... Args> auto make(Args &&...args) { return lemo::test::planning_node<T>(std::forward<Args>(args)...); }
+template<class T, class U> auto cast(const c::PlanningBorrow<U> &value) { return lemo::test::planning_cast<T>(value); }
 void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &message) {
     try { action(); } catch (const std::exception &e) { if (std::string(e.what()).find(message) != std::string::npos) return; throw; }
@@ -34,7 +34,7 @@ class VolatileFixture final : public c::UnaryExpression {
 public:
 private:
     struct GCArgs { PreparedOrigin origin; c::UnaryLike<c::Expression>::PreparedChildren children; std::tuple<> fields; };
-    friend struct cspark::catalyst::NodeFactory<VolatileFixture>;
+    friend struct lemo::catalyst::NodeFactory<VolatileFixture>;
     static GCArgs prepare(c::PlanningOwnerAccess &access, Expr child) {
         auto origin = capture_origin();
         return {std::move(origin), prepare_children(access, {std::move(child)}), {}};
@@ -58,7 +58,7 @@ private:
 };
 class Executor final : public c::RuleExecutor<c::LogicalPlan> {
     struct GCArgs { std::tuple<c::CollapseProjectOptionsStored, bool> fields; };
-    friend struct cspark::catalyst::NodeFactory<Executor>;
+    friend struct lemo::catalyst::NodeFactory<Executor>;
     static GCArgs prepare(c::PlanningOwnerAccess &access, c::CollapseProjectOptions options, bool enabled = true) {
         return {{c::FieldCodec<c::CollapseProjectOptions>::store(access, std::move(options)), enabled}};
     }
@@ -82,46 +82,46 @@ protected:
 private:
     c::PlanningFields<c::CollapseProjectOptionsStored, bool> fields_;
 };
-c::CollapseProjectOptions services(const cspark::NativePlanningConnection &lease, c::LogicalPlan::Attributes attributes) {
+c::CollapseProjectOptions services(const lemo::NativePlanningConnection &lease, c::LogicalPlan::Attributes attributes) {
     auto access = c::CurrentAccess::get();
-    using Captures = std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>, c::LogicalPlan::Attributes>;
+    using Captures = std::tuple<c::QualifiedNative<lemo::NativePlanningConnection>, c::LogicalPlan::Attributes>;
     const Captures captures{c::qualify_native(lease), std::move(attributes)};
     c::CollapseProjectOptions options;
     options.constant_evaluator = decltype(options.constant_evaluator)::make(access, captures,
         [](c::PlanningOwnerAccess &, const Captures &values, const Expr &e) {
-            return cspark::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).evaluate_for_folding(e);
+            return lemo::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).evaluate_for_folding(e);
         });
     options.equality = decltype(options.equality)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &values, const Expr &l, const Expr &r) {
-            return access.cast<const c::EqualTo>(cspark::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).bind_comparison(make<c::EqualTo>(l, r)));
+            return access.cast<const c::EqualTo>(lemo::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).bind_comparison(make<c::EqualTo>(l, r)));
         });
     options.null_safe_equality = decltype(options.null_safe_equality)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &values, const Expr &l, const Expr &r) {
-            return access.cast<const c::EqualNullSafe>(cspark::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).bind_comparison(make<c::EqualNullSafe>(l, r)));
+            return access.cast<const c::EqualNullSafe>(lemo::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).bind_comparison(make<c::EqualNullSafe>(l, r)));
         });
     options.map_keys = decltype(options.map_keys)::make(access, captures,
         [](c::PlanningOwnerAccess &, const Captures &values, const c::CreateMap &map, const Expr &key) {
-            return cspark::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).map_lookup_rewrite_keys_safe(map, key);
+            return lemo::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).map_lookup_rewrite_keys_safe(map, key);
         });
     return options;
 }
 auto rule(const c::CollapseProjectOptions &options) { return make<c::SimplifyExtractValueOps>(options.equality, options.map_keys); }
 
-std::vector<d::Value> evaluate(cspark::CatalystExpressionCompiler &compiler, d::Connection &connection, const Expr &expression, d::DataChunk &input) {
+std::vector<d::Value> evaluate(lemo::CatalystExpressionCompiler &compiler, d::Connection &connection, const Expr &expression, d::DataChunk &input) {
     auto native = compiler.compile(expression); d::Vector output(expression->data_type());
     connection.context->RunFunctionInTransaction([&] { d::ExpressionExecutor executor(*connection.context, *native); executor.ExecuteExpression(input, output); });
     std::vector<d::Value> values; for (d::idx_t i = 0; i < input.size(); ++i) values.push_back(output.GetValue(i)); return values;
 }
-void same_native(cspark::CatalystExpressionCompiler &compiler, d::Connection &connection, const Expr &before, const Expr &after, d::DataChunk &input) {
+void same_native(lemo::CatalystExpressionCompiler &compiler, d::Connection &connection, const Expr &before, const Expr &after, d::DataChunk &input) {
     const auto a = evaluate(compiler, connection, before, input), b = evaluate(compiler, connection, after, input);
     check(a.size() == b.size(), "native cardinality differs");
     for (size_t i = 0; i < a.size(); ++i) check(d::Value::NotDistinctFrom(a[i], b[i]), "native extraction values differ after rewrite");
 }
 auto source_shapes_and_failures(d::DuckDB &database) {
-    auto lease = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    auto lease = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
     auto &connection = *lease.get();
     auto a = make<c::AttributeReference>("a", d::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({a}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({a}));
     auto options = services(lease, {a});
     auto executor = make<Executor>(options);
     auto simplify = [&](const Expr &e) { return result(rule(options)->apply(project(e))); };
@@ -190,12 +190,12 @@ auto source_shapes_and_failures(d::DuckDB &database) {
     c::AnalysisHelperContext::mark_in_analyzer([&] { rejects([&] { rule(options)->apply(composite_plan); }, "transform method called in Analyzer"); });
     return executor;
 }
-void map_domain(const cspark::NativePlanningConnection &lease, const d::LogicalType &type, const std::vector<d::Value> &keys, const std::vector<d::Value> &lookups) {
+void map_domain(const lemo::NativePlanningConnection &lease, const d::LogicalType &type, const std::vector<d::Value> &keys, const std::vector<d::Value> &lookups) {
     auto &connection = *lease.get();
     auto key = make<c::AttributeReference>("key", type);
     auto options = services(lease, {key});
     auto executor = make<Executor>(options);
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({key}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({key}));
     c::Expression::Children pairs;
     for (size_t i = 0; i < keys.size(); ++i) { pairs.push_back(lit(keys[i])); pairs.push_back(integer(10 + static_cast<int>(i))); }
     auto map = make<c::CreateMap>(pairs);
@@ -209,7 +209,7 @@ void map_domain(const cspark::NativePlanningConnection &lease, const d::LogicalT
     same_native(compiler, connection, lookup, result(executor->execute(project(lookup))), input);
 }
 void map_proofs(d::DuckDB &database) {
-    auto lease = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    auto lease = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
     auto &connection = *lease.get();
     map_domain(lease, d::LogicalType::INTEGER, {d::Value::INTEGER(1), d::Value::INTEGER(2)}, {d::Value::INTEGER(1), d::Value::INTEGER(2), d::Value::INTEGER(3), d::Value(d::LogicalType::INTEGER)});
     map_domain(lease, d::LogicalType::VARCHAR, {d::Value("a"), d::Value("b")}, {d::Value("a"), d::Value("b"), d::Value("A"), d::Value(d::LogicalType::VARCHAR)});
@@ -223,7 +223,7 @@ void map_proofs(d::DuckDB &database) {
     const auto struct1 = d::Value::STRUCT(struct_type, {d::Value(d::LogicalType::INTEGER)}), struct2 = d::Value::STRUCT(struct_type, {d::Value::INTEGER(2)});
     map_domain(lease, struct_type, {struct1, struct2}, {struct1, struct2, d::Value::STRUCT(struct_type, {d::Value::INTEGER(3)}), d::Value(struct_type)});
     auto key = make<c::AttributeReference>("key", d::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({key}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({key}));
     auto options = services(lease, {key});
     auto executor = make<Executor>(options);
     auto dynamic = make<c::CreateMap>(c::Expression::Children{key, integer(1)});
@@ -246,7 +246,7 @@ void map_proofs(d::DuckDB &database) {
     rejects([&] { make<c::SimplifyExtractValueOps>()->apply(project(make<c::GetMapValue>(valid_map, key))); }, "requires native map key proof");
     auto collated_type = d::LogicalType::VARCHAR_COLLATION("nocase");
     auto collated_key = make<c::AttributeReference>("c", collated_type);
-    cspark::CatalystExpressionCompiler collated_compiler(connection, c::AttributeSeq({collated_key}));
+    lemo::CatalystExpressionCompiler collated_compiler(connection, c::AttributeSeq({collated_key}));
     auto collated_literal = make<c::Literal>(d::Value("a").WithType(collated_type));
     auto collated_map = make<c::CreateMap>(c::Expression::Children{collated_literal, integer(1)});
     check(!collated_compiler.map_lookup_rewrite_keys_safe(*collated_map, collated_key), "collated lookup cannot assume raw map comparison equals SQL collation");
@@ -254,7 +254,7 @@ void map_proofs(d::DuckDB &database) {
     const auto union_value = d::Value::UNION({{"i", d::LogicalType::INTEGER}}, 0, d::Value(d::LogicalType::INTEGER));
     const auto union_type = union_value.type();
     auto union_key = make<c::AttributeReference>("u", union_type);
-    cspark::CatalystExpressionCompiler union_compiler(connection, c::AttributeSeq({union_key}));
+    lemo::CatalystExpressionCompiler union_compiler(connection, c::AttributeSeq({union_key}));
     auto union_map = make<c::CreateMap>(c::Expression::Children{lit(union_value), integer(7)});
     check(!union_compiler.map_lookup_rewrite_keys_safe(*union_map, union_key), "UNION key cannot use ordinary nullable SQL equality");
     d::DataChunk union_input; union_input.Initialize(d::Allocator::DefaultAllocator(), {union_type}); union_input.SetChildCardinality(1); union_input.data[0].SetValue(0, union_value);
@@ -273,19 +273,19 @@ void map_proofs(d::DuckDB &database) {
         "native SQL confirms nested INTERVAL raw sort-key search differs from normalized equality");
     const auto interval_key_type = d::LogicalType::MAP(d::LogicalType::INTEGER, d::LogicalType::INTERVAL);
     auto interval_key = make<c::AttributeReference>("i", interval_key_type);
-    cspark::CatalystExpressionCompiler interval_compiler(connection, c::AttributeSeq({interval_key}));
+    lemo::CatalystExpressionCompiler interval_compiler(connection, c::AttributeSeq({interval_key}));
     auto interval_key_value = d::Value::MAP(d::LogicalType::INTEGER, d::LogicalType::INTERVAL,
         {d::Value::INTEGER(1)}, {d::Value::INTERVAL(0, 1, 0)});
     auto interval_map = make<c::CreateMap>(c::Expression::Children{lit(interval_key_value), integer(7)});
     check(!interval_compiler.map_lookup_rewrite_keys_safe(*interval_map, interval_key), "nested INTERVAL is outside the equality proof");
     auto alias_type = list_type.WithAlias("local_list_alias");
     auto alias_key = make<c::AttributeReference>("aliased", alias_type);
-    cspark::CatalystExpressionCompiler alias_compiler(connection, c::AttributeSeq({alias_key}));
+    lemo::CatalystExpressionCompiler alias_compiler(connection, c::AttributeSeq({alias_key}));
     auto alias_map = make<c::CreateMap>(c::Expression::Children{lit(list1.WithType(alias_type)), integer(1)});
     check(!alias_compiler.map_lookup_rewrite_keys_safe(*alias_map, alias_key), "original container alias is rejected before engine binding");
     auto setting = connection.Query("SET default_collation='nocase'"); check(!setting->HasError(), "set native collation fixture");
     auto varchar_key = make<c::AttributeReference>("s", d::LogicalType::VARCHAR);
-    cspark::CatalystExpressionCompiler default_collation(connection, c::AttributeSeq({varchar_key}));
+    lemo::CatalystExpressionCompiler default_collation(connection, c::AttributeSeq({varchar_key}));
     auto varchar_map = make<c::CreateMap>(c::Expression::Children{lit(d::Value("a")), integer(1)});
     check(!default_collation.map_lookup_rewrite_keys_safe(*varchar_map, varchar_key), "native comparison preparation detects session default collation too");
 }
@@ -293,7 +293,7 @@ void map_proofs(d::DuckDB &database) {
 int main() {
     try {
         d::DuckDB database(nullptr);
-        cspark::execution::PlanningHeapHost host;
+        lemo::execution::PlanningHeapHost host;
         auto root = host.export_root([&](c::PlanningOwnerAccess &) { auto executor = source_shapes_and_failures(database); map_proofs(database); return executor; });
         host.collect();
         host.invoke([&](c::PlanningOwnerAccess &access) {

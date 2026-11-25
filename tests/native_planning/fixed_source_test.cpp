@@ -1,15 +1,15 @@
 #include <unistd.h>
 #include "../../src/native_planning/fixed_source.hpp"
-#include "cspark/table/parquet.hpp"
-#include "cspark/plan/rdd.hpp"
+#include "lemo/table/parquet.hpp"
+#include "lemo/plan/rdd.hpp"
 #include <cstdlib>
-#include "cspark/executor/executor.hpp"
-#include "cspark/native_planning/query.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/native_planning/query.hpp"
 #include <iostream>
 #include <limits>
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace p = physical;
 namespace n = native_query_detail;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }

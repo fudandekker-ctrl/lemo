@@ -1,8 +1,8 @@
 #pragma once
 #include <functional>
 #include <filesystem>
-#include "cspark/transport/endpoint.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/transport/endpoint.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -27,7 +27,7 @@
 #include <unistd.h>
 
 
-namespace cspark::transport_detail {
+namespace lemo::transport_detail {
 constexpr uint64_t metadata_limit = 8 * 1024 * 1024;
 
 inline std::string token() {
@@ -52,4 +52,4 @@ struct Socket {
     Socket(Socket &&other) noexcept : fd(other.fd) { other.fd = -1; }
 };
 
-} // namespace cspark::transport_detail
+} // namespace lemo::transport_detail

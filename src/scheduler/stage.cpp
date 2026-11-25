@@ -16,16 +16,16 @@
  */
 // C++ adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // Source: core/src/main/scala/org/apache/spark/scheduler/{Stage,ResultStage,ShuffleMapStage,ActiveJob}.scala.
-#include "cspark/scheduler/result_stage.hpp"
-#include "cspark/scheduler/shuffle_map_stage.hpp"
-#include "cspark/scheduler/active_job.hpp"
-#include "cspark/rdd/task_metrics.hpp"
+#include "lemo/scheduler/result_stage.hpp"
+#include "lemo/scheduler/shuffle_map_stage.hpp"
+#include "lemo/scheduler/active_job.hpp"
+#include "lemo/rdd/task_metrics.hpp"
 #include <algorithm>
 #include <limits>
 #include <numeric>
 #include <unordered_set>
-#include "cspark/rdd/accumulator.hpp"
-namespace cspark::scheduler {
+#include "lemo/rdd/accumulator.hpp"
+namespace lemo::scheduler {
 namespace {
 int32_t count(size_t value) {
     if (value > size_t(std::numeric_limits<int32_t>::max())) throw std::overflow_error("Stage array exceeds source Int domain");

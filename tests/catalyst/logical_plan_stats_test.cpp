@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/stats_estimation/logical_plan_stats.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/logical_plan_stats.hpp"
 #include <iostream>
 
 // Test-only visitor specializations probe the production cache trait. They do
 // not stand in for BasicStatsPlanVisitor's unported operator estimators.
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 class CachePlan : public execution::PlanningHeapObject, public LogicalPlanStats<CachePlan> {
     friend class OverriddenStatsPlan;
     using StoredChildren=std::vector<cppgc::Member<const CachePlan>>;
@@ -70,7 +70,7 @@ public:
 };
 }
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 void first_configuration_and_invalidation() {
@@ -136,7 +136,7 @@ void embedded_plan_boundary_and_protected_cache() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){first_configuration_and_invalidation(); failure_and_shared_subtree(); override_dispatch(); embedded_plan_boundary_and_protected_cache();});
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){first_configuration_and_invalidation(); failure_and_shared_subtree(); override_dispatch(); embedded_plan_boundary_and_protected_cache();});
         std::cout << "LogicalPlanStats cache contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

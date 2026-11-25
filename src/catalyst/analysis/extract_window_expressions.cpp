@@ -15,17 +15,17 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/extract_window_expressions.hpp"
-#include "cspark/catalyst/analysis/unresolved_having.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-#include "cspark/catalyst/expressions/lateral_column_alias_reference.hpp"
-#include "cspark/catalyst/expressions/named_argument_expression.hpp"
-#include "cspark/catalyst/expressions/window_functions.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/extract_window_expressions.hpp"
+#include "lemo/catalyst/analysis/unresolved_having.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/expressions/lateral_column_alias_reference.hpp"
+#include "lemo/catalyst/expressions/named_argument_expression.hpp"
+#include "lemo/catalyst/expressions/window_functions.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <unordered_map>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Named = LogicalPlan::Named;
 using NamedExpressions = std::vector<Named>;
@@ -231,4 +231,4 @@ LogicalPlan::Ptr ExtractWindowExpressions::apply(const Ptr &plan) const {
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, output, with_window); }();
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

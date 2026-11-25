@@ -15,23 +15,23 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/rewrite_with_expression.hpp"
-#include "cspark/catalyst/optimizer/pull_out_grouping_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
+#include "lemo/catalyst/optimizer/rewrite_with_expression.hpp"
+#include "lemo/catalyst/optimizer/pull_out_grouping_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
 #include <iostream>
 #include <set>
 #include <thread>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
 using Expr = Expression::Ptr;
 using Plan = LogicalPlan::Ptr;
@@ -133,9 +133,9 @@ void expression_contracts(d::Connection &connection) {
     auto canonical_inner = cast<const With>(canonical->child());
     check(canonical_inner && canonical->defs()[0]->id().canonicalized && canonical_inner->defs()[0]->id().canonicalized &&
         canonical->defs()[0]->id() != canonical_inner->defs()[0]->id(), "canonical numbering keeps inner and outer definition scopes distinct");
-    auto illegal_aggregate = cspark::bind_native_count(connection, ref)->to_aggregate_expression();
+    auto illegal_aggregate = lemo::bind_native_count(connection, ref)->to_aggregate_expression();
     rejects([&] { make<With>(illegal_aggregate, With::Definitions{definition}); }, "aggregate cannot capture common refs from enclosing With scope");
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({a}));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({a}));
     rejects([&] { compiler.compile(first); }, "unlowered With has no native evaluator fallback");
 }
 void simple_and_projection(const RewriteBatch &batch) {
@@ -242,7 +242,7 @@ auto duplicates_and_aggregate(const RewriteBatch &batch, d::Connection &connecti
     rejects([&] { batch.execute(make<Project>(Project::ProjectList{alias(first), alias(wrong)}, input)); }, "testing detects reused common ID with different noncheap definition");
     auto canonical = first->canonicalized();
     rejects([&] { batch.execute(project(canonical, input)); }, "canonicalized common definitions cannot be rewritten");
-    auto maximum = cspark::bind_native_max(connection, a)->to_aggregate_expression();
+    auto maximum = lemo::bind_native_max(connection, a)->to_aggregate_expression();
     auto aggregate_common = With::make({maximum}, [](const Expression::Children &refs) { return make<IsNull>(refs[0]); });
     auto aggregate_output = alias(aggregate_common);
     auto aggregate = make<Aggregate>(Expression::Children{a}, Aggregate::AggregateList{aggregate_output}, input);
@@ -259,7 +259,7 @@ auto duplicates_and_aggregate(const RewriteBatch &batch, d::Connection &connecti
 }
 int main() {
     try {
-        d::DuckDB database(nullptr);d::Connection connection(database);cspark::execution::PlanningHeapHost heap;
+        d::DuckDB database(nullptr);d::Connection connection(database);lemo::execution::PlanningHeapHost heap;
         auto root=heap.export_root([&](PlanningOwnerAccess &){auto batch=make<RewriteBatch>();expression_contracts(connection);simple_and_projection(*batch);joins_conditionals_and_nested(*batch);return duplicates_and_aggregate(*batch,connection);});
         heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto result=access.borrow(root);no_with(result);check(result->output().size()==1 && cast<const Aggregate>(result->child())->aggregate_expressions().size()==2 && result->clone()->fast_equals(*result),"Root retains lowered common-expression aggregate and public identity across frames");});
         std::cout << "With expression and rewrite contracts passed (native evaluator only for aggregate binding)\n";

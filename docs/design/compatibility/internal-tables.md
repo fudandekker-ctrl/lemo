@@ -4,7 +4,7 @@
 
 ## 存储与事务模型
 
-内部表的元信息、版本可见性和事务由 cspark 自己实现，不调用 iceberg-cpp。数据文件编码独立于事务层，当前格式边界为本地无分区 Parquet。内部格式不声明 Iceberg wire/on-disk 兼容，外部 Iceberg/Hudi 和非事务文件保持各自格式及权威。
+内部表的元信息、版本可见性和事务由 lemo 自己实现，不调用 iceberg-cpp。数据文件编码独立于事务层，当前格式边界为本地无分区 Parquet。内部格式不声明 Iceberg wire/on-disk 兼容，外部 Iceberg/Hudi 和非事务文件保持各自格式及权威。
 
 借鉴固定 iceberg-cpp 参考版本 `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 `transaction.cc`、`update/fast_append.cc`、`update/overwrite_files.cc`：不可变文件、基于固定版本构造快照、提交时验证基准、原子替换表头。当前独立实现这些机制，不复制其 manifest 编码，也不声称完整移植其冲突重试算法。追加重试另外参考固定 Apache Iceberg 1.10.0 [SnapshotProducer](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/SnapshotProducer.java) 的 refresh/apply、仅对 CommitFailedException 进行有限退避重试、CommitStateUnknownException 直接向上传播的机制。内部快照仅接纳 v2；旧 v1 快照、桥接引用和日志候选均拒绝。v2 快照采用分层文件描述：快照内嵌 manifest-list，manifest 保存 Parquet 描述，append 复用旧 manifest，overwrite 只引用新 manifest。参考固定 Iceberg 1.10.0 [FastAppend.apply/writeNewManifests](https://github.com/apache/iceberg/blob/apache-iceberg-1.10.0/core/src/main/java/org/apache/iceberg/FastAppend.java)，不复用其 Avro 编码。元信息及日志各不超过 8 MiB；完整扫描及 Catalog 引用索引仍需枚举所有文件，未实现增量扫描规划。
 
@@ -43,7 +43,7 @@ Catalog 引用存储采用增量建表，不重写既有平铺记录；此存储
 
 兼容指新版程序读取旧数据库和恢复旧操作，不意味着旧二进制理解新 group 的回收保护。Catalog 服务与客户端需一起升级；引入分层提交后不能直接降级运行旧 Catalog 服务/回收器。未实现自动回填整个库、过期、后台清理或 HA。
 
-版本准入对照固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 [TableMetadataBuilder::Impl::UpgradeFormatVersion](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/table_metadata.cc) 与 [TableMetadataBuilderTest.UpgradeFormatVersion](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/table_metadata_builder_test.cc)：不支持版本先拒绝，不据输入自动切换表示。这里只采用前置校验原则；cspark 停止支持自身 v1 的边界由内部格式合同决定，不迁入 Iceberg 的升级、降级、元信息重写或文件回收流程。未运行上游测试。
+版本准入对照固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 [TableMetadataBuilder::Impl::UpgradeFormatVersion](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/table_metadata.cc) 与 [TableMetadataBuilderTest.UpgradeFormatVersion](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/table_metadata_builder_test.cc)：不支持版本先拒绝，不据输入自动切换表示。这里只采用前置校验原则；lemo 停止支持自身 v1 的边界由内部格式合同决定，不迁入 Iceberg 的升级、降级、元信息重写或文件回收流程。未运行上游测试。
 
 ## 状态与提交点
 

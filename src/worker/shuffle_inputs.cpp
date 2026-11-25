@@ -1,7 +1,7 @@
 #include "shuffle_input_filesystem.hpp"
-#include "cspark/common/query_trace.h"
-#include "cspark/common/log_record.hpp"
-#include "cspark/common/async_log.hpp"
+#include "lemo/common/query_trace.h"
+#include "lemo/common/log_record.hpp"
+#include "lemo/common/async_log.hpp"
 #include <chrono>
 #include <iostream>
 #include <algorithm>
@@ -9,7 +9,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 ShuffleInputStore::ShuffleInputStore(uint64_t capacity,std::string identity):budget_(std::make_shared<Budget>()),
     prefix_("cspark-shuffle://"+identity+"/") {budget_->capacity=capacity;}
 std::shared_ptr<ShuffleInputBlock> ShuffleInputStore::allocate(uint64_t bytes) {
@@ -94,7 +94,7 @@ class InputFileSystem final : public duckdb::FileSystem {
         std::shared_ptr<ShuffleInputBlock> block;
         duckdb::unique_ptr<duckdb::FileHandle> file;
         uint64_t position=0;
-        const bool trace=cspark_query_trace_enabled();
+        const bool trace=lemo_query_trace_enabled();
         std::atomic<uint64_t> read_ns{0},read_bytes{0},await_ns{0};
         uint64_t stamp() const {return trace?static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()):0;}
         Handle(InputFileSystem &fs,const std::string &path,duckdb::FileOpenFlags flags,
@@ -115,7 +115,7 @@ class InputFileSystem final : public duckdb::FileSystem {
     duckdb::unique_ptr<duckdb::FileSystem> local_=CreateLocal();
 public:
     explicit InputFileSystem(std::shared_ptr<ShuffleInputStore> store):store_(std::move(store)) {}
-    std::string GetName() const override {return "cspark_shuffle_inputs";}
+    std::string GetName() const override {return "lemo_shuffle_inputs";}
     bool CanHandleFile(const std::string &path) override {return path.rfind(store_->prefix(),0)==0;}
     bool IsLocalFileSystem() const override {return true;}
     bool CanSeek() override {return true;}

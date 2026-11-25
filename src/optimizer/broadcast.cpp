@@ -1,8 +1,8 @@
-#include "cspark/optimizer/physical.hpp"
-#include "cspark/common/startup_trace.hpp"
+#include "lemo/optimizer/physical.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include <algorithm>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 void require(bool value, const std::string &message) {
     if (!value) throw InvalidPhysicalPlan(message);
@@ -149,4 +149,4 @@ void log_physical_join_choices(const PhysicalPlan &plan, const PhysicalOptimizer
     }
 }
 
-} // namespace cspark::physical
+} // namespace lemo::physical

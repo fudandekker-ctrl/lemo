@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/reorder_join.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/reorder_join.hpp"
+namespace lemo::catalyst {
 namespace {
 std::optional<Expression::Ptr> and_conditions(const Expression::Children &conditions) {
     if (conditions.empty()) return {};
@@ -98,4 +98,4 @@ LogicalPlan::Ptr ReorderJoin::apply(const Ptr &plan) const {
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(output.begin(), output.end()), reordered); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

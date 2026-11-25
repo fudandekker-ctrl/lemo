@@ -1,20 +1,20 @@
 #include "native_rdd_fixture.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/execution/limit.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/fixed_input.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/executor/native_plan.hpp"
-#include "cspark/storage/storage.hpp"
-#include "cspark/rdd/native_spark_context.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
-#include "cspark/table/parquet.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/fixed_input.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/executor/native_plan.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/table/parquet.hpp"
 #include <atomic>
 #include <duckdb/planner/operator/logical_top_n.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
@@ -24,7 +24,7 @@
 #include <iostream>
 #include <unistd.h>
 namespace {
-using namespace cspark;namespace c=catalyst;namespace e=execution;namespace d=duckdb;namespace fs=std::filesystem;
+using namespace lemo;namespace c=catalyst;namespace e=execution;namespace d=duckdb;namespace fs=std::filesystem;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const std::string &text){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("missing Limit refusal: "+text);}
 class Compile final : public NativeRDDCompileSession {
@@ -60,7 +60,7 @@ private: explicit Services(std::shared_ptr<NativeSparkContext> context):context_
     std::weak_ptr<Services> owner_;const std::shared_ptr<NativeSparkContext> context_;
 };
 } // namespace
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<::Services>> {
     static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value){validate(value);return value;}
     static void validate(const std::shared_ptr<::Services> &value){::Services::validate(value);}

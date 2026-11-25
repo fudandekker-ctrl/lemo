@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Spark 4.0.1 ResourceProfileManager.scala:40-178.
-#include "cspark/rdd/resource_profile_manager.hpp"
-#include "cspark/rdd/utils.hpp"
-#include "cspark/configuration/tests_config.hpp"
-#include "cspark/configuration/internal_config.hpp"
-#include "cspark/configuration/spark_exception.hpp"
+#include "lemo/rdd/resource_profile_manager.hpp"
+#include "lemo/rdd/utils.hpp"
+#include "lemo/configuration/tests_config.hpp"
+#include "lemo/configuration/internal_config.hpp"
+#include "lemo/configuration/spark_exception.hpp"
 #include <mutex>
-namespace cspark::resource {
+namespace lemo::resource {
 namespace {
 bool starts_with(const std::optional<std::string> &text, const char *prefix) {
     return text && text->compare(0, std::char_traits<char>::length(prefix), prefix) == 0;

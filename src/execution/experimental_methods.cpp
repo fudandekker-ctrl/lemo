@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // Fixed Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/experimental_methods.hpp"
-#include "cspark/execution/spark_strategies.hpp"
-#include "cspark/catalyst/rules/rule.hpp"
-namespace cspark::sql {
+#include "lemo/execution/experimental_methods.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/catalyst/rules/rule.hpp"
+namespace lemo::sql {
 ExperimentalMethods::Strategies ExperimentalMethods::extra_strategies() const {
     auto access = execution::CurrentAccess::get();
     return catalyst::FieldRead<StoredStrategies>::read(access, fields_.get<0>());
@@ -54,4 +54,4 @@ ExperimentalMethods::Ptr ExperimentalMethods::clone() const {
     return result;
 }
 void ExperimentalMethods::Trace(cppgc::Visitor *visitor) const { fields_.Trace(visitor); }
-} // namespace cspark::sql
+} // namespace lemo::sql

@@ -1,22 +1,22 @@
-#include "cspark/native_planning/catalyst_math.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/native_planning/catalyst_math.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
 #include <cmath>
-#include "cspark/duckdb/expression_definition.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -31,9 +31,9 @@
 #include <algorithm>
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected UpdateFields rejection");}
@@ -42,7 +42,7 @@ Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
 Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};d::Connection connection{database};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 class Input final:public e::LeafExecNode{
@@ -105,7 +105,7 @@ public:
     std::vector<StrategyPtr> strategies()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
 private:const c::PlanningFields<Stored> fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -117,9 +117,9 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
-    cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
+    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
+    lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     check(result->GetTypes().size()==1&&result->GetTypes()[0].EqualsIncludingCollation(logical->output()[0]->data_type()),"native scalar Task preserves output type");
     std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
@@ -163,7 +163,7 @@ e::PlanningBorrow<const c::UnaryMathExpression> raw(Kind kind,Expr child){
     }
     throw std::invalid_argument("invalid test math kind");
 }
-auto math(Fixture &f,Kind kind,Expr child){return cspark::bind_native_unary_math(f.connection,raw(kind,std::move(child)));}
+auto math(Fixture &f,Kind kind,Expr child){return lemo::bind_native_unary_math(f.connection,raw(kind,std::move(child)));}
 std::string oracle_expression(Kind kind){
     if(kind==Kind::Sec)return "1.0::DOUBLE/cos(v)";
     if(kind==Kind::Csc)return "1.0::DOUBLE/sin(v)";
@@ -223,11 +223,11 @@ void contracts(Fixture &f){
     auto log=planning_node<c::Log>(number(1));check(log->pretty_name()=="ln"&&log->func_name()=="log","source Log alias and Java function names differ");
     check(planning_node<c::Log1p>(number(1))->y_asymptote()==-1&&log->y_asymptote()==0,"source log descriptor asymptotes retained");
     auto rint=planning_node<c::Rint>(number(1));check(rint->pretty_name()=="rint"&&rint->func_name()=="rint","source Rint identity");
-    log->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,std::string("display_alias"));auto bound=cspark::bind_native_unary_math(f.connection,log);
+    log->set_tag_value(c::UnaryMathExpression::FUNC_ALIAS,std::string("display_alias"));auto bound=lemo::bind_native_unary_math(f.connection,log);
     check(bound->pretty_name()=="display_alias"&&f.compiler.evaluate_constant(bound)==d::Value::DOUBLE(0),"display alias does not redispatch native math");
     auto clone=planning_cast<const c::UnaryMathExpression>(bound->clone());check(clone->binding_matches_input()&&clone->fast_equals(*bound),"math clone retains definition and signature");
     auto stale=planning_cast<const c::UnaryMathExpression>(bound->with_new_children({literal(d::Value::DOUBLE(2))}));check(!stale->binding_matches_input(),"math type change invalidates definition");
-    rejects([&]{cspark::restore_native_unary_math(f.connection,*stale);},"valid native definition provider");
+    rejects([&]{lemo::restore_native_unary_math(f.connection,*stale);},"valid native definition provider");
     auto fake=planning_node<c::Log>(number(1),planning_node<Lookalike>(bound->function()));rejects([&]{f.compiler.compile(fake);},"valid native definition provider");
     auto variable=attr("variable",true,d::LogicalType::DOUBLE);Plan leaf=planning_node<c::LocalRelation>(Attrs{variable});
     auto nested=math(f,Kind::Sqrt,planning_node<c::If>(c::Literal::true_literal(),variable,literal(d::Value::DOUBLE(1))));
@@ -263,10 +263,10 @@ void precise_math(Fixture &f){
                 frozen=math(producer,kind,literal(d::Value::DOUBLE(1e-20)));}
             Fixture consumer;auto set=consumer.connection.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"true":"false"));check(!set->HasError(),"consumer IEEE setting");
             check(consumer.compiler.evaluate_constant(frozen).GetValue<double>()==1e-20,"precise native math restores after producer destruction");
-            auto native=consumer.compiler.compile(frozen);auto snapshot=cspark::snapshot_native_expression(consumer.connection,*native);
+            auto native=consumer.compiler.compile(frozen);auto snapshot=lemo::snapshot_native_expression(consumer.connection,*native);
             check(snapshot.build.find("cspark-native-20")!=std::string::npos,"precise native build identity");
             snapshot.build.replace(snapshot.build.find("cspark-native-20"),std::string("cspark-native-20").size(),"cspark-native-14");
-            rejects([&]{cspark::restore_native_expression(consumer.connection,snapshot);},"build mismatch");
+            rejects([&]{lemo::restore_native_expression(consumer.connection,snapshot);},"build mismatch");
             set=consumer.connection.Query(std::string("SET ieee_floating_point_ops=")+(ieee?"false":"true"));check(!set->HasError(),"changed precise IEEE setting");
             rejects([&]{consumer.compiler.evaluate_constant(frozen);},"IEEE binding environment changed");
         }

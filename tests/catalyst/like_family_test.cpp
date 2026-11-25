@@ -2,23 +2,23 @@
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e: regexpExpressions.scala,
 // RegexpExpressionsSuite and LikeSimplificationSuite. No LIKE value evaluator
 // or simplification rule is implemented or qualified by these tests.
-#include "cspark/catalyst/expressions/regexp_expressions.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/named_expression.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/regexp_expressions.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 #include "../planning_fixture.hpp"
 #include <type_traits>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -157,7 +157,7 @@ void plan_consumers_and_rejection() {
     auto relation = planning_node<LocalRelation>(LogicalPlan::Attributes{input});
     d::DuckDB database(nullptr);
     d::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({input}));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({input}));
     const MultiLikeBase::Patterns patterns{std::string("a%"), std::nullopt};
     Expression::Children family{
         planning_node<Like>(input, text("a%")), planning_node<LikeAll>(input, patterns),
@@ -185,7 +185,7 @@ void plan_consumers_and_rejection() {
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;host.invoke([](Access &) {
+        lemo::execution::PlanningHeapHost host;host.invoke([](Access &) {
         binary_contracts();
         multi_contracts<LikeAll>(false); multi_contracts<NotLikeAll>(true);
         multi_contracts<LikeAny>(false); multi_contracts<NotLikeAny>(true);

@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/pipe_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/pipe_operators.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr EliminatePipeOperators::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null pipe elimination plan");
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
@@ -26,4 +26,4 @@ LogicalPlan::Ptr EliminatePipeOperators::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

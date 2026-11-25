@@ -1,11 +1,11 @@
-#include "cspark/catalyst/optimizer/remove_noop_union.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/optimizer/remove_noop_union.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;
+namespace c=lemo::catalyst;namespace d=duckdb;
 using Ptr=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
 void check(bool value,const char *message) {if (!value) throw std::runtime_error(message);}
 template<class F>void rejects(F action,const std::string &text) {try {action();}catch (const std::exception &e) {if (std::string(e.what()).find(text)!=std::string::npos) return;throw;}throw std::runtime_error("expected: "+text);}
@@ -114,5 +114,5 @@ auto source_rule_cases() {
     return optimized;
 }
 }
-int main() {try {cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){deduplicate_contracts();return source_rule_cases();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto distinct=access.borrow(root);check(distinct->output().size()==2 && distinct->child()->max_rows()==42 && !distinct->exists([](const Ptr&p){return bool(cast<const c::Union>(p));}) && distinct->clone()->fast_equals(*distinct),"Root retains first representative and distinct wrapper across frames");});std::cout<<"Deduplicate descriptors and batch RemoveNoopUnion passed\n";return 0;}
+int main() {try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){deduplicate_contracts();return source_rule_cases();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto distinct=access.borrow(root);check(distinct->output().size()==2 && distinct->child()->max_rows()==42 && !distinct->exists([](const Ptr&p){return bool(cast<const c::Union>(p));}) && distinct->clone()->fast_equals(*distinct),"Root retains first representative and distinct wrapper across frames");});std::cout<<"Deduplicate descriptors and batch RemoveNoopUnion passed\n";return 0;}
 catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

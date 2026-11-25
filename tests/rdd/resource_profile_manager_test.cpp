@@ -1,8 +1,8 @@
 #include "context_fixture.hpp"
-#include "cspark/rdd/resource_profile_manager.hpp"
-#include "cspark/rdd/rdd.hpp"
-#include "cspark/configuration/spark_env_utils.hpp"
-#include "cspark/configuration/spark_exception.hpp"
+#include "lemo/rdd/resource_profile_manager.hpp"
+#include "lemo/rdd/rdd.hpp"
+#include "lemo/configuration/spark_env_utils.hpp"
+#include "lemo/configuration/spark_exception.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <cstdlib>
@@ -11,14 +11,14 @@
 #include <thread>
 #include <vector>
 namespace {
-namespace r = cspark::resource;
+namespace r = lemo::resource;
 using Profile = r::ResourceProfile;
 using Manager = r::ResourceProfileManager;
 using Executor = r::ExecutorResourceRequest;
 using Task = r::TaskResourceRequest;
-using Event = cspark::scheduler::SparkListenerEvent;
-using Added = cspark::scheduler::SparkListenerResourceProfileAdded;
-using System = cspark::internal::config::SystemProvider;
+using Event = lemo::scheduler::SparkListenerEvent;
+using Added = lemo::scheduler::SparkListenerResourceProfileAdded;
+using System = lemo::internal::config::SystemProvider;
 void check(bool value, const char *text) { if (!value) throw std::runtime_error(text); }
 template<class F> void rejects(F fn, const std::string &part) {
     try { fn(); } catch (const std::exception &error) { if (std::string(error.what()).find(part) != std::string::npos) return; throw; }
@@ -34,9 +34,9 @@ public:
 private:
     std::optional<std::string> original_;
 };
-class Bus : public cspark::scheduler::LiveListenerBus {
+class Bus : public lemo::scheduler::LiveListenerBus {
 public:
-    explicit Bus(std::shared_ptr<cspark::SparkConf> conf) : LiveListenerBus(std::move(conf)) {}
+    explicit Bus(std::shared_ptr<lemo::SparkConf> conf) : LiveListenerBus(std::move(conf)) {}
     std::atomic<int> calls{0};
     bool fail = false;
     std::function<void(Event::Ptr)> observe;
@@ -55,8 +55,8 @@ private:
 };
 System production() { return System([](const std::string &) { return std::optional<std::string>{}; }); }
 System testing() { return System([](const std::string &key) { return key == "spark.testing" ? std::optional<std::string>("false") : std::nullopt; }); }
-std::shared_ptr<cspark::SparkConf> conf_for(const std::string &master, bool dynamic = false) {
-    auto conf = std::make_shared<cspark::SparkConf>(false);
+std::shared_ptr<lemo::SparkConf> conf_for(const std::string &master, bool dynamic = false) {
+    auto conf = std::make_shared<lemo::SparkConf>(false);
     conf->set_master(master).set("spark.executor.memory", "1g").set("spark.executor.cores", "4").set("spark.dynamicAllocation.enabled", dynamic ? "true" : "false");
     return conf;
 }
@@ -66,10 +66,10 @@ Profile::Ptr profile(int cores = 2) {
 }
 void testing_identity() {
     System missing;
-    { ScopedTestingEnvironment present("");check(cspark::util::SparkEnvUtils::is_testing(missing), "empty environment value is present and avoids unbound system provider"); }
-    { ScopedTestingEnvironment present("false");check(cspark::util::SparkEnvUtils::is_testing(missing), "environment false is still present"); }
-    rejects([&] { cspark::util::SparkEnvUtils::is_testing(missing); }, "not connected");
-    check(!cspark::util::SparkEnvUtils::is_testing(production()) && cspark::util::SparkEnvUtils::is_testing(testing()),
+    { ScopedTestingEnvironment present("");check(lemo::util::SparkEnvUtils::is_testing(missing), "empty environment value is present and avoids unbound system provider"); }
+    { ScopedTestingEnvironment present("false");check(lemo::util::SparkEnvUtils::is_testing(missing), "environment false is still present"); }
+    rejects([&] { lemo::util::SparkEnvUtils::is_testing(missing); }, "not connected");
+    check(!lemo::util::SparkEnvUtils::is_testing(production()) && lemo::util::SparkEnvUtils::is_testing(testing()),
         "process property presence is distinct from boolean parsing");
     { auto unbound_conf = conf_for("yarn");auto unbound_bus = std::make_shared<Bus>(unbound_conf);
       rejects([&] { Manager unbound(unbound_conf, unbound_bus); }, "not connected");
@@ -204,7 +204,7 @@ void sequential_equivalence() {
     manager.add_resource_profile(task_a);manager.add_resource_profile(task_b);
     check(manager.can_be_scheduled(task_a->id(), task_b->id()), "source static task-only scheduling accepts non-default registered executor ID");
 }
-class Context : public cspark::test::RDDProvenanceContext {
+class Context : public lemo::test::RDDProvenanceContext {
 public:
     std::shared_ptr<Manager> manager;
     int32_t new_rdd_id() override { return next_++; }
@@ -212,10 +212,10 @@ public:
 private:
     int32_t next_ = 0;
 };
-class Input : public cspark::rdd::RDD<int> {
+class Input : public lemo::rdd::RDD<int> {
 public:
     explicit Input(std::shared_ptr<Context> context) : RDD(std::move(context), {}) {}
-    IteratorPtr compute(const cspark::rdd::Partition &, cspark::TaskContext &) const override { throw std::logic_error("metadata fixture does not compute"); }
+    IteratorPtr compute(const lemo::rdd::Partition &, lemo::TaskContext &) const override { throw std::logic_error("metadata fixture does not compute"); }
 protected:
     Partitions get_partitions() const override { return {}; }
 };

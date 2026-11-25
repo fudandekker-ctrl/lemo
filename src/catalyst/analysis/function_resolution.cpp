@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/function_resolution.hpp"
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/catalyst/expressions/aggregate/supports_ordering_within_group.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-#include "cspark/catalyst/expressions/window_functions.hpp"
-#include "cspark/catalyst/catalog/function_catalog.hpp"
-#include "cspark/catalyst/catalog/catalog_v2_util.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/function_resolution.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/expressions/aggregate/supports_ordering_within_group.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/catalyst/expressions/window_functions.hpp"
+#include "lemo/catalyst/catalog/function_catalog.hpp"
+#include "lemo/catalyst/catalog/catalog_v2_util.hpp"
+namespace lemo::catalyst {
 FunctionResolution::GCArgs FunctionResolution::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> manager,PlanningBorrow<const RelationResolution> relations,PlanningBorrow<const FunctionRegistry> internal,LookupCatalogSettings settings) {
     auto lookup=prepare_lookup_base(access,std::move(settings));
     const auto session=manager?manager->v1_session_catalog():PlanningBorrow<const SessionCatalog>{};
@@ -151,4 +151,4 @@ Expression::Ptr FunctionResolution::validate_function(Expression::Ptr function, 
     check_unsupported_aggregate_clause(*function,u);
     return function;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

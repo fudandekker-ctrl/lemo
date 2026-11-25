@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool NativeComparisonBinding::operator==(const NativeComparisonBinding &other) const {
     return input_type.EqualsIncludingCollation(other.input_type) && consistent == other.consistent &&
         volatile_expression == other.volatile_expression && can_throw == other.can_throw &&
@@ -82,4 +82,4 @@ std::optional<std::pair<Expression::Ptr, Expression::Ptr>> Equality::unapply(con
     if (const auto *equal = dynamic_cast<const EqualNullSafe *>(&expression)) return std::make_pair(equal->left(), equal->right());
     return {};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

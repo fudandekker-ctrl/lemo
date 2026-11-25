@@ -2,17 +2,17 @@
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e, expressions.scala:751-837
 // and the complete LikeSimplificationSuite. Explicit source replacements are
 // compared with actual native Like/MultiLike; this file installs no rule.
-#include "cspark/native_planning/catalyst_string_predicate.hpp"
-#include "cspark/native_planning/catalyst_string_unary.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/optimizer/collapse_project.hpp"
+#include "lemo/native_planning/catalyst_string_predicate.hpp"
+#include "lemo/native_planning/catalyst_string_unary.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/optimizer/collapse_project.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_transaction.hpp>
 #include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
 #include <duckdb/transaction/meta_transaction.hpp>
-#include "cspark/native_planning/catalyst_like.hpp"
+#include "lemo/native_planning/catalyst_like.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -20,12 +20,12 @@
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
 
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -33,10 +33,10 @@
 #include <iostream>
 #include "../planning_fixture.hpp"
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
 using Access=e::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected qualified error");}
@@ -44,14 +44,14 @@ auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType
 Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
 struct Fixture {
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};d::Connection connection{database};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 class Input final:public e::LeafExecNode{
     using Stored=typename c::FieldCodec<Attrs>::Stored;
     using Fields=c::PlanningFields<Stored>;
     struct GCArgs{GCBase base;Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Input>;
+    friend struct lemo::catalyst::NodeFactory<Input>;
     static GCArgs prepare(Access &access,Attrs output){
         auto base=prepare_base(access);
         auto fields=c::FieldCodec<Attrs>::store(access,output);
@@ -78,7 +78,7 @@ class Inputs final:public e::SparkStrategy{
     using Stored=typename c::FieldCodec<Bindings>::Stored;
     using Fields=c::PlanningFields<Stored>;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Inputs>;
+    friend struct lemo::catalyst::NodeFactory<Inputs>;
     static GCArgs prepare(Access &access,Bindings bindings){return {Fields(std::make_tuple(c::FieldCodec<Bindings>::store(access,bindings)))};}
 public:
     Inputs(Access &access,GCArgs &&args)noexcept:SparkStrategy(access),fields_(std::move(args.fields)){}
@@ -95,7 +95,7 @@ class Planner final:public e::SparkPlanner{
     using Stored=typename c::FieldCodec<Strategies>::Stored;
     using Fields=c::PlanningFields<Stored>;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Planner>;
+    friend struct lemo::catalyst::NodeFactory<Planner>;
     static GCArgs prepare(Access &access,Strategies strategies){return {Fields(std::make_tuple(c::FieldCodec<Strategies>::store(access,strategies)))};}
 public:
     Planner(Access &access,GCArgs &&args)noexcept:SparkPlanner(access),fields_(std::move(args.fields)){}
@@ -103,7 +103,7 @@ public:
     void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
 private:Fields fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -115,9 +115,9 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(std::vector<std::pair<Plan,e::SparkPlan::Ptr>>{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
-    cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
+    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
+    lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     f.connection.context->RunFunctionInTransaction([&]{
         d::MemoryStream stream;d::BinarySerializer::Serialize(*native,stream);stream.Rewind();
         d::bound_parameter_map_t parameters;native=d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream,*f.connection.context,parameters);native->ResolveOperatorTypes();
@@ -134,7 +134,7 @@ struct SourcePredicateHelper : c::PredicateHelper {
 Expr text(const std::string &value) { return literal(d::Value(value)); }
 Expr boolean_null() { return literal(d::Value(d::LogicalType::BOOLEAN)); }
 Expr like(Fixture &f, Expr input, Expr pattern) {
-    return cspark::bind_native_like(f.connection, planning_node<c::Like>(input, pattern));
+    return lemo::bind_native_like(f.connection, planning_node<c::Like>(input, pattern));
 }
 Expr predicate(Fixture &f, c::StringPredicateKind kind, Expr input, const std::string &pattern) {
     e::PlanningBorrow<const c::StringPredicate> result;
@@ -143,11 +143,11 @@ Expr predicate(Fixture &f, c::StringPredicateKind kind, Expr input, const std::s
     case c::StringPredicateKind::EndsWith: result = planning_node<c::EndsWith>(input, text(pattern)); break;
     case c::StringPredicateKind::Contains: result = planning_node<c::Contains>(input, text(pattern)); break;
     }
-    return cspark::bind_native_string_predicate(f.connection, result);
+    return lemo::bind_native_string_predicate(f.connection, result);
 }
 Expr prefix_suffix(Fixture &f, Expr input, const std::string &prefix, const std::string &suffix,
                    int64_t source_utf16_length) {
-    auto length = cspark::bind_native_string_unary(f.connection, planning_node<c::Length>(input));
+    auto length = lemo::bind_native_string_unary(f.connection, planning_node<c::Length>(input));
     // Source creates an Int literal. Native Length is BIGINT, so explicitly
     // widen that same numeric threshold; do not replace UTF16 length with UTF8 bytes.
     check(length->data_type() == d::LogicalType::BIGINT, "native Length has its actual BIGINT result");
@@ -170,7 +170,7 @@ e::PlanningBorrow<const c::MultiLikeBase> multi(int kind, Expr input, Patterns p
     throw std::logic_error("invalid MultiLike kind");
 }
 Expr native_multi(Fixture &f, int kind, Expr input, Patterns patterns) {
-    return cspark::bind_native_multi_like(f.connection, multi(kind, input, std::move(patterns)));
+    return lemo::bind_native_multi_like(f.connection, multi(kind, input, std::move(patterns)));
 }
 Expr source_multi_replacement(Fixture &f, int kind, Expr input,
                               c::Expression::Children replacements, Patterns remaining) {
@@ -280,7 +280,7 @@ void null_pattern_error_boundary(Fixture &f) {
     d::DataChunk chunk;
     chunk.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::VARCHAR});
     chunk.SetChildCardinality(1); chunk.data[0].SetValue(0, d::Value("like_invalid_integer"));
-    cspark::CatalystExpressionCompiler compiler(f.connection, c::AttributeSeq({input}));
+    lemo::CatalystExpressionCompiler compiler(f.connection, c::AttributeSeq({input}));
     auto execute = [&](const Expr &expression) {
         auto native = compiler.compile(expression);
         f.connection.context->RunFunctionInTransaction([&] {
@@ -325,7 +325,7 @@ void volatile_child_counterexample(Fixture &f) {
         auto transaction = d::CatalogTransaction::GetSystemTransaction(database);
         catalog.CreateFunction(transaction, info);
     });
-    auto definition = cspark::bind_native_scalar_function(f.connection, "main", "like_qualification_probe", {});
+    auto definition = lemo::bind_native_scalar_function(f.connection, "main", "like_qualification_probe", {});
     auto input = planning_node<c::ApplyFunctionExpression>(definition, c::Expression::Children{});
     check(!input->deterministic() && !c::CollapseProject::is_cheap(input),
         "real native volatile child is not source-MultiLike cheap, but single-Like has no such guard");

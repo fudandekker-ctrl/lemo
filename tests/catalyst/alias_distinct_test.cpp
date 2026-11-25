@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/analysis/eliminate_subquery_aliases.hpp"
-#include "cspark/catalyst/optimizer/replace_distinct_with_aggregate.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/eliminate_subquery_aliases.hpp"
+#include "lemo/catalyst/optimizer/replace_distinct_with_aggregate.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;using Ptr=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;
+namespace c=lemo::catalyst;namespace d=duckdb;using Ptr=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;
 using c::PlanningOwnerAccess;using c::CurrentAccess;
 template<class T,class... Args>auto make_node(Args&&... args){auto access=CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const c::PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
@@ -110,4 +110,4 @@ void distinct_contracts(){
     check(dynamic_cast<const c::Aggregate*>(&*optimized)&&optimized->children()[0]==source&&optimized->missing_input().empty(),"real Once/FixedPoint batches consume both source rules in order");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){alias_contracts();distinct_contracts();});std::cout<<"Alias and distinct source-rule contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){alias_contracts();distinct_contracts();});std::cout<<"Alias and distinct source-rule contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

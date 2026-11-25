@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/util/lazy_try.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/util/lazy_try.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <atomic>
 #include <future>
 #include <iostream>
@@ -26,7 +26,7 @@
 #include <vector>
 
 namespace {
-using cspark::catalyst::LazyTry;
+using lemo::catalyst::LazyTry;
 void check(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -152,28 +152,28 @@ void allocation_failure_and_handles() {
         throw std::runtime_error("accepted empty initializer");
     } catch (const std::invalid_argument &) {}
 }
-class ManagedLazyProbe final : public cspark::execution::PlanningHeapObject {
+class ManagedLazyProbe final : public lemo::execution::PlanningHeapObject {
 public:
-    explicit ManagedLazyProbe(cspark::execution::PlanningOwnerAccess &access, int value) noexcept
+    explicit ManagedLazyProbe(lemo::execution::PlanningOwnerAccess &access, int value) noexcept
         : PlanningHeapObject(access), fields_(std::tuple<int, int,
-            cppgc::Member<cspark::execution::PlanningHeapObject>>(0, value, nullptr)) {}
+            cppgc::Member<lemo::execution::PlanningHeapObject>>(0, value, nullptr)) {}
     ~ManagedLazyProbe() noexcept override { ++destroyed; }
     int call() { return ++fields_.get<0>(); }
     int calls() const { return fields_.get<0>(); }
     int value() const { return fields_.get<1>(); }
-    void link(const cspark::execution::PlanningBorrow<cspark::execution::PlanningHeapObject> &node) {
-        auto access = cspark::execution::CurrentAccess::get();
+    void link(const lemo::execution::PlanningBorrow<lemo::execution::PlanningHeapObject> &node) {
+        auto access = lemo::execution::CurrentAccess::get();
         fields_.get<2>() = access.member(node);
     }
     void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
     inline static std::atomic<int> destroyed{0};
 private:
-    cspark::catalyst::PlanningFields<int, int,
-        cppgc::Member<cspark::execution::PlanningHeapObject>> fields_;
+    lemo::catalyst::PlanningFields<int, int,
+        cppgc::Member<lemo::execution::PlanningHeapObject>> fields_;
 };
 void managed_lazy_contracts() {
-    using namespace cspark::catalyst;
-    using namespace cspark::execution;
+    using namespace lemo::catalyst;
+    using namespace lemo::execution;
     using Item = PlanningBorrow<const ManagedLazyProbe>;
     using Lazy = PlanningLazyTry<Item>;
     static_assert(!LegacyDeferredValueAllowed<Lazy>::value, "planning lazy facade cannot enter a native deferred cache");

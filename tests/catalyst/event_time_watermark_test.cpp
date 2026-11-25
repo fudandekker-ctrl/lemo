@@ -1,14 +1,14 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/plans/logical/event_time_watermark.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/eliminate_event_time_watermark.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/plans/logical/event_time_watermark.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/eliminate_event_time_watermark.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <limits>
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;
+namespace c=lemo::catalyst;
 namespace d=duckdb;
 using LP=c::LogicalPlan::Ptr;
 template<class T,class... Args>auto make(Args&&...args){auto access=c::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
@@ -104,8 +104,8 @@ void source_elimination_and_original_batch() {
     rejects([&]{rule->apply(nullptr);},"null EliminateEventTimeWatermark");
 }
 }
-int main() { cspark::test::initialize_planner_conf();
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){metadata_and_source_delay();source_elimination_and_original_batch();});host.close(); }
+int main() { lemo::test::initialize_planner_conf();
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){metadata_and_source_delay();source_elimination_and_original_batch();});host.close(); }
     catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
     return 0;
 }

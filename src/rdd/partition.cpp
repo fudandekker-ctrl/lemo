@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/rdd/partition.hpp"
-namespace cspark::rdd {
+#include "lemo/rdd/partition.hpp"
+namespace lemo::rdd {
 int32_t Partition::hash_code() const { return index(); }
 bool Partition::equals(const Partition &other) const { return this == &other; }
-} // namespace cspark::rdd
+} // namespace lemo::rdd

@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/remove_temp_resolved_column.hpp"
-#include "cspark/catalyst/analysis/temp_resolved_column.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/remove_temp_resolved_column.hpp"
+#include "lemo/catalyst/analysis/temp_resolved_column.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr RemoveTempResolvedColumn::apply(const Ptr &plan) const {
     if(!plan)throw std::invalid_argument("null temporary-column cleanup plan");
     return plan->resolve_expressions_with_pruning([](const TreePatternBits &bits){return bits.contains_pattern(TreePattern::TEMP_RESOLVED_COLUMN);},unknown_rule_id,
@@ -30,4 +30,4 @@ LogicalPlan::Ptr RemoveTempResolvedColumn::apply(const Ptr &plan) const {
             return {};
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

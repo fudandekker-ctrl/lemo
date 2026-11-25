@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/unpivot_coercion.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/unpivot_coercion.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr UnpivotCoercion::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null Unpivot coercion plan");
     return plan->resolve_operators([&](const Ptr &p) { return apply_locally(p); });
@@ -44,4 +44,4 @@ std::optional<LogicalPlan::Ptr> UnpivotCoercion::apply_locally(const Ptr &plan) 
     }
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<Unpivot>::make(access, ids_snapshot, std::move(values), up->aliases(), up->variable_column_name(), up->value_column_names(), up->child()); }();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

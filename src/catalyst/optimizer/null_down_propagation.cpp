@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/null_down_propagation.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/null_down_propagation.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+namespace lemo::catalyst {
 namespace {
 bool supported_null_intolerant(const Expression::Ptr &expression) {
     if (!expression->null_intolerant() || expression->children().empty()) return false;
@@ -54,4 +54,4 @@ LogicalPlan::Ptr NullDownPropagation::apply(const Ptr &plan) const {
         });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_ordinal_in_order_by_and_group_by.hpp"
-#include "cspark/catalyst/analysis/unresolved_ordinal.hpp"
-#include "cspark/catalyst/analysis/unresolved_pipe_aggregate_ordinal.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/grouping.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_ordinal_in_order_by_and_group_by.hpp"
+#include "lemo/catalyst/analysis/unresolved_ordinal.hpp"
+#include "lemo/catalyst/analysis/unresolved_pipe_aggregate_ordinal.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/grouping.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 namespace {
 bool contain_unresolved_ordinal(const Expression::Ptr &expression) {
     if (CurrentAccess::get().cast<const UnresolvedOrdinal>(expression)) return true;
@@ -115,4 +115,4 @@ LogicalPlan::Ptr ResolveOrdinalInOrderByAndGroupBy::apply(const Ptr &plan) const
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

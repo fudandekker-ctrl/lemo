@@ -347,9 +347,12 @@ void verify_source_split_combination_budgets() {
     // 225 x 225 pairs reference 101250 inputs, above the dependency budget but below the Task limit.
     constexpr uint64_t row_group_count = 225;
     TableDefinition table({"/fixed/source-split-budget.parquet"},{{1,"k",{},true},{2,"v",{},true}});
-    TableStatistics stats;stats.rows=row_group_count;stats.data_bytes=row_group_count;table.statistics=stats;
+    // 512 squared exceeds both the execution partition domain (131072)
+    // and the prospective source-read dependency budget (100000).
+    constexpr uint64_t row_groups=row_group_count;
+    TableStatistics stats;stats.rows=row_groups;stats.data_bytes=row_groups;table.statistics=stats;
     table.file_statistics.emplace(table.files[0].string(),stats);
-    for(uint64_t i=0;i<row_group_count;++i)table.file_row_groups[table.files[0].string()].push_back({i,1,1});
+    for(uint64_t i=0;i<row_groups;++i)table.file_row_groups[table.files[0].string()].push_back({i,1,1});
     const TableCatalog tables{{"l",table},{"r",table}};
     for(bool cartesian:{false,true}) {
         auto query=cartesian?test::join_query_fixture(tables,"l","r"):test::scan_query_fixture("l",table);
@@ -487,7 +490,7 @@ void verify_pipeline_mapping(const TableCatalog &tables, const fs::path &root,
     test::query_outputs(join, {{"k", test::query_column(join,1,"k")},
         {"lv", test::query_column(join,1,"v")}, {"rv", test::query_column(join,2,"v")}});
     const auto r = root / "right.parquet";
-    namespace p = cspark::physical;
+    namespace p = lemo::physical;
     {
         auto query = test::join_query_fixture(tables,"l","r");
         query.native_blocks[0].joins.back().condition = comparison_expression("=",integer_expression(1),integer_expression(1));

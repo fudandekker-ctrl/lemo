@@ -1,6 +1,6 @@
-# cspark
+# Lemo
 
-基于 PG、C++ 分布式执行层和 DuckDB 的 OLAP SQL 原型。
+Lemo 是独立的分布式 OLAP SQL 引擎，采用 C++ 执行与调度、DuckDB 局部计算，以及可扩展的 SQL 协议前端；当前已实现 PostgreSQL 前端。
 
 ## 架构与当前范围
 
@@ -51,29 +51,29 @@ Catalog/Iceberg/S3 的完整集成验证还需要扩展、测试 Python 环境�
 先生成演示文件：
 
 ```sh
-./build/test-runner/cspark demo-data runs/input
+./build/test-runner/lemo demo-data runs/input
 ```
 
 分别在三个终端运行，目录须为各进程独立使用：
 
 ```sh
-./build/test-runner/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --shared-table orders=runs/input/a.parquet --shared-table orders=runs/input/b.parquet --frontend-role "$USER"
-./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
-./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
+./build/test-runner/lemo master 127.0.0.1:19090 runs/coordinator --shared-table orders=runs/input/a.parquet --shared-table orders=runs/input/b.parquet --frontend-role "$USER"
+./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
+./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
 
-AQE 默认开启；可在 `coordinator-serve` 启动命令追加 `--aqe off` 关闭新查询的自适应决策，`--aqe on` 显式开启。该选项不是 SQL 会话参数；任务校验和运行期间的失败重试保持生效；不提供 master 重启后的旧查询恢复。
+AQE 默认开启；可在 `master` 启动命令追加 `--aqe off` 关闭新查询的自适应决策，`--aqe on` 显式开启。该选项不是 SQL 会话参数；任务校验和运行期间的失败重试保持生效；不提供 master 重启后的旧查询恢复。
 
-原生编译规则与 AQE 配置见[开关手册](docs/guides/deployment/cluster.md#优化开关使用手册)。`--native-optimizer-rule NAME=on|off` 配置在 `coordinator-serve`，作用于后续新编译的查询。
+原生编译规则与 AQE 配置见[开关手册](docs/guides/deployment/cluster.md#优化开关使用手册)。`--native-optimizer-rule NAME=on|off` 配置在 `master`，作用于后续新编译的查询。
 
 另一个终端一次部署 PG frontend（密码文件由部署者准备），随后直接使用 psql/libpq：
 
 ```sh
 PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["pg"])')
-python3 scripts/pg_frontend.py init runs/frontend --deps "$PG_DEPS" --module "$PWD/build/test-runner/cspark_pg.so" --master 127.0.0.1:19090 --socket-dir /tmp/cspark-frontend --password-file /secure/pg-password
-python3 scripts/pg_frontend.py start runs/frontend --password-file /secure/pg-password
-python3 scripts/pg_frontend.py bind runs/frontend --schema business --relation orders --source orders --password-file /secure/pg-password
-psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM business.orders GROUP BY user_id'
+./build/test-runner/lemo frontend pg init runs/frontend --deps "$PG_DEPS" --module "$PWD/build/test-runner/lemo_pg.so" --master 127.0.0.1:19090 --socket-dir /tmp/lemo-frontend --password-file /secure/pg-password
+./build/test-runner/lemo frontend pg start runs/frontend --password-file /secure/pg-password
+./build/test-runner/lemo frontend pg bind runs/frontend --schema business --relation orders --source orders --password-file /secure/pg-password
+psql 'host=/tmp/lemo-frontend port=55432 dbname=postgres' -c 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM business.orders GROUP BY user_id'
 ```
 
 新增签名的兼容部署应使用新的 `pg_frontend.py init` 目录并保留旧目录；`start` 不迁移已标记 bootstrapped 的数据库。兼容签名由新部署建立，计划与 Worker 能力必须符合[当前协议](docs/reference/protocols/task.md)，不能沿用历史版本号判断兼容性。
@@ -82,7 +82,7 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 
 ## 表与元信息入口
 
-新内部表采用标准 Iceberg v2，由独立 `cspark-metadata` 服务管理；本地/HDFS warehouse 的 Parquet 读写、C++23 构建依赖、PG 接入及恢复见[Iceberg 指南](docs/guides/tables/internal.md)。[内部表指南](docs/guides/tables/internal.md)保留旧自有格式操作，两条路径不自动迁移或双写。外表通过连接器访问第三方 Iceberg/Hudi，保留来源权威。
+新内部表采用标准 Iceberg v2，由独立 `lemo-metadata` 服务管理；本地/HDFS warehouse 的 Parquet 读写、C++23 构建依赖、PG 接入及恢复见[Iceberg 指南](docs/guides/tables/internal.md)。[内部表指南](docs/guides/tables/internal.md)保留旧自有格式操作，两条路径不自动迁移或双写。外表通过连接器访问第三方 Iceberg/Hudi，保留来源权威。
 
 ## 代理工作流程
 
@@ -101,7 +101,7 @@ PG 使用原生密码文件/认证与表权限，默认 SCRAM；不在每次查�
 | [cspark-documentation](skills/cspark-documentation/SKILL.md) | 维护文档归属，复核完成状态与过期内容 |
 | [cspark-delivery](skills/cspark-delivery/SKILL.md) | 核对交付证据，执行已授权的集成与发布 |
 
-常用闭环是 **audit 发现并记录 → fix 修复 → delivery 交付**。完整 nightly 与 cspark 99 SQL 单轮＋历史 Spark 对比均由 [testing 的 nightly 专项](skills/cspark-testing/references/nightly.md)处理。只读、离线及发布授权边界按具体请求保持；加载 skill 不自动授权远端运行、提交或推送。
+常用闭环是 **audit 发现并记录 → fix 修复 → delivery 交付**。完整 nightly 与 lemo 99 SQL 单轮＋历史 Spark 对比均由 [testing 的 nightly 专项](skills/cspark-testing/references/nightly.md)处理。只读、离线及发布授权边界按具体请求保持；加载 skill 不自动授权远端运行、提交或推送。
 
 ## 文档入口
 

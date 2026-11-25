@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 
-namespace cspark::execution::exchange {
+namespace lemo::execution::exchange {
 namespace c = catalyst;
 bool ValidateRequirements::validate(const SparkPlan &plan, const c::Distribution &distribution) {
     return validate(plan) && plan.output_partitioning()->satisfies(distribution);
@@ -53,4 +53,4 @@ bool ValidateRequirements::validate_internal(const SparkPlan &plan) {
     }
     return true;
 }
-} // namespace cspark::execution::exchange
+} // namespace lemo::execution::exchange

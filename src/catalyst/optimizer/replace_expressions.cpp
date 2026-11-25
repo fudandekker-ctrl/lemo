@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/replace_expressions.hpp"
-#include "cspark/catalyst/expressions/runtime_replaceable.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/replace_expressions.hpp"
+#include "lemo/catalyst/expressions/runtime_replaceable.hpp"
+namespace lemo::catalyst {
 Expression::Ptr ReplaceExpressions::replace(const Expression::Ptr &expression) {
     if (const auto runtime = CurrentAccess::get().cast<const RuntimeReplaceable>(expression)) return replace(runtime->replacement());
     return expression->map_children(replace);
@@ -28,4 +28,4 @@ LogicalPlan::Ptr ReplaceExpressions::apply(const Ptr &plan) const {
         return bits.contains_pattern(TreePattern::RUNTIME_REPLACEABLE);
     }, unknown_rule_id, [](const Ptr &p) -> std::optional<Ptr> { return p->map_expressions(replace); });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

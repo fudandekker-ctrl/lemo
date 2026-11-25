@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/expr_utils.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/expr_utils.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 namespace {
 std::string quoted(const Expression &e) { return AnyTreeNode::quote_json(e.sql()); }
 [[noreturn]] void fail(const std::string &condition, const std::string &state,
@@ -72,4 +72,4 @@ void ExprUtils::assert_valid_aggregation(const Aggregate &aggregate, const Group
     }
     for (const auto &expression : aggregate.aggregate_expressions()) check_expression(expression);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

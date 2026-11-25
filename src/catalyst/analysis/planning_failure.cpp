@@ -1,13 +1,13 @@
-#include "cspark/catalyst/analysis/planning_failure.hpp"
-#include "cspark/catalyst/analysis/planning_native_error.hpp"
-#include "cspark/catalyst/trees/tree_node.hpp"
-#include "cspark/common/cancelled.hpp"
+#include "lemo/catalyst/analysis/planning_failure.hpp"
+#include "lemo/catalyst/analysis/planning_native_error.hpp"
+#include "lemo/catalyst/trees/tree_node.hpp"
+#include "lemo/common/cancelled.hpp"
 #include <atomic>
 #include <limits>
 #include <system_error>
 #include <typeinfo>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 std::atomic<uint64_t> next_failure_identity{1};
 uint64_t allocate_identity() {
@@ -166,7 +166,7 @@ PlanningFailure::Ptr PlanningFailure::capture(execution::PlanningOwnerAccess &ac
     if (!error) throw std::invalid_argument("planning failure capture requires an actual exception");
     try { std::rethrow_exception(error); }
     catch (const std::bad_alloc &) { throw; }
-    catch (const cspark::Cancelled &) { throw; }
+    catch (const lemo::Cancelled &) { throw; }
     catch (const PlanningFailureSource &source) {
         if (!source.is_exact_failure_source()) throw;
         return source.capture_into(access);
@@ -230,4 +230,4 @@ PlanningFailureHandle PlanningFailure::export_handle(execution::PlanningOwnerAcc
     return PlanningFailureHandle(std::make_shared<PlanningFailureHandle::Envelope>(access.dispatcher(), std::move(root), id,
         std::move(value), std::move(message)));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

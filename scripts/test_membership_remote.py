@@ -41,21 +41,21 @@ def transfer(config, source, source_args, target, target_args):
 
 def rpc(endpoint, body):
     with channel('%s:%s' % endpoint) as connection:
-        response = call(connection, 6, 'CSPARK_CLUSTER 1 ' + body)
+        response = call(connection, 6, 'LEMO_CLUSTER 1 ' + body)
     if response.status: raise RuntimeError(response.body.decode())
     return response.body.decode()
 
 class RemoteMembership(unittest.TestCase):
     def test_capped_remote_membership(self):
-        self.assertIn('CSPARK_MEMBERSHIP_REMOTE_CONFIG',os.environ,'explicit remote configuration required')
-        config=json.loads(Path(os.environ['CSPARK_MEMBERSHIP_REMOTE_CONFIG']).read_text())
+        self.assertIn('LEMO_MEMBERSHIP_REMOTE_CONFIG',os.environ,'explicit remote configuration required')
+        config=json.loads(Path(os.environ['LEMO_MEMBERSHIP_REMOTE_CONFIG']).read_text())
         master,load=config['master'],config['load'];remote=config['root'];out=ROOT/config['output']
         generated = Path(_messages().__file__)
         pins = json.loads((ROOT/'scripts/grpc-sources.json').read_text())
         archive_cache = ROOT/'.deps/grpc-downloads'
         for pin in pins:
             self.assertTrue(archive_verified(archive_cache/pin['archive'], pin), 'prepare pinned gRPC archives locally first')
-        self.assertTrue(remote.startswith('/tmp/cspark-membership-') and len(remote.split('/'))==3)
+        self.assertTrue(remote.startswith('/tmp/lemo-membership-') and len(remote.split('/'))==3)
         self.assertTrue(out.resolve().is_relative_to((ROOT/'runs').resolve()))
         out.mkdir(parents=True,exist_ok=False)
         names={role:config['name']+'-'+role for role in ('build','master','load')}
@@ -118,7 +118,7 @@ class RemoteMembership(unittest.TestCase):
             transfer(config,master,['tar','-cf','-','-C',pg,'portal-build.json','install'],
                      load,['sh','-c','mkdir '+remote+'/deps/pg && tar -xf - -C '+remote+'/deps/pg'])
             log('PREPARE isolated Linux build: 1 CPU, 2 GiB, one build job; dependencies read-only')
-            docker(load,['run','-d','--name',names['build'],'--label','cspark.membership-test='+config['name'],
+            docker(load,['run','-d','--name',names['build'],'--label','lemo.membership-test='+config['name'],
                          '--cpus','1','--memory','2g','--memory-swap','2g','--pids-limit','128','--network','none',
                          '--mount','type=bind,src='+remote+'/source,dst=/work','--mount','type=bind,src='+remote+'/deps,dst=/deps,readonly',
                          '-w','/work',config['build_image'],'sleep','infinity']);started.append((load,'build'))
@@ -135,7 +135,7 @@ class RemoteMembership(unittest.TestCase):
                 if re.fullmatch(r'lib(c|m|dl|rt|pthread|resolv|util)\.so(?:\..*)?',soname):continue
                 docker(load,['cp','-L',names['build']+':'+path,remote+'/release/'+soname])
             transfer(config,load,['tar','-cf','-','-C',remote+'/release','.'],master,['tar','-xf','-','-C',remote+'/release'])
-            runtime=['--network','host','--read-only','--ulimit','nofile=65536:65536','--pids-limit','128','--label','cspark.membership-test='+config['name']]
+            runtime=['--network','host','--read-only','--ulimit','nofile=65536:65536','--pids-limit','128','--label','lemo.membership-test='+config['name']]
             docker(master,['run','-d','--name',names['master'],*runtime,'--cpus','1','--memory','1g','--memory-swap','1g',
                            '--mount','type=bind,src='+remote+'/release,dst=/release,readonly','--mount','type=bind,src='+remote+'/state,dst=/state',
                            '-e','LD_LIBRARY_PATH=/release',config['master_image'],'/release/server',master,'/state/master']);started.append((master,'master'))
@@ -147,7 +147,7 @@ class RemoteMembership(unittest.TestCase):
             phase('ramp-1000',1000)
             docker(load,['run','-d','--name',names['load'],*runtime,'--cpus','0.75','--memory','768m','--memory-swap','768m',
                          '--mount','type=bind,src='+remote+'/source/scripts,dst=/scripts,readonly','--mount','type=bind,src='+remote+'/load,dst=/state',
-                         '-e','CSPARK_GRPC_PYTHON=/scripts',config.get('load_image',config['build_image']),'python3','/scripts/membership_wire_load.py','--master',master,'--port',str(endpoint[1]),'--bind',load,
+                         '-e','LEMO_RPC_PYTHON_MODULE_DIRECTORY=/scripts',config.get('load_image',config['build_image']),'python3','/scripts/membership_wire_load.py','--master',master,'--port',str(endpoint[1]),'--bind',load,
                          '--count','12000','--rate','200','--root','/state','--prefix',config['name']]);started.append((load,'load'))
             deadline=time.monotonic()+30
             while 'READY' not in docker(load,['logs',names['load']]):

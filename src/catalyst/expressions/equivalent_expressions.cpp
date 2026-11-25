@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/equivalent_expressions.hpp"
-#include "cspark/catalyst/expressions/conditional_expression.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/equivalent_expressions.hpp"
+#include "lemo/catalyst/expressions/conditional_expression.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include <cstring>
 #include <sstream>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 size_t EquivalentExpressionMemberHash::operator()(const cppgc::Member<const Expression> &key) const {
     auto access = execution::CurrentAccess::get();
     auto expression = access.local(key);
@@ -134,4 +134,4 @@ std::string EquivalentExpressions::debug_string(bool all) const {
     }
     return out.str();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

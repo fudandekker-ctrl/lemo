@@ -1,8 +1,8 @@
-#include "cspark/native_planning/catalyst_special_datetime.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_special_datetime.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/common/types/date.hpp>
 #include <duckdb/main/client_context.hpp>
-namespace cspark {
+namespace lemo {
 std::optional<duckdb::Value> NativeSpecialDatetimeConverter::convert(const execution::PlanningBorrow<const catalyst::Cast> &cast) const {
     if (!cast) throw std::invalid_argument("null special datetime cast");
     CatalystExpressionCompiler compiler(*connection(),catalyst::AttributeSeq({}));
@@ -16,4 +16,4 @@ std::optional<duckdb::Value> NativeSpecialDatetimeConverter::convert(const execu
     // date is never used to implement a cast or a timezone conversion here.
     return compiler.evaluate_constant(cast);
 }
-} // namespace cspark
+} // namespace lemo

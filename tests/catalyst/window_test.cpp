@@ -1,13 +1,13 @@
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/optimizer/propagate_empty_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/optimizer/propagate_empty_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 namespace d = duckdb;
@@ -69,7 +69,7 @@ void node_contracts() {
     // for an implemented WindowExpression/WindowSpecDefinition or its kernel.
     auto result = make<Alias>(a, "window_result");
     d::DuckDB db(nullptr); d::Connection connection(db);
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({a}));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({a}));
     auto order = compiler.bind_order(make<SortOrder>(a, SortDirection::descending()));
     auto hint = make<Hint>();
     auto window = make<Window>(Window::WindowExpressions{result}, Expression::Children{a},
@@ -117,7 +117,7 @@ void statistics_and_empty() {
     auto result = make<Alias>(a, "w");
     auto source = make<Source>(a);
     d::DuckDB db(nullptr); d::Connection connection(db);
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({a}));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({a}));
     auto window = make<Window>(Window::WindowExpressions{result}, Expression::Children{a}, SortOrder::Ordering{}, source);
     auto stats = window->stats({});
     check(stats.size_in_bytes == 1600 && !stats.row_count && stats.attribute_stats.size() == 0 && !stats.is_runtime,
@@ -139,6 +139,6 @@ void statistics_and_empty() {
 }
 } // namespace
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ node_contracts(); statistics_and_empty(); }); std::cout << "Window LP contracts passed\n"; return 0; }
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ node_contracts(); statistics_and_empty(); }); std::cout << "Window LP contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

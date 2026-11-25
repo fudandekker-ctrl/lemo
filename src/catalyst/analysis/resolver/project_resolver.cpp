@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/project_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/expression_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolver/project_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/expression_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+namespace lemo::catalyst {
 ProjectResolver::GCArgs ProjectResolver::prepare(PlanningOwnerAccess &access,PlanningBorrow<const NameScopeStack> scopes,PlanningBorrow<const ExpressionResolver> expressions,bool lca){
     if(!scopes || !expressions)throw std::invalid_argument("null ProjectResolver dependency");return {{access.member(scopes),access.member(expressions),lca}};
 }
@@ -81,4 +81,4 @@ LogicalPlan::Ptr ProjectResolver::build_project_with_resolved_lcas(
     }
     return [&] { auto planning_access = CurrentAccess::get(); return NodeFactory<Project>::make(planning_access,std::move(final_list), plan); }();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

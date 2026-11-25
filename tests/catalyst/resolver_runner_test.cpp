@@ -15,17 +15,17 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/resolver_runner.hpp"
-#include "cspark/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/resolver/resolver_runner.hpp"
+#include "lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Plan=LogicalPlan::Ptr;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class Callback,class Captures,class F> auto closure(const Captures &captures,F function) {auto access=CurrentAccess::get();return Callback::make(access,captures,function);}
@@ -62,7 +62,7 @@ bool clean_project(const Plan &plan) {
     auto outer=cast<const Alias>(project->project_list()[0]);
     return outer && outer->name()=="outer" && dynamic_cast<const Literal *>(outer->child().operator->());
 }
-class Probe final : public cspark::execution::PlanningHeapObject {
+class Probe final : public lemo::execution::PlanningHeapObject {
     struct GCArgs {std::tuple<std::vector<std::string>,std::vector<int>,cppgc::Member<const LogicalPlan>> fields;};friend struct NodeFactory<Probe>;
     static GCArgs prepare(PlanningOwnerAccess &) {return {{{},{},{}}};}
 public:
@@ -151,7 +151,7 @@ void failure_boundaries() {
 }
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &) {
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &) {
         AnalysisContext::with_new_analysis_context([] {context_cleanup_and_checks();validation_precedes_postprocessing();failure_boundaries();});
     });std::cout<<"ResolverRunner contracts passed\n";return 0;}
     catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

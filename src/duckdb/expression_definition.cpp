@@ -1,12 +1,12 @@
-#include "cspark/duckdb/expression_definition.hpp"
-#include "cspark/common/native_engine_identity.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/common/native_engine_identity.hpp"
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 namespace {
 constexpr size_t maximum_expression_bytes = 32ULL * 1024 * 1024;
@@ -52,4 +52,4 @@ d::unique_ptr<d::Expression> restore_native_expression(d::Connection &connection
     });
     return result;
 }
-} // namespace cspark
+} // namespace lemo

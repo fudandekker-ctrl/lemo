@@ -1,13 +1,13 @@
 #include "execution_fixture.hpp"
-#include "cspark/worker/block_store.hpp"
+#include "lemo/worker/block_store.hpp"
 #include <atomic>
 #include <array>
 #include <thread>
 
-namespace cspark::test::worker_contracts {
+namespace lemo::test::worker_contracts {
 namespace {
-void text_partition_footer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory) {
-    using namespace cspark;
+void text_partition_footer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path &directory) {
+    using namespace lemo;
     const Schema schema{{1, "key", {TypeKind::Varchar}, true}, {2, "ordinary", {TypeKind::Varchar}, true}};
     const auto footer = [&](const std::string &name, const std::string &first, const std::string &second,
                             std::optional<size_t> exact = {}) {
@@ -73,9 +73,9 @@ void text_partition_footer_contract(cspark::DuckDBExecutor &executor, const std:
 }
 }
 
-void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::path &directory,
-    cspark::PartitionWriteMode mode) {
-    using namespace cspark;
+void writer_contract(lemo::DuckDBExecutor &executor, const std::filesystem::path &directory,
+    lemo::PartitionWriteMode mode) {
+    using namespace lemo;
     if (mode == PartitionWriteMode::Immediate) text_partition_footer_contract(executor, directory);
     const Schema schema{{1,"k",{},true}, {2,"s",{TypeKind::Varchar},true},
         {3,"d",{TypeKind::Date},true}, {4,"n",{TypeKind::Decimal,38,2},true},
@@ -284,9 +284,9 @@ void writer_contract(cspark::DuckDBExecutor &executor, const std::filesystem::pa
 
 }
 
-namespace cspark::test::worker_contracts {
+namespace lemo::test::worker_contracts {
 void block_store_contract(const std::filesystem::path &directory) {
-    using namespace cspark;
+    using namespace lemo;
     namespace fs=std::filesystem;
     const std::string payload=std::string(70000,'x')+std::string("\0binary",7)+std::string(10000,'y');
     const auto contents=[&](const std::shared_ptr<const ManagedBuffer> &buffer) {

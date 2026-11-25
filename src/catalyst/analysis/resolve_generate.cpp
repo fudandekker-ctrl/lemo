@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_generate.hpp"
-#include "cspark/catalyst/analysis/extract_generator.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_generate.hpp"
+#include "lemo/catalyst/analysis/extract_generator.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Attributes ResolveGenerate::make_generator_output(const PlanningBorrow<const Generator> &generator,
                                                               const std::vector<std::string> &names) {
     if (!generator) throw std::invalid_argument("null generator output input");
@@ -56,4 +56,4 @@ LogicalPlan::Ptr ResolveGenerate::apply(const Ptr &plan) const {
             });
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

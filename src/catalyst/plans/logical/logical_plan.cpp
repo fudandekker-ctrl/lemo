@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/logical_plan.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-#include "cspark/catalyst/util/attribute_name_parser.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/util/attribute_name_parser.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 LogicalPlan::Attributes LogicalPlan::metadata_output() const {
     Attributes result;
     for (const auto &child : children()) {
@@ -188,4 +188,4 @@ ExpressionSet UnaryNode::get_all_valid_constraints(const std::vector<Named> &pro
     }
     return all;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

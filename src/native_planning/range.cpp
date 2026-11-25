@@ -1,4 +1,4 @@
-#include "cspark/native_planning/range.hpp"
+#include "lemo/native_planning/range.hpp"
 #include <duckdb/common/vector/flat_vector.hpp>
 #include <duckdb/common/types/timestamp.hpp>
 #include <duckdb/common/types/time.hpp>
@@ -8,7 +8,7 @@
 #include <cmath>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d=duckdb;
 struct BatchView {
@@ -130,18 +130,18 @@ void route_native_range_batch(d::DataChunk &input,size_t column,size_t bounds,ui
         route_numbers<d::timestamp_t>(key,low,high,count,buckets,descending,nulls_first,output,
             [](d::timestamp_t v)->long double{return v.value;});return;
     }
-#define CSPARK_RANGE_NUMBER(ID, TYPE) case d::PhysicalType::ID: \
+#define LEMO_RANGE_NUMBER(ID, TYPE) case d::PhysicalType::ID: \
     route_numbers<TYPE>(key,low,high,count,buckets,descending,nulls_first,output,number);return
     switch(type.InternalType()) {
-    CSPARK_RANGE_NUMBER(BOOL,bool);
-    CSPARK_RANGE_NUMBER(INT8,int8_t); CSPARK_RANGE_NUMBER(INT16,int16_t);
-    CSPARK_RANGE_NUMBER(INT32,int32_t); CSPARK_RANGE_NUMBER(INT64,int64_t);
-    CSPARK_RANGE_NUMBER(UINT8,uint8_t); CSPARK_RANGE_NUMBER(UINT16,uint16_t);
-    CSPARK_RANGE_NUMBER(UINT32,uint32_t); CSPARK_RANGE_NUMBER(UINT64,uint64_t);
-    CSPARK_RANGE_NUMBER(INT128,d::hugeint_t);
-    CSPARK_RANGE_NUMBER(FLOAT,float); CSPARK_RANGE_NUMBER(DOUBLE,double);
+    LEMO_RANGE_NUMBER(BOOL,bool);
+    LEMO_RANGE_NUMBER(INT8,int8_t); LEMO_RANGE_NUMBER(INT16,int16_t);
+    LEMO_RANGE_NUMBER(INT32,int32_t); LEMO_RANGE_NUMBER(INT64,int64_t);
+    LEMO_RANGE_NUMBER(UINT8,uint8_t); LEMO_RANGE_NUMBER(UINT16,uint16_t);
+    LEMO_RANGE_NUMBER(UINT32,uint32_t); LEMO_RANGE_NUMBER(UINT64,uint64_t);
+    LEMO_RANGE_NUMBER(INT128,d::hugeint_t);
+    LEMO_RANGE_NUMBER(FLOAT,float); LEMO_RANGE_NUMBER(DOUBLE,double);
     default:throw std::invalid_argument("unsupported Range routing vector");
     }
-#undef CSPARK_RANGE_NUMBER
+#undef LEMO_RANGE_NUMBER
 }
-} // namespace cspark
+} // namespace lemo

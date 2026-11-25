@@ -15,20 +15,20 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/native_planning/catalyst_analyzer_settings.hpp"
-#include "cspark/catalyst/analysis/function_registry.hpp"
-#include "cspark/native_planning/catalyst_query.hpp"
-#include "cspark/catalyst/analysis/analyzer_resolution_services.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/native_planning/catalyst_analyzer_settings.hpp"
+#include "lemo/catalyst/analysis/function_registry.hpp"
+#include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/catalyst/analysis/analyzer_resolution_services.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
 #include "../native_query_fixture.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark;
-namespace c = cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
 using LP = c::LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -47,19 +47,19 @@ LP read_query(d::Connection &connection) {
 // Metadata collaborators only. No view/catalog lookup is fabricated by the
 // read query, and no testing Analyzer stage or checker replaces the real one.
 class Session final:public c::SessionCatalog {
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Session>;static GCArgs prepare(c::PlanningOwnerAccess &access){return {prepare_base(access,make_node<c::SimpleFunctionRegistry>())};}
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Session>;static GCArgs prepare(c::PlanningOwnerAccess &access){return {prepare_base(access,make_node<c::SimpleFunctionRegistry>())};}
 public:Session(c::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
     std::string get_current_database()const override{return "default";}
     void set_current_database(const std::string &)const override{throw std::logic_error("not used");}
     void set_current_database_with_name_check(const std::string &,const std::function<void(const std::string &)> &)const override{throw std::logic_error("not used");}
 };
 class Plugin final:public c::CatalogPlugin {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Plugin>;static GCArgs prepare(c::PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Plugin>;static GCArgs prepare(c::PlanningOwnerAccess &){return {};}
 public:Plugin(c::PlanningOwnerAccess &access,GCArgs &&)noexcept:CatalogPlugin(access){}
     void initialize(std::string,c::CaseInsensitiveStringMap)const override{throw std::logic_error("not used");}std::string name()const override{return "spark_catalog";}
 };
 class Handler final:public c::HintErrorHandler {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Handler>;static GCArgs prepare(c::PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Handler>;static GCArgs prepare(c::PlanningOwnerAccess &){return {};}
 public:Handler(c::PlanningOwnerAccess &access,GCArgs &&)noexcept:HintErrorHandler(access){}
     void hint_not_recognized(const std::string &,const std::vector<c::Expression::Ptr> &)const override{throw std::logic_error("unexpected hint");}
     void hint_relations_not_found(const std::string &,const std::vector<std::any> &,const std::set<std::vector<std::string>> &)const override{throw std::logic_error("unexpected hint");}
@@ -68,7 +68,7 @@ public:Handler(c::PlanningOwnerAccess &access,GCArgs &&)noexcept:HintErrorHandle
     void hint_overridden(const c::HintInfo &)const override{throw std::logic_error("unexpected hint");}
 };
 class AnalyzerHost final:public c::Analyzer {
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<AnalyzerHost>;static GCArgs prepare(c::PlanningOwnerAccess &access,c::PlanningBorrow<const c::CatalogManager> manager,c::AnalyzerSettings settings){return {prepare_base(access,manager,std::move(settings))};}
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<AnalyzerHost>;static GCArgs prepare(c::PlanningOwnerAccess &access,c::PlanningBorrow<const c::CatalogManager> manager,c::AnalyzerSettings settings){return {prepare_base(access,manager,std::move(settings))};}
 public:AnalyzerHost(c::PlanningOwnerAccess &access,GCArgs &&args)noexcept:Analyzer(access,std::move(args.base)){}
 protected:bool is_view(const std::vector<std::string> &)const override{throw c::UnsupportedAnalysisPath("test has no view lookup");}
 };

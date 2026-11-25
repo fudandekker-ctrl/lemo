@@ -15,17 +15,17 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/equivalent_expressions.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/equivalent_expressions.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 std::optional<Expression::Ptr> conjunction(const Expression::Children &expressions) {
     if (expressions.empty()) return {};
@@ -220,4 +220,4 @@ std::optional<PhysicalWindow::Result> PhysicalWindow::unapply(const LogicalPlan:
     }
     return Result{type, windows, window->partition_spec(), window->order_spec(), window->child()};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

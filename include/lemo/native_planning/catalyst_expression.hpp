@@ -1,0 +1,51 @@
+#pragma once
+#include "lemo/catalyst/expressions/bound_attribute.hpp"
+#include "lemo/catalyst/expressions/sort_order.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/constant_evaluation.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/update_fields.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/catalyst/expressions/in_set.hpp"
+#include <duckdb/planner/bound_result_modifier.hpp>
+#include "lemo/duckdb/semantic.hpp"
+
+namespace lemo::catalyst { class Stack; class InSubquery; }
+namespace lemo {
+// Task-local expression compilation after input layout is fixed. This adapter
+// owns no global relational tree, SQL parser, rows, or execution state.
+class CatalystExpressionCompiler {
+public:
+    CatalystExpressionCompiler(duckdb::Connection &connection, const catalyst::AttributeSeq &input)
+        : connection_(connection), input_(input) {}
+    duckdb::unique_ptr<duckdb::Expression> compile(const catalyst::Expression::Ptr &) const;
+    std::optional<bool> qualify_up_cast(const duckdb::LogicalType &source, const duckdb::LogicalType &target) const;
+    bool is_safe_numeric_widening(const duckdb::LogicalType &source, const duckdb::LogicalType &target) const;
+    execution::PlanningBorrow<const catalyst::Cast> bind_cast(const execution::PlanningBorrow<const catalyst::Cast> &) const;
+    execution::PlanningBorrow<const catalyst::BinaryComparison> bind_comparison(const execution::PlanningBorrow<const catalyst::BinaryComparison> &) const;
+    execution::PlanningBorrow<const catalyst::BinaryComparison> bind_equality(const execution::PlanningBorrow<const catalyst::BinaryComparison> &) const;
+    execution::PlanningBorrow<const catalyst::InSubquery> bind_in_subquery(const execution::PlanningBorrow<const catalyst::InSubquery> &) const;
+    execution::PlanningBorrow<const catalyst::In> bind_in(const execution::PlanningBorrow<const catalyst::In> &) const;
+    execution::PlanningBorrow<const catalyst::InSet> bind_in_set(const execution::PlanningBorrow<const catalyst::InSet> &) const;
+    execution::PlanningBorrow<const catalyst::SortOrder> bind_order(const execution::PlanningBorrow<const catalyst::SortOrder> &) const;
+    execution::PlanningBorrow<const catalyst::SpecifiedWindowFrame> bind_window_frame(const execution::PlanningBorrow<const catalyst::SpecifiedWindowFrame> &) const;
+    execution::PlanningBorrow<const catalyst::WindowSpecDefinition> bind_window_spec(const execution::PlanningBorrow<const catalyst::WindowSpecDefinition> &) const;
+    execution::PlanningBorrow<const catalyst::UpdateFields> bind_update_fields(const execution::PlanningBorrow<const catalyst::UpdateFields> &) const;
+    execution::PlanningBorrow<const catalyst::Stack> bind_stack(const execution::PlanningBorrow<const catalyst::Stack> &) const;
+    execution::PlanningBorrow<const catalyst::CreateNamedStruct> bind_named_struct(const execution::PlanningBorrow<const catalyst::CreateNamedStruct> &) const;
+    std::optional<catalyst::AnnotatedType> find_unpivot_type(const std::vector<catalyst::AnnotatedType> &) const;
+    std::optional<catalyst::AnnotatedType> find_set_operation_type(const std::vector<catalyst::AnnotatedType> &, bool can_contain_nulls = false) const;
+    catalyst::TypeCheckResult check_grouping_type(const duckdb::LogicalType &) const;
+    duckdb::BoundOrderByNode compile_order(const catalyst::SortOrder &) const;
+    bool map_lookup_rewrite_keys_safe(const catalyst::CreateMap &, const catalyst::Expression::Ptr &) const;
+    catalyst::ConstantEvaluation evaluate_for_folding(const catalyst::Expression::Ptr &) const;
+    duckdb::Value evaluate_constant(const catalyst::Expression::Ptr &) const;
+private:
+    struct CompilationScope;
+    duckdb::unique_ptr<duckdb::Expression> compile_bound(const catalyst::Expression::Ptr &, CompilationScope &) const;
+    duckdb::Connection &connection_;
+    const catalyst::AttributeSeq input_;
+};
+} // namespace lemo

@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/math_expressions.hpp"
+#include "lemo/catalyst/expressions/math_expressions.hpp"
 #include <array>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 const char *unary_math_source_name(UnaryMathKind kind) {
     static constexpr std::array<const char *, 29> names{{"ACOS", "ASIN", "ATAN", "CBRT", "CEIL", "COS", "SEC", "COSH", "ACOSH", "EXP", "EXPM1", "FLOOR", "LOG", "LOG2", "LOG10", "LOG1P", "ROUND", "SIGNUM", "SIN", "CSC", "SINH", "ASINH", "SQRT", "TAN", "COT", "TANH", "ATANH", "DEGREES", "RADIANS"}};
     const auto index = static_cast<size_t>(kind);
@@ -243,4 +243,4 @@ bool RoundBase::same_parameters(const Expression &expression) const {
     return ansi_enabled()==other.ansi_enabled() && bool(function())==bool(other.function()) && (!function() || function()->equals(*other.function()));
 }
 size_t RoundBase::parameter_hash() const { return (function()?function()->hash_code():0) ^ static_cast<size_t>(ansi_enabled()); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -4,13 +4,13 @@
  * Licensed under the Apache License, Version 2.0.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-#include "cspark/rdd/metrics_system.hpp"
-#include "cspark/rdd/static_metrics_sources.hpp"
-#include "cspark/configuration/internal_config.hpp"
+#include "lemo/rdd/metrics_system.hpp"
+#include "lemo/rdd/static_metrics_sources.hpp"
+#include "lemo/configuration/internal_config.hpp"
 #include <algorithm>
 #include <iostream>
 
-namespace cspark::metrics {
+namespace lemo::metrics {
 MetricsSystem::MetricsSystem(std::string instance, std::shared_ptr<SparkConf> conf,
     std::shared_ptr<MetricsClassLoader> class_loader)
     : instance(std::move(instance)), registry_(std::make_shared<MetricRegistry>()),

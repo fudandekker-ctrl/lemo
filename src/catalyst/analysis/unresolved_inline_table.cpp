@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/unresolved_inline_table.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/unresolved_inline_table.hpp"
+namespace lemo::catalyst {
 UnresolvedInlineTable::GCArgs UnresolvedInlineTable::prepare(PlanningOwnerAccess &access, std::vector<std::string> names, Rows rows) {
     auto origin = capture_origin();
     auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
@@ -87,4 +87,4 @@ size_t UnresolvedInlineTable::parameter_hash() const {
     for (const auto &row:own_rows) { h ^= row.size()+(h<<6)+(h>>2); for (const auto &e:row) h ^= e->hash_code()+(h<<6)+(h>>2); }
     return h;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

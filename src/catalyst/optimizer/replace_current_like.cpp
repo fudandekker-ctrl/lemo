@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/replace_current_like.hpp"
-#include "cspark/catalyst/expressions/current_context.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/current_user_context.hpp"
-#include "cspark/catalyst/catalog/identifier.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/replace_current_like.hpp"
+#include "lemo/catalyst/expressions/current_context.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/current_user_context.hpp"
+#include "lemo/catalyst/catalog/identifier.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr ReplaceCurrentLike::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null current-context plan");
     std::optional<std::string> current_namespace,current_catalog,current_user;
@@ -53,4 +53,4 @@ LogicalPlan::Ptr ReplaceCurrentLike::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

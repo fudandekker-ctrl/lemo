@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/collapse_window.hpp"
-#include "cspark/catalyst/expressions/window_functions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/collapse_window.hpp"
+#include "lemo/catalyst/expressions/window_functions.hpp"
+namespace lemo::catalyst {
 namespace {
 template<class Sequence> bool spec_compatible(const Sequence &left, const Sequence &right) {
     if (left.size() != right.size()) return false;
@@ -53,4 +53,4 @@ LogicalPlan::Ptr CollapseWindow::apply(const Ptr &plan) const {
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, projects, merged, project->projection_options()); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

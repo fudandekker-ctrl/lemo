@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // Fixed Spark 4.0.1 InferWindowGroupLimit.scala.
-#include "cspark/catalyst/optimizer/infer_window_group_limit.hpp"
-#include "cspark/catalyst/expressions/ranking_window_functions.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/optimizer/infer_window_group_limit.hpp"
+#include "lemo/catalyst/expressions/ranking_window_functions.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <cstring>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 int32_t previous_integer(int32_t value) {
     // Scala Int subtraction wraps; avoid signed-overflow UB in C++.
@@ -112,4 +112,4 @@ LogicalPlan::Ptr InferWindowGroupLimit::apply(const Ptr &plan) const {
         return filter->with_new_children({replacement});
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

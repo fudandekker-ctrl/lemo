@@ -1,11 +1,11 @@
 #pragma once
-#include "cspark/plan/plan.hpp"
-#include "cspark/protocol/task.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/plan/plan.hpp"
+#include "lemo/protocol/task.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <fstream>
 #include <sstream>
 
-namespace cspark::test {
+namespace lemo::test {
 inline TaskSpec read_task_spec(const std::filesystem::path &path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("cannot read " + path.string());
@@ -14,4 +14,4 @@ inline TaskSpec read_task_spec(const std::filesystem::path &path) {
     if (in.bad()) throw std::runtime_error("cannot finish reading " + path.string());
     return decode_task_spec(text.str());
 }
-} // namespace cspark::test
+} // namespace lemo::test

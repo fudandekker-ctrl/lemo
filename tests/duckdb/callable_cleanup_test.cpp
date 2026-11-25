@@ -1,39 +1,39 @@
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/analysis/cleanup_aliases.hpp"
-#include "cspark/catalyst/plans/logical/object.hpp"
-#include "cspark/catalyst/plans/logical/unpivot.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/analysis/cleanup_aliases.hpp"
+#include "lemo/catalyst/plans/logical/object.hpp"
+#include "lemo/catalyst/plans/logical/unpivot.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d=duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool b,const char*s){if(!b)throw std::runtime_error(s);}
 template<class F>void rejects(F f){try{f();}catch(const std::exception&){return;}throw std::runtime_error("expected callable contract rejection");}
 void run(){
     NativeCallablePtr func;
-    {d::DuckDB original(nullptr);d::Connection c(original);func=cspark::bind_native_callable(c,"main","abs",AnnotatedType(d::LogicalType::INTEGER));}
+    {d::DuckDB original(nullptr);d::Connection c(original);func=lemo::bind_native_callable(c,"main","abs",AnnotatedType(d::LogicalType::INTEGER));}
     d::DuckDB database(nullptr);d::Connection connection(database);
-    auto native=cspark::restore_native_callable(connection,*func);
+    auto native=lemo::restore_native_callable(connection,*func);
     d::DataChunk inputs;inputs.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::INTEGER});inputs.SetChildCardinality(3);
     inputs.data[0].SetValue(0,d::Value(-7));inputs.data[0].SetValue(1,d::Value(d::LogicalType::INTEGER));inputs.data[0].SetValue(2,d::Value(9));
     d::Vector output(d::LogicalType::INTEGER);
     connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*connection.context,*native);executor.ExecuteExpression(inputs,output);});
     check(output.GetValue(0).GetValue<int>()==7&&output.GetValue(1).IsNull()&&output.GetValue(2).GetValue<int>()==9,"native callable survives original engine destruction and executes in a new instance");
-    auto another=cspark::bind_native_callable(connection,"main","abs",AnnotatedType(d::LogicalType::INTEGER));
+    auto another=lemo::bind_native_callable(connection,"main","abs",AnnotatedType(d::LogicalType::INTEGER));
     check(!func->equals(*another)&&func->identity()!=another->identity()&&func->equals(*func),"separate callable definitions retain distinct call-site identity");
-    rejects([&]{cspark::bind_native_callable(connection,"main","__missing_callable",AnnotatedType(d::LogicalType::INTEGER));});
+    rejects([&]{lemo::bind_native_callable(connection,"main","__missing_callable",AnnotatedType(d::LogicalType::INTEGER));});
     auto a=planning_node<AttributeReference>("a",d::LogicalType::INTEGER);
     auto b=planning_node<AttributeReference>("b",d::LogicalType::INTEGER);
     auto leaf=planning_node<LocalRelation>(LogicalPlan::Attributes{a,b});
@@ -51,7 +51,7 @@ void run(){
     check(rewritten->func()==func&&rewritten->argument_schema().fields==append->argument_schema().fields&&rewritten->deserializer()==inner,"expression rewrite preserves opaque callable, class and schema");
     rejects([&]{append->map_expressions([](const Expression::Ptr&){return planning_node<Literal>(d::Value(1));});});
     check(append->tree_pattern_bits().contains_pattern(TreePattern::APPEND_COLUMNS)&&append->deterministic(),"actual AppendColumns type and native deterministic metadata");
-    auto volatile_func=cspark::bind_native_callable(connection,"main","setseed",AnnotatedType(d::LogicalType::DOUBLE));
+    auto volatile_func=lemo::bind_native_callable(connection,"main","setseed",AnnotatedType(d::LogicalType::DOUBLE));
     auto volatile_append=planning_node<AppendColumns>(volatile_func,d::LogicalType::DOUBLE,leaf->schema(),outer,AppendColumns::Serializer{},leaf);
     const LogicalPlan &generic=*volatile_append;check(!generic.deterministic(),"native volatile callable is visible through QueryPlan virtual property");
     auto cleanup=planning_node<CleanupAliases>();
@@ -92,7 +92,7 @@ void run(){
     auto kept_multi=planning_cast<const MultiAlias>(cleaned_multi_filter->condition()->children()[0]);
     check(kept_multi&&kept_multi->child()==a,"default branch preserves MultiAlias itself while removing Alias children");
     auto field_alias=planning_node<Alias>(inner,"field",ExprId::new_expr_id(),std::vector<std::string>{},MetadataBuilder().put("keep",true).build());
-    cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({a,b}));
+    lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({a,b}));
     auto structure=compiler.bind_named_struct(planning_node<CreateNamedStruct>(Expression::Children{planning_node<Literal>(d::Value("field")),field_alias}));
     auto struct_project=planning_node<Project>(Project::ProjectList{planning_node<Alias>(structure,"s")},leaf);
     auto clean_struct_project=planning_cast<const Project>(cleanup->apply(struct_project));
@@ -102,4 +102,4 @@ void run(){
     check(d::StructType::IsUnnamed(duplicate.data_type())&&duplicate.fields[1].name=="A","duplicate Schema native view satisfies engine TUPLE invariant while preserving logical names");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](cspark::execution::PlanningOwnerAccess &){run();});host.close();std::cout<<"Native callable and alias cleanup contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){run();});host.close();std::cout<<"Native callable and alias cleanup contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

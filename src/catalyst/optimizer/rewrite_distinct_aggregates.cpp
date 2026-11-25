@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/rewrite_distinct_aggregates.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/optimizer/rewrite_distinct_aggregates.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include <unordered_map>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 RewriteDistinctAggregates::GCArgs RewriteDistinctAggregates::prepare(PlanningOwnerAccess &access, RewriteDistinctAggregateBindings bindings) {
     return {"org.apache.spark.sql.catalyst.optimizer.RewriteDistinctAggregates", {FieldCodec<RewriteDistinctAggregateBindings>::store(access, std::move(bindings))}};
 }
@@ -244,4 +244,4 @@ PlanningBorrow<const Aggregate> RewriteDistinctAggregates::rewrite(const Plannin
     // Source creates both aggregates with default hint, rather than copying it.
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, LogicalPlan::Expressions(group_attrs.begin(), group_attrs.end()), outputs, inner); }();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

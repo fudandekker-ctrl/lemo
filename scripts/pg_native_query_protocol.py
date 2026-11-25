@@ -33,7 +33,7 @@ def run_protocol(*, client, distributed_explain, expected, query, root, sql):
     assert errors and errors[0]['C']=='57014',errors
     assert query('SELECT 42')==[['42']]
     assert Counter(map(tuple,query(sql)))==Counter(map(tuple,expected))
-    stats=dict(item.split('=') for item in query('SELECT cspark_execution_stats()')[0][0].split())
+    stats=dict(item.split('=') for item in query('SELECT lemo_execution_stats()')[0][0].split())
     assert stats['executor_entries']=='0' and stats['custom_scan_plans']=='0',stats
     assert query('SELECT 1')==[['1']]
     assert query('SELECT COUNT(*) FROM business.orders')==[['1000']]

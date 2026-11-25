@@ -1,9 +1,9 @@
-#include "cspark/plan/native_analysis.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/plan/native_analysis.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <sstream>
 #include <iomanip>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool value,const char *message){if(!value)throw std::invalid_argument(std::string("native analysis: ")+message);}
 void validate_analysis_purpose(const NativeAnalysisRequest &request) {
@@ -38,10 +38,10 @@ void validate_native_analysis(const NativeAnalysisRequest &request){
     validate_native_composition(request.query);
 }
 std::string encode_native_analysis(const NativeAnalysisRequest &request){
-    validate_analysis_purpose(request);std::ostringstream out;out<<"CSPARK_NATIVE_ANALYSIS 1 "<<std::quoted(encode_native_composition(request.query));auto result=out.str();require(result.size()<=512*1024,"request wire limit");return result;
+    validate_analysis_purpose(request);std::ostringstream out;out<<"LEMO_NATIVE_ANALYSIS 1 "<<std::quoted(encode_native_composition(request.query));auto result=out.str();require(result.size()<=512*1024,"request wire limit");return result;
 }
 NativeAnalysisRequest decode_native_analysis(const std::string &wire){
-    Reader reader(wire);reader.tag("CSPARK_NATIVE_ANALYSIS");require(reader.number(1)==1,"unsupported request version");auto payload=reader.quoted(512*1024);wire_text::finish(reader.in);
+    Reader reader(wire);reader.tag("LEMO_NATIVE_ANALYSIS");require(reader.number(1)==1,"unsupported request version");auto payload=reader.quoted(512*1024);wire_text::finish(reader.in);
     NativeAnalysisRequest request{decode_native_composition(payload,true)};validate_analysis_purpose(request);return request;
 }
 void validate_native_analysis_result(const NativeAnalysisResult &result){
@@ -50,13 +50,13 @@ void validate_native_analysis_result(const NativeAnalysisResult &result){
     uint32_t previous=0;for(const auto &type:result.expressions){require(type.id>previous,"observer result IDs must be sorted and unique");previous=type.id;inferred(type);}
 }
 std::string encode_native_analysis_result(const NativeAnalysisResult &result){
-    validate_native_analysis_result(result);std::ostringstream out;out<<"CSPARK_NATIVE_ANALYSIS_RESULT 1\nfields "<<result.fields.size()<<'\n';
+    validate_native_analysis_result(result);std::ostringstream out;out<<"LEMO_NATIVE_ANALYSIS_RESULT 1\nfields "<<result.fields.size()<<'\n';
     for(const auto &field:result.fields){out<<"field "<<std::quoted(field.name)<<' ';write_type(out,field.type);}
     out<<"expressions "<<result.expressions.size()<<'\n';for(const auto &type:result.expressions){out<<"expression ";write_type(out,type);}out<<"end\n";auto wire=out.str();require(wire.size()<=512*1024,"result wire limit");return wire;
 }
 NativeAnalysisResult decode_native_analysis_result(const std::string &wire){
-    require(wire.size()<=512*1024,"result wire limit");Reader reader(wire);reader.tag("CSPARK_NATIVE_ANALYSIS_RESULT");require(reader.number(1)==1,"unsupported result version");reader.tag("fields");auto count=reader.number(10000);NativeAnalysisResult result;
+    require(wire.size()<=512*1024,"result wire limit");Reader reader(wire);reader.tag("LEMO_NATIVE_ANALYSIS_RESULT");require(reader.number(1)==1,"unsupported result version");reader.tag("fields");auto count=reader.number(10000);NativeAnalysisResult result;
     for(uint32_t i=0;i<count;++i){reader.tag("field");auto name=reader.quoted(16384);result.fields.push_back({std::move(name),reader.type()});}
     reader.tag("expressions");count=reader.number(100000);for(uint32_t i=0;i<count;++i){reader.tag("expression");result.expressions.push_back(reader.type());}reader.tag("end");wire_text::finish(reader.in);validate_native_analysis_result(result);return result;
 }
-} // namespace cspark
+} // namespace lemo

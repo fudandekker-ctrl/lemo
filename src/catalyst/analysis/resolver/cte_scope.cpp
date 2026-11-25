@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/cte_scope.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolver/cte_scope.hpp"
+namespace lemo::catalyst {
 void CteScope::register_cte(const std::string &name,Definition definition) const {
     auto access=CurrentAccess::get();fields_.get<2>().push_back(access.member(definition));
     const auto key=IdentifierMap<bool>{}.map_key(name);fields_.get<3>().insert_or_assign(key,access.member(definition));
@@ -38,4 +38,4 @@ std::optional<CteScope::Definition> CteRegistry::resolve_cte_name(const std::str
     }
     return result;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

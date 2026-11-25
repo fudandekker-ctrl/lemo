@@ -1,20 +1,20 @@
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/named_expression.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
 #include <iostream>
 #include "../planning_fixture.hpp"
 namespace {
-namespace c=cspark::catalyst; namespace d=duckdb;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c=lemo::catalyst; namespace d=duckdb;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 // Function metadata only; no callable computation/evaluator is implemented.
 class MetadataFunction final : public c::NativeScalarFunction {
     using ArgumentTypes=std::vector<c::QualifiedNative<c::AnnotatedType>>;
     using Fields=c::PlanningFields<ArgumentTypes,c::QualifiedNative<c::AnnotatedType>,std::string,bool,bool>;
     struct GCArgs { Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<MetadataFunction>;
+    friend struct lemo::catalyst::NodeFactory<MetadataFunction>;
     static GCArgs prepare(Access &,size_t arity,bool deterministic=true,bool nullable=false) {
         ArgumentTypes arguments;arguments.reserve(arity);
         for(size_t i=0;i<arity;++i) arguments.push_back(c::qualify_native(c::AnnotatedType(d::LogicalType::INTEGER)));
@@ -63,4 +63,4 @@ void run(){
     check(!wrong->resolved(),"arity change requires binding again");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](Access &){run();});host.close();std::cout<<"ApplyFunctionExpression contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](Access &){run();});host.close();std::cout<<"ApplyFunctionExpression contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 TypeCheckResult Coalesce::check_input_data_types() const {
     if (this->children().empty()) throw std::invalid_argument("WRONG_NUM_ARGS.WITHOUT_SUGGESTION: coalesce requires > 0 inputs");
     const auto types = input_types_for_merging();
@@ -44,4 +44,4 @@ AnyTreeNode::JsonFields Coalesce::json_fields() const {
     for (size_t i = 0; i < this->children().size(); ++i) { if (i) children += ','; children += this->children()[i]->to_json(); }
     return {{"children", children + ']'}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

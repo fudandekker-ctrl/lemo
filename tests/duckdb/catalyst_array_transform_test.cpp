@@ -1,23 +1,23 @@
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
-#include "cspark/catalyst/analysis/resolve_lambda_variables.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/catalyst/analysis/resolve_lambda_variables.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 #include "../planning_fixture.hpp"
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("expected lambda compilation rejection"); }
 auto variable(const char *name) { return planning_node<UnresolvedNamedLambdaVariable>(std::vector<std::string>{name}); }
@@ -31,7 +31,7 @@ d::Value list(d::vector<d::Value> values) { return d::Value::LIST(d::LogicalType
 class Resolution final : public RuleExecutor<LogicalPlan> {
     using Fields=PlanningFields<StoredBatches>;
     struct GCArgs { Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<Resolution>;
+    friend struct lemo::catalyst::NodeFactory<Resolution>;
     static GCArgs prepare(Access &access) {
         Batch batch{"LambdaFixture",fixed_point(10,true),{planning_node<ResolveLambdaVariables>()}};
         StoredBatches batches;batches.push_back(batch.store(access));
@@ -43,7 +43,7 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { RuleExecutor::Trace(visitor);fields_.Trace(visitor); }
 protected:
     std::vector<Batch> batches() const override {
-        auto access=cspark::execution::CurrentAccess::get();
+        auto access=lemo::execution::CurrentAccess::get();
         std::vector<Batch> result;
         for(const auto &batch:fields_.get<0>()) result.push_back(Batch::load(access,batch));
         return result;
@@ -74,7 +74,7 @@ void run() {
     auto fallback = planning_node<AttributeReference>("x", d::LogicalType::INTEGER);
     auto nested = planning_node<AttributeReference>("nested", nested_type);
     LogicalPlan::Attributes attrs{values, fallback, nested};
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq(attrs));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq(attrs));
     d::DataChunk input; input.Initialize(d::Allocator::DefaultAllocator(), {list_type, d::LogicalType::INTEGER, nested_type}); input.SetChildCardinality(3);
     input.data[0].SetValue(0, list({d::Value(1), d::Value(d::LogicalType::INTEGER), d::Value(3)}));
     input.data[0].SetValue(1, d::Value(list_type)); input.data[0].SetValue(2, list({}));
@@ -102,26 +102,26 @@ void run() {
     equal(execute(connection, *selected, input)[0], input.data[0].GetValue(0), "array item inside lambda uses current physical capture layout");
     auto repeated = compile(planning_node<ArrayTransform>(values, lambda(coalesce(fallback, fallback), {"x"})));
     equal(execute(connection, *repeated, input)[0], list({d::Value(10), d::Value(10), d::Value(10)}), "repeated capture deduplicates by identity");
-    auto snapshot = cspark::snapshot_native_expression(connection, *deep);
+    auto snapshot = lemo::snapshot_native_expression(connection, *deep);
     d::DuckDB recovered_database(nullptr); d::Connection recovered(recovered_database);
-    auto restored = cspark::restore_native_expression(recovered, snapshot);
+    auto restored = lemo::restore_native_expression(recovered, snapshot);
     equal(execute(recovered, *restored, input)[0], execute(connection, *deep, input)[0], "compiled nested scope restores into independent engine");
     auto detached_snapshot = [&] {
         d::DuckDB producer_database(nullptr); d::Connection producer(producer_database);
-        cspark::CatalystExpressionCompiler producer_compiler(producer, AttributeSeq(attrs));
+        lemo::CatalystExpressionCompiler producer_compiler(producer, AttributeSeq(attrs));
         auto inner = planning_node<ArrayTransform>(variable("x"), lambda(coalesce(variable("y"), fallback), {"y"}));
         auto description = resolve(planning_node<ArrayTransform>(nested, lambda(inner, {"x"})), attrs);
         auto native = producer_compiler.compile(description);
-        return cspark::snapshot_native_expression(producer, *native);
+        return lemo::snapshot_native_expression(producer, *native);
     }();
-    auto detached = cspark::restore_native_expression(connection, detached_snapshot);
+    auto detached = lemo::restore_native_expression(connection, detached_snapshot);
     equal(execute(connection, *detached, input)[0], execute(connection, *deep, input)[0], "producer engine and binding objects may be destroyed before recovery");
     auto setting = recovered.Query("SET dialect_compatibility_mode='spark'"); check(!setting->HasError(), "fixture sets consuming connection dialect");
-    cspark::CatalystExpressionCompiler spark_compiler(recovered, AttributeSeq(attrs));
+    lemo::CatalystExpressionCompiler spark_compiler(recovered, AttributeSeq(attrs));
     auto description = resolve(planning_node<ArrayTransform>(values, lambda(variable("i"), {"x", "i"})), attrs);
     auto spark_index = spark_compiler.compile(description);
     equal(execute(recovered, *spark_index, input)[0], expected_indexes, "source index remains zero based under SPARK native dialect");
-    rejects([&] { cspark::restore_native_expression(recovered, snapshot); });
+    rejects([&] { lemo::restore_native_expression(recovered, snapshot); });
     auto dangling = planning_node<NamedLambdaVariable>("dangling", d::LogicalType::INTEGER, true);
     rejects([&] { compiler.compile(dangling); });
     auto foreign_id = dangling->expr_id(); foreign_id.process_id[0] ^= 1;
@@ -152,4 +152,4 @@ void run() {
     equal(execute(connection, *compiler.compile(description), input)[1], selected_indexes[1], "compiler remains reusable after lexical failure");
 }
 }
-int main() { try { cspark::execution::PlanningHeapHost host;host.invoke([](Access &) { run(); });host.close(); std::cout << "Catalyst ArrayTransform native compilation contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
+int main() { try { lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { run(); });host.close(); std::cout << "Catalyst ArrayTransform native compilation contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }

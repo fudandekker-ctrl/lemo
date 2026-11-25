@@ -1,6 +1,6 @@
 #include <cstdlib>
 #include <unistd.h>
-#include "cspark/task_backend/native_iterator.hpp"
+#include "lemo/task_backend/native_iterator.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/client_context_state.hpp>
 #include <duckdb/parser/parser.hpp>
@@ -12,13 +12,13 @@
 namespace {
 namespace d=duckdb;
 namespace fs=std::filesystem;
-using Native=cspark::task_backend::NativeTaskIterator;
+using Native=lemo::task_backend::NativeTaskIterator;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
-class Context final : public cspark::TaskContextImpl {
+class Context final : public lemo::TaskContextImpl {
 public:
     Context() : TaskContextImpl(3,1,2,9001,0,4,{},std::make_shared<LocalProperties>(),{},{},1) {}
-    std::vector<std::shared_ptr<cspark::metrics::source::Source>> get_metrics_sources(const std::string &) const override { throw std::logic_error("not connected in lifecycle fixture"); }
-    void register_accumulator(std::shared_ptr<cspark::util::AccumulatorV2Node>) override { throw std::logic_error("not connected in lifecycle fixture"); }
+    std::vector<std::shared_ptr<lemo::metrics::source::Source>> get_metrics_sources(const std::string &) const override { throw std::logic_error("not connected in lifecycle fixture"); }
+    void register_accumulator(std::shared_ptr<lemo::util::AccumulatorV2Node>) override { throw std::logic_error("not connected in lifecycle fixture"); }
 };
 struct Directory {
     fs::path path;
@@ -37,19 +37,19 @@ d::unique_ptr<d::LogicalOperator> bind(d::Connection &connection,const std::stri
     return root;
 }
 const std::string rows="SELECT i::BIGINT AS k, CASE WHEN i%7=0 THEN NULL ELSE repeat('r',1024)||i::VARCHAR END AS v FROM range(9000)t(i) ORDER BY i";
-cspark::DuckDBPlan plan(const std::string &sql=rows) { return {[sql](d::Connection &connection) { return bind(connection,sql); }}; }
-std::shared_ptr<cspark::DuckDBExecutor> engine(const Directory &directory,const std::string &name) {
-    return std::make_shared<cspark::DuckDBExecutor>((directory.path/name).string());
+lemo::DuckDBPlan plan(const std::string &sql=rows) { return {[sql](d::Connection &connection) { return bind(connection,sql); }}; }
+std::shared_ptr<lemo::DuckDBExecutor> engine(const Directory &directory,const std::string &name) {
+    return std::make_shared<lemo::DuckDBExecutor>((directory.path/name).string());
 }
 template<class F> void closed(F action) {
     bool rejected=false;try { action(); } catch (const std::logic_error &error) { rejected=std::string(error.what()).find("closed before EOF")!=std::string::npos; }
     check(rejected,"early close must not masquerade as EOF");
 }
 void drain(const Directory &directory) {
-    auto executor=engine(directory,"drain");std::weak_ptr<cspark::DuckDBExecutor> weak_engine=executor;
+    auto executor=engine(directory,"drain");std::weak_ptr<lemo::DuckDBExecutor> weak_engine=executor;
     auto context=std::make_shared<Context>();std::weak_ptr<Context> weak_context=context;
     auto native=Native::open(executor,plan(),context);
-    std::shared_ptr<cspark::Iterator<d::DataChunk>> iterator=native;
+    std::shared_ptr<lemo::Iterator<d::DataChunk>> iterator=native;
     std::shared_ptr<d::DataChunk> retained;
     int64_t index=0;
     while (iterator->has_next()) {
@@ -86,18 +86,18 @@ void termination(const Directory &directory) {
 }
 void resource_creation(const Directory &directory) {
     auto executor=engine(directory,"creation");auto context=std::make_shared<Context>();int binds=0;
-    cspark::DuckDBPlan input{[&](d::Connection &connection) { ++binds;return bind(connection,rows); }};
+    lemo::DuckDBPlan input{[&](d::Connection &connection) { ++binds;return bind(connection,rows); }};
     context->pending_interrupt({},"cancel before creation");
     std::exception_ptr killed;
-    try { Native::open(executor,input,context); } catch (const cspark::TaskKilledException &) { killed=std::current_exception(); }
+    try { Native::open(executor,input,context); } catch (const lemo::TaskKilledException &) { killed=std::current_exception(); }
     check(killed && binds==0,"pending interruption refuses before opening native resources");context->mark_task_failed(killed);context->mark_task_completed(killed);
     context=std::make_shared<Context>();killed={};
-    cspark::DuckDBPlan racing{[&](d::Connection &connection) {
+    lemo::DuckDBPlan racing{[&](d::Connection &connection) {
         check(!context->interruptible(),"native resource initialization is uninterruptible");
         context->pending_interrupt([executor] { executor->request_cancel(); },"cancel during creation");
         ++binds;return bind(connection,rows);
     }};
-    try { Native::open(executor,racing,context); } catch (const cspark::TaskKilledException &) { killed=std::current_exception(); }
+    try { Native::open(executor,racing,context); } catch (const lemo::TaskKilledException &) { killed=std::current_exception(); }
     bool busy=false;try { executor->query("SELECT 42"); } catch (const std::logic_error &) { busy=true; }
     check(killed && busy && binds==1 && context->interruptible(),"pending kill runs after resource creation and listener registration");
     context->mark_task_failed(killed);context->mark_task_completed(killed);
@@ -110,22 +110,22 @@ void interruption(const Directory &directory) {
     auto executor=engine(directory,"interruption");auto context=std::make_shared<Context>();
     auto native=Native::open(executor,plan(),context);check(native->has_next(),"prepared batch before task interruption");
     context->mark_interrupted("Task cancelled");std::exception_ptr killed;
-    try { native->has_next(); } catch (const cspark::TaskKilledException &) { killed=std::current_exception(); }
+    try { native->has_next(); } catch (const lemo::TaskKilledException &) { killed=std::current_exception(); }
     check(bool(killed),"Task interruption checked even with a prepared batch");context->mark_task_failed(killed);context->mark_task_completed(killed);
     check(executor->query("SELECT 42").rows==1,"interrupted Task closes unread native execution at completion");
     context=std::make_shared<Context>();native=Native::open(executor,plan(),context);native->next();executor->request_cancel();
     std::exception_ptr failure,repeated;
-    try { native->has_next(); } catch (const cspark::Cancelled &) { failure=std::current_exception(); }
-    try { native->next(); } catch (const cspark::Cancelled &) { repeated=std::current_exception(); }
+    try { native->has_next(); } catch (const lemo::Cancelled &) { failure=std::current_exception(); }
+    try { native->next(); } catch (const lemo::Cancelled &) { repeated=std::current_exception(); }
     check(failure && repeated==failure,"native fetch failure remains the original exception, never EOF or restart");context->mark_task_failed(failure);context->mark_task_completed(failure);
     check(executor->query("SELECT 42").rows==1,"native cancellation releases engine");
     context=std::make_shared<Context>();int binds=0;
-    cspark::DuckDBPlan during_creation{[&](d::Connection &connection) {
+    lemo::DuckDBPlan during_creation{[&](d::Connection &connection) {
         check(!context->interruptible(),"native resource creation is protected until callback registration");++binds;
         context->pending_interrupt([executor] { executor->request_cancel(); },"cancelled during native resource creation");
         return bind(connection,rows);
     }};
-    killed={};try { Native::open(executor,during_creation,context); } catch (const cspark::TaskKilledException &) { killed=std::current_exception(); }
+    killed={};try { Native::open(executor,during_creation,context); } catch (const lemo::TaskKilledException &) { killed=std::current_exception(); }
     check(killed && binds==1 && context->interruptible(),"pending interruption delivered only after resource creation completes");
     context->mark_task_failed(killed);context->mark_task_completed(killed);
     check(executor->query("SELECT 42").rows==1,"cancelled factory still registered its native resource for cleanup");
@@ -137,16 +137,16 @@ public:
 };
 void close_error(const Directory &directory) {
     auto executor=engine(directory,"close-error");auto context=std::make_shared<Context>();d::shared_ptr<EndFailure> hook;
-    cspark::DuckDBPlan with_hook{[&](d::Connection &connection) {
+    lemo::DuckDBPlan with_hook{[&](d::Connection &connection) {
         hook=connection.context->registered_state->GetOrCreate<EndFailure>("native-iterator-close");return bind(connection,rows);
     }};
     auto native=Native::open(executor,with_hook,context);native->next();hook->armed=true;
     const auto original=std::make_exception_ptr(std::runtime_error("Task body error"));context->mark_task_failed(original);
     bool retained=false;
-    try { context->mark_task_completed(original); } catch (const cspark::util::TaskCompletionListenerException &error) {
+    try { context->mark_task_completed(original); } catch (const lemo::util::TaskCompletionListenerException &error) {
         retained=error.previous_error()==original && error.listener_errors().size()==1;
-        try { std::rethrow_exception(error.listener_errors()[0].error); } catch (const cspark::DuckDBQueryError &close) {
-            retained=retained && close.phase()==cspark::DuckDBQueryPhase::Execute && std::string(close.what())=="native iterator close error";
+        try { std::rethrow_exception(error.listener_errors()[0].error); } catch (const lemo::DuckDBQueryError &close) {
+            retained=retained && close.phase()==lemo::DuckDBQueryPhase::Execute && std::string(close.what())=="native iterator close error";
         }
     }
     check(retained && executor->query("SELECT 42").rows==1,"Task cleanup reports native close error while retaining original Task failure");
@@ -154,9 +154,9 @@ void close_error(const Directory &directory) {
     context=std::make_shared<Context>();native=Native::open(executor,with_hook,context);
     check(native->has_next(),"abandoned iterator opens native execution");hook->armed=true;native.reset();
     retained=false;
-    try { context->mark_task_completed(); } catch (const cspark::util::TaskCompletionListenerException &error) {
+    try { context->mark_task_completed(); } catch (const lemo::util::TaskCompletionListenerException &error) {
         retained=!error.previous_error() && error.listener_errors().size()==1;
-        try { std::rethrow_exception(error.listener_errors()[0].error); } catch (const cspark::DuckDBQueryError &close) {
+        try { std::rethrow_exception(error.listener_errors()[0].error); } catch (const lemo::DuckDBQueryError &close) {
             retained=retained && std::string(close.what())=="native iterator close error";
         }
     }

@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/compute_current_time.hpp"
-#include "cspark/catalyst/expressions/current_time.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/optimizer/compute_current_time.hpp"
+#include "lemo/catalyst/expressions/current_time.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <unordered_map>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 LogicalPlan::Ptr ComputeCurrentTime::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null current time plan");
     const auto snapshot=provider()->capture();
@@ -50,4 +50,4 @@ LogicalPlan::Ptr ComputeCurrentTime::apply(const Ptr &plan) const {
                 });
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

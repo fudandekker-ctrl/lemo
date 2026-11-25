@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/hints.hpp"
+#include "lemo/catalyst/plans/logical/hints.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 std::string JoinStrategyHint::display_name() const {
     switch (kind_) {
     case Kind::Broadcast: return "broadcast";
@@ -61,4 +61,4 @@ std::string JoinHint::to_string() const {
     return result;
 }
 const JoinHint JoinHint::NONE{};
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

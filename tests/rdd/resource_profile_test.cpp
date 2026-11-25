@@ -1,19 +1,19 @@
 #include "context_fixture.hpp"
-#include "cspark/rdd/resource_profile_manager.hpp"
-#include "cspark/rdd/rdd.hpp"
-#include "cspark/rdd/task_resource_requests.hpp"
-#include "cspark/rdd/resource_utils.hpp"
-#include "cspark/rdd/utils.hpp"
-#include "cspark/rdd/shuffle_services.hpp"
-#include "cspark/configuration/internal_config.hpp"
-#include "cspark/configuration/python_config.hpp"
+#include "lemo/rdd/resource_profile_manager.hpp"
+#include "lemo/rdd/rdd.hpp"
+#include "lemo/rdd/task_resource_requests.hpp"
+#include "lemo/rdd/resource_utils.hpp"
+#include "lemo/rdd/utils.hpp"
+#include "lemo/rdd/shuffle_services.hpp"
+#include "lemo/configuration/internal_config.hpp"
+#include "lemo/configuration/python_config.hpp"
 #include <cstdlib>
-#include "cspark/configuration/java_number_parsing.hpp"
-#include "cspark/configuration/spark_exception.hpp"
+#include "lemo/configuration/java_number_parsing.hpp"
+#include "lemo/configuration/spark_exception.hpp"
 #include <cfenv>
 #include <cstring>
 #include <vector>
-#include "cspark/rdd/executor_resource_requests.hpp"
+#include "lemo/rdd/executor_resource_requests.hpp"
 #include <atomic>
 #include <cmath>
 #include <functional>
@@ -23,7 +23,7 @@
 #include <thread>
 #include <vector>
 namespace {
-namespace res = cspark::resource;
+namespace res = lemo::resource;
 using Profile = res::ResourceProfile;
 using Executor = res::ExecutorResourceRequest;
 using Task = res::TaskResourceRequest;
@@ -43,31 +43,31 @@ class DerivedTask : public Task { public: using Task::Task; };
 Profile::TaskRequests tasks(double amount) {
     return {{"gpu", std::make_shared<Task>("gpu", amount)}};
 }
-class ResourceEnv : public cspark::SparkEnv {
+class ResourceEnv : public lemo::SparkEnv {
 public:
-    std::shared_ptr<cspark::SparkConf> configuration;
-    const cspark::SparkConf &conf() const override {
-        if (!configuration) return cspark::SparkEnv::conf();
+    std::shared_ptr<lemo::SparkConf> configuration;
+    const lemo::SparkConf &conf() const override {
+        if (!configuration) return lemo::SparkEnv::conf();
         return *configuration;
     }
-    std::shared_ptr<cspark::serializer::Serializer> serializer() const override { throw std::logic_error("unused serializer"); }
-    std::shared_ptr<cspark::shuffle::ShuffleManager> shuffle_manager() const override { throw std::logic_error("unused shuffle"); }
-    std::shared_ptr<cspark::shuffle::ShuffleWriteProcessor> new_shuffle_write_processor() const override { throw std::logic_error("unused writer"); }
+    std::shared_ptr<lemo::serializer::Serializer> serializer() const override { throw std::logic_error("unused serializer"); }
+    std::shared_ptr<lemo::shuffle::ShuffleManager> shuffle_manager() const override { throw std::logic_error("unused shuffle"); }
+    std::shared_ptr<lemo::shuffle::ShuffleWriteProcessor> new_shuffle_write_processor() const override { throw std::logic_error("unused writer"); }
 };
 void resource_slots() {
     using U = res::ResourceUtils;
-    cspark::SparkConf conf(false);conf.set_master("yarn").set("spark.executor.cores", "1");
+    lemo::SparkConf conf(false);conf.set_master("yarn").set("spark.executor.cores", "1");
     Profile cpu({{"gpu", std::make_shared<Executor>("gpu", 2)}}, tasks(1));
     check(cpu.limiting_resource(conf) == "cpus" && cpu.max_tasks_per_executor(conf) == 1 && cpu.is_cores_limit_known(), "source CPU limit and fallback");
     check(cpu.get_num_slots_per_address("cores", conf) == 1 && cpu.get_num_slots_per_address("gpu", conf) == 1, "source slots use cores key, not cpus");
     rejects([&] { cpu.get_num_slots_per_address("cpus", conf); }, "doesn't exist");
-    cspark::SparkConf standalone(false);standalone.set_master("spark://testing");
+    lemo::SparkConf standalone(false);standalone.set_master("spark://testing");
     Profile custom({{"cores", std::make_shared<Executor>("cores", 4)}, {"gpu", std::make_shared<Executor>("gpu", 2)}}, tasks(1));
     check(custom.limiting_resource(standalone) == "gpu" && custom.max_tasks_per_executor(standalone) == 2 && !custom.is_cores_limit_known(),
         "profile cores alone do not enable source core check");
     standalone.set("spark.executor.cores", "1");
     check(custom.max_tasks_per_executor(standalone) == 2 && !custom.is_cores_limit_known(), "first calculation cached across configuration changes");
-    Profile empty({}, {});cspark::SparkConf no_cores(false);no_cores.set_master("spark://testing");
+    Profile empty({}, {});lemo::SparkConf no_cores(false);no_cores.set_master("spark://testing");
     check(empty.limiting_resource(no_cores).empty() && empty.max_tasks_per_executor(no_cores) == 1 && !empty.is_cores_limit_known(), "unknown no-resource source default");
     Profile bad_cpu({}, {{"cpus", std::make_shared<Task>("cpus", 0)}});
     rejects([&] { bad_cpu.max_tasks_per_executor(conf); }, "CPUs per task");
@@ -86,7 +86,7 @@ void resource_slots() {
     check(fractional.max_tasks_per_executor(no_cores) == 6 && fractional.get_num_slots_per_address("gpu", no_cores) == 2, "fractional address sharing");
     Profile wrapped({{"gpu", std::make_shared<Executor>("gpu", int64_t(1) << 62)}}, tasks(0.25));
     check(wrapped.max_tasks_per_executor(no_cores) == 0, "source long multiply wraps before narrowing rather than saturating or clamping");
-    cspark::SparkConf warning(false);warning.set_master("yarn").set("spark.executor.cores", "4").set("spark.resources.warnings.testing", "true");
+    lemo::SparkConf warning(false);warning.set_master("yarn").set("spark.executor.cores", "4").set("spark.resources.warnings.testing", "true");
     Profile gpu_limit({{"cores", std::make_shared<Executor>("cores", 4)}, {"gpu", std::make_shared<Executor>("gpu", 1)}}, tasks(1));
     rejects([&] { gpu_limit.max_tasks_per_executor(warning); }, "resource gpu limiting the number of runnable tasks per executor to: 1");
     check(gpu_limit.max_tasks_per_executor(warning) == 1 && gpu_limit.limiting_resource(warning) == "gpu" &&
@@ -96,26 +96,26 @@ void resource_slots() {
         {{"cpus", std::make_shared<Task>("cpus", 2)}, {"gpu", std::make_shared<Task>("gpu", 0.1)}});
     rejects([&] { U::warn_on_wasted_resources(cpu_limit, warning); }, "task = 0.1/10, runnable tasks = 10");
     check(cpu_limit.max_tasks_per_executor(warning) == 5 && cpu_limit.limiting_resource(warning) == "cpus", "source warning recursion terminates through published cache");
-    cspark::SparkConf explicit_conf(false);explicit_conf.set_master("spark://testing").set("spark.resources.warnings.testing", "true");
+    lemo::SparkConf explicit_conf(false);explicit_conf.set_master("spark://testing").set("spark.resources.warnings.testing", "true");
     Profile explicit_profile({{"gpu", std::make_shared<Executor>("gpu", 2)}}, tasks(1));
     rejects([&] { U::warn_on_wasted_resources(explicit_profile, explicit_conf, 1); }, "resource cpus limiting the number of runnable tasks per executor to: 1");
     check(explicit_profile.max_tasks_per_executor(explicit_conf) == 2 && !explicit_profile.is_cores_limit_known(), "explicit warning cores update only local limit, not profile cache");
-    cspark::SparkConf dynamic(false);
-    check(!cspark::util::Utils::is_dynamic_allocation_enabled(dynamic), "dynamic disabled default");
+    lemo::SparkConf dynamic(false);
+    check(!lemo::util::Utils::is_dynamic_allocation_enabled(dynamic), "dynamic disabled default");
     dynamic.set("spark.dynamicAllocation.enabled", "true").set_master("yarn");
-    check(cspark::util::Utils::is_dynamic_allocation_enabled(dynamic), "source dynamic nonlocal enabled");
-    dynamic.set_master("local[2]");check(!cspark::util::Utils::is_dynamic_allocation_enabled(dynamic), "local mode disables dynamic");
-    dynamic.set("spark.dynamicAllocation.testing", "true");check(cspark::util::Utils::is_dynamic_allocation_enabled(dynamic), "source local testing override");
+    check(lemo::util::Utils::is_dynamic_allocation_enabled(dynamic), "source dynamic nonlocal enabled");
+    dynamic.set_master("local[2]");check(!lemo::util::Utils::is_dynamic_allocation_enabled(dynamic), "local mode disables dynamic");
+    dynamic.set("spark.dynamicAllocation.testing", "true");check(lemo::util::Utils::is_dynamic_allocation_enabled(dynamic), "source local testing override");
     dynamic.set_master("local-cluster[2,1,1024]").set("spark.dynamicAllocation.testing", "bad");
-    check(cspark::util::Utils::is_dynamic_allocation_enabled(dynamic), "local-cluster is nonlocal and testing flag is lazy");
-    auto old_env = cspark::SparkEnv::get();
-    struct Restore { std::shared_ptr<cspark::SparkEnv> previous;~Restore() { cspark::SparkEnv::set(previous);Profile::clear_default_profile(); } } restore{old_env};
-    cspark::SparkEnv::set({});
+    check(lemo::util::Utils::is_dynamic_allocation_enabled(dynamic), "local-cluster is nonlocal and testing flag is lazy");
+    auto old_env = lemo::SparkEnv::get();
+    struct Restore { std::shared_ptr<lemo::SparkEnv> previous;~Restore() { lemo::SparkEnv::set(previous);Profile::clear_default_profile(); } } restore{old_env};
+    lemo::SparkEnv::set({});
     res::TaskResourceProfile task_profile(tasks(0.7));
     check(task_profile.get_custom_executor_resources().empty(), "real null-env source branch");
-    auto env = std::make_shared<ResourceEnv>();cspark::SparkEnv::set(env);
+    auto env = std::make_shared<ResourceEnv>();lemo::SparkEnv::set(env);
     rejects([&] { task_profile.get_custom_executor_resources(); }, "configuration is not connected");
-    env->configuration = std::make_shared<cspark::SparkConf>(false);
+    env->configuration = std::make_shared<lemo::SparkConf>(false);
     auto &environment_conf = *env->configuration;
     environment_conf.set_master("spark://testing").set("spark.executor.cores", "2").set("spark.executor.resource.gpu.amount", "2");
     Profile::clear_default_profile();
@@ -136,13 +136,13 @@ void resource_slots() {
     });
     for (auto &thread : readers) thread.join();
 }
-class ObservingConf : public cspark::SparkConf {
+class ObservingConf : public lemo::SparkConf {
 public:
-    ObservingConf() : cspark::SparkConf(false) {}
+    ObservingConf() : lemo::SparkConf(false) {}
     std::function<void()> observe;
     std::optional<std::string> get_option(const std::string &key) const override {
         if (key == "spark.master" && observe) observe();
-        return cspark::SparkConf::get_option(key);
+        return lemo::SparkConf::get_option(key);
     }
 };
 class ScopedEnvironment {
@@ -159,12 +159,12 @@ private:
     std::optional<std::string> old_;
 };
 void default_profiles() {
-    namespace c = cspark::internal::config;
-    using cspark::util::Utils;
+    namespace c = lemo::internal::config;
+    using lemo::util::Utils;
     ScopedEnvironment executor_env("SPARK_EXECUTOR_MEMORY", nullptr), legacy_env("SPARK_MEM", nullptr);
     struct Clear { ~Clear() { Profile::clear_default_profile(); } } clear;
     Profile::clear_default_profile();
-    cspark::SparkConf conf(false);
+    lemo::SparkConf conf(false);
     auto initial = Profile::get_or_create_default_profile(conf);
     check(initial->id() == 0 && initial->executor_resources.size() == 3 && initial->task_resources.size() == 1 &&
         initial->get_executor_cores() == 1 && initial->get_executor_memory() == 1024 && initial->get_task_cpus() == 1 &&
@@ -187,7 +187,7 @@ void default_profiles() {
     check(summary->cores == 4 && summary->memory_off_heap_mib == 3 && summary->memory_overhead_mib == 1024 &&
         summary->pyspark_memory_mib == 2048 && summary->custom_resources.at("gpu") == application->executor_resources.at("gpu"),
         "summary retains source amounts and same custom request objects");
-    cspark::SparkConf standalone(false);standalone.set_master("spark://cluster");
+    lemo::SparkConf standalone(false);standalone.set_master("spark://cluster");
     auto sparse = Profile::re_init_default_profile(standalone);
     check(!sparse->get_executor_cores() && sparse->get_executor_memory() == 1024 &&
         !Profile::get_default_profile_executor_resources(standalone)->cores, "standalone has no invented executor cores");
@@ -200,16 +200,16 @@ void default_profiles() {
     check(typed->get_executor_cores() == 2 && typed->get_executor_memory() == 3145728, "ordinary master uses typed trim and MiB units");
     {
         ScopedEnvironment old("SPARK_MEM", "5g");
-        check(cspark::SparkContext::executor_memory_in_mb(cspark::SparkConf(false)) == 5120, "legacy environment memory fallback");
+        check(lemo::SparkContext::executor_memory_in_mb(lemo::SparkConf(false)) == 5120, "legacy environment memory fallback");
         ScopedEnvironment current("SPARK_EXECUTOR_MEMORY", "2g");
-        check(cspark::SparkContext::executor_memory_in_mb(cspark::SparkConf(false)) == 2048, "current environment wins over legacy");
-        cspark::SparkConf explicit_value(false);explicit_value.set("spark.executor.memory", "3g");
-        check(cspark::SparkContext::executor_memory_in_mb(explicit_value) == 3072, "raw explicit memory wins over both environment sources");
+        check(lemo::SparkContext::executor_memory_in_mb(lemo::SparkConf(false)) == 2048, "current environment wins over legacy");
+        lemo::SparkConf explicit_value(false);explicit_value.set("spark.executor.memory", "3g");
+        check(lemo::SparkContext::executor_memory_in_mb(explicit_value) == 3072, "raw explicit memory wins over both environment sources");
     }
     check(Utils::memory_string_to_mb("1") == 0 && Utils::memory_string_to_mb("1048575") == 0 &&
         Utils::memory_string_to_mb("3145728") == 3 && Utils::memory_string_to_mb("5000k") == 4 &&
         Utils::memory_string_to_mb("2g") == 2048, "source Utils memory unit/truncation assertions");
-    cspark::SparkConf offheap(false);
+    lemo::SparkConf offheap(false);
     check(Utils::executor_off_heap_memory_size_as_mb(offheap) == 0, "disabled offheap default");
     offheap.set("spark.unsafe.offHeap", "true");
     rejects([&] { Utils::executor_off_heap_memory_size_as_mb(offheap); }, "must be > 0");
@@ -250,17 +250,17 @@ void default_profiles() {
     auto recreated = Profile::get_or_create_default_profile(failures);
     Profile after_clear({}, {});
     check(recreated->id() == 0 && after_clear.id() == before_clear.id() + 2, "clear does not rewind allocator and new default consumes then overrides one ID");
-    cspark::SparkConf lazy(false);lazy.set("spark.task.cpus", "bad");
+    lemo::SparkConf lazy(false);lazy.set("spark.task.cpus", "bad");
     check(Profile::get_task_cpus_or_default_for_profile(*recreated, lazy) == 1, "present profile cpus avoids fallback evaluation");
     Profile without_cpus({}, {});
     rejects([&] { Profile::get_task_cpus_or_default_for_profile(without_cpus, lazy); }, "should be int");
-    cspark::SparkConf collisions(false);collisions.set("spark.executor.resource.cores.amount", "7");
+    lemo::SparkConf collisions(false);collisions.set("spark.executor.resource.cores.amount", "7");
     auto collided = Profile::re_init_default_profile(collisions);
     auto collision_summary = Profile::get_default_profile_executor_resources(collisions);
     check(collided->get_executor_cores() == 7 && collision_summary->cores == 1 && collision_summary->custom_resources.count("cores"),
         "custom configured key replacement does not rewrite prior summary builtin amount");
     Profile::clear_default_profile();
-    cspark::SparkConf concurrent_conf(false);
+    lemo::SparkConf concurrent_conf(false);
     std::vector<Profile::Ptr> defaults(16);
     std::vector<std::thread> threads;
     for (size_t i = 0; i < defaults.size(); ++i) threads.emplace_back([&defaults, &concurrent_conf, i] {
@@ -272,7 +272,7 @@ void default_profiles() {
 void resource_configuration() {
     using res::ResourceID;
     using res::ResourceUtils;
-    using P = cspark::internal::config::JavaNumberParsing;
+    using P = lemo::internal::config::JavaNumberParsing;
     auto id = std::make_shared<ResourceID>("spark.executor", "gpu");
     ResourceID same_id("spark.executor", "gpu"), other_id("spark.task", "gpu");
     check(id->equals(same_id) && id->hash_code() == same_id.hash_code() && !id->equals(other_id), "resource identity includes component and name");
@@ -280,7 +280,7 @@ void resource_configuration() {
         id->discovery_script_conf() == "spark.executor.resource.gpu.discoveryScript" && id->vendor_conf() == "spark.executor.resource.gpu.vendor",
         "resource ID derives exact source configuration keys");
     ResourceID equal("spark.executor", "gpu");check(id->equals(equal) && id->hash_code() == equal.hash_code(), "resource ID field identity");
-    cspark::SparkConf conf(false);
+    lemo::SparkConf conf(false);
     conf.set(id->amount_conf(), "2");
     auto request = ResourceUtils::parse_resource_request(conf, id);
     check(request->id == id && request->amount == 2 && !request->vendor && !request->discovery_script, "original source ID and absent optionals retained");
@@ -315,12 +315,12 @@ void resource_configuration() {
         "requirement double narrowing saturates while raw request enforces Int32 parsing");
     conf.remove(id->amount_conf());
     try { ResourceUtils::parse_all_resource_requests(conf, "spark.executor");throw std::logic_error("expected missing amount"); }
-    catch (const cspark::SparkException &error) { check(std::string(error.what()) == "You must specify an amount for gpu", "missing amount has original mechanism error category"); }
-    cspark::SparkConf malformed(false);malformed.set("spark.executor.resource.orphan", "0");
+    catch (const lemo::SparkException &error) { check(std::string(error.what()) == "You must specify an amount for gpu", "missing amount has original mechanism error category"); }
+    lemo::SparkConf malformed(false);malformed.set("spark.executor.resource.orphan", "0");
     rejects([&] { ResourceUtils::parse_all_resource_requests(malformed, "spark.executor"); }, "amount config for resource: orphan");
-    cspark::SparkConf empty_name(false);empty_name.set("spark.executor.resource..amount", "1");
+    lemo::SparkConf empty_name(false);empty_name.set("spark.executor.resource..amount", "1");
     check(ResourceUtils::parse_all_resource_requests(empty_name, "spark.executor")[0]->id->resource_name.empty(), "source does not add empty-name policy here");
-    cspark::SparkConf task_conf(false);res::TaskResourceRequests tasks;
+    lemo::SparkConf task_conf(false);res::TaskResourceRequests tasks;
     tasks.cpus(2).resource("before", 1);
     auto before = tasks.requests();
     task_conf.set("spark.task.resource.gpu.amount", "0.25").set("spark.task.resource.fpga.amount", "bad");
@@ -343,11 +343,11 @@ void resource_configuration() {
     }
     task_conf.set("spark.task.resource.gpu.amount", "Infinity");
     rejects([&] { ResourceUtils::parse_resource_requirements(task_conf, "spark.task"); }, "amount Infinity must");
-    cspark::SparkConf exec_conf(false);exec_conf.set("spark.executor.resource.gpu.amount", "1.5");
+    lemo::SparkConf exec_conf(false);exec_conf.set("spark.executor.resource.gpu.amount", "1.5");
     rejects([&] { ResourceUtils::parse_resource_requirements(exec_conf, "spark.executor"); }, "Only tasks support fractional");
     exec_conf.set("spark.executor.resource.gpu.amount", "2147483648");
     check(ResourceUtils::parse_resource_requirements(exec_conf, "spark.executor")[0].amount == INT32_MAX, "Double narrowing saturates where parseAll integer input would reject");
-    cspark::SparkConf upper(false);upper.set("SPARK.TASK.resource.gpu.amount", "0.5");
+    lemo::SparkConf upper(false);upper.set("SPARK.TASK.resource.gpu.amount", "0.5");
     check(ResourceUtils::parse_resource_requirements(upper, "SPARK.TASK")[0].num_parts == 2 && ResourceUtils::parse_resource_requirements(upper, "spark.task").empty(), "prefix matching is case sensitive but task classification ignores case");
     auto wrapped = ResourceUtils::executor_resource_request_to_requirement({std::make_shared<Executor>("gpu", int64_t(1) << 32)});
     check(wrapped[0] == res::ResourceRequirement{"gpu", 0, 1}, "executor Long to Int wraps rather than saturates");
@@ -405,7 +405,7 @@ void request_sets() {
     check(&task.add_request(external) == &task && task.requests().at("fpga") == external,
         "addRequest retains exact object without premature regular profile validation");
     rejects([&] { Profile invalid({}, task.requests()); }, "amount");
-    cspark::resource::TaskResourceProfile task_only(task.requests());
+    lemo::resource::TaskResourceProfile task_only(task.requests());
     check(task_only.task_resources.at("fpga") == external, "task profile consumes full source request domain");
     auto prior_tasks = task.requests();
     rejects([&] { task.add_request({}); }, "null task resource request");
@@ -510,7 +510,7 @@ public:
         if (fail) throw std::runtime_error("manager rejected profile");
     }
 };
-class Context final : public cspark::test::RDDProvenanceContext {
+class Context final : public lemo::test::RDDProvenanceContext {
 public:
     int32_t next = 0;
     mutable size_t manager_reads = 0;
@@ -523,10 +523,10 @@ public:
         return manager;
     }
 };
-class Input final : public cspark::rdd::RDD<int> {
+class Input final : public lemo::rdd::RDD<int> {
 public:
     explicit Input(std::shared_ptr<Context> context) : RDD(std::move(context), {}) {}
-    IteratorPtr compute(const cspark::rdd::Partition &, cspark::TaskContext &) const override {
+    IteratorPtr compute(const lemo::rdd::Partition &, lemo::TaskContext &) const override {
         throw std::logic_error("metadata fixture does not compute");
     }
 protected:
@@ -537,11 +537,11 @@ void rdd_association() {
     auto input = std::make_shared<Input>(context);
     check(!input->get_resource_profile(), "RDD starts without explicit profile");
     auto first = std::make_shared<Profile>(Profile::ExecutorRequests{}, tasks(0.5));
-    std::weak_ptr<cspark::rdd::RDDNode> weak_input = input;
+    std::weak_ptr<lemo::rdd::RDDNode> weak_input = input;
     context->manager->observe = [weak_input](const Profile::Ptr &profile) {
         check(weak_input.lock()->get_resource_profile() == profile, "manager observes original profile already published on RDD");
     };
-    cspark::rdd::RDD<int> &typed = input->with_resources(first);
+    lemo::rdd::RDD<int> &typed = input->with_resources(first);
     check(&typed == input.get() && input->get_resource_profile() == first &&
         context->manager->registrations.back() == first, "fluent source RDD and manager retain original objects");
     auto second = std::make_shared<Profile>(Profile::ExecutorRequests{}, tasks(0.25));

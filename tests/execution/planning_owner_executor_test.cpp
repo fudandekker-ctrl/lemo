@@ -1,4 +1,4 @@
-#include "cspark/execution/planning_owner_executor.hpp"
+#include "lemo/execution/planning_owner_executor.hpp"
 #include <atomic>
 #include <chrono>
 #include <iostream>
@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace {
-using cspark::execution::PlanningOwnerExecutor;
+using lemo::execution::PlanningOwnerExecutor;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -16,10 +16,10 @@ template<class F> void rejects(F action) {
     throw std::runtime_error("expected owner boundary rejection");
 }
 struct GraphLike { int *node; };
-static_assert(!cspark::execution::PlanningOwnerResultTraits<GraphLike>::value);
-static_assert(!cspark::execution::PlanningOwnerResultTraits<int *>::value);
-static_assert(!cspark::execution::PlanningOwnerResultTraits<int &>::value);
-static_assert(!cspark::execution::PlanningOwnerResultTraits<std::shared_ptr<int>>::value);
+static_assert(!lemo::execution::PlanningOwnerResultTraits<GraphLike>::value);
+static_assert(!lemo::execution::PlanningOwnerResultTraits<int *>::value);
+static_assert(!lemo::execution::PlanningOwnerResultTraits<int &>::value);
+static_assert(!lemo::execution::PlanningOwnerResultTraits<std::shared_ptr<int>>::value);
 
 struct CaptureLifetime {
     std::thread::id &destroyed_on;
@@ -39,7 +39,7 @@ struct LifecycleEvidence {
     std::atomic<bool> capture_destroyed{false};
     bool require_capture = false;
 };
-class LifecycleProbe final : public cspark::execution::OwnerLifecycle {
+class LifecycleProbe final : public lemo::execution::OwnerLifecycle {
 public:
     explicit LifecycleProbe(std::shared_ptr<LifecycleEvidence> evidence) : evidence_(std::move(evidence)) {}
     void start() override {

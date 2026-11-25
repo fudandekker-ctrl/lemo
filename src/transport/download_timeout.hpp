@@ -7,7 +7,7 @@
 #include <memory>
 #include <mutex>
 
-namespace cspark::transport_detail {
+namespace lemo::transport_detail {
 // Per-stream progress on gRPC's shared timer engine. No download owns a thread
 // or queues a timer per chunk; only the current alarm is outstanding.
 class DownloadTimeout {
@@ -101,4 +101,4 @@ public:
         if (state_->error) std::rethrow_exception(state_->error);
     }
 };
-} // namespace cspark::transport_detail
+} // namespace lemo::transport_detail

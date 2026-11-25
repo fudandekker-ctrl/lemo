@@ -1,6 +1,6 @@
 # 分布式执行计划与编码格式
 
-本文描述当前执行图与版本兼容；职责见[分布式执行设计](../../design/distributed-execution.md)，查询失败处理见[指南](../../guides/recovery.md)。定义为 [plan.hpp](../../../include/cspark/plan/plan.hpp)，校验为 [plan.cpp](../../../src/plan/plan.cpp)，构造与 lowering 归 `src/master/planning/`。
+本文描述当前执行图与版本兼容；职责见[分布式执行设计](../../design/distributed-execution.md)，查询失败处理见[指南](../../guides/recovery.md)。定义为 [plan.hpp](../../../include/lemo/plan/plan.hpp)，校验为 [plan.cpp](../../../src/plan/plan.cpp)，构造与 lowering 归 `src/master/planning/`。
 
 ## 原生规划与类型化执行图
 
@@ -35,7 +35,7 @@ Gather 表达的完整域要求可以由已有分布满足，保存图不要求�
 
 初始计划身份由不可变快照的 `sha256()` 在内存中按相同 canonical wire 字节惰性计算一次；Coordinator、统计和 AQE 共享该摘要，不落盘后再读回计算，也不为每个引用重复编码。线程安全的摘要缓存不改变计划内容、校验或版本身份。正常查询及开启诊断都不自动生成 `execution.plan`、`plan.txt`，计划诊断由 QueryService 内存观测与 EXPLAIN 返回，可读执行计划仅在 Observe 请求时生成并线程安全缓存；执行与释放不提前渲染。未渲染的诊断共享既有不可变计划引用，首次渲染成功后只缓存最多 32 KiB 文本并释放该诊断持有的计划引用；渲染失败不发布半成品，后续观察可重试。已释放查询最多保留 16 份观测及对应的未渲染计划或缓存文本，逐出时一并释放，渲染在查询注册表锁外完成；只有调用方明确要求导出时才由客户端保存。删除本地计划保存入口，不提供旧落盘兼容模式。
 
-源码参照为 Spark v4.0.1 `TreeNode.scala` 的不可变子树、惰性 `_hashCode` 和未变子树引用复用，并阅读 `TreeNodeSuite.scala` 的 children 替换/clone 断言。这里只采用不可变对象可缓存派生身份的机制；cspark 保留 query 绑定的 canonical wire SHA-256，不使用 Spark 的 MurmurHash 代替协议摘要，也不以摘要相同跳过结构/物化校验。新增自身的摘要一致、跨 query 隔离和并发访问测试；未执行上游测试。
+源码参照为 Spark v4.0.1 `TreeNode.scala` 的不可变子树、惰性 `_hashCode` 和未变子树引用复用，并阅读 `TreeNodeSuite.scala` 的 children 替换/clone 断言。这里只采用不可变对象可缓存派生身份的机制；lemo 保留 query 绑定的 canonical wire SHA-256，不使用 Spark 的 MurmurHash 代替协议摘要，也不以摘要相同跳过结构/物化校验。新增自身的摘要一致、跨 query 隔离和并发访问测试；未执行上游测试。
 
 ## 编码格式与兼容
 
@@ -144,7 +144,7 @@ Cartesian 分区对按左右分区位置的商/余数映射，单 RDD 域和单 
 
 Stage/Exchange摘要优先；随后展示Task样例，全局最多16个、每Stage最多2个，详情总计最多16 KiB、单Task最多2 KiB。每个样例最多8个输入/输出端口、每输入端口4条记录；字段只展示最多256字节编码前缀（另加引号/省略标记），键最多8项，长字段/列表及未展示Task有显式提示。路径与字段使用可打印ASCII及字节转义，避免NUL、换行或被截断的多字节路径破坏PG文本。Task样例不应作为真实并行度；控制台、PG协议/AQE及分布式测试改读`task_count`、`input_summary`和`task_id_envelope`。源Stage由摘要的`source_records`识别，父依赖由`producer_stage_id`识别，不根据尾部样例的相邻位置推断；被截断而缺少计数的控制台Stage显示未知；查询总Task数取头部完整总计，不能累加被省略后的Stage子集，页面明确提示摘要省略。完整结构化计划继续保留在执行图，文本不是执行/恢复协议。
 
-上游固定为Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际读取`TreeNode.treeString`/`generateTreeString`、`StringUtils.PlanStringConcat`与字段截断helper，以及`TreeNodeSuite`的plan长度/零预算、`StringUtilsSuite`的长度计数/字段省略测试。采用字段和总长度预算、预留省略提示、诊断文本截断不改变执行树的机制；cspark按Stage/Exchange/共享读取域汇总，并以UTF-8传输字节及ASCII转义预算适配现有C ABI，不复制JVM对象或配置默认值。未运行上游测试。
+上游固定为Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际读取`TreeNode.treeString`/`generateTreeString`、`StringUtils.PlanStringConcat`与字段截断helper，以及`TreeNodeSuite`的plan长度/零预算、`StringUtilsSuite`的长度计数/字段省略测试。采用字段和总长度预算、预留省略提示、诊断文本截断不改变执行树的机制；lemo按Stage/Exchange/共享读取域汇总，并以UTF-8传输字节及ASCII转义预算适配现有C ABI，不复制JVM对象或配置默认值。未运行上游测试。
 
 2026-11-10 的 [SF1000 Q2 只规划验收](../../design/planning/operators.md#sf1000-q2-task-input-validation) 中，PG 成功返回 11646 字节的完整 EXPLAIN 展示文本，摘要保留 9 个 Stage、2308 个 Task 和 3073 条共享读取记录，调度日志为 0 字节。同期聚焦验证覆盖描述预算、PG ABI、查询上下文和直接消费者，并单独检查了控制台在整 Stage 省略时的展示。该次验收的范围限于规划与展示。
 

@@ -6,7 +6,7 @@ void retired_v1_contracts(CatalogClient &client, InternalTransaction &tx, const 
                              const std::string &parent, int64_t revision, const fs::path &data) {
         const auto hash = fingerprint_local_file(data);
         std::ostringstream out;
-        out << "CSPARK_INTERNAL_TABLE 1\n" << std::quoted(table.table_id) << ' ' << std::quoted(table.name) << ' '
+        out << "LEMO_INTERNAL_TABLE 1\n" << std::quoted(table.table_id) << ' ' << std::quoted(table.name) << ' '
             << std::quoted(operation) << ' ' << std::quoted(parent) << ' ' << revision << '\n' << table.schema.size() << '\n';
         for (const auto &field : table.schema)
             out << field.id << ' ' << std::quoted(field.name) << ' ' << static_cast<unsigned>(field.type.kind) << ' '
@@ -14,7 +14,7 @@ void retired_v1_contracts(CatalogClient &client, InternalTransaction &tx, const 
         out << "1\n\"parquet\" " << std::quoted(data.string()) << " 2 " << hash.bytes << ' ' << std::quoted(hash.sha256) << '\n';
         return out.str();
     };
-    const auto rejected = [&](auto action, const char *reason = "unsupported cspark internal snapshot version") {
+    const auto rejected = [&](auto action, const char *reason = "unsupported lemo internal snapshot version") {
         bool refused = false;
         try { action(); }
         catch (const std::invalid_argument &error) { refused = std::string(error.what()).find(reason) != std::string::npos; }
@@ -43,9 +43,9 @@ void retired_v1_contracts(CatalogClient &client, InternalTransaction &tx, const 
     const auto bridge_path = root / "retired-bridge.txt";
     { std::ofstream out(bridge_path); out << bridge_text; }
     auto bridge_ref = old; bridge_ref.revision = 2; bridge_ref.metadata_uri = bridge_path.string();
-    rejected([&] { decode_internal_snapshot(bridge_text); }, "unsupported cspark internal manifest reference kind");
-    rejected([&] { InternalTableFormat{}.plan(bridge_ref, LocalFileIO{}); }, "unsupported cspark internal manifest reference kind");
-    rejected([&] { internal_snapshot_manifests(bridge_ref, LocalFileIO{}); }, "unsupported cspark internal manifest reference kind");
+    rejected([&] { decode_internal_snapshot(bridge_text); }, "unsupported lemo internal manifest reference kind");
+    rejected([&] { InternalTableFormat{}.plan(bridge_ref, LocalFileIO{}); }, "unsupported lemo internal manifest reference kind");
+    rejected([&] { internal_snapshot_manifests(bridge_ref, LocalFileIO{}); }, "unsupported lemo internal manifest reference kind");
     check(LocalFileIO{}.read_metadata(bridge_path.string()) == bridge_text, "rejection rewrote a legacy bridge");
 
     // Seed an already registered historical record without asking current
@@ -69,7 +69,7 @@ void retired_v1_contracts(CatalogClient &client, InternalTransaction &tx, const 
     const auto owned = dir / "data-0.parquet"; fs::copy_file(source, owned);
     const auto candidate = v1_text(old, pending.operation, old.metadata_uri, 2, owned);
     std::ostringstream journal;
-    journal << "CSPARK_INTERNAL_WRITE 1 1 " << std::quoted(pending.query) << '\n' << std::quoted(candidate)
+    journal << "LEMO_INTERNAL_WRITE 1 1 " << std::quoted(pending.query) << '\n' << std::quoted(candidate)
             << "\n1\n3 0 2 " << std::quoted(source.string()) << " 2 " << source_hash.bytes << ' '
             << std::quoted(source_hash.sha256) << '\n';
     const auto journal_text = journal.str();
@@ -96,7 +96,7 @@ void retired_v1_contracts(CatalogClient &client, InternalTransaction &tx, const 
     tx.prepare(retry); tx.seal(retry.operation);
     const auto retry_dir = warehouse / "operations" / retry.operation;
     const auto original_journal = LocalFileIO{}.read_metadata((retry_dir / "operation.txt").string());
-    check(original_journal.rfind("CSPARK_INTERNAL_WRITE 1 ", 0) == 0, "current operation journal format changed");
+    check(original_journal.rfind("LEMO_INTERNAL_WRITE 1 ", 0) == 0, "current operation journal format changed");
     const auto stored = *client.write_request(retry.operation);
     const auto successor = v1_text(current, retry.operation, current.metadata_uri, current.revision + 2, retry_dir / "data-0.parquet");
     { std::ofstream out(retry_dir / "retry-1.txt"); out << successor; }

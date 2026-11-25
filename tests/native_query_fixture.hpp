@@ -1,9 +1,9 @@
 #include "expression_builders.hpp"
 #pragma once
-#include "cspark/plan/native_query.hpp"
-#include "cspark/plan/source_binding.hpp"
+#include "lemo/plan/native_query.hpp"
+#include "lemo/plan/source_binding.hpp"
 
-namespace cspark::test {
+namespace lemo::test {
 inline NativeQuery scan_query_fixture(const std::string &name, const TableDefinition &source) {
     NativeQuery query;  query.native_query_version = 19;
     query.native_root = 1; query.relational = LogicalPlan{};
@@ -65,4 +65,4 @@ inline Expression aggregate_reference(const DataType &type, uint32_t slot, bool 
     BoundExpression value{ExpressionKind::Scalar,type,nullable};value.name="__cspark_native_aggregate";value.integer=slot;
     return std::make_shared<const BoundExpression>(value);
 }
-} // namespace cspark::test
+} // namespace lemo::test

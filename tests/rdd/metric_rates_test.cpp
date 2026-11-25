@@ -1,5 +1,5 @@
-#include "cspark/rdd/counter.hpp"
-#include "cspark/rdd/meter.hpp"
+#include "lemo/rdd/counter.hpp"
+#include "lemo/rdd/meter.hpp"
 #include <atomic>
 #include <cmath>
 #include <iostream>
@@ -10,8 +10,8 @@
 #include <vector>
 
 namespace {
-namespace m = cspark::metrics;
-using cspark::util::TimeUnit;
+namespace m = lemo::metrics;
+using lemo::util::TimeUnit;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }

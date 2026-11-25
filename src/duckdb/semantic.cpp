@@ -1,4 +1,4 @@
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/bound_result_modifier.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -24,7 +24,7 @@
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_case_expression.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 namespace {
 void require(bool condition, const char *message) {
@@ -259,4 +259,4 @@ d::Value evaluate_native_constant(d::Connection &connection, const d::Expression
     });
     return result;
 }
-} // namespace cspark
+} // namespace lemo

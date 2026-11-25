@@ -1,9 +1,9 @@
 ---
 name: cspark-fix
-description: Use when asked to fix or triage an existing cspark issue, or select bounded work from recorded todos. Not for discovering a new backlog or discussion-only requests.
+description: Use when asked to fix or triage an existing lemo issue, or select bounded work from recorded todos. Not for discovering a new backlog or discussion-only requests.
 ---
 
-# cspark 已有问题修复
+# lemo 已有问题修复
 
 直接承接已有待办，完成一个问题或一组同根因问题的修复闭环。先读当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[总体设计](../../docs/design/README.md)、[模块归属](../../docs/reference/modules.md)与[问题生命周期](../../docs/README.md#问题归属与生命周期)。问题状态以唯一 owner 为准，[已知问题入口](../../docs/development/README.md#已知问题入口)只是导航，不是完整库存。
 

@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/remove_redundant_window_group_limits.hpp"
-#include "cspark/execution/window/window_group_limit_exec.hpp"
-namespace cspark::execution {
+#include "lemo/execution/remove_redundant_window_group_limits.hpp"
+#include "lemo/execution/window/window_group_limit_exec.hpp"
+namespace lemo::execution {
 RemoveRedundantWindowGroupLimits::Ptr RemoveRedundantWindowGroupLimits::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null RemoveRedundantWindowGroupLimits plan");
     if (!enabled()) return plan;
@@ -31,4 +31,4 @@ RemoveRedundantWindowGroupLimits::Ptr RemoveRedundantWindowGroupLimits::apply(co
         return {};
     });
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

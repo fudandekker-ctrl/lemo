@@ -1,4 +1,4 @@
-#include "cspark/master/task_scheduler.hpp"
+#include "lemo/master/task_scheduler.hpp"
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
@@ -7,7 +7,7 @@
 #include <iomanip>
 #include <sstream>
 
-namespace cspark {
+namespace lemo {
 namespace {
 thread_local const TaskSchedulerImpl *active_scheduler_control = nullptr;
 class SchedulerControlThreadScope {
@@ -783,4 +783,4 @@ void TaskSchedulerImpl::run() {
         }
     }
 }
-} // namespace cspark
+} // namespace lemo

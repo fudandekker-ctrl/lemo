@@ -1,10 +1,10 @@
-#include "cspark/cli/native_materialization_failure.hpp"
-#include "cspark/common/cancelled.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/transport/grpc.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/master/query_service.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/cli/native_materialization_failure.hpp"
+#include "lemo/common/cancelled.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/transport/grpc.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <filesystem>
 #include <any>
 #include <optional>
@@ -14,7 +14,7 @@
 #include <vector>
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c = catalyst;
 namespace e = execution;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }

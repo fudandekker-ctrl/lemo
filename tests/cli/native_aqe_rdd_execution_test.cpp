@@ -1,41 +1,41 @@
 #include "native_job_running_cancel_fault.hpp"
-#include "cspark/common/fingerprint.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include <fstream>
 #include <cstdlib>
 #include <unistd.h>
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
 #include "../execution/native_query_services_fixture.hpp"
-#include "cspark/spark_task/native_rdd_planning.hpp"
-#include "cspark/cli/native_read_planning.hpp"
-#include "cspark/cli/native_aqe_observer.hpp"
-#include "cspark/cli/native_result_action.hpp"
-#include "cspark/cli/native_result_stage.hpp"
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
-#include "cspark/cli/query_planning.hpp"
-#include "cspark/master/planning.hpp"
-#include "cspark/master/materialization.hpp"
-#include "cspark/master/native_job.hpp"
-#include "cspark/scheduler/active_job.hpp"
-#include "cspark/scheduler/result_stage.hpp"
-#include "cspark/execution/experimental_methods.hpp"
-#include "cspark/execution/sql_execution_rdd.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/struct_field.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/rdd/coalesced_partitioner.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/table/parquet.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/spark_task/native_rdd_planning.hpp"
+#include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/native_aqe_observer.hpp"
+#include "lemo/cli/native_result_action.hpp"
+#include "lemo/cli/native_result_stage.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/cli/query_planning.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/master/materialization.hpp"
+#include "lemo/master/native_job.hpp"
+#include "lemo/scheduler/active_job.hpp"
+#include "lemo/scheduler/result_stage.hpp"
+#include "lemo/execution/experimental_methods.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/struct_field.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/rdd/coalesced_partitioner.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/table/parquet.hpp"
+#include "lemo/executor/executor.hpp"
 #include <algorithm>
 #include <atomic>
 #include <iostream>
@@ -43,7 +43,7 @@
 #include <thread>
 #include <condition_variable>
 #include <mutex>
-#include "cspark/common/cancelled.hpp"
+#include "lemo/common/cancelled.hpp"
 #include <map>
 #include <optional>
 #include <set>
@@ -51,7 +51,7 @@
 #include <string>
 #include <vector>
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c = catalyst;
 namespace e = execution;
 namespace p = physical;
@@ -370,19 +370,19 @@ struct FileBackedShuffleFixture {
     std::optional<std::string> memory,storage;
     bool active=true;
     FileBackedShuffleFixture() {
-        if(const auto value=std::getenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES"))memory=value;
-        if(const auto value=std::getenv("CSPARK_SHUFFLE_STORAGE"))storage=value;
-        if(::setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1)!=0 ||
-            ::setenv("CSPARK_SHUFFLE_STORAGE","direct",1)!=0) {
+        if(const auto value=std::getenv("LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES"))memory=value;
+        if(const auto value=std::getenv("LEMO_SHUFFLE_STORAGE"))storage=value;
+        if(::setenv("LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1)!=0 ||
+            ::setenv("LEMO_SHUFFLE_STORAGE","direct",1)!=0) {
             restore();throw std::runtime_error("cannot configure native AQE file-loss fixture");
         }
     }
     void restore() {
         if(!active)return;
-        if(memory)::setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES",memory->c_str(),1);
-        else ::unsetenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES");
-        if(storage)::setenv("CSPARK_SHUFFLE_STORAGE",storage->c_str(),1);
-        else ::unsetenv("CSPARK_SHUFFLE_STORAGE");
+        if(memory)::setenv("LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES",memory->c_str(),1);
+        else ::unsetenv("LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES");
+        if(storage)::setenv("LEMO_SHUFFLE_STORAGE",storage->c_str(),1);
+        else ::unsetenv("LEMO_SHUFFLE_STORAGE");
         active=false;
     }
     ~FileBackedShuffleFixture(){restore();}

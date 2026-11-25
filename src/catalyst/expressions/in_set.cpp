@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/in_set.hpp"
+#include "lemo/catalyst/expressions/in_set.hpp"
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <algorithm>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 size_t LiteralValueSet::Hash::operator()(const duckdb::Value &value) const {
     return static_cast<size_t>(duckdb::BoundConstantExpression(value).Hash());
 }
@@ -178,4 +178,4 @@ AnyTreeNode::JsonFields InSet::json_fields() const {
         {"legacyNullInEmptyBehavior", legacy_null_in_empty_behavior() ? "true" : "false"},
         {"nativeBound", binding_matches_input() ? "true" : "false"}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

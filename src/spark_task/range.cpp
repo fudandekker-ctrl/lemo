@@ -1,4 +1,4 @@
-#include "cspark/spark_task/range.hpp"
+#include "lemo/spark_task/range.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -10,7 +10,7 @@
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <limits>
 
-namespace cspark {
+namespace lemo {
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_range(duckdb::Connection &connection,
     const execution::RangeExec &range, int32_t partition, NativeRangeIndexes indexes) {
     namespace d = duckdb;
@@ -65,4 +65,4 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_range(duckdb::Connect
     });
     return result;
 }
-} // namespace cspark
+} // namespace lemo

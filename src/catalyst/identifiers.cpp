@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/identifiers.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/identifiers.hpp"
+namespace lemo::catalyst {
 size_t AliasIdentifier::hash_code()const{size_t hash=std::hash<std::string>{}(name);for(const auto&p:qualifier)hash^=std::hash<std::string>{}(p)+0x9e3779b9+(hash<<6)+(hash>>2);return hash;}
 std::string AliasIdentifier::to_string()const{
     auto quoted=[](const std::string &part){
@@ -26,4 +26,4 @@ std::string AliasIdentifier::to_string()const{
     };
     std::string result;for(const auto&p:qualifier)result+=quoted(p)+'.';return result+quoted(name);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

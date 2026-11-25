@@ -1,16 +1,16 @@
-#include "cspark/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/normalize_floating_numbers.hpp"
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
-#include "cspark/catalyst/expressions/constraint_expressions.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/native_planning/catalyst_normalize_floating.hpp"
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/catalyst/optimizer/normalize_floating_numbers.hpp"
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/catalyst/expressions/constraint_expressions.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/native_planning/catalyst_normalize_floating.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include <duckdb/planner/operator/logical_window.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
@@ -20,12 +20,12 @@
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
 
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -33,15 +33,15 @@
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
-using namespace cspark::catalyst;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class F> auto closure(const Captures &captures,F fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
-using Native=QualifiedNative<cspark::NativePlanningConnection>;
+using Native=QualifiedNative<lemo::NativePlanningConnection>;
 using NormalizeCallback=decltype(c::NormalizeFloatingNumbersBindings::bind_normalize);
 using ComparisonCallback=decltype(c::NormalizeFloatingNumbersBindings::bind_comparison);
 using StructCallback=decltype(c::NormalizeFloatingNumbersBindings::bind_named_struct);
@@ -55,7 +55,7 @@ auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType
 Expr literal(d::Value value){return make<c::Literal>(std::move(value));}
 auto project(Expr value,Plan child){return make<c::Project>(c::Project::ProjectList{make<c::Alias>(value,"result")},child);}
 struct Fixture {
-    d::DuckDB database{nullptr};cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));d::Connection &connection=*lease.get();cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));d::Connection &connection=*lease.get();lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 class Input final:public e::LeafExecNode{
@@ -77,7 +77,7 @@ protected:
     e::PlanningRDD::Ptr do_execute()const override{throw std::logic_error("Task fixture inputs are provided natively");}
 private:PlanningFields<Stored> fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -96,8 +96,8 @@ c::NormalizeFloatingNumbersBindings bindings(Fixture &f){
         if(key->data_type()==d::LogicalType::DOUBLE)return make<c::Literal>(d::Value::DOUBLE(0.0));
         throw std::invalid_argument("fixture default type outside scalar floating keys");
     });
-    result.bind_comparison=closure<ComparisonCallback>(qualify_native(f.lease),[](PlanningOwnerAccess &,const Native &native,const ComparisonNode &expression){cspark::CatalystExpressionCompiler compiler(*native.get().get(),c::AttributeSeq({}));return compiler.bind_comparison(expression);});
-    result.bind_normalize=closure<NormalizeCallback>(qualify_native(f.lease),[](PlanningOwnerAccess &,const Native &native,const NormalizeNode &expression){return cspark::bind_native_normalize_nan_and_zero(*native.get().get(),expression);});
+    result.bind_comparison=closure<ComparisonCallback>(qualify_native(f.lease),[](PlanningOwnerAccess &,const Native &native,const ComparisonNode &expression){lemo::CatalystExpressionCompiler compiler(*native.get().get(),c::AttributeSeq({}));return compiler.bind_comparison(expression);});
+    result.bind_normalize=closure<NormalizeCallback>(qualify_native(f.lease),[](PlanningOwnerAccess &,const Native &native,const NormalizeNode &expression){return lemo::bind_native_normalize_nan_and_zero(*native.get().get(),expression);});
     return result;
 }
 auto relation(Attrs attributes){return make<c::LocalRelation>(std::move(attributes));}
@@ -114,7 +114,7 @@ PlanningBorrow<const c::Window> window(Fixture &f,const c::AttributePtr &partiti
     auto bound_order=f.compiler.bind_order(make<c::SortOrder>(order,c::SortDirection::ascending(),c::NullOrdering::nulls_last()));
     auto frame=make<c::SpecifiedWindowFrame>(c::RowFrame,make<c::UnboundedPreceding>(),make<c::CurrentRow>());
     auto spec=make<c::WindowSpecDefinition>(c::Expression::Children{partition},c::SortOrder::Ordering{bound_order},frame);
-    auto rank=cspark::bind_native_ranking_window(f.connection,make<c::RowNumber>());
+    auto rank=lemo::bind_native_ranking_window(f.connection,make<c::RowNumber>());
     auto output=make<c::Alias>(make<c::WindowExpression>(rank,spec),"row_number");
     return make<c::Window>(c::Window::WindowExpressions{output},spec->partition_spec().to_vector(),spec->order_spec().to_vector(),std::move(leaf),make<Hint>());
 }
@@ -211,10 +211,10 @@ void boundaries(Fixture &f){
     throwing=options;throwing.bind_comparison=closure<ComparisonCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const ComparisonNode &)->ComparisonNode{throw std::runtime_error("comparison_binding_failure");});rejects([&]{make<c::NormalizeFloatingNumbers>(throwing)->apply(ordinary);},"comparison_binding_failure");
     auto invalid=options;invalid.bind_normalize=closure<NormalizeCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const NormalizeNode &)->NormalizeNode{return {};});rejects([&]{make<c::NormalizeFloatingNumbers>(invalid)->normalize(a);},"invalid native normalizer");
     invalid=options;invalid.bind_normalize=closure<NormalizeCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const NormalizeNode &expression)->NormalizeNode{return expression;});rejects([&]{make<c::NormalizeFloatingNumbers>(invalid)->normalize(a);},"invalid native normalizer");
-    invalid=options;using WrongCaptures=std::pair<Native,Expr>;invalid.bind_normalize=closure<NormalizeCallback>(WrongCaptures{qualify_native(f.lease),b},[](PlanningOwnerAccess &,const WrongCaptures &captures,const NormalizeNode &){return cspark::bind_native_normalize_nan_and_zero(*captures.first.get().get(),make<c::NormalizeNaNAndZero>(captures.second));});rejects([&]{make<c::NormalizeFloatingNumbers>(invalid)->normalize(a);},"invalid native normalizer");
+    invalid=options;using WrongCaptures=std::pair<Native,Expr>;invalid.bind_normalize=closure<NormalizeCallback>(WrongCaptures{qualify_native(f.lease),b},[](PlanningOwnerAccess &,const WrongCaptures &captures,const NormalizeNode &){return lemo::bind_native_normalize_nan_and_zero(*captures.first.get().get(),make<c::NormalizeNaNAndZero>(captures.second));});rejects([&]{make<c::NormalizeFloatingNumbers>(invalid)->normalize(a);},"invalid native normalizer");
     invalid=options;invalid.bind_comparison=closure<ComparisonCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const ComparisonNode &)->ComparisonNode{return {};});rejects([&]{make<c::NormalizeFloatingNumbers>(invalid)->apply(ordinary);},"invalid native equality");
     invalid=options;invalid.bind_comparison=closure<ComparisonCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const ComparisonNode &expression)->ComparisonNode{return expression;});rejects([&]{make<c::NormalizeFloatingNumbers>(invalid)->apply(ordinary);},"invalid native equality");
-    invalid=options;invalid.bind_comparison=closure<ComparisonCallback>(qualify_native(f.lease),[](PlanningOwnerAccess &,const Native &native,const ComparisonNode &expression){cspark::CatalystExpressionCompiler compiler(*native.get().get(),c::AttributeSeq({}));return compiler.bind_comparison(make<c::EqualNullSafe>(expression->left(),expression->right()));});rejects([&]{make<c::NormalizeFloatingNumbers>(invalid)->apply(ordinary);},"invalid native equality");
+    invalid=options;invalid.bind_comparison=closure<ComparisonCallback>(qualify_native(f.lease),[](PlanningOwnerAccess &,const Native &native,const ComparisonNode &expression){lemo::CatalystExpressionCompiler compiler(*native.get().get(),c::AttributeSeq({}));return compiler.bind_comparison(make<c::EqualNullSafe>(expression->left(),expression->right()));});rejects([&]{make<c::NormalizeFloatingNumbers>(invalid)->apply(ordinary);},"invalid native equality");
     rejects([&]{rule->apply({});},"null plan");rejects([&]{rule->normalize({});},"null expression");
 }
 class OnceProbe final:public c::Optimizer{
@@ -235,7 +235,7 @@ void once_batch(Fixture &f){
     auto probe=make<OnceProbe>(settings);auto groups=probe->batches();check(groups.size()==1&&groups[0].strategy.max_iterations==1&&groups[0].rules.size()==1&&groups[0].rules[0]->rule_name()==make<c::NormalizeFloatingNumbers>()->rule_name(),"real optimizer assembly supplies original single-rule Once batch");
     auto a=attr("a",true,d::LogicalType::DOUBLE),b=attr("b",true,d::LogicalType::DOUBLE);auto source=join(relation({a}),relation({b}),f.compiler.bind_comparison(make<c::EqualTo>(a,b)));
     auto result=probe->execute(source);check(result!=source&&probe->execute(result)==result,"real Once RuleExecutor applies and reapplication is idempotent");
-    auto conf=cspark::sql::internal::SQLConf::get();conf->set_conf_string("spark.sql.optimizer.excludedRules",make<c::NormalizeFloatingNumbers>()->rule_name());
+    auto conf=lemo::sql::internal::SQLConf::get();conf->set_conf_string("spark.sql.optimizer.excludedRules",make<c::NormalizeFloatingNumbers>()->rule_name());
     check(probe->batches().size()==1&&probe->execute(source)!=source,"source nonExcludable NormalizeFloatingNumbers survives requested optional exclusion");conf->unset_conf("spark.sql.optimizer.excludedRules");
     rejects([&]{auto defaults=make<FullDefaults>(settings);defaults->default_batches();},"Unsupported optimizer path");
 }
@@ -266,10 +266,10 @@ void join_tasks(Fixture &f){
         const auto lvalues="(VALUES ('NaN'::"+name+",1),('NaN'::"+name+",2),('-0.0'::"+name+",3),('0.0'::"+name+",4),(NULL::"+name+",5),(1::"+name+",6))";
         const auto rvalues="(VALUES ('NaN'::"+name+",11),('0.0'::"+name+",12),('-0.0'::"+name+",13),(NULL::"+name+",14),(1::"+name+",15),(2::"+name+",16))";
         auto lrows=query_rows(f,"SELECT * FROM "+lvalues+" l(k,id)"),rrows=query_rows(f,"SELECT * FROM "+rvalues+" r(k,id)");
-        uint64_t next=4000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
-        cspark::NativeTaskInputBinding l{left_input,[&](d::Connection &,const auto &allocate){return native_values(left->output(),lrows,allocate);}};
-        cspark::NativeTaskInputBinding r{right_input,[&](d::Connection &,const auto &allocate){return native_values(right->output(),rrows,allocate);}};
-        auto native=cspark::compile_native_task_region(f.connection,prepared,{l,r},options);
+        uint64_t next=4000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
+        lemo::NativeTaskInputBinding l{left_input,[&](d::Connection &,const auto &allocate){return native_values(left->output(),lrows,allocate);}};
+        lemo::NativeTaskInputBinding r{right_input,[&](d::Connection &,const auto &allocate){return native_values(right->output(),rrows,allocate);}};
+        auto native=lemo::compile_native_task_region(f.connection,prepared,{l,r},options);
         auto actual=execute_native_plan(f,std::move(native));
         auto expected=f.connection.Query("SELECT l.k,l.id,r.k,r.id FROM "+lvalues+" l(k,id) JOIN "+rvalues+" r(k,id) ON l.k "+(null_safe?"IS NOT DISTINCT FROM":"=")+" r.k AND l.id<r.id");
         check(actual==bag(*expected),"rule→extracted keys→ShuffledHashJoinExec→Task→serde matches independent DuckDB SQL NaN/zero/NULL join");
@@ -289,7 +289,7 @@ void native_windows(Fixture &f){
         const std::string name=type==d::LogicalType::FLOAT?"FLOAT":"DOUBLE";
         auto values="(VALUES ('NaN'::"+name+",1),('NaN'::"+name+",2),('-0.0'::"+name+",3),('0.0'::"+name+",4),(NULL::"+name+",5),(NULL::"+name+",6),(1::"+name+",7))";
         auto input_rows=query_rows(f,"SELECT * FROM "+values+" t(k,id)");uint64_t next=8000;auto child=native_values(leaf->output(),input_rows,[&]{return d::TableIndex(next++);});child->ResolveOperatorTypes();const auto columns=child->GetColumnBindings();
-        d::unique_ptr<d::Expression> expression=cspark::compile_native_ranking_window_expression(f.connection,*prepared,c::AttributeSeq(leaf->output()));
+        d::unique_ptr<d::Expression> expression=lemo::compile_native_ranking_window_expression(f.connection,*prepared,c::AttributeSeq(leaf->output()));
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(expression,[&](auto &reference,auto &node){node=d::make_uniq<d::BoundColumnRefExpression>(reference.GetReturnType(),columns.at(reference.Index()));});
         auto native=d::make_uniq<d::LogicalWindow>(d::TableIndex(next++));native->expressions.push_back(std::move(expression));native->children.push_back(std::move(child));
         auto actual=execute_native_plan(f,std::move(native));auto expected=f.connection.Query("SELECT k,id,row_number() OVER(PARTITION BY k ORDER BY id ASC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM "+values+" t(k,id)");
@@ -297,4 +297,4 @@ void native_windows(Fixture &f){
     }
 }
 } // namespace
-int main(){try{e::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){cspark::test::initialize_planner_conf();Fixture f;window_contracts(f);join_contracts(f);boundaries(f);once_batch(f);join_tasks(f);native_windows(f);std::cout<<"NormalizeFloatingNumbers scalar Join/Window/Once contracts passed; Join Task closed; Window uses explicit native fixture adapter\n";});return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{e::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){lemo::test::initialize_planner_conf();Fixture f;window_contracts(f);join_contracts(f);boundaries(f);once_batch(f);join_tasks(f);native_windows(f);std::cout<<"NormalizeFloatingNumbers scalar Join/Window/Once contracts passed; Join Task closed; Window uses explicit native fixture adapter\n";});return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

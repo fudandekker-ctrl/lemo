@@ -18,7 +18,7 @@
 #include <thread>
 #include <signal.h>
 extern char **environ;
-namespace cspark::metadata {
+namespace lemo::metadata {
 namespace fs = std::filesystem;
 namespace {
 [[noreturn]] void fail(MetadataErrorCode code, const std::string &message) { throw MetadataError(code, message); }
@@ -255,10 +255,10 @@ MetadataTableDescription CatalogRouter::load(const Mount &m,const MetadataTable 
         Temporary tmp(root_); auto output=tmp.path/"description.wire";
         hudi(hudi_bridge_,dir,output,tmp.path/"bridge.log");
         std::istringstream in(text_file(output));std::string magic;int version=0;in>>magic>>version;
-        if (magic=="CSPARK_HUDI_METADATA_ERROR") {
+        if (magic=="LEMO_HUDI_METADATA_ERROR") {
             std::string message;in>>std::quoted(message);fail(version==6?MetadataErrorCode::Unsupported:MetadataErrorCode::IO,message);
         }
-        if (magic!="CSPARK_HUDI_METADATA" || version!=1 || !(in>>std::quoted(result.source_identity)>>std::quoted(result.definition_version)))
+        if (magic!="LEMO_HUDI_METADATA" || version!=1 || !(in>>std::quoted(result.source_identity)>>std::quoted(result.definition_version)))
             fail(MetadataErrorCode::IO,"invalid native Hudi metadata response");
         info.schema=metadata_schema(in);in>>std::ws;
         if (!in.eof()) fail(MetadataErrorCode::IO,"trailing native Hudi metadata response");
@@ -273,4 +273,4 @@ MetadataTableDescription CatalogRouter::load(const Mount &m,const MetadataTable 
     }
     return result;
 }
-} // namespace cspark::metadata
+} // namespace lemo::metadata

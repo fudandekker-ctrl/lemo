@@ -1,22 +1,22 @@
 // Fixed Spark 4.0.1 commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // NormalizeFloatingNumbers.scala and complete NormalizeFloatingPointNumbersSuite.
 // Constructor/conditional coverage only; generic complex decomposition remains unsupported.
-#include "cspark/catalyst/optimizer/normalize_floating_numbers.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/constraint_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/native_planning/catalyst_normalize_floating.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/optimizer/normalize_floating_numbers.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/constraint_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/native_planning/catalyst_normalize_floating.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/serializer/binary_serializer.hpp>
@@ -30,15 +30,15 @@
 #include <cstdint>
 #include <limits>
 #include <iostream>
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 namespace {
-namespace c=cspark::catalyst; namespace e=cspark::execution; namespace d=duckdb;
-using namespace cspark::catalyst;
+namespace c=lemo::catalyst; namespace e=lemo::execution; namespace d=duckdb;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class F> auto closure(const Captures &captures,F fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
-using Native=QualifiedNative<cspark::NativePlanningConnection>;
+using Native=QualifiedNative<lemo::NativePlanningConnection>;
 using NormalizeCallback=decltype(c::NormalizeFloatingNumbersBindings::bind_normalize);
 using ComparisonCallback=decltype(c::NormalizeFloatingNumbersBindings::bind_comparison);
 using StructCallback=decltype(c::NormalizeFloatingNumbersBindings::bind_named_struct);
@@ -52,7 +52,7 @@ template<class F>void rejects(F action,const char *fragment){try{action();}catch
 auto attr(const char *name,const d::LogicalType &type,bool nullable=true){return make<c::AttributeReference>(name,type,nullable);}
 Expr literal(d::Value value){return make<c::Literal>(std::move(value));}
 auto project(Expr expression,Plan child){return make<c::Project>(c::Project::ProjectList{make<c::Alias>(expression,"result")},std::move(child));}
-struct Fixture{d::DuckDB database{nullptr};cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));d::Connection &connection=*lease.get();cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};};
+struct Fixture{d::DuckDB database{nullptr};lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));d::Connection &connection=*lease.get();lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};};
 class Input final:public e::LeafExecNode{
     using Stored=std::vector<cppgc::Member<const c::Attribute>>;
     struct GCArgs {PreparedOrigin origin;PreparedChildren children;std::tuple<Stored> fields;};friend struct NodeFactory<Input>;
@@ -93,7 +93,7 @@ public:
     std::vector<StrategyPtr> strategies()const override{auto access=CurrentAccess::get();return FieldRead<Stored>::read(access,fields_.get<0>());}
 private:PlanningFields<Stored> fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -105,9 +105,9 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 std::vector<d::Value> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=make<Input>(leaf->output());auto inputs=make<Inputs>(std::vector<std::pair<Plan,e::SparkPlan::Ptr>>{{leaf,input_plan}});
     auto planner=make<Planner>(std::vector<e::SparkPlanner::StrategyPtr>{inputs,make<e::BasicOperators>()});auto prepared=make<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
-    cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
+    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
+    lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     f.connection.context->RunFunctionInTransaction([&]{
         d::MemoryStream stream;d::BinarySerializer::Serialize(*native,stream);stream.Rewind();
         d::bound_parameter_map_t parameters;native=d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream,*f.connection.context,parameters);native->ResolveOperatorTypes();
@@ -119,9 +119,9 @@ std::vector<d::Value> execute_branch(Fixture &f,const Plan &logical,const Plan &
 
 c::NormalizeFloatingNumbersBindings bindings(Fixture &f){
     c::NormalizeFloatingNumbersBindings result;
-    result.bind_normalize=closure<NormalizeCallback>(qualify_native(f.lease),[](PlanningOwnerAccess &,const Native &native,const NormalizeNode &node){return cspark::bind_native_normalize_nan_and_zero(*native.get().get(),node);});
-    result.bind_named_struct=closure<StructCallback>(qualify_native(f.lease),[](PlanningOwnerAccess &,const Native &native,const StructNode &node){cspark::CatalystExpressionCompiler compiler(*native.get().get(),c::AttributeSeq({}));return compiler.bind_named_struct(node);});
-    result.bind_comparison=closure<ComparisonCallback>(qualify_native(f.lease),[](PlanningOwnerAccess &,const Native &native,const ComparisonNode &node){cspark::CatalystExpressionCompiler compiler(*native.get().get(),c::AttributeSeq({}));return compiler.bind_comparison(node);});
+    result.bind_normalize=closure<NormalizeCallback>(qualify_native(f.lease),[](PlanningOwnerAccess &,const Native &native,const NormalizeNode &node){return lemo::bind_native_normalize_nan_and_zero(*native.get().get(),node);});
+    result.bind_named_struct=closure<StructCallback>(qualify_native(f.lease),[](PlanningOwnerAccess &,const Native &native,const StructNode &node){lemo::CatalystExpressionCompiler compiler(*native.get().get(),c::AttributeSeq({}));return compiler.bind_named_struct(node);});
+    result.bind_comparison=closure<ComparisonCallback>(qualify_native(f.lease),[](PlanningOwnerAccess &,const Native &native,const ComparisonNode &node){lemo::CatalystExpressionCompiler compiler(*native.get().get(),c::AttributeSeq({}));return compiler.bind_comparison(node);});
     result.default_literal=closure<c::DefaultLiteralFactory>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr &key)->PlanningBorrow<const c::Literal>{
         if(key->data_type()==d::LogicalType::FLOAT)return make<c::Literal>(d::Value::FLOAT(0.0f));
         if(key->data_type()==d::LogicalType::DOUBLE)return make<c::Literal>(d::Value::DOUBLE(0.0));
@@ -141,7 +141,7 @@ PlanningBorrow<const c::NormalizeNaNAndZero> normalized(const Expr &expression){
     check(node&&node->binding_matches_input(),"source scalar uses actual native definition");return node;
 }
 std::vector<d::Value> direct(Fixture &f,const Expr &expression,const Attrs &attributes,const Rows &rows){
-    auto native=cspark::CatalystExpressionCompiler(f.connection,c::AttributeSeq(attributes)).compile(expression);
+    auto native=lemo::CatalystExpressionCompiler(f.connection,c::AttributeSeq(attributes)).compile(expression);
     d::vector<d::LogicalType> types;for(const auto &a:attributes)types.push_back(a->data_type());
     d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),types);
     for(size_t i=0;i<rows.size();++i)for(size_t j=0;j<attributes.size();++j)input.SetValue(j,i,rows[i][j]);
@@ -180,7 +180,7 @@ using VisitCaptures=std::pair<Native,PlanningBorrow<const Visits>>;
 void constructor_contracts(Fixture &f){
     for(const auto &type:std::vector<d::LogicalType>{d::LogicalType::FLOAT,d::LogicalType::DOUBLE}){
         auto a=attr("a",type),b=attr("b",type,false);auto original=structure(f,a,b);
-        auto visits=make<Visits>();auto options=bindings(f);options.bind_normalize=closure<NormalizeCallback>(VisitCaptures{qualify_native(f.lease),visits},[](PlanningOwnerAccess &,const VisitCaptures &captures,const NormalizeNode &node){captures.second->append(node->child());return cspark::bind_native_normalize_nan_and_zero(*captures.first.get().get(),node);});
+        auto visits=make<Visits>();auto options=bindings(f);options.bind_normalize=closure<NormalizeCallback>(VisitCaptures{qualify_native(f.lease),visits},[](PlanningOwnerAccess &,const VisitCaptures &captures,const NormalizeNode &node){captures.second->append(node->child());return lemo::bind_native_normalize_nan_and_zero(*captures.first.get().get(),node);});
         auto rule=make<c::NormalizeFloatingNumbers>(options);
         c::Origin origin;origin.line=47;
         original=c::CurrentOrigin::with_origin(origin,[&]{return structure(f,a,b);});
@@ -214,7 +214,7 @@ void constructor_contracts(Fixture &f){
 void conditional_contracts(Fixture &f){
     auto a=attr("a",d::LogicalType::DOUBLE),b=attr("b",d::LogicalType::DOUBLE),predicate=attr("flag",d::LogicalType::BOOLEAN);
     auto first=structure(f,a),second=structure(f,b);auto visits=make<Visits>();auto options=bindings(f);
-    options.bind_normalize=closure<NormalizeCallback>(VisitCaptures{qualify_native(f.lease),visits},[](PlanningOwnerAccess &,const VisitCaptures &captures,const NormalizeNode &node){captures.second->append(node->child());return cspark::bind_native_normalize_nan_and_zero(*captures.first.get().get(),node);});auto rule=make<c::NormalizeFloatingNumbers>(options);
+    options.bind_normalize=closure<NormalizeCallback>(VisitCaptures{qualify_native(f.lease),visits},[](PlanningOwnerAccess &,const VisitCaptures &captures,const NormalizeNode &node){captures.second->append(node->child());return lemo::bind_native_normalize_nan_and_zero(*captures.first.get().get(),node);});auto rule=make<c::NormalizeFloatingNumbers>(options);
     auto source=make<c::If>(predicate,first,second);auto result=cast<const c::If>(rule->normalize(source));
     check(result&&result->predicate()==predicate&&visits->values()==std::vector<Expr>{a,b},"SPARK-32258 If keeps condition and visits true then false results");
     check(normalized(cast<const c::CreateNamedStruct>(result->true_value())->val_exprs()[0])->child()==a,"If true branch constructor recursively normalized");
@@ -228,7 +228,7 @@ void conditional_contracts(Fixture &f){
     check(!cast<const c::CaseWhen>(coalesce_result->children()[0])->else_value(),"missing CaseWhen else remains absent, not a generic typed-NULL node");
     visits->clear();auto scalar=make<c::If>(predicate,a,b);auto wrapped=rule->normalize(scalar);
     check(normalized(wrapped)->child()==scalar&&visits->values()==std::vector<Expr>{scalar},"source scalar type branch precedes conditional decomposition");
-    auto added=cspark::bind_native_binary_arithmetic(f.connection,make<c::Add>(a,literal(d::Value::DOUBLE(0.2))));
+    auto added=lemo::bind_native_binary_arithmetic(f.connection,make<c::Add>(a,literal(d::Value::DOUBLE(0.2))));
     auto positive=f.compiler.bind_comparison(make<c::GreaterThan>(a,literal(d::Value::DOUBLE(0.1))));
     auto second_positive=f.compiler.bind_comparison(make<c::GreaterThan>(a,literal(d::Value::DOUBLE(0.2))));
     auto source_if=make<c::If>(positive,first,structure(f,added));
@@ -292,7 +292,7 @@ void error_boundaries(Fixture &f){
     check(normalized(make<c::NormalizeFloatingNumbers>(missing)->normalize(a))->child()==a,"missing struct binder does not reject unrelated scalar path");
     auto bad=options;bad.bind_named_struct=closure<StructCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const StructNode &)->StructNode{return {};});rejects([&]{make<c::NormalizeFloatingNumbers>(bad)->normalize(original);},"invalid native named struct result");
     bad=options;bad.bind_named_struct=closure<StructCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const StructNode &node)->StructNode{return node;});rejects([&]{make<c::NormalizeFloatingNumbers>(bad)->normalize(original);},"invalid native named struct result");
-    bad=options;using WrongCaptures=std::pair<Native,Expr>;bad.bind_named_struct=closure<StructCallback>(WrongCaptures{qualify_native(f.lease),b},[](PlanningOwnerAccess &,const WrongCaptures &captures,const StructNode &){cspark::CatalystExpressionCompiler compiler(*captures.first.get().get(),c::AttributeSeq({}));return compiler.bind_named_struct(make<c::CreateNamedStruct>(c::Expression::Children{literal(d::Value("a")),captures.second}));});rejects([&]{make<c::NormalizeFloatingNumbers>(bad)->normalize(original);},"invalid native named struct result");
+    bad=options;using WrongCaptures=std::pair<Native,Expr>;bad.bind_named_struct=closure<StructCallback>(WrongCaptures{qualify_native(f.lease),b},[](PlanningOwnerAccess &,const WrongCaptures &captures,const StructNode &){lemo::CatalystExpressionCompiler compiler(*captures.first.get().get(),c::AttributeSeq({}));return compiler.bind_named_struct(make<c::CreateNamedStruct>(c::Expression::Children{literal(d::Value("a")),captures.second}));});rejects([&]{make<c::NormalizeFloatingNumbers>(bad)->normalize(original);},"invalid native named struct result");
     bad=options;bad.bind_named_struct=closure<StructCallback>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const StructNode &)->StructNode{throw std::runtime_error("struct_binding_error_sentinel");});rejects([&]{make<c::NormalizeFloatingNumbers>(bad)->normalize(original);},"struct_binding_error_sentinel");
     auto rule=make<c::NormalizeFloatingNumbers>(options);
     for(const auto &type:std::vector<d::LogicalType>{d::LogicalType::STRUCT({{"a",d::LogicalType::DOUBLE}}),d::LogicalType::LIST(d::LogicalType::DOUBLE),d::LogicalType::MAP(d::LogicalType::INTEGER,d::LogicalType::DOUBLE)})

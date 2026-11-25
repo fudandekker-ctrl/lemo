@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/push_projection_through_union.hpp"
+#include "lemo/catalyst/optimizer/push_projection_through_union.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 LogicalPlan::Children PushProjectionThroughUnion::push_projection_through_union(
     const Project::ProjectList &project_list,const Union &u,AliasProjectionOptions options) {
     if (u.children().empty()) throw std::invalid_argument("Union projection pushdown requires a child");
@@ -71,4 +71,4 @@ LogicalPlan::Ptr PushProjectionThroughUnion::apply(const Ptr &plan) const {
         return u->with_new_children(push_projection_through_union(project->project_list().to_vector(),*u,project->projection_options()));
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

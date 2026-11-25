@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/collapse_project.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/update_fields.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/optimizer/collapse_project.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/update_fields.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
 #include <unordered_map>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 class SimplifyExtractValueExecutor final : public RuleExecutor<LogicalPlan> {
 private:
@@ -194,4 +194,4 @@ LogicalPlan::Ptr CollapseProject::apply(const Ptr &plan, bool always_inline) con
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

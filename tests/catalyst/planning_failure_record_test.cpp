@@ -1,31 +1,31 @@
-#include "cspark/catalyst/analysis/planning_failure.hpp"
-#include "cspark/catalyst/analysis/planning_native_error.hpp"
-#include "cspark/catalyst/analysis/planning_stage_state.hpp"
-#include "cspark/catalyst/extended_analysis_exception.hpp"
-#include "cspark/catalyst/plans/logical/logical_plan.hpp"
-#include "cspark/catalyst/catalog/catalog_errors.hpp"
+#include "lemo/catalyst/analysis/planning_failure.hpp"
+#include "lemo/catalyst/analysis/planning_native_error.hpp"
+#include "lemo/catalyst/analysis/planning_stage_state.hpp"
+#include "lemo/catalyst/extended_analysis_exception.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan.hpp"
+#include "lemo/catalyst/catalog/catalog_errors.hpp"
 #include <atomic>
 #include <iostream>
 #include <system_error>
 
 struct FailureTestFacts { std::atomic<int> calls{0}, destroyed{0}; };
 class ReviewedNativeError;
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<ReviewedNativeError> {
     static ReviewedNativeError prepare(ReviewedNativeError);
     static void validate(const ReviewedNativeError &) {}
 };
 }
 class ReviewedNativeError : public std::runtime_error,
-        public cspark::catalyst::PlanningNativeError<ReviewedNativeError> {
+        public lemo::catalyst::PlanningNativeError<ReviewedNativeError> {
 public:
     ReviewedNativeError() : std::runtime_error("reviewed native failure") {}
 };
-inline ReviewedNativeError cspark::catalyst::NativeQualification<ReviewedNativeError>::prepare(ReviewedNativeError value) {
+inline ReviewedNativeError lemo::catalyst::NativeQualification<ReviewedNativeError>::prepare(ReviewedNativeError value) {
     return value; // This exact error has only its standard-library message.
 }
 class ReviewedNativeLeaf;
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<ReviewedNativeLeaf> {
     static ReviewedNativeLeaf prepare(ReviewedNativeLeaf);
     static void validate(const ReviewedNativeLeaf &) {}
@@ -34,19 +34,19 @@ template<> struct NativeQualification<ReviewedNativeLeaf> {
 class ReviewedNativeLeaf : public ReviewedNativeError {
 public:
     bool is_exact_native_type() const noexcept override {
-        return cspark::catalyst::PlanningNativeErrorAdapter<ReviewedNativeLeaf>::is_exact(*this);
+        return lemo::catalyst::PlanningNativeErrorAdapter<ReviewedNativeLeaf>::is_exact(*this);
     }
     void validate_native_error() const override {
-        cspark::catalyst::PlanningNativeErrorAdapter<ReviewedNativeLeaf>::validate(*this);
+        lemo::catalyst::PlanningNativeErrorAdapter<ReviewedNativeLeaf>::validate(*this);
     }
     const std::string label = "exact native leaf";
 };
-inline ReviewedNativeLeaf cspark::catalyst::NativeQualification<ReviewedNativeLeaf>::prepare(ReviewedNativeLeaf value) { return value; }
+inline ReviewedNativeLeaf lemo::catalyst::NativeQualification<ReviewedNativeLeaf>::prepare(ReviewedNativeLeaf value) { return value; }
 class UnknownNativeLeaf final : public ReviewedNativeLeaf {};
 class UnknownDerivedError final : public ReviewedNativeError {};
 
 class ExternalNativeTestError;
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct ExternalPlanningNativeErrorQualification<ExternalNativeTestError> {
     static bool allows(const ExternalNativeTestError &);
 };
@@ -58,22 +58,22 @@ public:
     explicit ExternalNativeTestError(int code) : std::runtime_error("external native payload"), code(code) {}
     const int code;
 };
-inline bool cspark::catalyst::ExternalPlanningNativeErrorQualification<ExternalNativeTestError>::allows(
+inline bool lemo::catalyst::ExternalPlanningNativeErrorQualification<ExternalNativeTestError>::allows(
         const ExternalNativeTestError &original) {
     if (fail_external_validation_allocation) throw std::bad_alloc();
     return original.code==7 && !reject_external_domain;
 }
 class UnknownExternalNativeError final : public ExternalNativeTestError {
 public:
-    explicit UnknownExternalNativeError(cspark::catalyst::PlanningFailureHandle hidden)
+    explicit UnknownExternalNativeError(lemo::catalyst::PlanningFailureHandle hidden)
         : ExternalNativeTestError(7), hidden_(std::move(hidden)) {}
 private:
-    cspark::catalyst::PlanningFailureHandle hidden_;
+    lemo::catalyst::PlanningFailureHandle hidden_;
 };
 
 namespace {
-using namespace cspark::catalyst;
-using namespace cspark::execution;
+using namespace lemo::catalyst;
+using namespace lemo::execution;
 FailureTestFacts observed[2];
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action) {
@@ -102,7 +102,7 @@ public:
         fields_.Trace(visitor); cached_.Trace(visitor); retry_.Trace(visitor); PlanningHeapObject::Trace(visitor);
     }
 private:
-    friend struct cspark::catalyst::NodeFactory<FailureCache>;
+    friend struct lemo::catalyst::NodeFactory<FailureCache>;
     using GCArgs = std::tuple<cppgc::Member<const LogicalPlan>, int>;
     static GCArgs prepare(PlanningOwnerAccess &access, LogicalPlan::Ptr plan, int facts) {
         if (facts < 0 || facts >= 2) throw std::invalid_argument("invalid test observation slot");
@@ -233,7 +233,7 @@ void catalog_leaf_preserves_actual_plan_cause_and_origin() {
     PlanningHeapHost host;
     PlanningFailureHandle retained;
     uint64_t identity=0, cause_identity=0;
-    cspark::execution::PlanningRoot<const LogicalPlan> actual;
+    lemo::execution::PlanningRoot<const LogicalPlan> actual;
     try { host.invoke([&](PlanningOwnerAccess &access) {
         auto plan=NodeFactory<OneRowRelation>::make(access);
         actual=access.export_root(access.cast<const LogicalPlan>(plan));

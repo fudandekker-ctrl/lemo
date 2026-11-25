@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/expression_info.hpp"
+#include "lemo/catalyst/expressions/expression_info.hpp"
 #include <limits>
 #include <cstdint>
 #include <set>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 const std::set<std::string> groups{"agg_funcs", "array_funcs", "binary_funcs", "bitwise_funcs", "collection_funcs", "predicate_funcs",
     "conditional_funcs", "conversion_funcs", "csv_funcs", "datetime_funcs", "generator_funcs", "hash_funcs", "json_funcs",
@@ -78,4 +78,4 @@ std::string ExpressionInfo::replace_function_name(const std::optional<std::strin
     while ((offset = result.find("_FUNC_", offset)) != std::string::npos) { result.replace(offset, 6, fields_.get<3>()); offset += fields_.get<3>().size(); }
     return result;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

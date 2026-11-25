@@ -1,4 +1,4 @@
-#include "cspark/duckdb/expression_definition.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
@@ -9,7 +9,7 @@
 #include <unistd.h>
 namespace {
 namespace d = duckdb;
-using namespace cspark;
+using namespace lemo;
 void check(bool v, const char *m) { if (!v) throw std::runtime_error(m); }
 auto reference(const d::LogicalType &type, d::idx_t slot = 0) { return d::make_uniq<d::BoundReferenceExpression>(type, slot); }
 d::unique_ptr<d::BoundAggregateExpression> bind(d::Connection &con, const std::string &name, const d::LogicalType &type, bool distinct = false) {

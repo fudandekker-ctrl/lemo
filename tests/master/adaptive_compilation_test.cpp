@@ -1,9 +1,9 @@
-#include "cspark/master/adaptive_compilation.hpp"
+#include "lemo/master/adaptive_compilation.hpp"
 #include <stdexcept>
 
 namespace {
 void adaptive_shuffle_read_policy_contract() {
-    using namespace cspark;
+    using namespace lemo;
     const auto check = [](bool value, const char *message) {
         if (!value) throw std::runtime_error(message);
     };
@@ -94,8 +94,8 @@ void adaptive_shuffle_read_policy_contract() {
 
 void adaptive_compilation_contract() {
     adaptive_shuffle_read_policy_contract();
-    using namespace cspark;
-    namespace p = cspark::physical;
+    using namespace lemo;
+    namespace p = lemo::physical;
     auto check = [](bool ok, const char *message) {
         if (!ok) throw std::runtime_error(message);
     };

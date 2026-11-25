@@ -1,11 +1,11 @@
-#include "cspark/catalyst/optimizer/join_selection_helper.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/optimizer/join_selection_helper.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <limits>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using H=JoinSelectionHelper;
 void check(bool b,const char*m){if(!b)throw std::runtime_error(m);}
 template<class F>void rejects(F f){try{f();}catch(const std::exception&){return;}throw std::runtime_error("expected source/backend failure");}
@@ -134,4 +134,4 @@ auto patterns_and_backend_support(){
     return anti;
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){source_hint_matrix();types_and_nested_loop();sizes_thresholds_and_bigints();return patterns_and_backend_support();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto anti=access.borrow(root);auto keys=ExtractSingleColumnNullAwareAntiJoin::unapply(*anti);JoinSelectionOptions options;options.auto_broadcast_join_threshold=-1;check(keys && keys->first.size()==1 && keys->second.size()==1 && H::can_plan_as_broadcast_hash_join(*anti,options,{},{}),"Root retains native comparison, complete null-aware keys and original source selection across frames");});std::cout<<"JoinSelectionHelper fixed-source contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){source_hint_matrix();types_and_nested_loop();sizes_thresholds_and_bigints();return patterns_and_backend_support();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto anti=access.borrow(root);auto keys=ExtractSingleColumnNullAwareAntiJoin::unapply(*anti);JoinSelectionOptions options;options.auto_broadcast_join_threshold=-1;check(keys && keys->first.size()==1 && keys->second.size()==1 && H::can_plan_as_broadcast_hash_join(*anti,options,{},{}),"Root retains native comparison, complete null-aware keys and original source selection across frames");});std::cout<<"JoinSelectionHelper fixed-source contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

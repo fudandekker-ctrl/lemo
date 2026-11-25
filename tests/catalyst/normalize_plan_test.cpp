@@ -15,20 +15,20 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/normalize_plan.hpp"
-#include "cspark/catalyst/optimizer/replace_expressions.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/list_query.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/lateral_subquery.hpp"
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/normalize_plan.hpp"
+#include "lemo/catalyst/optimizer/replace_expressions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/list_query.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/lateral_subquery.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
 using Plan = LogicalPlan::Ptr;
 using Names = Project::ProjectList;
@@ -113,7 +113,7 @@ void subqueries_and_cte() {
     check(normalizer.normalize_ref(orphan)==orphan, "unknown CTE id retains source identity");
 }
 class NativeDataFixture final : public LocalRelationData {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<NativeDataFixture>;
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<NativeDataFixture>;
     static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
     NativeDataFixture(PlanningOwnerAccess &access,GCArgs &&)noexcept:LocalRelationData(access){}
@@ -131,6 +131,6 @@ void unsupported_data() {
 }
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){identity_and_replacement();predicates_and_sample();subqueries_and_cte();unsupported_data();}); std::cout << "NormalizePlan contracts passed\n"; return 0; }
+    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){identity_and_replacement();predicates_and_sample();subqueries_and_cte();unsupported_data();}); std::cout << "NormalizePlan contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

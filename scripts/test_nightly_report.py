@@ -8,6 +8,38 @@ from nightly_report import preview, retain, validate_config, write
 
 
 class NightlyReport(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        isolation = patch.dict('os.environ', {'CSPARK_DOWNLOADS_DIR': ''})
+        isolation.start()
+        self.addCleanup(isolation.stop)
+
+    def test_upload_budgets_large_local_archives_and_preserves_timeout_failures(self):
+        from nightly_remote import Remote
+        from unittest.mock import patch
+        import subprocess
+        remote = object.__new__(Remote)
+        remote.prefix, remote.options, remote.target, remote.environment = [], [], 'fixture', {}
+        with tempfile.TemporaryDirectory() as temp:
+            archive = Path(temp) / 'source.tar.gz'
+            for size in (1, 1200 * 1024 * 1024):
+                with archive.open('wb') as stream:
+                    stream.truncate(size)
+                with patch('nightly_remote.subprocess.run') as run:
+                    remote.upload(archive, '/remote/source.tar.gz')
+                kwargs = run.call_args.kwargs
+                self.assertTrue(kwargs['check'])
+                self.assertTrue(kwargs['stdin'].closed)
+                if size == 1:
+                    self.assertEqual(kwargs['timeout'], 300)
+                else:
+                    self.assertGreaterEqual(kwargs['timeout'], 1200)
+            with patch('nightly_remote.subprocess.run',
+                       side_effect=subprocess.TimeoutExpired('fixture', 1260)) as run:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    remote.upload(archive, '/remote/source.tar.gz')
+            self.assertTrue(run.call_args.kwargs['stdin'].closed)
+
     def test_compiler_cache_mount_is_shared_without_worktree_paths(self):
         from nightly_remote import compiler_cache_settings
         site = {'remote_parent': '/remote', 'images': {'build': 'sha256:abc'}, 'compiler_cache': True}
@@ -149,12 +181,14 @@ class NightlyReport(unittest.TestCase):
             deployment.directory = Path(temp)
             deployment.base = '/remote/run'
             deployment.site = {
-                'remote_parent': '/remote', 'images': {'build': 'sha256:build'},
+                'remote_parent': '/remote', 'downloads_dir': '/materials', 'images': {'build': 'sha256:build'},
                 'resources': {'control_cpus': '1'}, 'build_memory': '1g',
                 'dependencies': '/deps', 'grpc_archives': '/archives',
                 'pg_archive': '/pg.tar', 'spark': '/spark', 'java': '/java', 'java_tzdb': '/tzdb',
                 'hdfspp_archive_cache': '/hdfspp-cache', 'hdfs_dataset': {'prefix': 'hdfs://fixture/data/'},
             }
+            (Path(temp) / 'downloads').mkdir()
+            (Path(temp) / 'downloads/manifest.json').write_text('{}')
             deployment.remote = Mock()
             deployment.remote.run.return_value = '/deps\n/hdfspp-cache\n'
             deployment.launch = Mock(return_value='build')
@@ -167,6 +201,9 @@ class NightlyReport(unittest.TestCase):
             report = json.loads((Path(temp)/'build-dependencies.json').read_text())
             self.assertEqual(report['errors'], dependency_plan['errors'])
             self.assertFalse(report['mounts']['/grpc-cache']['mounted'])
+            launch = deployment.launch.call_args
+            self.assertIn(('/materials', '/downloads', True), launch.args[5])
+            self.assertEqual(launch.kwargs['env']['CSPARK_DOWNLOADS_DIR'], '/downloads')
             self.assertEqual(deployment.docker.call_count, 3)
             self.assertIn('scripts/nightly_build_dependencies.py', deployment.docker.call_args.args)
             self.assertIn(('/hdfspp-cache', '/hdfspp-archives', True), deployment.launch.call_args.args[5])
@@ -461,6 +498,9 @@ class NightlyReport(unittest.TestCase):
             subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
                             'commit','-qm','Fixture'],cwd=root,check=True)
             evidence=Path(temp)/'snapshot';evidence.mkdir()
+            (root / 'downloads').mkdir()
+            (root / 'downloads/large.tar.gz').write_bytes(b'archive must stay on remote host')
+            subprocess.run(['git', 'add', 'downloads'], cwd=root, check=True)
             snapshot(root,evidence)
             self.assertEqual(set(json.loads((evidence/'source-manifest.json').read_text())),{'src/a.cpp'})
             with tarfile.open(evidence/'source.tar.gz') as archive:
@@ -606,14 +646,14 @@ class NightlyReport(unittest.TestCase):
                     expected_mounts = [mount for mount in mounts if mount[1] != '/work/dataset']
                     self.assertEqual(role_mounts, expected_mounts if index and object_source else mounts)
                     args, native_env = launch_spec(role, json.loads(local.read_text()), Path('/work/release'))
-                    self.assertEqual(native_env['CSPARK_PG_RPC_TIMEOUT_MS'], '360000')
+                    self.assertEqual(native_env['LEMO_FRONTEND_PG_RPC_TIMEOUT_MS'], '360000')
                     self.assertIn(f'192.0.2.10:{33190 + index}', args)
                     if index:
                         self.assertEqual(args[-2:], ['--heartbeat-ms', '1000'])
                         self.assertIn(f'/work/worker/state{index - 1}', args)
-                        self.assertEqual(native_env['CSPARK_WORKER_SLOTS'], '3')
-                        self.assertEqual(native_env['CSPARK_WORKER_THREADS'], '5')
-                        self.assertEqual(native_env['CSPARK_WORKER_MEMORY_BYTES'], '123456789')
+                        self.assertEqual(native_env['LEMO_WORKER_SLOTS'], '3')
+                        self.assertEqual(native_env['LEMO_WORKER_ENGINE_THREADS'], '5')
+                        self.assertEqual(native_env['LEMO_WORKER_ENGINE_MEMORY_BYTES'], '123456789')
                     else:
                         self.assertEqual(args[args.index('--aqe')+1], 'off' if has_extensions else 'on')
                         self.assertEqual(args[args.index('--task-timeout-ms')+1], '300000')
@@ -661,7 +701,7 @@ class NightlyReport(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'stop at PG readiness'):
             deployment.execute({'mode': 'cspark-trace', 'shuffle_output_budgets': {'memory': 0}})
         deployment.docker.assert_called_once_with(
-            'exec', '-d', '-e', 'CSPARK_PG_RPC_TIMEOUT_MS=360000', '-e', 'CSPARK_QUERY_TRACE=1',
+            'exec', '-d', '-e', 'CSPARK_PG_RPC_TIMEOUT_MS=360000',
             '-e', 'CSPARK_SHUFFLE_PARQUET_EXPERIMENT=baseline', '-e', 'CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES=0',
             'control', 'sh', '-c',
             'exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1',

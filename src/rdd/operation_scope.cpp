@@ -16,14 +16,14 @@
  */
 // C++ adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // Source: core/src/main/scala/org/apache/spark/rdd/RDDOperationScope.scala.
-#include "cspark/rdd/operation_scope.hpp"
+#include "lemo/rdd/operation_scope.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <stdexcept>
-namespace cspark::rdd {
+namespace lemo::rdd {
 namespace {
 std::atomic<uint32_t> scope_counter{0};
 size_t combine(size_t seed, size_t value) {
@@ -68,4 +68,4 @@ std::string RDDOperationScope::to_json() const {
 RDDOperationScope::Ptr RDDOperationScope::from_json(const std::string &) {
     throw std::logic_error("RDDOperationScope JSON mapping is not connected");
 }
-} // namespace cspark::rdd
+} // namespace lemo::rdd

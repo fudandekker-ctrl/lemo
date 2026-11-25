@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_aliases.hpp"
-#include "cspark/catalyst/analysis/alias_resolution.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/pivot.hpp"
-#include "cspark/catalyst/plans/logical/unpivot.hpp"
+#include "lemo/catalyst/analysis/resolve_aliases.hpp"
+#include "lemo/catalyst/analysis/alias_resolution.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/pivot.hpp"
+#include "lemo/catalyst/plans/logical/unpivot.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 LogicalPlan::Ptr ResolveAliases::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null alias resolution plan");
     auto prepared = run_collation() ? collation()->apply(plan) : plan;
@@ -70,4 +70,4 @@ std::optional<LogicalPlan::Ptr> ResolveAliases::apply_locally(const Ptr &plan) c
     }
     return {};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

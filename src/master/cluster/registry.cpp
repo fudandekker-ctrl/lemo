@@ -1,10 +1,10 @@
-#include "cspark/common/async_log.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/master/registry.hpp"
+#include "lemo/common/async_log.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/master/registry.hpp"
 #include "../../protocol/cluster_detail.hpp"
 #include <algorithm>
 
-namespace cspark {
+namespace lemo {
 using namespace cluster_protocol;
 namespace {
 void member_event(const ClusterMember &member,const char *event,const char *message="") noexcept {
@@ -517,7 +517,7 @@ SchedulingHooks ClusterRegistry::scheduling(std::optional<uint32_t> maintenance_
 std::string ClusterRegistry::describe() {
     std::lock_guard<SchedulingMutex<std::mutex>> lock(mutex_); expire_locked();
     std::ostringstream out;
-    out << "CSPARK_RESOURCES 1 " << records_.size();
+    out << "LEMO_RESOURCES 1 " << records_.size();
     for (const auto &entry : records_) {
         const auto &record = entry.second;
         out << '\n' << std::quoted(entry.first) << ' ' << record.member.state << ' '
@@ -530,4 +530,4 @@ std::string ClusterRegistry::describe() {
     }
     return out.str();
 }
-} // namespace cspark
+} // namespace lemo

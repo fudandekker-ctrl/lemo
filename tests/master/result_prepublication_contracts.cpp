@@ -1,9 +1,9 @@
 #include "control_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "../rpc_fixture.hpp"
-#include "cspark/master/coordinator.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/worker/client.hpp"
+#include "lemo/master/coordinator.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/worker/client.hpp"
 #include <algorithm>
 #include <chrono>
 #include <iomanip>
@@ -13,7 +13,7 @@
 #include <sstream>
 #include <set>
 #include <thread>
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
 // Control-plane measurement only: Workers acknowledge synthetic selected metadata.
 // No payload, ResultStore validation or SQL computation is performed here.
@@ -47,7 +47,7 @@ void sample(const fs::path &root, unsigned files, unsigned owners, unsigned dela
             if(command==worker_rpc::inventory_command) {
                 WorkerResourceConfig resources;resources.slots=16;resources.threads=16;resources.memory_bytes=64000000;
                 std::ostringstream out;
-                out<<"CSPARK_WORKER_INVENTORY 3 \"lease-sample\" "<<std::quoted(DuckDBExecutor::version())<<' '
+                out<<"LEMO_WORKER_INVENTORY 3 \"lease-sample\" "<<std::quoted(DuckDBExecutor::version())<<' '
                     <<WorkerInventory{}.task_protocol<<' '<<WorkerInventory{}.remote_protocol
                     <<" \"duckdb_hash_2_0_0\" 16 16 64000000 0 1 1 "<<std::quoted(encode_worker_resources(resources))<<" 2";
                 return {0,out.str()};
@@ -64,7 +64,7 @@ void sample(const fs::path &root, unsigned files, unsigned owners, unsigned dela
                 std::lock_guard<std::mutex> lock(observation.mutex);
                 std::ostringstream out;out<<"succeeded 1 \"\" "<<std::quoted(encode_result_manifest(observation.tasks.at(key)));return {0,out.str()};
             }
-            if(command==worker_rpc::output_metadata_command)return {0,"CSPARK_OUTPUT_HASHES 1 1 \""+std::string(64,'a')+"\""};
+            if(command==worker_rpc::output_metadata_command)return {0,"LEMO_OUTPUT_HASHES 1 1 \""+std::string(64,'a')+"\""};
             if(command==worker_rpc::close_query_command)return {0,"closed"};
             if(command==worker_rpc::cancel_command)return {0,"accepted"};
             if(command==worker_rpc::result_lease_command) {

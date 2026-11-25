@@ -1,26 +1,26 @@
-#include "cspark/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/optimize_one_row_relation_subquery.hpp"
-#include "cspark/catalyst/optimizer/pull_out_nested_data_outer_ref_expressions.hpp"
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
-#include "cspark/catalyst/optimizer/column_pruning.hpp"
-#include "cspark/catalyst/analysis/cleanup_aliases.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/lateral_subquery.hpp"
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/domain_join.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/optimizer/optimize_one_row_relation_subquery.hpp"
+#include "lemo/catalyst/optimizer/pull_out_nested_data_outer_ref_expressions.hpp"
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/catalyst/optimizer/column_pruning.hpp"
+#include "lemo/catalyst/analysis/cleanup_aliases.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/lateral_subquery.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/domain_join.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 #include <utility>
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 namespace d = duckdb;
 using LP = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
@@ -41,7 +41,7 @@ auto row() { return make_node<OneRowRelation>(); }
 auto project(Names list, LP child) { return make_node<Project>(std::move(list), std::move(child)); }
 Expr output(const LP &p) { return as<Alias>(as<Project>(p)->project_list()[0])->child(); }
 class Volatile final : public UnaryExpression {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct cspark::catalyst::NodeFactory<Volatile>;static GCArgs prepare(PlanningOwnerAccess &access,Ptr child){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{std::move(child)})};}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct lemo::catalyst::NodeFactory<Volatile>;static GCArgs prepare(PlanningOwnerAccess &access,Ptr child){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{std::move(child)})};}
 public:
     Volatile(PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryExpression(access,std::move(args.origin),std::move(args.children)){}
     d::LogicalType data_type() const override { return child()->data_type(); }
@@ -58,7 +58,7 @@ protected:
     size_t parameter_hash() const override { return 0; }
 };
 class Host final : public Optimizer {
-    struct GCArgs{BaseGCArgs base;std::tuple<bool> fields;};friend struct cspark::catalyst::NodeFactory<Host>;
+    struct GCArgs{BaseGCArgs base;std::tuple<bool> fields;};friend struct lemo::catalyst::NodeFactory<Host>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const OptimizerServices> services,bool recurse=false){OptimizerSettings settings;settings.services=services;return {prepare_base(access,{},std::move(settings)),{recurse}};}
 public:
     Host(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)),fields_(std::move(args.fields)){}
@@ -68,7 +68,7 @@ public:
 private:PlanningFields<bool> fields_;
 };
 class SourceBatch final : public RuleExecutor<LogicalPlan> {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<SourceBatch>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<SourceBatch>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:SourceBatch(PlanningOwnerAccess &access,GCArgs &&)noexcept:RuleExecutor<LogicalPlan>(access){}
 protected:
     std::string name() const override { return "SourceOneRowSubquery"; }
@@ -78,17 +78,17 @@ protected:
     }
 };
 struct Fixture {
-    d::DuckDB db{nullptr};cspark::NativePlanningConnection connection_owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));d::Connection &connection=*connection_owner.get();
+    d::DuckDB db{nullptr};lemo::NativePlanningConnection connection_owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));d::Connection &connection=*connection_owner.get();
     AttributePtr a = attribute("a"), b = attribute("b");
     LP left = make_node<LocalRelation>(LogicalPlan::Attributes{a, b});
-    cspark::CatalystExpressionCompiler compiler{connection, AttributeSeq({a,b})};
-    auto add(Expr a, Expr b) { return cspark::bind_native_binary_arithmetic(connection, make_node<Add>(a,b,EvalMode::Ansi)); }
+    lemo::CatalystExpressionCompiler compiler{connection, AttributeSeq({a,b})};
+    auto add(Expr a, Expr b) { return lemo::bind_native_binary_arithmetic(connection, make_node<Add>(a,b,EvalMode::Ansi)); }
     auto scalar(LP plan, Expression::Children attrs = {}) { return make_node<ScalarSubquery>(std::move(plan), std::move(attrs)); }
     auto host(Expr value) { return project({alias(value, "result")}, left); }
     auto services(){
         OptimizerServices::Arguments args;auto access=CurrentAccess::get();
-        using Capture=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,std::vector<AttributePtr>>;
-        args.decorrelation.domain.bind_comparison=CorrelationComparisonBinder::make(access,Capture{qualify_native(connection_owner),{a,b}},[](PlanningOwnerAccess &,const Capture &captures,PlanningBorrow<const BinaryComparison> expression)->PlanningBorrow<const BinaryComparison>{cspark::CatalystExpressionCompiler compiler(*std::get<0>(captures).get().get(),AttributeSeq(std::get<1>(captures)));return compiler.bind_comparison(expression);});
+        using Capture=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,std::vector<AttributePtr>>;
+        args.decorrelation.domain.bind_comparison=CorrelationComparisonBinder::make(access,Capture{qualify_native(connection_owner),{a,b}},[](PlanningOwnerAccess &,const Capture &captures,PlanningBorrow<const BinaryComparison> expression)->PlanningBorrow<const BinaryComparison>{lemo::CatalystExpressionCompiler compiler(*std::get<0>(captures).get().get(),AttributeSeq(std::get<1>(captures)));return compiler.bind_comparison(expression);});
         return make_node<OptimizerServices>(std::move(args));
     }
 };
@@ -246,5 +246,5 @@ void native_inline_values() {
     });
 }
 }
-int main() { cspark::test::initialize_planner_conf(); try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){one_row_contracts(); map_contracts(); native_inline_values();}); std::cout<<"subquery preparation contracts passed\n"; return 0; }
+int main() { lemo::test::initialize_planner_conf(); try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){one_row_contracts(); map_contracts(); native_inline_values();}); std::cout<<"subquery preparation contracts passed\n"; return 0; }
 catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }

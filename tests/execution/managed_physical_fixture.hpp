@@ -1,10 +1,10 @@
 #pragma once
 
-#include "cspark/catalyst/trees/planning_fields.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/trees/planning_fields.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <utility>
 
-namespace cspark::test::physical {
+namespace lemo::test::physical {
 template<class T, class... Args> auto make(Args &&...args) {
     auto access = execution::CurrentAccess::get();
     return catalyst::NodeFactory<T>::make(access, std::forward<Args>(args)...);
@@ -27,4 +27,4 @@ class Identity final : public execution::PlanningHeapObject {
 public:
     Identity(execution::PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
 };
-} // namespace cspark::test::physical
+} // namespace lemo::test::physical

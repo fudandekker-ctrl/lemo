@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/check_cartesian_products.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/optimizer/check_cartesian_products.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 std::string trim_plan(std::string text) {
     const auto first = text.find_first_not_of(" \t\n\r\f\v");
@@ -68,4 +68,4 @@ LogicalPlan::Ptr CheckCartesianProducts::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

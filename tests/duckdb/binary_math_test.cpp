@@ -1,20 +1,20 @@
-#include "cspark/native_planning/catalyst_math.hpp"
+#include "lemo/native_planning/catalyst_math.hpp"
 #include <cmath>
-#include "cspark/duckdb/expression_definition.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -30,10 +30,10 @@
 #include <iostream>
 #include "../planning_fixture.hpp"
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
 using Access=e::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected UpdateFields rejection");}
@@ -42,14 +42,14 @@ Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
 Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};d::Connection connection{database};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 class Input final:public e::LeafExecNode{
     using Stored=typename c::FieldCodec<Attrs>::Stored;
     using Fields=c::PlanningFields<Stored>;
     struct GCArgs{GCBase base;Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Input>;
+    friend struct lemo::catalyst::NodeFactory<Input>;
     static GCArgs prepare(Access &access,Attrs output){
         auto base=prepare_base(access);
         auto fields=c::FieldCodec<Attrs>::store(access,output);
@@ -76,7 +76,7 @@ class Inputs final:public e::SparkStrategy{
     using Stored=typename c::FieldCodec<Bindings>::Stored;
     using Fields=c::PlanningFields<Stored>;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Inputs>;
+    friend struct lemo::catalyst::NodeFactory<Inputs>;
     static GCArgs prepare(Access &access,Bindings bindings){return {Fields(std::make_tuple(c::FieldCodec<Bindings>::store(access,bindings)))};}
 public:
     Inputs(Access &access,GCArgs &&args)noexcept:SparkStrategy(access),fields_(std::move(args.fields)){}
@@ -93,7 +93,7 @@ class Planner final:public e::SparkPlanner{
     using Stored=typename c::FieldCodec<Strategies>::Stored;
     using Fields=c::PlanningFields<Stored>;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Planner>;
+    friend struct lemo::catalyst::NodeFactory<Planner>;
     static GCArgs prepare(Access &access,Strategies strategies){return {Fields(std::make_tuple(c::FieldCodec<Strategies>::store(access,strategies)))};}
 public:
     Planner(Access &access,GCArgs &&args)noexcept:SparkPlanner(access),fields_(std::move(args.fields)){}
@@ -101,7 +101,7 @@ public:
     void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
 private:Fields fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -113,9 +113,9 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(std::vector<std::pair<Plan,e::SparkPlan::Ptr>>{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
-    cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
+    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
+    lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     check(result->GetTypes().size()==1&&result->GetTypes()[0].EqualsIncludingCollation(logical->output()[0]->data_type()),"native scalar Task preserves output type");
     std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
@@ -134,7 +134,7 @@ e::PlanningBorrow<const c::BinaryMathExpression> raw(Kind kind,Expr left,Expr ri
     }
     throw std::invalid_argument("invalid math kind");
 }
-auto math(Fixture &f,Kind kind,Expr left,Expr right){return cspark::bind_native_binary_math(f.connection,raw(kind,left,right));}
+auto math(Fixture &f,Kind kind,Expr left,Expr right){return lemo::bind_native_binary_math(f.connection,raw(kind,left,right));}
 std::string oracle(Kind kind){switch(kind){case Kind::Atan2:return "atan2(a,b)";case Kind::Pow:return "pow(a,b)";case Kind::Hypot:return "hypot(a,b)";case Kind::Logarithm:return "log(a,b)";}throw std::invalid_argument("kind");}
 void compare(Fixture &f,Kind kind,const std::string &left_type,const std::string &right_type,const std::vector<std::pair<std::string,std::string>> &inputs){
     std::string values="(VALUES ";for(size_t i=0;i<inputs.size();++i){if(i)values+=',';values+="(CAST("+inputs[i].first+" AS "+left_type+"),CAST("+inputs[i].second+" AS "+right_type+"))";}values+=") t(a,b)";
@@ -188,7 +188,7 @@ void precision(Fixture &f){
 template<class Interface>class Lookalike final:public Interface{
     using Fields=c::PlanningFields<cppgc::Member<const Interface>>;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Lookalike<Interface>>;
+    friend struct lemo::catalyst::NodeFactory<Lookalike<Interface>>;
     static GCArgs prepare(Access &access,e::PlanningBorrow<const Interface> original){return {Fields(std::make_tuple(access.member(original)))};}
     e::PlanningBorrow<const Interface> original()const{auto access=e::CurrentAccess::get();return access.local(fields_.template get<0>());}
 public:
@@ -207,12 +207,12 @@ private:Fields fields_;
 void contracts(Fixture &f){
     for(auto kind:{Kind::Atan2,Kind::Pow,Kind::Hypot,Kind::Logarithm}){
         auto descriptor=raw(kind,literal(d::Value::DOUBLE(2)),literal(d::Value::DOUBLE(4)));check(!descriptor->resolved(),"binary permanent unbound node");
-        descriptor->set_tag_value(c::BinaryMathExpression::FUNC_ALIAS,std::string("display"));auto bound=cspark::bind_native_binary_math(f.connection,descriptor);
+        descriptor->set_tag_value(c::BinaryMathExpression::FUNC_ALIAS,std::string("display"));auto bound=lemo::bind_native_binary_math(f.connection,descriptor);
         check(bound->pretty_name()=="display"&&bound->resolved()&&bound->foldable()&&bound->null_intolerant(),"bound binary source facts");
         check(bound->nullable()==(kind==Kind::Logarithm),"source binary vs logarithm nullability");
         auto clone=planning_cast<const c::BinaryMathExpression>(bound->clone());check(clone->fast_equals(*bound)&&clone->binding_matches_input(),"binary clone preserves definition");
         auto stale=planning_cast<const c::BinaryMathExpression>(bound->with_new_children({number(2),number(4)}));check(!stale->binding_matches_input(),"binary changed input invalidates definition");
-        rejects([&]{cspark::restore_native_binary_math(f.connection,*stale);},"valid native definition provider");
+        rejects([&]{lemo::restore_native_binary_math(f.connection,*stale);},"valid native definition provider");
         Expr frozen;{Fixture producer;frozen=math(producer,kind,number(2),number(4));}
         Fixture consumer;check(d::Value::NotDistinctFrom(consumer.compiler.evaluate_constant(frozen),f.compiler.evaluate_constant(frozen)),"binary restore after producer destruction");
         auto changed=consumer.connection.Query("SET ieee_floating_point_ops=false");check(!changed->HasError(),"changed pair IEEE");rejects([&]{consumer.compiler.evaluate_constant(frozen);},"IEEE binding environment changed");
@@ -236,17 +236,17 @@ void contracts(Fixture &f){
 void leaves(Fixture &f){
     for(auto kind:{c::LeafMathKind::EulerNumber,c::LeafMathKind::Pi}){
         e::PlanningBorrow<const c::LeafMathExpression> descriptor=kind==c::LeafMathKind::Pi?e::PlanningBorrow<const c::LeafMathExpression>(planning_node<c::Pi>()):planning_node<c::EulerNumber>();
-        check(!descriptor->resolved()&&!descriptor->nullable(),"permanent leaf non-null metadata");auto bound=cspark::bind_native_leaf_math(f.connection,descriptor);
+        check(!descriptor->resolved()&&!descriptor->nullable(),"permanent leaf non-null metadata");auto bound=lemo::bind_native_leaf_math(f.connection,descriptor);
         check(bound->resolved()&&bound->foldable()&&!bound->nullable()&&bound->data_type()==d::LogicalType::DOUBLE,"leaf native facts");
         auto expected=f.connection.Query(kind==c::LeafMathKind::Pi?"SELECT pi()":"SELECT exp(1::DOUBLE)")->Collection().GetValue(0,0);
         e::PlanningBorrow<const c::LeafMathExpression> fake=kind==c::LeafMathKind::Pi?e::PlanningBorrow<const c::LeafMathExpression>(planning_node<c::Pi>(planning_node<Lookalike<c::NativeLeafMathDefinition>>(bound->function()))):planning_node<c::EulerNumber>(planning_node<Lookalike<c::NativeLeafMathDefinition>>(bound->function()));
         check(fake->binding_matches_input(),"leaf lookalike imitates facts");rejects([&]{f.compiler.compile(fake);},"valid native definition provider");
         check(d::Value::NotDistinctFrom(f.compiler.evaluate_constant(bound),expected),"leaf native value");check(bound->clone()->fast_equals(*bound),"leaf clone identity");
         auto v=attr("v");Plan leaf=planning_node<c::LocalRelation>(Attrs{v});check(execute_branch(f,project(bound,leaf),leaf,Rows{{d::Value::INTEGER(1)},{d::Value(d::LogicalType::INTEGER)}})==std::vector<std::string>{expected.ToString(),expected.ToString()},"leaf constant across nullable input rows");
-        Expr frozen;{Fixture producer;frozen=cspark::bind_native_leaf_math(producer.connection,descriptor);}
+        Expr frozen;{Fixture producer;frozen=lemo::bind_native_leaf_math(producer.connection,descriptor);}
         Fixture consumer;check(d::Value::NotDistinctFrom(consumer.compiler.evaluate_constant(frozen),expected),"leaf new-instance restore");
     }
-    auto natural=cspark::bind_native_binary_math(f.connection,planning_node<c::Logarithm>(literal(d::Value::DOUBLE(2))));
+    auto natural=lemo::bind_native_binary_math(f.connection,planning_node<c::Logarithm>(literal(d::Value::DOUBLE(2))));
     check(natural->natural_log()&&planning_cast<const c::EulerNumber>(natural->left())&&natural->nullable(),"source single-argument logarithm uses permanent Euler leaf");
     check(d::Value::NotDistinctFrom(f.compiler.evaluate_constant(natural),f.connection.Query("SELECT ln(2::DOUBLE)")->Collection().GetValue(0,0)),"Euler logarithm follows native ln path");
     auto changed=planning_cast<const c::BinaryMathExpression>(natural->with_new_children({literal(d::Value::DOUBLE(2)),natural->right()}));check(!changed->binding_matches_input(),"Euler fast-path identity invalidates when left class changes");

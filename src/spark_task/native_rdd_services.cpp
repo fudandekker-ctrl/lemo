@@ -1,9 +1,9 @@
-#include "cspark/spark_task/native_rdd_services.hpp"
-#include "cspark/native_planning/runtime.hpp"
-#include "cspark/rdd/native_spark_context.hpp"
+#include "lemo/spark_task/native_rdd_services.hpp"
+#include "lemo/native_planning/runtime.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
 #include <duckdb.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace {
 class RuntimeCompileSession final : public NativeRDDCompileSession {
 public:
@@ -41,4 +41,4 @@ NativePlanningServicesAttachment NativePlanningServicesAttachment::create_runtim
     auto services = std::make_shared<RuntimePlanningServices>(std::move(runtime), context);
     return NativePlanningServicesAttachment(std::move(services), std::move(context));
 }
-} // namespace cspark
+} // namespace lemo

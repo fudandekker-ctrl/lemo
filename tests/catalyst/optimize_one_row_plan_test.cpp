@@ -1,23 +1,23 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/optimize_one_row_plan.hpp"
-#include "cspark/catalyst/optimizer/replace_distinct_with_aggregate.hpp"
-#include "cspark/catalyst/optimizer/eliminate_sorts.hpp"
-#include "cspark/catalyst/optimizer/convert_to_local_relation.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/sql/internal/sql_conf_module.hpp"
+#include "lemo/catalyst/optimizer/optimize_one_row_plan.hpp"
+#include "lemo/catalyst/optimizer/replace_distinct_with_aggregate.hpp"
+#include "lemo/catalyst/optimizer/eliminate_sorts.hpp"
+#include "lemo/catalyst/optimizer/convert_to_local_relation.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/sql/internal/sql_conf_module.hpp"
 #include <iostream>
 
 // Spark 4.0.1, 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // OptimizeOneRowPlan.scala and OptimizeOneRowPlanSuite.scala.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-namespace sql = cspark::sql::internal;
+namespace sql = lemo::sql::internal;
 using LP = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -74,9 +74,9 @@ private:PlanningFields<>fields_;
 };
 struct Fixture {
     d::DuckDB database{nullptr};
-    cspark::NativePlanningConnection lease;
+    lemo::NativePlanningConnection lease;
     std::shared_ptr<d::Connection> connection;
-    explicit Fixture(d::DuckDB *retained=nullptr):lease(cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(retained?*retained:database))),connection(lease.get()){}
+    explicit Fixture(d::DuckDB *retained=nullptr):lease(lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(retained?*retained:database))),connection(lease.get()){}
     AttributePtr a = make<AttributeReference>("a", d::LogicalType::INTEGER);
     PlanningBorrow<const LocalRelationData> data(const std::string &query) {
         auto result = connection->Query(query);
@@ -85,8 +85,8 @@ struct Fixture {
         while (auto chunk = result->Fetch()) chunks.push_back(std::move(chunk));
         std::vector<std::reference_wrapper<d::DataChunk>> refs;
         for (auto &chunk : chunks) refs.push_back(*chunk);
-        return cspark::catalyst_local_relation_data(
-            std::make_shared<cspark::NativeLocalRelationData>(lease, result->GetTypes(), refs));
+        return lemo::catalyst_local_relation_data(
+            std::make_shared<lemo::NativeLocalRelationData>(lease, result->GetTypes(), refs));
     }
     LP relation(const std::string &query, bool streaming = false) {
         return make<LocalRelation>(LogicalPlan::Attributes{a}, data(query), streaming);
@@ -140,7 +140,7 @@ auto grouping_and_native_projection(d::DuckDB &database) {
         auto project = as<Project>(rule->apply(aggregate));
         check(project->child() == input && project->project_list()[0] == alias && project->same_output(*aggregate),
             "group-only project preserves output alias and ExprId on zero/one rows");
-        auto converted = as<LocalRelation>(make<ConvertToLocalRelation>(make<cspark::NativeLocalRelationEvaluator>(f.lease))->apply(project));
+        auto converted = as<LocalRelation>(make<ConvertToLocalRelation>(make<lemo::NativeLocalRelationEvaluator>(f.lease))->apply(project));
         check(converted->data() && converted->data()->equals(*f.data(query)),
             "existing native project consumer preserves empty/value/NULL rows");
         auto distinct = make<Distinct>(input);
@@ -150,14 +150,14 @@ auto grouping_and_native_projection(d::DuckDB &database) {
         check(bool(cast<const Project>(make<SourceBatch>()->execute(complex))),
             "source grouping and order by compose in real batch");
     }
-    auto computed = cspark::bind_native_binary_arithmetic(*f.connection, make<Add>(f.a, number(1)));
+    auto computed = lemo::bind_native_binary_arithmetic(*f.connection, make<Add>(f.a, number(1)));
     auto computed_alias = make<Alias>(computed, "incremented");
     auto computed_group = make<Aggregate>(LogicalPlan::Expressions{computed},
         Aggregate::AggregateList{computed_alias}, f.relation("SELECT 7::INTEGER AS a"));
     auto computed_project = as<Project>(rule->apply(computed_group));
     check(computed_project->project_list()[0] == computed_alias && computed_project->same_output(*computed_group),
         "source computed grouping expression keeps its original alias identity");
-    auto computed_rows = as<LocalRelation>(make<ConvertToLocalRelation>(make<cspark::NativeLocalRelationEvaluator>(f.lease))->apply(computed_project));
+    auto computed_rows = as<LocalRelation>(make<ConvertToLocalRelation>(make<lemo::NativeLocalRelationEvaluator>(f.lease))->apply(computed_project));
     check(computed_rows->data() && computed_rows->data()->equals(*f.data("SELECT 8::INTEGER AS incremented")),
         "existing native consumer executes original bound grouping expression");
     auto large = f.grouped(f.bound(2));
@@ -177,7 +177,7 @@ auto grouping_and_native_projection(d::DuckDB &database) {
 }
 void distinct_copy_contracts() {
     Fixture f; auto rule=make<OptimizeOneRowPlan>();
-    const auto sum = cspark::bind_native_sum(*f.connection, f.a);
+    const auto sum = lemo::bind_native_sum(*f.connection, f.a);
     auto hint = make<Hint>();
     auto predicate = make<IsNotNull>(f.a);
     for (auto mode : {AggregateMode::Partial, AggregateMode::PartialMerge, AggregateMode::Final, AggregateMode::Complete}) {
@@ -228,7 +228,7 @@ void streaming_scope_and_reapply() {
     auto input = f.bound(1, 1, true);
     auto sort = sorted(input);
     auto group = f.grouped(input);
-    auto native = cspark::bind_native_sum(*f.connection, f.a);
+    auto native = lemo::bind_native_sum(*f.connection, f.a);
     auto call = make<AggregateExpression>(native, AggregateMode::Complete, true);
     auto aggregate = make<Aggregate>(LogicalPlan::Expressions{},
         Aggregate::AggregateList{make<Alias>(call, "s")}, input);
@@ -258,8 +258,8 @@ void streaming_scope_and_reapply() {
 }
 int main() {
     try {
-        cspark::test::initialize_planner_conf();
-        d::DuckDB database(nullptr);cspark::execution::PlanningHeapHost heap;
+        lemo::test::initialize_planner_conf();
+        d::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;
         auto root=heap.export_root([&](PlanningOwnerAccess &){sort_bounds_and_order();auto rows=grouping_and_native_projection(database);distinct_copy_contracts();streaming_scope_and_reapply();return rows;});
         heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto rows=access.borrow(root);check(rows->data() && rows->data()->row_count()==1 && rows->max_rows()==1 && rows->output()[0]->name()=="incremented","Root retains actual native projection rows and original output across frames");});
         std::cout << "OptimizeOneRowPlan source and native consumer contracts passed\n";

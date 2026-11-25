@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/rewrite_with_expression.hpp"
-#include "cspark/catalyst/optimizer/collapse_project.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/plans/logical/plan_helper.hpp"
-#include "cspark/catalyst/expressions/conditional_expression.hpp"
+#include "lemo/catalyst/optimizer/rewrite_with_expression.hpp"
+#include "lemo/catalyst/optimizer/collapse_project.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/plans/logical/plan_helper.hpp"
+#include "lemo/catalyst/expressions/conditional_expression.hpp"
 #include <unordered_map>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 bool contains_with(const Expression::Ptr &e) {
     return e->tree_pattern_bits().contains_pattern(TreePattern::WITH_EXPRESSION);
@@ -199,4 +199,4 @@ Expression::Ptr RewriteWithExpression::rewrite(const Expression::Ptr &e, const L
     }
     return e->map_children([&](const Expression::Ptr &child) { return rewrite(child, inputs, common, repeated, nested); });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,9 +1,9 @@
 #pragma once
-#include "cspark/sql/internal/sql_conf.hpp"
-namespace cspark::test {
+#include "lemo/sql/internal/sql_conf.hpp"
+namespace lemo::test {
 // Test-process host and actual SQLConf, not a planner configuration replica.
 inline auto initialize_planner_conf() {
-    namespace sql = cspark::sql::internal;
+    namespace sql = lemo::sql::internal;
     class Host final : public sql::SQLConfRuntime {
     public:
         bool is_scheduler_event_loop_thread() const override { return false; }

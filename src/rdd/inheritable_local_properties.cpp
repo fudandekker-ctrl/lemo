@@ -1,7 +1,7 @@
 // Native host adaptation of Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // SparkContext.scala:378-385,799-803,2451-2456,2887-2890; Utils.scala:2996-3003.
-#include "cspark/rdd/inheritable_local_properties.hpp"
-namespace cspark::util {
+#include "lemo/rdd/inheritable_local_properties.hpp"
+namespace lemo::util {
 InheritableLocalProperties::InheritableLocalProperties()
     : key_(std::make_shared<ThreadContext::Key>()) {
     key_->child_clone = [](const ThreadContext::Value &value) -> ThreadContext::Value {
@@ -18,4 +18,4 @@ std::shared_ptr<LocalProperties> InheritableLocalProperties::get() const {
 void InheritableLocalProperties::set(std::shared_ptr<LocalProperties> properties) {
     ThreadContext::set(key_, std::make_shared<const std::any>(std::move(properties)));
 }
-} // namespace cspark::util
+} // namespace lemo::util

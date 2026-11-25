@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/physical/partitioning.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/plans/physical/partitioning.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
 #include <unordered_map>
 #include <typeinfo>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 void require(bool value,const char *message) {if (!value) throw std::invalid_argument(message);}
 void check_keys(const Expression::Children &keys) {for (const auto &key:keys) require(bool(key),"missing partition expression");}
@@ -331,4 +331,4 @@ PartitioningPtr ShuffleSpecCollection::create_partitioning(const Expression::Chi
     // Source checks distinct count before head: an empty collection fails here.
     require(!specs().empty(),"expected all specs to have the same number of partitions");const auto count=specs().front()->num_partitions();for (const auto &spec:specs()) require(spec->num_partitions()==count,"expected all specs to have the same number of partitions");return specs().front()->create_partitioning(clustering);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

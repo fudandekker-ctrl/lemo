@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/relation_metadata_provider.hpp"
-#include "cspark/catalyst/analysis/resolver/bridged_relation_metadata_provider.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolver/relation_metadata_provider.hpp"
+#include "lemo/catalyst/analysis/resolver/bridged_relation_metadata_provider.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+namespace lemo::catalyst {
 RelationMetadataProvider::ProviderGCArgs RelationMetadataProvider::prepare_base(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,PlanningBorrow<const RelationResolution> resolution,LookupCatalogSettings settings){
     auto lookup=prepare_lookup_base(access,std::move(settings));
     if(!catalog)throw std::invalid_argument("null metadata provider catalog");
@@ -48,4 +48,4 @@ void BridgedRelationMetadataProvider::resolve(const LogicalPlan::Ptr &)const{upd
 void BridgedRelationMetadataProvider::update_relations_with_resolved_metadata()const{
     auto access=CurrentAccess::get();for(const auto &entry:access.local(fields_.get<0>())->metadata_entries())store_metadata(relation_id_from_unresolved_relation(entry.first),entry.second);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,34 +1,34 @@
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/logical_plan_integrity.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan_integrity.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 #include "../planning_fixture.hpp"
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using E = c::Expression::Ptr;
 E lit(const char *s) { return planning_node<c::Literal>(d::Value(s)); }
 E number(int n) { return planning_node<c::Literal>(d::Value::INTEGER(n)); }
 void check(bool b, const char *s) { if (!b) throw std::runtime_error(s); }
 template<class F> void rejects(F f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("expected refusal"); }
 void run() {
-    auto access=cspark::execution::CurrentAccess::get();
+    auto access=lemo::execution::CurrentAccess::get();
     d::DuckDB database(nullptr); d::Connection connection(database);
-    cspark::CatalystExpressionCompiler constants(connection, c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler constants(connection, c::AttributeSeq({}));
     auto value = planning_node<c::AttributeReference>("input", d::LogicalType::INTEGER, true,
         c::MetadataBuilder().put("keep", true).build());
     auto raw = planning_node<c::CreateNamedStruct>(c::Expression::Children{lit("A"), value, lit("b"), lit("text")});
     check(!raw->nullable() && !raw->foldable() && !raw->resolved() && dynamic_cast<const c::NoThrow *>(raw.operator->()), "constructor contracts and unbound native names");
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({value}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({value}));
     auto bound = compiler.bind_named_struct(raw);
     check(bound->resolved() && bound->check_input_data_types().is_success(), "native name/type binding");
     check(bound->names()[0] == "A" && bound->type_annotations()->fields()[0].metadata.contains("keep"), "name spelling and field metadata preserved");
@@ -71,9 +71,9 @@ void run() {
     auto special_value = constants.evaluate_constant(special);
     check(d::StructValue::GetChildren(special_value).size() == special_names.size(), "duplicate names do not merge native struct fields");
     auto copied_native = constants.compile(special)->Copy();
-    check(d::StructValue::GetChildren(cspark::evaluate_native_constant(connection, *copied_native)).size() == special_names.size(), "native copy retains bind data and duplicate fields");
+    check(d::StructValue::GetChildren(lemo::evaluate_native_constant(connection, *copied_native)).size() == special_names.size(), "native copy retains bind data and duplicate fields");
     d::DuckDB other_database(nullptr); d::Connection other_connection(other_database);
-    cspark::CatalystExpressionCompiler other_compiler(other_connection, c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler other_compiler(other_connection, c::AttributeSeq({}));
     auto rebound_special = other_compiler.bind_named_struct(planning_node<c::CreateNamedStruct>(special_children));
     check(d::Value::NotDistinctFrom(other_compiler.evaluate_constant(rebound_special), special_value), "fresh engine instance recreates native binding from immutable expression description");
     auto blank = constants.bind_named_struct(planning_node<c::CreateNamedStruct>(c::Expression::Children{lit(""), number(1)}));
@@ -119,4 +119,4 @@ void run() {
     check(constant->clone()->get_tag_value(c::CreateNamedStruct::FUNC_ALIAS) == "struct", "copy retains function tag");
 }
 }
-int main() { try { cspark::execution::PlanningHeapHost host;host.invoke([](Access &) { run(); });host.close(); std::cout << "Native named struct contracts passed\n"; return 0; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+int main() { try { lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { run(); });host.close(); std::cout << "Native named struct contracts passed\n"; return 0; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

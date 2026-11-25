@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/eliminate_resolved_hint.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/eliminate_resolved_hint.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+namespace lemo::catalyst {
 std::optional<HintInfo>EliminateResolvedHint::merge_hints(const std::vector<HintInfo>&hints)const{
     if(hints.empty())return {};auto result=hints.front();for(size_t i=1;i<hints.size();++i)result=result.merge(hints[i],*handler());return result;
 }
@@ -60,4 +60,4 @@ LogicalPlan::Ptr EliminateResolvedHint::apply(const Ptr&plan)const{
         if(const auto h = CurrentAccess::get().cast<const ResolvedHint>(p)){handler()->join_not_found_for_join_hint(h->hints());return h->child();}return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

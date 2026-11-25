@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/plans/logical/subquery.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
+namespace lemo::catalyst {
 Optimizer::BaseGCArgs Optimizer::prepare_base(PlanningOwnerAccess &access,
     PlanningBorrow<const CatalogManager> catalog, OptimizerSettings settings) {
     return {{access.member(catalog), FieldCodec<OptimizerSettings>::store(access, std::move(settings))}};
@@ -159,4 +159,4 @@ LogicalPlan::Ptr Optimizer::UpdateCTERelationStats::update_cte_stats(const Ptr &
                 return {};
             });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

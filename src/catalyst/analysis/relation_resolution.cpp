@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/relation_resolution.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/catalog/catalog_v2_util.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/relation_resolution.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/catalog/catalog_v2_util.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 RelationResolution::BaseGCArgs RelationResolution::prepare_base(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,NameComparator comparator,LookupCatalogSettings settings,RelationResolutionSettings relation_settings) {
     auto lookup=prepare_lookup_base(access,std::move(settings));
     const auto session=catalog?catalog->v1_session_catalog():PlanningBorrow<const SessionCatalog>{};
@@ -103,4 +103,4 @@ std::optional<PlanningBorrow<const TemporaryViewRelation>> RelationResolution::l
     if (!context.catalog_and_namespace.empty() && !is_referred_temp_view_name(parts)) return {};
     return v1_session_catalog()->get_raw_local_or_global_temp_view(parts);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

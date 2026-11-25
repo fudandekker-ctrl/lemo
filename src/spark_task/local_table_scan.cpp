@@ -1,12 +1,12 @@
-#include "cspark/spark_task/local_table_scan.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
+#include "lemo/spark_task/local_table_scan.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
 #include <duckdb/common/types/column/column_data_collection.hpp>
 #include <duckdb/common/types/data_chunk.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
 #include <algorithm>
 
-namespace cspark {
+namespace lemo {
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_local_table_scan(duckdb::Connection &connection,
     const execution::LocalTableScanExec &scan, uint64_t offset, uint64_t count, duckdb::TableIndex index) {
     namespace d = duckdb;
@@ -51,4 +51,4 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_local_table_scan(duck
     result->estimated_cardinality = static_cast<d::idx_t>(count);
     return result;
 }
-} // namespace cspark
+} // namespace lemo

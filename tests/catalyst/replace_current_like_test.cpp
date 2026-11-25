@@ -15,19 +15,19 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/replace_current_like.hpp"
-#include "cspark/catalyst/expressions/current_context.hpp"
-#include "cspark/catalyst/expressions/current_time.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/current_user_context.hpp"
-#include "cspark/catalyst/analysis/function_registry.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/optimizer/replace_current_like.hpp"
+#include "lemo/catalyst/expressions/current_context.hpp"
+#include "lemo/catalyst/expressions/current_time.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/current_user_context.hpp"
+#include "lemo/catalyst/analysis/function_registry.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 #include <thread>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool v,const char *message) { if(!v) throw std::runtime_error(message); }
 template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
@@ -132,11 +132,11 @@ void contracts() {
     auto clock=project({make<CurrentTimestamp>()});
     check(rule->apply(clock)==clock,"other CURRENT_LIKE families untouched");
     duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
     auto native=compiler.evaluate_constant(selected(catalogs));
     check(native==duckdb::Value("spark_catalog"),"produced Literal lowers through actual DuckDB constant evaluation");
 }
-void retained_catalog_manager(cspark::execution::PlanningHeapHost &host){
+void retained_catalog_manager(lemo::execution::PlanningHeapHost &host){
     auto root=host.export_root([](PlanningOwnerAccess &){
         auto manager=make<Manager>();manager->set_current_namespace({"retained","namespace"});
         return make<ReplaceCurrentLike>(manager);
@@ -151,5 +151,5 @@ void retained_catalog_manager(cspark::execution::PlanningHeapHost &host){
 
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){contracts();});retained_catalog_manager(host); } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }return 0;
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){contracts();});retained_catalog_manager(host); } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }return 0;
 }

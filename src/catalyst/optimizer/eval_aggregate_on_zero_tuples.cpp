@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/alias_helper.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/alias_helper.hpp"
+namespace lemo::catalyst {
 namespace {
 using Expr = Expression::Ptr;
 struct Aliases : AliasHelper { using AliasHelper::trim_aliases; };
@@ -61,4 +61,4 @@ AttributeMap<Expression::Ptr> RewriteCorrelatedScalarSubquery::eval_aggregate_on
     }
     return AttributeMap<Expr>(std::move(result));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/simplify_casts.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/simplify_casts.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+namespace lemo::catalyst {
 namespace {
 bool widening(const Cast &cast) { return cast.binding_matches_input() && cast.native_binding()->safe_numeric_widening; }
 bool nullable_collection_relaxation(const Cast &cast) {
@@ -62,4 +62,4 @@ LogicalPlan::Ptr SimplifyCasts::apply(const Ptr &plan) const {
             return {};
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

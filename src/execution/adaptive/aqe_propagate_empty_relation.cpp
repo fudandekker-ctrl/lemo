@@ -1,9 +1,9 @@
-#include "cspark/execution/adaptive/aqe_propagate_empty_relation.hpp"
-#include "cspark/execution/adaptive/logical_query_stage.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/catalyst/plans/logical/empty_relation.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-namespace cspark::execution::adaptive {
+#include "lemo/execution/adaptive/aqe_propagate_empty_relation.hpp"
+#include "lemo/execution/adaptive/logical_query_stage.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/catalyst/plans/logical/empty_relation.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+namespace lemo::execution::adaptive {
 namespace c = catalyst;
 namespace {
 using OrderedAggregate = aggregate::BaseAggregateExec<PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>>;
@@ -80,4 +80,4 @@ c::LogicalPlan::Ptr AQEPropagateEmptyRelation::apply_internal(const Ptr &plan) c
         return common_apply_func(node);
     });
 }
-} // namespace cspark::execution::adaptive
+} // namespace lemo::execution::adaptive

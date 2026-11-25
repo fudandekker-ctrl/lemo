@@ -1,14 +1,14 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/optimizer/collapse_repartition.hpp"
-#include "cspark/catalyst/optimizer/optimize_repartition.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/optimizer/collapse_repartition.hpp"
+#include "lemo/catalyst/optimizer/optimize_repartition.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;using Ptr=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
+namespace c=lemo::catalyst;namespace d=duckdb;using Ptr=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
 void check(bool v,const char *s) {if (!v) throw std::runtime_error(s);}
 template<class F>void rejects(F f,const std::string &s) {try {f();}catch (const std::exception &e) {if (std::string(e.what()).find(s)!=std::string::npos) return;throw;}throw std::runtime_error("expected: "+s);}
 template<class T,class... Args>auto make(Args &&...args){auto access=c::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
@@ -188,9 +188,9 @@ auto optimize_rule() {
     check(combined && combined->child()==source && combined->opt_num_partitions()==1 && combined->partition_expression_options().num_shuffle_partitions==29,
         "real original-order collapse/optimize FixedPoint combination");
     {
-        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        auto exclusion_conf = lemo::sql::internal::SQLConf::get()->clone();
         exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.OptimizeRepartition");
-        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+        lemo::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
             auto unchanged=cast<const c::RepartitionByExpression>(make<OptimizeExecutor>()->execute(upper));
             check(unchanged && unchanged->child()==source && !unchanged->opt_num_partitions() && unchanged->num_partitions()==29,
                 "real optional exclusion keeps default parallelism while collapse still executes");
@@ -206,5 +206,5 @@ auto optimize_rule() {
 }
 
 }
-int main() { cspark::test::initialize_planner_conf();try {cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){descriptors();collapse_rule();return optimize_rule();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto advisory=access.borrow(root);check(advisory->num_partitions()==31 && advisory->opt_advisory_partition_size()==4096 && advisory->child()->stats({}).row_count==c::BigInt(17),"Root retains repartition keys, advisory and actual source statistics across frames");rejects([&]{make<c::OptimizeRepartition>()->apply(advisory);},"mutually exclusive");});std::cout<<"Repartition family, property visitors and CollapseRepartition/OptimizeRepartition passed\n";return 0;}
+int main() { lemo::test::initialize_planner_conf();try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){descriptors();collapse_rule();return optimize_rule();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto advisory=access.borrow(root);check(advisory->num_partitions()==31 && advisory->opt_advisory_partition_size()==4096 && advisory->child()->stats({}).row_count==c::BigInt(17),"Root retains repartition keys, advisory and actual source statistics across frames");rejects([&]{make<c::OptimizeRepartition>()->apply(advisory);},"mutually exclusive");});std::cout<<"Repartition family, property visitors and CollapseRepartition/OptimizeRepartition passed\n";return 0;}
 catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

@@ -1,8 +1,8 @@
-#include "cspark/native_planning/physical.hpp"
+#include "lemo/native_planning/physical.hpp"
 #include <algorithm>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 std::optional<physical::AdaptiveFragmentTemplate> prepare_native_adaptive_fragment(
     std::shared_ptr<NativePlanningSession> session, std::shared_ptr<const TaskComputationBase> checked) {
     if(!checked)throw std::invalid_argument("missing checked adaptive computation");
@@ -64,4 +64,4 @@ std::optional<physical::AdaptiveFragmentTemplate> prepare_native_adaptive_fragme
     };
     return result;
 }
-} // namespace cspark
+} // namespace lemo

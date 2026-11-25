@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/list_query.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/list_query.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool PredicateHelper::can_evaluate_within_join(const Expression::Ptr &expression) {
     if (!expression->deterministic()) return false;
     if (CurrentAccess::get().cast<const ListQuery>(expression) || CurrentAccess::get().cast<const Exists>(expression)) return false;
@@ -32,4 +32,4 @@ bool PredicateHelper::can_evaluate_within_join(const Expression::Ptr &expression
     for (const auto &child : expression->children()) if (!can_evaluate_within_join(child)) return false;
     return true;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

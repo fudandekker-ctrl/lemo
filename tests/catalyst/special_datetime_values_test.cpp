@@ -15,17 +15,17 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/native_planning/catalyst_special_datetime.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_special_datetime.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap.hpp"
 namespace {
-using namespace cspark::catalyst; namespace d=duckdb;
+using namespace lemo::catalyst; namespace d=duckdb;
 template<class T,class... Args> auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast_node(const U &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 void check(bool value,const char *message) { if(!value)throw std::runtime_error(message); }
@@ -41,11 +41,11 @@ d::Value sql_value(d::Connection &connection,const std::string &sql,const std::s
     auto result=connection.Query(sql,d::Value(parameter));if(result->HasError())throw std::runtime_error("native SQL reference failed: "+sql+" ["+parameter+"]: "+result->GetError());
     auto chunk=result->Fetch();check(chunk && chunk->size()==1,"native SQL reference row");return chunk->GetValue(0,0);
 }
-void contracts(cspark::NativePlanningConnection owner) {
+void contracts(lemo::NativePlanningConnection owner) {
     auto connection=owner.get();
     check(!connection->Query("SET TimeZone='UTC'")->HasError(),"native UTC setting");
-    auto converter=make<cspark::NativeSpecialDatetimeConverter>(owner);auto rule=make<SpecialDatetimeValues>(converter);
-    cspark::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
+    auto converter=make<lemo::NativeSpecialDatetimeConverter>(owner);auto rule=make<SpecialDatetimeValues>(converter);
+    lemo::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
     struct Target { d::LogicalType type; std::string sql; };
     for(const auto &target:std::vector<Target>{{d::LogicalType::DATE,"DATE"},{d::LogicalType::TIMESTAMP,"TIMESTAMP"},{d::LogicalType::TIMESTAMP_TZ,"TIMESTAMPTZ"}}) {
         for(const std::string token:{"epoch","  ePoCh  ","infinity","-infinity"}) {
@@ -87,6 +87,6 @@ void contracts(cspark::NativePlanningConnection owner) {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){d::DuckDB database(nullptr);contracts(cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database)));}); }
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){d::DuckDB database(nullptr);contracts(lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database)));}); }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }return 0;
 }

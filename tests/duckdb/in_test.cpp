@@ -1,8 +1,8 @@
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
@@ -16,12 +16,12 @@
 #include "../planning_fixture.hpp"
 
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
 using Expr = c::Expression::Ptr;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Children = c::Expression::Children;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const char *text) {
@@ -34,7 +34,7 @@ template<class F> void rejects(F action, const char *text) {
 auto literal(d::Value value) { return planning_node<c::Literal>(std::move(value)); }
 auto integer(int value) { return literal(d::Value::INTEGER(value)); }
 void contracts(d::Connection &connection) {
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
     auto one = integer(1), two = integer(2);
     auto raw = planning_node<c::In>(one, Children{two, one, one});
     check(raw->children().size() == 4 && raw->list().size() == 3 && raw->value() == one,
@@ -73,7 +73,7 @@ void contracts(d::Connection &connection) {
         "SQL and truncated list diagnostics");
 }
 void constants(d::Connection &connection) {
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
     auto null = literal(d::Value(d::LogicalType::INTEGER));
     for (bool legacy : {false, true}) {
         auto evaluate = [&](Expr value, Children list) {
@@ -112,7 +112,7 @@ void batches(d::Connection &connection) {
     const auto type = d::LogicalType::VARCHAR_COLLATION("nocase");
     auto left = planning_node<c::AttributeReference>("same", type);
     auto right = planning_node<c::AttributeReference>("same", type);
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({left, right}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({left, right}));
     auto in = compiler.bind_in(planning_node<c::In>(left, Children{right}));
     auto native = compiler.compile(in);
     check(native->GetExpressionType() == d::ExpressionType::COMPARE_IN, "native IN retains its original operator for DuckDB optimization");
@@ -131,7 +131,7 @@ void batches(d::Connection &connection) {
 }
 void observable_inputs(d::Connection &connection) {
     auto ddl = connection.Query("CREATE SEQUENCE fixture_in_sequence START 1"); if (ddl->HasError()) ddl->ThrowError();
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
     // nextval requires a constant-sensitive native bind, which the current
     // unary callable provider does not expose. Exercise the real native IN
     // adapter with a natively bound sequence expression, not a fake evaluator.
@@ -152,12 +152,12 @@ void observable_inputs(d::Connection &connection) {
     arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
     arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
     arguments.push_back(next());
-    auto in = cspark::bind_native_in(connection, std::move(arguments));
-    check(cspark::native_expression_properties(*in).volatile_expression, "native IN preserves volatile RHS");
+    auto in = lemo::bind_native_in(connection, std::move(arguments));
+    check(lemo::native_expression_properties(*in).volatile_expression, "native IN preserves volatile RHS");
     d::vector<d::unique_ptr<d::Expression>> empty_arguments;
     empty_arguments.push_back(next());
-    auto empty = cspark::bind_native_in(connection, std::move(empty_arguments));
-    check(!cspark::evaluate_native_constant(connection, *empty).GetValue<bool>(), "current empty-list lowering skips volatile value at runtime");
+    auto empty = lemo::bind_native_in(connection, std::move(empty_arguments));
+    check(!lemo::evaluate_native_constant(connection, *empty).GetValue<bool>(), "current empty-list lowering skips volatile value at runtime");
     auto unused = connection.Query("SELECT currval('fixture_in_sequence')");
     check(unused->HasError(), "native binding and empty-list lowering did not execute nextval");
     auto evaluate = [&](d::unique_ptr<d::Expression> compiled, bool writes_sequence = false) {
@@ -183,7 +183,7 @@ void observable_inputs(d::Connection &connection) {
     check(evaluate(std::move(in), true).GetValue<bool>(), "native vector membership result");
     auto count = connection.Query("SELECT currval('fixture_in_sequence')"); count->Complete(); if (count->HasError()) count->ThrowError();
     check(count->Collection().GetValue(0, 0).GetValue<int64_t>() == 1, "DuckDB vector execution evaluates RHS even after a prior match");
-    auto error_function = cspark::bind_native_callable(connection, "main", "error", c::AnnotatedType(d::LogicalType::VARCHAR));
+    auto error_function = lemo::bind_native_callable(connection, "main", "error", c::AnnotatedType(d::LogicalType::VARCHAR));
     auto error = planning_node<c::ApplyFunctionExpression>(error_function, Children{literal(d::Value("fixture-volatile-rhs"))});
     auto error_cast = compiler.bind_cast(planning_node<c::Cast>(error, d::LogicalType::INTEGER));
     auto volatile_in = compiler.bind_in(planning_node<c::In>(integer(1), Children{integer(1), error_cast}));
@@ -201,7 +201,7 @@ void observable_inputs(d::Connection &connection) {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](Access &) { d::DuckDB database(nullptr); d::Connection connection(database); contracts(connection); constants(connection); batches(connection); observable_inputs(connection); });host.close();
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { d::DuckDB database(nullptr); d::Connection connection(database); contracts(connection); constants(connection); batches(connection); observable_inputs(connection); });host.close();
         std::cout << "In description and native binding/execution passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

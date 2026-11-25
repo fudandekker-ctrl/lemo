@@ -1,22 +1,22 @@
-#include "cspark/catalyst/optimizer/eliminate_outer_join.hpp"
-#include "cspark/catalyst/optimizer/push_predicate_through_join.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/eliminate_outer_join.hpp"
+#include "lemo/catalyst/optimizer/push_predicate_through_join.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 
 // Fixed Spark 4.0.1 / 29434ea: joins.scala:158-238,
 // OuterJoinEliminationSuite and AggregateOptimizeSuite:110-219.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -55,11 +55,11 @@ struct Fixture {
     AttributePtr b = make<AttributeReference>("b",duckdb::LogicalType::INTEGER,true);
     LP left = make<LocalRelation>(LogicalPlan::Attributes{a});
     LP right = make<LocalRelation>(LogicalPlan::Attributes{b});
-    cspark::CatalystExpressionCompiler compiler;
+    lemo::CatalystExpressionCompiler compiler;
     EliminateOuterJoinOptions options;
-    explicit Fixture(cspark::NativePlanningConnection lease):compiler(*lease.get(),AttributeSeq({a,b})){
-        using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,AttributePtr,AttributePtr>;
-        options.evaluate=closure<ConstantEvaluator>(Captures{qualify_native(lease),a,b},[](PlanningOwnerAccess &,const Captures &captures,const Expr &expression){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures),std::get<2>(captures)})).evaluate_for_folding(expression);});
+    explicit Fixture(lemo::NativePlanningConnection lease):compiler(*lease.get(),AttributeSeq({a,b})){
+        using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,AttributePtr,AttributePtr>;
+        options.evaluate=closure<ConstantEvaluator>(Captures{qualify_native(lease),a,b},[](PlanningOwnerAccess &,const Captures &captures,const Expr &expression){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures),std::get<2>(captures)})).evaluate_for_folding(expression);});
         options.constraints.constraint_propagation_enabled = false;
     }
     auto joined(JoinType::Ptr type, LP l = {}, LP r = {}, std::optional<Expr> condition = {}) {
@@ -79,7 +79,7 @@ protected:
     std::vector<RuleExecutor<LogicalPlan>::Batch>batches()const override{auto access=CurrentAccess::get();return {{"outer join",once,{make<EliminateOuterJoin>(FieldRead<EliminateOuterJoinOptionsStored>::read(access,fields_.get<0>())),make<PushPredicateThroughJoin>()}}};}
 private:PlanningFields<EliminateOuterJoinOptionsStored>fields_;
 };
-class Calls final:public cspark::execution::PlanningHeapObject {
+class Calls final:public lemo::execution::PlanningHeapObject {
     struct GCArgs{std::tuple<size_t>fields;};friend struct NodeFactory<Calls>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
 public:
@@ -88,7 +88,7 @@ public:
     void increment()const{++fields_.get<0>();}void reset()const{fields_.get<0>()=0;}size_t value()const{return fields_.get<0>();}
 private:mutable PlanningFields<size_t>fields_;
 };
-void filter_contracts(cspark::NativePlanningConnection lease) {
+void filter_contracts(lemo::NativePlanningConnection lease) {
     Fixture f(lease); auto rule=make<EliminateOuterJoin>(f.options);
     auto left_pred = make<IsNotNull>(f.a), right_pred = make<IsNotNull>(f.b);
     struct Case { JoinType::Ptr type; Expr predicate; std::string expected; };
@@ -139,10 +139,10 @@ void filter_contracts(cspark::NativePlanningConnection lease) {
         make<LocalRelation>(LogicalPlan::Attributes{nonnullable})));
     rejects([&]{ rule->apply(guarded); },"unqualified nonnullable source getter path explicitly rejected");
 }
-void lazy_and_constraints(cspark::NativePlanningConnection lease) {
+void lazy_and_constraints(lemo::NativePlanningConnection lease) {
     Fixture f(lease); auto options=f.options;auto calls=make<Calls>();
-    using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,AttributePtr,AttributePtr,PlanningBorrow<const Calls>>;
-    options.evaluate=closure<ConstantEvaluator>(Captures{qualify_native(lease),f.a,f.b,calls},[](PlanningOwnerAccess &,const Captures &captures,const Expr &expression){std::get<3>(captures)->increment();return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures),std::get<2>(captures)})).evaluate_for_folding(expression);});
+    using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,AttributePtr,AttributePtr,PlanningBorrow<const Calls>>;
+    options.evaluate=closure<ConstantEvaluator>(Captures{qualify_native(lease),f.a,f.b,calls},[](PlanningOwnerAccess &,const Captures &captures,const Expr &expression){std::get<3>(captures)->increment();return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures),std::get<2>(captures)})).evaluate_for_folding(expression);});
     auto a = make<IsNotNull>(f.a), b = make<IsNotNull>(f.b);
     auto mixed = make<And>(a,b);
     auto rule=make<EliminateOuterJoin>(options);
@@ -157,14 +157,14 @@ void lazy_and_constraints(cspark::NativePlanningConnection lease) {
     auto inferred = as<Join>(as<Filter>(make<EliminateOuterJoin>(inferred_options)->apply(fresh_cross))->child());
     check(dynamic_cast<const Inner *>(&*inferred->join_type()),"real filter constraints supply both nonnull side predicates");
 }
-void aggregate_and_keys(cspark::NativePlanningConnection lease) {
+void aggregate_and_keys(lemo::NativePlanningConnection lease) {
     auto connection=lease.get();
     Fixture f(lease); auto rule=make<EliminateOuterJoin>(f.options);
     for (bool left : {true,false}) {
         const auto input = left ? f.left : f.right; const auto attr = left ? f.a : f.b;
         auto join = f.joined(left ? JoinType::Ptr(make<LeftOuter>()) : JoinType::Ptr(make<RightOuter>()));
-        auto maximum = cspark::bind_native_max(*connection,attr)->to_aggregate_expression();
-        auto sum_function = cspark::bind_native_sum(*connection,attr);
+        auto maximum = lemo::bind_native_max(*connection,attr)->to_aggregate_expression();
+        auto sum_function = lemo::bind_native_sum(*connection,attr);
         auto distinct_sum = sum_function->to_aggregate_expression(true);
         auto sum = sum_function->to_aggregate_expression();
         for (const auto &call : {maximum,distinct_sum}) {
@@ -223,8 +223,8 @@ void aggregate_and_keys(cspark::NativePlanningConnection lease) {
 }
 }
 int main() {
-    try {duckdb::DuckDB database(nullptr);auto lease=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
-        cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){filter_contracts(lease);lazy_and_constraints(lease);aggregate_and_keys(lease);});
+    try {duckdb::DuckDB database(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+        lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){filter_contracts(lease);lazy_and_constraints(lease);aggregate_and_keys(lease);});
         std::cout << "Outer join elimination contracts passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

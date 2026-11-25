@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
-namespace cspark::execution::joins {
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
+namespace lemo::execution::joins {
 namespace c = catalyst;
 BroadcastNestedLoopJoinExec::Prepared BroadcastNestedLoopJoinExec::prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, c::BuildSide side, c::JoinType::Ptr type, std::optional<c::Expression::Ptr> condition) {
     if (!type || (condition && !*condition)) throw std::invalid_argument("BroadcastNestedLoopJoin requires non-null fields");
@@ -101,4 +101,4 @@ SparkPlan::JsonFields BroadcastNestedLoopJoinExec::json_fields() const { return 
 PlanningRDD::Ptr BroadcastNestedLoopJoinExec::do_execute() const {
     throw std::logic_error("BroadcastNestedLoopJoin requires the broadcast and global build-match execution backend");
 }
-} // namespace cspark::execution::joins
+} // namespace lemo::execution::joins

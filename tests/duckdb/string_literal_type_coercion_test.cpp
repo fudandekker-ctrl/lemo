@@ -1,26 +1,26 @@
-#include "cspark/catalyst/analysis/string_literal_type_coercion.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/string_literal_type_coercion.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/analysis/datetime_operations.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/datetime_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_type_coercion.hpp"
-#include "cspark/native_planning/catalyst_conversion_failure.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/analysis/datetime_operations.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_type_coercion.hpp"
+#include "lemo/native_planning/catalyst_conversion_failure.hpp"
 #include <duckdb/common/exception/conversion_exception.hpp>
 #include <typeindex>
 #include <duckdb.hpp>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using E = Expression::Ptr;
 using P = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -40,7 +40,7 @@ class Batch final : public RuleExecutor<LogicalPlan> {
     using Fields=PlanningFields<StoredBatches>;
     using RuleBatch=RuleExecutor<LogicalPlan>::Batch;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Batch>;
+    friend struct lemo::catalyst::NodeFactory<Batch>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const TypeCoercionRule> rule) {
         RuleBatch batch{"Resolution",fixed_point(3,true,"stringLiteralTestIterations"),{rule}};
         StoredBatches stored;stored.push_back(batch.store(access));
@@ -52,15 +52,15 @@ public:
 protected:
     std::string name() const override { return "StringLiteralCoercionBatch"; }
     std::vector<RuleBatch> batches() const override {
-        auto access=cspark::execution::CurrentAccess::get();std::vector<RuleBatch> result;
+        auto access=lemo::execution::CurrentAccess::get();std::vector<RuleBatch> result;
         for(const auto &stored:fields_.get<0>())result.push_back(RuleBatch::load(access,stored));return result;
     }
 private:const Fields fields_;
 };
-class Events final : public cspark::execution::PlanningHeapObject {
+class Events final : public lemo::execution::PlanningHeapObject {
     using Fields=PlanningFields<std::vector<std::string>>;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Events>;
+    friend struct lemo::catalyst::NodeFactory<Events>;
     static GCArgs prepare(PlanningOwnerAccess &){return {Fields(std::make_tuple(std::vector<std::string>{}))};}
 public:
     Events(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
@@ -72,11 +72,11 @@ private:mutable Fields fields_;
 };
 void mechanisms() {
     d::DuckDB db(nullptr);
-    auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));
+    auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));
     auto &connection=*lease.get();
-    auto access=cspark::execution::CurrentAccess::get();
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto bindings = cspark::native_string_literal_type_coercion_bindings(access,lease);
+    auto access=lemo::execution::CurrentAccess::get();
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto bindings = lemo::native_string_literal_type_coercion_bindings(access,lease);
     auto events=planning_node<Events>();
     auto traced = bindings;
     using CastCaptures=std::tuple<PlanningBorrow<const Events>,CastSupport::CastFactory>;
@@ -162,11 +162,11 @@ void verify_conversion_cause(const CauseObservation &saved) {
 }
 void native_errors_and_composition(std::vector<CauseObservation> &causes) {
     d::DuckDB db(nullptr);
-    auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));
+    auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));
     auto &connection=*lease.get();
-    auto access=cspark::execution::CurrentAccess::get();
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto bindings = cspark::native_string_literal_type_coercion_bindings(access,lease);
+    auto access=lemo::execution::CurrentAccess::get();
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto bindings = lemo::native_string_literal_type_coercion_bindings(access,lease);
     auto helper = planning_node<StringLiteralTypeCoercion>(bindings);
     for (bool subtract : {false, true}) {
         E raw = subtract ? E(planning_node<DateSub>(text("bad date"), text("bad days"))) : E(planning_node<DateAdd>(text("bad date"), text("bad days")));
@@ -189,7 +189,7 @@ void native_errors_and_composition(std::vector<CauseObservation> &causes) {
 }
 // Fixed DuckDB default casts throw ConversionException directly; ErrorData::Throw
 // deliberately rethrows an exact Exception with the same CONVERSION category.
-void original_native_exception_objects(cspark::execution::PlanningHeapHost &host,
+void original_native_exception_objects(lemo::execution::PlanningHeapHost &host,
         std::vector<CauseObservation> &causes) {
     host.invoke([&](PlanningOwnerAccess &access) {
         for (bool error_data_rethrow : {false, true}) {
@@ -202,7 +202,7 @@ void original_native_exception_objects(cspark::execution::PlanningHeapHost &host
                 const void *original_identity = &error;
                 const auto expected_type = std::type_index(error_data_rethrow ? typeid(d::Exception) : typeid(d::ConversionException));
                 check(std::type_index(typeid(error)) == expected_type, "fixed direct and ErrorData throw paths have distinct exact native types");
-                auto failure = cspark::capture_native_conversion_cause(access, original);
+                auto failure = lemo::capture_native_conversion_cause(access, original);
                 auto saved = observe_conversion_cause(std::move(failure));
                 check(saved.exception_identity == original_identity && saved.exact_type == expected_type,
                       "qualification stores the original exception_ptr without slicing or reconstructing its native object");
@@ -217,14 +217,14 @@ void original_native_exception_objects(cspark::execution::PlanningHeapHost &host
 }
 class ForeignConversion final : public d::ConversionException {
 public:
-    explicit ForeignConversion(cspark::execution::PlanningRoot<const Literal> root)
+    explicit ForeignConversion(lemo::execution::PlanningRoot<const Literal> root)
         : d::ConversionException("plugin conversion"), graph_(std::move(root)) {}
 private:
-    cspark::execution::PlanningRoot<const Literal> graph_;
+    lemo::execution::PlanningRoot<const Literal> graph_;
 };
 template<class Exact> void rejected_cause_is_original(PlanningOwnerAccess &access, const std::exception_ptr &original) {
     try {
-        (void)cspark::capture_native_conversion_cause(access, original);
+        (void)lemo::capture_native_conversion_cause(access, original);
     } catch (const Exact &error) {
         check(typeid(error) == typeid(Exact) && std::current_exception() == original,
               "an unreviewed native cause is not certified, copied or replaced");
@@ -232,7 +232,7 @@ template<class Exact> void rejected_cause_is_original(PlanningOwnerAccess &acces
     }
     throw std::runtime_error("expected unreviewed native cause to propagate");
 }
-void unreviewed_native_errors_are_rejected(cspark::execution::PlanningHeapHost &host) {
+void unreviewed_native_errors_are_rejected(lemo::execution::PlanningHeapHost &host) {
     host.invoke([&](PlanningOwnerAccess &access) {
         std::exception_ptr foreign;
         try { throw ForeignConversion(access.export_root(planning_node<Literal>(d::Value::INTEGER(1)))); }
@@ -244,7 +244,7 @@ void unreviewed_native_errors_are_rejected(cspark::execution::PlanningHeapHost &
             try { throw std::logic_error("nested plugin cause"); }
             catch (...) { std::throw_with_nested(d::ConversionException("nested conversion")); }
         } catch (...) { nested = std::current_exception(); }
-        try { (void)cspark::capture_native_conversion_cause(access, nested); }
+        try { (void)lemo::capture_native_conversion_cause(access, nested); }
         catch (const d::ConversionException &error) {
             check(typeid(error) != typeid(d::ConversionException) && std::current_exception() == nested,
                   "throw_with_nested's unreviewed derived exception propagates without certification or slicing");
@@ -258,14 +258,14 @@ void unreviewed_native_errors_are_rejected(cspark::execution::PlanningHeapHost &
     });
     host.collect();
 }
-void retained_producer_lifetime(cspark::execution::PlanningHeapHost &host) {
-    cspark::execution::PlanningRoot<const Expression> retained;
+void retained_producer_lifetime(lemo::execution::PlanningHeapHost &host) {
+    lemo::execution::PlanningRoot<const Expression> retained;
     std::weak_ptr<d::Connection> producer_lifetime;
     host.invoke([&](PlanningOwnerAccess &access) {
         d::DuckDB producer_db(nullptr);
-        auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(producer_db));
+        auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(producer_db));
         producer_lifetime=lease.get();
-        auto local=planning_node<StringLiteralTypeCoercion>(cspark::native_string_literal_type_coercion_bindings(access,lease));
+        auto local=planning_node<StringLiteralTypeCoercion>(lemo::native_string_literal_type_coercion_bindings(access,lease));
         auto start=literal(sql(*lease.get(),"SELECT DATE '2024-02-28'"));
         auto result=local->apply(planning_node<DateAdd>(start,text("2")));
         retained=access.export_root(result);
@@ -276,7 +276,7 @@ void retained_producer_lifetime(cspark::execution::PlanningHeapHost &host) {
     check(producer_lifetime.expired(),"eager Literal plan retains no producer service or connection");
     host.invoke([&](PlanningOwnerAccess &access) {
         d::DuckDB db(nullptr);d::Connection connection(db);
-        cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
+        lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
         check(compiler.evaluate_constant(access.borrow(retained))==sql(connection,"SELECT DATE '2024-03-01'"),
             "eager Literal plan retains no producer service or connection");
     });
@@ -284,7 +284,7 @@ void retained_producer_lifetime(cspark::execution::PlanningHeapHost &host) {
 }
 
 } // namespace
-int main() { try { cspark::execution::PlanningHeapHost host;
+int main() { try { lemo::execution::PlanningHeapHost host;
     std::vector<CauseObservation> causes;
     host.invoke([&](PlanningOwnerAccess &){mechanisms();native_errors_and_composition(causes);});
     original_native_exception_objects(host, causes);

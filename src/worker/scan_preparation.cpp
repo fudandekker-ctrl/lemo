@@ -1,11 +1,11 @@
 #include "scan_preparation.hpp"
-#include "cspark/common/cancellation.hpp"
-#include "cspark/common/log_record.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/common/cancellation.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <sstream>
 #include <iostream>
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 void prepare_optional_scan_inputs(const RemoteTask &request, BroadcastInputCache &cache, ShuffleReadBudget &budget,
     const std::shared_ptr<ShuffleTaskInputs> &runtime, const CancellationContext &check,
     const LogContext &context, const LocalShuffleInputResolver &local) {
@@ -61,4 +61,4 @@ void prepare_optional_scan_inputs(const RemoteTask &request, BroadcastInputCache
         }
     }
 }
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

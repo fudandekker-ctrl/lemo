@@ -1,30 +1,32 @@
 # 常驻 PostgreSQL frontend
 
+参数统一查阅[配置与参数参考](../../reference/configuration.md)。规范名称已接入；旧 CLI/环境/实例字段兼容，PG 设置须按迁移表更新。
+
 当前生产入口采用 Portal 引擎。职责和约束见[前端设计](../../design/frontend.md)；P05/P06 的历史实施与验证见[工作项索引](../../work-items/README.md)。本页不承诺完整 PostgreSQL 兼容。
 
 ## 一次部署、常驻运行
 
-先按 README 执行 `python3 scripts/prepare_dev.py`，`build/test-runner/cspark_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认从独立依赖包消费；PG 路径从 runner 构建回执读取。以下各个常驻角色在各自终端启动；输入须是实际存在的受支持 Parquet 文件：
+先按 README 执行 `python3 scripts/prepare_dev.py`，`build/test-runner/lemo_pg.so` 是 PG 扩展，不链接 DuckDB。需要 checksum-pinned PG 17.4 加仓库中的 Portal core 补丁，默认从独立依赖包消费；PG 路径从 runner 构建回执读取。以下各个常驻角色在各自终端启动；输入须是实际存在的受支持 Parquet 文件：
 
 ```sh
-./build/test-runner/cspark coordinator-serve 127.0.0.1:19090 runs/master --shared-table orders=/absolute/orders.parquet --frontend-role "$USER"
-./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker
+./build/test-runner/lemo master 127.0.0.1:19090 runs/master --master-shared-table orders=/absolute/orders.parquet --master-frontend-role "$USER"
+./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker
 PG_DEPS=$(python3 -c 'import json; print(json.load(open("build/test-runner/test-runner.json"))["dependencies"]["pg"])')
-python3 scripts/pg_frontend.py init runs/frontend --deps "$PG_DEPS" --module "$PWD/build/test-runner/cspark_pg.so" --master 127.0.0.1:19090 --password-file /secure/pg-password --socket-dir /tmp/cspark-frontend --port 55432
-python3 scripts/pg_frontend.py start runs/frontend --password-file /secure/pg-password
-python3 scripts/pg_frontend.py bind runs/frontend --schema business --relation orders --source orders --password-file /secure/pg-password
-psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT SUM(amount) FROM business.orders'
+./build/test-runner/lemo frontend pg init runs/frontend --frontend-pg-dependency-directory "$PG_DEPS" --frontend-pg-module-path "$PWD/build/test-runner/lemo_pg.so" --frontend-pg-master-endpoint 127.0.0.1:19090 --frontend-pg-password-file /secure/pg-password --frontend-pg-socket-directory /tmp/lemo-frontend --frontend-pg-port 55432
+./build/test-runner/lemo frontend pg start runs/frontend --frontend-pg-password-file /secure/pg-password
+./build/test-runner/lemo frontend pg bind runs/frontend --frontend-pg-binding-schema business --frontend-pg-binding-relation orders --frontend-pg-binding-source orders --frontend-pg-password-file /secure/pg-password
+psql 'host=/tmp/lemo-frontend port=55432 dbname=postgres' -c 'SELECT SUM(amount) FROM business.orders'
 ```
 
-密码文件由部署者准备，只含一行密码；工具不保存密码。init 缺省本地及主机认证均用 PG SCRAM，监听 127.0.0.1；后续可使用 PG 原生 `.pgpass`/`PGPASSFILE`，省略命令的密码文件参数。PG 用户缺省为当前系统用户，可在 init 指定 `--user`，并在 master 配置相同的 `--frontend-role`。多角色可重复该选项；它仅是可信 frontend 角色白名单，不能替代 PG 认证、表权限或 RPC 认证。
+密码文件由部署者准备，只含一行密码；工具不保存密码。init 缺省本地及主机认证均用 PG SCRAM，监听 127.0.0.1；后续可使用 PG 原生 `.pgpass`/`PGPASSFILE`，省略命令的密码文件参数。PG 用户缺省为当前系统用户，可在 init 指定 `--frontend-pg-user`，并在 master 配置相同的 `--master-frontend-role`。多角色可重复该选项；它仅是可信 frontend 角色白名单，不能替代 PG 认证、表权限或 RPC 认证。
 
 init 只执行一次，复制构建模块、初始化 PG 数据目录、记录模块摘要和连接配置；start 常驻启动并首次安装函数/FDW，后续不重建。bind 通过 PG 原生函数读取 master 的固定来源 Schema，再创建空的 Foreign Table 映射，不导入业务数据。`status`/`stop` 管理该实例。普通查询不调用此 Python 工具、不启动子 PG。
 
-Catalog 来源在 master 使用 `--catalog ENDPOINT --catalog-table orders=CATALOG_NAME --extensions /absolute/.deps/duckdb_extensions`，当前此入口为 LocalFileIO Iceberg；绑定仍使用同一 bind 命令。PG 只持有映射和计划，不解析 Iceberg、不读取 Parquet，也不加载 DuckDB。
+Catalog 来源在 master 使用 `--master-legacy-catalog-endpoint ENDPOINT --master-catalog-table orders=CATALOG_NAME --master-extension-directory /absolute/.deps/duckdb_extensions`，当前此入口为 LocalFileIO Iceberg；绑定仍使用同一 bind 命令。PG 只持有映射和计划，不解析 Iceberg、不读取 Parquet，也不加载 DuckDB。
 
 ## 构建前端及模块边界
 
-日常构建统一使用 `python3 scripts/prepare_dev.py`，模块位于 `build/test-runner/cspark_pg.so`。测试准备、注册检查与执行使用[统一测试入口](../../testing/runner.md)，例如 `python3 scripts/run_tests.py --tests pg_adapter --list` 后选择对应阶段；不直接配置 CMake 或运行 CTest。
+日常构建统一使用 `python3 scripts/prepare_dev.py`，模块位于 `build/test-runner/lemo_pg.so`。测试准备、注册检查与执行使用[统一测试入口](../../testing/runner.md)，例如 `python3 scripts/run_tests.py --tests pg_adapter --list` 后选择对应阶段；不直接配置 CMake 或运行 CTest。
 
 源码仍保留 `services/frontend` 的独立 CMake 组合入口，但 runner 尚未提供独立 frontend-only 构建模式；它不作为另一套用户准备流程。生产模块不链接 DuckDB 或 libpq；CLI 的 compile-only libpq 客户端属于完整构建。模块分层见[前端设计](../../design/frontend.md)。
 
@@ -32,9 +34,9 @@ Catalog 来源在 master 使用 `--catalog ENDPOINT --catalog-table orders=CATAL
 
 PG 解析、绑定、改写和原生初始规划后，frontend 保留真实 PG 初始计划，在 PortalStart 分派至独立引擎，经 adapter 转公共计划；业务不生成 CustomScan，不调用 PG Executor。权限在编译及实际执行时显式复核。首次取行重新取得固定读取上下文、核对 Schema、提交自有计划；master 按固定版本解析来源并沿用共享 Query/FIFO/Stage/Worker。结果在 master 转成有界类型化批次，由 PG 类型输入函数和原生协议返回；PG 不执行本地业务扫描。接口见[frontend–master 协议](../../reference/protocols/frontend-master.md)。
 
-每个 Portal 提交一次；分次 Execute 继续拉取同一结果。后台只维持消费续租、不预取下一批；活 backend 挂起时保活，断线主动清理，进程死亡由默认 30 秒 master 消费租约兜底。`--consumer-lease-ms` 可配置不少于 2000 ms 的期限。停止 PG 用 fast shutdown 关闭事务和远端会话。
+每个 Portal 提交一次；分次 Execute 继续拉取同一结果。后台只维持消费续租、不预取下一批；活 backend 挂起时保活，断线主动清理，进程死亡由默认 30 秒 master 消费租约兜底。`--query-result-consumer-lease-ms` 可配置不少于 2000 ms 的期限。停止 PG 用 fast shutdown 关闭事务和远端会话。
 
-SQL 客户端直接连接常驻 PG；需要显式计划时，可由 `pg_catalog.cspark_compile(text)` 获取 NativeQuery，再通过 master 的计划提交接口交接。没有 Python、私有 PG 或 master 重新解析 SQL 的回退。
+SQL 客户端直接连接常驻 PG；需要显式计划时，可由 `pg_catalog.lemo_compile(text)` 获取 NativeQuery，再通过 master 的计划提交接口交接。没有 Python、私有 PG 或 master 重新解析 SQL 的回退。
 
 
 ## 会话、事务与能力边界
@@ -49,7 +51,7 @@ Portal 接管、权限、取消和租约的有效合同见[前端设计](../../d
 
 frontend 每个 backend 最多 32 个活动业务 Portal。每个 Portal 同时只消费一个批次，已消费的解码批次在请求下一批前释放；单个 wire 批次最多 1 MiB，解码容器开销另计。master 游标保留最近编码批次、一个待发行和一个 DuckDB chunk，构造下一批时短暂共存新旧编码；结果实例配置共享 64 MB 内存预算。DuckDB 预算不是进程 RSS 硬上限，chunk 的原生分配不等于 wire 上限；未做堆峰值/容量或性能基线测量。
 
-可用 `SELECT pg_catalog.cspark_execution_stats()` 查看当前 backend 的 Portal 启动/运行及业务 Executor 进入计数。该计数用于验证执行归属，不是查询性能指标。旧部署目录不能直接换入新模块；应使用新 PG 安装和新 frontend 目录初始化。
+可用 `SELECT pg_catalog.lemo_execution_stats()` 查看当前 backend 的 Portal 启动/运行及业务 Executor 进入计数。该计数用于验证执行归属，不是查询性能指标。旧部署目录不能直接换入新模块；应使用新 PG 安装和新 frontend 目录初始化。
 
 ## 外部参数
 

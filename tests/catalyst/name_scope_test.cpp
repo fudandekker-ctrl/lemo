@@ -15,18 +15,18 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/name_scope.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/util/string_utils.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/analysis/resolver/name_scope.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/util/string_utils.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-template<class Closure,class... Args> auto make_closure(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return Closure::make(access,std::forward<Args>(args)...);}
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class Closure,class... Args> auto make_closure(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return Closure::make(access,std::forward<Args>(args)...);}
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d=duckdb;
 void check(bool v,const char *m) { if (!v) throw std::runtime_error(m); }
 auto attr(const char *name,std::vector<std::string> qualifier={}) { return make_node<AttributeReference>(name,d::LogicalType::INTEGER,true,Metadata{},ExprId::new_expr_id(),std::move(qualifier)); }
@@ -94,6 +94,6 @@ void stacks() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){ordinary_names();fields_and_lca();diagnostics();stacks();});std::cout<<"Name scope contracts passed\n";return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){ordinary_names();fields_and_lca();diagnostics();stacks();});std::cout<<"Name scope contracts passed\n";return 0; }
     catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
 }

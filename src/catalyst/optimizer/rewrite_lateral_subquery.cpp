@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/rewrite_lateral_subquery.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/rewrite_lateral_subquery.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr RewriteLateralSubquery::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null lateral rewrite plan");
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::LATERAL_JOIN); }, unknown_rule_id,
@@ -34,4 +34,4 @@ LogicalPlan::Ptr RewriteLateralSubquery::apply(const Ptr &plan) const {
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, join->left(),right,join->join_type(),condition,hint); }();
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

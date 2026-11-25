@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_catalogs.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/plans/logical/v2_resolution_plans.hpp"
-#include "cspark/catalyst/plans/logical/v2_commands.hpp"
-#include "cspark/catalyst/catalog/supports_namespaces.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_catalogs.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
+#include "lemo/catalyst/plans/logical/v2_commands.hpp"
+#include "lemo/catalyst/catalog/supports_namespaces.hpp"
+namespace lemo::catalyst {
 ResolveCatalogs::GCArgs ResolveCatalogs::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,LookupCatalogSettings settings) {
     std::string name="org.apache.spark.sql.catalyst.analysis.ResolveCatalogs";
     auto lookup=prepare_lookup_base(access,std::move(settings));
@@ -57,4 +57,4 @@ LogicalPlan::Ptr ResolveCatalogs::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

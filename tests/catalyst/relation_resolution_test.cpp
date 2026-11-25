@@ -15,27 +15,27 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/relation_resolution.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/catalog/table_catalog.hpp"
-#include "cspark/catalyst/catalog/catalog_errors.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/relation_resolution.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/catalog/table_catalog.hpp"
+#include "lemo/catalyst/catalog/catalog_errors.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-template<class Closure,class... Args> auto make_closure(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return Closure::make(access,std::forward<Args>(args)...);}
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class Closure,class... Args> auto make_closure(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return Closure::make(access,std::forward<Args>(args)...);}
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class Error, class F> void rejects(F action, const char *message) {
     try { action(); } catch (const Error &) { return; }
     throw std::runtime_error(message);
 }
 class Session final:public SessionCatalog {
-    struct GCArgs{BaseGCArgs base;std::tuple<size_t,std::vector<std::string>,bool,bool> fields;};friend struct cspark::catalyst::NodeFactory<Session>;
+    struct GCArgs{BaseGCArgs base;std::tuple<size_t,std::vector<std::string>,bool,bool> fields;};friend struct lemo::catalyst::NodeFactory<Session>;
     static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access),{0,std::vector<std::string>{},false,false}};}
 public:
     Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)),fields_(std::move(args.fields)){}
@@ -52,7 +52,7 @@ private:mutable PlanningFields<size_t,std::vector<std::string>,bool,bool> fields
 template<class... Args>Column::Ptr make_column(Args &&...args){auto access=CurrentAccess::get();return Column::create(access,std::forward<Args>(args)...);}
 class Data final:public Table {
     using StoredColumns=std::vector<cppgc::Member<const Column>>;
-    struct GCArgs{std::tuple<StoredColumns> fields;};friend struct cspark::catalyst::NodeFactory<Data>;
+    struct GCArgs{std::tuple<StoredColumns> fields;};friend struct lemo::catalyst::NodeFactory<Data>;
     static GCArgs prepare(PlanningOwnerAccess &access){return {{FieldCodec<std::vector<Column::Ptr>>::store(access,std::vector<Column::Ptr>{make_column("id",AnnotatedType(duckdb::LogicalType::INTEGER),false)})}};}
 public:
     Data(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Table(access),fields_(std::move(args.fields)){}
@@ -65,7 +65,7 @@ private:mutable PlanningFields<StoredColumns> fields_;
 };
 class Tables final:public CatalogPlugin,public TableCatalog {
     using Fields=PlanningFields<std::string,cppgc::Member<const Data>,int,int,std::vector<std::string>,std::vector<std::string>,std::vector<int64_t>,std::vector<TableWritePrivilege>,bool,bool>;
-    struct GCArgs{std::tuple<std::string,cppgc::Member<const Data>,int,int,std::vector<std::string>,std::vector<std::string>,std::vector<int64_t>,std::vector<TableWritePrivilege>,bool,bool> fields;};friend struct cspark::catalyst::NodeFactory<Tables>;
+    struct GCArgs{std::tuple<std::string,cppgc::Member<const Data>,int,int,std::vector<std::string>,std::vector<std::string>,std::vector<int64_t>,std::vector<TableWritePrivilege>,bool,bool> fields;};friend struct lemo::catalyst::NodeFactory<Tables>;
     static GCArgs prepare(PlanningOwnerAccess &access){auto data=make_node<Data>();return {{std::string{},access.member(data),0,0,std::vector<std::string>{},std::vector<std::string>{},std::vector<int64_t>{},std::vector<TableWritePrivilege>{},false,false}};}
 public:
     Tables(PlanningOwnerAccess &access,GCArgs &&args)noexcept:CatalogPlugin(access),fields_(std::move(args.fields)){}
@@ -113,8 +113,8 @@ auto leaf(const LogicalPlan::Ptr &p) {
 }
 int main() {
     try {
-        using namespace cspark::catalyst;
-        cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
+        using namespace lemo::catalyst;
+        lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){
         AnalysisContext::with_new_analysis_context([&] {
             Fixture f; auto resolution = f.resolution();
             auto input = unresolved("MiXeD", CaseInsensitiveStringMap({{"PaTh", "one"}}));

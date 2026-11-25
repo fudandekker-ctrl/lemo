@@ -2,9 +2,9 @@
  * commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
  * Apache License, Version 2.0. https://www.apache.org/licenses/LICENSE-2.0
  */
-#include "cspark/rdd/static_metrics_sources.hpp"
+#include "lemo/rdd/static_metrics_sources.hpp"
 #include <exception>
-namespace cspark::metrics::source {
+namespace lemo::metrics::source {
 CodegenMetrics::CodegenMetrics() : registry_(std::make_shared<MetricRegistry>()),
     metric_source_code_size(registry_->histogram("sourceCodeSize")),
     metric_compilation_time(registry_->histogram("compilationTime")),

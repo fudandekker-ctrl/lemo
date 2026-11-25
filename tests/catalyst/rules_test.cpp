@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/rules/planning_rules_settings.hpp"
-#include "cspark/catalyst/rules/rule_id_error.hpp"
-#include "cspark/sql/internal/sql_conf.hpp"
-#include "cspark/sql/internal/sql_conf_module.hpp"
+#include "lemo/catalyst/rules/planning_rules_settings.hpp"
+#include "lemo/catalyst/rules/rule_id_error.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/sql/internal/sql_conf_module.hpp"
 #include <iostream>
 #include <atomic>
 #include <limits>
@@ -26,7 +26,7 @@
 #include <type_traits>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 class Node : public TreeNode<Node> {
 protected:
     Node(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : TreeNode(access,std::move(origin)) {}
@@ -45,7 +45,7 @@ template<class T,class... Args> auto make_node(Args &&...args) {
     auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 class Number final : public LeafLike<Node> {
-    friend struct cspark::catalyst::NodeFactory<Number>;
+    friend struct lemo::catalyst::NodeFactory<Number>;
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<int> fields; };
     struct Prepared { GCArgs args; };
     static Prepared prepare(PlanningOwnerAccess &access, int value) {
@@ -187,7 +187,7 @@ protected:
     virtual std::string executor_name() const {return "TestExecutor";}
 };
 // Native host facts remain separate from the companion's captured default.
-namespace sql = cspark::sql::internal;
+namespace sql = lemo::sql::internal;
 class SettingsRuntime final : public sql::SQLConfRuntime {
 public:
     bool testing = false;
@@ -196,7 +196,7 @@ public:
 };
 class CountingSQLConf final : public sql::SQLConf {
 public:
-    CountingSQLConf() : observed_(std::make_shared<cspark::internal::config::FunctionProvider>(
+    CountingSQLConf() : observed_(std::make_shared<lemo::internal::config::FunctionProvider>(
         [this](const std::string &key) {
             if (key == "spark.sql.lightweightPlanChangeValidation") {
                 ++light_reads;
@@ -207,9 +207,9 @@ public:
     mutable int light_reads = 0;
     bool reject_light_read = false;
 protected:
-    const cspark::internal::config::ConfigReader &config_reader() const override { return observed_; }
+    const lemo::internal::config::ConfigReader &config_reader() const override { return observed_; }
 private:
-    const cspark::internal::config::ConfigReader observed_;
+    const lemo::internal::config::ConfigReader observed_;
 };
 // Exercise the real adapter on each execute, with the actual scoped SQLConf.
 class SQLConfExecutor final : public TestExecutor {
@@ -688,7 +688,7 @@ void tracking_and_logging_contracts() {
 } // namespace
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
+        lemo::execution::PlanningHeapHost host;
         const auto run=[&](auto function) {
             host.invoke([&](PlanningOwnerAccess &) {NativeObservations observations;function();});
             host.collect();

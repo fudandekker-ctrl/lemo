@@ -15,33 +15,33 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_ordinal_in_order_by_and_group_by.hpp"
-#include "cspark/catalyst/analysis/substitute_unresolved_ordinals.hpp"
-#include "cspark/catalyst/analysis/unresolved_ordinal.hpp"
-#include "cspark/catalyst/analysis/unresolved_pipe_aggregate_ordinal.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/analysis/resolve_ordinal_in_order_by_and_group_by.hpp"
+#include "lemo/catalyst/analysis/substitute_unresolved_ordinals.hpp"
+#include "lemo/catalyst/analysis/unresolved_ordinal.hpp"
+#include "lemo/catalyst/analysis/unresolved_pipe_aggregate_ordinal.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
 #include <limits>
 #include <utility>
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
-    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+    auto access=lemo::execution::CurrentAccess::get();
+    return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 // Boolean aggregate metadata only. No state, data or calculation is provided here.
 class Function final:public AggregateFunction {
     using StoredChildren=std::vector<cppgc::Member<const Expression>>;
-    struct GCArgs{PreparedOrigin origin;std::tuple<StoredChildren> fields;};friend struct cspark::catalyst::NodeFactory<Function>;
+    struct GCArgs{PreparedOrigin origin;std::tuple<StoredChildren> fields;};friend struct lemo::catalyst::NodeFactory<Function>;
     static GCArgs prepare(PlanningOwnerAccess &access,Children args){auto origin=capture_origin();return {std::move(origin),{FieldCodec<Children>::store(access,std::move(args))}};}
 public:
     Function(PlanningOwnerAccess &access,GCArgs &&args)noexcept:AggregateFunction(access,std::move(args.origin)),fields_(std::move(args.fields)){}
@@ -63,11 +63,11 @@ protected:
 private:PlanningFields<StoredChildren> fields_;
 };
 class SHint final:public SortHint{
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<SHint>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<SHint>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:SHint(PlanningOwnerAccess &access,GCArgs &&)noexcept:SortHint(access){}
 };
 class AHint final:public AggregateHint{
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<AHint>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<AHint>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:AHint(PlanningOwnerAccess &access,GCArgs &&)noexcept:AggregateHint(access){}
 };
 auto integer(int32_t value) { return make_node<Literal>(duckdb::Value::INTEGER(value)); }
@@ -181,7 +181,7 @@ void pipe_contract() {
 }
 } // namespace
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){sort_contract(); group_contract(); pipe_contract();}); }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){sort_contract(); group_contract(); pipe_contract();}); }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

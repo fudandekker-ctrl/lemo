@@ -102,14 +102,14 @@ class RealHdfsFixture:
         self.metadata_create_release = threading.Event()
         self.server = self.thread = None
         self.closed = False
-        config = json.loads(Path(os.environ['CSPARK_HDFS_ICEBERG_REAL_CONFIG']).read_text())
+        config = json.loads(Path(os.environ['LEMO_HDFS_ICEBERG_REAL_CONFIG']).read_text())
         assert config['private_instance'] is True
         self.site = site_config(config['site'])
         self.remote = Remote(self.site)
         self.host = self.site['host']
         self.owner = 'iceberg-' + uuid.uuid4().hex[:16]
-        self.directory = self.site['remote_parent'] + '/cspark-hdfs-' + self.owner
-        self.nn, self.dn = 'cspark-' + self.owner + '-nn', 'cspark-' + self.owner + '-dn'
+        self.directory = self.site['remote_parent'] + '/lemo-hdfs-' + self.owner
+        self.nn, self.dn = 'lemo-' + self.owner + '-nn', 'lemo-' + self.owner + '-dn'
         self.image, self.hadoop, self.java = config['image'], config['hadoop'], self.site['java']
         assert re.fullmatch(r'sha256:[0-9a-f]{64}', self.image)
         assert re.fullmatch(r'/[a-zA-Z0-9_./-]+', self.hadoop) and '..' not in Path(self.hadoop).parts
@@ -297,7 +297,7 @@ print(json.dumps(ports))
             raise
 
     def container_args(self, name, role):
-        return ['docker', 'run', '--name', name, '--label', 'cspark.test.owner=' + self.owner,
+        return ['docker', 'run', '--name', name, '--label', 'lemo.test.owner=' + self.owner,
                 '--network', 'host', '--cpus', '1', '--memory', '1g',
                 '--mount', f'type=bind,src={self.hadoop},dst=/hadoop,readonly',
                 '--mount', f'type=bind,src={self.java},dst=/java,readonly',
@@ -380,7 +380,7 @@ print(json.dumps(ports))
         for name in reversed(self.created):
             owned = False
             try:
-                label = self.remote.run(['docker', 'inspect', name, '--format', '{{index .Config.Labels "cspark.test.owner"}}']).strip()
+                label = self.remote.run(['docker', 'inspect', name, '--format', '{{index .Config.Labels "lemo.test.owner"}}']).strip()
                 assert label == self.owner, 'container ownership changed'
                 owned = True
             except Exception as error:

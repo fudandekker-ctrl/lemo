@@ -15,25 +15,25 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/decorrelate_inner_query.hpp"
-#include "cspark/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/domain_join.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/catalyst/expressions/replicate_rows.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/window_functions.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_set_operations.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/decorrelate_inner_query.hpp"
+#include "lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/domain_join.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/expressions/replicate_rows.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/window_functions.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_set_operations.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
-using namespace cspark::catalyst;using Plan=LogicalPlan::Ptr;using Expr=Expression::Ptr;using Names=Project::ProjectList;
+using namespace lemo::catalyst;using Plan=LogicalPlan::Ptr;using Expr=Expression::Ptr;using Names=Project::ProjectList;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -66,7 +66,7 @@ void filters_and_projects(const DecorrelateInnerQueryServices&s){
 }
 void aggregate_and_count(duckdb::Connection&connection,const DecorrelateInnerQueryServices&s){
  auto a=attr("a"),x=attr("x");auto input=relation({a});auto out=outer(x);
- auto count=make<Alias>(cspark::bind_native_count(connection,a)->to_aggregate_expression(),"cnt");
+ auto count=make<Alias>(lemo::bind_native_count(connection,a)->to_aggregate_expression(),"cnt");
  auto equal_filter=make<Filter>(eq(outer_ref(x),a,s),input);
  auto aggregate=make<Aggregate>(Expression::Children{},Names{count},equal_filter);
  auto lifted=DecorrelateInnerQuery::apply(aggregate,out,s);no_outer(lifted.first,lifted.second);
@@ -128,7 +128,7 @@ protected:
  Ptr copy_with_children(Children) const override{return make<RowNumberMetadata>();}
 private:PlanningFields<>fields_;
 };
-void limits_and_generate(const DecorrelateInnerQueryServices&s,const cspark::NativePlanningConnection &lease){
+void limits_and_generate(const DecorrelateInnerQueryServices&s,const lemo::NativePlanningConnection &lease){
  auto a=attr("a"),x=attr("x");auto input=relation({a});auto out=outer(x);auto filter=make<Filter>(eq(a,outer_ref(x),s),input);
  auto limit=Limit::apply(lit(2),filter);rejects([&]{DecorrelateInnerQuery::apply(limit,out,s);},"correlated per-domain Limit requires native row_number, no global fallback");
  rejects([&]{DecorrelateInnerQuery::apply(make<Offset>(lit(1),filter),out,s);},"correlated Offset requires native row_number");
@@ -137,7 +137,7 @@ void limits_and_generate(const DecorrelateInnerQueryServices&s,const cspark::Nat
  check(window->partition_spec().size()==1 && bool(planning_cast<const LessThanOrEqual>(limited->condition())),"source per-domain Limit window/filter structure");
  auto with_offset=Limit::apply(lit(2),make<Offset>(lit(1),filter));
  rejects([&]{DecorrelateInnerQuery::apply(with_offset,out,metadata);},"offset plus limit cannot proceed without native addition");
- auto native_add=metadata;native_add.add_offset_limit=closure<decltype(native_add.add_offset_limit)>(std::tuple{qualify_native(lease)},[](PlanningOwnerAccess &,const auto &captures,Expr left,Expr right)->Expr{return cspark::bind_native_binary_arithmetic(*std::get<0>(captures).get().get(),make<Add>(left,right));});
+ auto native_add=metadata;native_add.add_offset_limit=closure<decltype(native_add.add_offset_limit)>(std::tuple{qualify_native(lease)},[](PlanningOwnerAccess &,const auto &captures,Expr left,Expr right)->Expr{return lemo::bind_native_binary_arithmetic(*std::get<0>(captures).get().get(),make<Add>(left,right));});
  auto range=as<Filter>(as<Project>(DecorrelateInnerQuery::apply(with_offset,out,native_add).first)->child());
  check(bool(planning_cast<const And>(range->condition())),"source Limit+Offset uses two native bounds and bound native addition");
  auto offset_only=as<Project>(DecorrelateInnerQuery::apply(make<Offset>(lit(1),filter),out,metadata).first);
@@ -160,9 +160,9 @@ void limits_and_generate(const DecorrelateInnerQueryServices&s,const cspark::Nat
 }
 void zero_tuple_values(duckdb::Connection&connection,const DecorrelateInnerQueryServices&s){
  static_assert(!std::is_default_constructible_v<RewriteCorrelatedScalarSubquery>);
- auto a=attr("a");auto count=cspark::bind_native_count(connection,a)->to_aggregate_expression();
- auto count_plus=cspark::bind_native_binary_arithmetic(connection,make<Add>(count,make<Literal>(duckdb::Value::BIGINT(3))));
- auto plus=make<Alias>(count_plus,"plus");auto sum=make<Alias>(cspark::bind_native_sum(connection,a)->to_aggregate_expression(),"sum");auto seven=make<Alias>(lit(7),"seven");auto grouping=make<Alias>(a,"group");
+ auto a=attr("a");auto count=lemo::bind_native_count(connection,a)->to_aggregate_expression();
+ auto count_plus=lemo::bind_native_binary_arithmetic(connection,make<Add>(count,make<Literal>(duckdb::Value::BIGINT(3))));
+ auto plus=make<Alias>(count_plus,"plus");auto sum=make<Alias>(lemo::bind_native_sum(connection,a)->to_aggregate_expression(),"sum");auto seven=make<Alias>(lit(7),"seven");auto grouping=make<Alias>(a,"group");
  auto aggregate=make<Aggregate>(Expression::Children{},Names{plus,sum,seven,grouping},relation({a}));auto values=s.eval_aggregate_on_zero_tuples(*aggregate);
  check(as<Literal>(*values.get(*plus->to_attribute()))->value()==duckdb::Value::BIGINT(3),"count plus constant evaluated by DuckDB, no hardcoded COUNT correction");
  check(as<Literal>(*values.get(*sum->to_attribute()))->value().IsNull() && as<Literal>(*values.get(*grouping->to_attribute()))->value().IsNull(),"sum default and grouping alias become typed NULL");
@@ -171,11 +171,11 @@ void zero_tuple_values(duckdb::Connection&connection,const DecorrelateInnerQuery
  auto invalid=closure<ConstantEvaluator>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr&){return ConstantEvaluation::evaluated(duckdb::Value("wrong"));});rejects([&]{RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(*aggregate,invalid);},"wrong native return type rejected");
 }
 }
-int main(){try{duckdb::DuckDB db(nullptr);auto lease=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
- cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
- auto backend=make<cspark::NativeSetOperationBackend>(lease);DecorrelateInnerQueryServices s;
+int main(){try{duckdb::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
+ lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
+ auto backend=make<lemo::NativeSetOperationBackend>(lease);DecorrelateInnerQueryServices s;
  s.domain.bind_comparison=closure<CorrelationComparisonBinder>(std::tuple{backend},[](PlanningOwnerAccess &,const auto &captures,PlanningBorrow<const BinaryComparison> e){return std::get<0>(captures)->comparison(e);});
- auto evaluator=closure<ConstantEvaluator>(std::tuple{qualify_native(lease)},[](PlanningOwnerAccess &,const auto &captures,const Expr &e){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(e);});
+ auto evaluator=closure<ConstantEvaluator>(std::tuple{qualify_native(lease)},[](PlanningOwnerAccess &,const auto &captures,const Expr &e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_for_folding(e);});
  s.eval_aggregate_on_zero_tuples=closure<decltype(s.eval_aggregate_on_zero_tuples)>(std::tuple{evaluator},[](PlanningOwnerAccess &,const auto &captures,const Aggregate &a){return RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(a,std::get<0>(captures));});
  filters_and_projects(s);aggregate_and_count(*lease.get(),s);joins_and_sets(s);limits_and_generate(s,lease);zero_tuple_values(*lease.get(),s);
  });

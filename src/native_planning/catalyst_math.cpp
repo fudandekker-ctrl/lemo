@@ -1,7 +1,7 @@
-#include "cspark/native_planning/catalyst_math.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
-#include "cspark/native_planning/planning_native_snapshot.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_math.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/settings.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
@@ -9,7 +9,7 @@
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
-namespace cspark {
+namespace lemo {
 namespace c = catalyst; namespace d = duckdb;
 namespace {
 bool ieee_mode(d::Connection &connection) {
@@ -506,4 +506,4 @@ d::unique_ptr<d::Expression> restore_native_round(d::Connection &connection,cons
     if (!definition) throw std::invalid_argument("RoundBase requires a valid native definition provider");
     return definition->restore(connection);
 }
-} // namespace cspark
+} // namespace lemo

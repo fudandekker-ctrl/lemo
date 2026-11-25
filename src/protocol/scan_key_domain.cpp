@@ -1,9 +1,9 @@
-#include "cspark/protocol/remote_task.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/protocol/remote_task.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <set>
 #include <sstream>
 
-namespace cspark {
+namespace lemo {
 namespace {
 using wire_text::require;
 bool integer_key(TypeKind kind) {
@@ -111,4 +111,4 @@ std::vector<ScanKeyDomain> decode_scan_key_domains(const std::string &text) {
     }
     finish(in);validate(result);return result;
 }
-} // namespace cspark
+} // namespace lemo

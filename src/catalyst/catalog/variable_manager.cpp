@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/variable_manager.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/plans/logical/v2_resolution_plans.hpp"
-#include "cspark/catalyst/catalog/catalog_errors.hpp"
-#include "cspark/catalyst/util/case_insensitive_string_map.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/catalog/variable_manager.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
+#include "lemo/catalyst/catalog/catalog_errors.hpp"
+#include "lemo/catalyst/util/case_insensitive_string_map.hpp"
+namespace lemo::catalyst {
 namespace {
 const std::string &last_name(const std::vector<std::string> &parts) {
     if (parts.empty()) throw std::invalid_argument("variable nameParts cannot be empty");
@@ -76,4 +76,4 @@ bool TempVariableManager::is_empty() const {
     auto &variables = fields_.get<0>();
     return variables.empty();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/generate_optimization.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/optimizer/generate_optimization.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include <duckdb/common/types/row/tuple_data_layout.hpp>
 #include <limits>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 uint64_t native_default_size(const duckdb::LogicalType &type) {
     // Same read-only native layout estimate as EstimationUtils: a cost fact,
@@ -85,4 +85,4 @@ LogicalPlan::Ptr GenerateOptimization::apply(const Ptr &plan) const {
         return node->with_new_children({updated_generate});
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

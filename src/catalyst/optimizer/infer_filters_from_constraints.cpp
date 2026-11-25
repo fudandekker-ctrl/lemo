@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/infer_filters_from_constraints.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/infer_filters_from_constraints.hpp"
+namespace lemo::catalyst {
 namespace {
 template<class T> bool is(const JoinType::Ptr &type) { return dynamic_cast<const T *>([&] { const auto planning_checked_borrow = type; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) != nullptr; }
 }
@@ -76,4 +76,4 @@ LogicalPlan::Ptr InferFiltersFromConstraints::infer_new_filter(const Ptr &plan, 
     auto projection = options_value().projection; projection.empty_to_null_ordering_compatible = false;
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, conjunction(added), plan, projection); }();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

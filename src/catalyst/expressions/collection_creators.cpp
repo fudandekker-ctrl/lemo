@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Children = Expression::Children;
 template<class Values> bool same_types(const Values &children) {
@@ -141,4 +141,4 @@ Expression::Ptr CreateMap::copy_with_children(Children children) const {
     return NodeFactory<CreateMap>::make(access, std::move(children), use_string_type_when_empty());
 }
 std::string CreateMap::arg_string(size_t max_fields) const { return arguments(children(), max_fields); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

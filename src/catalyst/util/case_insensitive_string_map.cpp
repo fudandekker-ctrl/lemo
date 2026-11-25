@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/util/case_insensitive_string_map.hpp"
+#include "lemo/catalyst/util/case_insensitive_string_map.hpp"
 #include <algorithm>
 #include <charconv>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 std::string CaseInsensitiveStringMap::lower_key(std::string key) {
     for (auto &c : key) {
         if (static_cast<unsigned char>(c)>127) throw UnsupportedMetadataOperation("Locale.ROOT non-ASCII option key folding");
@@ -69,4 +69,4 @@ double CaseInsensitiveStringMap::get_double(const std::string &key,double fallba
 size_t CaseInsensitiveStringMap::hash_code() const {
     size_t result=0;for (const auto &[key,value]:delegate_) result^=std::hash<std::string>{}(key) ^ (std::hash<std::string>{}(value)<<1);return result;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

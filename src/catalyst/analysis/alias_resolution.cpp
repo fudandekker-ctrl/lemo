@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/alias_resolution.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/util/pretty_expression.hpp"
+#include "lemo/catalyst/analysis/alias_resolution.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/util/pretty_expression.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool AliasResolution::has_unresolved_alias(const NamedList &expressions) {
     for (const auto &expression : expressions) {
         if (expression->exists([](const Expression::Ptr &e) { return dynamic_cast<const UnresolvedAlias *>(&*e); })) return true;
@@ -68,4 +68,4 @@ bool AliasResolution::extract_only(const Expression::Ptr &e) {
         return std::all_of(e->children().begin(), e->children().end(), [](const Expression::Ptr &child) { return extract_only(child); });
     return dynamic_cast<const Literal *>(&*e) || dynamic_cast<const Attribute *>(&*e);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

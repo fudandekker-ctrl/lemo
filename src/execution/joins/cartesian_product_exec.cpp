@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/joins/cartesian_product_exec.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
-namespace cspark::execution::joins {
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
+namespace lemo::execution::joins {
 namespace c = catalyst;
 CartesianProductExec::Prepared CartesianProductExec::prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, std::optional<c::Expression::Ptr> condition) {
     if (condition && !*condition) throw std::invalid_argument("CartesianProduct requires a non-null condition");
@@ -59,4 +59,4 @@ std::string CartesianProductExec::code_arguments() const {
 PlanningRDD::Ptr CartesianProductExec::do_execute() const {
     throw std::logic_error("CartesianProduct requires the Stage/Task Cartesian input-domain backend");
 }
-} // namespace cspark::execution::joins
+} // namespace lemo::execution::joins

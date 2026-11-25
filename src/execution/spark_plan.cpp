@@ -15,20 +15,20 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/spark_plan.hpp"
-#include "cspark/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/execution/spark_plan.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include <algorithm>
 #include <functional>
-#include "cspark/execution/subquery.hpp"
-#include "cspark/catalyst/plans/logical/logical_plan.hpp"
-#include "cspark/catalyst/plans/logical/empty_relation.hpp"
-#include "cspark/catalyst/plans/logical/logical_query_stage.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/execution/subquery.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan.hpp"
+#include "lemo/catalyst/plans/logical/empty_relation.hpp"
+#include "lemo/catalyst/plans/logical/logical_query_stage.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <atomic>
 #include <unordered_set>
 #include <limits>
 
-namespace cspark::execution {
+namespace lemo::execution {
 namespace c = catalyst;
 namespace {
 std::atomic<uint32_t> next_plan_id{0};
@@ -192,4 +192,4 @@ std::string BinaryExecNode::verbose_string_with_operator_id(size_t max_fields) c
     return "\n" + formatted_node_name() + "\n" + format_field("Left output", left()->output()) + "\n" + format_field("Right output", right()->output()) + "\n" +
         (arguments.empty() ? "" : "Arguments: " + arguments + "\n");
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

@@ -1,4 +1,4 @@
-#include "cspark/execution/adaptive/adaptive_execution_context.hpp"
+#include "lemo/execution/adaptive/adaptive_execution_context.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -17,24 +17,24 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/execution/query_execution.hpp"
-#include "cspark/execution/sql_execution_rdd.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/lazy_expression.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/catalyst/plans/logical/return_answer.hpp"
-#include "cspark/catalyst/plans/logical/command.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/lazy_expression.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/plans/logical/return_answer.hpp"
+#include "lemo/catalyst/plans/logical/command.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
-#include "cspark/catalyst/planning_sql_conf.hpp"
-#include "cspark/rdd/thread_context.hpp"
+#include "lemo/catalyst/planning_sql_conf.hpp"
+#include "lemo/rdd/thread_context.hpp"
 namespace qe_fixture {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 using Access = e::PlanningOwnerAccess;
 template<class T> using Borrow = e::PlanningBorrow<const T>;
 using LP = c::LogicalPlan::Ptr;
@@ -51,26 +51,26 @@ template<class T, class U> Borrow<T> cast(e::PlanningBorrow<U> value) {
     auto access = e::CurrentAccess::get(); return access.cast<const T>(value);
 }
 const c::TreeNodeTag<std::string> stage_tag{"phase_probe"};
-class RDDContext final : public cspark::SparkContext {
+class RDDContext final : public lemo::SparkContext {
 public:
     int32_t next = 0;
     std::shared_ptr<LocalProperties> properties = std::make_shared<LocalProperties>();
     int32_t new_rdd_id() override { return next++; }
     std::shared_ptr<LocalProperties> get_local_properties() const override { return properties; }
 protected:
-    cspark::util::CallSite capture_call_site() const override { return {"QE metadata fixture", "QE metadata fixture"}; }
+    lemo::util::CallSite capture_call_site() const override { return {"QE metadata fixture", "QE metadata fixture"}; }
 };
 class GraphParent final : public e::SQLExecutionRDD::BatchRDD {
 public:
     using BatchRDD = e::SQLExecutionRDD::BatchRDD;
     explicit GraphParent(std::shared_ptr<RDDContext> context) : BatchRDD(std::move(context), {}) {}
     mutable std::string observed;
-    IteratorPtr compute(const cspark::rdd::Partition &, cspark::TaskContext &) const override {
-        observed = cspark::sql::internal::SQLConf::get()->get_conf_string("query.capture").value();
+    IteratorPtr compute(const lemo::rdd::Partition &, lemo::TaskContext &) const override {
+        observed = lemo::sql::internal::SQLConf::get()->get_conf_string("query.capture").value();
         throw std::runtime_error("metadata graph reached");
     }
 protected:
-    Partitions get_partitions() const override { return {std::make_shared<cspark::rdd::CheckpointRDDPartition>(0)}; }
+    Partitions get_partitions() const override { return {std::make_shared<lemo::rdd::CheckpointRDDPartition>(0)}; }
 };
 // The factory owns both final native types with their standard deleters. This
 // fixture's compute is fixed native code and never retains or reads a PP.
@@ -83,7 +83,7 @@ private:
     std::shared_ptr<GraphParent> value_;
 };
 }
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<qe_fixture::NativeTestCore> {
     static qe_fixture::NativeTestCore prepare(qe_fixture::NativeTestCore value) { validate(value);return value; }
     static void validate(const qe_fixture::NativeTestCore &value) {
@@ -244,7 +244,7 @@ public:
     mutable int conf_calls = 0, active = 0, cache_calls = 0, check_calls = 0, analysis_errors = 0, normalize_calls = 0;
     mutable bool fail_normalization = false, enable_check = true;
     void set_conf_failure(c::PlanningFailure::Ptr failure) const { conf_failure_ = e::CurrentAccess::get().member(failure); }
-    std::shared_ptr<const cspark::sql::internal::SQLConf> sql_conf() const override {
+    std::shared_ptr<const lemo::sql::internal::SQLConf> sql_conf() const override {
         ++conf_calls; auto access = e::CurrentAccess::get();
         if (conf_failure_) c::PlanningFailure::rethrow(access, access.local(conf_failure_));
         return configuration();
@@ -414,13 +414,13 @@ void rdd_handoff() {
     check(query->to_rdd() == result && execution->calls == 1 && session->conf_calls == 1,
         "toRdd LazyTry caches graph, physical execute and config access");
     session->configuration()->set_conf_string("query.capture", "after-wrapper");
-    auto context = std::make_shared<cspark::TaskContextImpl>(1, 0, 0, 0, 0, 1, nullptr,
-        std::make_shared<cspark::LocalProperties>(), nullptr, nullptr, 1);
-    cspark::TaskContext::set_task_context(context.get());
+    auto context = std::make_shared<lemo::TaskContextImpl>(1, 0, 0, 0, 0, 1, nullptr,
+        std::make_shared<lemo::LocalProperties>(), nullptr, nullptr, 1);
+    lemo::TaskContext::set_task_context(context.get());
     auto split = wrapper->partitions()->at(0);
     rejects<std::runtime_error>([&] { wrapper->compute(*split, *context); });
     check(parent->observed == "during-execute", "source execute-before-conf order and wrapper creation-time capture");
-    cspark::TaskContext::unset();
+    lemo::TaskContext::unset();
     auto failed = make<Session>();
     failed->planning()->strategy()->execution()->set_parent(native);
     auto config_error = std::make_exception_ptr(std::runtime_error("config acquisition failed"));
@@ -552,8 +552,8 @@ private:
 void adaptive_context_cache_lifetime() {
     e::PlanningHeapHost host;
     auto root = host.export_root([](Access &) {
-        auto thread_context = cspark::util::ThreadContext::bind_root();
-        cspark::test::initialize_planner_conf();
+        auto thread_context = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
         auto session = make<Session>(); auto query = make<Query>(session, logical());
         auto context = make<aq::AdaptiveExecutionContext>(session, query);
         auto plan = make<Physical>("cached"); auto key = plan->canonicalized();
@@ -595,8 +595,8 @@ void adaptive_context_cache_lifetime() {
 void retained_phases_after_collection() {
     e::PlanningHeapHost host;
     auto query = host.export_root([](Access &) {
-        auto thread_context = cspark::util::ThreadContext::bind_root();
-        cspark::test::initialize_planner_conf();
+        auto thread_context = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
         auto session = make<Session>();
         auto result = make<Query>(session, logical(), make<c::QueryPlanningTracker>(make<Events>()));
         (void)result->executed_plan();
@@ -607,8 +607,8 @@ void retained_phases_after_collection() {
     });
     host.collect();
     host.invoke([&](Access &access) {
-        auto thread_context = cspark::util::ThreadContext::bind_root();
-        cspark::test::initialize_planner_conf();
+        auto thread_context = lemo::util::ThreadContext::bind_root();
+        lemo::test::initialize_planner_conf();
         auto context = access.borrow(query);
         auto retained = cast<Query>(context->query_execution());
         check(cast<Session>(context->session()) && context->contains_shuffle_id(7) && !context->contains_shuffle_id(8),
@@ -631,10 +631,10 @@ void retained_phases_after_collection() {
 } // namespace qe_fixture
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
-        host.invoke([](cspark::execution::PlanningOwnerAccess &) {
-            auto thread_context = cspark::util::ThreadContext::bind_root();
-            cspark::test::initialize_planner_conf();
+        lemo::execution::PlanningHeapHost host;
+        host.invoke([](lemo::execution::PlanningOwnerAccess &) {
+            auto thread_context = lemo::util::ThreadContext::bind_root();
+            lemo::test::initialize_planner_conf();
             qe_fixture::phases_and_clones(); qe_fixture::rdd_handoff(); qe_fixture::cached_failures();
             qe_fixture::command_modes(); qe_fixture::normalization_and_lazy_detection();
         });

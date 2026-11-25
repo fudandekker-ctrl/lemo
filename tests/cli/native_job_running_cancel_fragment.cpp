@@ -1,10 +1,10 @@
 #include "native_job_running_cancel_fault.hpp"
-#include "cspark/worker/duckdb_shuffle_writer.hpp"
+#include "lemo/worker/duckdb_shuffle_writer.hpp"
 #include <duckdb/common/types/data_chunk.hpp>
-namespace cspark::test::native_job_cancel {
+namespace lemo::test::native_job_cancel {
 std::shared_ptr<BatchGate> current_gate;
 }
-namespace cspark {
+namespace lemo {
 class NativeJobCancelWriter : public DuckDBShuffleWriter {
 public:
     NativeJobCancelWriter(DuckDBExecutor &executor,const Schema &schema,TaskOutputPort port,

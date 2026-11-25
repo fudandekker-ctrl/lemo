@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_unpivot.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_unpivot.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 namespace {
 bool resolved(const Unpivot::NamedList &list) {
     return std::all_of(list.begin(), list.end(), [](const auto &e) { return e->resolved(); });
@@ -83,4 +83,4 @@ std::optional<LogicalPlan::Ptr> ResolveUnpivot::apply_locally(const Ptr &plan) c
     }
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<Expand>::make(access, std::move(projections), std::move(output), up->child()); }();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

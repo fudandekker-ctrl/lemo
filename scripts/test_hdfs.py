@@ -12,8 +12,8 @@ import os
 import time
 
 # This fixture qualifies the retained WebHDFS upload compatibility path.
-os.environ["CSPARK_HDFS_RESULT_WRITE"] = "webhdfs"
-os.environ["CSPARK_HDFS_READ_BACKEND"] = "webhdfs"
+os.environ["LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND"] = "webhdfs"
+os.environ["LEMO_STORAGE_HDFS_READ_BACKEND"] = "webhdfs"
 if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != '--scan'):
     raise SystemExit('expected test binary and optional --scan')
 payload = bytes(range(256)) * 32
@@ -65,7 +65,7 @@ class Node(http.server.BaseHTTPRequestHandler):
         if mode == 'loop':
             return self.respond(307, location=f'http://127.0.0.1:{nn.server_port}' + self.path)
         if mode == 'bad-redirect':
-            return self.respond(307, location='file:///nonexistent/cspark-hdfs-test')
+            return self.respond(307, location='file:///nonexistent/lemo-hdfs-test')
         if mode == 'stall-status':
             pathlib.Path(stall_marker).write_text('started')
             stall_release.wait(5)
@@ -175,7 +175,7 @@ try:
     before = len(requests)
     run(operation='backend-selection')
     assert len(requests) == before, 'default/invalid backend dispatched WebHDFS requests'
-    with tempfile.TemporaryDirectory(prefix='cspark-hdfs-results-') as directory:
+    with tempfile.TemporaryDirectory(prefix='lemo-hdfs-results-') as directory:
         source = pathlib.Path(directory) / 'source'
         source.write_bytes(payload)
         def result_operation(operation, name, expected=True, marker='unused'):
@@ -201,9 +201,9 @@ try:
         objects.pop('/webhdfs/v1/stall-create', None)
         result_marker = str(pathlib.Path(directory) / 'result.started')
         result_release = str(pathlib.Path(directory) / 'result.release')
-        result_env = dict(os.environ, CSPARK_STORAGE_MODE='cluster', CSPARK_RESULT_ROOT='hdfs://cluster/query-results',
-                          CSPARK_HDFS_ENDPOINT=endpoint, CSPARK_HDFS_AUTHORITY='cluster', CSPARK_HDFS_USER=user,
-                          CSPARK_TEST_RESULT_MARKER=result_marker, CSPARK_TEST_RESULT_RELEASE=result_release)
+        result_env = dict(os.environ, LEMO_STORAGE_RESULT_MODE='cluster', LEMO_STORAGE_RESULT_ROOT_URI='hdfs://cluster/query-results',
+                          LEMO_STORAGE_HDFS_WEB_ENDPOINT=endpoint, LEMO_STORAGE_HDFS_AUTHORITY='cluster', LEMO_STORAGE_HDFS_USER=user,
+                          LEMO_TEST_RESULT_MARKER=result_marker, LEMO_TEST_RESULT_RELEASE=result_release)
         result = subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/result', user,
                                  'query-result', 'unused', directory], env=result_env, capture_output=True, timeout=20)
         assert result.returncode == 0, result.stderr
@@ -243,7 +243,7 @@ try:
         for offset, length in [(0, 0), (0, 8388609), (9223372036854775807, 1)]:
             run(offset=offset, length=length, success=False)
         assert len(requests) == count, 'invalid config/range dispatched request'
-        with tempfile.TemporaryDirectory(prefix='cspark-hdfs-cancel-') as temp:
+        with tempfile.TemporaryDirectory(prefix='lemo-hdfs-cancel-') as temp:
             for operation, path in [('cancel-range', 'stall-range'), ('cancel-status', 'stall-status')]:
                 stall_marker = str(pathlib.Path(temp) / operation)
                 stall_release = threading.Event()
@@ -258,7 +258,7 @@ try:
                     stall_release.set()
 
     if len(sys.argv) > 2:
-        with tempfile.TemporaryDirectory(prefix='cspark-hdfs-scan-') as temp:
+        with tempfile.TemporaryDirectory(prefix='lemo-hdfs-scan-') as temp:
             root = pathlib.Path(temp)
             fixture = root / 'fixture.parquet'
             subprocess.run([sys.argv[1], endpoint, 'cluster', 'hdfs://cluster/file', user, 'fixture', str(fixture), temp], check=True)

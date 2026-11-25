@@ -1,12 +1,12 @@
-#include "cspark/duckdb/local_relation_data.hpp"
-#include "cspark/duckdb/planning_connection.hpp"
+#include "lemo/duckdb/local_relation_data.hpp"
+#include "lemo/duckdb/planning_connection.hpp"
 #include <duckdb/common/types/column/column_data_collection.hpp>
 #include <duckdb/common/types/column/column_data_scan_states.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <algorithm>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 struct NativeLocalRelationData::Impl {
     // Declaration order keeps the client/database and buffer manager alive
@@ -96,4 +96,4 @@ bool NativeLocalRelationData::equals(const NativeLocalRelationData &other) const
     }
     return !have_left && !have_right;
 }
-} // namespace cspark
+} // namespace lemo

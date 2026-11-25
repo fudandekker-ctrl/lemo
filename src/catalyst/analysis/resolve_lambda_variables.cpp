@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_lambda_variables.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/resolve_lambda_variables.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/common/string_util.hpp>
 #include <set>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 std::string ResolveLambdaVariables::canonicalize(const std::string &name) const {
     return options().case_sensitive ? name : duckdb::StringUtil::Lower(name);
 }
@@ -104,4 +104,4 @@ void ResolveLambdaVariables::check_subqueries(const Expression::Ptr &expression)
         throw AnalysisException("UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.HIGHER_ORDER_FUNCTION", "0A000", {},
             CurrentOrigin::get(), "Subqueries in lambda or higher-order function are disabled");
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

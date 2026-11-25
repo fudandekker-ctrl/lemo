@@ -17,14 +17,14 @@
 // C++ adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // Source: core/src/main/scala/org/apache/spark/SparkContext.scala:
 // get/setLocalProperties, get/setLocalProperty, set/clear/getCallSite and stopInNewThread.
-#include "cspark/rdd/rdd_base.hpp"
-#include "cspark/rdd/shuffle_services.hpp"
-#include "cspark/rdd/utils.hpp"
-#include "cspark/rdd/native_daemon_thread.hpp"
+#include "lemo/rdd/rdd_base.hpp"
+#include "lemo/rdd/shuffle_services.hpp"
+#include "lemo/rdd/utils.hpp"
+#include "lemo/rdd/native_daemon_thread.hpp"
 #include <iostream>
-#include "cspark/configuration/internal_config.hpp"
+#include "lemo/configuration/internal_config.hpp"
 #include <cstdlib>
-namespace cspark {
+namespace lemo {
 std::shared_ptr<shuffle::ShuffleRegistration> SparkContext::shuffle_registration() const {
     auto environment=env();
     if (!environment) throw std::logic_error("ShuffleDependency requires its registration environment");
@@ -98,4 +98,4 @@ util::CallSite SparkContext::get_call_site() const {
     const std::string long_form = long_override ? *long_override : capture().long_form;
     return {short_form, long_form};
 }
-} // namespace cspark
+} // namespace lemo

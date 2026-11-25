@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/sql_function.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/catalog/sql_function.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+namespace lemo::catalyst {
 SQLFunction::SQLFunction(FunctionIdentifier name,std::optional<PlanSchema> input_param,ReturnType return_type,
     std::optional<std::string> expr_text,std::optional<std::string> query_text,std::optional<std::string> comment,
     std::optional<bool> deterministic,std::optional<bool> contains_sql,bool is_table_func,
@@ -63,4 +63,4 @@ size_t SQLFunction::hash_code() const {
     mix(deterministic_?(*deterministic_?2:1):0);mix(contains_sql_?(*contains_sql_?2:1):0);mix(is_table_func_);mix(static_cast<size_t>(create_time_ms_));
     for(const auto &p:properties_){string(p.first);string(p.second);}return h;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

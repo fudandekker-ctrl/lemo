@@ -1,14 +1,14 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/remove_redundant_aggregates.hpp"
-#include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
-#include "cspark/catalyst/optimizer/propagate_empty_relation.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/spark_task/aggregate.hpp"
-#include "cspark/execution/spark_strategies.hpp"
+#include "lemo/catalyst/optimizer/remove_redundant_aggregates.hpp"
+#include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
+#include "lemo/catalyst/optimizer/propagate_empty_relation.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/spark_task/aggregate.hpp"
+#include "lemo/execution/spark_strategies.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
@@ -19,7 +19,7 @@
 #include <duckdb/main/query_result.hpp>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;namespace d=duckdb;
+using namespace lemo::catalyst;namespace d=duckdb;
 using Expr=Expression::Ptr;using LP=LogicalPlan::Ptr;using Named=PlanningBorrow<const NamedExpression>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *fragment){try{action();}catch(const std::exception&e){if(std::string(e.what()).find(fragment)!=std::string::npos)return;throw;}throw std::runtime_error("expected rejection: "+std::string(fragment));}
@@ -51,10 +51,10 @@ protected:Ptr copy_with_children(Children c)const override{return make<Volatile>
 struct Fixture{
     d::DuckDB database{nullptr};d::Connection connection{database};
     AttributePtr a=attr("a"),b=attr("b");LP leaf=make<LocalRelation>(LogicalPlan::Attributes{a,b});
-    cspark::CatalystExpressionCompiler compiler{connection,AttributeSeq({a,b})};
+    lemo::CatalystExpressionCompiler compiler{connection,AttributeSeq({a,b})};
     auto aggregate(LogicalPlan::Expressions groups,Aggregate::AggregateList outputs,LP child){return make<Aggregate>(std::move(groups),std::move(outputs),std::move(child),make<Hint>());}
-    auto count(Expr e,bool distinct=false){return cspark::bind_native_count(connection,e)->to_aggregate_expression(distinct);}
-    auto maximum(Expr e){return cspark::bind_native_max(connection,e)->to_aggregate_expression();}
+    auto count(Expr e,bool distinct=false){return lemo::bind_native_count(connection,e)->to_aggregate_expression(distinct);}
+    auto maximum(Expr e){return lemo::bind_native_max(connection,e)->to_aggregate_expression();}
     auto lower(){return aggregate({a,b},{a,b},leaf);}
 };
 class SourceBatch final:public RuleExecutor<LogicalPlan>{
@@ -102,7 +102,7 @@ void source_contracts(){
     auto reference=alias(f.count(f.b),"n");auto producing=f.aggregate({f.a},{f.a,reference},f.leaf);
     auto consumes=f.aggregate({reference->to_attribute()},{reference->to_attribute()},producing);
     check(rule->apply(consumes)==consumes,"cannot replace referenced lower aggregate result with per-row Project");
-    auto addition=cspark::bind_native_binary_arithmetic(f.connection,make<Add>(f.a,f.b,EvalMode::Ansi));
+    auto addition=lemo::bind_native_binary_arithmetic(f.connection,make<Add>(f.a,f.b,EvalMode::Ansi));
     auto computed=alias(addition,"c");auto alias_lower=f.aggregate({addition},{computed,unused},f.leaf);
     auto alias_upper=f.aggregate({computed->to_attribute()},{computed->to_attribute()},alias_lower);
     auto alias_result=cast<const Aggregate>(rule->apply(alias_upper));
@@ -158,9 +158,9 @@ void distinct_key_contracts(){
     auto fresh=make_plan();check(make<RemoveRedundantAggregates>(disabled)->apply(fresh)==fresh,"disabled key propagation tested on fresh lazy-key plan");
     auto plain=f.aggregate({f.a},{f.a},f.lower());
     {
-        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        auto exclusion_conf = lemo::sql::internal::SQLConf::get()->clone();
         exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.RemoveRedundantAggregates");
-        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+        lemo::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
             check(make<Configured>()->execute(plain)->fast_equals(*plain),"real Optimizer exclusion");
         });
     }
@@ -176,14 +176,14 @@ d::unique_ptr<d::LogicalOperator> compile(Fixture &f,const LP &plan,const std::s
         f.connection.context->RunFunctionInTransaction([&]{d::Planner planner(*f.connection.context);planner.CreatePlan(std::move(statements[0]));input=std::move(planner.plan);});return input;}
     if(auto project=cast<const Project>(plan)){
         auto child=compile(f,project->child(),sql,index);child->ResolveOperatorTypes();
-        cspark::CatalystExpressionCompiler compiler(f.connection,AttributeSeq(project->child()->output()));
+        lemo::CatalystExpressionCompiler compiler(f.connection,AttributeSeq(project->child()->output()));
         d::vector<d::unique_ptr<d::Expression>> values;auto bindings=child->GetColumnBindings();
         for(const auto &value:project->project_list())values.push_back(rebase(compiler.compile(value),bindings));
         auto result=d::make_uniq<d::LogicalProjection>(d::TableIndex(index++),std::move(values));result->children.push_back(std::move(child));return result;
     }
     auto aggregate=cast<const Aggregate>(plan);check(bool(aggregate),"native fixture only handles genuine leaf/Project/Aggregate");
     auto child=compile(f,aggregate->child(),sql,index);
-    cspark::execution::aggregate::AggregateExecRequest request;request.child=make<cspark::execution::PlanLater>(aggregate->child());
+    lemo::execution::aggregate::AggregateExecRequest request;request.child=make<lemo::execution::PlanLater>(aggregate->child());
     for(const auto &group:aggregate->grouping_expressions())request.grouping_expressions.push_back(cast<const NamedExpression>(group));
     for(const auto &output:aggregate->aggregate_expressions()){
         auto rewritten=output->transform([&](const Expr &node)->std::optional<Expr>{if(auto call=cast<const AggregateExpression>(node)){
@@ -191,7 +191,7 @@ d::unique_ptr<d::LogicalOperator> compile(Fixture &f,const LP &plan,const std::s
         request.result_expressions.push_back(cast<const NamedExpression>(rewritten));
     }
     auto groups=d::TableIndex(index++),calls=d::TableIndex(index++),evaluated=d::TableIndex(index++),results=d::TableIndex(index++);
-    return cspark::compile_native_aggregate_phase(f.connection,request,std::move(child),{groups,calls,evaluated,results},cspark::NativeAggregateDistinctInput::NoDistinct);
+    return lemo::compile_native_aggregate_phase(f.connection,request,std::move(child),{groups,calls,evaluated,results},lemo::NativeAggregateDistinctInput::NoDistinct);
 }
 std::vector<std::string> rows(d::QueryResult &result){
     result.Complete();if(result.HasError())result.ThrowError();std::vector<std::string> output;
@@ -219,4 +219,4 @@ void native_compositions(){
     }
 }
 }
-int main(){ cspark::test::initialize_planner_conf();try{cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_contracts();distinct_key_contracts();native_compositions();});std::cout<<"redundant aggregate contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){ lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_contracts();distinct_key_contracts();native_compositions();});std::cout<<"redundant aggregate contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/expr_id.hpp"
+#include "lemo/catalyst/expressions/expr_id.hpp"
 #include <atomic>
 #include <random>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 const ExprId::ProcessId &ExprId::current_process_id() {
     static const ProcessId uuid = [] {
         std::random_device random;
@@ -35,4 +35,4 @@ ExprId ExprId::new_expr_id() {
     static std::atomic<int64_t> next{0};
     return ExprId(next.fetch_add(1, std::memory_order_relaxed));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

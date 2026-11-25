@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/name_target.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-#include "cspark/catalyst/util/string_utils.hpp"
+#include "lemo/catalyst/analysis/resolver/name_target.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/util/string_utils.hpp"
 #include <algorithm>
 #include <codecvt>
 #include <locale>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Parts=std::vector<std::string>;
 std::u16string utf16(const std::string &s) { return std::wstring_convert<std::codecvt_utf8_utf16<char16_t>,char16_t>{}.from_bytes(s); }
@@ -60,4 +60,4 @@ bool NameTarget::operator==(const NameTarget &other) const {
     for (size_t i=0;i<output.size();++i) if (!output[i]->fast_equals(*other.output[i])) return false;
     return true;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

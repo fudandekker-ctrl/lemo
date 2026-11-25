@@ -1,7 +1,7 @@
-#include "cspark/execution/reuse/reuse_exchange_and_subquery.hpp"
-#include "cspark/execution/reused_subquery_exec.hpp"
-#include "cspark/execution/subquery.hpp"
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
+#include "lemo/execution/reused_subquery_exec.hpp"
+#include "lemo/execution/subquery.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include <iostream>
 #include <set>
 #include "managed_physical_fixture.hpp"
@@ -11,11 +11,11 @@
 // ReuseExchangeAndSubquerySuite SPARK-32041 and SubquerySuite whole-plan reuse.
 // Fixtures implement real permanent tree roles, never a data computation backend.
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 namespace x = e::exchange;
-using cspark::test::physical::make;
-using cspark::test::physical::cast;
+using lemo::test::physical::make;
+using lemo::test::physical::cast;
 using PP = e::SparkPlan::Ptr;
 using Children = e::SparkPlan::Children;
 using Expressions = e::SparkPlan::Expressions;
@@ -303,7 +303,7 @@ void wrapper_lifecycle_and_leaf_boundary() {
 } // namespace
 int main() {
     try {
-        cspark::test::physical::owner_run([] {
+        lemo::test::physical::owner_run([] {
             switches(); whole_plan_and_nested_reuse(); collision_and_invocation_scope();
             output_remapping(); wrapper_lifecycle_and_leaf_boundary();
         });

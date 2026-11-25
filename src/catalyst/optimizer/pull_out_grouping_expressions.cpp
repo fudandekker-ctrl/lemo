@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/pull_out_grouping_expressions.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/optimizer/pull_out_grouping_expressions.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <unordered_map>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 // Scala LinkedHashMap keyed by canonicalized structural equality. The vector
 // retains first-insertion order; map lookup does not impose determinism rules.
@@ -71,4 +71,4 @@ LogicalPlan::Ptr PullOutGroupingExpressions::apply(const Ptr &plan) const {
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, std::move(groups), std::move(outputs), child); }();
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

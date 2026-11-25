@@ -1,6 +1,6 @@
 
 void master_broadcast_description_cases() {
-    using namespace cspark::master_detail;
+    using namespace lemo::master_detail;
     auto task=broadcast_task_value();
     PlanTask planned;planned.id=task.spec.identity.task_id;
     planned.inputs={PlanInput{"",ProducerPartition{7,0,0,0},false,{}}};
@@ -45,7 +45,7 @@ void master_broadcast_description_cases() {
         "DAG recompute reused old selected producer description");
     check(task.files[0].fallback_key=="backup","replacement mutated old snapshot request");
     // Last in-flight holder, rather than factory index lifetime, owns quota.
-    Environment small("CSPARK_MASTER_BROADCAST_DESCRIPTION_QUERY_BYTES","100");
+    Environment small("LEMO_MASTER_BROADCAST_DESCRIPTION_PER_QUERY_BYTES","100");
     auto tight=std::make_shared<BroadcastDescriptionBudget>();
     auto credit=tight->acquire(100);check(bool(credit),"quota fixture admission");
     check(!tight->acquire(1),"quota admitted beyond query bound");
@@ -54,6 +54,6 @@ void master_broadcast_description_cases() {
     held.reset();check(bool(tight->acquire(100)),"last descriptor holder did not return quota");
     StageBroadcastDescriptions bypass(tight,snapshot);
     check(!bypass.prepare(planned,task.spec),"insufficient quota did not use full request path");
-    {Environment off("CSPARK_MASTER_BROADCAST_DESCRIPTION_QUERY_BYTES","0");
+    {Environment off("LEMO_MASTER_BROADCAST_DESCRIPTION_PER_QUERY_BYTES","0");
         BroadcastDescriptionBudget disabled;check(!disabled.acquire(1),"zero quota did not disable optimization");}
 }

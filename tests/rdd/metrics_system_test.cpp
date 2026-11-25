@@ -1,15 +1,15 @@
 // Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // MetricsSystem.scala / MetricsConfig.scala and their suites; TaskContextImpl.scala:293.
-#include "cspark/rdd/metrics_system.hpp"
-#include "cspark/rdd/task_context.hpp"
-#include "cspark/rdd/task_metrics.hpp"
-#include "cspark/configuration/internal_config.hpp"
+#include "lemo/rdd/metrics_system.hpp"
+#include "lemo/rdd/task_context.hpp"
+#include "lemo/rdd/task_metrics.hpp"
+#include "lemo/configuration/internal_config.hpp"
 #include <iostream>
 #include <functional>
 #include <type_traits>
 
 namespace {
-namespace m = cspark::metrics;
+namespace m = lemo::metrics;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class Error, class F> void rejects(F f) {
     try { f(); } catch (const Error &) { return; }
@@ -33,7 +33,7 @@ struct System : m::MetricsSystem {
     void log_registry_conflict(std::exception_ptr) const override { ++conflicts; }
     void log_default_name(const std::string &, const std::string &) const override { ++warnings; }
 };
-std::shared_ptr<cspark::SparkConf> conf() { return std::make_shared<cspark::SparkConf>(false); }
+std::shared_ptr<lemo::SparkConf> conf() { return std::make_shared<lemo::SparkConf>(false); }
 void naming() {
     auto source = std::make_shared<Source>("dummySource");
     auto settings = conf();
@@ -85,15 +85,15 @@ void configuration() {
     auto sub = config.sub_properties(master, std::regex("^sink\\.(.+)\\.(.+)"));
     check(sub.size() == 2 && sub.at("console")->get_property("period") == "20" &&
         sub.at("servlet")->get_property("path") == "/metrics/master/json", "original subProperties split");
-    auto raw = std::make_shared<cspark::LocalProperties>();
+    auto raw = std::make_shared<lemo::LocalProperties>();
     raw->set_property("bad-key.x", "ignored");raw->set_property("a.b.c", "kept");
     auto split = config.sub_properties(raw, std::regex("^([a-zA-Z]+)\\.(.+)"));
     check(split.size() == 1 && split.at("a")->get_property("b.c") == "kept", "unmatched instance prefixes ignored");
     settings->set("spark.metrics.conf", "not-parsed.properties");
     rejects<m::UnsupportedMetricsPath>([&] { m::MetricsSystem system("driver", settings); });
-    const auto &package = cspark::internal::config::Package::get();
+    const auto &package = lemo::internal::config::Package::get();
     for (const auto &entry : {package.executor_id, package.metrics_namespace, package.metrics_conf})
-        check(cspark::internal::config::ConfigEntryNode::find_entry(entry->key) == entry && entry->is_public,
+        check(lemo::internal::config::ConfigEntryNode::find_entry(entry->key) == entry && entry->is_public,
             "typed source config declarations retain registered identity and visibility");
 }
 void registration_and_removal() {
@@ -129,19 +129,19 @@ void registration_and_removal() {
         "null child registry is not swallowed as duplicate-name conflict");
 }
 void real_context_consumer() {
-    static_assert(!std::is_abstract_v<cspark::TaskContextImpl>);
+    static_assert(!std::is_abstract_v<lemo::TaskContextImpl>);
     auto system = m::MetricsSystem::create_metrics_system("worker", conf());
     auto source = std::make_shared<Source>("contextSource");
     system->register_source(source);
-    cspark::TaskContextImpl context(1, 2, 3, 4, 5, 6, {},
-        std::make_shared<cspark::LocalProperties>(), system, cspark::executor::TaskMetrics::empty(), 1);
+    lemo::TaskContextImpl context(1, 2, 3, 4, 5, 6, {},
+        std::make_shared<lemo::LocalProperties>(), system, lemo::executor::TaskMetrics::empty(), 1);
     check(context.get_metrics_sources("contextSource") == m::MetricsSystem::Sources({source}) &&
         context.get_metrics_sources("absent").empty(), "real concrete TaskContext delegates to actual MetricsSystem");
     system->register_source(source);
     check(context.get_metrics_sources("contextSource").size() == 2, "context observes registration, not a cached query copy");
     system->remove_source(source);
     check(context.get_metrics_sources("contextSource").size() == 1, "context observes original source removal semantics");
-    cspark::TaskContextImpl no_system(1, 0, 0, 0, 0, 1, {}, {}, {}, {}, 1);
+    lemo::TaskContextImpl no_system(1, 0, 0, 0, 0, 1, {}, {}, {}, {}, 1);
     rejects<std::logic_error>([&] { no_system.get_metrics_sources("absent"); });
     rejects<m::UnsupportedMetricsPath>([&] { system->start(); }); // Native servlet is not installed.
     rejects<std::invalid_argument>([&] { system->start(false); }); // Source running prefix remains set.
@@ -186,7 +186,7 @@ void source_monitor_and_mutation() {
     check(system.get_sources_by_name("other").size() == 20, "source lock retains all duplicate appends");
 }
 void polling() {
-    using U = cspark::util::TimeUnit;
+    using U = lemo::util::TimeUnit;
     m::MetricsSystem::check_minimal_polling_period(U::SECONDS, 1);
     m::MetricsSystem::check_minimal_polling_period(U::MILLISECONDS, 1000);
     m::MetricsSystem::check_minimal_polling_period(U::DAYS, 1);

@@ -1,25 +1,25 @@
-#include "cspark/catalyst/analysis/resolve_unpivot.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/analysis/resolve_unpivot.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
 #include <iostream>
 #include <utility>
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
-    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+    auto access=lemo::execution::CurrentAccess::get();
+    return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
 using N = Unpivot::NamedList;
 using V = Unpivot::Values;
 void check(bool b, const char *s) { if (!b) throw std::runtime_error(s); }
 class ResolutionProbe final : public LeafExpression {
-    struct GCArgs{PreparedOrigin origin;LeafLike<Expression>::PreparedChildren children;};friend struct cspark::catalyst::NodeFactory<ResolutionProbe>;
+    struct GCArgs{PreparedOrigin origin;LeafLike<Expression>::PreparedChildren children;};friend struct lemo::catalyst::NodeFactory<ResolutionProbe>;
     static GCArgs prepare(PlanningOwnerAccess &access){auto origin=capture_origin();return {std::move(origin),LeafLike<Expression>::prepare_children(access,{})};}
 public:
     ResolutionProbe(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafExpression(access,std::move(args.origin),std::move(args.children)){}
@@ -36,7 +36,7 @@ protected:
     Ptr copy_with_children(Children) const override { return make_node<ResolutionProbe>(); }
 };
 class ResolutionFixture final : public RuleExecutor<LogicalPlan> {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<ResolutionFixture>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<ResolutionFixture>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
     ResolutionFixture(PlanningOwnerAccess &access,GCArgs &&)noexcept:RuleExecutor<LogicalPlan>(access){}
     std::string name() const override { return "ResolveUnpivotResolutionFixture"; }
@@ -116,4 +116,4 @@ void run() {
     check(struct_expand && same_type_annotations(output_facts,facts) && structured->type_annotations()!=facts && output_facts!=facts && output_facts==struct_expand->output()[1]->type_annotations() && struct_expand->output()[1]->metadata().empty() && struct_expand->output()[1]->nullable(), "first value recursive dataType facts survive while root metadata resets and outer NULL merges");
 }
 }
-int main() { try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){run();}); std::cout << "ResolveUnpivot contracts passed\n"; return 0; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+int main() { try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){run();}); std::cout << "ResolveUnpivot contracts passed\n"; return 0; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

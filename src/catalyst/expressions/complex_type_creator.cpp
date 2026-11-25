@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/unresolved_extract_value.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/unresolved_extract_value.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+namespace lemo::catalyst {
 execution::PlanningBorrow<const NamePlaceholder> NamePlaceholder::instance() {
     auto access = execution::CurrentAccess::get();
     return access.host_service<NamePlaceholder>("cspark.catalyst.NamePlaceholder", [](PlanningOwnerAccess &owner) {
@@ -212,4 +212,4 @@ std::string CreateNamedStruct::sql() const {
     std::string text = pretty_name() + "("; bool first = true;
     for (size_t i = 1; i < this->children().size(); i += 2) { if (!first) text += ", "; first = false; text += this->children()[i]->sql(); } return text + ")";
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

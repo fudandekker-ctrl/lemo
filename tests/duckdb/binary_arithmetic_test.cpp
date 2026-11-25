@@ -1,27 +1,27 @@
-#include "cspark/catalyst/analysis/ansi_string_promotion_type_coercion.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/ansi_string_promotion_type_coercion.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/analysis/string_literal_type_coercion.hpp"
-#include "cspark/catalyst/expressions/datetime_expressions.hpp"
-#include "cspark/catalyst/analysis/string_promotion_type_coercion.hpp"
-#include "cspark/native_planning/catalyst_type_coercion.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/analysis/string_literal_type_coercion.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/catalyst/analysis/string_promotion_type_coercion.hpp"
+#include "lemo/native_planning/catalyst_type_coercion.hpp"
 #include <cmath>
 #include <duckdb/execution/expression_executor.hpp>
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -36,9 +36,9 @@
 #include <algorithm>
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected UpdateFields rejection");}
@@ -48,9 +48,9 @@ auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project:
 Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
     d::DuckDB database{nullptr};
-    cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
     d::Connection &connection=*lease.get();
-    cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 class Input final:public e::LeafExecNode{
@@ -113,7 +113,7 @@ public:
     std::vector<StrategyPtr> strategies()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
 private:const c::PlanningFields<Stored> fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -125,9 +125,9 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
-    cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
+    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
+    lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     check(result->GetTypes().size()==1&&result->GetTypes()[0].EqualsIncludingCollation(logical->output()[0]->data_type()),"native scalar Task preserves output type");
     std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
@@ -142,7 +142,7 @@ auto binary(Fixture &f,Kind kind,Expr l,Expr r,c::EvalMode mode=c::EvalMode::Ans
     if(kind==Kind::Add)raw=planning_node<c::Add>(l,r,mode,c::BinaryArithmetic::Definition{},options);
     else if(kind==Kind::Subtract)raw=planning_node<c::Subtract>(l,r,mode,c::BinaryArithmetic::Definition{},options);
     else raw=planning_node<c::Multiply>(l,r,mode,c::BinaryArithmetic::Definition{},options);
-    return cspark::bind_native_binary_arithmetic(f.connection,raw);
+    return lemo::bind_native_binary_arithmetic(f.connection,raw);
 }
 const char *symbol(Kind kind){return kind==Kind::Add?"+":kind==Kind::Subtract?"-":"*";}
 void matrix(Fixture &f){
@@ -198,7 +198,7 @@ void coercion_and_restore(Fixture &f){
     auto scale=attr("scale",true,d::LogicalType::DECIMAL(38,30));rejects([&]{binary(f,Kind::Multiply,scale,scale);},"scale");
     Expr frozen;{Fixture producer;frozen=binary(producer,Kind::Add,number(2),number(3));}
     Fixture consumer;check(frozen->fast_equals(*binary(consumer,Kind::Add,number(2),number(3)))&&consumer.compiler.evaluate_constant(frozen)==d::Value::INTEGER(5),"binary structural identity and cross-instance restore");
-    auto setting=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"binary dialect fixture");rejects([&]{cspark::restore_native_binary_arithmetic(consumer.connection,static_cast<const c::BinaryArithmetic &>(*frozen));},"dialect mismatch");
+    auto setting=consumer.connection.Query("SET dialect_compatibility_mode='spark'");check(!setting->HasError(),"binary dialect fixture");rejects([&]{lemo::restore_native_binary_arithmetic(consumer.connection,static_cast<const c::BinaryArithmetic &>(*frozen));},"dialect mismatch");
 }
 void canonical_contracts(Fixture &f){
     auto a=attr("a",false),b=attr("b",false),c1=attr("c",false);
@@ -222,7 +222,7 @@ void canonical_contracts(Fixture &f){
     auto nested=binary(f,Kind::Add,a,binary(f,Kind::Add,b,c1));check(!nested->can_commute(),"potentially throwing nested arithmetic is not reassociated");
     rejects([&]{binary(f,Kind::Add,a,b,c::EvalMode::Legacy);},"legacy/TRY");rejects([&]{binary(f,Kind::Add,a,b,c::EvalMode::Try);},"legacy/TRY");
     auto bound=binary(f,Kind::Add,a,b);auto stale=planning_cast<const c::BinaryArithmetic>(bound->with_new_children({real,b}));check(!stale->resolved(),"binary signature invalidates after type change");
-    rejects([&]{cspark::restore_native_binary_arithmetic(f.connection,*stale);},"valid native definition provider");
+    rejects([&]{lemo::restore_native_binary_arithmetic(f.connection,*stale);},"valid native definition provider");
     check(!planning_node<c::Add>(a,b,c::EvalMode::Legacy,bound->function())->binding_matches_input(),"ANSI definition cannot be reused for legacy descriptor");
     auto maximum=literal(d::Value::MaximumValue(d::LogicalType::INTEGER));
     auto good=binary(f,Kind::Add,maximum,binary(f,Kind::Add,number(1),number(-1)));
@@ -237,7 +237,7 @@ void canonical_contracts(Fixture &f){
 }
 void native_reassociation_counterexamples(Fixture &f){
     auto a=attr("a",true,d::LogicalType::BIGINT),b=attr("b",true,d::LogicalType::BIGINT),c1=attr("c",true,d::LogicalType::BIGINT);
-    cspark::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({a,b,c1}));
+    lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({a,b,c1}));
     auto execute=[&](const Expr &expression,const std::vector<d::Value> &row){
         auto native=compiler.compile(expression);d::DataChunk input,output;
         input.Initialize(d::Allocator::DefaultAllocator(),{row[0].type(),row[1].type(),row[2].type()});
@@ -259,7 +259,7 @@ void native_reassociation_counterexamples(Fixture &f){
 void integral_division_native_task(Fixture &f) {
     auto a=attr("dividend",true,d::LogicalType::BIGINT),b=attr("divisor",true,d::LogicalType::BIGINT);
     Plan leaf=planning_node<c::LocalRelation>(Attrs{a,b});
-    auto quotient=cspark::bind_native_binary_arithmetic(f.connection,planning_node<c::IntegralDivide>(a,b));
+    auto quotient=lemo::bind_native_binary_arithmetic(f.connection,planning_node<c::IntegralDivide>(a,b));
     auto missing=d::Value(d::LogicalType::BIGINT);
     auto values=execute_branch(f,project(quotient,leaf),leaf,Rows{{d::Value::BIGINT(7),d::Value::BIGINT(2)},{d::Value::BIGINT(-7),d::Value::BIGINT(2)},{missing,d::Value::BIGINT(2)},{d::Value::BIGINT(7),missing}});
     check(values==std::vector<std::string>{"3","-3","NULL","NULL"},"IntegralDivide compiles into existing complete native Task projection without extra materialization");
@@ -269,7 +269,7 @@ void division_native_task(Fixture &f) {
     auto config=f.connection.Query("SET ieee_floating_point_ops=false");config->Complete();if(config->HasError())config->ThrowError();
     auto a=attr("numerator",true,d::LogicalType::DOUBLE),b=attr("denominator",true,d::LogicalType::DOUBLE);
     Plan leaf=planning_node<c::LocalRelation>(Attrs{a,b});
-    auto quotient=cspark::bind_native_binary_arithmetic(f.connection,planning_node<c::Divide>(a,b));
+    auto quotient=lemo::bind_native_binary_arithmetic(f.connection,planning_node<c::Divide>(a,b));
     auto missing=d::Value(d::LogicalType::DOUBLE);
     auto values=execute_branch(f,project(quotient,leaf),leaf,Rows{{d::Value::DOUBLE(7),d::Value::DOUBLE(2)},{d::Value::DOUBLE(-7),d::Value::DOUBLE(2)},{missing,d::Value::DOUBLE(2)},{d::Value::DOUBLE(7),missing}});
     check(values==std::vector<std::string>{"3.5","-3.5","NULL","NULL"},"Divide compiles into existing complete native Task projection");
@@ -279,8 +279,8 @@ void string_promotion_native_task(Fixture &f) {
     auto access=e::CurrentAccess::get();
     auto a=attr("string_value",true,d::LogicalType::VARCHAR),b=attr("number_value",true,d::LogicalType::INTEGER);
     Plan leaf=planning_node<c::LocalRelation>(Attrs{a,b});
-    auto helper=planning_node<c::StringPromotionTypeCoercion>(cspark::native_string_promotion_type_coercion_bindings(access,f.lease));
-    auto sum=cspark::bind_native_binary_arithmetic(f.connection,planning_cast<const c::BinaryArithmetic>(helper->apply(planning_node<c::Add>(a,b))));
+    auto helper=planning_node<c::StringPromotionTypeCoercion>(lemo::native_string_promotion_type_coercion_bindings(access,f.lease));
+    auto sum=lemo::bind_native_binary_arithmetic(f.connection,planning_cast<const c::BinaryArithmetic>(helper->apply(planning_node<c::Add>(a,b))));
     auto missing=d::Value(d::LogicalType::VARCHAR);
     auto sums=execute_branch(f,project(sum,leaf),leaf,Rows{{d::Value("1.5"),d::Value::INTEGER(2)},{d::Value("2.25"),d::Value::INTEGER(2)},{missing,d::Value::INTEGER(2)}});
     check(sums==std::vector<std::string>{"3.5","4.25","NULL"},"PromoteStrings Casts compose with arithmetic inside complete native Task");
@@ -291,9 +291,9 @@ void string_promotion_native_task(Fixture &f) {
 }
 void ansi_string_promotion_native_task(Fixture &f) {
     auto access=e::CurrentAccess::get();
-    auto helper=planning_node<c::AnsiStringPromotionTypeCoercion>(cspark::native_ansi_string_promotion_type_coercion_bindings(access,f.lease));
+    auto helper=planning_node<c::AnsiStringPromotionTypeCoercion>(lemo::native_ansi_string_promotion_type_coercion_bindings(access,f.lease));
     auto x=attr("native_double",true,d::LogicalType::DOUBLE);Plan leaf=planning_node<c::LocalRelation>(Attrs{x});
-    auto sum=cspark::bind_native_binary_arithmetic(f.connection,planning_cast<const c::BinaryArithmetic>(helper->apply(planning_node<c::Add>(literal(d::Value("2.5")),x))));
+    auto sum=lemo::bind_native_binary_arithmetic(f.connection,planning_cast<const c::BinaryArithmetic>(helper->apply(planning_node<c::Add>(literal(d::Value("2.5")),x))));
     check(execute_branch(f,project(sum,leaf),leaf,Rows{{d::Value::DOUBLE(2.25)},{d::Value::DOUBLE(-1.25)}})==std::vector<std::string>{"4.75","1.25"},"ANSI native input signature and casts compose inside full Task");
     auto start=attr("start",true,d::LogicalType::VARCHAR),days=attr("days",true,d::LogicalType::VARCHAR);Plan dates=planning_node<c::LocalRelation>(Attrs{start,days});
     Expr date=helper->apply(planning_node<c::DateAdd>(start,days));date=helper->apply(date);
@@ -302,7 +302,7 @@ void ansi_string_promotion_native_task(Fixture &f) {
 }
 void string_literal_native_task(Fixture &f) {
     auto access=e::CurrentAccess::get();
-    auto helper=planning_node<c::StringLiteralTypeCoercion>(cspark::native_string_literal_type_coercion_bindings(access,f.lease));
+    auto helper=planning_node<c::StringLiteralTypeCoercion>(lemo::native_string_literal_type_coercion_bindings(access,f.lease));
     auto start=attr("start",true,d::LogicalType::DATE);Plan leaf=planning_node<c::LocalRelation>(Attrs{start});
     for(bool subtract:{false,true}) {
         Expr raw=subtract?Expr(planning_node<c::DateSub>(start,literal(d::Value("2")))):Expr(planning_node<c::DateAdd>(start,literal(d::Value("2"))));

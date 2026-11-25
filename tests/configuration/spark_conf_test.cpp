@@ -1,4 +1,4 @@
-#include "cspark/configuration/spark_conf.hpp"
+#include "lemo/configuration/spark_conf.hpp"
 #include <atomic>
 #include <iostream>
 #include <map>
@@ -16,12 +16,12 @@ template<class F> void rejects(F action, const std::string &part) {
     }
     throw std::runtime_error("expected configuration refusal: " + part);
 }
-std::map<std::string, std::string> as_map(const cspark::ReadOnlySparkConf::Entries &entries) {
+std::map<std::string, std::string> as_map(const lemo::ReadOnlySparkConf::Entries &entries) {
     return {entries.begin(), entries.end()};
 }
 void settings() {
-    rejects([] { cspark::SparkConf defaults; }, "system-property source is not connected");
-    cspark::SparkConf conf(false);
+    rejects([] { lemo::SparkConf defaults; }, "system-property source is not connected");
+    lemo::SparkConf conf(false);
     check(conf.get_all().empty() && !conf.contains("unset") && !conf.get_option("unset"), "false does not fabricate defaults");
     check(conf.get("unset", "fallback") == "fallback", "absent default remains caller supplied");
     rejects([&] { conf.get("unset"); }, "unset");
@@ -32,7 +32,7 @@ void settings() {
     check(as_map(conf.get_all_with_prefix("spark.alpha.")) == std::map<std::string, std::string>{{"a", "  raw  "}, {"b", "value"}, {"", "empty suffix"}}, "prefix strips only matched key prefix; no trimming/substitution");
     check(as_map(conf.get_all_with_prefix("")) == as_map(conf.get_all()), "empty prefix returns raw settings");
     conf.set_master("native:test").set_app_name("application").set_executor_env("PATH", "original");
-    const cspark::ReadOnlySparkConf &view = conf;
+    const lemo::ReadOnlySparkConf &view = conf;
     check(view.get("spark.master") == "native:test" && view.get("spark.app.name") == "application" &&
         as_map(conf.get_executor_env()) == std::map<std::string, std::string>{{"PATH", "original"}}, "ReadOnly view and named setters share original settings");
     auto snapshot = conf.get_all();
@@ -46,7 +46,7 @@ void settings() {
     rejects([&] { conf.load_from_system_properties(true); }, "not connected");
 }
 void alternatives() {
-    cspark::SparkConf conf(false);
+    lemo::SparkConf conf(false);
     const std::string modern = "spark.history.fs.update.interval";
     conf.set("spark.history.updateInterval", "third").set("spark.history.fs.updateInterval", "second");
     check(conf.get(modern) == "second", "source alternative order wins, not insertion order");
@@ -78,7 +78,7 @@ void alternatives() {
     check(clone->get(modern) == "first" && conf.get(modern) == "second", "clone keeps raw aliases and original precedence");
 }
 void concurrent_settings() {
-    cspark::SparkConf conf(false);
+    lemo::SparkConf conf(false);
     std::atomic<bool> failed{false};
     std::vector<std::thread> threads;
     for (int writer = 0; writer < 4; ++writer) threads.emplace_back([&, writer] {

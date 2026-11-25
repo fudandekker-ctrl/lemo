@@ -1,5 +1,5 @@
-#include "cspark/plan/physical_lowering.hpp"
-#include "cspark/plan/capacity.hpp"
+#include "lemo/plan/physical_lowering.hpp"
+#include "lemo/plan/capacity.hpp"
 #include <duckdb/common/optional_idx.hpp>
 #include <functional>
 #include <iostream>
@@ -8,8 +8,8 @@
 void adaptive_compilation_contract();
 
 namespace {
-using namespace cspark;
-namespace p = cspark::physical;
+using namespace lemo;
+namespace p = lemo::physical;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -343,7 +343,8 @@ void rdd_partition_capacity_diagnostic() {
         check(message.find("crossing=[rdd=" + std::to_string(crossing_node) + " node=" +
             std::to_string(crossing_node) + " port=0 kind=PartitionLocal entries=10000]") != std::string::npos,
             "RDD capacity error omitted the crossing node");
-        check(message.find("top_prior_contributors=[rdd=1 node=1 port=0 kind=Source entries=10000") != std::string::npos,
+        check(message.find("top_prior_contributors=[rdd=1 node=1 port=0 kind=Source entries=" +
+            std::to_string(rejected_ranges)) != std::string::npos,
             "RDD capacity error omitted a leading contributor");
         return;
     }

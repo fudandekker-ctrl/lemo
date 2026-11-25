@@ -1,5 +1,5 @@
 #include "publication_cleanup_faults.hpp"
-namespace cspark::worker_detail::publication_test {
+namespace lemo::worker_detail::publication_test {
 bool remove_inputs(const std::filesystem::path &path,std::shared_ptr<void> &lease,const LogContext &context) {
     if(faults) {
         if(faults->matches(path)) {

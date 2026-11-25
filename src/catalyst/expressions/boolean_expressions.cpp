@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
 
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
 
 #include <type_traits>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 Expression::Ptr Not::compute_canonicalized() const {
     auto access = execution::CurrentAccess::get();
     auto canonical = child()->canonicalized();
@@ -118,4 +118,4 @@ std::optional<Expression::Ptr> PredicateHelper::extract_predicates_within_output
     // AND/OR. Do not distribute or invent a negation rewrite here.
     return condition->references().subset_of(output) ? std::optional<Expression::Ptr>(condition) : std::nullopt;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

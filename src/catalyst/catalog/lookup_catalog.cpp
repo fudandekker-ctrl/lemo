@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/lookup_catalog.hpp"
-#include "cspark/catalyst/catalog/catalog_errors.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/catalog/lookup_catalog.hpp"
+#include "lemo/catalyst/catalog/catalog_errors.hpp"
+namespace lemo::catalyst {
 LookupCatalog::Catalog LookupCatalog::current_catalog() const { return catalog_manager()->current_catalog(); }
 std::optional<LookupCatalog::CatalogIdentifier> LookupCatalog::catalog_and_identifier(
         const std::vector<std::string> &parts) const {
@@ -62,4 +62,4 @@ std::optional<std::shared_ptr<const TableIdentifier>> LookupCatalog::as_table_id
     const std::vector<std::string> &) const {
     throw UnsupportedMetadataOperation("LookupCatalog.AsTableIdentifier legacy identifier");
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

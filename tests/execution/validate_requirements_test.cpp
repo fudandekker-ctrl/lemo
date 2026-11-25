@@ -1,10 +1,10 @@
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/catalyst/expressions/named_expression.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
 #include <iostream>
 
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 using V = e::exchange::ValidateRequirements;
 using Keys = c::Expression::Children;
 using Dist = e::PlanningBorrow<const c::Distribution>;
@@ -24,7 +24,7 @@ class Properties final : public e::SparkPlan {
     using Stored = std::tuple<StoredChildren, cppgc::Member<const c::Partitioning>, StoredOrdering,
         StoredDistribution, std::vector<StoredOrdering>, int, int, bool, bool>;
     struct GCArgs { PreparedOrigin origin; Stored fields; };
-    friend struct cspark::catalyst::NodeFactory<Properties>;
+    friend struct lemo::catalyst::NodeFactory<Properties>;
     static GCArgs prepare(e::PlanningOwnerAccess &access, Children children = {},
             c::PartitioningPtr partitioning = make_node<c::UnknownPartitioning>(0),
             Orders ordering = {}, std::vector<Dist> required = {}, std::vector<Orders> required_orders = {}) {

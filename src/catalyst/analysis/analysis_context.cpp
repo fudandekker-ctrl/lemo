@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
+namespace lemo::catalyst {
 AnalysisContext::GCArgs AnalysisContext::prepare(PlanningOwnerAccess &access,Values value,PlanningBorrow<const AnalyzerBridgeState> bridge) {
     if (!value.relation_cache) value.relation_cache=NodeFactory<RelationCache>::make(access);
     if (!value.referred_temp_function_names) value.referred_temp_function_names=NodeFactory<AnalysisFunctionNames>::make(access);
@@ -53,4 +53,4 @@ void AnalysisContext::reset() {
 }
 AnalysisContext::RestoreScope::RestoreScope():slot_(context_slot()),previous_(slot_->current()) {}
 AnalysisContext::RestoreScope::~RestoreScope() { slot_->set(std::move(previous_)); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

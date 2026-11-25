@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/remove_literal_from_group_expressions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/remove_literal_from_group_expressions.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr RemoveLiteralFromGroupExpressions::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null RemoveLiteralFromGroupExpressions plan");
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
@@ -31,4 +31,4 @@ LogicalPlan::Ptr RemoveLiteralFromGroupExpressions::apply(const Ptr &plan) const
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, std::move(groups), aggregate->aggregate_expressions(), aggregate->child(), aggregate->hint()); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

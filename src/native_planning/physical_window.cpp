@@ -1,6 +1,6 @@
 #include "physical_window.hpp"
 #include "window_limit.hpp"
-#include "cspark/native_planning/state.hpp"
+#include "lemo/native_planning/state.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
@@ -11,7 +11,7 @@
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/function/window_function.hpp>
 #include <algorithm>
-namespace cspark::native_physical {
+namespace lemo::native_physical {
 namespace d = duckdb;
 namespace p = physical;
 void collect_window_limits(d::LogicalOperator &op,

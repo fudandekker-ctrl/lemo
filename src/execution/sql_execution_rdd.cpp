@@ -15,18 +15,18 @@
  * limitations under the License.
  */
 // C++ adaptation of fixed Spark 4.0.1 SQLExecutionRDD.scala.
-#include "cspark/execution/sql_execution_rdd.hpp"
-#include "cspark/execution/sql_execution.hpp"
-#include "cspark/execution/spark_plan.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/sql_execution.hpp"
+#include "lemo/execution/spark_plan.hpp"
 #include <stdexcept>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<execution::SQLRDDCoreAttachment> {
     static execution::SQLRDDCoreAttachment prepare(execution::SQLRDDCoreAttachment value) { return value; }
     static void validate(const execution::SQLRDDCoreAttachment &value) { value.validate(); }
 };
 }
-namespace cspark::execution {
+namespace lemo::execution {
 using sql::internal::SQLConf;
 SQLExecutionRDD::SQLExecutionRDD(std::shared_ptr<BatchRDD> parent, const SQLConf &conf)
     : BatchRDD(parent), sql_rdd(std::move(parent)), sql_configs_(conf.get_all_confs()),
@@ -110,4 +110,4 @@ std::shared_ptr<SQLExecutionRDD> export_execution_rdd(PlanningRDD::Ptr view) {
     seal_native_rdd_compute(view);
     return sql->sql_core();
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

@@ -16,15 +16,15 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // Source: common/utils/src/main/scala/org/apache/spark/internal/config/ConfigBuilder.scala.
-#include "cspark/configuration/config_builder.hpp"
-#include "cspark/configuration/java_utils.hpp"
-#include "cspark/configuration/java_number_parsing.hpp"
+#include "lemo/configuration/config_builder.hpp"
+#include "lemo/configuration/java_utils.hpp"
+#include "lemo/configuration/java_number_parsing.hpp"
 #include <cmath>
 #include <iomanip>
 #include <limits>
 #include <locale>
 #include <sstream>
-namespace cspark::internal::config {
+namespace lemo::internal::config {
 std::string ConfigHelpers::trim(const std::string &value) {
     size_t start = 0, end = value.size();
     while (start < end && static_cast<unsigned char>(value[start]) <= 0x20) ++start;
@@ -72,15 +72,15 @@ TypedConfigBuilder<int64_t> ConfigBuilder::time_conf(util::TimeUnit unit) {
         [unit](const std::string &value) { return ConfigHelpers::time_from_string(value, unit); },
         [unit](int64_t value) { return ConfigHelpers::time_to_string(value, unit); });
 }
-int64_t ConfigHelpers::byte_from_string(const std::string &value, cspark::network::util::ByteUnit unit) {
+int64_t ConfigHelpers::byte_from_string(const std::string &value, lemo::network::util::ByteUnit unit) {
     const bool negative = !value.empty() && value.front() == '-';
-    const auto amount = cspark::network::util::JavaUtils::byte_string_as(negative ? value.substr(1) : value, unit);
+    const auto amount = lemo::network::util::JavaUtils::byte_string_as(negative ? value.substr(1) : value, unit);
     return negative ? -amount : amount;
 }
-std::string ConfigHelpers::byte_to_string(int64_t value, cspark::network::util::ByteUnit unit) {
-    return std::to_string(unit.convert_to(value, cspark::network::util::ByteUnit::BYTE)) + "b";
+std::string ConfigHelpers::byte_to_string(int64_t value, lemo::network::util::ByteUnit unit) {
+    return std::to_string(unit.convert_to(value, lemo::network::util::ByteUnit::BYTE)) + "b";
 }
-TypedConfigBuilder<int64_t> ConfigBuilder::bytes_conf(cspark::network::util::ByteUnit unit) {
+TypedConfigBuilder<int64_t> ConfigBuilder::bytes_conf(lemo::network::util::ByteUnit unit) {
     check_prepend_config();
     return TypedConfigBuilder<int64_t>(shared_from_this(),
         [unit](const std::string &value) { return ConfigHelpers::byte_from_string(value, unit); },

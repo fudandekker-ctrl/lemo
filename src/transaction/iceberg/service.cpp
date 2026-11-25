@@ -1,18 +1,20 @@
-#include "cspark/common/floating_point.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/transport/grpc.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/common/floating_point.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/transport/grpc.hpp"
 #include "../../catalog/metadata_wire.hpp"
 #include <transport.grpc.pb.h>
 #include "service.hpp"
 #include "warehouse.hpp"
 #include "validated_files.hpp"
-#include "cspark/common/log_record.hpp"
+#include "lemo/common/log_record.hpp"
 #include "../../catalog/iceberg/sqlite_store.hpp"
 #include "../../catalog/catalog_manager.hpp"
 #include "../../catalog/iceberg/provider.hpp"
 #include "../../catalog/external_catalog.hpp"
 #include "../../common/durable_metadata.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <iceberg/arrow/arrow_io_internal.h>
 #include <iceberg/avro/avro_register.h>
 #include <iceberg/catalog/sql/sql_catalog.h>
@@ -66,7 +68,7 @@
 #include <atomic>
 #include <charconv>
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 namespace fs = std::filesystem;
 namespace ice = iceberg;
 namespace {
@@ -245,7 +247,7 @@ public:
     MetadataPhase(const char *phase,const std::string &operation = {}, const std::string &object_uri = {})
         : phase_(phase),operation_(operation),object_uri_(object_uri),started_(std::chrono::steady_clock::now()) {}
     ~MetadataPhase() {
-        if(!std::getenv("CSPARK_METADATA_IO_TRACE"))return;
+        if(!lemo::get_environment("LEMO_METADATA_IO_TRACE_ENABLED"))return;
         try {
             LogRecord record("metadata","iceberg","INFO","metadata_phase");
             record.field("phase",phase_).field("operation_id",operation_).field("object_uri",object_uri_).field("duration_ns",static_cast<uint64_t>(
@@ -257,7 +259,7 @@ private:
     const char *phase_;std::string operation_,object_uri_;std::chrono::steady_clock::time_point started_;
 };
 int manifest_rewrite_threshold() {
-    const auto *setting = std::getenv("CSPARK_METADATA_MANIFEST_REWRITE_MIN_COUNT");
+    const auto *setting = lemo::get_environment("LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT");
     if (!setting) return 100;
     std::string_view value(setting);
     int count = 0;
@@ -394,7 +396,7 @@ class OwnedIO final : public ice::FileIO {
             checked(name);
             MetadataPhase phase("input_file",ctx_?ctx_->operation_id:std::string{},name);
             std::lock_guard lock(inputs_mutex_);
-            const auto reuse=std::getenv("CSPARK_METADATA_IO_REUSE");
+            const auto reuse=lemo::get_environment("LEMO_METADATA_IO_REUSE_ENABLED");
             const bool enabled=!reuse || std::string_view(reuse)!="0";
             auto found=inputs_.find(name);
             const auto path=enabled && found!=inputs_.end()?found->second:warehouse_->read(name);
@@ -515,10 +517,33 @@ bool rewrite_partition_matches(const ice::DataFile &file, const ice::PartitionSp
     const auto values = file.partition.values();
     if (spec.fields().empty()) return !partition && values.empty();
     if (partition) return file_partition_value(file) == partition;
-    return values.size() == 1 && values.front().IsNull();
+    return values.size() == 1;
+}
+bool same_rewrite_partition(const ice::PartitionValues &left, const ice::PartitionValues &right) {
+    const auto lhs = left.values(), rhs = right.values();
+    if (lhs.size() != rhs.size()) return false;
+    for (size_t i = 0; i < lhs.size(); ++i) {
+        if (lhs[i].IsNull() || rhs[i].IsNull()) {
+            if (lhs[i].IsNull() != rhs[i].IsNull()) return false;
+        } else if (take(lhs[i].Serialize()) != take(rhs[i].Serialize())) return false;
+    }
+    return true;
 }
 void validate_overwrite_file(const MetadataWrite &write, const ice::DataFile &file) {
     if (!file.record_count || !write.is_partition_overwrite()) return;
+    if (write.overwrite_values) {
+        const auto values = file.partition.values();
+        require(values.size() == 1, "overwrite file has no identity partition");
+        std::optional<std::string> key;
+        if (!values.front().IsNull()) {
+            const auto bytes = take(values.front().Serialize());
+            key.emplace(bytes.begin(), bytes.end());
+        }
+        const auto &selected = write.overwrite_values->values;
+        require(std::find(selected.begin(), selected.end(), key) != selected.end(),
+            "selected file is outside the overwrite partition scope");
+        return;
+    }
     const auto key = file_partition_value(file);
     const bool selected = key && (write.overwrite_partitions
         ? std::binary_search(write.overwrite_partitions->begin(), write.overwrite_partitions->end(), *key)
@@ -542,6 +567,40 @@ bool bigint_partition(uint32_t source, const Schema &schema) {
     return std::any_of(schema.begin(), schema.end(), [&](const auto &field) {
         return field.id == source && field.type.kind == TypeKind::BigInt;
     });
+}
+std::vector<ice::Literal> typed_overwrite_literals(const MetadataWrite &write) {
+    auto scope = *write.overwrite_values;
+    normalize_overwrite_values(scope);
+    const auto field = std::find_if(write.schema.begin(), write.schema.end(),
+        [&](const auto &column) { return column.id == scope.source_id; });
+    require(field != write.schema.end() && identity_partition_type(field->type.kind),
+        "typed overwrite source is not a supported identity field");
+    auto type = ice_type(field->type);
+    std::vector<ice::Literal> result;
+    for (const auto &bytes : scope.values) {
+        if (!bytes) { result.push_back(ice::Literal::Null(type)); continue; }
+        auto value = take(ice::Literal::Deserialize(
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(bytes->data()), bytes->size()), type));
+        if (field->type.kind == TypeKind::Time) {
+            const auto micros = std::get<int64_t>(value.value());
+            require(micros >= 0 && micros < 86400000000LL, "overwrite TIME outside a day");
+        }
+        if (field->type.kind == TypeKind::Decimal) {
+            ice::int128_t limit = 1;
+            for (uint32_t i = 0; i < field->type.precision; ++i) limit *= 10;
+            const auto unscaled = std::get<ice::Decimal>(value.value()).value();
+            require(unscaled > -limit && unscaled < limit, "overwrite DECIMAL exceeds its precision");
+        }
+        if (field->type.kind == TypeKind::Float)
+            value = ice::Literal::Float(float_from_bits<float>(iceberg_float_bits(std::get<float>(value.value()))));
+        if (field->type.kind == TypeKind::Double)
+            value = ice::Literal::Double(float_from_bits<double>(iceberg_float_bits(std::get<double>(value.value()))));
+        const auto canonical = take(value.Serialize());
+        require(std::string(canonical.begin(), canonical.end()) == *bytes,
+            "overwrite partition value is not a canonical Iceberg literal");
+        result.push_back(std::move(value));
+    }
+    return result;
 }
 std::pair<ice::int128_t, ice::int128_t> decimal_bounds(const ::parquet::Statistics &stats,
                                                     const ::parquet::ColumnDescriptor &column) {
@@ -880,7 +939,7 @@ ValidatedFileSet validate_remote_files(const std::vector<MetadataFile> &files,
     const Schema &schema,const ice::PartitionSpec &spec,const std::shared_ptr<Warehouse> &warehouse) {
     ValidatedFileSet result;
     result.files.resize(files.size());result.identities.resize(files.size());
-    const auto flag=std::getenv("CSPARK_METADATA_PARALLEL_VALIDATION");
+    const auto flag=lemo::get_environment("LEMO_METADATA_PARALLEL_VALIDATION_ENABLED");
     const bool parallel=files.size()>1 && (!flag || std::string_view(flag)!="0");
     std::unique_ptr<ValidationExecutor> executor;
     ice::TaskGroup group;
@@ -1015,7 +1074,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             [this](std::shared_ptr<SqliteStore> source) {
                 return std::make_shared<OwnedIO>(root, warehouse->independent_reader(), std::move(source));
             }, warehouse->location());
-        router = std::make_unique<CatalogRouter>(*provider, root, CSPARK_HUDI_BRIDGE);
+        router = std::make_unique<CatalogRouter>(*provider, root, LEMO_HUDI_BRIDGE);
         maintenance_thread=std::thread([this] {maintenance_loop();});
     }
     ~Impl() {
@@ -1220,7 +1279,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const auto source = partition_source(*spec,w.schema);
         const bool bigint_identity = source && bigint_partition(source, w.schema);
         if (!w.rewrite_files.empty())
-            require((bigint_identity || (!source && !w.rewrite_partition)) && base->metadata()->current_snapshot_id > 0,
+            require((!w.rewrite_partition || bigint_identity) && base->metadata()->current_snapshot_id > 0,
                 "file rewrite requires a current snapshot and a partition value matching the table layout");
         if (w.cow_delete) {
             require(!source && !w.overwrite && !w.is_partition_overwrite(), "COW DELETE requires an unpartitioned table");
@@ -1231,7 +1290,11 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     "COW DELETE requires a base snapshot with the current schema");
             }
         }
-        if (w.is_partition_overwrite()) require(w.overwrite && bigint_identity, "partition overwrite requires BIGINT identity and overwrite intent");
+        if (w.overwrite_values) {
+            require(w.overwrite && source && source == w.overwrite_values->source_id,
+                "typed overwrite source differs from the identity partition");
+            (void)typed_overwrite_literals(w);
+        } else if (w.is_partition_overwrite()) require(w.overwrite && bigint_identity, "partition overwrite requires BIGINT identity and overwrite intent");
         else require(!source || !w.overwrite,"partitioned writes require append");
         return {base->metadata()->location,std::move(spec),std::move(base),std::move(current)};
     }
@@ -1262,6 +1325,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 "rewrite requires data-only Parquet");
             require(rewrite_partition_matches(*file,*spec,w.rewrite_partition),
                 "rewrite input is outside the selected partition");
+            require(inputs.empty() || same_rewrite_partition(inputs.front()->partition,file->partition),
+                "rewrite inputs cross identity partitions");
             require(file->file_size_in_bytes > 0 && file->file_size_in_bytes <= max_bytes - total_bytes,
                 "rewrite input exceeds 64 MiB");
             total_bytes += file->file_size_in_bytes;
@@ -1270,6 +1335,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if (checking_current && !paths.empty())
             throw MetadataError(MetadataErrorCode::Conflict, "rewrite input is no longer live: " + *paths.begin());
         require(paths.empty(), "rewrite input is not live in the fixed snapshot");
+        require(!inputs.empty(), "rewrite requires fixed input files");
         return inputs;
     }
     MetadataRead commit(const MetadataWrite &w, std::shared_ptr<SqliteStore> s, const CommitContext &ctx,
@@ -1386,6 +1452,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             require(data.size() == 1 && data.front()->record_count == rows, "rewrite must preserve the input row count");
             require(rewrite_partition_matches(*data.front(),*spec,w.rewrite_partition),
                 "rewrite output is outside the selected partition");
+            require(same_rewrite_partition(data.front()->partition,replaced.front()->partition),
+                "rewrite output differs from the fixed input partition");
         }
         take(s->mark_committing(ctx));
         MetadataPhase native_phase("commit.native_and_describe",w.operation);
@@ -1398,7 +1466,19 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto source = partition_source(*spec, w.schema);
             const auto field = std::find_if(w.schema.begin(), w.schema.end(),
                 [source](const auto &column) { return column.id == source; });
-            if (w.overwrite_partitions) {
+            if (w.overwrite_values) {
+                std::vector<ice::Literal> keys;
+                bool has_null = false, has_nan = false;
+                for (auto &value : typed_overwrite_literals(w)) {
+                    if (value.IsNull()) has_null = true;
+                    else if (value.IsNaN()) has_nan = true;
+                    else keys.push_back(std::move(value));
+                }
+                if (keys.empty()) filter = ice::Expressions::AlwaysFalse();
+                else filter = ice::Expressions::In(field->name, std::move(keys));
+                if (has_null) filter = ice::Expressions::Or(filter, ice::Expressions::IsNull(field->name));
+                if (has_nan) filter = ice::Expressions::Or(filter, ice::Expressions::IsNaN(field->name));
+            } else if (w.overwrite_partitions) {
                 std::vector<ice::Literal> keys;
                 keys.reserve(w.overwrite_partitions->size());
                 for (const auto value : *w.overwrite_partitions) keys.push_back(ice::Literal::Long(value));
@@ -1735,6 +1815,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             const auto target = validate_target(w, s, storage);
             const auto &table_location = target.location;
             const auto &spec = target.spec;
+            std::shared_ptr<ice::DataFile> rewrite_input;
+            if (!w.rewrite_files.empty()) rewrite_input = rewrite_inputs(w,target.base).front();
             std::map<std::pair<uint32_t,uint32_t>,std::vector<const MetadataFile *>> tasks;
             for(const auto &file:files)tasks[{file.stage,file.task}].push_back(&file);
             for(const auto &[task,group]:tasks) {
@@ -1769,7 +1851,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
                     auto file=cached?cached->files.at(i):validate_parquet(candidate,files[i],w.schema,*spec,storage,&identity);
                     validate_overwrite_file(w, *file);
                     if (!w.rewrite_files.empty())
-                        require(rewrite_partition_matches(*file,*spec,w.rewrite_partition),
+                        require(rewrite_partition_matches(*file,*spec,w.rewrite_partition) &&
+                            same_rewrite_partition(file->partition,rewrite_input->partition),
                             "rewrite output is outside the selected partition");
                     file->file_path=candidate;
                     verified.files.push_back(std::move(file));
@@ -1842,7 +1925,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
     struct ExpirationPolicy { int64_t older=0; int retain=0,metadata=0; };
     ExpirationPolicy expiration_policy(const std::string &payload) {
         std::istringstream in(payload);std::string tag;ExpirationPolicy p;
-        require(bool(in>>tag>>p.older>>p.retain>>p.metadata) && tag=="CSPARK_EXPIRE","invalid maintenance request");end(in);return p;
+        require(bool(in>>tag>>p.older>>p.retain>>p.metadata) && tag=="LEMO_EXPIRE","invalid maintenance request");end(in);return p;
     }
     void add_protected_files(const MetadataTable &t,const std::string &location,const std::shared_ptr<SqliteStore> &s,
         std::set<std::string> &paths,bool all_snapshots) {
@@ -2179,7 +2262,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         throw MetadataError(MetadataErrorCode::NotFound,"maintenance operation not found");
     }
     CommitContext schema_context(const wire::MetadataAddColumnRequest &request) {
-        auto t=protobuf::from_wire(request.table());std::ostringstream payload;payload<<"CSPARK_SCHEMA_ADD 1 ";metadata_table(payload,t);
+        auto t=protobuf::from_wire(request.table());std::ostringstream payload;payload<<"LEMO_SCHEMA_ADD 1 ";metadata_table(payload,t);
         payload<<std::quoted(request.expected_table_id())<<' '<<std::quoted(request.expected_metadata())<<' '<<request.expected_schema_id()<<' ';
         metadata_schema(payload,{{1,request.column_name(),protobuf::from_wire(request.column_type()),true}});
         return {request.operation(),payload.str(),request.expected_table_id(),t.ns,t.name,request.expected_metadata()};
@@ -2199,7 +2282,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         table_identifier(t);identifier(op);validate_schema(schema);
         require(!router->external(t.catalog) && manager->get(t.catalog).managed,"create requires managed catalog");
         std::ostringstream payload;
-        if(sql)payload<<(partition ? "CSPARK_SQL_CREATE 2 " : "CSPARK_SQL_CREATE 1 ");
+        if(sql)payload<<(partition ? "LEMO_SQL_CREATE 2 " : "LEMO_SQL_CREATE 1 ");
         if(partition)payload<<partition<<' ';
         metadata_table(payload,t);
         metadata_schema(payload,schema);
@@ -2495,7 +2578,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
     }
     SqliteStore::Drop publish_drop(const MetadataTable &t,const wire::MetadataDropRequest &request,
                                    const std::shared_ptr<SqliteStore> &s,bool sql) {
-        std::ostringstream payload;payload<<"CSPARK_DROP 1 ";metadata_table(payload,t);
+        std::ostringstream payload;payload<<"LEMO_DROP 1 ";metadata_table(payload,t);
         payload<<std::quoted(request.expected_table_id())<<' '<<std::quoted(request.expected_metadata())<<' '<<std::quoted(request.mode());
         if(auto old=take(s->drop_job(request.operation()))) {
             if(old->payload!=payload.str())throw MetadataError(MetadataErrorCode::Conflict,"drop operation parameters changed");
@@ -2670,12 +2753,8 @@ struct Service::Impl : wire::Metadata::CallbackService {
             auto base = describe(t,*head,"",s,table);
             const auto spec = take(table->spec());
             const auto source = partition_source(*spec,base.schema);
-            if (source && !bigint_partition(source, base.schema)) {
-                if (!target || request->has_partition())
-                    throw MetadataError(MetadataErrorCode::Unsupported, "file rewrite requires BIGINT identity or an unpartitioned table");
-                *response->mutable_base() = protobuf::to_wire(base);
-                return;
-            }
+            if (request->has_partition() && !bigint_partition(source,base.schema))
+                throw MetadataError(MetadataErrorCode::Unsupported, "numeric rewrite selector requires BIGINT identity");
             require(!request->has_partition() || source, "explicit rewrite partition requires a partitioned table");
             *response->mutable_base() = protobuf::to_wire(base);
             if (request->has_partition()) response->set_partition(request->partition());
@@ -2775,7 +2854,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 for (const auto &[free, bin] : remaining)
                     consider(key,bins[bin],limit - free);
             }
-            if (partition && source) {
+            if (partition && source && bigint_partition(source,base.schema)) {
                 // The existing managed writer carries the selected identity value.
                 const auto values = partition->values();
                 const auto *value = values.size() == 1 ? std::get_if<int64_t>(&values.front().value()) : nullptr;
@@ -2814,7 +2893,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             if(router->external(t.catalog))throw MetadataError(MetadataErrorCode::Unsupported,"external table expiration is not supported");
             require(manager->get(t.catalog).managed,"expiration requires an internal managed table");
             auto s=store(t);auto table_id=take(s->table_identity(t.ns,t.name));
-            std::ostringstream payload;payload<<"CSPARK_EXPIRE "<<request->older_than_ms()<<' '<<request->retain_last()<<' '<<request->retain_metadata();
+            std::ostringstream payload;payload<<"LEMO_EXPIRE "<<request->older_than_ms()<<' '<<request->retain_last()<<' '<<request->retain_metadata();
             take(s->enqueue_maintenance({request->operation(),payload.str(),table_id,t.ns,t.name},request->expected_metadata()));
             maintenance_wake.notify_one();auto result=maintenance_status(t,request->operation());
             response->set_state(result.state);response->set_metadata(result.metadata);response->set_error(result.error);
@@ -3162,4 +3241,4 @@ void Service::install_rpc(NetworkServer &server) {
     if(impl_->rpc_server)throw std::invalid_argument("metadata RPC already installed");
     impl_->rpc_server=&server;server.add_service(impl_.get());
 }
-} // namespace cspark::metadata
+} // namespace lemo::metadata

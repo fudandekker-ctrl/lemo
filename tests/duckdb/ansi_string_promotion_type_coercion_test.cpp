@@ -1,25 +1,25 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/analysis/ansi_string_promotion_type_coercion.hpp"
-#include "cspark/catalyst/analysis/string_promotion_type_coercion.hpp"
-#include "cspark/catalyst/analysis/division_type_coercion.hpp"
-#include "cspark/catalyst/analysis/implicit_type_coercion.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/expressions/datetime_expressions.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_type_coercion.hpp"
+#include "lemo/catalyst/analysis/ansi_string_promotion_type_coercion.hpp"
+#include "lemo/catalyst/analysis/string_promotion_type_coercion.hpp"
+#include "lemo/catalyst/analysis/division_type_coercion.hpp"
+#include "lemo/catalyst/analysis/implicit_type_coercion.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_type_coercion.hpp"
 #include <duckdb.hpp>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;namespace d=duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;using E=Expression::Ptr;using P=LogicalPlan::Ptr;
+using namespace lemo::catalyst;namespace d=duckdb;
+using lemo::test::planning_node;using lemo::test::planning_cast;using E=Expression::Ptr;using P=LogicalPlan::Ptr;
 void check(bool b,const char*s){if(!b)throw std::runtime_error(s);}
 template<class F>void rejects(F f,const std::string&s){try{f();}catch(const std::exception&e){if(std::string(e.what()).find(s)!=std::string::npos)return;throw;}throw std::runtime_error("expected rejection: "+s);}
 template<class T,class U>auto as(const PlanningBorrow<U>&p){auto r=planning_cast<const T>(p);check(bool(r),"unexpected ANSI promotion shape");return r;}
@@ -27,22 +27,22 @@ E text(const char*s){return planning_node<Literal>(d::Value(s));}E integer(int n
 P project(E e){return planning_node<Project>(Project::ProjectList{planning_node<Alias>(e,"p")},planning_node<OneRowRelation>());}E value(P p){return as<Alias>(as<Project>(p)->project_list()[0])->child();}
 d::Value oracle(d::Connection&c,const std::string&sql){auto r=c.Query(sql);r->Complete();if(r->HasError())r->ThrowError();auto v=r->Fetch();check(v&&v->size()==1,"SQL oracle cardinality");return v->GetValue(0,0);}
 class Batch final:public RuleExecutor<LogicalPlan>{
-    struct GCArgs{std::tuple<cppgc::Member<const TypeCoercionRule>> fields;};friend struct cspark::catalyst::NodeFactory<Batch>;
+    struct GCArgs{std::tuple<cppgc::Member<const TypeCoercionRule>> fields;};friend struct lemo::catalyst::NodeFactory<Batch>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const TypeCoercionRule> rule){return {{access.member(rule)}};}
 public:Batch(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *visitor)const override{RuleExecutor::Trace(visitor);fields_.Trace(visitor);}
 protected:std::string name()const override{return "AnsiPromoteStringsBatch";}std::vector<RuleExecutor<LogicalPlan>::Batch>batches()const override{auto access=CurrentAccess::get();return {{"Resolution",fixed_point(4,true,"ansiPromoteStringsTestMaxIterations"),{access.local(fields_.get<0>())}}};}
 private:PlanningFields<cppgc::Member<const TypeCoercionRule>> fields_;
 };
-class Events final:public cspark::execution::PlanningHeapObject {
-    struct GCArgs{std::tuple<int,std::vector<std::string>> fields;};friend struct cspark::catalyst::NodeFactory<Events>;static GCArgs prepare(PlanningOwnerAccess &){return {{0,{}}};}
+class Events final:public lemo::execution::PlanningHeapObject {
+    struct GCArgs{std::tuple<int,std::vector<std::string>> fields;};friend struct lemo::catalyst::NodeFactory<Events>;static GCArgs prepare(PlanningOwnerAccess &){return {{0,{}}};}
 public:Events(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
     int &calls()const{return fields_.get<0>();}auto &events()const{return fields_.get<1>();}
     void Trace(cppgc::Visitor *visitor)const override{PlanningHeapObject::Trace(visitor);fields_.Trace(visitor);}
 private:mutable PlanningFields<int,std::vector<std::string>> fields_;
 };
 void source_mechanisms(){
-    d::DuckDB db(nullptr);auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &c=*owner.get();auto access=CurrentAccess::get();cspark::CatalystExpressionCompiler compiler(c,AttributeSeq({}));auto native=cspark::native_ansi_string_promotion_type_coercion_bindings(access,owner);auto observations=planning_node<Events>();auto &events=observations->events();
+    d::DuckDB db(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &c=*owner.get();auto access=CurrentAccess::get();lemo::CatalystExpressionCompiler compiler(c,AttributeSeq({}));auto native=lemo::native_ansi_string_promotion_type_coercion_bindings(access,owner);auto observations=planning_node<Events>();auto &events=observations->events();
     using CastCapture=std::tuple<CastSupport::CastFactory,PlanningBorrow<const Events>>;
     auto factory=CastSupport::CastFactory::make(access,CastCapture{native.cast,observations},[](PlanningOwnerAccess &,const CastCapture &values,E e,d::LogicalType t)->PlanningBorrow<const Cast>{std::get<1>(values)->events().push_back(e->data_type().id()==d::LogicalTypeId::VARCHAR?"string-cast":"other-cast");return std::get<0>(values)(e,t);});
     // Declared source Long target tests mechanism; the default policy is tested separately against DuckDB.
@@ -58,10 +58,10 @@ void source_mechanisms(){
     auto unresolved=project(planning_node<Add>(text("1"),planning_node<UnresolvedAttribute>(std::vector<std::string>{"x"})));auto rule=planning_node<AnsiPromoteStrings>(planning_node<AnsiStringPromotionTypeCoercion>(native),true);auto combined=planning_node<AnsiCombinedTypeCoercionRule>(CombinedTypeCoercionRule::Rules{rule});check(combined->apply(unresolved)==unresolved,"ANSI wrapper waits all unresolved children inside source combination");rejects([&]{rule->apply(unresolved);},"RuleId not registered");auto analyzed=project(raw);analyzed->set_analyzed();check(combined->apply(analyzed)==analyzed,"analyzed plan skipped");
 }
 void unary_and_dates(){
-    d::DuckDB db(nullptr);auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &c=*owner.get();auto access=CurrentAccess::get();cspark::CatalystExpressionCompiler compiler(c,AttributeSeq({}));auto native=cspark::native_ansi_string_promotion_type_coercion_bindings(access,owner);auto helper=planning_node<AnsiStringPromotionTypeCoercion>(native);auto rule=planning_node<AnsiPromoteStrings>(helper,true);auto ansi=planning_node<AnsiCombinedTypeCoercionRule>(CombinedTypeCoercionRule::Rules{rule});auto batch=planning_node<Batch>(ansi);
-    auto bound_abs=cspark::bind_native_unary_arithmetic(c,planning_node<Abs>(real(-1.5)));auto stale_abs=as<Abs>(bound_abs->with_new_children({text("-2.5")}));auto fresh_abs=as<Abs>(helper->apply(stale_abs));check(!fresh_abs->function()&&fresh_abs->fail_on_error(),"source Abs creates fresh native-unbound node and preserves failOnError");check(compiler.evaluate_constant(cspark::bind_native_unary_arithmetic(c,fresh_abs))==d::Value::DOUBLE(2.5),"native Abs after source cast");
+    d::DuckDB db(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &c=*owner.get();auto access=CurrentAccess::get();lemo::CatalystExpressionCompiler compiler(c,AttributeSeq({}));auto native=lemo::native_ansi_string_promotion_type_coercion_bindings(access,owner);auto helper=planning_node<AnsiStringPromotionTypeCoercion>(native);auto rule=planning_node<AnsiPromoteStrings>(helper,true);auto ansi=planning_node<AnsiCombinedTypeCoercionRule>(CombinedTypeCoercionRule::Rules{rule});auto batch=planning_node<Batch>(ansi);
+    auto bound_abs=lemo::bind_native_unary_arithmetic(c,planning_node<Abs>(real(-1.5)));auto stale_abs=as<Abs>(bound_abs->with_new_children({text("-2.5")}));auto fresh_abs=as<Abs>(helper->apply(stale_abs));check(!fresh_abs->function()&&fresh_abs->fail_on_error(),"source Abs creates fresh native-unbound node and preserves failOnError");check(compiler.evaluate_constant(lemo::bind_native_unary_arithmetic(c,fresh_abs))==d::Value::DOUBLE(2.5),"native Abs after source cast");
     auto legacy=as<Abs>(helper->apply(planning_node<Abs>(text("-2"),false)));check(!legacy->fail_on_error(),"Abs legacy identity preserved without claiming legacy execution");
-    auto bound_minus=cspark::bind_native_unary_arithmetic(c,planning_node<UnaryMinus>(real(1)));auto stale_minus=as<UnaryMinus>(bound_minus->with_new_children({text("2.5")}));auto minus=as<UnaryMinus>(helper->apply(stale_minus));check(minus->function()==bound_minus->function(),"UnaryMinus uses source withNewChildren, retaining native fields subject to proof");check(compiler.evaluate_constant(minus)==d::Value::DOUBLE(-2.5),"native proof-valid UnaryMinus computes converted child");
+    auto bound_minus=lemo::bind_native_unary_arithmetic(c,planning_node<UnaryMinus>(real(1)));auto stale_minus=as<UnaryMinus>(bound_minus->with_new_children({text("2.5")}));auto minus=as<UnaryMinus>(helper->apply(stale_minus));check(minus->function()==bound_minus->function(),"UnaryMinus uses source withNewChildren, retaining native fields subject to proof");check(compiler.evaluate_constant(minus)==d::Value::DOUBLE(-2.5),"native proof-valid UnaryMinus computes converted child");
     auto positive=as<UnaryPositive>(helper->apply(planning_node<UnaryPositive>(text("2.5"))));check(compiler.evaluate_constant(positive)==d::Value::DOUBLE(2.5),"new UnaryPositive uses native Cast replacement");
     for(bool sub:{false,true}){
         E left=text("2024-02-28"),right=text("2");E raw=sub?E(planning_node<DateSub>(left,right)):E(planning_node<DateAdd>(left,right));raw->set_tag_value(TreeNodeTag<std::string>{"ansi-date"},std::string("kept"));
@@ -69,32 +69,32 @@ void unary_and_dates(){
         auto p=project(raw);auto id=as<Alias>(as<Project>(p)->project_list()[0])->expr_id();auto resolved=batch->execute(p);check(value(resolved)->resolved()&&value(resolved)->get_tag_value(TreeNodeTag<std::string>{"ansi-date"})==std::optional<std::string>("kept")&&as<Alias>(as<Project>(resolved)->project_list()[0])->expr_id()==id,"Date fixedpoint, alias and tags");check(compiler.evaluate_constant(value(resolved))==oracle(c,sub?"SELECT DATE '2024-02-28'-2::INTEGER":"SELECT DATE '2024-02-28'+2::INTEGER"),"Date source casts feed actual native date arithmetic");
     }
     auto source_same=project(planning_node<DateAdd>(text("2024-02-28"),text("2")));
-    auto ordinary=planning_node<CombinedTypeCoercionRule>(CombinedTypeCoercionRule::Rules{planning_node<PromoteStrings>(planning_node<StringPromotionTypeCoercion>(cspark::native_string_promotion_type_coercion_bindings(access,owner)))});
+    auto ordinary=planning_node<CombinedTypeCoercionRule>(CombinedTypeCoercionRule::Rules{planning_node<PromoteStrings>(planning_node<StringPromotionTypeCoercion>(lemo::native_string_promotion_type_coercion_bindings(access,owner)))});
     check(ordinary->apply(source_same)==source_same,"ordinary combination marks its no-op on shared source plan");check(value(batch->execute(source_same))->resolved(),"ANSI combination still visits same plan after default rule-pruning facts");
     check(RuleIdCollection().get_rule_id(ordinary->rule_name()).value()!=RuleIdCollection().get_rule_id(ansi->rule_name()).value(),"source ANSI/default combination identities remain distinct");
     auto bad=helper->apply(planning_node<DateAdd>(text("bad"),integer(1)));rejects([&]{compiler.evaluate_constant(bad);},"bad");
     auto missing=planning_node<Literal>(d::Value(d::LogicalType::VARCHAR));auto null_days=helper->apply(planning_node<DateAdd>(planning_node<Literal>(oracle(c,"SELECT DATE '2024-01-01'")),missing));check(compiler.evaluate_constant(null_days).IsNull(),"ANSI string NULL day remains native NULL, not language unboxing");
 }
 void native_policies(){
-    d::DuckDB db(nullptr);auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &c=*owner.get();auto access=CurrentAccess::get();cspark::CatalystExpressionCompiler compiler(c,AttributeSeq({}));auto native=cspark::native_ansi_string_promotion_type_coercion_bindings(access,owner);auto helper=planning_node<AnsiStringPromotionTypeCoercion>(native);
+    d::DuckDB db(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &c=*owner.get();auto access=CurrentAccess::get();lemo::CatalystExpressionCompiler compiler(c,AttributeSeq({}));auto native=lemo::native_ansi_string_promotion_type_coercion_bindings(access,owner);auto helper=planning_node<AnsiStringPromotionTypeCoercion>(native);
     auto null_wider=helper->find_wider_type_for_string(AnnotatedType(d::LogicalType::VARCHAR),AnnotatedType(d::LogicalType::SQLNULL));check(null_wider&&null_wider->native_type==d::LogicalType::VARCHAR,"public type-only wider API has native policy");check(!helper->find_wider_type_for_string(AnnotatedType(d::LogicalType::INTEGER),AnnotatedType(d::LogicalType::DOUBLE)),"no-string wider request does not claim ANSI string eligibility");
     auto ambiguous=planning_node<Add>(text("2"),integer(1));rejects([&]{oracle(c,"SELECT '2'+1");},"Could not choose a best candidate");rejects([&]{helper->apply(ambiguous);},"Could not choose a best candidate");
-    auto raw=planning_node<Multiply>(text("2"),integer(1));auto common=helper->find_wider_type_for_string(raw);check(common&&common->native_type==d::LogicalType::INTEGER,"native multiplication selects INTEGER inputs rather than Spark Long");auto out=as<Multiply>(helper->apply(raw));check(out->children()[0]->data_type()==d::LogicalType::INTEGER&&out->children()[1]==raw->children()[1],"native INTEGER source-target difference is explicit");check(compiler.evaluate_constant(cspark::bind_native_binary_arithmetic(c,out))==oracle(c,"SELECT '2'*1"),"native arithmetic result matches independent SQL");
+    auto raw=planning_node<Multiply>(text("2"),integer(1));auto common=helper->find_wider_type_for_string(raw);check(common&&common->native_type==d::LogicalType::INTEGER,"native multiplication selects INTEGER inputs rather than Spark Long");auto out=as<Multiply>(helper->apply(raw));check(out->children()[0]->data_type()==d::LogicalType::INTEGER&&out->children()[1]==raw->children()[1],"native INTEGER source-target difference is explicit");check(compiler.evaluate_constant(lemo::bind_native_binary_arithmetic(c,out))==oracle(c,"SELECT '2'*1"),"native arithmetic result matches independent SQL");
     auto a=planning_node<AttributeReference>("a",d::LogicalType::VARCHAR),b=planning_node<AttributeReference>("b",d::LogicalType::INTEGER);auto unsupported=planning_node<Add>(a,b);check(helper->apply(unsupported)==unsupported,"native overload refusal for VARCHAR column is a known no-target result");
     auto comparison=as<EqualTo>(helper->apply(planning_node<EqualTo>(a,b)));check(comparison->left()->data_type()==d::LogicalType::INTEGER&&comparison->right()==b,"comparison uses actual comparison context, unlike arithmetic no-overload");
     auto interval=planning_node<Literal>(d::Value(d::LogicalType::INTERVAL));auto no_interval=planning_node<Add>(text("1"),interval);check(helper->apply(no_interval)==no_interval,"interval/string no wider type");
     auto alias=planning_node<Alias>(text("2"),"literal_alias");auto alias_op=as<Multiply>(helper->apply(planning_node<Multiply>(alias,integer(1))));check(alias_op->left()->data_type()==d::LogicalType::INTEGER,"Alias forwarding retains native literal binding context");
     auto cast_string=compiler.bind_cast(planning_node<Cast>(text("2"),d::LogicalType::VARCHAR));auto cast_op=planning_node<Add>(cast_string,integer(1));check(helper->apply(cast_op)==cast_op,"constant Cast remains nonliteral VARCHAR for native overload eligibility");
-    auto div=as<Divide>(helper->apply(planning_node<Divide>(real(3),text("2"))));check(div->left()->data_type()==d::LogicalType::DOUBLE&&div->right()->data_type()==d::LogicalType::DOUBLE,"divide metadata query may select signature under default IEEE without granting execution");rejects([&]{cspark::bind_native_binary_arithmetic(c,div);},"ieee_floating_point_ops=false");
-    auto combined=planning_node<AnsiCombinedTypeCoercionRule>(CombinedTypeCoercionRule::Rules{planning_node<AnsiPromoteStrings>(helper),planning_node<Division>(planning_node<DivisionTypeCoercion>(native.cast)),planning_node<ImplicitTypeCasts>(planning_node<ImplicitTypeCoercion>(cspark::native_implicit_type_coercion_bindings(access,owner)))});check(as<Multiply>(value(combined->apply(project(raw))))->left()->data_type()==d::LogicalType::INTEGER,"real Combined consumes canonical ANSI id before later type rules");
+    auto div=as<Divide>(helper->apply(planning_node<Divide>(real(3),text("2"))));check(div->left()->data_type()==d::LogicalType::DOUBLE&&div->right()->data_type()==d::LogicalType::DOUBLE,"divide metadata query may select signature under default IEEE without granting execution");rejects([&]{lemo::bind_native_binary_arithmetic(c,div);},"ieee_floating_point_ops=false");
+    auto combined=planning_node<AnsiCombinedTypeCoercionRule>(CombinedTypeCoercionRule::Rules{planning_node<AnsiPromoteStrings>(helper),planning_node<Division>(planning_node<DivisionTypeCoercion>(native.cast)),planning_node<ImplicitTypeCasts>(planning_node<ImplicitTypeCoercion>(lemo::native_implicit_type_coercion_bindings(access,owner)))});check(as<Multiply>(value(combined->apply(project(raw))))->left()->data_type()==d::LogicalType::INTEGER,"real Combined consumes canonical ANSI id before later type rules");
 
 }
 void producer_lifetime(){
-    cspark::execution::PlanningHeapHost host;cspark::execution::PlanningRoot<const BinaryArithmetic> retained;std::weak_ptr<d::Connection> producer;
-    {d::DuckDB producer_db(nullptr);host.invoke([&](PlanningOwnerAccess &access){auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(producer_db));producer=owner.get();auto local=planning_node<AnsiStringPromotionTypeCoercion>(cspark::native_ansi_string_promotion_type_coercion_bindings(access,owner));auto typed=as<BinaryArithmetic>(local->apply(planning_node<Multiply>(text("2"),integer(3))));retained=access.export_root(cspark::bind_native_binary_arithmetic(*owner.get(),typed));});host.collect();check(producer.expired(),"ANSI native description releases producer Connection after owner-frame collection");}
-    host.invoke([&](PlanningOwnerAccess &access){d::DuckDB db(nullptr);d::Connection c(db);cspark::CatalystExpressionCompiler compiler(c,AttributeSeq({}));check(compiler.evaluate_constant(access.borrow(retained))==d::Value::INTEGER(6),"query services do not remain in native descriptor after producer destruction");});
+    lemo::execution::PlanningHeapHost host;lemo::execution::PlanningRoot<const BinaryArithmetic> retained;std::weak_ptr<d::Connection> producer;
+    {d::DuckDB producer_db(nullptr);host.invoke([&](PlanningOwnerAccess &access){auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(producer_db));producer=owner.get();auto local=planning_node<AnsiStringPromotionTypeCoercion>(lemo::native_ansi_string_promotion_type_coercion_bindings(access,owner));auto typed=as<BinaryArithmetic>(local->apply(planning_node<Multiply>(text("2"),integer(3))));retained=access.export_root(lemo::bind_native_binary_arithmetic(*owner.get(),typed));});host.collect();check(producer.expired(),"ANSI native description releases producer Connection after owner-frame collection");}
+    host.invoke([&](PlanningOwnerAccess &access){d::DuckDB db(nullptr);d::Connection c(db);lemo::CatalystExpressionCompiler compiler(c,AttributeSeq({}));check(compiler.evaluate_constant(access.borrow(retained))==d::Value::INTEGER(6),"query services do not remain in native descriptor after producer destruction");});
     retained.reset();host.collect();host.close();
 }
 
 }
-int main(){const char*stage="mechanisms";try{cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([&]{source_mechanisms();stage="unary/date";unary_and_dates();stage="native policy";native_policies();});producer_lifetime();std::cout<<"ANSI StringPromotion source/native contracts passed\n";}catch(const std::exception&e){std::cerr<<stage<<": "<<e.what()<<'\n';return 1;}}
+int main(){const char*stage="mechanisms";try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([&]{source_mechanisms();stage="unary/date";unary_and_dates();stage="native policy";native_policies();});producer_lifetime();std::cout<<"ANSI StringPromotion source/native contracts passed\n";}catch(const std::exception&e){std::cerr<<stage<<": "<<e.what()<<'\n';return 1;}}

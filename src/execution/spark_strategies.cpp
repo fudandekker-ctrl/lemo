@@ -15,27 +15,27 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/spark_strategies.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/local_table_scan_exec.hpp"
-#include "cspark/execution/empty_relation_exec.hpp"
-#include "cspark/execution/range_exec.hpp"
-#include "cspark/catalyst/plans/logical/empty_relation.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/execution/expand_exec.hpp"
-#include "cspark/execution/limit.hpp"
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
-#include "cspark/execution/window/window_exec.hpp"
-#include "cspark/execution/window/window_group_limit_exec.hpp"
-#include "cspark/catalyst/plans/logical/hint_nodes.hpp"
-#include "cspark/catalyst/plans/logical/return_answer.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-#include "cspark/catalyst/expressions/sort_order.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/local_table_scan_exec.hpp"
+#include "lemo/execution/empty_relation_exec.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/catalyst/plans/logical/empty_relation.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/window/window_exec.hpp"
+#include "lemo/execution/window/window_group_limit_exec.hpp"
+#include "lemo/catalyst/plans/logical/hint_nodes.hpp"
+#include "lemo/catalyst/plans/logical/return_answer.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/expressions/sort_order.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <limits>
-namespace cspark::execution {
+namespace lemo::execution {
 namespace {
 int32_t limit_offset_sum(int32_t offset, int32_t limit) {
     const auto bits = static_cast<uint32_t>(offset) + static_cast<uint32_t>(limit);
@@ -294,4 +294,4 @@ WindowGroupLimit::Candidates WindowGroupLimit::apply(const catalyst::LogicalPlan
     return {catalyst::NodeFactory<window::WindowGroupLimitExec>::make(access, logical->partition_spec(), logical->order_spec(),
         logical->rank_like_function(), logical->limit(), window::WindowGroupLimitMode::Final, std::move(partial))};
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

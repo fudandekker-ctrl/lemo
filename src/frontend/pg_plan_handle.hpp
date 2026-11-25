@@ -1,11 +1,11 @@
 #pragma once
-#include "cspark/plan/native_query.hpp"
-#include "cspark/plan/source_binding.hpp"
-namespace cspark {
+#include "lemo/plan/native_query.hpp"
+#include "lemo/plan/source_binding.hpp"
+namespace lemo {
 struct PlanHandle {
     NativeQuery plan;
     std::optional<SourceBinding> binding;
     Schema schema;
     std::string wire;
 };
-} // namespace cspark
+} // namespace lemo

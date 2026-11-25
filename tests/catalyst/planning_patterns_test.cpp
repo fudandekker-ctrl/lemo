@@ -15,18 +15,18 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 
 #include <utility>
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
-    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+    auto access=lemo::execution::CurrentAccess::get();
+    return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Ptr = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
 using Extract = ExtractFiltersAndInnerJoins;
@@ -76,7 +76,7 @@ void source_join_cases() {
            {x, y, z}, {false, false, false}, {p, p, q, q, q, r, p});
 }
 class Flagged final : public UnaryExpression {
-    struct GCArgs{PreparedOrigin origin;UnaryLike<Expression>::PreparedChildren children;std::tuple<bool,bool> fields;};friend struct cspark::catalyst::NodeFactory<Flagged>;
+    struct GCArgs{PreparedOrigin origin;UnaryLike<Expression>::PreparedChildren children;std::tuple<bool,bool> fields;};friend struct lemo::catalyst::NodeFactory<Flagged>;
     static GCArgs prepare(PlanningOwnerAccess &access,Expression::Ptr child,bool stable,bool broken=false){Children raw{std::move(child)};auto origin=capture_origin();return {std::move(origin),UnaryLike<Expression>::prepare_children(access,std::move(raw)),{stable,broken}};}
 public:
     Flagged(PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnaryExpression(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
@@ -163,7 +163,7 @@ void deterministic_prefix() {
 } // namespace
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_join_cases();boundaries();deterministic_prefix();});
+        lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_join_cases();boundaries();deterministic_prefix();});
         std::cout << "Planning pattern contracts passed\n";
         return 0;
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

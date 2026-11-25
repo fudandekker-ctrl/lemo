@@ -1,18 +1,18 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/execution/limit.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/catalyst/plans/logical/return_answer.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/execution/insert_sort_for_limit_and_offset.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/spark_task/unary.hpp"
-#include "cspark/spark_task/region.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/catalyst/plans/logical/return_answer.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/execution/insert_sort_for_limit_and_offset.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/spark_task/unary.hpp"
+#include "lemo/spark_task/region.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -24,11 +24,11 @@
 // Native SQL supplies explicit test boundaries; these fixtures implement neither
 // scanning nor Shuffle. Every row operation below executes inside DuckDB.
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 namespace x = e::exchange;
 namespace d = duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 using PP = e::SparkPlan::Ptr;
 using Attributes = e::SparkPlan::Attributes;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -111,12 +111,12 @@ void same_rows(d::QueryResult &actual, d::QueryResult &expected) {
 }
 auto compile(d::Connection &con, PP root, PP boundary, const std::string &sql) {
     uint64_t next_index = 10000;
-    cspark::NativeTaskRegionOptions options;
+    lemo::NativeTaskRegionOptions options;
     options.allocate_index = [&] { return d::TableIndex(next_index++); };
-    cspark::NativeTaskInputBinding binding{boundary, [sql](d::Connection &connection, const cspark::NativeTaskIndexAllocator &) {
+    lemo::NativeTaskInputBinding binding{boundary, [sql](d::Connection &connection, const lemo::NativeTaskIndexAllocator &) {
         return native_input(connection, sql);
     }};
-    return cspark::compile_native_task_region(con, root, {binding}, options);
+    return lemo::compile_native_task_region(con, root, {binding}, options);
 }
 void physical_contracts() {
     auto k = attribute("k"); auto v = attribute("v");
@@ -153,7 +153,7 @@ void ordering_rule(d::Connection &con) {
     auto k = attribute("k"); auto v = attribute("v");
     auto source = planning_node<Input>(Attributes{k, v}, c::SinglePartition::instance());
     auto logical = planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{k, v});
-    cspark::CatalystExpressionCompiler compiler(con, c::AttributeSeq(source->output()));
+    lemo::CatalystExpressionCompiler compiler(con, c::AttributeSeq(source->output()));
     auto order = compiler.bind_order(planning_node<c::SortOrder>(k, c::SortDirection::ascending(), c::NullOrdering::nulls_first()));
     auto sort = planning_node<e::SortExec>(c::SortOrder::Ordering{order}, true, source);
     auto filtered = planning_node<e::FilterExec>(c::Literal::true_literal(), sort);
@@ -315,7 +315,7 @@ void basic_limit_planning(d::Connection &con) {
     rejects([&] { overflow_planner->plan(wrapped).next(); }, "GlobalLimit requires");
     check(basic->apply(planning_node<c::ReturnAnswer>(limit_then_offset)).empty(), "BasicOperators does not pretend to implement root SpecialLimits");
     rejects([&] { overflow_planner->plan(planning_node<c::ReturnAnswer>(limit_then_offset)).next(); }, "No plan for");
-    cspark::CatalystExpressionCompiler compiler(con, c::AttributeSeq(relation->output()));
+    lemo::CatalystExpressionCompiler compiler(con, c::AttributeSeq(relation->output()));
     auto order = compiler.bind_order(planning_node<c::SortOrder>(k, c::SortDirection::ascending(), c::NullOrdering::nulls_first()));
     auto sorted = planning_node<c::Sort>(c::SortOrder::Ordering{order}, true, relation);
     std::vector<LP> middle_shapes{
@@ -389,7 +389,7 @@ void native_slices(d::Connection &con) {
     }
     auto alias = planning_node<c::Alias>(v, "renamed");
     auto project = planning_node<e::ProjectExec>(e::ProjectExec::NamedList{k, alias}, source);
-    cspark::CatalystExpressionCompiler compiler(con, c::AttributeSeq(project->output()));
+    lemo::CatalystExpressionCompiler compiler(con, c::AttributeSeq(project->output()));
     auto key = compiler.bind_order(planning_node<c::SortOrder>(k, c::SortDirection::ascending()));
     auto sort = planning_node<e::SortExec>(c::SortOrder::Ordering{key}, false, project);
     auto local = planning_node<e::LocalLimitExec>(5, sort);
@@ -408,19 +408,19 @@ void native_slices(d::Connection &con) {
     auto reference = con.Query(ordered + " LIMIT 3 OFFSET 1"); same_rows(*actual, *reference);
     auto multi = planning_node<Input>(Attributes{k,v}, planning_node<c::RoundRobinPartitioning>(2));
     auto invalid = planning_node<e::GlobalLimitExec>(4, multi, 1);
-    rejects([&] { cspark::compile_native_limit(*invalid, native_input(con, rows)); }, "single-partition");
+    rejects([&] { lemo::compile_native_limit(*invalid, native_input(con, rows)); }, "single-partition");
     rejects([&] { compile(con, invalid, multi, rows); }, "unmet physical");
     auto limit=planning_node<e::LocalLimitExec>(3, source);
-    rejects([&] { cspark::compile_native_limit(*limit, native_input(con, "SELECT 1::INTEGER k")); }, "input width");
-    rejects([&] { cspark::compile_native_limit(*limit, native_input(con, "SELECT 1::BIGINT k,2::INTEGER v")); }, "input type");
+    rejects([&] { lemo::compile_native_limit(*limit, native_input(con, "SELECT 1::INTEGER k")); }, "input width");
+    rejects([&] { lemo::compile_native_limit(*limit, native_input(con, "SELECT 1::BIGINT k,2::INTEGER v")); }, "input type");
     rejects([&] { compile(con, global, source, "SELECT 1::INTEGER k"); }, "output width");
     rejects([&] { compile(con, global, source, "SELECT 1::BIGINT k,2::INTEGER v"); }, "output type");
-    rejects([&] { cspark::compile_native_limit(*limit, nullptr); }, "planned input subtree");
+    rejects([&] { lemo::compile_native_limit(*limit, nullptr); }, "planned input subtree");
 }
 } // namespace
 int main() {
     try {
-        cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{
+        lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{
             d::DuckDB db(nullptr); d::Connection con(db);
             physical_contracts(); ordering_rule(con); native_slices(con); basic_limit_planning(con);
         });

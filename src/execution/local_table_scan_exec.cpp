@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/local_table_scan_exec.hpp"
-#include "cspark/execution/spark_plan_rdd_backend.hpp"
-namespace cspark::execution {
+#include "lemo/execution/local_table_scan_exec.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
+namespace lemo::execution {
 LocalTableScanExec::GCArgs LocalTableScanExec::prepare(PlanningOwnerAccess &access, Attributes output,
         PlanningBorrow<const catalyst::LocalRelationData> rows, PlanningBorrow<const catalyst::SparkDataStream> stream,
         std::optional<int32_t> parallelism) {
@@ -79,4 +79,4 @@ PlanningRDD::Ptr LocalTableScanExec::do_execute() const {
     if (!result) throw std::logic_error("LocalTableScan backend returned no actual RDD");
     return result;
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

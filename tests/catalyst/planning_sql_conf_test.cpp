@@ -1,17 +1,17 @@
-#include "cspark/catalyst/planning_sql_conf.hpp"
+#include "lemo/catalyst/planning_sql_conf.hpp"
 #include <iostream>
 #include <sstream>
 namespace {
-using namespace cspark::catalyst;
-using namespace cspark::execution;
-using SQLConf=cspark::sql::internal::SQLConf;
+using namespace lemo::catalyst;
+using namespace lemo::execution;
+using SQLConf=lemo::sql::internal::SQLConf;
 const char *deprecated="spark.sql.sources.schemaStringLengthThreshold";
 void check(bool value,const char *message) {if(!value)throw std::runtime_error(message);}
 template<class F> void rejects(F &&action) {
     try {action();}catch(const std::invalid_argument &){return;}
     throw std::runtime_error("unsafe SQLConf attachment accepted");
 }
-class Runtime final : public cspark::sql::internal::SQLConfRuntime {
+class Runtime final : public lemo::sql::internal::SQLConfRuntime {
 public:bool is_scheduler_event_loop_thread() const override {return false;}bool is_testing() const override {return false;}
 };
 struct CaptureClog {

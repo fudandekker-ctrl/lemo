@@ -1,6 +1,7 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "publication_cleanup_faults.hpp"
 
-namespace cspark::worker_detail::publication_test {
+namespace lemo::worker_detail::publication_test {
 Faults *faults=nullptr;
 FaultScope::FaultScope(){faults=&value;}
 FaultScope::~FaultScope(){faults=nullptr;}
@@ -10,9 +11,9 @@ void writer_finish() {
 }
 }
 namespace {
-using namespace cspark;
-using namespace cspark::test::worker_contracts;
-using namespace cspark::worker_detail::publication_test;
+using namespace lemo;
+using namespace lemo::test::worker_contracts;
+using namespace lemo::worker_detail::publication_test;
 namespace fs=std::filesystem;
 using namespace std::chrono_literals;
 template<class Predicate> void until(Predicate predicate,const char *message) {
@@ -210,11 +211,11 @@ void run_case(const fs::path &base,const fs::path &input,const std::string &mode
 }
 }
 int main() {
-    const auto root=fs::temp_directory_path()/("cspark-publication-cleanup-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-publication-cleanup-"+std::to_string(getpid()));
     try {
-        setenv("CSPARK_WORKER_SLOTS","1",1);setenv("CSPARK_WORKER_THREADS","1",1);
-        setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1);
-        setenv("CSPARK_SHUFFLE_MEMORY_BYTES","0",1);
+        setenv("LEMO_WORKER_SLOTS","1",1);setenv("LEMO_WORKER_ENGINE_THREADS","1",1);
+        setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1);
+        setenv("LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES","0",1);
         fs::create_directories(root);
         const auto input=root/"source.parquet";
         DuckDBExecutor executor((root/"spill").string());

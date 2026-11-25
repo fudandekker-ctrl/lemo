@@ -16,11 +16,11 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // Sources: ConfigProvider.scala and core/.../internal/config/SparkConfigProvider.scala.
-#include "cspark/configuration/config_provider.hpp"
-#include "cspark/configuration/spark_conf.hpp"
+#include "lemo/configuration/config_provider.hpp"
+#include "lemo/configuration/spark_conf.hpp"
 #include <cstdlib>
 #include <stdexcept>
-namespace cspark::internal::config {
+namespace lemo::internal::config {
 FunctionProvider::FunctionProvider(Lookup lookup) : lookup_(std::move(lookup)) {
     if (!lookup_) throw std::invalid_argument("ConfigProvider requires a native lookup");
 }

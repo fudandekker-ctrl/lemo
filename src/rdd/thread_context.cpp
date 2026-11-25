@@ -4,12 +4,12 @@
  * DynamicVariable adaptation copyright EPFL and Lightbend, Inc. dba Akka.
  * Runtime references are documented in the owning scheduler contract.
  */
-#include "cspark/rdd/thread_context.hpp"
+#include "lemo/rdd/thread_context.hpp"
 #include <stdexcept>
 #include <exception>
 #include <unordered_map>
 #include <vector>
-namespace cspark::util {
+namespace lemo::util {
 struct ThreadContext::State {
     struct Slot { std::weak_ptr<Key> key;Value value; };
     std::unordered_map<const Key *,Slot> slots;

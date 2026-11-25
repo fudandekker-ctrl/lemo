@@ -69,8 +69,8 @@ def python_versions(python):
 
 
 def venv_python(explicit=None):
-    candidates = ([str(explicit)] if explicit else [sys.executable] +
-                  [shutil.which(name) for name in ('python3.12', 'python3.11', 'python3.13', 'python3')])
+    candidates = ([str(explicit)] if explicit else [shutil.which('python3.12'), sys.executable] +
+                  [shutil.which(name) for name in ('python3.11', 'python3.13', 'python3')])
     for candidate in dict.fromkeys(filter(None, candidates)):
         try:
             result = subprocess.run([candidate, '-c', 'import json,sys;print(json.dumps(list(sys.version_info[:2])))'],
@@ -165,6 +165,7 @@ class Environment:
             self.duckdb = self.base / ('duckdb-parquet-diagnostics-' + key)
         self.pg = Path(args.pg_deps).absolute() if args.pg_deps else self.base / ('pg-' + digest(self.root / 'patches/postgresql/0001-portal-engine.patch')[:12])
         self.python_builder, builder_version = ((None, 'external') if args.test_python else venv_python(args.venv_python))
+        self.python_builder_version = builder_version
         python_key = hashlib.sha256((json.dumps(PYTHON_PACKAGES, sort_keys=True) + builder_version).encode()).hexdigest()[:12]
         # Preserve argv[0]'s venv path: resolving its symlink selects base Python.
         self.python = Path(args.test_python).absolute() if args.test_python else self.base / ('python-' + python_key) / 'bin/python'
@@ -214,7 +215,9 @@ class Environment:
                    (self.duckdb, cache / 'duckdb', ('*.tar.gz',)),
                    (self.pg, cache, ('postgresql-*.tar.bz2',)),
                    (self.pg, cache / 'pg', ('postgresql-*.tar.bz2',)),
-                   (self.deps, cache, ('avro-source.tar.gz', 'iceberg-cpp-source.tar.gz', 'pyarrow-25*.whl')),
+                   (self.deps, cache, ('avro-source.tar.gz', 'iceberg-cpp-source.tar.gz', 'pyarrow-25*.whl',
+                                       'croaring-v4.7.1.tar.gz', 'apache-arrow-nanoarrow-0.9.0.tar.gz',
+                                       'utf8proc-2.10.0.tar.gz', 'nlohmann-json-3.11.3.tar.xz')),
                    (self.extensions, cache / 'duckdb_extensions', ('*.gz',))]
         for destination, origin, patterns in targets:
             if ((destination == self.duckdb and self.args.duckdb_root)
@@ -358,6 +361,9 @@ class Environment:
                     raise EnvironmentError('--test-python is read-only and does not match pinned packages')
                 if self.python_builder is None:
                     raise EnvironmentError('Pinned DuckDB/PyArrow need Python >=3.11; install it or pass --venv-python PATH')
+                from repository_downloads import manifest as downloads_manifest
+                if downloads_manifest(self.root, required=False) is not None and self.python_builder_version != '3.12':
+                    raise EnvironmentError('Repository wheels require CPython 3.12; pass --venv-python PATH')
                 destination = self.python.parent.parent
                 if destination.exists():
                     # Preserve interrupted/old environments instead of repairing
@@ -366,6 +372,11 @@ class Environment:
                     self.python = destination / 'bin/python'
                 local_path(self.root, destination)
                 self.command([self.python_builder, '-m', 'venv', destination])
+                from repository_downloads import python_arguments
+                offline = python_arguments(self.root)
+                if offline is not None:
+                    self.command([self.python, '-m', 'pip', 'install', *offline])
+                    return
                 self.command([self.python, '-m', 'pip', 'install', 'duckdb==2.0.0',
                               'pyiceberg[sql-sqlite,pyarrow]==0.10.0', 'pyarrow==26.0.0', 'moto[server]==5.2.4', 'grpcio==1.76.0', 'protobuf==6.33.0'])
             require(lambda: python_versions(self.python) == PYTHON_PACKAGES, 'Python package versions mismatch', prepare_python)
@@ -467,18 +478,18 @@ class Environment:
         project_build.save(self.metadata, requested)
 
     def cmake_arguments(self, features):
-        return ['-DCSPARK_HDFS_WRITER_ROOT=' + (str(self.hdfs_writer) if 'hdfs_writer' in features else ''), '-DCSPARK_HDFSPP_ROOT=' + (str(self.hdfspp) if 'hdfspp' in features else ''), '-DCSPARK_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DCSPARK_PG_FRONTEND_DEPS=' + str(self.pg),
-                '-DCSPARK_BOOST_ROOT=' + str(self.boost),
-                '-DCSPARK_CPPGC_ROOT=' + (str(self.cppgc) if 'cppgc' in features else ''),
+        return ['-DLEMO_HDFS_WRITER_ROOT=' + (str(self.hdfs_writer) if 'hdfs_writer' in features else ''), '-DLEMO_HDFSPP_ROOT=' + (str(self.hdfspp) if 'hdfspp' in features else ''), '-DLEMO_GRPC_SOURCE=' + str(self.grpc), '-DDUCKDB_ROOT=' + str(self.duckdb), '-DLEMO_PG_FRONTEND_DEPS=' + str(self.pg),
+                '-DLEMO_BOOST_ROOT=' + str(self.boost),
+                '-DLEMO_CPPGC_ROOT=' + (str(self.cppgc) if 'cppgc' in features else ''),
                 '-UDUCKDB_INCLUDE_DIR', '-UDUCKDB_LIBRARY',
-                '-DCSPARK_DUCKDB_EXTENSIONS=' + str(self.extensions),
-                '-DCSPARK_HUDI_BRIDGE=' + str(self.hudi / 'run'),
-                '-DCSPARK_HUDI_TEST_ORACLE=' + str(self.hudi / 'oracle'),
-                '-DCSPARK_METADATA_ORACLE=' + str(self.oracle / 'run'),
-                '-DCSPARK_METADATA_BINARY=' + str(self.metadata / 'cspark-metadata'),
-                '-DCSPARK_S3_TEST_PYTHON=' + (str(self.python) if 'python' in features else ''),
-                '-DCSPARK_ICEBERG_FIXTURE=' + (str(self.fixture) if 'fixture' in features else ''),
-                '-DCSPARK_TEST_PARALLEL_JOBS=' + str(self.args.jobs)]
+                '-DLEMO_DUCKDB_EXTENSIONS=' + str(self.extensions),
+                '-DLEMO_HUDI_BRIDGE=' + str(self.hudi / 'run'),
+                '-DLEMO_HUDI_TEST_ORACLE=' + str(self.hudi / 'oracle'),
+                '-DLEMO_METADATA_ORACLE=' + str(self.oracle / 'run'),
+                '-DLEMO_METADATA_BINARY=' + str(self.metadata / 'lemo-metadata'),
+                '-DLEMO_S3_TEST_PYTHON=' + (str(self.python) if 'python' in features else ''),
+                '-DLEMO_ICEBERG_FIXTURE=' + (str(self.fixture) if 'fixture' in features else ''),
+                '-DLEMO_TEST_PARALLEL_JOBS=' + str(self.args.jobs)]
 
     def identity(self, features):
         paths = {'duckdb': str(self.duckdb), 'pg': str(self.pg), 'grpc': str(self.grpc),

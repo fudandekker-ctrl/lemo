@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/join_types.hpp"
+#include "lemo/catalyst/plans/join_types.hpp"
 #include <iostream>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class F> void rejects(F &&action, const std::string &text) {
     try { action(); } catch (const std::exception &error) { if (std::string(error.what()).find(text) != std::string::npos) return; throw; }
@@ -102,6 +102,6 @@ void lateral_and_asof() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){parser_and_inner_like(); wrappers_and_existence(); lateral_and_asof();}); std::cout << "Join type contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){parser_and_inner_like(); wrappers_and_existence(); lateral_and_asof();}); std::cout << "Join type contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

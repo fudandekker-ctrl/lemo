@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_grouping_analytics.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/attribute_map.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
-#include "cspark/catalyst/expressions/virtual_column.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-#include "cspark/catalyst/util/pretty_expression.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_grouping_analytics.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/attribute_map.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+#include "lemo/catalyst/expressions/virtual_column.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/util/pretty_expression.hpp"
+namespace lemo::catalyst {
 ResolveGroupingAnalytics::GCArgs ResolveGroupingAnalytics::prepare(PlanningOwnerAccess &access,
     PlanningBorrow<const CatalogManager> catalog, ColumnResolutionSettings settings,
     PlanningBorrow<const ResolveAggregateFunctions> aggregate_functions, bool legacy_integer_grouping_id,
@@ -214,4 +214,4 @@ LogicalPlan::Ptr ResolveGroupingAnalytics::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

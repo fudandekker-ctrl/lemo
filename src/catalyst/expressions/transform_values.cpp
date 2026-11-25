@@ -1,10 +1,10 @@
 // C++ adaptation of Spark 4.0.1, commit
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e, higherOrderFunctions.scala:974-1009.
 // Definition and lambda binding only; native execution is owned by DuckDB.
-#include "cspark/catalyst/expressions/higher_order_functions.hpp"
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
 #include <stdexcept>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 duckdb::LogicalType require_map(const Expression::Ptr &argument) {
     const auto type = argument->data_type();
@@ -76,4 +76,4 @@ std::string TransformValues::code_arguments() const {
 TransformValues::JsonFields TransformValues::json_fields() const {
     return {{"argument", argument()->to_json()}, {"function", function()->to_json()}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

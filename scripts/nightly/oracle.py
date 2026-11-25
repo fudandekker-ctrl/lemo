@@ -25,6 +25,14 @@ def main():
         connection.execute('CREATE VIEW "' + table['name'] + '" AS SELECT * FROM read_parquet([' + ','.join(map(literal, paths)) + '])')
     for q in config.get('queries', range(1, 100)):
         sql = (P / 'dataset/queries' / ('q%02d.sql' % q)).read_text()
+        profile = P / 'oracle' / ('q%d-profile.json' % q)
+        if config.get('trace'):
+            connection.execute("SET enable_profiling='json'")
+            connection.execute("SET profiling_output=" + literal(str(profile)))
+            connection.execute("SET profiling_mode='all'")
+        def process_io():
+            return {k: int(v) for k, v in (line.split(':') for line in Path('/proc/self/io').read_text().splitlines())}
+        io_before = process_io() if config.get('trace') else None
         start = time.perf_counter()
         timer = threading.Timer(300, connection.interrupt)
         timer.start()
@@ -41,6 +49,11 @@ def main():
             timer.cancel()
             timer.join()
         record['seconds'] = time.perf_counter() - start
+        if config.get('trace'):
+            io_after = process_io()
+            connection.execute("PRAGMA disable_profiling")
+            record['process_io_delta'] = {k: io_after[k] - io_before[k] for k in io_before}
+            record['profile'] = profile.name if profile.is_file() else None
         if record['status'] == 'succeeded':
             ast = json.loads(connection.execute('SELECT json_serialize_sql(?)', [sql]).fetchone()[0])
             node = ast['statements'][0]['node']

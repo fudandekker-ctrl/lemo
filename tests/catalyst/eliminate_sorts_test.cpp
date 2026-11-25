@@ -1,18 +1,18 @@
-#include "cspark/catalyst/optimizer/eliminate_sorts.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/nondeterministic.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/optimizer/eliminate_sorts.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/nondeterministic.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
 #include <iostream>
 
 // Spark 4.0.1 / 29434ea: Optimizer.scala:1673-1745 and EliminateSortsSuite.
 // Metadata-only expressions never evaluate data or claim native qualification.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using LP = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -155,15 +155,15 @@ private:PlanningFields<cppgc::Member<const NativeAggregateDefinition>>fields_;
 };
 auto aggregate_qualification(duckdb::Connection &connection) {
     Fixture f; auto rule=make<EliminateSorts>(); auto inner = sorted(f.input,f.a);
-    auto count = cspark::bind_native_count(connection,f.a), count_star = cspark::bind_native_count_star(connection);
+    auto count = lemo::bind_native_count(connection,f.a), count_star = lemo::bind_native_count_star(connection);
     check(count->sort_order_irrelevant() && count_star->sort_order_irrelevant(),"fixed native Count and CountStar kernels supply qualification");
     auto unqualified = make<NativeAggregateFunction>(Expression::Children{f.a},make<UnknownDefinition>(count->definition()));
     auto wrong_type = make<AttributeReference>("different_type",duckdb::LogicalType::BIGINT);
     auto stale = cast<const NativeAggregateFunction>(count->with_new_children({wrong_type}));
     check(!unqualified->sort_order_irrelevant() && !stale->sort_order_irrelevant(),"unknown name lookalike and stale binding have no proof");
-    auto max = cspark::bind_native_max(connection,f.a), first = cspark::bind_native_first(connection,f.a,false), sum = cspark::bind_native_sum(connection,f.a);
+    auto max = lemo::bind_native_max(connection,f.a), first = lemo::bind_native_first(connection,f.a,false), sum = lemo::bind_native_sum(connection,f.a);
     auto double_attr = make<AttributeReference>("double_input",duckdb::LogicalType::DOUBLE);
-    auto floating_sum = cspark::bind_native_sum(connection,double_attr);
+    auto floating_sum = lemo::bind_native_sum(connection,double_attr);
     for (const auto &function : std::vector<PlanningBorrow<const NativeAggregateFunction>>{count,count_star,unqualified,max,first,sum,floating_sum}) {
         LP input = function == floating_sum ? make<LocalRelation>(LogicalPlan::Attributes{double_attr}) : f.input;
         auto sorted_input = sorted(input,input->output()[0]);
@@ -180,7 +180,7 @@ auto aggregate_qualification(duckdb::Connection &connection) {
     auto udf_alias = make<Alias>(make<Udf>(f.a),"u");
     auto with_udf = make<Aggregate>(Expression::Children{f.a},Aggregate::AggregateList{f.a,count_alias,udf_alias},inner);
     check(rule->apply(with_udf) == with_udf,"nested source UserDefinedExpression blocks aggregate removal");
-    auto callable = cspark::bind_native_callable(connection,"main","abs",AnnotatedType(f.a->data_type(),f.a->type_annotations()));
+    auto callable = lemo::bind_native_callable(connection,"main","abs",AnnotatedType(f.a->data_type(),f.a->type_annotations()));
     auto generic = make<Alias>(make<ApplyFunctionExpression>(callable,Expression::Children{f.a}),"generic");
     auto generic_aggregate = make<Aggregate>(Expression::Children{f.a},Aggregate::AggregateList{f.a,count_alias,generic},inner);
     check(rule->apply(generic_aggregate) == generic_aggregate,"unclassified native generic scalar call retains ordering");
@@ -188,6 +188,6 @@ auto aggregate_qualification(duckdb::Connection &connection) {
 }
 }
 int main() {
-    try { duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){sort_contracts();repartition_and_join();return aggregate_qualification(connection);});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto aggregate=access.borrow(root);check(make<EliminateSorts>()->apply(aggregate)==aggregate && aggregate->aggregate_expressions().size()==3 && bool(cast<const Sort>(aggregate->child())),"Root retains native scalar classification and actual aggregate sort barrier across frames");}); std::cout << "EliminateSorts structural and native qualification contracts passed\n"; return 0;
+    try { duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){sort_contracts();repartition_and_join();return aggregate_qualification(connection);});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto aggregate=access.borrow(root);check(make<EliminateSorts>()->apply(aggregate)==aggregate && aggregate->aggregate_expressions().size()==3 && bool(cast<const Sort>(aggregate->child())),"Root retains native scalar classification and actual aggregate sort barrier across frames");}); std::cout << "EliminateSorts structural and native qualification contracts passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 bool SetOperation::resolved()const{
     auto &cached=set_fields_.get<0>();
     if(!cached){const auto compute=[&](){if(!children_resolved())return false;const auto l=left()->output(),r=right()->output();if(l.size()!=r.size())return false;for(size_t i=0;i<l.size();++i)if(!l[i]->data_type().EqualsIncludingCollation(r[i]->data_type()))return false;return duplicate_resolved();};cached.emplace(compute());}
@@ -46,4 +46,4 @@ LogicalPlan::Attributes Except::output()const{
     return FieldRead<StoredOutput>::read(access,*cached);
 }
 LogicalPlan::Ptr Except::copy_with_expressions(Expressions e)const{if(!e.empty())throw std::invalid_argument("Except has no expressions");auto access=CurrentAccess::get();return NodeFactory<Except>::make(access,left(),right(),is_all(),options());}
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

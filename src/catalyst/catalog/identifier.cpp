@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/identifier.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/catalog/identifier.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
 #include <functional>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 std::shared_ptr<const Identifier> Identifier::of(std::vector<std::string> parts, std::string name) {
     return std::make_shared<IdentifierImpl>(std::move(parts), std::move(name));
 }
@@ -46,4 +46,4 @@ size_t IdentifierImpl::hash_code() const {
     for (const auto &part : namespace_) hash ^= std::hash<std::string>{}(part) + size_t{0x9e3779b9} + (hash << 6) + (hash >> 2);
     return hash;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/up_cast_resolution.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/up_cast_resolution.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+namespace lemo::catalyst {
 UpCastResolution::GCArgs UpCastResolution::prepare(PlanningOwnerAccess &access, NativeBindings bindings, bool loose) {
     if (!bindings.can_up_cast || !bindings.bind_cast)
         throw std::invalid_argument("UpCastResolution requires same-query native qualification and binding");
@@ -47,4 +47,4 @@ Expression::Ptr UpCastResolution::resolve(const PlanningBorrow<const UpCast> &up
         throw std::logic_error("UpCastResolution native binder changed the qualified cast contract");
     return bound;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

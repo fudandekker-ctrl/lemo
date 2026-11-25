@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/alias_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/expression_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
-#include "cspark/catalyst/analysis/alias_resolution.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolver/alias_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/expression_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
+#include "lemo/catalyst/analysis/alias_resolution.hpp"
+namespace lemo::catalyst {
 AliasResolver::GCArgs AliasResolver::prepare(PlanningOwnerAccess &access,PlanningBorrow<const NameScopeStack> scopes,PlanningBorrow<const ExpressionIdAssigner> assigner){
     if(!scopes || !assigner)throw std::invalid_argument("null AliasResolver dependency");return {{access.member(scopes),access.member(assigner)}};
 }
@@ -54,4 +54,4 @@ PlanningBorrow<const Alias> AliasResolver::handle_resolved_alias(PlanningBorrow<
             owner->get_expression_id_assigner()->map_expression(with_children));
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

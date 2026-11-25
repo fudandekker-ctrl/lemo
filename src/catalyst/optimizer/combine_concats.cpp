@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/combine_concats.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/combine_concats.hpp"
+namespace lemo::catalyst {
 namespace {
 bool has_nested(const Concat &concat) {
     auto access = CurrentAccess::get();
@@ -77,4 +77,4 @@ LogicalPlan::Ptr CombineConcats::apply(const Ptr &plan) const {
         return result;
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

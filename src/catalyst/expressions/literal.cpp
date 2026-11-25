@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 
 #include <type_traits>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 Literal::Prepared Literal::prepare(PlanningOwnerAccess &access, duckdb::Value value) {
     auto origin = capture_origin();
     auto children = LeafLike<Expression>::prepare_children(access, Children{});
@@ -82,4 +82,4 @@ std::optional<int32_t> IntegerLiteral::unapply(const Expression &expression) {
     if (!literal || literal->value().IsNull() || !literal->data_type().EqualsIncludingCollation(duckdb::LogicalType::INTEGER)) return {};
     return literal->value().GetValue<int32_t>();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

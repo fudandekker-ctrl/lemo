@@ -1,5 +1,5 @@
-#include "cspark/table/internal.hpp"
-#include "cspark/table/table.hpp"
+#include "lemo/table/internal.hpp"
+#include "lemo/table/table.hpp"
 #include <charconv>
 #include <iomanip>
 #include <set>
@@ -7,10 +7,10 @@
 #include <limits>
 #include <algorithm>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool ok) {
-    if (!ok) throw std::invalid_argument("invalid cspark internal snapshot");
+    if (!ok) throw std::invalid_argument("invalid lemo internal snapshot");
 }
 uint64_t number(std::istream &in, uint64_t limit) {
     std::string word;
@@ -59,9 +59,9 @@ InternalSnapshot decode_internal_snapshot(const std::string &text) {
     require(text.size() <= 8 * 1024 * 1024);
     std::istringstream in(text);
     std::string magic;
-    require(bool(in >> magic) && magic == "CSPARK_INTERNAL_TABLE");
+    require(bool(in >> magic) && magic == "LEMO_INTERNAL_TABLE");
     const auto version = number(in, 2);
-    if (version != 2) throw std::invalid_argument("unsupported cspark internal snapshot version; expected 2");
+    if (version != 2) throw std::invalid_argument("unsupported lemo internal snapshot version; expected 2");
     InternalSnapshot s; s.version = static_cast<unsigned>(version);
     s.table_id = quoted(in); s.name = quoted(in); s.operation = quoted(in);
     s.parent_metadata = quoted(in, true);
@@ -85,7 +85,7 @@ InternalSnapshot decode_internal_snapshot(const std::string &text) {
         uint64_t files = 0, rows = 0, bytes = 0;
         for (uint64_t i = 0; i < count; ++i) {
             InternalManifestRef m; const auto kind = quoted(in);
-            if (kind != "manifest") throw std::invalid_argument("unsupported cspark internal manifest reference kind; expected manifest");
+            if (kind != "manifest") throw std::invalid_argument("unsupported lemo internal manifest reference kind; expected manifest");
             m.path = quoted(in); path(m.path); require(paths.insert(m.path).second);
             m.fingerprint.bytes = number(in, 8 * 1024 * 1024); m.fingerprint.sha256 = quoted(in); digest(m.fingerprint);
             m.files = number(in, 10000); require(m.files > 0);
@@ -101,7 +101,7 @@ InternalSnapshot decode_internal_snapshot(const std::string &text) {
 std::string encode_internal_snapshot(const InternalSnapshot &s) {
     require(s.version == 2);
     std::ostringstream out;
-    out << "CSPARK_INTERNAL_TABLE " << s.version << "\n" << std::quoted(s.table_id) << ' ' << std::quoted(s.name) << ' '
+    out << "LEMO_INTERNAL_TABLE " << s.version << "\n" << std::quoted(s.table_id) << ' ' << std::quoted(s.name) << ' '
         << std::quoted(s.operation) << ' ' << std::quoted(s.parent_metadata) << ' ' << s.revision << '\n'
         << s.schema.size() << '\n';
     for (const auto &f : s.schema)
@@ -124,12 +124,12 @@ bool operator==(const InternalManifestRef &a, const InternalManifestRef &b) {
 }
 InternalManifest decode_internal_manifest(const std::string &text) {
     require(text.size() <= 8 * 1024 * 1024); std::istringstream in(text); std::string magic;
-    require(bool(in >> magic) && magic == "CSPARK_INTERNAL_MANIFEST" && number(in, 1) == 1);
+    require(bool(in >> magic) && magic == "LEMO_INTERNAL_MANIFEST" && number(in, 1) == 1);
     InternalManifest m; m.table_id = quoted(in); m.files = read_files(in);
     require(!m.files.empty()); in >> std::ws; require(in.eof()); return m;
 }
 std::string encode_internal_manifest(const InternalManifest &m) {
-    std::ostringstream out; out << "CSPARK_INTERNAL_MANIFEST 1\n" << std::quoted(m.table_id) << '\n';
+    std::ostringstream out; out << "LEMO_INTERNAL_MANIFEST 1\n" << std::quoted(m.table_id) << '\n';
     write_files(out, m.files); const auto text = out.str(); decode_internal_manifest(text); return text;
 }
 InternalManifestRef describe_internal_manifest(const std::string &uri, const InternalManifest &m) {
@@ -179,4 +179,4 @@ PlannedScan InternalTableFormat::plan(const CatalogSnapshot &ref, const FileIO &
     collect_local_row_groups(result.table);
     return result;
 }
-} // namespace cspark
+} // namespace lemo

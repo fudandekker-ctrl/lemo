@@ -15,23 +15,23 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/native_planning/catalyst_analyzer_read.hpp"
-#include "cspark/native_planning/catalyst_analyzer_settings.hpp"
-#include "cspark/native_planning/catalyst_query.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/random_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/native_planning/catalyst_collation.hpp"
-#include "cspark/native_planning/catalyst_type_coercion.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/analyzer_resolution_services.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/function_resolution.hpp"
-#include "cspark/catalyst/analysis/relation_resolution.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_analyzer_read.hpp"
+#include "lemo/native_planning/catalyst_analyzer_settings.hpp"
+#include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/random_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
+#include "lemo/native_planning/catalyst_type_coercion.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/analyzer_resolution_services.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/function_resolution.hpp"
+#include "lemo/catalyst/analysis/relation_resolution.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
 #include "../native_query_fixture.hpp"
 #include "../planning_fixture.hpp"
@@ -39,12 +39,12 @@
 #include <iostream>
 #include <tuple>
 namespace {
-using namespace cspark;
-namespace c = cspark::catalyst;
+using namespace lemo;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
 using LP = c::LogicalPlan::Ptr;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class Left, class Right> bool same_output(const c::PlanningBorrow<Left> &left, const c::PlanningBorrow<Right> &right) {
     const auto a = left->output(), b = right->output();
@@ -391,7 +391,7 @@ protected:
 private:
     mutable c::PlanningFields<StoredRules> fields_;
 };
-class ProofCalls final : public cspark::execution::PlanningHeapObject {
+class ProofCalls final : public lemo::execution::PlanningHeapObject {
     using GCArgs=std::tuple<int>;
     friend struct c::NodeFactory<ProofCalls>;
     static GCArgs prepare(c::PlanningOwnerAccess &) {return {0};}
@@ -542,10 +542,10 @@ void original_analyzer(d::DuckDB &,const NativePlanningConnection &owner) {
         }
     });
 }
-void union_compatibility_lifetime(cspark::execution::PlanningHeapHost &heap,d::DuckDB &database) {
+void union_compatibility_lifetime(lemo::execution::PlanningHeapHost &heap,d::DuckDB &database) {
     std::weak_ptr<d::Connection> weak_connection;
     using Compatibility=decltype(c::CheckAnalysisSettings::set_operation_types_compatible);
-    cspark::execution::PlanningRoot<typename Compatibility::State> retained;
+    lemo::execution::PlanningRoot<typename Compatibility::State> retained;
     const auto conf=c::NativeSQLConfLease::create();
     heap.invoke([&](c::PlanningOwnerAccess &access) {
         sql::internal::SQLConf::with_existing_conf(conf.get(),[&] {
@@ -571,7 +571,7 @@ void union_compatibility_lifetime(cspark::execution::PlanningHeapHost &heap,d::D
 
 } // namespace
 int main() {
-    try { d::DuckDB database(nullptr);cspark::execution::PlanningHeapHost heap;
+    try { d::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;
         heap.invoke([&](c::PlanningOwnerAccess &) {
             auto connection=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
             native_domain(*connection.get());window_profile(*connection.get());union_profile(*connection.get());

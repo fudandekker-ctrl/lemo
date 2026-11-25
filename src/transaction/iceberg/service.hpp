@@ -1,10 +1,10 @@
 #pragma once
-#include "cspark/catalog/metadata_client.hpp"
+#include "lemo/catalog/metadata_client.hpp"
 #include <filesystem>
 #include <memory>
 #include <functional>
-namespace cspark { class NetworkServer; }
-namespace cspark::metadata {
+namespace lemo { class NetworkServer; }
+namespace lemo::metadata {
 class Service {
   public:
     explicit Service(std::filesystem::path root, std::function<void(bool)> publication_observer = {});
@@ -15,4 +15,4 @@ class Service {
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace cspark::metadata
+} // namespace lemo::metadata

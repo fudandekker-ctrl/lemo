@@ -1,28 +1,28 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/optimizer/optimize_in.hpp"
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/optimize_in.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <limits>
 #include <iostream>
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr = c::Expression::Ptr;
 using Children = c::Expression::Children;
 using Plan = c::LogicalPlan::Ptr;
@@ -42,10 +42,10 @@ Plan project(Expr expression) {
 Expr result(const Plan &plan) {
     return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();
 }
-using Capture = std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>, c::LogicalPlan::Attributes>;
-Capture capture(const cspark::NativePlanningConnection &owner, c::LogicalPlan::Attributes attrs) { return {c::qualify_native(owner), std::move(attrs)}; }
-auto compiler_for(const Capture &value) { return cspark::CatalystExpressionCompiler(*std::get<0>(value).get().get(), c::AttributeSeq(std::get<1>(value))); }
-c::OptimizeIn::Bindings bindings(const cspark::NativePlanningConnection &owner, c::LogicalPlan::Attributes attrs) {
+using Capture = std::tuple<c::QualifiedNative<lemo::NativePlanningConnection>, c::LogicalPlan::Attributes>;
+Capture capture(const lemo::NativePlanningConnection &owner, c::LogicalPlan::Attributes attrs) { return {c::qualify_native(owner), std::move(attrs)}; }
+auto compiler_for(const Capture &value) { return lemo::CatalystExpressionCompiler(*std::get<0>(value).get().get(), c::AttributeSeq(std::get<1>(value))); }
+c::OptimizeIn::Bindings bindings(const lemo::NativePlanningConnection &owner, c::LogicalPlan::Attributes attrs) {
     auto access=c::CurrentAccess::get(); auto values=capture(owner,std::move(attrs)); c::OptimizeIn::Bindings result;
     result.equality=decltype(result.equality)::make(access,values,[](c::PlanningOwnerAccess &,const Capture &value,const Expr &left,const Expr &right)->c::PlanningBorrow<const c::EqualTo>{return planning_cast<const c::EqualTo>(compiler_for(value).bind_equality(planning_node<c::EqualTo>(left,right)));});
     result.in=decltype(result.in)::make(access,values,[](c::PlanningOwnerAccess &,const Capture &value,const c::PlanningBorrow<const c::In> &node)->c::PlanningBorrow<const c::In>{return compiler_for(value).bind_in(node);});
@@ -74,11 +74,11 @@ protected:
     }
 private:c::PlanningFields<Native,Evaluator,bool,bool,int32_t> fields_;
 };
-void branches(const cspark::NativePlanningConnection &owner) {
+void branches(const lemo::NativePlanningConnection &owner) {
     auto &connection=*owner.get();
     auto a = planning_node<c::AttributeReference>("a", d::LogicalType::INTEGER);
     auto b = planning_node<c::AttributeReference>("b", d::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({a,b}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({a,b}));
     const auto native = bindings(owner,{a,b});
     auto make = [&](Children list, bool legacy = false) { return compiler.bind_in(planning_node<c::In>(a, std::move(list), legacy)); };
     auto optimize = [&](Expr expression, int32_t threshold = 10) { return result(planning_node<c::OptimizeIn>(threshold, native)->apply(project(expression))); };
@@ -109,7 +109,7 @@ void branches(const cspark::NativePlanningConnection &owner) {
     auto constant_expression = planning_node<c::Coalesce>(Children{number(1),number(2)});
     auto foldable_list = make({number(1),constant_expression,constant_expression});
     check(constant_expression->foldable() && optimize(foldable_list,0) == foldable_list, "foldable non-Literal candidates are left for other rules");
-    auto error_function = cspark::bind_native_callable(connection,"main","error",c::AnnotatedType(d::LogicalType::VARCHAR));
+    auto error_function = lemo::bind_native_callable(connection,"main","error",c::AnnotatedType(d::LogicalType::VARCHAR));
     auto error = planning_node<c::ApplyFunctionExpression>(error_function,Children{literal(d::Value("optimize-in-error"))});
     auto error_cast = compiler.bind_cast(planning_node<c::Cast>(error,d::LogicalType::INTEGER));
     auto observable_list = make({number(1),error_cast,error_cast});
@@ -134,11 +134,11 @@ void branches(const cspark::NativePlanningConnection &owner) {
     check(text_set && text_set->hset().size() == 2 && compiler.evaluate_constant(text_set).GetValue<bool>(),
         "raw collation-distinct constants remain separate while native membership uses collation");
 }
-void empty_and_execution(const cspark::NativePlanningConnection &owner) {
+void empty_and_execution(const lemo::NativePlanningConnection &owner) {
     auto &connection=*owner.get();
     auto a = planning_node<c::AttributeReference>("a",d::LogicalType::INTEGER);
     auto b = planning_node<c::AttributeReference>("b",d::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({a,b}));
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({a,b}));
     const auto native = bindings(owner,{a,b});
     auto access=c::CurrentAccess::get();
     auto evaluator=c::ConstantEvaluator::make(access,capture(owner,{a,b}),[](c::PlanningOwnerAccess &,const Capture &value,const Expr &node){return compiler_for(value).evaluate_for_folding(node);});
@@ -190,7 +190,7 @@ void empty_and_execution(const cspark::NativePlanningConnection &owner) {
         next_round_set->hset().contains_literal(d::Value::INTEGER(3)) && initially_nonliteral->list()[0] == foldable_candidate,
         "fixed point revisits the new In after ConstantFolding makes a candidate Literal, without mutating the original tree");
 }
-class Visits final:public cspark::execution::PlanningHeapObject {
+class Visits final:public lemo::execution::PlanningHeapObject {
     struct GCArgs{};friend struct c::NodeFactory<Visits>;
     static GCArgs prepare(c::PlanningOwnerAccess &){return {};}
 public:
@@ -199,10 +199,10 @@ public:
     void Trace(cppgc::Visitor *visitor)const override{PlanningHeapObject::Trace(visitor);fields_.Trace(visitor);}
 private:mutable c::PlanningFields<std::vector<std::string>> fields_{std::tuple<std::vector<std::string>>{}};
 };
-void traversal_and_failures(const cspark::NativePlanningConnection &owner) {
+void traversal_and_failures(const lemo::NativePlanningConnection &owner) {
     auto &connection=*owner.get();
     auto a = planning_node<c::AttributeReference>("a",d::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({a}));
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({a}));
     auto native = bindings(owner,{a});
     auto observations=planning_node<Visits>(); auto &visits=observations->values();
     auto access=c::CurrentAccess::get();
@@ -254,7 +254,7 @@ void traversal_and_failures(const cspark::NativePlanningConnection &owner) {
 }
 }
 int main() {
-    try { cspark::test::initialize_planner_conf(); cspark::test::physical::owner_run([]{ d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database)); branches(owner); empty_and_execution(owner); traversal_and_failures(owner); });
+    try { lemo::test::initialize_planner_conf(); lemo::test::physical::owner_run([]{ d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database)); branches(owner); empty_and_execution(owner); traversal_and_failures(owner); });
         std::cout << "OptimizeIn source policy, native binding and execution passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

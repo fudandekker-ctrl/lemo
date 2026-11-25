@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/random_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/unresolved_seed.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/random_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/unresolved_seed.hpp"
+namespace lemo::catalyst {
 PlanningBorrow<const UnresolvedSeed> UnresolvedSeed::instance() {
     auto access = execution::CurrentAccess::get();
     return access.host_service<UnresolvedSeed>("instance", [](PlanningOwnerAccess &owner) { return NodeFactory<UnresolvedSeed>::make(owner); });
@@ -42,4 +42,4 @@ Expression::Ptr Randn::with_new_seed(int64_t seed) const {
     auto literal = NodeFactory<Literal>::make(access, duckdb::Value::BIGINT(seed));
     return NodeFactory<Randn>::make(access, literal, hide_seed());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

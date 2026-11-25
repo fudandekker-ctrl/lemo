@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_subquery_column_aliases.hpp"
-#include "cspark/catalyst/analysis/unresolved_subquery_column_aliases.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_subquery_column_aliases.hpp"
+#include "lemo/catalyst/analysis/unresolved_subquery_column_aliases.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr ResolveSubqueryColumnAliases::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null subquery column aliases plan");
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
@@ -37,4 +37,4 @@ LogicalPlan::Ptr ResolveSubqueryColumnAliases::apply(const Ptr &plan) const {
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(projected), aliases->child()); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

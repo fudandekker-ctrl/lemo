@@ -139,15 +139,15 @@ class Fixture:
 cases = [(None, 'session'), ('', 'session'), ('libhdfspp', 'session')]
 cases += [(None, mode) for mode in ['success','parallel','parallel-cancel','held-parallel','short-read',
                                    'changed-read','stat','open','read','worker-stat','worker-open','worker-read','held-read']]
-with tempfile.TemporaryDirectory(prefix='cspark-hdfs-native-') as temporary:
+with tempfile.TemporaryDirectory(prefix='lemo-hdfs-native-') as temporary:
     for selection, mode in cases:
         root=pathlib.Path(temporary)/(mode+'-'+str(selection));root.mkdir()
         fixture=Fixture(mode if mode=='held-parallel' else mode.removeprefix('worker-').removeprefix('held-'),root/'entered')
         try:
             try:
                 environment=dict(os.environ)
-                environment.pop('CSPARK_HDFS_READ_BACKEND', None)
-                if selection is not None:environment['CSPARK_HDFS_READ_BACKEND']=selection
+                environment.pop('LEMO_STORAGE_HDFS_READ_BACKEND', None)
+                if selection is not None:environment['LEMO_STORAGE_HDFS_READ_BACKEND']=selection
                 subprocess.run([sys.argv[1], '127.0.0.1:'+str(fixture.name.server_address[1]), mode, str(fixture.marker)],check=True,timeout=12,env=environment)
             except subprocess.SubprocessError:
                 print('Fixture',mode,'maximum_active',fixture.maximum_active,'reads',fixture.block_reads,'errors',fixture.errors,flush=True)

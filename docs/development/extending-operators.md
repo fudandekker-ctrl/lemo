@@ -13,7 +13,7 @@ PG Query → `frontend/pg/plan_adapter.c` / `frontend/pg_adapter.cpp` → owned 
 | owned 查询 | `plan/native_query.hpp`、`src/plan/native_values.cpp` | 查询作用域、字段身份、表达式、类型与有界编解码 |
 | PG 适配 | `src/frontend/pg/plan_adapter.c`、`src/frontend/pg_adapter.cpp` | 已绑定 PG 语义、权限、参数及缓存描述 |
 | 原生关系 | `src/native_planning/query.cpp` | 固定 DuckDB 查询构造及 Binder/Planner/Optimizer 行为 |
-| 分布式物理计划 | `src/native_planning/physical.cpp`、`physical_{aggregate,range,closed}.cpp`、`include/cspark/plan/physical_nodes.hpp` | 输入要求、输出保证、完整计算域和物理节点校验 |
+| 分布式物理计划 | `src/native_planning/physical.cpp`、`physical_{aggregate,range,closed}.cpp`、`include/lemo/plan/physical_nodes.hpp` | 输入要求、输出保证、完整计算域和物理节点校验 |
 | 分区与计算绑定 | `src/master/planning/physical_rdd.cpp`、`physical_stages.cpp` | 固定来源覆盖、依赖、Exchange 与物理端口 |
 | Region、编译与 Task 展开 | `src/master/planning/physical_regions.cpp`、`physical_fragment.cpp` | 编码前确定组合边界、核对原生返回合同、最终任务及追踪映射 |
 | 任务内执行 | `src/worker/fragment_execution.cpp`、`src/native_planning/task.cpp` | 固定输入绑定、原生执行及完整输出合同 |
@@ -26,7 +26,7 @@ PG Query → `frontend/pg/plan_adapter.c` / `frontend/pg_adapter.cpp` → owned 
 
 ## 登记普通标量函数
 
-公开名称与元数门禁见 `include/cspark/plan/native_scalar.hpp`，PG 适配与原生构造分别归 frontend 和 native_planning。参数类型由固定 Binder 与现有兼容校验确定。新增签名须核对 NULL、错误、权限和缓存语义，并覆盖实际片段执行；函数扩展通常不涉及调度、Shuffle 或恢复状态机。
+公开名称与元数门禁见 `include/lemo/plan/native_scalar.hpp`，PG 适配与原生构造分别归 frontend 和 native_planning。参数类型由固定 Binder 与现有兼容校验确定。新增签名须核对 NULL、错误、权限和缓存语义，并覆盖实际片段执行；函数扩展通常不涉及调度、Shuffle 或恢复状态机。
 
 ## 扩展时必须检查的边界
 

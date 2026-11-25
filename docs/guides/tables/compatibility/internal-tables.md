@@ -67,7 +67,7 @@ INSERT INTO business.orders SELECT user_id, amount FROM business.input;
 PREPARE load_filtered(bigint) AS
     INSERT INTO business.orders SELECT user_id, amount FROM business.input WHERE user_id > $1;
 EXECUTE load_filtered(100);
-SHOW cspark.last_write_operation;
+SHOW lemo.session_last_write_operation;
 ```
 
 PG INSERT 目前只支持按目标列顺序提供所有列的 SELECT 输入，类型必须精确匹配；已有单表或双来源单键 inner Join、过滤及支持的聚合可作为输入，也可以读取目标自身的固定快照。非事务文件与受支持的外部来源可以作为输入，但目标必须是注册的内部表。数据格式仍只支持本地无分区 Parquet。
@@ -78,7 +78,7 @@ Parse/Bind/Describe 和普通 EXPLAIN 不提交写入，EXPLAIN ANALYZE INSERT �
 
 ## 写入中断和结果确认
 
-`SHOW cspark.last_write_operation` 返回当前 backend 最近一次发起的内部写入 ID；它在 PG 语句报错后保留。提交/结果响应丢失按同一身份重试，不能再次运行 SQL 并假设是同一笔操作。
+`SHOW lemo.session_last_write_operation` 返回当前 backend 最近一次发起的内部写入 ID；它在 PG 语句报错后保留。提交/结果响应丢失按同一身份重试，不能再次运行 SQL 并假设是同一笔操作。
 
 写入中断、断线或未能确认结果时保守报告 SQLSTATE 08007（结果未知），错误包含可用的操作 ID；并发版本冲突为 40001。取消在 master 进入 publication 之前可以阻止提交；进入该阶段后，取消/租约/正常停机不声称回滚，先完成原操作确认。后台 PG backend SIGKILL 也不能撤销已生效的内部提交。
 

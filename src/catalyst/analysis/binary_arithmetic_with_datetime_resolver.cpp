@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/binary_arithmetic_with_datetime_resolver.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/expressions/datetime_expressions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/binary_arithmetic_with_datetime_resolver.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+namespace lemo::catalyst {
 Expression::Ptr BinaryArithmeticWithDatetimeResolver::resolve(const Expression::Ptr &expression) {
     const auto arithmetic = CurrentAccess::get().cast<const BinaryArithmetic>(expression);
     if (!arithmetic || !arithmetic->children_resolved())
@@ -46,4 +46,4 @@ Expression::Ptr BinaryArithmeticWithDatetimeResolver::resolve(const Expression::
     }
     return expression;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

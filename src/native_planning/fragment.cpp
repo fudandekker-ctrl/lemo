@@ -1,27 +1,28 @@
-#include "cspark/native_planning/row_domain_binding.hpp"
+#include "lemo/native_planning/row_domain_binding.hpp"
 #include "row_domains.hpp"
 #include "builtin_identity.hpp"
-#include "cspark/common/startup_trace.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include <duckdb/storage/statistics/numeric_stats.hpp>
 #include <duckdb/storage/statistics/base_statistics.hpp>
 #include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/operator/logical_column_data_get.hpp>
 #include <duckdb/planner/logical_operator_deep_copy.hpp>
+#include <limits>
 #include <duckdb/planner/operator/logical_delim_get.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
-#include "cspark/native_planning/fragment.hpp"
-#include "cspark/native_planning/offset.hpp"
-#include "cspark/native_planning/rank.hpp"
+#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/offset.hpp"
+#include "lemo/native_planning/rank.hpp"
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include "window_limit.hpp"
-#include "cspark/native_planning/distribution.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/native_planning/range.hpp"
+#include "lemo/native_planning/distribution.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/native_planning/range.hpp"
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/operator/logical_limit.hpp>
-#include "cspark/plan/native_aggregate.hpp"
+#include "lemo/plan/native_aggregate.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
@@ -66,7 +67,7 @@
 #include <stdexcept>
 #include <functional>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d = duckdb;
 constexpr size_t max_payload = 8 * 1024 * 1024;
@@ -108,7 +109,7 @@ struct SourceState : d::ClientContextState {
     std::map<uint32_t,NativeInputFactory> readers;
 };
 const NativeFragmentSource &registered_source(d::ClientContext &context, uint32_t port) {
-    auto state = context.registered_state->Get<SourceState>("cspark_native_sources_v1");
+    auto state = context.registered_state->Get<SourceState>("lemo_native_sources_v1");
     require(state && state->sources.count(port), "native source not registered on this connection");
     return state->sources.at(port);
 }
@@ -141,7 +142,7 @@ struct InputGlobal : d::GlobalTableFunctionState {
 };
 struct InputLocal : d::LocalTableFunctionState { d::unique_ptr<d::LocalTableFunctionState> native; };
 d::unique_ptr<d::GlobalTableFunctionState> init_input(d::ClientContext &context,d::TableFunctionInitInput &input) {
-    auto state=context.registered_state->Get<SourceState>("cspark_native_sources_v1");
+    auto state=context.registered_state->Get<SourceState>("lemo_native_sources_v1");
     const auto &binding=input.bind_data->Cast<SourceData>();
     require(state && state->readers.count(binding.source.port),"native fragment source must be replaced before execution");
     auto result=d::make_uniq<InputGlobal>();result->scan=state->readers.at(binding.source.port)(context,binding.slice);
@@ -160,7 +161,7 @@ void execute_source(d::ClientContext &context, d::TableFunctionInput &input, d::
     context.InterruptCheck();
 }
 d::unique_ptr<d::NodeStatistics> source_cardinality(d::ClientContext &context, const d::FunctionData *data) {
-    auto state = context.registered_state->Get<SourceState>("cspark_native_sources_v1");
+    auto state = context.registered_state->Get<SourceState>("lemo_native_sources_v1");
     if (state && data) {
         const auto port = data->Cast<SourceData>().source.port;
         const auto found = state->estimated_rows.find(port);
@@ -171,7 +172,7 @@ d::unique_ptr<d::NodeStatistics> source_cardinality(d::ClientContext &context, c
 }
 d::unique_ptr<d::BaseStatistics> source_statistics(d::ClientContext &context, const d::FunctionData *data,
         d::column_t column) {
-    const auto state = context.registered_state->Get<SourceState>("cspark_native_sources_v1");
+    const auto state = context.registered_state->Get<SourceState>("lemo_native_sources_v1");
     if (!state || !data) return nullptr;
     const auto port = data->Cast<SourceData>().source.port;
     const auto source = state->ranges.find(port);
@@ -452,9 +453,20 @@ void validate_fragment(d::LogicalOperator &op, size_t depth = 0, std::vector<d::
             };
             const auto start_unit=unit(window.WindowStart()),end_unit=unit(window.WindowEnd());
             require(!start_unit || !end_unit || start_unit==end_unit,"native window frame unit mismatch");
+            bool consumes_frame = true;
+            if (window.WindowFunction() && window.WindowFunction()->HasBoundsCallback()) {
+                d::WindowBoundsSet bounds;
+                window.WindowFunction()->GetBounds(bounds, window);
+                consumes_frame = bounds.count(d::FRAME_BEGIN) || bounds.count(d::FRAME_END);
+            }
             const auto offset=[&](B boundary,const d::unique_ptr<d::Expression> &value,bool start) {
                 if(boundary==B::EXPR_PRECEDING_RANGE || boundary==B::EXPR_FOLLOWING_RANGE) {
-                    validate_range_boundary(window,start);return;
+                    require(window.OrderBy().size()==1 && value,"native RANGE boundary order/endpoint");
+                    // Match the native executor's bounds demand. An unused frame
+                    // can retain differently typed arithmetic after optimization;
+                    // only consumers of frame bounds need the RANGE proof.
+                    if (consumes_frame) validate_range_boundary(window,start);
+                    return;
                 }
                 const bool bounded=boundary==B::EXPR_PRECEDING_ROWS || boundary==B::EXPR_FOLLOWING_ROWS ||
                     boundary==B::EXPR_PRECEDING_GROUPS || boundary==B::EXPR_FOLLOWING_GROUPS;
@@ -552,7 +564,7 @@ void rebind_owned_sources(d::Connection &connection, d::unique_ptr<d::LogicalOpe
 }
 } // namespace
 
-std::string native_source_function(uint32_t port) { return "cspark_fragment_input_" + std::to_string(port); }
+std::string native_source_function(uint32_t port) { return "lemo_fragment_input_" + std::to_string(port); }
 
 std::vector<NativeFragmentSource> native_fragment_sources(d::LogicalOperator &root) {
     // Source enumeration does not grant an execution capability. Sampled
@@ -613,7 +625,7 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
             d::QualifiedName("system", "main", d::Identifier(native_source_function(source.port))));
         require(entry.functions.GetFunctionByArguments(*connection.context, {})->bind == bind_source,
             "native source function registration conflict");
-        auto state = connection.context->registered_state->GetOrCreate<SourceState>("cspark_native_sources_v1");
+        auto state = connection.context->registered_state->GetOrCreate<SourceState>("lemo_native_sources_v1");
         const auto found = state->sources.find(source.port);
         if (found != state->sources.end()) check_source(source, found->second);
         const auto previous_rows = state->estimated_rows.find(source.port);
@@ -629,16 +641,16 @@ void register_native_fragment_source(d::Connection &connection, const NativeFrag
 }
 
 void inherit_native_fragment_inputs(d::Connection &from,d::Connection &to) {
-    auto prior=from.context->registered_state->Get<SourceState>("cspark_native_sources_v1");
+    auto prior=from.context->registered_state->Get<SourceState>("lemo_native_sources_v1");
     if(!prior)return;
     for(const auto &entry:prior->sources)if(entry.first>=1024)register_native_fragment_source(to,entry.second);
-    auto state=to.context->registered_state->GetOrCreate<SourceState>("cspark_native_sources_v1");
+    auto state=to.context->registered_state->GetOrCreate<SourceState>("lemo_native_sources_v1");
     for(const auto &entry:prior->readers)state->readers.emplace(entry.first,entry.second);
 }
 void register_native_fragment_input(d::Connection &connection,const NativeFragmentSource &source,
         NativeInputFactory factory) {
     register_native_fragment_source(connection,source);
-    auto state=connection.context->registered_state->Get<SourceState>("cspark_native_sources_v1");
+    auto state=connection.context->registered_state->Get<SourceState>("lemo_native_sources_v1");
     require(state->readers.emplace(source.port,std::move(factory)).second,"duplicate native input reader");
 }
 namespace {
@@ -691,8 +703,47 @@ NativeFragmentLayout native_fragment_layout(d::Connection &connection,const std:
 
 NativeLogicalPlan copy_native_logical_plan(d::Binder &binder, NativeLogicalPlan &source) {
     NativeLogicalPlan result;
+    // An unused aggregate index can legally overlap an imported child's active
+    // index. The pinned deep copier maps all three aggregate indices, including
+    // unused ones, and would overwrite that child's replacement. Give only
+    // conflicting unused slots fresh identities in a private copy first.
+    std::set<d::TableIndex> active;
+    d::idx_t next_index=0;
+    const auto remember=[&](d::TableIndex index) {
+        if(!index.IsValid())return;
+        require(index.index<std::numeric_limits<d::idx_t>::max()-1,"native copy table index exhausted");
+        next_index=std::max(next_index,index.index+1);
+    };
+    const auto collect=[&](const auto &self,d::LogicalOperator &op)->void {
+        for(const auto index:op.GetTableIndex())remember(index);
+        for(const auto &binding:op.GetColumnBindings()) {remember(binding.table_index);active.insert(binding.table_index);}
+        for(auto &child:op.children)self(self,*child);
+    };collect(collect,*source.root);
+    const auto unused=[&](d::LogicalOperator &op,const auto &visit) {
+        if(op.type!=d::LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY)return;
+        auto &aggregate=op.Cast<d::LogicalAggregate>();
+        if(aggregate.groups.empty())visit(aggregate.group_index);
+        if(aggregate.expressions.empty())visit(aggregate.aggregate_index);
+        if(aggregate.grouping_functions.empty())visit(aggregate.groupings_index);
+    };
+    bool conflict=false;
+    const auto detect=[&](const auto &self,d::LogicalOperator &op)->void {
+        unused(op,[&](d::TableIndex &index){conflict|=index.IsValid() && active.count(index);});
+        for(auto &child:op.children)self(self,*child);
+    };detect(detect,*source.root);
+    d::unique_ptr<d::LogicalOperator> normalized;
+    if(conflict) {
+        normalized=source.root->Copy(binder.context);
+        const auto normalize=[&](const auto &self,d::LogicalOperator &op)->void {
+            unused(op,[&](d::TableIndex &index){if(index.IsValid() && active.count(index)) {
+                require(next_index<std::numeric_limits<d::idx_t>::max(),"native copy table index exhausted");
+                index=d::TableIndex(next_index++);
+            }});
+            for(auto &child:op.children)self(self,*child);
+        };normalize(normalize,*normalized);
+    }
     d::LogicalOperatorDeepCopy copy(binder, nullptr);
-    result.root = copy.DeepCopy(source.root);
+    result.root = copy.DeepCopy(conflict?normalized:source.root);
     result.names = source.names; result.types = source.types;
     if (source.shared_references.empty()) return result;
     // DeepCopy remaps relation indexes and may restore projection maps with
@@ -2383,4 +2434,4 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
     });
     return root;
 }
-} // namespace cspark
+} // namespace lemo

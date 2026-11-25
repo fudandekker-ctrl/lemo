@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/joins/broadcast_hash_join_exec.hpp"
-#include "cspark/catalyst/expressions/bound_attribute.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/catalyst/expressions/bound_attribute.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
 #include <unordered_map>
 #include <algorithm>
-namespace cspark::execution::joins {
+namespace lemo::execution::joins {
 namespace c = catalyst;
 namespace {
 // The deferred rewrite owns the original hash index, with real traced keys and
@@ -185,4 +185,4 @@ SparkPlan::JsonFields BroadcastHashJoinExec::json_fields() const {
 PlanningRDD::Ptr BroadcastHashJoinExec::do_execute() const {
     throw std::logic_error("BroadcastHashJoinExec requires the complete DuckDB Task join backend");
 }
-} // namespace cspark::execution::joins
+} // namespace lemo::execution::joins

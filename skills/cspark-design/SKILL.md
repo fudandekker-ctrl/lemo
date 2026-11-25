@@ -1,9 +1,9 @@
 ---
 name: cspark-design
-description: Use when forming or reviewing cspark feature designs, mechanism fixes, architecture tradeoffs or implementation plans. Ground decisions in the existing call chain and pinned upstream mechanisms, then define a minimal complete scope and evidence plan. Design discussion alone does not authorize implementation.
+description: Use when forming or reviewing lemo feature designs, mechanism fixes, architecture tradeoffs or implementation plans. Ground decisions in the existing call chain and pinned upstream mechanisms, then define a minimal complete scope and evidence plan. Design discussion alone does not authorize implementation.
 ---
 
-# cspark 设计决策
+# lemo 设计决策
 
 先读当前 checkout 的 [AGENTS.md](../../AGENTS.md)、[总体设计](../../docs/design/README.md)、相关详细合同及[模块归属](../../docs/reference/modules.md)。用[文档索引](../../docs/README.md)定位 owner，不复制架构或能力清单。历史决策帮助找理由与反例，不证明当前实现，也不授权新工作。
 

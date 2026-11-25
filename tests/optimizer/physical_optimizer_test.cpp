@@ -1,9 +1,9 @@
-#include "cspark/optimizer/physical.hpp"
-#include "cspark/optimizer/runtime_filter.hpp"
+#include "lemo/optimizer/physical.hpp"
+#include "lemo/optimizer/runtime_filter.hpp"
 #include <functional>
 #include <iostream>
 
-namespace p = cspark::physical;
+namespace p = lemo::physical;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -241,10 +241,10 @@ void runtime_filter_selection_contract() {
 }
 void join_order_selection_contract() {
     const p::JoinOrderStatistics statistics{{true,10,20,5,2,3,4},{false,5,4,2,4,2,6}};
-    const auto shuffled = p::estimate_join_order_cost(statistics, 3, cspark::JoinStrategy::Shuffle);
+    const auto shuffled = p::estimate_join_order_cost(statistics, 3, lemo::JoinStrategy::Shuffle);
     check(shuffled.pairs == 50 && shuffled.shuffle_values == 136 && shuffled.keyed == 1 && shuffled.unkeyed == 1,
         "Join-order cost changed row-pair or projected-value units");
-    const auto broadcast = p::estimate_join_order_cost(statistics, 3, cspark::JoinStrategy::BroadcastRight);
+    const auto broadcast = p::estimate_join_order_cost(statistics, 3, lemo::JoinStrategy::BroadcastRight);
     check(broadcast.pairs == 50 && broadcast.shuffle_values == 236,
         "Join-order cost changed the explicit right replication multiplier");
     check(!p::join_order_candidate_improves(shuffled, shuffled) &&
@@ -252,7 +252,7 @@ void join_order_selection_contract() {
         !p::join_order_candidate_improves(shuffled, broadcast),
         "Join-order comparison changed strict improvement or tie retention");
 
-    using namespace cspark;
+    using namespace lemo;
     const Schema schema{{1,"k",{TypeKind::BigInt},true}};
     const auto predicate = [&](const std::string &op, uint32_t left, uint32_t right) -> Expression {
         return std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Compare,

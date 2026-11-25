@@ -5,10 +5,10 @@
  * JobEnd is not a migrated payload: numbered other_event values exercise the
  * same queue transitions without claiming JobEnd support.
  */
-#include "cspark/rdd/live_listener_bus.hpp"
-#include "cspark/rdd/rdd_base.hpp"
-#include "cspark/rdd/resource_profile_manager.hpp"
-#include "cspark/rdd/thread_interruption.hpp"
+#include "lemo/rdd/live_listener_bus.hpp"
+#include "lemo/rdd/rdd_base.hpp"
+#include "lemo/rdd/resource_profile_manager.hpp"
+#include "lemo/rdd/thread_interruption.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -18,9 +18,9 @@
 
 namespace {
 using namespace std::chrono_literals;
-using namespace cspark::scheduler;
-using cspark::SparkConf;
-namespace metrics = cspark::metrics;
+using namespace lemo::scheduler;
+using lemo::SparkConf;
+namespace metrics = lemo::metrics;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -54,7 +54,7 @@ struct Listener : SparkListener {
     }
 };
 struct DerivedListener final : Listener {};
-struct Context : cspark::SparkContext {
+struct Context : lemo::SparkContext {
     std::atomic<int> stop_requests{0};
     std::atomic<bool> marker_at_request{false};
     int32_t new_rdd_id() override { throw std::logic_error("not an RDD execution fixture"); }
@@ -236,7 +236,7 @@ void stop_drain_and_native_keepalive() {
         f.start();
         post(f.bus);
         check(gate->await_entered(), "stop fixture reaches an in-flight callback");
-        rejects<cspark::util::TimeoutException>([&] { f.bus->wait_until_empty(10); });
+        rejects<lemo::util::TimeoutException>([&] { f.bus->wait_until_empty(10); });
         StopTask stopping(f.bus, gate);
         check(eventually([&] { return stopping.state->entered.load(); }), "stopper entered");
         const bool returned = eventually([&] { return stopping.state->done.load(); }, 100ms);
@@ -303,8 +303,8 @@ void bounded_fifo_and_buffer_flush() {
 }
 
 void interrupt(bool throw_interrupt) {
-    if (throw_interrupt) throw cspark::util::EventLoopInterrupted();
-    cspark::util::ThreadInterruption::interrupt_current_thread();
+    if (throw_interrupt) throw lemo::util::EventLoopInterrupted();
+    lemo::util::ThreadInterruption::interrupt_current_thread();
 }
 void interrupts_remove_across_queues() {
     for (bool throwing : {true, false}) {
@@ -479,26 +479,26 @@ void listener_created_child_restores_inherited_marker() {
 
 struct ProfileListener : SparkListener {
     std::mutex mutex;
-    cspark::resource::ResourceProfile::Ptr received;
+    lemo::resource::ResourceProfile::Ptr received;
     void on_resource_profile_added(const SparkListenerResourceProfileAdded &event) override {
         std::lock_guard<std::mutex> lock(mutex);
         received = event.resource_profile;
     }
-    cspark::resource::ResourceProfile::Ptr profile() {
+    lemo::resource::ResourceProfile::Ptr profile() {
         std::lock_guard<std::mutex> lock(mutex);
         return received;
     }
 };
 void actual_resource_profile_producer() {
-    using Profile = cspark::resource::ResourceProfile;
+    using Profile = lemo::resource::ResourceProfile;
     Profile::clear_default_profile();
     struct Clear { ~Clear() { Profile::clear_default_profile(); } } clear;
     Fixture f;
     f.conf->set_master("yarn").set("spark.executor.memory", "1g")
         .set("spark.executor.cores", "4").set("spark.dynamicAllocation.enabled", "false");
-    const cspark::internal::config::SystemProvider properties(
+    const lemo::internal::config::SystemProvider properties(
         [](const std::string &) { return std::optional<std::string>{}; });
-    cspark::resource::ResourceProfileManager manager(f.conf, f.bus, properties);
+    lemo::resource::ResourceProfileManager manager(f.conf, f.bus, properties);
     auto expected = manager.default_resource_profile();
     auto buffer = f.bus->queued_events();
     check(buffer && buffer->size() == 1 && f.bus->metrics()->num_events_posted->get_count() == 1,
@@ -516,7 +516,7 @@ void actual_resource_profile_producer() {
 }
 int main() {
     try {
-        auto root = cspark::util::ThreadContext::bind_root();
+        auto root = lemo::util::ThreadContext::bind_root();
         basic_buffer_and_lifecycle();
         named_queues_and_exact_classes();
         stop_drain_and_native_keepalive();

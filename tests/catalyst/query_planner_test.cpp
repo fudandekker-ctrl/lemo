@@ -1,20 +1,20 @@
-#include "cspark/catalyst/planning/query_planner.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/planning/query_planner.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 #include <atomic>
 #include <limits>
-namespace cspark::test { struct PlannerCounter { std::shared_ptr<int> value; }; }
-namespace cspark::catalyst {
-template<> struct NativeQualification<cspark::test::PlannerCounter> {
+namespace lemo::test { struct PlannerCounter { std::shared_ptr<int> value; }; }
+namespace lemo::catalyst {
+template<> struct NativeQualification<lemo::test::PlannerCounter> {
     // This test-only fact is produced by the fixture's primitive counters;
     // preserve the same observed counter while consuming the prepared value.
-    static cspark::test::PlannerCounter prepare(cspark::test::PlannerCounter value) { return value; }
-    static void validate(const cspark::test::PlannerCounter &) {} // Exact primitive-only test fact.
+    static lemo::test::PlannerCounter prepare(lemo::test::PlannerCounter value) { return value; }
+    static void validate(const lemo::test::PlannerCounter &) {} // Exact primitive-only test fact.
 };
 }
 namespace {
-namespace c=cspark::catalyst;using Logical=c::LogicalPlan::Ptr;
+namespace c=lemo::catalyst;using Logical=c::LogicalPlan::Ptr;
 using c::PlanningOwnerAccess;using c::CurrentAccess;using c::PlanningBorrow;
 void check(bool value,const char *message) {if (!value) throw std::runtime_error(message);}
 template<class F>void rejects(F action,const std::string &text) {try {action();}catch (const std::exception &e) {if (std::string(e.what()).find(text)!=std::string::npos) return;throw;}throw std::runtime_error("expected: "+text);}
@@ -24,13 +24,13 @@ template<class T,class... Args> auto make_node(Args &&...args) {
 class Physical final : public c::TreeNode<Physical> {
     friend struct c::NodeFactory<Physical>;
     using Members=std::vector<cppgc::Member<const Physical>>;
-    using Counter=c::QualifiedNative<cspark::test::PlannerCounter>;
+    using Counter=c::QualifiedNative<lemo::test::PlannerCounter>;
     using Values=std::tuple<std::string,Members,cppgc::Member<const c::LogicalPlan>,Counter>;
     struct GCArgs {PreparedOrigin origin;Values fields;};
     struct Prepared {GCArgs args;};
     static Prepared prepare(PlanningOwnerAccess &access,std::string label,Children children={},Logical logical={},std::shared_ptr<int> copies={}) {
         auto origin=capture_origin();Members stored;for(const auto &child:children)stored.push_back(access.member(child));
-        return {{std::move(origin),{std::move(label),std::move(stored),access.member(logical),c::qualify_native(cspark::test::PlannerCounter{std::move(copies)})}}};
+        return {{std::move(origin),{std::move(label),std::move(stored),access.member(logical),c::qualify_native(lemo::test::PlannerCounter{std::move(copies)})}}};
     }
 public:
     Physical(PlanningOwnerAccess &access,GCArgs &&args) noexcept : TreeNode(access,std::move(args.origin)),fields_(std::move(args.fields)) {}
@@ -109,7 +109,7 @@ public:
     using Pruner=c::PlanningClosure<Plans(Plans)>;
     using Fields=c::PlanningFields<std::vector<cppgc::Member<const c::GenericStrategy<Physical>>>,
         std::optional<typename c::FieldCodec<Collector>::Stored>,std::optional<typename c::FieldCodec<Pruner>::Stored>,
-        c::QualifiedNative<cspark::test::PlannerCounter>>;
+        c::QualifiedNative<lemo::test::PlannerCounter>>;
     Planner(PlanningOwnerAccess &access,Fields &&fields) noexcept : QueryPlanner(access),fields_(std::move(fields)) {}
     ~Planner() noexcept override {const auto &deaths=fields_.get<3>().get().value;if(deaths)++*deaths;}
     mutable int strategy_lists=0,collections=0,prunes=0,plan_calls=0;
@@ -148,7 +148,7 @@ auto make_planner(std::shared_ptr<int> deaths={}) {
     auto access=CurrentAccess::get();Planner::Fields fields(std::make_tuple(
         std::vector<cppgc::Member<const c::GenericStrategy<Physical>>>{},
         std::optional<typename c::FieldCodec<Planner::Collector>::Stored>{},std::optional<typename c::FieldCodec<Planner::Pruner>::Stored>{},
-        c::qualify_native(cspark::test::PlannerCounter{std::move(deaths)})));
+        c::qualify_native(lemo::test::PlannerCounter{std::move(deaths)})));
     return access.make_local<Planner>(std::move(fields));
 }
 void iterators() {
@@ -213,7 +213,7 @@ void placeholder_consumption() {
     rejects([&] {unplannable->plan(root);},"No plan for");
 }
 void planner_lifetime() {
-    cspark::execution::PlanningHeapHost host;
+    lemo::execution::PlanningHeapHost host;
     auto deaths=std::make_shared<int>(0);
     auto root=host.export_root([&](PlanningOwnerAccess &) {
         auto planner=make_planner(deaths);planner->configure({values_strategy({leaf("one"),leaf("two")})});
@@ -240,7 +240,7 @@ void planner_lifetime() {
 }
 }
 int main() {try {
-    iterators();cspark::execution::PlanningHeapHost host;
+    iterators();lemo::execution::PlanningHeapHost host;
     host.invoke([](PlanningOwnerAccess &){Observations scope;candidate_order_and_pruning();placeholder_consumption();});
     host.close();planner_lifetime();std::cout<<"GenericStrategy/QueryPlanner iterator and placeholder contracts passed\n";return 0;
 } catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

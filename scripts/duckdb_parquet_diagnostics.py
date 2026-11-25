@@ -57,7 +57,7 @@ def build(root, library, jobs):
         raise RuntimeError('Diagnostic source archive checksum mismatch')
     recipe = identity()
     source = root / 'diagnostic-source'
-    marker = source / '.cspark-parquet-patch'
+    marker = source / '.lemo-parquet-patch'
     if not marker.exists():
         if source.exists():
             raise RuntimeError('Incomplete diagnostic source retained; choose a fresh destination')
@@ -74,7 +74,7 @@ def build(root, library, jobs):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(bundle.extractfile(member).read())
         apply_base_patches(ROOT, source, 'duckdb')
-        httpfs = source / '.cspark-httpfs'
+        httpfs = source / '.lemo-httpfs'
         extract(httpfs_archive(root), httpfs, 'duckdb-httpfs-' + HTTPFS_COMMIT + '/')
         apply_base_patches(ROOT, httpfs, 'httpfs')
         subprocess.run(['patch', '-p1', '--batch', '--forward', '-i', str(PATCH)], cwd=source, check=True)
@@ -93,7 +93,7 @@ def build(root, library, jobs):
     config = root / 'diagnostic-extensions.cmake'
     config.write_text('duckdb_extension_load(core_functions)\nduckdb_extension_load(json)\n'
                       'duckdb_extension_load(parquet)\n'
-                      'duckdb_extension_load(httpfs SOURCE_DIR "' + str((source / '.cspark-httpfs').resolve()) + '")\n'
+                      'duckdb_extension_load(httpfs SOURCE_DIR "' + str((source / '.lemo-httpfs').resolve()) + '")\n'
                       'duckdb_extension_statically_link(core_functions json parquet httpfs)\n')
     environment = dict(os.environ, CCACHE_BASEDIR=str(root))
     command = ['cmake', '-S', str(source), '-B', str(build_dir), '-G', 'Ninja',

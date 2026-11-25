@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/stats_estimation/value_interval.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/value_interval.hpp"
 #include <cmath>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 // Scala Double.compareTo differs from raw <= for NaN and signed zero.
 int compare_double(double left, double right) {
@@ -64,4 +64,4 @@ ValueInterval::Bounds ValueInterval::intersect(const ValueInterval &left, const 
     }
     throw std::invalid_argument("ValueInterval pair is unsupported for intersect");
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

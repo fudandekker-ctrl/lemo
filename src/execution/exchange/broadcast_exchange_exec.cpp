@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/exchange/broadcast_exchange_exec.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include <typeinfo>
-namespace cspark::execution::exchange {
+namespace lemo::execution::exchange {
 BroadcastExchangeExec::Prepared BroadcastExchangeExec::prepare(PlanningOwnerAccess &access,
         catalyst::BroadcastMode::Ptr mode, Ptr child) {
     if (!mode) throw std::invalid_argument("BroadcastExchange requires a BroadcastMode");
@@ -67,4 +67,4 @@ PlanningRDD::Ptr BroadcastExchangeExec::do_execute() const {
 std::any BroadcastExchangeExec::do_execute_broadcast() const {
     throw std::logic_error("BroadcastExchange requires the Stage/Task broadcast backend");
 }
-} // namespace cspark::execution::exchange
+} // namespace lemo::execution::exchange

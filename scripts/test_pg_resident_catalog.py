@@ -59,8 +59,8 @@ class Proxy:
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('binary',type=Path);p.add_argument('deps',type=Path);p.add_argument('module',type=Path);p.add_argument('extensions',type=Path)
-    args=p.parse_args();assert os.environ.get('CSPARK_PRIVATE_PG_DEBUG')!='1';binary=args.binary.resolve();install=args.deps.resolve()/'install'
-    root=Path(tempfile.mkdtemp(prefix='pg-resident-catalog-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='cspark-pg-catalog-'))
+    args=p.parse_args();assert os.environ.get('LEMO_PRIVATE_PG_DEBUG')!='1';binary=args.binary.resolve();install=args.deps.resolve()/'install'
+    root=Path(tempfile.mkdtemp(prefix='pg-resident-catalog-',dir=ROOT/'runs'));frontend=root/'frontend';sockets=Path(tempfile.mkdtemp(prefix='lemo-pg-catalog-'))
     processes=[];logs=[];clients=[];proxy=None;started=False
     print('artifacts='+str(root),flush=True)
     def run(argv):
@@ -86,11 +86,11 @@ def main():
         def commit(request,revision,uri):
             kinds={'long':0,'int':5,'string':3};fields=table.schema().fields
             schema=str(len(fields))+'\n'+''.join(f'{f.field_id} {quote(f.name)} {kinds[str(f.field_type)]} 0 0 {int(not f.required)}\n' for f in fields)
-            response=rpc(catalog,6,'CSPARK_CATALOG 1 commit\n'+quote(request)+' '+quote(str(table.metadata.table_uuid))+' "sales.orders" '+str(revision)+' '+quote(uri)+'\n'+schema)
-            assert response.startswith('CSPARK_CATALOG 1 ok'),response
+            response=rpc(catalog,6,'LEMO_CATALOG 1 commit\n'+quote(request)+' '+quote(str(table.metadata.table_uuid))+' "sales.orders" '+str(revision)+' '+quote(uri)+'\n'+schema)
+            assert response.startswith('LEMO_CATALOG 1 ok'),response
         commit('initial',0,first_uri)
-        master=start([binary,'coordinator-serve','127.0.0.1:0',root/'master','--catalog',catalog,'--catalog-table','lake=sales.orders','--extensions',args.extensions.resolve(),'--frontend-role',getpass.getuser(),'--consumer-lease-ms','2500'],'coordinator')
-        start([binary,'join-worker',master,'127.0.0.1:0',root/'worker'],'worker');proxy=Proxy(master)
+        master=start([binary,'master','127.0.0.1:0',root/'master','--catalog',catalog,'--catalog-table','lake=sales.orders','--extensions',args.extensions.resolve(),'--frontend-role',getpass.getuser(),'--consumer-lease-ms','2500'],'coordinator')
+        start([binary,'worker',master,'127.0.0.1:0',root/'worker'],'worker');proxy=Proxy(master)
         password=root/'password';password.write_text('catalog-test-password\n');password.chmod(0o600)
         run([sys.executable,ROOT/'scripts/pg_frontend.py','init',frontend,'--deps',args.deps,'--module',args.module,'--master',proxy.endpoint,'--socket-dir',sockets,'--port','55439','--listen','','--password-file',password,'--auth-local','trust'])
         run([sys.executable,ROOT/'scripts/pg_frontend.py','start',frontend]);started=True
@@ -100,11 +100,11 @@ def main():
             rows,errors,_,_=client.query(sql);assert not errors,(sql,errors,(frontend/'postgres.log').read_text());return rows
         def empty_registry(timeout=6):
             deadline=time.monotonic()+timeout
-            while 'CSPARK_QUERIES 1 0' not in rpc(master,6,'CSPARK_CLUSTER 1 diagnostics'):
+            while 'CSPARK_QUERIES 1 0' not in rpc(master,6,'LEMO_CLUSTER 1 diagnostics'):
                 assert time.monotonic()<deadline;time.sleep(.02)
-        query('SET cspark.batch_rows=1; SET cspark.batch_bytes=512')
+        query('SET lemo.query_result_batch_rows=1; SET lemo.query_result_batch_bytes=512')
         assert Counter(map(tuple,query('SELECT amount,key,label FROM business.lake')))==Counter([('10','1','你好'),('20','2','two'),(None,None,'null')])
-        wire=query("SELECT pg_catalog.cspark_compile('SELECT SUM(amount) AS total FROM business.lake')")[0][0]
+        wire=query("SELECT pg_catalog.lemo_compile('SELECT SUM(amount) AS total FROM business.lake')")[0][0]
         composition=shlex.split(wire)[2]
         assert wire.startswith('CSPARK_NATIVE_QUERY ') and composition.startswith('CSPARK_NATIVE_COMPOSITION '),wire
         assert 'field 2 "amount"' in composition and 'field 3 "key"' in composition and 'field 4 "label"' in composition and first_uri in composition
@@ -165,9 +165,9 @@ def main():
         _,errors,_,_=client.query('SELECT title FROM business.lake');assert errors and errors[0]['C']=='22021',errors;empty_registry()
         assert query('SELECT SUM(amount) AS total FROM business.lake')==[['8']]
         table.overwrite(pa.Table.from_pylist([{'amount':9,'key':9,'title':'x'*600}],schema=renamed));commit('wide-value',4,table.metadata_location)
-        query('SET cspark.batch_bytes=256');_,errors,_,_=client.query('SELECT title FROM business.lake')
+        query('SET lemo.query_result_batch_bytes=256');_,errors,_,_=client.query('SELECT title FROM business.lake')
         assert errors and errors[0]['C']=='XX000',errors;empty_registry()
-        query('SET cspark.batch_bytes=2048');assert query('SELECT title FROM business.lake')==[['x'*600]]
+        query('SET lemo.query_result_batch_bytes=2048');assert query('SELECT title FROM business.lake')==[['x'*600]]
         empty_registry();assert not proxy.errors,proxy.errors
         (root/'result.json').write_text(json.dumps({'status':'passed','pg':'17.4','catalog_revisions':[1,2,3,4,5],'stable_field_ids':[2,3,4],'fixed_context_during_head_advance':True,'cached_plan_snapshot_refresh':True,'schema_change_fenced_before_submit':True,'fetch_response_replay':True,'unknown_submit_not_replayed_and_lease_cleanup':True,'cancel_submit_unknown_and_completion_race':True,'pg_datum_error_cleanup':True,'negotiated_oversized_row_rejected':True,'artifacts':str(root)},indent=2)+'\n')
         print('PASS resident PG real Catalog fixed context/head race, stable IDs, cached snapshot/schema policy and Submit/Fetch response loss',root)

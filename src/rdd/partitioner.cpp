@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/rdd/partitioner.hpp"
+#include "lemo/rdd/partitioner.hpp"
 #include <cstddef>
 #include <functional>
 #include <limits>
-namespace cspark::rdd {
+namespace lemo::rdd {
 int32_t Partitioner::hash_code() const {
     return static_cast<int32_t>(std::hash<const void *>{}(this) & uint32_t(std::numeric_limits<int32_t>::max()));
 }
@@ -29,4 +29,4 @@ int32_t PartitionIdPassthrough::get_partition(const Key &key) const {
     if (!key.has_value() || key.type() == typeid(std::nullptr_t)) return 0;
     return std::any_cast<int32_t>(key);
 }
-} // namespace cspark::rdd
+} // namespace lemo::rdd

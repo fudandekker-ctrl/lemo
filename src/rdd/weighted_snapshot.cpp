@@ -4,13 +4,13 @@
  * Licensed under the Apache License, Version 2.0.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-#include "cspark/rdd/weighted_snapshot.hpp"
+#include "lemo/rdd/weighted_snapshot.hpp"
 #include "metric_primitives.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <string>
-namespace cspark::metrics {
+namespace lemo::metrics {
 WeightedSnapshot::WeightedSnapshot(std::vector<WeightedSample> samples) {
     if (samples.size() > static_cast<size_t>(INT32_MAX)) throw std::length_error("WeightedSnapshot exceeds native int size");
     std::vector<const WeightedSample *> sorted;

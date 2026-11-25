@@ -90,7 +90,7 @@ lowering 直接构造 LogicalAggregate；既有 PP 提供 Partial/Final 原生�
 
 PG 17.4 的 `postgres.c` 中，`pg_analyze_and_rewrite_*` 先分析再调用
 `pg_rewrite_query`；`pg_plan_query` 随后调用 `planner()`。
-`cspark_pg_plan_business()` 从该入口接收改写后的 Query，在权限和形状检查后导出 owned 查询描述；业务计算不生成 PG 物理树。
+`lemo_pg_plan_business()` 从该入口接收改写后的 Query，在权限和形状检查后导出 owned 查询描述；业务计算不生成 PG 物理树。
 
 保留 PG rewrite 是为了不绕开已采用的查询展开及权限语义；视图、规则、RLS、
 多 Query 改写等逐项核定准入，不因改入口自动开放。直接 Query 导出不能宣称恢复了
@@ -145,7 +145,7 @@ PG 过早拒绝、折叠或内联造成的缺口，需要前端更早的有限�
 
 无固定 typmod 的 NUMERIC NULL 在原生分析期间沿已有 `__cspark_native_analysis_numeric` 空 lexeme 路径生成待推导 NULL，由固定 DuckDB Binder 选择 CASE/COALESCE 的公共类型；不会因桥接默认 `DECIMAL(38,0)` 而把同分支的 `DECIMAL(7,2)` 逐行舍入。仅调整 `plan_adapter.c::owned_expr_impl` 的分析输入；固定 typmod NULL、真实 CAST、RANGE 专用数值及最终结果定型继续走原有路径，不在 PP 猜测 scale，也不改变关系优化或执行算法。
 
-源码依据为固定 PostgreSQL 17.4 的 `parse_expr.c::transformCaseExpr`、`parse_coerce.c::select_common_type` 和固定 DuckDB v2.0.0 的 `bind_case_expression.cpp::ExpressionBinder::BindExpression`；已读取 `test/sql/function/generic/case_condition.test`、`case_null_fill.test` 的分支/NULL 选择场景。cspark 只适配前端预定型的无约束 NULL，公共类型与分支 CAST 仍由原生 Binder 负责；未迁移 PG/DuckDB 类型算法，未运行上游测试。
+源码依据为固定 PostgreSQL 17.4 的 `parse_expr.c::transformCaseExpr`、`parse_coerce.c::select_common_type` 和固定 DuckDB v2.0.0 的 `bind_case_expression.cpp::ExpressionBinder::BindExpression`；已读取 `test/sql/function/generic/case_condition.test`、`case_null_fill.test` 的分支/NULL 选择场景。lemo 只适配前端预定型的无约束 NULL，公共类型与分支 CAST 仍由原生 Binder 负责；未迁移 PG/DuckDB 类型算法，未运行上游测试。
 
 <a id="4-规划接管的精确位置"></a>
 ### 规划接管的精确位置
@@ -223,7 +223,7 @@ DuckDB ResultEquals 不适合作为计划等价：它会 GetRows，使用近似�
 <a id="51-来源元信息代理"></a>
 ### 来源元信息代理
 
-规划连接中注册 cspark 来源代理，通过已授权的 Schema、固定来源身份和可用统计完成绑定。
+规划连接中注册 lemo 来源代理，通过已授权的 Schema、固定来源身份和可用统计完成绑定。
 不能创建空 DuckDB 表冒充业务数据：空表统计可能使优化器错误消除非空来源。
 未知统计保持未知，不能置零；只有已核定可证明的布局才上报为分布/排序保证。
 master 的扫描入口不执行数据计算，明确分离绑定期允许的元信息访问与任务期业务读取。
@@ -243,7 +243,7 @@ scan binding 重写全部引用。记录逻辑、片段及执行端口的关联�
 每个 Worker 片段只在实际输入绑定完成后运行本地 ColumnBindingResolver。
 切分、裁列或重绑定之后不沿用旧 position reference；类型和字段映射必须重验。
 
-分布式图采用“原生逻辑子树/片段 + cspark 分布式边和属性”的组合，
+分布式图采用“原生逻辑子树/片段 + lemo 分布式边和属性”的组合，
 不复制 Filter/Project/Join 表达式成为第二套通用节点。Exchange 优先放在外层，
 Worker 只见合法本地 scan。只有外层图不能表达实际需求时，才评估 LogicalExtensionOperator；
 其存在不证明所有 DuckDB 规则都支持任意自定义节点。
@@ -254,7 +254,7 @@ Worker 只见合法本地 scan。只有外层图不能表达实际需求时，�
 <a id="71-原生-codec-加有限外壳"></a>
 ### 原生 codec 加有限外壳
 
-原生逻辑子树优先用 DuckDB Serialize/Deserialize；cspark 外壳只增加：
+原生逻辑子树优先用 DuckDB Serialize/Deserialize；lemo 外壳只增加：
 
 - 外壳协议版本、固定 DuckDB 制品/构建身份、扩展及兼容语义配置指纹；
 - 查询/修订和片段身份、结果签名、参数描述；
@@ -270,7 +270,7 @@ bind input 明确拒绝，Deserialize 在缺少自定义 codec 时可能重新�
 提交可打开文件、修改数据库或调用未授权函数的原生计划。相同版本字符串不等于相同内部 ABI。
 版本/函数/来源不匹配明确拒绝；重试不得以重新解析 SQL 或重新读 latest 掩盖失败。
 
-现有上游 BWC 测试证明它测试了若干旧计划兼容场景，不保证 cspark 自定义函数、
+现有上游 BWC 测试证明它测试了若干旧计划兼容场景，不保证 lemo 自定义函数、
 所有版本或不同进程/平台完整兼容。首期只承诺经验证的固定制品组合。
 
 <a id="72-查询描述与执行片段的边界"></a>
@@ -329,14 +329,14 @@ Master 的 `NativePlanningRuntime` 与 Worker/执行器的 `DuckDBInstance` 在�
 | `src/include/duckdb/parser/query_node.hpp`、`sql_statement.hpp`、`logical_plan_statement.hpp` | QueryNode 有 codec；LogicalPlanStatement Copy/ToString 未实现 | 通用 statement 任意缓存/序列化 |
 | `src/planner/operator/logical_extension_operator.cpp`、对应头 | 注册扩展的 codec、本地物理入口和引用解析接口 | 自定义 Exchange 对所有优化规则透明 |
 | `aggregate_function.hpp` 的状态回调、`aggregate_state_serialization.hpp/.cpp`、`multi_stage_aggregate_rewriter.cpp` 相关片段 | 原生状态导出/导入、合并及所有权；多阶段改写已存在 | 全部函数可合并、网络可移植或现有类型可承载 |
-| `test/api/test_plan_serialization.cpp`、`test/api/serialized_plans/test_plan_serialization_bwc.cpp` | 上游测试 Copy、反序列化执行及部分历史计划 | cspark 自定义 scan/函数跨进程兼容 |
+| `test/api/test_plan_serialization.cpp`、`test/api/serialized_plans/test_plan_serialization_bwc.cpp` | 上游测试 Copy、反序列化执行及部分历史计划 | lemo 自定义 scan/函数跨进程兼容 |
 | `test/optimizer/partial_aggregate_pushdown.test` | 原生预聚合下推与 combine_aggr 用例 | 原生单机优化等于跨机 partial/merge |
-| `test/sql/aggregate/aggregate_state_export/{count_export_state,avg_time_export_state,ordered_export_state_layout,combine_aggr_count_overflow}.test`、`test/api/test_aggregate_state_bind_data.cpp` | 状态签名、空值/时间、排序布局、溢出和 bind data 的具体边界 | cspark Shuffle/Parquet 状态往返、重试与资源界限 |
+| `test/sql/aggregate/aggregate_state_export/{count_export_state,avg_time_export_state,ordered_export_state_layout,combine_aggr_count_overflow}.test`、`test/api/test_aggregate_state_bind_data.cpp` | 状态签名、空值/时间、排序布局、溢出和 bind data 的具体边界 | lemo Shuffle/Parquet 状态往返、重试与资源界限 |
 
-<a id="113-cspark-与-spark-对应"></a>
-### cspark 与 Spark 对应
+<a id="113-lemo-与-spark-对应"></a>
+### lemo 与 Spark 对应
 
-Worker 的 [native_plan.cpp](../../src/executor/native_plan.cpp) 通过 `LogicalPlanStatement` 提交已绑定局部计划。[DuckDBPlan](../../include/cspark/executor/native_plan.hpp) 是局部 factory，不直接序列化。
+Worker 的 [native_plan.cpp](../../src/executor/native_plan.cpp) 通过 `LogicalPlanStatement` 提交已绑定局部计划。[DuckDBPlan](../../include/lemo/executor/native_plan.hpp) 是局部 factory，不直接序列化。
 
 既有设计读取 Spark 4.0.1 的
 既有设计读取 Spark 4.0.1 的

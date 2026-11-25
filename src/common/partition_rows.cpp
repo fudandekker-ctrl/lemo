@@ -1,8 +1,8 @@
-#include "cspark/common/partition_rows.hpp"
+#include "lemo/common/partition_rows.hpp"
 #include <algorithm>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 PartitionRowSplitter::PartitionRowSplitter(uint32_t partitions, uint32_t max_rows, bool dense_fallback)
     : partitions_(partitions), max_rows_(max_rows), dense_fallback_(dense_fallback) {
     if (!partitions || !max_rows) throw std::invalid_argument("partition splitter requires positive capacities");
@@ -73,4 +73,4 @@ PartitionRowSelection PartitionRowSplitter::selection(uint32_t partition) {
     if (partition >= partitions_) throw std::out_of_range("partition selection outside layout");
     return {rows_.data() + (counts_[partition]?offsets_[partition]:0), counts_[partition]};
 }
-} // namespace cspark
+} // namespace lemo

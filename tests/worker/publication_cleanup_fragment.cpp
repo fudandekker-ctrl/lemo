@@ -1,27 +1,27 @@
 #include "publication_cleanup_faults.hpp"
 #include "../../src/worker/task_computation.hpp"
-#include "cspark/common/query_trace.h"
-#include "cspark/common/async_log.hpp"
-#include "cspark/common/log_record.hpp"
-#include "cspark/protocol/log_context.hpp"
+#include "lemo/common/query_trace.h"
+#include "lemo/common/async_log.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/protocol/log_context.hpp"
 #include <atomic>
 #include <chrono>
 #include <iostream>
-#include "cspark/native_planning/offset.hpp"
+#include "lemo/native_planning/offset.hpp"
 #include "../../src/worker/shuffle_input_filesystem.hpp"
-#include "cspark/worker/shuffle_io.hpp"
-#include "cspark/executor/native_plan.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/scan_preparation.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/worker/duckdb_shuffle_writer.hpp"
+#include "lemo/worker/shuffle_io.hpp"
+#include "lemo/executor/native_plan.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/scan_preparation.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/worker/duckdb_shuffle_writer.hpp"
 #include <algorithm>
 #include <memory>
 #include <optional>
 #include <duckdb/planner/logical_operator.hpp>
 
 
-namespace cspark {
+namespace lemo {
 class PublicationTestWriter : public DuckDBShuffleWriter {
 public:
     using DuckDBShuffleWriter::DuckDBShuffleWriter;

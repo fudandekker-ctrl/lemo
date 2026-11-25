@@ -1,24 +1,26 @@
 # 常驻集群 Web 控制台
 
-Web 是已部署 cspark 服务的客户端，支持查看状态和配置、浏览表、提交 SQL 及查看计算执行。它不启动、停止或替代 frontend、catalog、master、worker。页面不把网页 HTTP 进程作为集群角色。
+参数统一查阅[配置与参数参考](../../reference/configuration.md)。规范名称已接入；旧 CLI/环境/实例字段兼容，PG 设置须按迁移表更新。
+
+Web 是已部署 lemo 服务的客户端，支持查看状态和配置、浏览表、提交 SQL 及查看计算执行。它不启动、停止或替代 frontend、catalog、master、worker。页面不把网页 HTTP 进程作为集群角色。
 
 ## 连接已有服务
 
 使用[独立集群部署脚本](script.md)时，默认随控制节点启动 Web 控制台，按部署命令打印的 SSH 转发方式访问。管理首页展示服务和 Worker 的运行状态。集群和执行视图可先于 PG 初始化打开，SQL 在 PG 就绪后开放，表浏览在配置 Catalog 时可用。
 
-先按 [常驻 frontend](frontend.md) 和 [Catalog 服务](../tables/catalog-query.md) 部署集群。这里的 catalog 使用 `cspark-metadata` 的类型化 `Metadata` gRPC 接口，与 master 的 `--metadata` 来源保持一致。旧 SQLite `catalog-serve` 不是此浏览器接口。
+先按 [常驻 frontend](frontend.md) 和 [Catalog 服务](../tables/catalog-query.md) 部署集群。这里的 catalog 使用 `lemo-metadata` 的类型化 `Metadata` gRPC 接口，与 master 的 `--master-metadata-endpoint` 来源保持一致。旧 SQLite `catalog-serve` 不是此浏览器接口。
 
 ```sh
-CSPARK_GRPC_PYTHON=build/generated python3 tools/console/server.py \
-  --frontend-dir /absolute/deployed/frontend \
-  --catalog 127.0.0.1:19092 --port 18765
+LEMO_RPC_PYTHON_MODULE_DIRECTORY=build/generated python3 tools/console/server.py \
+  --console-frontend-directory /absolute/deployed/frontend \
+  --console-metadata-endpoint 127.0.0.1:19092 --console-port 18765
 ```
 
-`--frontend-dir` 指向 `scripts/pg_frontend.py init` 已生成的部署目录，包含 Portal ABI 2 的 `frontend.json`。Web 通过其中的 PG 地址、用户和安装路径加载原生 libpq，不启动 PG，不调用私有编译工具。认证沿用 libpq 的 `.pgpass` / `PGPASSFILE` 等环境设置，凭据不传给浏览器。Web 默认为本地回环 HTTP 服务，保留 Host/Origin 与静态内容限制，不是多用户权限系统。
+`--console-frontend-directory` 指向 `scripts/pg_frontend.py init` 已生成的部署目录，包含 Portal ABI 2 的 `frontend.json`。Web 通过其中的 PG 地址、用户和安装路径加载原生 libpq，不启动 PG，不调用私有编译工具。认证沿用 libpq 的 `.pgpass` / `PGPASSFILE` 等环境设置，凭据不传给浏览器。Web 默认为本地回环 HTTP 服务，保留 Host/Origin 与静态内容限制，不是多用户权限系统。
 
-master 地址默认读取 frontend 部署信息；可显式指定 `--master`，但必须与 frontend 的配置一致。Worker 从该 master 的成员清单发现，不需要在 Web 再注册一份。Web 不生成演示表、不安装依赖、不开启 `CSPARK_PRIVATE_PG_DEBUG`，也不接受旧 `--demo` / `--local-workers` / `--binary` 参数。
+master 地址默认读取 frontend 部署信息；可显式指定 `--console-master-endpoint`，但必须与 frontend 的配置一致。Worker 从该 master 的成员清单发现，不需要在 Web 再注册一份。Web 不生成演示表、不安装依赖、不开启 `LEMO_PRIVATE_PG_DEBUG`，也不接受旧 `--demo` / `--local-workers` / `--binary` 参数。
 
-只观察集群和执行时可单独使用 `--master HOST:PORT`。随部署运行时通过 Master 的成员清单更新 Worker 状态，省去逐节点 PID 探测，Worker PID 显示未知。
+只观察集群和执行时可单独使用 `--console-master-endpoint HOST:PORT`。随部署运行时通过 Master 的成员清单更新 Worker 状态，省去逐节点 PID 探测，Worker PID 显示未知。
 
 ## 五个入口
 
@@ -37,7 +39,7 @@ Web “查看表头”读取当前 Catalog 版本，不把它当作某条 SQL �
 
 ## 生命周期和观测边界
 
-Web 查询通过只读 `cspark.last_query_id` 获取 PG 已确认的 master Query ID，不按 PID 或时间猜测；该值经同步的 Session 读取取得，不读取辅助线程正在修改的字符串。Web 查询在执行观测关联和 PG 连接清理完成后才公布成功或失败终态，避免结果已完成但执行身份尚未关联的短暂状态。观测失败仍不改变 SQL 的实际结果。Web 退出只取消自己的在途 PG 请求、关闭自己的连接和 HTTP 服务，不停止集群进程。SQL 记录和下载文件保存在新建 `runs/console/resident-*`。Web 状态不是调度或事务权威。
+Web 查询通过只读 `lemo.session_last_query_id` 获取 PG 已确认的 master Query ID，不按 PID 或时间猜测；该值经同步的 Session 读取取得，不读取辅助线程正在修改的字符串。Web 查询在执行观测关联和 PG 连接清理完成后才公布成功或失败终态，避免结果已完成但执行身份尚未关联的短暂状态。观测失败仍不改变 SQL 的实际结果。Web 退出只取消自己的在途 PG 请求、关闭自己的连接和 HTTP 服务，不停止集群进程。SQL 记录和下载文件保存在新建 `runs/console/resident-*`。Web 状态不是调度或事务权威。
 
 master 最近保留最多 16 个已释放查询的内存观测快照，同时最多返回 16 个活跃查询，按 master 当前启动周期管理。计划与事件分别最多 32 KiB，输出统计最多 8 KiB，可能截断。观测失败、历史淘汰或 master 重启后，Web 仍保留自己成功接收的 SQL 结果，但不能承诺旧执行详情始终可查。
 
@@ -58,14 +60,14 @@ python3 scripts/run_tests.py --tests console_resident module_boundaries
 
 ## 进程身份与角色分组
 
-`Transport.ProcessInfo` 接收 Empty，返回类型化 ProcessInfoResponse 的 pid 与 incarnation，PID 在服务端取自 getpid。Worker 的 incarnation 必须等于 master 成员清单中的 incarnation；失联或实例变化不沿用旧 PID。frontend 的 cspark_execution_stats 新增 postmaster_pid 字段，取自 PostgreSQL PostmasterPid，区别于每次探测连接的 backend_pid。旧服务未支持该接口或探测失败时仍明确显示未知，不能用 Web 本机进程猜测远端 PID。
+`Transport.ProcessInfo` 接收 Empty，返回类型化 ProcessInfoResponse 的 pid 与 incarnation，PID 在服务端取自 getpid。Worker 的 incarnation 必须等于 master 成员清单中的 incarnation；失联或实例变化不沿用旧 PID。frontend 的 lemo_execution_stats 新增 postmaster_pid 字段，取自 PostgreSQL PostmasterPid，区别于每次探测连接的 backend_pid。旧服务未支持该接口或探测失败时仍明确显示未知，不能用 Web 本机进程猜测远端 PID。
 
 
 协议层按协议列出服务实例，当前探测 PostgreSQL。元信息列出 Catalog 实例，计算节点分列 Master 和 Worker。当前控制台连接一个 PG 部署和一个 Master，角色分组保留实例列表。协议负载均衡及 Master 高可用属于后续设计。
 
 控制台验证通过 runner 选择 `console_resident`，先预览注册与所需环境；浏览器观测、查询语义及跨进程交接各按实际报告说明，不以服务已启动代替验收。
 
-控制台内部服务调用使用统一 gRPC，Python 环境需要 `grpcio==1.76.0` 与 `protobuf==6.33.0`，并通过 `CSPARK_GRPC_PYTHON` 指向该制品的 CMake `generated` 目录（包含由同一 proto 生成的 `transport_pb2.py`）。测试入口会准备固定环境并设置该路径；部署不能继续使用旧 CSP1 控制台连接新服务。
+控制台内部服务调用使用统一 gRPC，Python 环境需要 `grpcio==1.76.0` 与 `protobuf==6.33.0`，并通过 `LEMO_RPC_PYTHON_MODULE_DIRECTORY` 指向该制品的 CMake `generated` 目录（包含由同一 proto 生成的 `transport_pb2.py`）。测试入口会准备固定环境并设置该路径；部署不能继续使用旧 CSP1 控制台连接新服务。
 
 ## 查询线程句柄
 
@@ -84,9 +86,9 @@ SQL结束路径只保存原有状态元信息、登记到期时间并唤醒后�
 
 每个新会话在工作区根下持有独立的进程文件锁，后台只有获得旧会话锁才删除其目录，保护仍活跃的其他控制台。锁文件在会话目录外，部分删除失败不能使保护提前消失；启动发布和锁文件回收由短namespace锁串行化，实际目录删除在锁外。只清理生成的 `resident-` 会话目录及其失效租约文件，不跟随顶层符号链接、不清理其他名称或工作区外的文件。旧版本没有租约：若检测到另一个官方控制台进程，则保守延后无锁旧目录回收；升级时须先退出旧版本控制台，不能让旧版本与新清理协议同时写入同一根目录。新版本之间支持租约保护的并行实例。
 
-默认工作区为 `runs/console`；`--workspace-root` 可指定独立控制台工作区。`--result-retention-seconds` 默认3600，`--cleanup-interval-seconds` 默认30，两者要求有限正数。真实测试使用独立工作区及较短期限，不扫描开发者现有控制台文件。
+默认工作区为 `runs/console`；`--console-workspace-directory` 可指定独立控制台工作区。`--console-result-retention-ms` 默认3600000，`--console-cleanup-interval-ms` 默认30000，两者要求有限正数。真实测试使用独立工作区及较短期限，不扫描开发者现有控制台文件。
 
-机制对照实际读取固定 Spark **v4.0.1** 的 [ContextCleaner](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/ContextCleaner.scala) 的后台队列消费、周期触发与停止同步，以及 [ContextCleanerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/ContextCleanerSuite.scala) 的显式回收、强引用保护和释放后自动回收用例：采用后台处理、使用者退出前保留、独立触发补扫的约束。cspark以明确的完成时间、HTTP读者计数和进程租约适配，不使用JVM GC/弱引用，不改变Spark或计算引擎清理机制；上游测试未运行。
+机制对照实际读取固定 Spark **v4.0.1** 的 [ContextCleaner](https://github.com/apache/spark/blob/v4.0.1/core/src/main/scala/org/apache/spark/ContextCleaner.scala) 的后台队列消费、周期触发与停止同步，以及 [ContextCleanerSuite](https://github.com/apache/spark/blob/v4.0.1/core/src/test/scala/org/apache/spark/ContextCleanerSuite.scala) 的显式回收、强引用保护和释放后自动回收用例：采用后台处理、使用者退出前保留、独立触发补扫的约束。lemo以明确的完成时间、HTTP读者计数和进程租约适配，不使用JVM GC/弱引用，不改变Spark或计算引擎清理机制；上游测试未运行。
 
 `console_diagnostics` 包含生命周期UT：终态/活跃状态区分、精确到期边界、下载保护、删除失败重试、遗漏通知补扫、慢删除下查询完成、关闭时读者保护、跨进程退出回收及目录边界。`console_resident` 保留真实PG/集群查询和完整CSV断言，并验证异常终止控制台后的重启回收、HTTP下载/过期404及文件退出。单机受控故障不证明所有文件系统或真实网络下的固定回收时延，`console_ui` 使用PATH上的Node.js 18+作为测试工具，解析完整页面脚本并执行真实poll/submit函数，确定性覆盖旧状态回复晚于新提交、详情404和正常过期；该VM测试不执行DOM渲染，不代替真实浏览器实测。控制台运行不依赖Node.js。
 

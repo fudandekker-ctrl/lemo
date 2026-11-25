@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/remove_redundant_projects.hpp"
-#include "cspark/catalyst/plans/logical/logical_plan.hpp"
-#include "cspark/execution/aggregate/base_aggregate_exec.hpp"
-#include "cspark/execution/joins/base_join_exec.hpp"
-#include "cspark/execution/expand_exec.hpp"
+#include "lemo/execution/remove_redundant_projects.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan.hpp"
+#include "lemo/execution/aggregate/base_aggregate_exec.hpp"
+#include "lemo/execution/joins/base_join_exec.hpp"
+#include "lemo/execution/expand_exec.hpp"
 #include <optional>
-namespace cspark::execution {
+namespace lemo::execution {
 namespace {
 using AggregateList = std::vector<PlanningBorrow<const catalyst::AggregateExpression>>;
 using OrderedAggregate = aggregate::BaseAggregateExec<PartitioningPreservingUnaryExecNode<OrderPreservingUnaryExecNode>>;
@@ -80,4 +80,4 @@ RemoveRedundantProjects::Ptr RemoveRedundantProjects::remove_project(const Ptr &
     const bool required = can_pass_through(*plan) ? require_ordering : true;
     return plan->map_children([&](const Ptr &child) { return remove_project(child, required); });
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

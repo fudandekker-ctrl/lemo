@@ -1,7 +1,7 @@
-#include "cspark/spark_task/empty_relation.hpp"
+#include "lemo/spark_task/empty_relation.hpp"
 #include <duckdb/planner/operator/logical_empty_result.hpp>
 
-namespace cspark {
+namespace lemo {
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_empty_relation(
     const execution::EmptyRelationExec &empty, duckdb::TableIndex index) {
     namespace d = duckdb;
@@ -23,4 +23,4 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_empty_relation(
     result->ResolveOperatorTypes();
     return result;
 }
-} // namespace cspark
+} // namespace lemo

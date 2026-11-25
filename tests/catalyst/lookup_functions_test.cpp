@@ -16,32 +16,32 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/analysis/lookup_functions.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/catalog/function_catalog.hpp"
-#include "cspark/catalyst/catalog/catalog_errors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/lookup_functions.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/catalog/function_catalog.hpp"
+#include "lemo/catalyst/catalog/catalog_errors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <iostream>
 #include <utility>
 namespace lookup_functions_fixture {struct NameLess{bool operator()(const std::vector<std::string> &a,const std::vector<std::string> &b)const{return a<b;}};}
-namespace cspark::catalyst {template<>struct PlanningNativePolicy<lookup_functions_fixture::NameLess>:std::true_type {};}
+namespace lemo::catalyst {template<>struct PlanningNativePolicy<lookup_functions_fixture::NameLess>:std::true_type {};}
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
-    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+    auto access=lemo::execution::CurrentAccess::get();
+    return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 template<class Closure,class... Args> auto make_closure(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
+    auto access=lemo::execution::CurrentAccess::get();
     return Closure::make(access,std::forward<Args>(args)...);
 }
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool b, const char *s) { if (!b) throw std::runtime_error(s); }
 class Bound final : public BoundFunction {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Bound>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Bound>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
     Bound(PlanningOwnerAccess &access,GCArgs &&)noexcept:BoundFunction(access){}
     std::string name()const override{return "native signature fixture";}
@@ -49,7 +49,7 @@ public:
     AnnotatedType result_type()const override{return AnnotatedType(duckdb::LogicalType::INTEGER);}
 };
 class Unbound final : public UnboundFunction {
-    struct GCArgs{std::tuple<int> fields;};friend struct cspark::catalyst::NodeFactory<Unbound>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
+    struct GCArgs{std::tuple<int> fields;};friend struct lemo::catalyst::NodeFactory<Unbound>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
 public:
     Unbound(PlanningOwnerAccess &access,GCArgs &&args)noexcept:UnboundFunction(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{UnboundFunction::Trace(v);fields_.Trace(v);}
@@ -67,7 +67,7 @@ class Catalog final : public CatalogPlugin,public FunctionCatalog {
 public:enum class Failure{None,Namespace,Analysis,Runtime,Unsupported};
 private:
     using Entries=std::map<std::vector<std::string>,cppgc::Member<const UnboundFunction>,lookup_functions_fixture::NameLess>;
-    struct GCArgs{std::tuple<Failure,int,std::vector<std::vector<std::string>>,Entries,std::string> fields;};friend struct cspark::catalyst::NodeFactory<Catalog>;
+    struct GCArgs{std::tuple<Failure,int,std::vector<std::vector<std::string>>,Entries,std::string> fields;};friend struct lemo::catalyst::NodeFactory<Catalog>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{Failure::None,0,std::vector<std::vector<std::string>>{},Entries{},"spark_catalog"}};}
 public:
     Catalog(PlanningOwnerAccess &access,GCArgs &&args)noexcept:CatalogPlugin(access),fields_(std::move(args.fields)){}
@@ -94,7 +94,7 @@ public:
 private:mutable PlanningFields<Failure,int,std::vector<std::vector<std::string>>,Entries,std::string> fields_;
 };
 class NonFunctionCatalog final : public CatalogPlugin {
-    struct GCArgs{std::tuple<std::string> fields;};friend struct cspark::catalyst::NodeFactory<NonFunctionCatalog>;static GCArgs prepare(PlanningOwnerAccess &){return {{"no_functions"}};}
+    struct GCArgs{std::tuple<std::string> fields;};friend struct lemo::catalyst::NodeFactory<NonFunctionCatalog>;static GCArgs prepare(PlanningOwnerAccess &){return {{"no_functions"}};}
 public:
     NonFunctionCatalog(PlanningOwnerAccess &access,GCArgs &&args)noexcept:CatalogPlugin(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{CatalogPlugin::Trace(v);fields_.Trace(v);}
@@ -103,7 +103,7 @@ public:
 private:mutable PlanningFields<std::string> fields_;
 };
 class Registry final : public SimpleFunctionRegistry {
-    struct GCArgs{RegistryGCArgs base;std::tuple<int> fields;};friend struct cspark::catalyst::NodeFactory<Registry>;
+    struct GCArgs{RegistryGCArgs base;std::tuple<int> fields;};friend struct lemo::catalyst::NodeFactory<Registry>;
     static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access),{0}};}
 public:
     Registry(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SimpleFunctionRegistry(access,std::move(args.base)),fields_(std::move(args.fields)){}
@@ -114,7 +114,7 @@ public:
 private:mutable PlanningFields<int> fields_;
 };
 class Session final : public SessionCatalog {
-    struct GCArgs{BaseGCArgs base;std::tuple<std::string> fields;};friend struct cspark::catalyst::NodeFactory<Session>;
+    struct GCArgs{BaseGCArgs base;std::tuple<std::string> fields;};friend struct lemo::catalyst::NodeFactory<Session>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const FunctionRegistry> registered,PlanningBorrow<const FunctionRegistry> builtins){return {prepare_base(access,registered,builtins),{"db1"}};}
 public:
     Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)),fields_(std::move(args.fields)){}
@@ -187,7 +187,7 @@ void cache_and_metadata() {
     check(namespaces.catalog->loads() == 2, "same function in distinct namespaces is not collapsed");
 }
 class HintHandler final : public HintErrorHandler {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<HintHandler>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<HintHandler>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
     HintHandler(PlanningOwnerAccess &access,GCArgs &&)noexcept:HintErrorHandler(access){}
     void hint_not_recognized(const std::string &, const Expression::Children &) const override { throw std::runtime_error("unexpected hint"); }
@@ -199,7 +199,7 @@ public:
 class EarlyHost final : public Analyzer {
 public:
 private:
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<EarlyHost>;
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<EarlyHost>;
     static GCArgs prepare(PlanningOwnerAccess &access,Fixture &f){return {prepare_base(access,f.manager,config(f))};}
 public:
     EarlyHost(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Analyzer(access,std::move(args.base)){}
@@ -242,7 +242,7 @@ void errors_and_batch() {
     check(result == input && !result->analyzed() && !AnalysisHelperContext::in_analyzer(), "real early batch chain preserves unresolved function, does not accept SQL and restores scope");
 }
 }
-int main() { cspark::test::initialize_planner_conf();
-    try { cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){catalog_contract(); cache_and_metadata(); errors_and_batch();}); std::cout << "LookupFunctions contracts passed\n"; return 0; }
+int main() { lemo::test::initialize_planner_conf();
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){catalog_contract(); cache_and_metadata(); errors_and_batch();}); std::cout << "LookupFunctions contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

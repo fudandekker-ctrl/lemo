@@ -1,8 +1,8 @@
-#include "cspark/native_planning/catalyst_normalize_floating.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/native_planning/catalyst_normalize_floating.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_transaction.hpp>
 #include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
@@ -15,12 +15,12 @@
 #include <duckdb/common/serializer/memory_stream.hpp>
 
 
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -29,9 +29,9 @@
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected NormalizeNaNAndZero rejection: "+std::string(message));}
@@ -39,7 +39,7 @@ auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType
 Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
 struct Fixture {
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};d::Connection connection{database};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 class Input final:public e::LeafExecNode{
@@ -102,7 +102,7 @@ public:
     std::vector<StrategyPtr> strategies()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
 private:const c::PlanningFields<Stored> fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -114,9 +114,9 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 std::vector<d::Value> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
-    cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
+    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
+    lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     f.connection.context->RunFunctionInTransaction([&]{
         d::MemoryStream stream;d::BinarySerializer::Serialize(*native,stream);stream.Rewind();
         d::bound_parameter_map_t parameters;native=d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream,*f.connection.context,parameters);native->ResolveOperatorTypes();
@@ -165,9 +165,9 @@ const std::vector<DoubleCase> double_cases{
     {0x3ff0000000000000ULL,0x3ff0000000000000ULL},{0xbff0000000000000ULL,0xbff0000000000000ULL},
     {0x7fefffffffffffffULL,0x7fefffffffffffffULL},{0xffefffffffffffffULL,0xffefffffffffffffULL},
     {0x7ff0000000000000ULL,0x7ff0000000000000ULL},{0xfff0000000000000ULL,0xfff0000000000000ULL}};
-auto bind_normalizer(Fixture &f,Expr child){return cspark::bind_native_normalize_nan_and_zero(f.connection,planning_node<c::NormalizeNaNAndZero>(std::move(child)));}
+auto bind_normalizer(Fixture &f,Expr child){return lemo::bind_native_normalize_nan_and_zero(f.connection,planning_node<c::NormalizeNaNAndZero>(std::move(child)));}
 std::vector<d::Value> execute_expression(Fixture &f,const Expr &expression,const Attrs &attributes,const Rows &rows){
-    cspark::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq(attributes));
+    lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq(attributes));
     auto native=compiler.compile(expression);d::vector<d::LogicalType> types;
     for(const auto &a:attributes)types.push_back(a->data_type());
     d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),types);
@@ -219,7 +219,7 @@ void contracts(Fixture &f){
     auto child=attr("origin",true,d::LogicalType::DOUBLE);
     auto raw=c::CurrentOrigin::with_origin(origin,[&]{return planning_node<c::NormalizeNaNAndZero>(child);});
     const c::TreeNodeTag<std::string> tag{"normalizer-origin"};raw->set_tag_value(tag,std::string("preserved"));
-    auto stamped=cspark::bind_native_normalize_nan_and_zero(f.connection,raw);
+    auto stamped=lemo::bind_native_normalize_nan_and_zero(f.connection,raw);
     check(stamped->origin().line==29 && stamped->child()==child &&
         stamped->get_tag_value(tag)==std::optional<std::string>{"preserved"},"native binding preserves source origin/tag/child");
 
@@ -230,12 +230,12 @@ void contracts(Fixture &f){
         check(expression->clone()->fast_equals(*expression),"clone retains qualified definition");
         auto stale=planning_cast<const c::NormalizeNaNAndZero>(expression->with_new_children({attr("different_type",nullable,type==d::LogicalType::FLOAT?d::LogicalType::DOUBLE:d::LogicalType::FLOAT)}));
         check(!stale->binding_matches_input(),"different floating input type invalidates binding");
-        rejects([&]{cspark::restore_native_normalize_nan_and_zero(f.connection,*stale);},"valid native definition provider");
+        rejects([&]{lemo::restore_native_normalize_nan_and_zero(f.connection,*stale);},"valid native definition provider");
         auto rebound=bind_normalizer(f,stale->child());check(rebound->binding_matches_input(),"explicit fresh type binding succeeds");
         auto foreign=planning_node<c::NormalizeNaNAndZero>(a,planning_node<ForeignDefinition>(expression->function()));
         check(foreign->binding_matches_input(),"foreign provider advertises identical public facts");
-        rejects([&]{cspark::restore_native_normalize_nan_and_zero(f.connection,*foreign);},"valid native definition provider");
-        cspark::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({a}));
+        rejects([&]{lemo::restore_native_normalize_nan_and_zero(f.connection,*foreign);},"valid native definition provider");
+        lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({a}));
         rejects([&]{compiler.compile(planning_node<c::NormalizeNaNAndZero>(a));},"requires a resolved expression");
         rejects([&]{compiler.compile(foreign);},"valid native definition provider");
         auto alias_type=type.WithAlias("normalize_unsupported_alias");
@@ -247,12 +247,12 @@ void contracts(Fixture &f){
         rejects([&]{bind_normalizer(f,annotated);},"plain FLOAT or DOUBLE");
         auto annotated_stale=planning_node<c::NormalizeNaNAndZero>(annotated,expression->function());
         check(!annotated_stale->binding_matches_input(),"planning annotations invalidate old native qualification");
-        rejects([&]{cspark::restore_native_normalize_nan_and_zero(f.connection,*annotated_stale);},"valid native definition provider");
+        rejects([&]{lemo::restore_native_normalize_nan_and_zero(f.connection,*annotated_stale);},"valid native definition provider");
     }
     for(const auto &type:std::vector<d::LogicalType>{d::LogicalType::INTEGER,d::LogicalType::DECIMAL(12,2),d::LogicalType::VARCHAR,d::LogicalType::BOOLEAN}){
         auto unbound=planning_node<c::NormalizeNaNAndZero>(attr("invalid",true,type));
         check(!unbound->check_input_data_types().is_success(),"source accepts FLOAT/DOUBLE only");
-        rejects([&]{cspark::bind_native_normalize_nan_and_zero(f.connection,unbound);},"plain FLOAT or DOUBLE");
+        rejects([&]{lemo::bind_native_normalize_nan_and_zero(f.connection,unbound);},"plain FLOAT or DOUBLE");
     }
 }
 void restore_in_new_instance(){
@@ -263,8 +263,8 @@ void restore_in_new_instance(){
         Fixture consumer;Rows rows=type==d::LogicalType::FLOAT?Rows{{floating(from_bits<float>(uint32_t{0xffc01234}))},{floating(from_bits<float>(uint32_t{0x80000000}))},{d::Value(type)}}:Rows{{floating(from_bits<double>(uint64_t{0xfff8000012345678ULL}))},{floating(from_bits<double>(uint64_t{0x8000000000000000ULL}))},{d::Value(type)}};
         for(int pass=0;pass<2;++pass){auto actual=execute_branch(consumer,project(frozen,leaf),leaf,rows);check(actual.size()==3&&actual[2].IsNull(),"cross-instance normalizer restores typed NULL");if(type==d::LogicalType::FLOAT){check(bits_of<uint32_t>(actual[0].GetValue<float>())==0x7fc00000U&&bits_of<uint32_t>(actual[1].GetValue<float>())==0,"cross-instance float canonical bits");}else{check(bits_of<uint64_t>(actual[0].GetValue<double>())==0x7ff8000000000000ULL&&bits_of<uint64_t>(actual[1].GetValue<double>())==0,"cross-instance double canonical bits");}}
         check(!consumer.connection.Query("SET dialect_compatibility_mode='spark'")->HasError(),"dialect drift fixture");
-        rejects([&]{cspark::restore_native_normalize_nan_and_zero(consumer.connection,*frozen);},"native binding environment changed");
-        auto fresh=bind_normalizer(consumer,a);check(bool(cspark::restore_native_normalize_nan_and_zero(consumer.connection,*fresh)),"fresh same-type binding repairs changed environment");
+        rejects([&]{lemo::restore_native_normalize_nan_and_zero(consumer.connection,*frozen);},"native binding environment changed");
+        auto fresh=bind_normalizer(consumer,a);check(bool(lemo::restore_native_normalize_nan_and_zero(consumer.connection,*fresh)),"fresh same-type binding repairs changed environment");
     }
 }
 void register_probe(Fixture &f,d::ScalarFunction function){
@@ -278,14 +278,14 @@ void child_execution(Fixture &f){
         int64_t calls=0;const bool is_float=type==d::LogicalType::FLOAT;
         const std::string name=is_float?"normalize_float_probe":"normalize_double_probe";
         d::ScalarFunction probe(d::Identifier(name),d::vector<d::LogicalType>{},type,[&](d::DataChunk &input,d::ExpressionState &,d::Vector &output){for(d::idx_t i=0;i<input.size();++i){const auto index=calls++;if(index%3==2)output.SetValue(i,d::Value(type));else if(is_float)output.SetValue(i,floating(from_bits<float>(index%3==0?uint32_t{0x80000000}:uint32_t{0xffc01234})));else output.SetValue(i,floating(from_bits<double>(index%3==0?uint64_t{0x8000000000000000ULL}:uint64_t{0xfff812345678abcdULL})));}});probe.SetVolatile();probe.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);register_probe(f,std::move(probe));
-        auto definition=cspark::bind_native_scalar_function(f.connection,"main",name,{});
+        auto definition=lemo::bind_native_scalar_function(f.connection,"main",name,{});
         auto child=planning_node<c::ApplyFunctionExpression>(definition,c::Expression::Children{});auto expression=bind_normalizer(f,child);
         check(!expression->deterministic()&&!expression->foldable(),"normalizer exposes real native child volatility");
         auto unused=attr("unused");Plan leaf=planning_node<c::LocalRelation>(Attrs{unused});Rows rows(7,std::vector<d::Value>{d::Value::INTEGER(1)});
         for(bool task:{false,true}){calls=0;auto values=task?execute_branch(f,project(expression,leaf),leaf,rows):execute_expression(f,expression,{unused},rows);check(calls==7&&values.size()==7,"volatile child once per row through native executor and serialized Task");for(size_t i=0;i<values.size();++i){check(values[i].IsNull()==(i%3==2),"volatile native child NULL propagates");if(values[i].IsNull())continue;if(is_float)check(bits_of<uint32_t>(values[i].GetValue<float>())==(i%3==0?0U:0x7fc00000U),"volatile float canonical result");else check(bits_of<uint64_t>(values[i].GetValue<double>())==(i%3==0?0ULL:0x7ff8000000000000ULL),"volatile double canonical result");}}
         const auto error_name=name+"_error";int64_t error_calls=0;
         d::ScalarFunction fallible(d::Identifier(error_name),d::vector<d::LogicalType>{},type,[&](d::DataChunk &input,d::ExpressionState &,d::Vector &output){for(d::idx_t i=0;i<input.size();++i){if(++error_calls==3)throw std::runtime_error("normalize_child_failure");output.SetValue(i,is_float?d::Value::FLOAT(-0.0f):d::Value::DOUBLE(-0.0));}});fallible.SetVolatile();fallible.SetFallible();register_probe(f,std::move(fallible));
-        auto error_definition=cspark::bind_native_scalar_function(f.connection,"main",error_name,{});
+        auto error_definition=lemo::bind_native_scalar_function(f.connection,"main",error_name,{});
         auto failing=bind_normalizer(f,planning_node<c::ApplyFunctionExpression>(error_definition,c::Expression::Children{}));check(failing->throwable(),"fallible native child remains throwable");
         for(bool task:{false,true}){error_calls=0;rejects([&]{if(task)execute_branch(f,project(failing,leaf),leaf,rows);else execute_expression(f,failing,{unused},rows);},"normalize_child_failure");check(error_calls==3,"normalizer neither repeats nor swallows fallible child failure");}
     }

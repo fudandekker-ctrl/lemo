@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/rdd/storage_level.hpp"
+#include "lemo/rdd/storage_level.hpp"
 
 #include <array>
 #include <atomic>
@@ -31,8 +31,8 @@
 // supplies the factory identity oracle. JVM serialization there is replaced
 // only by native metadata reconstruction here, not a Java stream implementation.
 namespace {
-using Level = cspark::storage::StorageLevel;
-using Mode = cspark::memory::MemoryMode;
+using Level = lemo::storage::StorageLevel;
+using Mode = lemo::memory::MemoryMode;
 
 void check(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
@@ -74,7 +74,7 @@ void constants() {
         auto level = oracle.constant();
         check(level == oracle.constant(), "named constants retain identity");
         check(Level::from_string(oracle.name) == level &&
-              cspark::storage::StorageLevelMapper::from_string(oracle.name) == level,
+              lemo::storage::StorageLevelMapper::from_string(oracle.name) == level,
               "Mapper preserves all source names and constant identity");
         check(level->to_int() == oracle.flags && level->replication() == oracle.replication &&
               level->hash_code() == oracle.hash && level->description() == oracle.description,

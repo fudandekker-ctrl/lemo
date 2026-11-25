@@ -1,8 +1,9 @@
-#include "cspark/client/cluster.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/client/cluster.hpp"
 #include "../protocol/result_wire.hpp"
 #include "../plan/query_wire.hpp"
-#include "cspark/common/wire_text.hpp"
-namespace cspark {
+#include "lemo/common/wire_text.hpp"
+namespace lemo {
 namespace {
 wire::QueryId query_id(const std::string &id) {wire::QueryId request;request.set_request_id(id);return request;}
 void accepted(const wire::Ack &ack,const char *expected) {wire_text::require(ack.state()==expected,"invalid cluster acknowledgement");}
@@ -41,8 +42,12 @@ std::string ClusterClient::submit_plan(uint32_t partitions,const std::string &pr
 }
 std::string ClusterClient::submit_write(const std::string &operation,uint32_t partitions,const std::string &principal,const StatementPlan &plan,bool pg_receipt) {
     wire_text::require(plan.insert_target.has_value(),"missing write target");
-    wire::SubmitWritePlanRequest request;request.set_submission_version(plan.rewrite_partition ? 7 : !plan.rewrite_files.empty() ? 6 : plan.cow_update ? 5 : plan.cow_delete ? 4 : pg_receipt ? 3 :
+    wire::SubmitWritePlanRequest request;request.set_submission_version(plan.overwrite_scope ? 8 : plan.rewrite_partition ? 7 : !plan.rewrite_files.empty() ? 6 : plan.cow_update ? 5 : plan.cow_delete ? 4 : pg_receipt ? 3 :
         plan.overwrite_partitions.empty() ? 1 : 2);request.set_operation_id(operation);
+    if (plan.overwrite_scope) {
+        *request.mutable_overwrite_scope() = protobuf::to_wire(*plan.overwrite_scope);
+        request.set_pg_receipt(pg_receipt);
+    }
     if (plan.rewrite_partition) request.set_rewrite_partition(*plan.rewrite_partition);
     for (const auto &file : plan.rewrite_files) request.add_rewrite_files(file);
     if (plan.cow_delete) {

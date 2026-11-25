@@ -288,7 +288,7 @@ def join_partition_cases(root, log, query, reads_drained, metadata_uri, enabled)
 
 
 def q55(root, previous, dataset, client, query, reads_drained, location, faults):
-    mode = os.environ['CSPARK_ICEBERG_PRUNING_BENCHMARK']
+    mode = os.environ['LEMO_ICEBERG_PRUNING_BENCHMARK']
     layout = json.loads((previous / 'store-sales-layout.json').read_text())
     reference = json.loads((previous / 'oracle/q55.json').read_text())
     assert layout['metadata'] == location('store_sales', 'tpcds') and layout['files'] == 62
@@ -301,7 +301,7 @@ def q55(root, previous, dataset, client, query, reads_drained, location, faults)
     sizes = {file.file_path: file.file_size_in_bytes for file in files}
     month = {file.file_path for file in files if file.partition[0] == 199911}
     assert len(sizes) == 62 and len(month) == 1
-    query("SET statement_timeout='300s'; SET timezone='UTC'; SET cspark.partitions=16")
+    query("SET statement_timeout='300s'; SET timezone='UTC'; SET lemo.query_partitions=16")
     query('SET search_path TO bench,business,pg_catalog,public')
     aggregate = 'SELECT count(*), sum(ss_ext_sales_price) FROM store_sales'
     q55_sql = sql.decode().replace('WHERE d_date_sk', 'WHERE store_sales.sale_month = 199911 AND d_date_sk', 1)
@@ -381,7 +381,7 @@ def load_q55_daily(repo, root, query, reads_drained, location):
     manifest = json.loads((repo / 'scripts/nightly/dataset.json').read_text())
     sales = next(table for table in manifest['tables'] if table['name'] == 'store_sales')
     columns = ', '.join(f"{field['name']} {field['type']}" for field in sales['fields'])
-    query("SET statement_timeout='300s'; SET cspark.partitions=16")
+    query("SET statement_timeout='300s'; SET lemo.query_partitions=16")
     query('CREATE SCHEMA bench')
     query(f"CREATE TABLE bench.store_sales ({columns}) WITH (cspark_partition_by = 'ss_sold_date_sk')")
     query('INSERT INTO bench.store_sales SELECT * FROM business.q55_sales')
@@ -403,14 +403,14 @@ def q55_daily(root, previous, dataset, client, query, reads_drained, location, f
     files = {task.file.file_path.removeprefix('file://'): task.file for task in table.scan().plan_files()}
     keys = set(fixture['matching_keys'])
     assert 0 < sum(file.partition[0] in keys for file in files.values()) < len(files)
-    mode = os.environ['CSPARK_ICEBERG_PRUNING_BENCHMARK']
+    mode = os.environ['LEMO_ICEBERG_PRUNING_BENCHMARK']
     expected = {path for path, file in files.items() if mode == 'off' or file.partition[0] in keys}
 
     sql = (dataset / 'queries/q55.sql').read_bytes()
     repo = Path(__file__).resolve().parents[1]
     manifest = json.loads((repo / 'scripts/nightly/dataset.json').read_text())
     assert hashlib.sha256(sql).hexdigest() == manifest['query_sha256']['q55.sql']
-    query("SET statement_timeout='300s'; SET timezone='UTC'; SET cspark.partitions=16")
+    query("SET statement_timeout='300s'; SET timezone='UTC'; SET lemo.query_partitions=16")
     query('SET search_path TO bench,business,pg_catalog,public')
     coordinator_log, = root.glob('coordinator-*.log')
     offset = coordinator_log.stat().st_size
@@ -575,7 +575,7 @@ def prepare_daily(repo, root, dataset, case):
 def load_daily(repo, root, case, query, reads_drained, location):
     manifest = json.loads((repo / 'scripts/nightly/dataset.json').read_text())
     schemas = {table['name']: table['fields'] for table in manifest['tables']}
-    query("SET statement_timeout='300s'; SET cspark.partitions=16")
+    query("SET statement_timeout='300s'; SET lemo.query_partitions=16")
     query('CREATE SCHEMA bench')
     snapshots = {}
     for name, prefix in case.facts.items():
@@ -598,7 +598,7 @@ def run_daily(root, previous, dataset, case, client, query, reads_drained, locat
     assert digest == reference['sql_sha256']
     for name, snapshot in snapshots.items():
         assert snapshot['metadata'] == location(name, 'tpcds')
-    query("SET statement_timeout='300s'; SET timezone='UTC'; SET cspark.partitions=16")
+    query("SET statement_timeout='300s'; SET timezone='UTC'; SET lemo.query_partitions=16")
     query('SET search_path TO bench,business,pg_catalog,public')
     coordinator, = root.glob('coordinator-*.log')
     offset = coordinator.stat().st_size
@@ -610,7 +610,7 @@ def run_daily(root, previous, dataset, case, client, query, reads_drained, locat
     rows, errors, _, _ = client.query(sql)
     seconds = time.perf_counter() - start
     reads_drained()
-    mode = os.environ['CSPARK_ICEBERG_PRUNING_BENCHMARK']
+    mode = os.environ['LEMO_ICEBERG_PRUNING_BENCHMARK']
     report = {'mode': mode, 'sql_sha256': digest, 'snapshots': snapshots, 'seconds': seconds,
               'rows': rows, 'errors': errors, 'tables': {}}
     path = root / f'{case.name}-daily-report.json'
@@ -657,7 +657,7 @@ def run_daily(root, previous, dataset, case, client, query, reads_drained, locat
                                    normalize(reference['rows'], reference['types'], True),
                                    True, case.order_keys)
     if mode == 'off':
-        on_report = Path(os.environ.get('CSPARK_MASTER_SCAN_DAILY_ON_REPORT',
+        on_report = Path(os.environ.get('LEMO_MASTER_SCAN_DAILY_ON_REPORT',
                                         previous / f'{case.name}-daily-report.json'))
         other = json.loads(on_report.read_text())
         assert other['mode'] == 'on' and other['snapshots'] == snapshots and other['sql_sha256'] == digest

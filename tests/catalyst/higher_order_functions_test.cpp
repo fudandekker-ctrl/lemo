@@ -1,24 +1,24 @@
-#include "cspark/catalyst/expressions/higher_order_functions.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include <iostream>
 #include "../planning_fixture.hpp"
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using Access = cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using Access = lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class Function> void rejects(Function function) {
     try { function(); } catch (const std::exception &) { return; }
     throw std::runtime_error("expected higher-order contract rejection");
 }
 // Structural binder fixture, not ResolveLambdaVariables or a value evaluator.
-cspark::execution::PlanningBorrow<const LambdaFunction> bind_fixture(const Expression::Ptr &expression, const HigherOrderFunction::ArgumentTypes &types) {
+lemo::execution::PlanningBorrow<const LambdaFunction> bind_fixture(const Expression::Ptr &expression, const HigherOrderFunction::ArgumentTypes &types) {
     auto lambda = planning_cast<const LambdaFunction>(expression);
     if (lambda && lambda->arguments().size() != types.size()) throw std::invalid_argument("fixture argument count mismatch");
     LambdaFunction::Arguments arguments;
@@ -68,7 +68,7 @@ void run() {
     check(invalid->resolved() && invalid->check_argument_data_types().is_failure(), "source resolved predicate does not replace argument type checking");
     rejects([&] { invalid->bind(bind_fixture); });
     rejects([&] { pending->bind({}); });
-    rejects([&] { pending->bind([](const Expression::Ptr &, const HigherOrderFunction::ArgumentTypes &) -> cspark::execution::PlanningBorrow<const LambdaFunction> { return {}; }); });
+    rejects([&] { pending->bind([](const Expression::Ptr &, const HigherOrderFunction::ArgumentTypes &) -> lemo::execution::PlanningBorrow<const LambdaFunction> { return {}; }); });
     auto too_many = planning_node<LambdaFunction>(variable, LambdaFunction::Arguments{variable, index, variable});
     bool one_parameter = false;
     rejects([&] { planning_node<ArrayTransform>(array, too_many)->bind([&](const Expression::Ptr &e, const HigherOrderFunction::ArgumentTypes &types) {
@@ -87,7 +87,7 @@ void run() {
     const auto normalized = evaluation->function_for_eval();
     check(normalized->children()[0] == local && normalized->children()[1] == local && evaluation->function_for_eval() == normalized, "functionsForEval unifies separately instantiated locals by ExprId and caches result");
     auto canonical = evaluation->canonicalized();
-    auto variables = canonical->collect<cspark::execution::PlanningBorrow<const NamedLambdaVariable>>([](const Expression::Ptr &e) -> std::optional<cspark::execution::PlanningBorrow<const NamedLambdaVariable>> {
+    auto variables = canonical->collect<lemo::execution::PlanningBorrow<const NamedLambdaVariable>>([](const Expression::Ptr &e) -> std::optional<lemo::execution::PlanningBorrow<const NamedLambdaVariable>> {
         if (auto variable = planning_cast<const NamedLambdaVariable>(e)) return variable; return {};
     });
     check(variables.size() == 3, "canonical traversal retains all variable occurrences");
@@ -110,6 +110,6 @@ void run() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](Access &) { run(); });host.close(); std::cout << "Higher-order planning contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { run(); });host.close(); std::cout << "Higher-order planning contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) { auto access=CurrentAccess::get(); return NodeFactory<T>::make(access,std::forward<Args>(args)...); }
 void check(bool v,const char *message) { if (!v) throw std::runtime_error(message); }
 template<class Error,class F> void rejects(F f) { try { f(); } catch (const Error &) { return; } throw std::runtime_error("missing rejection"); }
@@ -84,6 +84,6 @@ void bridge_identity_and_context() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost heap; heap.invoke([&](PlanningOwnerAccess &) { options(); relation_and_privileges(); bridge_identity_and_context(); }); std::cout << "Analyzer bridge contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost heap; heap.invoke([&](PlanningOwnerAccess &) { options(); relation_and_privileges(); bridge_identity_and_context(); }); std::cout << "Analyzer bridge contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

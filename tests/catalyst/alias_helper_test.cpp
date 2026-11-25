@@ -15,24 +15,24 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/alias_helper.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/nondeterministic.hpp"
+#include "lemo/catalyst/expressions/alias_helper.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/nondeterministic.hpp"
 #include <iostream>
 #include "../planning_fixture.hpp"
 
 namespace {
-using namespace cspark::catalyst;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using namespace lemo::catalyst;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 struct Helper : AliasHelper {
     using AliasHelper::get_alias_map;
     using AliasHelper::trim_aliases;
@@ -45,7 +45,7 @@ void check(bool condition, const char *message) { if (!condition) throw std::run
 class AggregateFixture final : public AggregateFunction {
     using Fields=PlanningFields<std::vector<cppgc::Member<const Expression>>,bool>;
     struct GCArgs{PreparedOrigin origin;Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<AggregateFixture>;
+    friend struct lemo::catalyst::NodeFactory<AggregateFixture>;
     static GCArgs prepare(Access &,bool ready=true){
         auto origin=capture_origin();
         return {std::move(origin),Fields(std::make_tuple(std::vector<cppgc::Member<const Expression>>{},ready))};
@@ -75,7 +75,7 @@ private:
 class VolatileUdf final : public LeafExpression, public UserDefinedExpression {
     using Fields=PlanningFields<std::string>;
     struct GCArgs{PreparedOrigin origin;LeafLike<Expression>::PreparedChildren children;Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<VolatileUdf>;
+    friend struct lemo::catalyst::NodeFactory<VolatileUdf>;
     static GCArgs prepare(Access &access){
         auto origin=capture_origin();auto children=LeafLike<Expression>::prepare_children(access,Children{});
         return {std::move(origin),std::move(children),Fields(std::make_tuple(std::string("native_udf")))};
@@ -211,6 +211,6 @@ void trimming_contracts() {
 
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](Access &) { trimming_contracts(); logical_overloads(); collection_and_output_name(); nested_replacement_and_one_pass(); });host.close(); std::cout << "AliasHelper collection/name-preserving replacement contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { trimming_contracts(); logical_overloads(); collection_and_output_name(); nested_replacement_and_one_pass(); });host.close(); std::cout << "AliasHelper collection/name-preserving replacement contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

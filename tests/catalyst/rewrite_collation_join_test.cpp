@@ -15,21 +15,21 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/rewrite_collation_join.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/higher_order_functions.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_collation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/analysis/rewrite_collation_join.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 using Expr=Expression::Ptr;
@@ -49,7 +49,7 @@ std::vector<d::Value> sql_values(d::Connection &con,const std::string &sql) {
     return values;
 }
 std::vector<d::Value> compiled(d::Connection &con,const Expr &expression,const LogicalPlan::Attributes &input,const std::string &sql) {
-    cspark::CatalystExpressionCompiler compiler(con,AttributeSeq(input));
+    lemo::CatalystExpressionCompiler compiler(con,AttributeSeq(input));
     auto bound=compiler.compile(expression);
     auto result=con.Query(sql);if(result->HasError())throw std::runtime_error(result->GetError());
     check(result->GetTypes().size()==input.size(),"native input width");
@@ -78,14 +78,14 @@ struct Pair {
          left(make<LocalRelation>(LogicalPlan::Attributes{l})),right(make<LocalRelation>(LogicalPlan::Attributes{r})){}
     LogicalPlan::Attributes input()const{return {l,r};}
 };
-auto bound_join(const Pair &p,const PlanningBorrow<const cspark::NativeCollationJoinBackend> &backend,bool null_safe=false,JoinHint hint={}) {
+auto bound_join(const Pair &p,const PlanningBorrow<const lemo::NativeCollationJoinBackend> &backend,bool null_safe=false,JoinHint hint={}) {
     PlanningBorrow<const BinaryComparison> equality=null_safe ? PlanningBorrow<const BinaryComparison>(make<EqualNullSafe>(p.l,p.r)) : make<EqualTo>(p.l,p.r);
     return make<Join>(p.left,p.right,make<Inner>(),backend->bind_equality(equality),std::move(hint));
 }
-PlanningBorrow<const Join> rewrite(const Pair &p,const PlanningBorrow<const cspark::NativeCollationJoinBackend> &backend,bool null_safe=false) {
+PlanningBorrow<const Join> rewrite(const Pair &p,const PlanningBorrow<const lemo::NativeCollationJoinBackend> &backend,bool null_safe=false) {
     return cast<const Join>(make<RewriteCollationJoin>(backend)->apply(bound_join(p,backend,null_safe)));
 }
-void scalar_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<const cspark::NativeCollationJoinBackend> &backend) {
+void scalar_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<const lemo::NativeCollationJoinBackend> &backend) {
     auto rule=make<RewriteCollationJoin>(backend);
     check(rule->rule_name()=="org.apache.spark.sql.catalyst.analysis.RewriteCollationJoin","source canonical rule name");
     Pair p(d::LogicalType::VARCHAR_COLLATION("nocase"));
@@ -97,7 +97,7 @@ void scalar_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<co
     check(equivalent && key->fast_equals(*equivalent) && key->hash_code()==equivalent->hash_code(),"equivalent native key programs have value identity");
     auto changed=cast<const CollationKey>(key->with_new_children({make<Literal>(d::Value::INTEGER(1))}));
     check(changed && !changed->resolved() && changed->check_input_data_types().is_failure() && key->child()==p.l,"input type change invalidates native binding without modifying original");
-    cspark::CatalystExpressionCompiler compiler(*con,AttributeSeq(p.input()));
+    lemo::CatalystExpressionCompiler compiler(*con,AttributeSeq(p.input()));
     rejects([&]{compiler.compile(changed);},"stale key binding cannot compile");
     auto constant=make<Literal>(d::Value("AA"));
     auto binary_key=backend->collation_key(constant);
@@ -149,7 +149,7 @@ void scalar_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<co
     check(rule->apply(host)==host && held->plan()==subplan,"ordinary plan traversal does not enter held subquery plans");
     rejects([&]{rule->apply({});},"null input rejected");
 }
-void nested_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<const cspark::NativeCollationJoinBackend> &backend) {
+void nested_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<const lemo::NativeCollationJoinBackend> &backend) {
     const auto text=d::LogicalType::VARCHAR_COLLATION("nocase");
     const auto structure=d::LogicalType::STRUCT({{"s",text},{"n",d::LogicalType::INTEGER}});
     Pair p(structure);auto joined=rewrite(p,backend);
@@ -170,12 +170,12 @@ void nested_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<co
 }
 // collation_binding.cpp deliberately does not recurse into aliased containers.
 // Preserve this native boundary instead of stripping the alias and changing '='.
-void aliased_container_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<const cspark::NativeCollationJoinBackend> &backend) {
+void aliased_container_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<const lemo::NativeCollationJoinBackend> &backend) {
     const auto text=d::LogicalType::VARCHAR_COLLATION("nocase");
     const auto type=d::LogicalType::STRUCT({{"s",text}}).WithAlias("my_struct");
     Pair pair(type);
     auto equality=backend->bind_equality(make<EqualTo>(pair.l,pair.r));
-    cspark::CatalystExpressionCompiler compiler(*con,AttributeSeq(pair.input()));
+    lemo::CatalystExpressionCompiler compiler(*con,AttributeSeq(pair.input()));
     auto native=compiler.compile(equality);
     d::DataChunk input;input.Initialize(*con->context,{type,type});input.SetChildCardinality(1);
     input.SetValue(0,0,d::Value::STRUCT(type,{d::Value("AA")}));
@@ -192,7 +192,7 @@ void aliased_container_contracts(std::shared_ptr<d::Connection> con,const Planni
         d::LogicalType::STRUCT({{"nested",d::LogicalType::LIST(text).WithAlias("my_nested")}})})
         rejects([&]{backend->is_binary_stable(AnnotatedType(other));},"nested/list/array alias callback domains explicitly require adaptation");
 }
-void environment_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<const cspark::NativeCollationJoinBackend> &backend) {
+void environment_contracts(std::shared_ptr<d::Connection> con,const PlanningBorrow<const lemo::NativeCollationJoinBackend> &backend) {
     command(*con,"SET default_collation='nocase'");
     check(!backend->is_binary_stable(AnnotatedType(d::LogicalType::VARCHAR)) && backend->is_binary_stable(AnnotatedType(d::LogicalType::VARCHAR_COLLATION("binary"))),"native default collation, not name emptiness, determines binary stability");
     Pair p(d::LogicalType::VARCHAR);auto result=rewrite(p,backend);
@@ -206,12 +206,12 @@ void environment_contracts(std::shared_ptr<d::Connection> con,const PlanningBorr
     {
         d::DuckDB db(nullptr);auto owner=std::make_unique<d::Connection>(db);command(*owner,"SET default_collation='nocase'");
         a=make<AttributeReference>("a",d::LogicalType::VARCHAR);
-        key=cspark::bind_native_collation_key(*owner,make<CollationKey>(a));
+        key=lemo::bind_native_collation_key(*owner,make<CollationKey>(a));
     }
     d::DuckDB db(nullptr);d::Connection consumer(db);command(consumer,"SET default_collation='nocase'");
     equal_values(compiled(consumer,key,{a},"SELECT 'AA'::VARCHAR"),sql_values(consumer,"SELECT encode('aa')"),"key definition restores after producer destruction in matching native environment");
     command(consumer,"SET default_collation=''");
-    rejects([&]{cspark::CatalystExpressionCompiler(consumer,AttributeSeq({a})).compile(key);},"changed native default collation rejects stale key definition");
+    rejects([&]{lemo::CatalystExpressionCompiler(consumer,AttributeSeq({a})).compile(key);},"changed native default collation rejects stale key definition");
     command(*con,"SET default_collation='nocase'");
     Pair ambient(d::LogicalType::VARCHAR);
     auto default_join=rewrite(ambient,backend);
@@ -232,7 +232,7 @@ void environment_contracts(std::shared_ptr<d::Connection> con,const PlanningBorr
         {
             d::DuckDB producer_db(nullptr);auto producer=std::make_unique<d::Connection>(producer_db);
             icu_input=make<AttributeReference>("v",d::LogicalType::VARCHAR_COLLATION("en"));
-            restored_key=cspark::bind_native_collation_key(*producer,make<CollationKey>(icu_input));
+            restored_key=lemo::bind_native_collation_key(*producer,make<CollationKey>(icu_input));
         }
         const std::string icu_rows="SELECT 'é' COLLATE en v UNION ALL SELECT 'é' COLLATE en";
         auto keys=compiled(*con,restored_key,{icu_input},icu_rows);
@@ -245,9 +245,9 @@ void environment_contracts(std::shared_ptr<d::Connection> con,const PlanningBorr
 }
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
-        d::DuckDB db(nullptr);auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto con=lease.get();
-        auto backend=make<cspark::NativeCollationJoinBackend>(lease);
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
+        d::DuckDB db(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto con=lease.get();
+        auto backend=make<lemo::NativeCollationJoinBackend>(lease);
         scalar_contracts(con,backend);nested_contracts(con,backend);aliased_container_contracts(con,backend);environment_contracts(con,backend);
     });} catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
     return 0;

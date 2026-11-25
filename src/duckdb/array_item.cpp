@@ -1,6 +1,6 @@
 // Task-local lowering for Spark 4.0.1 GetArrayItem (29434ea766b0fc3c3bf6eaadb43a8f931133649e).
 // Execution, casts and vectors remain DuckDB v2.0.0's invoke/list_extract/CASE.
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/planner/expression/bound_conjunction_expression.hpp>
@@ -11,7 +11,7 @@
 #include <duckdb/planner/expression_iterator.hpp>
 #include <algorithm>
 
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 namespace {
 using Native = d::unique_ptr<d::Expression>;
@@ -112,4 +112,4 @@ Native bind_native_array_item(d::Connection &connection, Native array, Native or
     for (auto index : captures) outer_arguments.push_back(reference(input_types[index], index));
     return invoke(connection, std::move(outer), std::move(outer_arguments));
 }
-} // namespace cspark
+} // namespace lemo

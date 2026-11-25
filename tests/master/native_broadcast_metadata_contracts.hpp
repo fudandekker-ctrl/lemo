@@ -1,3 +1,4 @@
+#include "lemo/common/wire_namespace.hpp"
 void native_broadcast_metadata_cases() {
     auto task=make_remote_task_snapshot(broadcast_task_value());
     auto binding=protobuf::definition_binding_to_wire(task);
@@ -80,9 +81,9 @@ void native_broadcast_metadata_cases() {
     equivalent(repeated_binding,repeated.spec.computation_base,*repeated_native,*repeated_metadata);
     // Deterministic loading/borrowing/retirement boundaries use the production
     // cache and native decoder without blocking a Worker control thread.
-    Environment total("CSPARK_BROADCAST_METADATA_CACHE_BYTES","1048576"),query("CSPARK_BROADCAST_METADATA_QUERY_BYTES","1048576");
+    Environment total("LEMO_WORKER_BROADCAST_METADATA_CACHE_BYTES","1048576"),query("LEMO_WORKER_BROADCAST_METADATA_CACHE_PER_QUERY_BYTES","1048576");
     using Cache=worker_detail::TaskMetadataCache<protobuf::CheckedBroadcastMetadata>;
-    Cache cache("CSPARK_BROADCAST_METADATA_CACHE_BYTES","CSPARK_BROADCAST_METADATA_QUERY_BYTES");
+    Cache cache("LEMO_WORKER_BROADCAST_METADATA_CACHE_BYTES","LEMO_WORKER_BROADCAST_METADATA_CACHE_PER_QUERY_BYTES");
     Cache::Key key{"registration","owner",task.spec.identity.query_id,"id",task.spec.identity.stage_id};
     auto loading=cache.begin(key,1048576);check(bool(loading) && !cache.begin(key,1048576) && !cache.find(key),"native cache exposed a partial/duplicate loader");
     auto lease=loading->publish(native);loading.reset();

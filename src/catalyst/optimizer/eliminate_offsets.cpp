@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/eliminate_offsets.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/optimizer/eliminate_offsets.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 int32_t EliminateOffsets::evaluate_integer(const Expression::Ptr &expression) const {
     if (!options_value().evaluate)
         throw UnsupportedOptimizerPath("EliminateOffsets requires native constant evaluation");
@@ -62,4 +62,4 @@ LogicalPlan::Ptr EliminateOffsets::apply(const Ptr &plan) const {
         return result->map_expressions([&](const Expression::Ptr &) -> Expression::Ptr { return add; });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

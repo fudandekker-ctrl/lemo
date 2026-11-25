@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/empty_relation_exec.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-namespace cspark::execution {
+#include "lemo/execution/empty_relation_exec.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+namespace lemo::execution {
 EmptyRelationExec::Prepared EmptyRelationExec::prepare(PlanningOwnerAccess &access,
         catalyst::LogicalPlan::Ptr logical) {
     if (!logical) throw std::invalid_argument("EmptyRelationExec requires the eliminated logical plan");
@@ -48,4 +48,4 @@ PlanningRDD::Ptr EmptyRelationExec::do_execute() const {
 PlanningRDD::Ptr EmptyRelationExec::do_execute_columnar() const {
     throw std::logic_error("EmptyRelation requires the distributed empty RDD backend");
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

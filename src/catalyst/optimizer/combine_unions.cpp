@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/combine_unions.hpp"
-#include "cspark/catalyst/optimizer/push_projection_through_union.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/combine_unions.hpp"
+#include "lemo/catalyst/optimizer/push_projection_through_union.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+namespace lemo::catalyst {
 namespace {
 template<class Nodes> CollapseProject::NamedList named_fields(const Nodes &nodes) { return {nodes.begin(), nodes.end()}; }
 bool all_output_keys(const Deduplicate &dedup, const Union &u) {
@@ -80,4 +80,4 @@ PlanningBorrow<const Union> CombineUnions::flatten_union(const PlanningBorrow<co
     // Source copy(children=...) changes arity; with_new_children is fixed-arity.
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<Union>::make(access, std::move(flattened), top->by_name(), top->allow_missing_col(), top->options()); }();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

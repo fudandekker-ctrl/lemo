@@ -3,9 +3,9 @@
 #include <fstream>
 #include <iomanip>
 #include <thread>
-#include "cspark/master/query_service.hpp"
-#include "cspark/worker/registration.hpp"
-#include "cspark/client/cluster.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/worker/registration.hpp"
+#include "lemo/client/cluster.hpp"
 
 // Included in the native pipeline fixture namespace. Diagnostic comparison:
 // assertions cover the experimental conditions and results, never elapsed time.
@@ -35,6 +35,10 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
         // this same-key Hash reuse experiment into a cross-type Hash test.
         db.query("COPY (SELECT (i::BIGINT*4294967297::BIGINT) k," + value + " v FROM range(" +
             std::to_string(entry.second) + ") a(i)) TO " + sql_string(file.string()) + " (FORMAT PARQUET)");
+        const auto bounds=rows(db,"SELECT min(k),max(k) FROM read_parquet("+sql_string(file.string())+")");
+        check(bounds.size()==1 && bounds[0].size()==2 && bounds[0][0] && bounds[0][1] &&
+            std::stoull(*bounds[0][1])-std::stoull(*bounds[0][0])>UINT32_MAX,
+            "audit key does not exercise full-width Hash identity");
         auto table = discover_parquet_table({file});
         check(table.statistics && table.statistics->rows_known && table.statistics->data_bytes_known,
             "audit requires actual footer rows and stored bytes");
@@ -190,7 +194,7 @@ void audit_join_choices(DuckDBExecutor &db, const fs::path &root,
     NetworkOptions execution_options; execution_options.aqe_enabled = false;
     const auto master_root = root / "audit-master";
     ClusterQueryService master({"127.0.0.1",0},"127.0.0.1",master_root,execution_options,60000,
-        [&](const NativeQuery &submitted,uint32_t buckets,const std::string &principal,const cspark::PlanningCheck &) {
+        [&](const NativeQuery &submitted,uint32_t buckets,const std::string &principal,const lemo::PlanningCheck &) {
             check(encode_native_query(submitted)==encode_native_query(query) && buckets==3,
                 "resident audit changed its fixed query or bucket count");
             check(principal=="auto" || principal=="shuffle","unknown audit mode");

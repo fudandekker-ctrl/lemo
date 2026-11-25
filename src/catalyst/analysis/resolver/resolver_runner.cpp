@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/resolver_runner.hpp"
-#include "cspark/catalyst/analysis/resolver/resolution_validator.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/analysis/cleanup_aliases.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolver/resolver_runner.hpp"
+#include "lemo/catalyst/analysis/resolver/resolution_validator.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/analysis/cleanup_aliases.hpp"
+namespace lemo::catalyst {
 class ResolverRunner::PostProcessing final : public RuleExecutor<LogicalPlan> {
     struct GCArgs{std::tuple<PlanningRuleExecutorSettings::Stored> fields;};friend struct NodeFactory<PostProcessing>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningRuleExecutorSettings settings){return {{settings.store(access)}};}
@@ -57,4 +57,4 @@ LogicalPlan::Ptr ResolverRunner::finish_resolution(const LogicalPlan::Ptr &plan)
     for (const auto &check : FieldRead<StoredChecks>::read(access,fields_.get<1>())) check(processed);
     return processed;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/statistics.hpp"
-#include "cspark/catalyst/plans/logical/logical_plan.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/statistics.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/common/types/row/tuple_data_layout.hpp>
 #include <duckdb/common/types/date.hpp>
 #include <duckdb/common/types/timestamp_base.hpp>
@@ -28,7 +28,7 @@
 #include <sstream>
 #include <cmath>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 size_t combine(size_t a, size_t b) { return a ^ (b + (a << 6) + (a >> 2)); }
 bool same_value(const std::optional<duckdb::Value> &left, const std::optional<duckdb::Value> &right) {
@@ -210,10 +210,10 @@ AttributeMap<ColumnStat> EstimationUtils::get_output_map(const AttributeMap<Colu
     for (const auto &attribute : output) if (auto statistics = input.get(*attribute)) entries.emplace_back(attribute, std::move(*statistics));
     return AttributeMap<ColumnStat>(std::move(entries));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst
 
 // Native type sizing is a backend adaptation of EstimationUtils.getSizePerRow.
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 double EstimationUtils::to_double(const duckdb::Value &value, const duckdb::LogicalType &type) {
     if (value.IsNull() || !value.type().EqualsIncludingCollation(type))
         throw std::invalid_argument("statistics numeric bound must be non-NULL and match its native type");
@@ -424,4 +424,4 @@ BigInt EstimationUtils::get_size_per_row(const std::vector<AttributePtr> &attrib
     }
     return bytes;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

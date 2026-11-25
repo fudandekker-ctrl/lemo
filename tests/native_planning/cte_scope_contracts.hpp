@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/native_planning/fragment.hpp"
+#include "lemo/native_planning/fragment.hpp"
 #include "../../src/native_planning/cte_scopes.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parser/parser.hpp>
@@ -7,7 +7,7 @@
 #include <set>
 #include <stdexcept>
 
-namespace cspark::test {
+namespace lemo::test {
 inline void verify_cte_scope_contracts() {
     namespace d=duckdb;
     const auto check=[](bool ok,const char *message) {if(!ok)throw std::runtime_error(message);};
@@ -94,4 +94,4 @@ inline void verify_cte_scope_contracts() {
     };
     for(const auto &sql:negatives){auto owned=plan(sql);verify(owned,false);}
 }
-} // namespace cspark::test
+} // namespace lemo::test

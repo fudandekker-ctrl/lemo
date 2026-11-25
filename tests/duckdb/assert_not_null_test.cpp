@@ -1,15 +1,15 @@
-#include "cspark/catalyst/expressions/objects/assert_not_null.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/expressions/objects/assert_not_null.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/optimizer/simplify_binary_comparison.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/optimizer/simplify_binary_comparison.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;using Expr=c::Expression::Ptr;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace d=duckdb;using Expr=c::Expression::Ptr;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F f,const char *message){try{f();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected assertion compilation rejection");}
 auto attr(const char *name,bool nullable){return planning_node<c::AttributeReference>(name,d::LogicalType::INTEGER,nullable);}
@@ -41,7 +41,7 @@ void contracts(){
     auto assertion=planning_node<c::AssertNotNull>(complex);check(assertion->type_annotations()==complex->type_annotations()&&c::same_type_annotations(assertion->type_annotations(),annotations),"assertion preserves recursive planning annotations");
 }
 void compiler_boundary(){
-    d::DuckDB db(nullptr);d::Connection connection(db);auto a=attr("a",true);cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({a}));
+    d::DuckDB db(nullptr);d::Connection connection(db);auto a=attr("a",true);lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({a}));
     auto assertion=planning_node<c::AssertNotNull>(a);rejects([&]{compiler.compile(assertion);},"Unsupported");
     auto comparison=compiler.bind_equality(planning_node<c::EqualNullSafe>(assertion,assertion));auto leaf=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{a});
     auto result=value(planning_node<c::SimplifyBinaryComparison>()->apply(project(comparison,leaf)));
@@ -49,4 +49,4 @@ void compiler_boundary(){
     // The description intentionally exposes no C++ eval or fallback calculation.
 }
 } // namespace
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](cspark::execution::PlanningOwnerAccess &){contracts();compiler_boundary();});host.close();std::cout<<"AssertNotNull/NonSQLExpression source descriptions and native compilation boundary passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){contracts();compiler_boundary();});host.close();std::cout<<"AssertNotNull/NonSQLExpression source descriptions and native compilation boundary passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

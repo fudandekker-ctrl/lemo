@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/sql_function_node.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/sql_function_node.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+namespace lemo::catalyst {
 SQLFunctionNode::GCArgs SQLFunctionNode::prepare(PlanningOwnerAccess &access,
         std::shared_ptr<const SQLFunction> function, Ptr child) {
     Children raw_children{child};
@@ -155,4 +155,4 @@ size_t SQLTableFunction::parameter_hash() const {
     for (const auto &e : expression_arguments()) hash ^= e->hash_code() + (hash<<6) + (hash>>2);
     return hash;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

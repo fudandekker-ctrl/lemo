@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/eliminate_sql_function_node.hpp"
-#include "cspark/catalyst/analysis/sql_function_node.hpp"
-#include "cspark/catalyst/analysis/sql_function_expression.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/eliminate_sql_function_node.hpp"
+#include "lemo/catalyst/analysis/sql_function_node.hpp"
+#include "lemo/catalyst/analysis/sql_function_expression.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr EliminateSQLFunctionNode::apply(const Ptr &plan) const {
     if(!plan)throw std::invalid_argument("null SQL function cleanup plan");
     return plan->transform_with_subqueries([](const Ptr &p)->std::optional<Ptr> {
@@ -34,4 +34,4 @@ LogicalPlan::Ptr EliminateSQLFunctionNode::apply(const Ptr &plan) const {
         });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

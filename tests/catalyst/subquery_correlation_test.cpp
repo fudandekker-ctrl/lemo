@@ -15,18 +15,18 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 using Plan=LogicalPlan::Ptr;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 struct Fixture {
@@ -120,4 +120,4 @@ void aggregate_aliases_and_barriers() {
     check(SubExprUtils::non_equivalent_groupby_cols(*g,*g).empty() && SubExprUtils::non_equivalent_groupby_cols(*g,*g,false).contains(f.a),"cardinality check forwards constant-grouping setting");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){predicates_and_candidates();aggregate_keys();join_and_set_barriers();aggregate_aliases_and_barriers();});std::cout<<"subquery correlation contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){predicates_and_candidates();aggregate_keys();join_and_set_barriers();aggregate_aliases_and_barriers();});std::cout<<"subquery correlation contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

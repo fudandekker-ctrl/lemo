@@ -1,6 +1,6 @@
-#include "cspark/native_planning/planning_native_snapshot.hpp"
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
@@ -8,7 +8,7 @@
 #include <duckdb/function/window/rows_functions.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <tuple>
-namespace cspark {
+namespace lemo {
 namespace c = catalyst;
 namespace d = duckdb;
 namespace {
@@ -155,4 +155,4 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_ranking_window_expression
     for (const auto &order : spec->order_spec()) result->OrderByMutable().push_back(compiler.compile_order(*order));
     return result;
 }
-} // namespace cspark
+} // namespace lemo

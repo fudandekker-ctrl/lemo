@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/column_pruning.hpp"
-#include "cspark/catalyst/plans/logical/attach_distributed_sequence.hpp"
-#include "cspark/catalyst/plans/logical/merge_rows.hpp"
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
-#include "cspark/catalyst/plans/logical/object.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
+#include "lemo/catalyst/optimizer/column_pruning.hpp"
+#include "lemo/catalyst/plans/logical/attach_distributed_sequence.hpp"
+#include "lemo/catalyst/plans/logical/merge_rows.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+#include "lemo/catalyst/plans/logical/object.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
 #include <limits>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 bool contains_structurally(const LogicalPlan::Attributes &attrs, const AttributePtr &attribute) {
     return std::any_of(attrs.begin(), attrs.end(), [&](const AttributePtr &a) { return a->fast_equals(*attribute); });
@@ -148,4 +148,4 @@ LogicalPlan::Ptr ColumnPruning::apply(const Ptr &plan) const {
     const auto rewritten = plan->transform_with_pruning([](const TreePatternBits &) { return true; }, rule_id(), [&](const Ptr &node) { return apply_locally(node); });
     return remove_project_before_filter(rewritten);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

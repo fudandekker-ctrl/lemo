@@ -1,15 +1,15 @@
 // Oracle: Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // scheduler/TaskSet.scala, FakeTask.scala constructor helpers and
 // TaskSetManagerSuite.scala's taskSetFailed observer. No Task runner is installed.
-#include "cspark/scheduler/task_set.hpp"
-#include "cspark/scheduler/dag_scheduler_event.hpp"
+#include "lemo/scheduler/task_set.hpp"
+#include "lemo/scheduler/dag_scheduler_event.hpp"
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
 
 namespace {
-namespace s = cspark::scheduler;
+namespace s = lemo::scheduler;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -31,7 +31,7 @@ public:
 };
 void descriptor() {
     auto tasks = std::make_shared<s::TaskSet::Tasks>();
-    auto properties = std::make_shared<cspark::LocalProperties>();
+    auto properties = std::make_shared<lemo::LocalProperties>();
     properties->set_property("job", "original");
     s::TaskSet set(tasks, 17, 4, 29, properties, 8, 0);
     check(set.tasks == tasks && set.properties == properties && set.stage_id == 17 &&
@@ -59,8 +59,8 @@ void descriptor() {
 void event_payload() {
     auto tasks = std::make_shared<s::TaskSet::Tasks>();
     std::weak_ptr<s::TaskSet::Tasks> tasks_weak = tasks;
-    auto properties = std::make_shared<cspark::LocalProperties>();
-    std::weak_ptr<cspark::LocalProperties> properties_weak = properties;
+    auto properties = std::make_shared<lemo::LocalProperties>();
+    std::weak_ptr<lemo::LocalProperties> properties_weak = properties;
     auto set = std::make_shared<s::TaskSet>(tasks, 31, 2, 6, properties, 7, std::nullopt);
     std::weak_ptr<s::TaskSet> set_weak = set;
     {

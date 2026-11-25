@@ -1,4 +1,4 @@
-#include "cspark/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,9 +16,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
-namespace cspark::execution::datasources::v2 {
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+namespace lemo::execution::datasources::v2 {
 namespace c = catalyst;
 BatchScanExec::GCArgs BatchScanExec::prepare(PlanningOwnerAccess &access, Attributes output,
         c::Scan::Ptr scan, Expressions runtime_filters, std::optional<c::SortOrder::Ordering> ordering,
@@ -123,4 +123,4 @@ PlanningRDD::Ptr BatchScanExec::do_execute() const {
 PlanningRDD::Ptr BatchScanExec::do_execute_columnar() const {
     throw c::UnsupportedScanPath("BatchScan requires the distributed native Task input backend");
 }
-} // namespace cspark::execution::datasources::v2
+} // namespace lemo::execution::datasources::v2

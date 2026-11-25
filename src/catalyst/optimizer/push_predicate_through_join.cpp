@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/push_predicate_through_join.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/push_predicate_through_join.hpp"
+namespace lemo::catalyst {
 namespace {
 Expression::Children appended(Expression::Children left, const Expression::Children &right) {
     left.insert(left.end(), right.begin(), right.end()); return left;
@@ -113,4 +113,4 @@ LogicalPlan::Ptr PushPredicateThroughJoin::apply(const Ptr &plan) const {
     // Source uses transform (down), without a pruning ruleId.
     return plan->transform([&](const Ptr &node) { return apply_locally(node); });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

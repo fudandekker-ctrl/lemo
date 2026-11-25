@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/window_frame_type_coercion.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/window_frame_type_coercion.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+namespace lemo::catalyst {
 Expression::Ptr WindowFrameTypeCoercion::create_boundary_cast(const Expression::Ptr &boundary, const AnnotatedType &target) const {
     if (CurrentAccess::get().cast<const SpecialFrameBoundary>(boundary)) return boundary;
     // Spark TimestampType is an instant; TimestampNTZType is not exempt.
@@ -56,4 +56,4 @@ Expression::Rule WindowFrameCoercion::transform() const {
         return result == expression ? std::nullopt : std::optional<Expression::Ptr>(std::move(result));
     };
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

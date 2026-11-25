@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/alias_helper.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/expressions/alias_helper.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 AliasHelper::AliasMap AliasHelper::get_alias_map(const std::vector<NamedPtr> &expressions) {
     AliasMap::Entries aliases;
     for (const auto &expression : expressions) {
@@ -80,4 +80,4 @@ Expression::Ptr AliasHelper::trim_non_top_level_aliases(const Expression::Ptr &e
         return alias->with_new_children({trim_aliases(alias->child())});
     return trim_aliases(expression);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/cost_based_join_reorder.hpp"
+#include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
 #include <algorithm>
 #include <cmath>
 #include <chrono>
 #include <list>
 #include <unordered_map>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 JoinItemIds united(const JoinItemIds &left, const JoinItemIds &right) {
     auto result = left; result.insert(right.begin(), right.end()); return result;
@@ -300,4 +300,4 @@ LogicalPlan::Ptr CostBasedJoinReorder::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

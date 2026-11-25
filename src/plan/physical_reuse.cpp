@@ -1,7 +1,7 @@
-#include "cspark/plan/physical_lowering.hpp"
+#include "lemo/plan/physical_lowering.hpp"
 #include <algorithm>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw InvalidPhysicalPlan(message);
@@ -100,4 +100,4 @@ void validate_physical_exchange_reuse(const PreparedPhysicalPlan &prepared, cons
         require(found!=selected.references().end() && found->second==candidate.representative,"Exchange representative differs from selected proof");
     }
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

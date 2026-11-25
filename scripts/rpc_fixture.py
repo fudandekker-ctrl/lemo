@@ -52,7 +52,7 @@ def values():
 
 def convert(mode, data, cls=None):
     root = Path(__file__).resolve().parents[1]
-    binary = Path(os.environ.get('CSPARK_WIRE_FIXTURE', root/'build/test-runner/protocol_wire_fixture'))
+    binary = Path(os.environ.get('LEMO_WIRE_FIXTURE', root/'build/test-runner/protocol_wire_fixture'))
     if not binary.is_file():
         binary = root/'build/protocol_wire_fixture'
     result = subprocess.run([str(binary), mode], input=data.encode() if isinstance(data,str) else data,
@@ -87,7 +87,7 @@ def identity(key):
 
 def inventory_text(v):
     config=convert('encode-resources',v.resource_config.SerializeToString())
-    return 'CSPARK_WORKER_INVENTORY 4 %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s' % (
+    return 'LEMO_WORKER_INVENTORY 4 %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s' % (
         quote(v.worker_id),quote(v.duckdb_version),v.task_protocol,v.remote_protocol,quote(v.hash_semantics),v.slots,v.threads,v.memory_bytes,
         len(v.active_attempts),' '.join(map(quote,v.active_attempts)),v.resource_revision,int(v.resource_ready),quote(config),v.result_lease_protocol,v.task_status_protocol)
 
@@ -113,7 +113,7 @@ def metadata_read_text(v):
         v.snapshot,v.schema_id,v.revision,schema_text(v.schema),len(v.files),' '.join(map(quote,v.files)))
 
 def catalog_snapshot_text(v):
-    return 'CSPARK_CATALOG 1 ok\n%s %s %s %s\n%s' % (quote(v.table_id),quote(v.name),v.revision,quote(v.metadata_uri),schema_text(v.schema))
+    return 'LEMO_CATALOG 1 ok\n%s %s %s %s\n%s' % (quote(v.table_id),quote(v.name),v.revision,quote(v.metadata_uri),schema_text(v.schema))
 
 def catalog_commit(t):
     m=_messages();v=m.CatalogCommit(request_id=t.text(),table_id=t.text(),name=t.text(),expected_revision=t.number(),metadata_uri=t.text())
@@ -126,20 +126,20 @@ def call(connection, command, body='', timeout=5):
     service='Transport';method='Health';request=m.Empty();format_response=lambda r:r.incarnation
     try:
         if command==18:
-            method='ProcessInfo';format_response=lambda r:'CSPARK_PROCESS 1 %s %s' % (r.pid,r.incarnation)
+            method='ProcessInfo';format_response=lambda r:'LEMO_PROCESS 1 %s %s' % (r.pid,r.incarnation)
         elif command==5:
             method='Stats';format_response=lambda r:'%s %s %s' % (r.files_sent,r.bytes_sent,r.executions)
         elif command==6:
             t=Tokens(body);magic=t.text();version=t.number();verb=t.text()
-            if magic=='CSPARK_CLUSTER':
+            if magic=='LEMO_CLUSTER':
                 if version!=1:raise ValueError('unsupported fixture cluster version')
                 service='Cluster'
                 if verb in ('diagnostics','members','sources','observe'):
                     method={'diagnostics':'Diagnostics','members':'Members','sources':'Sources','observe':'Observe'}[verb]
                     if verb=='diagnostics':format_response=lambda r:r.text
                     elif verb=='members':format_response=lambda r:'CSPARK_MEMBERS 1 %s\n' % len(r.members)+'\n'.join('%s %s %s %s %s %s %s %s %s %s' % (quote(x.worker_id),quote(x.incarnation),quote(x.registration),quote(x.endpoint.host+':'+str(x.endpoint.port)),x.state,x.slots,x.threads,x.memory_bytes,x.reserved,x.occupied) for x in r.members)
-                    elif verb=='sources':format_response=lambda r:'CSPARK_SOURCES 1 %s\n' % len(r.sources)+'\n'.join(' '.join(map(quote,[x.source,x.endpoint,x.table])) for x in r.sources)
-                    else:format_response=lambda r:'CSPARK_OBSERVATIONS 2 %s %s\n' % (r.observed_at_ms,len(r.queries))+'\n'.join(' '.join(map(quote,[x.id,x.state,x.phase]))+' %s %s %s ' % (x.created_ms,x.started_ms,x.finished_ms)+' '.join(map(quote,[x.detail,x.execution_plan,x.events,'',x.stage_statistics,''])) for x in r.queries)
+                    elif verb=='sources':format_response=lambda r:'LEMO_SOURCES 1 %s\n' % len(r.sources)+'\n'.join(' '.join(map(quote,[x.source,x.endpoint,x.table])) for x in r.sources)
+                    else:format_response=lambda r:'LEMO_OBSERVATIONS 2 %s %s\n' % (r.observed_at_ms,len(r.queries))+'\n'.join(' '.join(map(quote,[x.id,x.state,x.phase]))+' %s %s %s ' % (x.created_ms,x.started_ms,x.finished_ms)+' '.join(map(quote,[x.detail,x.execution_plan,x.events,'',x.stage_statistics,''])) for x in r.queries)
                 elif verb in ('register','register_with_lease'):
                     worker,incarnation,endpoint=t.text(),t.text(),t.text();host,port=endpoint.rsplit(':',1)
                     method='RegisterWorker';request=m.WorkerRegistrationRequest(worker_id=worker,incarnation=incarnation,endpoint=v.Endpoint(host=host,port=int(port)))
@@ -186,7 +186,7 @@ def call(connection, command, body='', timeout=5):
                                 if time.monotonic()>=until:raise TimeoutError('fixture fetch deadline')
                                 time.sleep(.005)
                 else:raise ValueError('unsupported fixture cluster verb '+verb)
-            elif magic=='CSPARK_CATALOG':
+            elif magic=='LEMO_CATALOG':
                 if version!=1:raise ValueError('unsupported fixture catalog version')
                 service='Catalog'
                 simple={'committed':'Committed','write-request':'WriteRequest','write-state':'WriteState','abort-write':'AbortWrite','published-files-v2':'PublishedFiles','published-files':'PublishedFiles','owned-files':'OwnedFiles','reference-index':'ReferenceIndex','fence-orphan-files':'FenceOrphanFiles'}
@@ -209,15 +209,15 @@ def call(connection, command, body='', timeout=5):
                     method='BackfillReferences';request=m.BackfillReferencesRequest(table_id=t.text(),revision=t.number(),metadata_uri=t.text());request.uris.extend(t.text() for _ in range(t.number()))
                 else:raise ValueError('unsupported fixture catalog verb '+verb)
                 def format_response(r):
-                    if method in ('Commit','Load','Committed'):return catalog_snapshot_text(r.snapshot) if r.HasField('snapshot') else 'CSPARK_CATALOG 1 absent'
+                    if method in ('Commit','Load','Committed'):return catalog_snapshot_text(r.snapshot) if r.HasField('snapshot') else 'LEMO_CATALOG 1 absent'
                     if method=='WriteRequest':
-                        if not r.HasField('request'):return 'CSPARK_CATALOG 1 absent'
+                        if not r.HasField('request'):return 'LEMO_CATALOG 1 absent'
                         x=r.request;return catalog_snapshot_text(m.CatalogSnapshot(table_id=x.table_id,name=x.name,revision=x.expected_revision+1,metadata_uri=x.metadata_uri,schema=x.schema))
-                    if method in ('BeginWrite','RebaseWrite','WriteState','AbortWrite','AbortWriteRequest'):return 'CSPARK_CATALOG 1 '+(['prepared','committed','aborted'][r.state] if r.HasField('state') else 'absent')
-                    if method in ('PublishedFiles','FenceOrphanFiles'):return 'CSPARK_CATALOG 1 '+('published' if method=='PublishedFiles' else 'fenced')+' %s\n' % len(r.files)+''.join('%s %s %s\n' % (quote(x.uri),x.bytes,quote(x.sha256 or '-')) for x in r.files)
-                    if method=='OwnedFiles':return 'CSPARK_CATALOG 1 files %s\n' % len(r.values)+'\n'.join(map(quote,r.values))
-                    return 'CSPARK_CATALOG 1 '+{'ReserveFiles':'reserved','RecordPublishedFile':'recorded','SealReferences':'sealed','BackfillReferences':'backfilled'}.get(method,'ok')
-            elif magic=='CSPARK_METADATA':
+                    if method in ('BeginWrite','RebaseWrite','WriteState','AbortWrite','AbortWriteRequest'):return 'LEMO_CATALOG 1 '+(['prepared','committed','aborted'][r.state] if r.HasField('state') else 'absent')
+                    if method in ('PublishedFiles','FenceOrphanFiles'):return 'LEMO_CATALOG 1 '+('published' if method=='PublishedFiles' else 'fenced')+' %s\n' % len(r.files)+''.join('%s %s %s\n' % (quote(x.uri),x.bytes,quote(x.sha256 or '-')) for x in r.files)
+                    if method=='OwnedFiles':return 'LEMO_CATALOG 1 files %s\n' % len(r.values)+'\n'.join(map(quote,r.values))
+                    return 'LEMO_CATALOG 1 '+{'ReserveFiles':'reserved','RecordPublishedFile':'recorded','SealReferences':'sealed','BackfillReferences':'backfilled'}.get(method,'ok')
+            elif magic=='LEMO_METADATA':
                 service='Metadata'
                 if verb=='catalogs':method='ListCatalogs'
                 elif verb in ('catalog-describe','catalog-refresh','namespaces'):
@@ -256,7 +256,7 @@ def call(connection, command, body='', timeout=5):
                 elif action=='set':method='ConfigureResources';request=m.ConfigureResourcesRequest(**args,expected_revision=t.number(),request_id=t.text(),config=convert('decode-resources',t.text(),v.WorkerResourceConfig))
                 else:raise ValueError('invalid resource fixture operation')
                 format_response=lambda r:convert('encode-resource-status',r.SerializeToString())
-            elif command==20:method='OutputMetadata';request=m.OutputMetadataRequest(**args,result=convert('decode-manifest',t.text(),v.ResultManifest));format_response=lambda r:'CSPARK_OUTPUT_HASHES 1 %s ' % len(r.sha256)+' '.join(map(quote,r.sha256))
+            elif command==20:method='OutputMetadata';request=m.OutputMetadataRequest(**args,result=convert('decode-manifest',t.text(),v.ResultManifest));format_response=lambda r:'LEMO_OUTPUT_HASHES 1 %s ' % len(r.sha256)+' '.join(map(quote,r.sha256))
             elif command==21:
                 action=t.text();method={'hold':'RetainResult','renew':'RenewResult','renew_query':'RenewResults','release':'ReleaseResult','release_query':'ReleaseResults'}[action]
                 if action=='hold':
@@ -276,12 +276,12 @@ def call(connection, command, body='', timeout=5):
     except grpc.RpcError as error:
         if error.code() in (grpc.StatusCode.UNAVAILABLE,grpc.StatusCode.DEADLINE_EXCEEDED,grpc.StatusCode.CANCELLED):raise
         detail=error.details()
-        if command==6 and body.startswith('CSPARK_CATALOG '):
+        if command==6 and body.startswith('LEMO_CATALOG '):
             kind={grpc.StatusCode.ABORTED:'revision-conflict',grpc.StatusCode.ALREADY_EXISTS:'conflict'}.get(error.code(),'error')
-            return Reply(0,('CSPARK_CATALOG 1 '+kind+' '+quote(detail)).encode())
-        if command==6 and body.startswith('CSPARK_METADATA '):
+            return Reply(0,('LEMO_CATALOG 1 '+kind+' '+quote(detail)).encode())
+        if command==6 and body.startswith('LEMO_METADATA '):
             code={grpc.StatusCode.ALREADY_EXISTS:2,grpc.StatusCode.NOT_FOUND:3,grpc.StatusCode.DATA_LOSS:4,grpc.StatusCode.UNIMPLEMENTED:6,grpc.StatusCode.PERMISSION_DENIED:7}.get(error.code(),1)
-            return Reply(0,('CSPARK_METADATA_ERROR %s %s' % (code,quote(detail))).encode())
+            return Reply(0,('LEMO_METADATA_ERROR %s %s' % (code,quote(detail))).encode())
         return Reply(2 if error.code() in (grpc.StatusCode.NOT_FOUND,grpc.StatusCode.FAILED_PRECONDITION) else 1,detail.encode())
 
 

@@ -1,6 +1,7 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "value_wire.hpp"
 #include <stdexcept>
-namespace cspark::protobuf {
+namespace lemo::protobuf {
 namespace {
 wire::DataType encode_storage_type(const DataType &value) {
     wire::DataType result;

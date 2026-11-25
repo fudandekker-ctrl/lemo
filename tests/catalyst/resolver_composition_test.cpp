@@ -15,24 +15,24 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/expression_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/resolution_validator.hpp"
-#include "cspark/catalyst/analysis/resolver/alias_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/project_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/analysis/resolver/resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/expression_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/resolution_validator.hpp"
+#include "lemo/catalyst/analysis/resolver/alias_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/project_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/explicitly_unsupported_resolver_feature.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 auto literal(int n) { return make_node<Literal>(duckdb::Value::INTEGER(n)); }
 auto name(const std::string &text) { return make_node<UnresolvedAttribute>(std::vector<std::string>{text}); }
@@ -161,7 +161,7 @@ void diagnostics_and_failure() {
     catch (const CatalystInternalError &) {}
 }
 class ReplaceExtension final : public ResolverExtension {
-    struct GCArgs{std::tuple<std::string,cppgc::Member<const LogicalPlan>,size_t> fields;};friend struct cspark::catalyst::NodeFactory<ReplaceExtension>;
+    struct GCArgs{std::tuple<std::string,cppgc::Member<const LogicalPlan>,size_t> fields;};friend struct lemo::catalyst::NodeFactory<ReplaceExtension>;
     static GCArgs prepare(PlanningOwnerAccess &access,std::string name,LogicalPlan::Ptr plan){return {{std::move(name),access.member(plan),0}};}
 public:
     ReplaceExtension(PlanningOwnerAccess &access,GCArgs &&args)noexcept:ResolverExtension(access),fields_(std::move(args.fields)){}
@@ -173,8 +173,8 @@ public:
     size_t calls()const{return fields_.get<2>();}
 private:mutable PlanningFields<std::string,cppgc::Member<const LogicalPlan>,size_t> fields_;
 };
-class LogCounts final : public cspark::execution::PlanningHeapObject {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<LogCounts>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+class LogCounts final : public lemo::execution::PlanningHeapObject {
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<LogCounts>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
     LogCounts(PlanningOwnerAccess &access,GCArgs &&)noexcept:PlanningHeapObject(access),fields_(std::tuple<size_t,size_t>{0,0}){}
     void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}
@@ -257,7 +257,7 @@ void helper_owner_guards(){
 
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){names_and_ids(); subquery_copy_and_attribute_metadata(); lateral_project_chain(); diagnostics_and_failure(); result_guards(); extensions_and_logging();helper_owner_guards();});
+    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){names_and_ids(); subquery_copy_and_attribute_metadata(); lateral_project_chain(); diagnostics_and_failure(); result_guards(); extensions_and_logging();helper_owner_guards();});
           std::cout << "Single-pass resolver composition contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

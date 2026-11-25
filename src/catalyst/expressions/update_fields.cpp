@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/update_fields.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/update_fields.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/common/string_util.hpp>
 #include <limits>
-#include "cspark/catalyst/analysis/unresolved_extract_value.hpp"
+#include "lemo/catalyst/analysis/unresolved_extract_value.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 void combine(size_t &hash, size_t value) { hash ^= value + 0x9e3779b9 + (hash << 6) + (hash >> 2); }
 Expression::Children make_children(const Expression::Ptr &input, const UpdateFields::Operations &ops) {
@@ -267,4 +267,4 @@ execution::PlanningBorrow<const UpdateFields> UpdateFields::drop_field(Ptr input
     if (!input) throw std::invalid_argument("null UpdateFields path input");
     return update_path(input, path, 0, {}, case_sensitive);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,16 +1,16 @@
-#include "cspark/catalyst/plans/logical/stats_estimation/column_stats_map.hpp"
-#include "cspark/catalyst/plans/logical/stats_estimation/value_interval.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/column_stats_map.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/value_interval.hpp"
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <utility>
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
-    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+    auto access=lemo::execution::CurrentAccess::get();
+    return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 
-namespace c=cspark::catalyst;namespace d=duckdb;
+namespace c=lemo::catalyst;namespace d=duckdb;
 void check(bool b,const char *m){if(!b)throw std::runtime_error(m);}
 template<class F>void rejects(F f,const char *text){try{f();}catch(const std::exception &e){if(std::string(e.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected support-contract error");}
 auto attr(const char *name){return make_node<c::AttributeReference>(name,d::LogicalType::INTEGER);}
@@ -120,4 +120,4 @@ void floating_interval_language_primitives(){
     N infinity(0,std::numeric_limits<double>::infinity());check(V::is_intersected(infinity,infinity),"infinite Double interval language primitive");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){column_map_source_facts();column_map_updates_and_scaling();interval_source_dispatch();native_conversion_contract();floating_interval_language_primitives();});std::cout<<"ColumnStatsMap ValueInterval and native bound conversion passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){column_map_source_facts();column_map_updates_and_scaling();interval_source_dispatch();native_conversion_contract();floating_interval_language_primitives();});std::cout<<"ColumnStatsMap ValueInterval and native bound conversion passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

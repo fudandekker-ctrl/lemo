@@ -1,20 +1,20 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/spark_task/empty_relation.hpp"
-#include "cspark/spark_task/region.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/limit.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/execution/adaptive/logical_query_stage.hpp"
-#include "cspark/catalyst/plans/logical/empty_relation.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/spark_task/empty_relation.hpp"
+#include "lemo/spark_task/region.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/adaptive/logical_query_stage.hpp"
+#include "lemo/catalyst/plans/logical/empty_relation.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_empty_result.hpp>
 #include <iostream>
@@ -25,11 +25,11 @@
 // DuckDB 2.0.0 LogicalEmptyResult -> PhysicalEmptyResult owns empty execution.
 // No AQE transition, emptyRDD partition expansion or driver collection is faked.
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using LP = c::LogicalPlan::Ptr;
 using PP = e::SparkPlan::Ptr;
 using Attrs = c::LogicalPlan::Attributes;
@@ -130,7 +130,7 @@ void metadata_and_planning() {
     check(logical->output() == Attrs{b} && logical->output_ordering() == c::SortOrder::Ordering{order} && logical->is_streaming() &&
         physical->output() == Attrs({a,b}),"logical output delegates dynamically while original ordering/streaming and physical output remain frozen");
     const auto before_reads = state->output_reads;
-    auto native = cspark::compile_native_empty_relation(*physical,d::TableIndex(100));
+    auto native = lemo::compile_native_empty_relation(*physical,d::TableIndex(100));
     check(state->output_reads == before_reads && native->children.empty() && native->types.size() == 2 &&
         native->types[0] == d::LogicalType::INTEGER && native->types[1] == d::LogicalType::VARCHAR,
         "native compiler consumes frozen PP schema without rereading original logical output");
@@ -143,14 +143,14 @@ void native_empty_and_failures() {
     auto original = planning_node<c::LocalRelation>(Attrs{a,v}); auto empty = planning_node<c::EmptyRelation>(original);
     auto planner = planning_node<Planner>();
     auto physical = planning_cast<const e::EmptyRelationExec>(planner->plan(empty).next());
-    auto native = cspark::compile_native_empty_relation(*physical,d::TableIndex(51));
+    auto native = lemo::compile_native_empty_relation(*physical,d::TableIndex(51));
     auto *empty_native = dynamic_cast<d::LogicalEmptyResult *>(native.get());
     check(empty_native && empty_native->GetColumnBindings() == d::vector<d::ColumnBinding>{
         {d::TableIndex(51),d::ProjectionIndex(0)},{d::TableIndex(51),d::ProjectionIndex(1)}},"typed native empty columns use supplied Task table index and exact positions");
     auto result = execute(connection,std::move(native));
     check(result->RowCount() == 0 && result->ColumnCount() == 2 && result->GetTypes()[0] == d::LogicalType::INTEGER && result->GetTypes()[1] == d::LogicalType::VARCHAR,"real DuckDB empty source returns typed zero rows");
     auto zero_columns=planning_node<e::EmptyRelationExec>(planning_node<c::LocalRelation>(Attrs{}));
-    auto zero = execute(connection,cspark::compile_native_empty_relation(*zero_columns,d::TableIndex(52)));
+    auto zero = execute(connection,lemo::compile_native_empty_relation(*zero_columns,d::TableIndex(52)));
     check(zero->RowCount() == 0 && zero->ColumnCount() == 0,"native empty result supports zero columns without introducing a dummy field or phantom row");
     auto alias = planning_node<c::Alias>(v,"renamed");
     auto project = planning_node<c::Project>(c::Project::ProjectList{alias,a},empty);
@@ -160,9 +160,9 @@ void native_empty_and_failures() {
     e::PlanningBorrow<const e::EmptyRelationExec> boundary;
     consumer->foreach([&](const PP &node) { if (auto found=planning_cast<const e::EmptyRelationExec>(node)) boundary=found; });
     uint64_t index=1000; int builds=0;
-    cspark::NativeTaskRegionOptions options; options.allocate_index=[&] { return d::TableIndex(index++); };
-    cspark::NativeTaskInputBinding binding{boundary,[&](d::Connection &,const cspark::NativeTaskIndexAllocator &allocate) { ++builds; return cspark::compile_native_empty_relation(*boundary,allocate()); }};
-    auto tree = cspark::compile_native_task_region(connection,consumer,{binding},options);
+    lemo::NativeTaskRegionOptions options; options.allocate_index=[&] { return d::TableIndex(index++); };
+    lemo::NativeTaskInputBinding binding{boundary,[&](d::Connection &,const lemo::NativeTaskIndexAllocator &allocate) { ++builds; return lemo::compile_native_empty_relation(*boundary,allocate()); }};
+    auto tree = lemo::compile_native_task_region(connection,consumer,{binding},options);
     auto *cursor=tree.get();
     for (auto kind : {d::LogicalOperatorType::LOGICAL_PROJECTION,d::LogicalOperatorType::LOGICAL_LIMIT,
             d::LogicalOperatorType::LOGICAL_FILTER,d::LogicalOperatorType::LOGICAL_PROJECTION}) {
@@ -172,24 +172,24 @@ void native_empty_and_failures() {
     auto consumed=execute(connection,std::move(tree));check(consumed->RowCount()==0 && consumed->ColumnCount()==2,"DuckDB evaluates complete empty consumer pipeline without input reads");
     // EmptyResult inherits an empty GetTableIndex(), even though it retains
     // real column bindings. External binder indexes must still be registered.
-    cspark::NativeTaskInputBinding external{physical,[&](d::Connection &,const cspark::NativeTaskIndexAllocator &) {
-        return cspark::compile_native_empty_relation(*physical,d::TableIndex(71));
+    lemo::NativeTaskInputBinding external{physical,[&](d::Connection &,const lemo::NativeTaskIndexAllocator &) {
+        return lemo::compile_native_empty_relation(*physical,d::TableIndex(71));
     }};
-    cspark::NativeTaskRegionOptions external_options;
+    lemo::NativeTaskRegionOptions external_options;
     external_options.allocate_index=[] { return d::TableIndex(71); };
-    rejects([&] { cspark::compile_native_task_region(connection,physical,{external},external_options); },"colliding index");
+    rejects([&] { lemo::compile_native_task_region(connection,physical,{external},external_options); },"colliding index");
     external_options.allocate_index=[] { return d::TableIndex(72); };
-    auto admitted=execute(connection,cspark::compile_native_task_region(connection,physical,{external},external_options));
+    auto admitted=execute(connection,lemo::compile_native_task_region(connection,physical,{external},external_options));
     check(admitted->RowCount()==0 && admitted->ColumnCount()==2,"fresh external EmptyResult bindings are admitted without treating repeated columns as duplicate indexes");
     auto collision_options=options;
     collision_options.allocate_index=[] { return d::TableIndex(71); };
-    rejects([&] { cspark::compile_native_task_region(connection,physical,{external},collision_options); },"colliding index");
+    rejects([&] { lemo::compile_native_task_region(connection,physical,{external},collision_options); },"colliding index");
     auto state = planning_node<MetadataState>(); state->set_output({c::UnresolvedAttribute::quoted("missing")});
     auto unresolved=planning_node<e::EmptyRelationExec>(planning_node<Original>(state,3));
-    rejects([&] { cspark::compile_native_empty_relation(*unresolved,d::TableIndex(100)); },"resolved output");
+    rejects([&] { lemo::compile_native_empty_relation(*unresolved,d::TableIndex(100)); },"resolved output");
     state=planning_node<MetadataState>();state->set_output({c::AttributePtr{}});
     auto null_attribute=planning_node<e::EmptyRelationExec>(planning_node<Original>(state,4));
-    rejects([&] { cspark::compile_native_empty_relation(*null_attribute,d::TableIndex(100)); },"resolved output");
+    rejects([&] { lemo::compile_native_empty_relation(*null_attribute,d::TableIndex(100)); },"resolved output");
     rejects([&] { auto invalid=planning_node<e::EmptyRelationExec>(LP{}); },"eliminated logical plan");
     rejects([&] { auto invalid=planning_node<c::EmptyRelation>(LP{}); },"logical plan");
 }
@@ -212,6 +212,6 @@ void hidden_stage_guard() {
 }
 } // namespace
 int main() {
-    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{metadata_and_planning(); native_empty_and_failures(); hidden_stage_guard();}); std::cout<<"Native EmptyRelation planning/schema contracts passed\n";return 0; }
+    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{metadata_and_planning(); native_empty_and_failures(); hidden_stage_guard();}); std::cout<<"Native EmptyRelation planning/schema contracts passed\n";return 0; }
     catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

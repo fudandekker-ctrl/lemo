@@ -1,11 +1,11 @@
-#include "cspark/catalyst/optimizer/propagate_empty_relation.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/optimizer/propagate_empty_relation.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
 using Ptr = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -15,13 +15,13 @@ template<class F> void rejects(F f, const std::string &text) {
 }
 template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto as(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
-CastSupport::CastFactory cast_factory(const cspark::NativePlanningConnection &connection,bool incompatible=false){
+CastSupport::CastFactory cast_factory(const lemo::NativePlanningConnection &connection,bool incompatible=false){
     auto access=CurrentAccess::get();
-    using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,bool>;
+    using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,bool>;
     return CastSupport::CastFactory::make(access,Captures(qualify_native(connection),incompatible),
         [](PlanningOwnerAccess &access,const Captures &captures,Expression::Ptr e,d::LogicalType type){
             auto connection=std::get<0>(captures).get().get();
-            cspark::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
+            lemo::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
             return compiler.bind_cast(NodeFactory<Cast>::make(access,e,std::get<1>(captures)?d::LogicalType::VARCHAR:type));
         });
 }
@@ -51,15 +51,15 @@ protected:
     bool can_execute_without_join(const Ptr &)const override{return false;}
     Ptr apply_internal(const Ptr &plan)const override{return plan->transform_up([&](const Ptr &node){return common_apply_func(node);});}
 };
-PlanningBorrow<const LocalRelation> relation(const cspark::NativePlanningConnection &connection, AttributePtr attr,
+PlanningBorrow<const LocalRelation> relation(const lemo::NativePlanningConnection &connection, AttributePtr attr,
                                              bool nonempty, bool stream = false) {
     if (!nonempty) return make<LocalRelation>(LogicalPlan::Attributes{attr}, PlanningBorrow<const LocalRelationData>{}, stream);
     auto result = connection.get()->Query("VALUES (7::INTEGER)");
     if (result->HasError()) throw std::runtime_error(result->GetError());
     auto chunk = result->Fetch();
-    auto data = std::make_shared<cspark::NativeLocalRelationData>(connection, result->GetTypes(),
+    auto data = std::make_shared<lemo::NativeLocalRelationData>(connection, result->GetTypes(),
         std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
-    return make<LocalRelation>(LogicalPlan::Attributes{attr}, cspark::catalyst_local_relation_data(data), stream);
+    return make<LocalRelation>(LogicalPlan::Attributes{attr}, lemo::catalyst_local_relation_data(data), stream);
 }
 void expect_empty(const Ptr &plan, const LogicalPlan::Attributes &output, bool stream = false) {
     auto local = as<const LocalRelation>(plan);
@@ -68,7 +68,7 @@ void expect_empty(const Ptr &plan, const LogicalPlan::Attributes &output, bool s
     for (size_t i = 0; i < output.size(); ++i)
         check(local->output()[i]->fast_equals(*output[i]), "empty relation preserves exact source output attributes");
 }
-void union_cases(const cspark::NativePlanningConnection &connection) {
+void union_cases(const lemo::NativePlanningConnection &connection) {
     auto metadata = MetadataBuilder().put("test", int64_t(1)).build();
     auto a = make<AttributeReference>("a", d::LogicalType::INTEGER, true, metadata);
     auto b = make<AttributeReference>("b", d::LogicalType::INTEGER, false);
@@ -97,7 +97,7 @@ void union_cases(const cspark::NativePlanningConnection &connection) {
     auto mixed = make<Union>(ae, streaming);
     expect_empty(rule->apply(mixed), mixed->output(), true);
 }
-void join_cases(const cspark::NativePlanningConnection &connection, cspark::CatalystExpressionCompiler &compiler) {
+void join_cases(const lemo::NativePlanningConnection &connection, lemo::CatalystExpressionCompiler &compiler) {
     auto a = make<AttributeReference>("a", d::LogicalType::INTEGER, false);
     auto b = make<AttributeReference>("b", d::LogicalType::INTEGER, false);
     auto factory=cast_factory(connection);
@@ -165,7 +165,7 @@ void join_cases(const cspark::NativePlanningConnection &connection, cspark::Cata
     auto broken=cast_factory(connection,true);
     rejects([&] { make<PropagateEmptyRelation>(broken)->apply(outer); }, "incompatible descriptor");
 }
-void unary_and_root(const cspark::NativePlanningConnection &connection) {
+void unary_and_root(const lemo::NativePlanningConnection &connection) {
     auto a = make<AttributeReference>("a", d::LogicalType::INTEGER);
     auto empty = relation(connection, a, false);
     auto one = make<Literal>(d::Value::INTEGER(1));
@@ -204,21 +204,21 @@ void unary_and_root(const cspark::NativePlanningConnection &connection) {
     auto stream_project = make<Project>(Project::ProjectList{a}, stream);
     expect_empty(make<Executor>()->execute(stream_project), stream_project->output(), true);
 }
-void retained_cast_executor(cspark::execution::PlanningHeapHost &host,d::DuckDB &database){
+void retained_cast_executor(lemo::execution::PlanningHeapHost &host,d::DuckDB &database){
     auto root=host.export_root([&](PlanningOwnerAccess &){
-        auto connection=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
         return make<Executor>(cast_factory(connection));
     });
     host.collect();
     host.invoke([&](PlanningOwnerAccess &access){
-        auto connection=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
         auto a=make<AttributeReference>("retained_left",d::LogicalType::INTEGER,false);
         auto b=make<AttributeReference>("retained_right",d::LogicalType::INTEGER,false);
         auto join=make<Join>(relation(connection,a,true),relation(connection,b,false),make<LeftOuter>());
         auto projected=as<const Project>(access.borrow(root)->execute(join));
         check(bool(projected),"retained native Cast factory still rewrites the original outer-join case");
         auto null=as<const Alias>(projected->project_list()[1]);auto cast=as<const Cast>(null->child());
-        cspark::CatalystExpressionCompiler compiler(*connection.get(),AttributeSeq({}));
+        lemo::CatalystExpressionCompiler compiler(*connection.get(),AttributeSeq({}));
         check(cast && cast->native_binding() && null->expr_id()==b->expr_id() && compiler.evaluate_constant(cast).IsNull(),
             "Executor retains its closed native Cast service across owner frames and collection");
     });
@@ -228,10 +228,10 @@ void retained_cast_executor(cspark::execution::PlanningHeapHost &host,d::DuckDB 
 } // namespace
 int main() {
     try {
-        d::DuckDB db(nullptr);cspark::execution::PlanningHeapHost host;
+        d::DuckDB db(nullptr);lemo::execution::PlanningHeapHost host;
         host.invoke([&](PlanningOwnerAccess &){
-            auto connection=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));
-            cspark::CatalystExpressionCompiler compiler(*connection.get(),AttributeSeq({}));
+            auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));
+            lemo::CatalystExpressionCompiler compiler(*connection.get(),AttributeSeq({}));
             union_cases(connection);join_cases(connection,compiler);unary_and_root(connection);
         });
         retained_cast_executor(host,db);

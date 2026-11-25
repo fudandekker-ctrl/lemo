@@ -15,25 +15,25 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/metadata_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/bridged_relation_metadata_provider.hpp"
-#include "cspark/catalyst/analysis/resolver/resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/resolution_validator.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/analysis/resolver/metadata_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/bridged_relation_metadata_provider.hpp"
+#include "lemo/catalyst/analysis/resolver/resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/resolution_validator.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-template<class Closure,class... Args> auto make_closure(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return Closure::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class Closure,class... Args> auto make_closure(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return Closure::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 class Plugin final : public CatalogPlugin {
-    struct GCArgs{std::tuple<std::string> fields;};friend struct cspark::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {{std::string{}}};}
+    struct GCArgs{std::tuple<std::string> fields;};friend struct lemo::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {{std::string{}}};}
 public:
     Plugin(PlanningOwnerAccess &access,GCArgs &&args)noexcept:CatalogPlugin(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{CatalogPlugin::Trace(v);fields_.Trace(v);}
@@ -42,7 +42,7 @@ public:
 private:mutable PlanningFields<std::string> fields_;
 };
 class Session final : public SessionCatalog {
-    struct GCArgs{BaseGCArgs base;std::tuple<std::string> fields;};friend struct cspark::catalyst::NodeFactory<Session>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access),{std::string("default")}};}
+    struct GCArgs{BaseGCArgs base;std::tuple<std::string> fields;};friend struct lemo::catalyst::NodeFactory<Session>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access),{std::string("default")}};}
 public:
     Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{SessionCatalog::Trace(v);fields_.Trace(v);}
@@ -67,7 +67,7 @@ auto relation(std::vector<std::string> parts, std::string option = "one", bool s
     return make_node<UnresolvedRelation>(std::move(parts), CaseInsensitiveStringMap{{{"OPT", std::move(option)}}}, streaming);
 }
 class LookupFixture final : public RelationResolution {
-    struct GCArgs{BaseGCArgs base;std::tuple<std::vector<std::string>,std::optional<cppgc::Member<const LogicalPlan>>,bool> fields;};friend struct cspark::catalyst::NodeFactory<LookupFixture>;
+    struct GCArgs{BaseGCArgs base;std::tuple<std::vector<std::string>,std::optional<cppgc::Member<const LogicalPlan>>,bool> fields;};friend struct lemo::catalyst::NodeFactory<LookupFixture>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog){return {prepare_base(access,catalog,comparator()),{std::vector<std::string>{},std::nullopt,false}};}
 public:
     LookupFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RelationResolution(access,std::move(args.base)),fields_(std::move(args.fields)){}
@@ -82,7 +82,7 @@ public:
 private:mutable PlanningFields<std::vector<std::string>,std::optional<cppgc::Member<const LogicalPlan>>,bool> fields_;
 };
 class Extension final : public ResolverExtension {
-    struct GCArgs{std::tuple<bool,size_t> fields;};friend struct cspark::catalyst::NodeFactory<Extension>;static GCArgs prepare(PlanningOwnerAccess &,bool use_resolver=false){return {{use_resolver,0}};}
+    struct GCArgs{std::tuple<bool,size_t> fields;};friend struct lemo::catalyst::NodeFactory<Extension>;static GCArgs prepare(PlanningOwnerAccess &,bool use_resolver=false){return {{use_resolver,0}};}
 public:
     Extension(PlanningOwnerAccess &access,GCArgs &&args)noexcept:ResolverExtension(access),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{ResolverExtension::Trace(v);fields_.Trace(v);}
@@ -208,7 +208,7 @@ void resolver_entry() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){AnalysisContext::with_new_analysis_context([] { bridge_identity_and_refresh(); traversal_and_optional_fallback(); resolver_entry(); });});
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){AnalysisContext::with_new_analysis_context([] { bridge_identity_and_refresh(); traversal_and_optional_fallback(); resolver_entry(); });});
           std::cout << "Relation metadata contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

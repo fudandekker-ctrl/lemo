@@ -1,22 +1,22 @@
-#include "cspark/catalyst/expressions/list_query.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/lateral_subquery.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/sort_order.hpp"
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/list_query.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/lateral_subquery.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/sort_order.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <iostream>
 #include "../planning_fixture.hpp"
 namespace {
-namespace c = cspark::catalyst; namespace d = duckdb;
+namespace c = lemo::catalyst; namespace d = duckdb;
 using Expr = c::Expression::Ptr;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const char *message) {
     try { action(); } catch (const std::exception &error) {
@@ -30,7 +30,7 @@ struct Helper : c::PredicateHelper { using c::PredicateHelper::can_evaluate_with
 class Opaque final : public c::UnaryExpression {
     using Fields=c::PlanningFields<bool>;
     struct GCArgs{PreparedOrigin origin;c::UnaryLike<c::Expression>::PreparedChildren children;Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Opaque>;
+    friend struct lemo::catalyst::NodeFactory<Opaque>;
     static GCArgs prepare(Access &access,Expr child,bool stable){
         auto origin=capture_origin();auto children=c::UnaryLike<c::Expression>::prepare_children(access,Children{child});
         return {std::move(origin),std::move(children),Fields(std::make_tuple(stable))};
@@ -55,7 +55,7 @@ private:
 };
 class CanonicalPlanFailure final : public c::LeafNode {
     struct GCArgs{PreparedOrigin origin;c::LeafLike<c::LogicalPlan>::PreparedChildren children;};
-    friend struct cspark::catalyst::NodeFactory<CanonicalPlanFailure>;
+    friend struct lemo::catalyst::NodeFactory<CanonicalPlanFailure>;
     static GCArgs prepare(Access &access){
         auto origin=capture_origin();auto children=c::LeafLike<c::LogicalPlan>::prepare_children(access,Children{});
         return {std::move(origin),std::move(children)};
@@ -78,7 +78,7 @@ protected:
 };
 class CanonicalExpressionFailure final : public c::LeafExpression {
     struct GCArgs{PreparedOrigin origin;c::LeafLike<c::Expression>::PreparedChildren children;};
-    friend struct cspark::catalyst::NodeFactory<CanonicalExpressionFailure>;
+    friend struct lemo::catalyst::NodeFactory<CanonicalExpressionFailure>;
     static GCArgs prepare(Access &access){
         auto origin=capture_origin();auto children=c::LeafLike<c::Expression>::prepare_children(access,Children{});
         return {std::move(origin),std::move(children)};
@@ -102,7 +102,7 @@ using Hint=std::shared_ptr<const c::HintInfo>;
 bool same_hint_owner(const Hint &left,const Hint &right) {
     return left.get()==right.get() && !left.owner_before(right) && !right.owner_before(left);
 }
-template<class Node> void owned_hint_contract(const cspark::execution::PlanningBorrow<const Node> &node,
+template<class Node> void owned_hint_contract(const lemo::execution::PlanningBorrow<const Node> &node,
     const c::LogicalPlan::Ptr &next,const Hint &caller_hint) {
     const Hint owned=node->hint();
     check(owned && *owned==*caller_hint && owned.get()!=caller_hint.get() && same_hint_owner(node->hint(),owned),
@@ -135,13 +135,13 @@ template<class Node> void owned_hint_contract(const cspark::execution::PlanningB
         "source subquery canonicalization drops hints and normalizes identity while canonicalizing the plan");
 }
 struct CallerHintOwner {
-    CallerHintOwner(Hint value,cspark::execution::PlanningRoot<const c::Expression> retained)
+    CallerHintOwner(Hint value,lemo::execution::PlanningRoot<const c::Expression> retained)
         : hint(std::move(value)),root(std::move(retained)) {}
     Hint hint;
-    cspark::execution::PlanningRoot<const c::Expression> root;
+    lemo::execution::PlanningRoot<const c::Expression> root;
 };
 void caller_hint_control_block(const c::LogicalPlan::Ptr &plan,const Expr &outer,const Expr &join) {
-    auto access=cspark::execution::CurrentAccess::get();
+    auto access=lemo::execution::CurrentAccess::get();
     auto retained=planning_node<c::Literal>(d::Value::INTEGER(37));
     auto source=std::make_shared<const c::HintInfo>(c::HintInfo{c::BROADCAST});
     auto caller=std::make_shared<CallerHintOwner>(source,access.export_root(Expr(retained)));
@@ -274,6 +274,6 @@ void join_gate() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](Access &) { nodes(); join_gate(); });host.close(); std::cout << "ListQuery/Exists and source canEvaluateWithinJoin contracts passed\n"; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](Access &) { nodes(); join_gate(); });host.close(); std::cout << "ListQuery/Exists and source canEvaluateWithinJoin contracts passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

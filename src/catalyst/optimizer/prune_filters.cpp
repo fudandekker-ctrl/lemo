@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/prune_filters.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/prune_filters.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+namespace lemo::catalyst {
 bool PruneFilters::should_apply(const Ptr &child) const {
     return options_value().can_prune_streaming_subplan || !child->is_streaming();
 }
@@ -52,4 +52,4 @@ LogicalPlan::Ptr PruneFilters::apply(const Ptr &plan) const {
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, condition, child, projection); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

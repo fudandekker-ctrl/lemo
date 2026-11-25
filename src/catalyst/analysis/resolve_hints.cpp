@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_hints.hpp"
-#include "cspark/catalyst/plans/logical/view.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/resolve_hints.hpp"
+#include "lemo/catalyst/plans/logical/view.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <duckdb/common/identifier.hpp>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Plan = LogicalPlan::Ptr;
 using Expressions = Expression::Children;
@@ -182,4 +182,4 @@ LogicalPlan::Ptr ResolveHints::RemoveAllHints::apply(const Ptr &plan) const {
 LogicalPlan::Ptr ResolveHints::DisableHints::apply(const Ptr &plan) const {
     return fields_.get<0>() ? RemoveAllHints::apply(plan) : plan;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

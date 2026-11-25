@@ -1,7 +1,7 @@
 #pragma once
-#include "cspark/worker/scan_preparation.hpp"
-#include "cspark/protocol/remote_task.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/worker/scan_preparation.hpp"
+#include "lemo/protocol/remote_task.hpp"
+#include "lemo/transport/server.hpp"
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -12,10 +12,10 @@
 #include <atomic>
 #include <vector>
 #include <stdexcept>
-#include "cspark/common/cancellation.hpp"
+#include "lemo/common/cancellation.hpp"
 
-namespace cspark {class ShuffleReadBudget;struct ShuffleReadRequest;}
-namespace cspark::worker_detail {
+namespace lemo {class ShuffleReadBudget;struct ShuffleReadRequest;}
+namespace lemo::worker_detail {
 class ShuffleStagingError : public std::runtime_error {public:using std::runtime_error::runtime_error;};
 // A Task-private bounded disk cache. Logical handles may outlive cache entries;
 // every physical read pins its selected verified block only for that read.

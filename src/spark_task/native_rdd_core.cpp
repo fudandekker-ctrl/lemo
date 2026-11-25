@@ -1,11 +1,11 @@
-#include "cspark/spark_task/native_rdd_core.hpp"
-#include "cspark/rdd/dependency.hpp"
-#include "cspark/rdd/task_context.hpp"
-#include "cspark/rdd/coalesced_partitioner.hpp"
+#include "lemo/spark_task/native_rdd_core.hpp"
+#include "lemo/rdd/dependency.hpp"
+#include "lemo/rdd/task_context.hpp"
+#include "lemo/rdd/coalesced_partitioner.hpp"
 #include <limits>
 #include <algorithm>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d = duckdb;
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
@@ -240,9 +240,9 @@ std::vector<std::string> NativeUnionRDD::get_preferred_locations(const rdd::Part
     const auto &actual = actual_partition(partition);
     return parents_[actual.parent_index()]->preferred_locations(*actual.parent_partition());
 }
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 void NativeCoalescedRDD::validate_groups() const {
     const auto parts = parent_->partitions(); const auto deps = dependencies();
     require(deps->size() == 1, "native Coalesce lost its actual narrow dependency");
@@ -283,4 +283,4 @@ void NativeUnionRDD::validate_ranges() const {
     }
     require(offset == partitions_.size(), "native Union actual partition domain contains an extra entry");
 }
-} // namespace cspark
+} // namespace lemo

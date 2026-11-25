@@ -1,14 +1,14 @@
 #include "native_rdd_fixture.hpp"
 #include "../rdd/context_fixture.hpp"
-#include "cspark/rdd/task_context.hpp"
-#include "cspark/rdd/metrics_source.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/catalyst/expressions/struct_field.hpp"
-#include "cspark/execution/spark_strategies.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/protocol/task.hpp"
+#include "lemo/rdd/task_context.hpp"
+#include "lemo/rdd/metrics_source.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/catalyst/expressions/struct_field.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/protocol/task.hpp"
 #include <duckdb.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <atomic>
@@ -19,7 +19,7 @@
 // min(rowCount, leafNodeDefaultParallelism), not a forced one-slice fallback.
 // DuckDB 2.0.0 owns collection Slice/Copy, plan serialization and execution.
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c=catalyst;namespace e=execution;namespace d=duckdb;namespace fs=std::filesystem;
 void check(bool condition,const char *message){if(!condition)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const std::string &text){
@@ -79,7 +79,7 @@ private: explicit Services(fs::path root):root_(std::move(root)){}
     std::weak_ptr<Services> owner_;const fs::path root_;const std::shared_ptr<Host> host_=std::make_shared<Host>();
 };
 } // namespace
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<::Services>> {
     static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value){validate(value);return value;}
     static void validate(const std::shared_ptr<::Services>&value){::Services::validate(value);}

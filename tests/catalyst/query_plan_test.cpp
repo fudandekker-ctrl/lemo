@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/query_plan.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
-#include "cspark/catalyst/util/best_effort_lazy_val.hpp"
+#include "lemo/catalyst/plans/query_plan.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
+#include "lemo/catalyst/util/best_effort_lazy_val.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <iostream>
 #include <thread>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 class Plan : public QueryPlan<Plan> {protected:Plan(PlanningOwnerAccess &access,PreparedOrigin &&origin)noexcept:QueryPlan<Plan>(access,std::move(origin)){} };
 using Ptr = Plan::Ptr;
 using Expr = Expression::Ptr;
@@ -270,7 +270,7 @@ private:
 Ptr relation(std::string source, AttributePtr a) { return make<Relation>(std::move(source), Attrs{std::move(a)}); }
 Ptr project(AttributePtr a, Ptr child) { return make<Project>(Exprs{std::move(a)}, std::move(child)); }
 
-class CacheFacts final : public cspark::execution::PlanningHeapObject {
+class CacheFacts final : public lemo::execution::PlanningHeapObject {
     struct GCArgs{std::tuple<int,int,int,bool,bool,bool> fields;};friend struct NodeFactory<CacheFacts>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{0,0,0,false,false,false}};}
 public:
@@ -361,13 +361,13 @@ void actual_query_plan_cache_contracts() {
     cloned->schema();check(facts->output()==before_output+1,"clone starts with an empty schema cache");
     check(cloned->subqueries().empty(),"clone reconstructs its subquery cache");
 }
-void actual_query_plan_owner_concurrency(cspark::execution::PlanningHeapHost &host) {
-    cspark::execution::PlanningRoot<const CacheFacts> facts;
+void actual_query_plan_owner_concurrency(lemo::execution::PlanningHeapHost &host) {
+    lemo::execution::PlanningRoot<const CacheFacts> facts;
     auto root=host.export_root([&](PlanningOwnerAccess &access){
         auto observed=make<CacheFacts>();facts=access.export_root(observed);
         return make<CacheProbe>(attr("concurrent",702),observed);
     });
-    cspark::execution::PlanningRoot<const Plan> first,second;
+    lemo::execution::PlanningRoot<const Plan> first,second;
     std::exception_ptr failure1,failure2;
     auto read=[&](auto &canonical,auto &failure){try{
         canonical=host.export_root([&](PlanningOwnerAccess &access){
@@ -587,6 +587,6 @@ void expression_field_contracts() {
 }
 } // namespace
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){basic_contracts(); subquery_contracts(); output_rewrite_contracts(); canonicalization_contracts(); actual_query_plan_cache_contracts(); expression_field_contracts();});actual_query_plan_owner_concurrency(host);lazy_contracts(); std::cout << "QueryPlan contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){basic_contracts(); subquery_contracts(); output_rewrite_contracts(); canonicalization_contracts(); actual_query_plan_cache_contracts(); expression_field_contracts();});actual_query_plan_owner_concurrency(host);lazy_contracts(); std::cout << "QueryPlan contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

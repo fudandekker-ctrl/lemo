@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/limit_push_down.hpp"
-#include "cspark/catalyst/optimizer/eliminate_sorts.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/optimizer/limit_push_down.hpp"
+#include "lemo/catalyst/optimizer/eliminate_sorts.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 AliasProjectionOptions LimitPushDown::projection_options() const {
     auto result = options_value().projection;
     result.empty_to_null_ordering_compatible = false;
@@ -116,4 +116,4 @@ LogicalPlan::Ptr LimitPushDown::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

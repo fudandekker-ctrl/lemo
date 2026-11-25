@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <limits>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 void require(bool v,const char *message) {if (!v) throw std::invalid_argument(message);}
 template<class T>std::string optional_string(const std::optional<T> &value) {return value?std::to_string(*value):"null";}
@@ -102,4 +102,4 @@ LogicalPlan::Ptr RebalancePartitions::copy_with_children(Children children) cons
 std::string RebalancePartitions::arg_string(size_t fields) const {return partition_args(*this,fields);}
 std::string RebalancePartitions::code_arguments() const {return expression_string(partition_expressions(),std::numeric_limits<size_t>::max())+','+child()->as_code()+','+optional_string(opt_num_partitions())+','+optional_string(opt_advisory_partition_size());}
 AnyTreeNode::JsonFields RebalancePartitions::json_fields() const {return partition_json(*this,*child());}
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

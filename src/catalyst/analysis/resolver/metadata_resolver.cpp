@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/metadata_resolver.hpp"
-#include "cspark/catalyst/plans/logical/analysis_helper.hpp"
-#include "cspark/catalyst/expressions/plan_expression.hpp"
+#include "lemo/catalyst/analysis/resolver/metadata_resolver.hpp"
+#include "lemo/catalyst/plans/logical/analysis_helper.hpp"
+#include "lemo/catalyst/expressions/plan_expression.hpp"
 #include <variant>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 MetadataResolver::GCArgs MetadataResolver::prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> catalog,PlanningBorrow<const RelationResolution> resolution,std::vector<PlanningBorrow<const ResolverExtension>> extensions,LookupCatalogSettings settings){
     auto base=prepare_base(access,catalog,resolution,std::move(settings));
     StoredExtensions stored;stored.reserve(extensions.size());for(const auto &extension:extensions){if(!extension)throw std::invalid_argument("null metadata extension");stored.push_back(access.member(extension));}
@@ -54,4 +54,4 @@ void MetadataResolver::resolve(const LogicalPlan::Ptr &root) const {
         }
     }
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

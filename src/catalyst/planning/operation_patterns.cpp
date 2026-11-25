@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/planning/operation_patterns.hpp"
-#include "cspark/catalyst/plans/logical/hint_nodes.hpp"
+#include "lemo/catalyst/planning/operation_patterns.hpp"
+#include "lemo/catalyst/plans/logical/hint_nodes.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 OperationHelper::IntermediateType OperationHelper::collect_projects_and_filters(const LogicalPlan::Ptr &plan, bool always_inline) const {
     if (!plan) throw std::invalid_argument("null operation pattern plan");
     const auto empty = [&]() -> IntermediateType { return {std::nullopt, {}, plan, {}}; };
@@ -77,4 +77,4 @@ std::optional<ScanOperation::Result> ScanOperation::unapply(const LogicalPlan::P
     Expression::Children stay_up(collected.filters.begin() + push_count, collected.filters.end());
     return Result{final_fields(collected), std::move(stay_up), std::move(push_down), std::move(collected.child)};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

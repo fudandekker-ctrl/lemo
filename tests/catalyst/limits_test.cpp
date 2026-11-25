@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;
+namespace c=lemo::catalyst;namespace d=duckdb;
 using Ptr=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
 template<class T,class... Args>auto make(Args&&... args){auto access=c::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto as(c::PlanningBorrow<U> value){auto access=c::CurrentAccess::get();return access.cast<const T>(value);}
@@ -146,4 +146,4 @@ void keys_and_statistics(){
     check(make<c::Tail>(integer(1),source)->stats({}).row_count.has_value(),"Tail produces source row count estimate");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){bounds_and_ordering();extractors();keys_and_statistics();});host.close();std::cout<<"Row boundary contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){bounds_and_ordering();extractors();keys_and_statistics();});host.close();std::cout<<"Row boundary contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

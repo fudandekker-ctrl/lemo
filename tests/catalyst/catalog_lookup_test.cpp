@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/lookup_catalog.hpp"
-#include "cspark/catalyst/catalog/supports_namespaces.hpp"
-#include "cspark/catalyst/analysis/planning_failure.hpp"
-#include "cspark/catalyst/extended_analysis_exception.hpp"
+#include "lemo/catalyst/catalog/lookup_catalog.hpp"
+#include "lemo/catalyst/catalog/supports_namespaces.hpp"
+#include "lemo/catalyst/analysis/planning_failure.hpp"
+#include "lemo/catalyst/extended_analysis_exception.hpp"
 #include <atomic>
 #include <future>
 #include <typeinfo>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 class Plugin : public CatalogPlugin {
 protected:
@@ -32,7 +32,7 @@ protected:
     static BaseGCArgs prepare_base(){return {{std::string{},CaseInsensitiveStringMap::Map{},0}};}
     Plugin(PlanningOwnerAccess &access,BaseGCArgs &&args)noexcept:CatalogPlugin(access),fields_(std::move(args.fields)){}
 private:
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Plugin>;
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Plugin>;
     static GCArgs prepare(PlanningOwnerAccess &){return {prepare_base()};}
 public:
     Plugin(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Plugin(access,std::move(args.base)){}
@@ -44,7 +44,7 @@ public:
 private:mutable PlanningFields<std::string,CaseInsensitiveStringMap::Map,size_t> fields_;
 };
 class Namespaces final : public Plugin,public SupportsNamespaces {
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Namespaces>;
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Namespaces>;
     static GCArgs prepare(PlanningOwnerAccess &){return {prepare_base()};}
 public:
     Namespaces(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Plugin(access,std::move(args.base)){}
@@ -57,7 +57,7 @@ public:
     bool drop_namespace(const Namespace &,bool)const override{throw std::logic_error("fixture DDL unused");}
 };
 class Session final : public SessionCatalog {
-    struct GCArgs{BaseGCArgs base;std::tuple<std::string,size_t> fields;};friend struct cspark::catalyst::NodeFactory<Session>;
+    struct GCArgs{BaseGCArgs base;std::tuple<std::string,size_t> fields;};friend struct lemo::catalyst::NodeFactory<Session>;
     static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access),{"default",0}};}
 public:
     Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)),fields_(std::move(args.fields)){}
@@ -68,8 +68,8 @@ public:
     const std::string &database()const{return fields_.get<0>();}
 private:mutable PlanningFields<std::string,size_t> fields_;
 };
-class Lookup final : public cspark::execution::PlanningHeapObject,public LookupCatalog {
-    struct GCArgs{LookupBaseGCArgs base;std::tuple<cppgc::Member<const CatalogManager>> fields;};friend struct cspark::catalyst::NodeFactory<Lookup>;
+class Lookup final : public lemo::execution::PlanningHeapObject,public LookupCatalog {
+    struct GCArgs{LookupBaseGCArgs base;std::tuple<cppgc::Member<const CatalogManager>> fields;};friend struct lemo::catalyst::NodeFactory<Lookup>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> manager){return {prepare_lookup_base(access),{access.member(manager)}};}
 public:
     Lookup(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),LookupCatalog(access,std::move(args.base)),fields_(std::move(args.fields)){}
@@ -77,8 +77,8 @@ public:
 protected:PlanningBorrow<const CatalogManager> catalog_manager()const override{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
 private:PlanningFields<cppgc::Member<const CatalogManager>> fields_;
 };
-class Counter final : public cspark::execution::PlanningHeapObject {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Counter>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+class Counter final : public lemo::execution::PlanningHeapObject {
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Counter>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
     Counter(PlanningOwnerAccess &access,GCArgs &&)noexcept:PlanningHeapObject(access),fields_(std::tuple<size_t>{0}){}
     void increment()const{++fields_.get<0>();}size_t value()const{return fields_.get<0>();}
@@ -86,14 +86,14 @@ public:
 private:mutable PlanningFields<size_t> fields_;
 };
 class FailingInitialization final : public Plugin {
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<FailingInitialization>;
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<FailingInitialization>;
     static GCArgs prepare(PlanningOwnerAccess &){return {prepare_base()};}
 public:
     FailingInitialization(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Plugin(access,std::move(args.base)){}
     void initialize(std::string,CaseInsensitiveStringMap)const override{throw std::domain_error("catalog initialization failed");}
 };
-class Fixture final : public cspark::execution::PlanningHeapObject {
-    struct GCArgs{std::tuple<cppgc::Member<const Namespaces>,cppgc::Member<const Session>,cppgc::Member<const CatalogManagerSettings>,cppgc::Member<const CatalogManager>,cppgc::Member<const Counter>,cppgc::Member<const CatalogPlugin>,size_t> fields;};friend struct cspark::catalyst::NodeFactory<Fixture>;
+class Fixture final : public lemo::execution::PlanningHeapObject {
+    struct GCArgs{std::tuple<cppgc::Member<const Namespaces>,cppgc::Member<const Session>,cppgc::Member<const CatalogManagerSettings>,cppgc::Member<const CatalogManager>,cppgc::Member<const Counter>,cppgc::Member<const CatalogPlugin>,size_t> fields;};friend struct lemo::catalyst::NodeFactory<Fixture>;
     static GCArgs prepare(PlanningOwnerAccess &access){
         auto builtin=NodeFactory<Namespaces>::make(access);auto session=NodeFactory<Session>::make(access);auto settings=NodeFactory<CatalogManagerSettings>::make(access);auto manager=NodeFactory<CatalogManager>::make(access,builtin,session,settings);
         builtin->initialize("spark_catalog",CaseInsensitiveStringMap{});auto counter=NodeFactory<Counter>::make(access);
@@ -192,7 +192,7 @@ void session_catalog_classification() {
     manager->set_current_namespace({"test"});
     check(session->database() == "test", "session namespace setter uses the same source classification");
 }
-void failure_and_cache_boundaries(cspark::execution::PlanningHeapHost &host){
+void failure_and_cache_boundaries(lemo::execution::PlanningHeapHost &host){
     auto root=host.export_root([](PlanningOwnerAccess &access){return NodeFactory<Fixture>::make(access);});
     host.invoke([&](PlanningOwnerAccess &access){
         auto fixture=access.borrow(root);check(!fixture->manager()->is_catalog_registered("absent"),"only unregistered catalog becomes false");
@@ -251,7 +251,7 @@ void same_failure_origin(const Origin &actual,const Origin &expected){
     }
 }
 void native_catalog_failure_record(){
-    using namespace cspark::execution;
+    using namespace lemo::execution;
     static_assert(!std::is_base_of_v<AnalysisException,CatalogNotFoundException>);
     static_assert(std::is_convertible_v<CatalogNotFoundException *,PlanningNativeErrorSource *>);
     PlanningHeapHost host;
@@ -281,7 +281,7 @@ void native_catalog_failure_record(){
 }
 template<class Leaf>void structured_catalog_failure_record(Leaf producer,const std::string &condition,
         const std::string &state,const std::map<std::string,std::string> &parameters){
-    using namespace cspark::execution;
+    using namespace lemo::execution;
     static_assert(std::is_convertible_v<Leaf *,PlanningFailureSource *>);
     check(typeid(producer)==typeid(Leaf) && producer.condition==condition && producer.sql_state==state &&
         producer.parameters==parameters,"actual catalog leaf producer preserves its independent source fields");
@@ -373,8 +373,8 @@ template<class Leaf>void structured_catalog_failure_record(Leaf producer,const s
     actual.reset();visible_plan.reset();annotation_root.reset();annotated={};root.reset();external={};host.collect();host.close();
 }
 std::atomic<int> released_catalog_payloads{0};
-class CatalogExceptionPayload final:public cspark::execution::PlanningHeapObject{
-    struct GCArgs{std::tuple<int>fields;};friend struct cspark::catalyst::NodeFactory<CatalogExceptionPayload>;
+class CatalogExceptionPayload final:public lemo::execution::PlanningHeapObject{
+    struct GCArgs{std::tuple<int>fields;};friend struct lemo::catalyst::NodeFactory<CatalogExceptionPayload>;
     static GCArgs prepare(PlanningOwnerAccess &){return {std::tuple<int>(73)};}
 public:
     CatalogExceptionPayload(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}
@@ -385,7 +385,7 @@ private:PlanningFields<int>fields_;
 };
 template<class Base>class UnknownCatalogPayload final:public Base{
 public:
-    using Root=cspark::execution::PlanningRoot<const CatalogExceptionPayload>;
+    using Root=lemo::execution::PlanningRoot<const CatalogExceptionPayload>;
     UnknownCatalogPayload(Base base,Root payload):Base(std::move(base)),payload_(std::move(payload)){}
     UnknownCatalogPayload(UnknownCatalogPayload &&)=default;
     UnknownCatalogPayload(const UnknownCatalogPayload &)=delete;
@@ -393,7 +393,7 @@ public:
 private:Root payload_;
 };
 template<class Base>void unknown_catalog_payload_is_not_admitted(Base producer){
-    using namespace cspark::execution;
+    using namespace lemo::execution;
     PlanningHeapHost host;const auto before=released_catalog_payloads.load();
     std::exception_ptr original,received;bool admitted=false;
     host.invoke([&](PlanningOwnerAccess &access){
@@ -431,7 +431,7 @@ void catalog_failure_leaf_contracts(){
 
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_manager_states();source_lookup_rules();session_catalog_classification();});failure_and_cache_boundaries(host);catalog_failure_leaf_contracts();
+    try {lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_manager_states();source_lookup_rules();session_catalog_classification();});failure_and_cache_boundaries(host);catalog_failure_leaf_contracts();
           std::cout << "Catalog lookup contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -1,15 +1,15 @@
 #include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "../plan_task_fixture.hpp"
-#include "cspark/master/planning.hpp"
-#include "cspark/protocol/task.hpp"
-#include "cspark/master/materialization.hpp"
-#include "cspark/master/output_tracker.hpp"
-#include "cspark/master/shuffle_manager.hpp"
-#include "cspark/master/adaptive_plan_state.hpp"
-#include "cspark/master/plan_comparison.hpp"
-#include "cspark/master/stage_outputs.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/protocol/task.hpp"
+#include "lemo/master/materialization.hpp"
+#include "lemo/master/output_tracker.hpp"
+#include "lemo/master/shuffle_manager.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/master/plan_comparison.hpp"
+#include "lemo/master/stage_outputs.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <algorithm>
@@ -18,7 +18,7 @@
 #include <sstream>
 #include <unistd.h>
 
-using namespace cspark;
+using namespace lemo;
 namespace {
 void checked(bool ok,int line) {
     if (!ok) throw std::runtime_error("dataset assertion failed at line "+std::to_string(line));
@@ -122,7 +122,7 @@ void tracker_contract(const ExecutionPlan &plan,const std::vector<ResultManifest
 }
 
 void tracker_table_handoff() {
-    auto plan=cspark::test::native_partitioned_scan({"/tmp/source"},1);
+    auto plan=lemo::test::native_partitioned_scan({"/tmp/source"},1);
     auto &stage=plan.stages[0];stage.exchanges.clear();stage.tasks[0].output_ports={{0,OutputLayout::Single,1,0,0}};stage.table_output=TableOutput{0,raw_schema()};
     OutputTracker tracker(plan,"q",std::string(64,'a'));
     ResultManifest manifest{{"q",stage.id,stage.tasks[0].id,0},{{0,"/objects/table",1,30}},true};
@@ -198,13 +198,13 @@ int main() {
         const std::vector<PlanInput> inputs{{"file:///tmp/source-a.parquet", {}}, {"file:///tmp/source-b.parquet", {}}};
         ExecutionPlan coalesced_plan;coalesced_plan.partition_count=4;coalesced_plan.result_stage=11;
         const TableDefinition source({inputs[0].uri.substr(7),inputs[1].uri.substr(7)},schema);
-        const auto fragment=cspark::test::fixed_task_fragment(
-            cspark::test::scan_query_fixture("coalesced_input",source),{{"coalesced_input",source}});
+        const auto fragment=lemo::test::fixed_task_fragment(
+            lemo::test::scan_query_fixture("coalesced_input",source),{{"coalesced_input",source}});
         check(fragment.partitioning.scope==NativePartitionScope::RowLocal && fragment.sources.size()==1);
         const auto input_port=fragment.sources.front().port;
         PlanStage map;map.id=7;map.native_fragment=fragment;map.exchanges={{1,0,ExchangeKind::Hash,4,1}};
         for(uint32_t i=0;i<inputs.size();++i) {
-            auto task=cspark::test::source_task(i,{inputs[i]},{0,OutputLayout::Hash,4,0,1});
+            auto task=lemo::test::source_task(i,{inputs[i]},{0,OutputLayout::Hash,4,0,1});
             task.input_ports.front().port=input_port;map.tasks.push_back(std::move(task));
         }
         PlanStage merge;merge.id=11;merge.native_fragment=fragment;

@@ -15,23 +15,23 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/cli/native_read_session.hpp"
-#include "cspark/native_planning/catalyst_analyzer_settings.hpp"
-#include "cspark/native_planning/catalyst_optimizer_settings.hpp"
-#include "cspark/native_planning/catalyst_optimizer_read.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/distribution.hpp"
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/cli/native_read_session.hpp"
+#include "lemo/native_planning/catalyst_analyzer_settings.hpp"
+#include "lemo/native_planning/catalyst_optimizer_settings.hpp"
+#include "lemo/native_planning/catalyst_optimizer_read.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/distribution.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
-#include "cspark/execution/spark_optimizer.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/spark_task/aggregate.hpp"
-#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
-#include "cspark/rdd/thread_context.hpp"
-#include "cspark/execution/spark_planner_backend.hpp"
+#include "lemo/execution/spark_optimizer.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/spark_task/aggregate.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/rdd/thread_context.hpp"
+#include "lemo/execution/spark_planner_backend.hpp"
 #include <thread>
-namespace cspark {
+namespace lemo {
 namespace {
 namespace c = catalyst;
 namespace e = execution;
@@ -288,4 +288,4 @@ void NativeReadSession::analysis_error(e::QueryExecution::Ptr query, c::Planning
     auto access = e::CurrentAccess::get();
     access.local(fields_.get<5>())->analysis_error(query, error);
 }
-} // namespace cspark
+} // namespace lemo

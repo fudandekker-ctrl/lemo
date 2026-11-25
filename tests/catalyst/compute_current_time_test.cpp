@@ -15,25 +15,25 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/native_planning/catalyst_current_time.hpp"
-#include "cspark/catalyst/expressions/current_time.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/list_query.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/analysis/resolve_time_zone.hpp"
-#include "cspark/catalyst/analysis/resolver/resolution_validator.hpp"
-#include "cspark/catalyst/analysis/resolve_inline_tables.hpp"
-#include "cspark/native_planning/catalyst_inline_table.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/catalyst/optimizer/eval_inline_tables.hpp"
+#include "lemo/native_planning/catalyst_current_time.hpp"
+#include "lemo/catalyst/expressions/current_time.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/list_query.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/resolve_time_zone.hpp"
+#include "lemo/catalyst/analysis/resolver/resolution_validator.hpp"
+#include "lemo/catalyst/analysis/resolve_inline_tables.hpp"
+#include "lemo/native_planning/catalyst_inline_table.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/catalyst/optimizer/eval_inline_tables.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/common/types/timestamp.hpp>
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst; namespace d=duckdb;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst; namespace d=duckdb;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 auto project(Expression::Children expressions) {
     Project::ProjectList list;
@@ -46,23 +46,23 @@ Expression::Ptr selected(const LogicalPlan::Ptr &plan,size_t index=0) {
 }
 auto literal(const Expression::Ptr &e) { auto result=CurrentAccess::get().cast<const Literal>(e); check(bool(result),"Literal expected");return result; }
 class FixedProvider final:public CurrentTimeProvider {
-    struct GCArgs{std::tuple<cppgc::Member<const CurrentTimeSnapshot>,size_t> fields;};friend struct cspark::catalyst::NodeFactory<FixedProvider>;static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CurrentTimeSnapshot> snapshot){return {{access.member(snapshot),0}};}
+    struct GCArgs{std::tuple<cppgc::Member<const CurrentTimeSnapshot>,size_t> fields;};friend struct lemo::catalyst::NodeFactory<FixedProvider>;static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CurrentTimeSnapshot> snapshot){return {{access.member(snapshot),0}};}
 public:FixedProvider(PlanningOwnerAccess &access,GCArgs &&args)noexcept:CurrentTimeProvider(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{CurrentTimeProvider::Trace(v);fields_.Trace(v);}PlanningBorrow<const CurrentTimeSnapshot> capture()const override{++fields_.get<1>();auto access=CurrentAccess::get();return access.local(fields_.get<0>());}size_t captures()const{return fields_.get<1>();}
 private:mutable PlanningFields<cppgc::Member<const CurrentTimeSnapshot>,size_t> fields_;
 };
-class ZoneReads final:public cspark::execution::PlanningHeapObject {
-    struct GCArgs{std::tuple<int> fields;};friend struct cspark::catalyst::NodeFactory<ZoneReads>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
+class ZoneReads final:public lemo::execution::PlanningHeapObject {
+    struct GCArgs{std::tuple<int> fields;};friend struct lemo::catalyst::NodeFactory<ZoneReads>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
 public:ZoneReads(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}void increment()const{++fields_.get<0>();}int value()const{return fields_.get<0>();}
 private:mutable PlanningFields<int> fields_;
 };
-void contracts(cspark::NativePlanningConnection owner) {
+void contracts(lemo::NativePlanningConnection owner) {
     auto connection=owner.get();auto access=CurrentAccess::get();
     auto setup=connection->Query("SET TimeZone='UTC'"); check(!setup->HasError(),"native timezone available");
     auto oracle=connection->Query("SELECT TIMESTAMPTZ '2020-03-08 00:30:00.123456+00', "
         "timezone('Asia/Kathmandu', TIMESTAMPTZ '2020-03-08 00:30:00.123456+00'), "
         "CAST(timezone('America/Los_Angeles', TIMESTAMPTZ '2020-03-08 00:30:00.123456+00') AS DATE)");
     check(!oracle->HasError(),"fixed native timezone oracle"); auto expected=oracle->Fetch();
-    auto fixed=make_node<FixedProvider>(cspark::native_current_time_snapshot(access,owner,expected->GetValue(0,0),d::Value("UTC")));
+    auto fixed=make_node<FixedProvider>(lemo::native_current_time_snapshot(access,owner,expected->GetValue(0,0),d::Value("UTC")));
     auto compute=make_node<ComputeCurrentTime>(fixed);auto resolve=make_node<ResolveTimeZone>(std::string("UTC"));
     auto zone_reads=make_node<ZoneReads>();
     auto lazy_zone=make_node<ResolveTimeZone>(ResolveTimeZone::ZoneProvider::make(access,zone_reads,[](PlanningOwnerAccess &,const PlanningBorrow<const ZoneReads> &captured)->std::string{captured->increment();return "UTC";}));
@@ -110,7 +110,7 @@ void contracts(cspark::NativePlanningConnection owner) {
     try { compute->apply(project({make_node<LocalTimestamp>("not/a/time_zone")})); }
     catch(const std::exception &) { bad_zone=true; }
     check(bad_zone,"unknown native timezone rejected");
-    auto backend=make_node<cspark::NativeInlineTableEvaluator>(owner);
+    auto backend=make_node<lemo::NativeInlineTableEvaluator>(owner);
     auto inline_input=make_node<UnresolvedInlineTable>(std::vector<std::string>{"time"},
         UnresolvedInlineTable::Rows{{make_node<CurrentTimestamp>()},{make_node<Now>()}});
     auto deferred=make_node<ResolveInlineTables>(backend,backend)->apply(inline_input);
@@ -118,10 +118,10 @@ void contracts(cspark::NativePlanningConnection owner) {
     auto materialized=CurrentAccess::get().cast<const LocalRelation>(make_node<EvalInlineTables>(backend)->apply(compute->apply(deferred)));
     d::DataChunk chunk; chunk.Initialize(*connection->context,{d::LogicalType::TIMESTAMP_TZ});
     chunk.data[0].Append(expected->GetValue(0,0)); chunk.data[0].Append(expected->GetValue(0,0)); chunk.SetChildCardinality(2);
-    auto native=std::make_shared<cspark::NativeLocalRelationData>(owner,d::vector<d::LogicalType>{d::LogicalType::TIMESTAMP_TZ},
+    auto native=std::make_shared<lemo::NativeLocalRelationData>(owner,d::vector<d::LogicalType>{d::LogicalType::TIMESTAMP_TZ},
         std::vector<std::reference_wrapper<d::DataChunk>>{chunk});
-    check(materialized && materialized->data()->equals(*cspark::catalyst_local_relation_data(native)),"resolved inline table uses real clock rule then native identical timestamp rows");
-    auto provider=make_node<cspark::NativeCurrentTimeProvider>(owner);
+    check(materialized && materialized->data()->equals(*lemo::catalyst_local_relation_data(native)),"resolved inline table uses real clock rule then native identical timestamp rows");
+    auto provider=make_node<lemo::NativeCurrentTimeProvider>(owner);
     check(!connection->Query("BEGIN TRANSACTION")->HasError(),"native explicit transaction starts");
     auto transaction_result=connection->Query("SELECT current_timestamp");
     check(!transaction_result->HasError(),"native transaction clock oracle");
@@ -134,6 +134,6 @@ void contracts(cspark::NativePlanningConnection owner) {
 }
 }
 int main() {
-    try {d::DuckDB database(nullptr);auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){contracts(owner);});}
+    try {d::DuckDB database(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){contracts(owner);});}
     catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } return 0;
 }

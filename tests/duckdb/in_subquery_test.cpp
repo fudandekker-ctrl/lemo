@@ -1,16 +1,16 @@
-#include "cspark/catalyst/expressions/in_subquery.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/optimizer/simplify_binary_comparison.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/optimizer/simplify_binary_comparison.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace d=duckdb;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F f,const char *message){try{f();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected InSubquery rejection");}
@@ -19,7 +19,7 @@ auto relation(Attrs output){return planning_node<c::LocalRelation>(std::move(out
 auto query(Plan plan,int columns,c::Expression::Children outer={},c::Expression::Children conditions={}){return planning_node<c::ListQuery>(plan,outer,c::ExprId::new_expr_id(),columns,conditions);}
 auto project(Expr expression,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(expression,"result")},child);}
 Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
-struct Fixture{d::DuckDB db{nullptr};d::Connection connection{db};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};};
+struct Fixture{d::DuckDB db{nullptr};d::Connection connection{db};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};};
 void scalar_and_nullability(Fixture &f){
     for(bool left_nullable:{false,true})for(bool right_nullable:{false,true})for(bool legacy:{false,true}){
         auto left=attr("left",left_nullable),right=attr("right",right_nullable);auto q=query(relation({right}),1);
@@ -42,7 +42,7 @@ void scalar_and_nullability(Fixture &f){
             if(bound->nullable())check(result==comparison,"nullable IN subquery keeps NULL-safe comparison");
             else check(result->fast_equals(*(truth?Expr(bound):Expr(planning_node<c::Not>(bound)))),"nonnullable IN subquery unwraps source Boolean literal comparison");
         }
-        cspark::CatalystExpressionCompiler task_compiler(f.connection,c::AttributeSeq({left}));
+        lemo::CatalystExpressionCompiler task_compiler(f.connection,c::AttributeSeq({left}));
         rejects([&]{task_compiler.compile(bound);},"Unsupported");
     }
 }
@@ -89,8 +89,8 @@ void failures(Fixture &f){
     auto changed=planning_cast<const c::InSubquery>(bound->with_new_children({wide,q}));check(!changed->binding_matches_input()&&!changed->resolved(),"changed left type invalidates native proof");
     auto changed_query=query(relation({wide}),1);auto changed_right=planning_cast<const c::InSubquery>(bound->with_new_children({a,changed_query}));check(!changed_right->binding_matches_input(),"changed query output type invalidates native proof");
     auto fact=*bound->native_binding();fact.query_types={d::LogicalType::BIGINT};auto stale=bound->with_native_binding(fact);check(!stale->fast_equals(*bound)&&!stale->binding_matches_input(),"stale native signature participates in identity and matching");
-    rejects([&]{planning_node<c::InSubquery>(c::Expression::Children{a},cspark::execution::PlanningBorrow<const c::ListQuery>{});},"requires ListQuery");
+    rejects([&]{planning_node<c::InSubquery>(c::Expression::Children{a},lemo::execution::PlanningBorrow<const c::ListQuery>{});},"requires ListQuery");
     auto empty=planning_node<c::InSubquery>(c::Expression::Children{},query(relation({}),0));bool empty_rejected=false;try{empty->value();}catch(const std::out_of_range &){empty_rejected=true;}check(empty_rejected,"source empty value head fails rather than inventing a scalar");
 }
 } // namespace
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](cspark::execution::PlanningOwnerAccess &){Fixture f;scalar_and_nullability(f);rows_and_copy(f);native_row_values(f);failures(f);});host.close();std::cout<<"InSubquery source children/nullability, native row/order binding and comparison consumer passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){Fixture f;scalar_and_nullability(f);rows_and_copy(f);native_row_values(f);failures(f);});host.close();std::cout<<"InSubquery source children/nullability, native row/order binding and comparison consumer passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

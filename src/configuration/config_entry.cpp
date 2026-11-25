@@ -16,10 +16,10 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // Source: common/utils/src/main/scala/org/apache/spark/internal/config/ConfigEntry.scala.
-#include "cspark/configuration/config_entry.hpp"
+#include "lemo/configuration/config_entry.hpp"
 #include <mutex>
 #include <unordered_map>
-namespace cspark::internal::config {
+namespace lemo::internal::config {
 namespace {
 struct Registry {
     std::mutex lock;

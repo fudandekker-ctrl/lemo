@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/windows_substitution.hpp"
-#include "cspark/catalyst/plans/logical/with_window_definition.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/windows_substitution.hpp"
+#include "lemo/catalyst/plans/logical/with_window_definition.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr WindowsSubstitution::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null WindowsSubstitution plan");
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
@@ -38,4 +38,4 @@ LogicalPlan::Ptr WindowsSubstitution::apply(const Ptr &plan) const {
         return with->for_pipe_sql() ? with->child()->transform_expressions(resolve) : with->child()->resolve_expressions(resolve);
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

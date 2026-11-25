@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/remove_redundant_aggregates.hpp"
-#include "cspark/catalyst/optimizer/eliminate_distinct.hpp"
+#include "lemo/catalyst/optimizer/remove_redundant_aggregates.hpp"
+#include "lemo/catalyst/optimizer/eliminate_distinct.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool RemoveRedundantAggregates::is_duplicate_sensitive(const AggregateExpression &aggregate) {
     return !aggregate.is_distinct() && !EliminateDistinct::is_duplicate_agnostic(*aggregate.aggregate_function());
 }
@@ -62,4 +62,4 @@ LogicalPlan::Ptr RemoveRedundantAggregates::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

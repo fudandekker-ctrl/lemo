@@ -15,24 +15,24 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/insert_map_sort_expression.hpp"
-#include "cspark/catalyst/expressions/collection_operations.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/higher_order_functions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/insert_map_sort_expression.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
-#include "cspark/native_planning/catalyst_map.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_map.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 namespace d = duckdb;
@@ -295,37 +295,37 @@ d::Value sql_value(d::Connection &connection, const std::string &sql) {
 }
 void native_contracts() {
     d::DuckDB database(nullptr);
-    auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto connection=lease.get();
+    auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto connection=lease.get();
     auto unordered = sql_value(*connection, "SELECT map([2,1],[20,NULL::INTEGER])");
     auto expected = sql_value(*connection, "SELECT map([1,2],[NULL::INTEGER,20])");
     auto original = make<Literal>(unordered);
-    auto sort = cspark::bind_native_map_sort(*connection, make<MapSort>(original));
-    cspark::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
+    auto sort = lemo::bind_native_map_sort(*connection, make<MapSort>(original));
+    lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({}));
     check(sort->resolved() && sort->foldable() && sort->null_intolerant(), "native sort binding facts");
     check(d::Value::NotDistinctFrom(compiler.evaluate_constant(sort), expected), "native MapSort ascending keys and NULL values");
     connection->Query("SET default_order='DESC'");
     check(d::Value::NotDistinctFrom(compiler.evaluate_constant(sort), expected), "explicit ASC independent of default order");
     for (auto value : {d::Value(unordered.type()), sql_value(*connection, "SELECT map([]::INTEGER[],[]::INTEGER[])")}) {
-        auto bound = cspark::bind_native_map_sort(*connection, make<MapSort>(make<Literal>(value)));
+        auto bound = lemo::bind_native_map_sort(*connection, make<MapSort>(make<Literal>(value)));
         check(d::Value::NotDistinctFrom(compiler.evaluate_constant(bound), value), "native sort preserves NULL/empty MAP");
     }
     auto keys = make<Literal>(sql_value(*connection, "SELECT [2,1]"));
     auto values = make<Literal>(sql_value(*connection, "SELECT [20,NULL::INTEGER]"));
-    auto from = cspark::bind_native_map_from_arrays(*connection, make<MapFromArrays>(keys, values));
+    auto from = lemo::bind_native_map_from_arrays(*connection, make<MapFromArrays>(keys, values));
     check(from->resolved() && from->foldable() && d::Value::NotDistinctFrom(compiler.evaluate_constant(from), unordered), "native construction preserves input order and NULL value");
     auto null_keys = make<Literal>(d::Value(keys->data_type()));
-    auto null_from = cspark::bind_native_map_from_arrays(*connection, make<MapFromArrays>(null_keys, values));
+    auto null_from = lemo::bind_native_map_from_arrays(*connection, make<MapFromArrays>(null_keys, values));
     check(compiler.evaluate_constant(null_from).IsNull(), "NULL LIST produces NULL MAP");
     for (const auto &sql : {"SELECT [1,1]", "SELECT [1,NULL::INTEGER]", "SELECT [1]"}) {
         auto invalid = make<Literal>(sql_value(*connection, sql));
-        auto bound = cspark::bind_native_map_from_arrays(*connection, make<MapFromArrays>(invalid, values));
+        auto bound = lemo::bind_native_map_from_arrays(*connection, make<MapFromArrays>(invalid, values));
         rejects([&] { compiler.evaluate_constant(bound); }, "native map rejects duplicate/null keys and unequal lengths");
     }
     auto bad = sort->with_new_children({make<Literal>(sql_value(*connection, "SELECT map([1::BIGINT],[2::BIGINT])"))});
     check(!bad->resolved(), "changed native map type invalidates frozen definition");
     rejects([&] { compiler.compile(bad); }, "compiler rejects stale MAP binding");
-    rejects([&] { cspark::bind_native_map_sort(*connection, make<MapSort>(make<Literal>(sql_value(*connection, "SELECT map([1],['x'])")))); }, "unqualified explicit map ordering domain rejected");
-    auto backend = make<cspark::NativeMapSortBackend>(lease);
+    rejects([&] { lemo::bind_native_map_sort(*connection, make<MapSort>(make<Literal>(sql_value(*connection, "SELECT map([1],['x'])")))); }, "unqualified explicit map ordering domain rejected");
+    auto backend = make<lemo::NativeMapSortBackend>(lease);
     auto key = attribute(unordered.type());
     auto input = make<LocalRelation>(LogicalPlan::Attributes{key});
     auto aggregate = make<Aggregate>(Expression::Children{key}, Aggregate::AggregateList{key}, input);
@@ -338,14 +338,14 @@ void native_contracts() {
     PlanningBorrow<const MapSort> exported;
     {
         d::DuckDB producer(nullptr); d::Connection producer_connection(producer);
-        exported = cspark::bind_native_map_sort(producer_connection, make<MapSort>(original));
+        exported = lemo::bind_native_map_sort(producer_connection, make<MapSort>(original));
     }
     check(d::Value::NotDistinctFrom(compiler.evaluate_constant(exported), expected), "native MAP program restored after independent producer destruction");
 }
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
+        lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){
         auto source_policy = make<SourceUnorderedPolicyFixture>();
         grouping_contracts(source_policy);
         repartition_contracts(source_policy);

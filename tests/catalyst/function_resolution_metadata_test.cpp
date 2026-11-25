@@ -15,23 +15,23 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/function_resolution.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/function_resolution.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-template<class Closure,class... Args> auto make_closure(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return Closure::make(access,std::forward<Args>(args)...);}
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+template<class Closure,class... Args> auto make_closure(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return Closure::make(access,std::forward<Args>(args)...);}
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Info = FunctionRegistry::Info;
 void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
 struct MetadataFailure : std::runtime_error { MetadataFailure() : std::runtime_error("metadata failed") {} };
 class Registry final:public SimpleFunctionRegistry {
-    struct GCArgs{RegistryGCArgs base;std::tuple<int,bool> fields;};friend struct cspark::catalyst::NodeFactory<Registry>;
+    struct GCArgs{RegistryGCArgs base;std::tuple<int,bool> fields;};friend struct lemo::catalyst::NodeFactory<Registry>;
     static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access),{0,false}};}
 public:
     Registry(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SimpleFunctionRegistry(access,std::move(args.base)),fields_(std::move(args.fields)){}
@@ -41,7 +41,7 @@ public:
 private:mutable PlanningFields<int,bool> fields_;
 };
 class Session final:public SessionCatalog {
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Session>;
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Session>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const FunctionRegistry> registry={},PlanningBorrow<const FunctionRegistry> builtin={}){return {prepare_base(access,registry,builtin)};}
 public:
     Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
@@ -50,7 +50,7 @@ public:
     void set_current_database_with_name_check(const std::string &name,const std::function<void(const std::string &)> &f)const override{f(name);}
 };
 class Plugin final:public CatalogPlugin {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
     Plugin(PlanningOwnerAccess &access,GCArgs &&)noexcept:CatalogPlugin(access){}
     void initialize(std::string,CaseInsensitiveStringMap)const override{throw std::logic_error("metadata fixture must not load catalog");}
@@ -164,6 +164,6 @@ void dispatch_and_rejection() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){ordinary_and_operators(); view_context(); dispatch_and_rejection();}); std::cout << "Function metadata contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){ordinary_and_operators(); view_context(); dispatch_and_rejection();}); std::cout << "Function metadata contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

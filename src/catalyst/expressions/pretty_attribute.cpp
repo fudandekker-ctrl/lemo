@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/named_expression.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 [[noreturn]] void unsupported_pretty_attribute() {
     throw std::logic_error("PrettyAttribute is a printing placeholder");
@@ -59,4 +59,4 @@ std::string PrettyAttribute::code_arguments() const { return quote_json(stored_n
 PrettyAttribute::JsonFields PrettyAttribute::json_fields() const {
     return {{"name", quote_json(stored_name())}, {"dataType", quote_json(stored_type().ToString())}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

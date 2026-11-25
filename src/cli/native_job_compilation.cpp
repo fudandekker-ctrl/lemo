@@ -1,22 +1,22 @@
 // Native adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // DAGScheduler.scala:516-542,646-735; Stage.scala:100-107; StageInfo.fromStage.
-#include "cspark/cli/native_job_compilation.hpp"
-#include "cspark/master/native_job.hpp"
-#include "cspark/plan/physical_nodes.hpp"
-#include "cspark/scheduler/native_stage_input.hpp"
-#include "cspark/execution/sql_execution_rdd.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/rdd/native_spark_context.hpp"
-#include "cspark/rdd/resource_profile_manager.hpp"
-#include "cspark/rdd/task_metrics.hpp"
-#include "cspark/rdd/shuffle_dependency.hpp"
+#include "lemo/cli/native_job_compilation.hpp"
+#include "lemo/master/native_job.hpp"
+#include "lemo/plan/physical_nodes.hpp"
+#include "lemo/scheduler/native_stage_input.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
+#include "lemo/rdd/resource_profile_manager.hpp"
+#include "lemo/rdd/task_metrics.hpp"
+#include "lemo/rdd/shuffle_dependency.hpp"
 #include <algorithm>
 #include <limits>
 #include <map>
 #include <set>
 #include <stdexcept>
 #include <unordered_set>
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool value,const char *message) {
     if(!value)throw physical::InvalidPhysicalPlan(message);
@@ -137,4 +137,4 @@ std::shared_ptr<const NativeJobCompilation> capture_native_job_compilation(
     require(reachable.size()==compiled->stages.size(),"native Job retained a Shuffle outside actual result lineage");
     return compiled;
 }
-} // namespace cspark
+} // namespace lemo

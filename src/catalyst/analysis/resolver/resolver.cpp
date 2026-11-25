@@ -15,20 +15,20 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/function_resolution.hpp"
-#include "cspark/catalyst/analysis/resolver/resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/expression_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/project_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/metadata_resolver.hpp"
-#include "cspark/catalyst/analysis/resolver/bridged_relation_metadata_provider.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-#include "cspark/catalyst/analysis/multi_instance_relation.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
-#include "cspark/catalyst/util/pretty_expression.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/function_resolution.hpp"
+#include "lemo/catalyst/analysis/resolver/resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/expression_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/project_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/metadata_resolver.hpp"
+#include "lemo/catalyst/analysis/resolver/bridged_relation_metadata_provider.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/analysis/multi_instance_relation.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+#include "lemo/catalyst/util/pretty_expression.hpp"
+namespace lemo::catalyst {
 namespace {
 std::string sql_expression(const Expression::Ptr &expression) {
     return "\"" + to_pretty_sql(expression) + "\"";
@@ -205,4 +205,4 @@ void Resolver::throw_missing_attributes_error(const LogicalPlan::Ptr &plan) cons
         "MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_APPEAR_IN_OPERATION", "XX000", std::move(parameters),
         CurrentOrigin::get(), "Missing resolved attributes");
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

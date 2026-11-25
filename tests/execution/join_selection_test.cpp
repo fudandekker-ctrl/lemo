@@ -1,20 +1,20 @@
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
-#include "cspark/execution/joins/sort_merge_join_exec.hpp"
-#include "cspark/execution/joins/cartesian_product_exec.hpp"
-#include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <iostream>
 #include <cctype>
 #include "managed_physical_fixture.hpp"
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace j=e::joins;
-using cspark::test::physical::make;using cspark::test::physical::cast;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace j=e::joins;
+using lemo::test::physical::make;using lemo::test::physical::cast;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F f){try{f();}catch(const std::exception &){return;}throw std::runtime_error("expected provider failure");}
 template<class F> void rejects_missing_provider(F action,const std::string &capability) {
@@ -305,4 +305,4 @@ void internal_join_hint_diagnostic_laziness(){
 }
 
 }
-int main(){try{cspark::test::physical::owner_run([]{selection_order_and_conditions();diagnostic_and_non_equi();recursive_planner_preparation();null_aware_and_errors();internal_join_hint_diagnostic_laziness();});std::cout<<"JoinSelection fixed-source contracts passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::test::physical::owner_run([]{selection_order_and_conditions();diagnostic_and_non_equi();recursive_planner_preparation();null_aware_and_errors();internal_join_hint_diagnostic_laziness();});std::cout<<"JoinSelection fixed-source contracts passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

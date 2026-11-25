@@ -16,36 +16,36 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/analysis/resolve_aggregate_functions.hpp"
-#include "cspark/catalyst/analysis/remove_temp_resolved_column.hpp"
-#include "cspark/catalyst/analysis/temp_resolved_column.hpp"
-#include "cspark/catalyst/analysis/resolve_references.hpp"
-#include "cspark/catalyst/analysis/unresolved_having.hpp"
-#include "cspark/catalyst/analysis/unresolved_function.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/analysis/resolve_aggregate_functions.hpp"
+#include "lemo/catalyst/analysis/remove_temp_resolved_column.hpp"
+#include "lemo/catalyst/analysis/temp_resolved_column.hpp"
+#include "lemo/catalyst/analysis/resolve_references.hpp"
+#include "lemo/catalyst/analysis/unresolved_having.hpp"
+#include "lemo/catalyst/analysis/unresolved_function.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 #include <utility>
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
-    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+    auto access=lemo::execution::CurrentAccess::get();
+    return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 template<class Closure,class... Args> auto make_closure(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
+    auto access=lemo::execution::CurrentAccess::get();
     return Closure::make(access,std::forward<Args>(args)...);
 }
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class Error,class F>void rejects(F action){try{action();}catch(const Error &){return;}throw std::runtime_error("expected rejection");}
 class Session final:public SessionCatalog {
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Session>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access)};}
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Session>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access)};}
 public:
     Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
     std::string get_current_database()const override{return "default";}
@@ -53,13 +53,13 @@ public:
     void set_current_database_with_name_check(const std::string &s,const std::function<void(const std::string &)> &f)const override{f(s);}
 };
 class Plugin final:public CatalogPlugin {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
     Plugin(PlanningOwnerAccess &access,GCArgs &&)noexcept:CatalogPlugin(access){}
     void initialize(std::string,CaseInsensitiveStringMap)const override{}std::string name()const override{return "spark_catalog";}
 };
-class Helper final:public cspark::execution::PlanningHeapObject,public ColumnResolutionHelper {
-    struct GCArgs{GCBase base;};friend struct cspark::catalyst::NodeFactory<Helper>;
+class Helper final:public lemo::execution::PlanningHeapObject,public ColumnResolutionHelper {
+    struct GCArgs{GCBase base;};friend struct lemo::catalyst::NodeFactory<Helper>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const CatalogManager> manager,ColumnResolutionSettings settings){return {prepare_base(access,manager,std::move(settings))};}
 public:
     Helper(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),ColumnResolutionHelper(access,std::move(args.base)){}
@@ -70,7 +70,7 @@ public:
 // Boolean aggregate metadata only. No state, data or calculation is provided here.
 class Function final:public AggregateFunction {
     using StoredChildren=std::vector<cppgc::Member<const Expression>>;
-    struct GCArgs{PreparedOrigin origin;std::tuple<StoredChildren> fields;};friend struct cspark::catalyst::NodeFactory<Function>;
+    struct GCArgs{PreparedOrigin origin;std::tuple<StoredChildren> fields;};friend struct lemo::catalyst::NodeFactory<Function>;
     static GCArgs prepare(PlanningOwnerAccess &access,Children children){auto origin=capture_origin();return {std::move(origin),{FieldCodec<Children>::store(access,std::move(children))}};}
 public:
     Function(PlanningOwnerAccess &access,GCArgs &&args)noexcept:AggregateFunction(access,std::move(args.origin)),fields_(std::move(args.fields)){}
@@ -92,7 +92,7 @@ protected:
 private:PlanningFields<StoredChildren> fields_;
 };
 class Hint final:public SortHint{
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Hint>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Hint>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:Hint(PlanningOwnerAccess &access,GCArgs &&)noexcept:SortHint(access){}
 };
 PlanningClosure<bool(const std::string &,const std::string &)> exact_names(){return make_closure<PlanningClosure<bool(const std::string &,const std::string &)>>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;});}
@@ -112,7 +112,7 @@ struct Fixture {
 };
 // Adjacent resolution + actual cleanup factory fixture, not a default Analyzer.
 class Executor final:public Analyzer {
-    struct GCArgs{BaseGCArgs base;std::tuple<cppgc::Member<const ResolveReferences>,cppgc::Member<const ResolveAggregateFunctions>> fields;};friend struct cspark::catalyst::NodeFactory<Executor>;
+    struct GCArgs{BaseGCArgs base;std::tuple<cppgc::Member<const ResolveReferences>,cppgc::Member<const ResolveAggregateFunctions>> fields;};friend struct lemo::catalyst::NodeFactory<Executor>;
     static GCArgs prepare(PlanningOwnerAccess &access,Fixture &f){auto base=prepare_base(access,f.manager);return {std::move(base),{access.member(f.refs),access.member(f.rule)}};}
 public:
     Executor(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Analyzer(access,std::move(args.base)),fields_(std::move(args.fields)){}
@@ -209,7 +209,7 @@ void having_and_outputs(){
           factory.rules.size()==1 && dynamic_cast<const RemoveTempResolvedColumn *>(&*factory.rules[0]),"Analyzer uses the actual source cleanup batch");
 }
 void nested_and_sort(){
-    Fixture f;duckdb::DuckDB database(nullptr);auto owner=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));auto connection=owner.get();cspark::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
+    Fixture f;duckdb::DuckDB database(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));auto connection=owner.get();lemo::CatalystExpressionCompiler compiler(*connection,AttributeSeq({}));
     auto structure=make_node<AttributeReference>("s",duckdb::LogicalType::STRUCT({{"field",duckdb::LogicalType::INTEGER}}));
     auto struct_data=make_node<LocalRelation>(LogicalPlan::Attributes{structure});
     auto nested_agg=make_node<Aggregate>(LogicalPlan::Expressions{structure},Aggregate::AggregateList{},struct_data);
@@ -236,4 +236,4 @@ void nested_and_sort(){
     }
 }
 }
-int main(){ cspark::test::initialize_planner_conf();try{cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){node_and_retry();having_and_outputs();nested_and_sort();});std::cout<<"Aggregate candidate resolution contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){ lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){node_and_retry();having_and_outputs();nested_and_sort();});std::cout<<"Aggregate candidate resolution contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

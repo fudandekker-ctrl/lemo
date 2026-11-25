@@ -1,4 +1,4 @@
 interface:
-  display_name: "cspark Review"
-  short_description: "Review cspark diffs or scoped modules for evidenced defects"
-  default_prompt: "Use $cspark-review to inspect the requested cspark changes or module snapshot and report actionable findings with precise evidence and scope."
+  display_name: "lemo Review"
+  short_description: "Review lemo diffs or scoped modules for evidenced defects"
+  default_prompt: "Use $cspark-review to inspect the requested lemo changes or module snapshot and report actionable findings with precise evidence and scope."

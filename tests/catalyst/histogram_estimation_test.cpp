@@ -1,9 +1,9 @@
-#include "cspark/catalyst/plans/logical/statistics.hpp"
+#include "lemo/catalyst/plans/logical/statistics.hpp"
 #include <cmath>
 #include <iostream>
 #include <limits>
 namespace {
-using namespace cspark::catalyst;using E=EstimationUtils;using R=E::OverlappedRange;
+using namespace lemo::catalyst;using E=EstimationUtils;using R=E::OverlappedRange;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 void close(double actual,double expected,const char *message){check(std::abs(actual-expected)<1e-12,message);}
 template<class F>void rejects(F f,const char *message){try{f();}catch(const std::exception &e){if(std::string(e.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected histogram assertion");}

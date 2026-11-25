@@ -15,18 +15,18 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/stats_estimation/filter_estimation.hpp"
-#include "cspark/catalyst/plans/logical/stats_estimation/column_stats_map.hpp"
-#include "cspark/catalyst/plans/logical/stats_estimation/value_interval.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/in_set.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/filter_estimation.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/column_stats_map.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/value_interval.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/in_set.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <algorithm>
 #include <cmath>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Probability = std::optional<double>;
 using Expr = Expression::Ptr;
@@ -335,4 +335,4 @@ private:
 std::optional<Statistics> FilterEstimation::estimate(const Filter &filter, const StatisticsOptions &options) {
     return Estimator(filter, options).estimate();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

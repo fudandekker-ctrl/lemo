@@ -1,10 +1,10 @@
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/common/type_visitor.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression_binder.hpp>
 #include <duckdb/main/client_context.hpp>
-namespace cspark {
+namespace lemo {
 PreparedNativeGroupingKey prepare_native_grouping_key(duckdb::Connection &connection,
     duckdb::unique_ptr<duckdb::Expression> key) {
     if (!key || !key->GetReturnType().IsComplete()) throw std::invalid_argument("native grouping key is missing or incomplete");
@@ -34,4 +34,4 @@ bool native_grouping_type_supported(duckdb::Connection &connection, const duckdb
         throw;
     }
 }
-} // namespace cspark
+} // namespace lemo

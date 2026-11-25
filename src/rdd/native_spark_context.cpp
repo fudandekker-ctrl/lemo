@@ -1,11 +1,11 @@
 // Native host adaptation of Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // SparkContext.scala:378-385,799-803,2451-2456,2887-2890; Utils.scala:2996-3003.
-#include "cspark/rdd/native_spark_context.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
 #include <map>
 #include <mutex>
 #include <stdexcept>
-#include "cspark/rdd/shuffle_dependency.hpp"
-namespace cspark {
+#include "lemo/rdd/shuffle_dependency.hpp"
+namespace lemo {
 namespace {
 struct NativeContextOwners {
     std::mutex mutex;
@@ -115,4 +115,4 @@ void NativeSparkContext::set_local_properties(std::shared_ptr<LocalProperties> p
 util::CallSite NativeSparkContext::capture_call_site() const {
     return capture_();
 }
-} // namespace cspark
+} // namespace lemo

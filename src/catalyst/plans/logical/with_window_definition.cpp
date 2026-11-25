@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/with_window_definition.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/with_window_definition.hpp"
+namespace lemo::catalyst {
 WithWindowDefinition::GCArgs WithWindowDefinition::prepare(PlanningOwnerAccess &access, Definitions definitions, Ptr child, bool for_pipe_sql) {
     Children raw_children{std::move(child)};
     auto origin = capture_origin();
@@ -65,4 +65,4 @@ WithWindowDefinition::JsonFields WithWindowDefinition::json_fields() const {
     }
     return {{"windowDefinitions", definitions + '}'}, {"forPipeSQL", for_pipe_sql() ? "true" : "false"}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

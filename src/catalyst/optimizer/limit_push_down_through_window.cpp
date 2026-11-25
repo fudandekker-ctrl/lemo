@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/limit_push_down_through_window.hpp"
-#include "cspark/catalyst/expressions/ranking_window_functions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/limit_push_down_through_window.hpp"
+#include "lemo/catalyst/expressions/ranking_window_functions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+namespace lemo::catalyst {
 bool LimitPushDownThroughWindow::supports_pushdown(const Window::WindowExpressions &expressions) {
     return std::all_of(expressions.begin(),expressions.end(),[](const auto &named) {
         const auto *alias=dynamic_cast<const Alias *>([&] { const auto planning_checked_borrow = named; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
@@ -55,4 +55,4 @@ LogicalPlan::Ptr LimitPushDownThroughWindow::apply(const Ptr &plan) const {
         return rewritten;
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

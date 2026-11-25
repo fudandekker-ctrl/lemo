@@ -15,18 +15,18 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_references.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/unresolved_having.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/analysis/unresolved_function.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/common/cancelled.hpp"
+#include "lemo/catalyst/analysis/resolve_references.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/unresolved_having.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/analysis/unresolved_function.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/common/cancelled.hpp"
 #include <unordered_set>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 bool same_attributes(const LogicalPlan::Attributes &a, const LogicalPlan::Attributes &b) {
     if (a.size() != b.size()) return false;
@@ -74,7 +74,7 @@ std::vector<LogicalPlan::Named> ResolveReferences::expand(const Star &star, cons
                 }
                 return result;
             } catch (const std::bad_alloc &) { throw; }
-              catch (const cspark::Cancelled &) { throw; }
+              catch (const lemo::Cancelled &) { throw; }
               catch (const std::exception &) { std::rethrow_exception(original); }
         }
         std::rethrow_exception(original);
@@ -233,4 +233,4 @@ LogicalPlan::Ptr ResolveReferences::do_apply(const Ptr &plan) const {
         return node->map_expressions([&](const Expression::Ptr &e) { return resolve_expression_by_plan_children(e, node, true); });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

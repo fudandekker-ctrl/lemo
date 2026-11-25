@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of fixed Spark 4.0.1 ReadOnlySQLConf.scala (31-68).
-#include "cspark/sql/internal/read_only_sql_conf.hpp"
-namespace cspark::sql::internal {
+#include "lemo/sql/internal/read_only_sql_conf.hpp"
+namespace lemo::sql::internal {
 namespace {
-std::shared_ptr<cspark::TaskContext> require_context(std::shared_ptr<cspark::TaskContext> context) {
+std::shared_ptr<lemo::TaskContext> require_context(std::shared_ptr<lemo::TaskContext> context) {
     if (!context) throw std::invalid_argument("ReadOnlySQLConf requires TaskContext");
     return context;
 }
-std::shared_ptr<cspark::LocalProperties> properties(const std::shared_ptr<cspark::TaskContext> &context) {
+std::shared_ptr<lemo::LocalProperties> properties(const std::shared_ptr<lemo::TaskContext> &context) {
     auto result = require_context(context)->get_local_properties();
     if (!result) throw UnsupportedSQLConfPath("null TaskContext local properties");
     return result;
@@ -30,10 +30,10 @@ std::shared_ptr<cspark::LocalProperties> properties(const std::shared_ptr<cspark
 [[noreturn]] void cannot_mutate() { throw UnsupportedSQLConfPath("cannot mutate read-only SQLConf"); }
 [[noreturn]] void cannot_copy() { throw UnsupportedSQLConfPath("cannot clone or copy read-only SQLConf"); }
 }
-TaskContextConfigProvider::TaskContextConfigProvider(std::shared_ptr<cspark::TaskContext> context)
+TaskContextConfigProvider::TaskContextConfigProvider(std::shared_ptr<lemo::TaskContext> context)
     : context_(require_context(std::move(context))) {}
 std::optional<std::string> TaskContextConfigProvider::get(const std::string &key) const { return context_->get_local_property(key); }
-ReadOnlySQLConf::ReadOnlySQLConf(std::shared_ptr<cspark::TaskContext> context)
+ReadOnlySQLConf::ReadOnlySQLConf(std::shared_ptr<lemo::TaskContext> context)
     : properties_(properties(context)), task_reader_(std::make_shared<TaskContextConfigProvider>(std::move(context))) {}
 void ReadOnlySQLConf::with_settings_lock(const std::function<void()> &action) const { properties_->with_lock(action); }
 void ReadOnlySQLConf::set_conf_with_check(const std::string &, const std::string &) { cannot_mutate(); }
@@ -44,4 +44,4 @@ SQLConf::Ptr ReadOnlySQLConf::copy(const Overrides &) const { cannot_copy(); }
 std::optional<std::string> ReadOnlySQLConf::raw_get(const std::string &key) const { return properties_->get_property(key); }
 SQLConf::Entries ReadOnlySQLConf::raw_snapshot() const { return properties_->snapshot(); }
 const config::ConfigReader &ReadOnlySQLConf::config_reader() const { return task_reader_; }
-} // namespace cspark::sql::internal
+} // namespace lemo::sql::internal

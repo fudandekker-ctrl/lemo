@@ -1,6 +1,6 @@
-#include "cspark/transaction/internal.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/transaction/internal.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/transport/server.hpp"
 #include <atomic>
 #include <chrono>
 #include <fstream>
@@ -11,7 +11,7 @@
 #include <map>
 #include <thread>
 #include <unistd.h>
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
 namespace {
 void check(bool ok, const char *s) { if (!ok) throw std::runtime_error(s); }
@@ -164,7 +164,7 @@ void abandonment_cleanup(CatalogClient &client, const fs::path &warehouse, const
     check(fs::exists(stale_dir/"abandon.txt"),"post-journal prepare failure lost abandonment");
     // Model a persisted request racing a successful commit: the receipt wins.
     const auto committed_dir=warehouse/"operations"/pending.operation;
-    {std::ofstream marker(committed_dir/"abandon.txt");marker.exceptions(std::ios::badbit|std::ios::failbit);marker<<"CSPARK_ABANDON 1\n";}
+    {std::ofstream marker(committed_dir/"abandon.txt");marker.exceptions(std::ios::badbit|std::ios::failbit);marker<<"LEMO_ABANDON 1\n";}
     {
         InternalTransactionCleanup cleanup(endpoint,warehouse);cleanup.wake();
         wait([&]{return !fs::exists(stale_dir/"abandon.txt") && !fs::exists(committed_dir/"abandon.txt");});
@@ -179,7 +179,7 @@ void abandonment_cleanup(CatalogClient &client, const fs::path &warehouse, const
 #include "internal_v1_rejection.hpp"
 }
 int main() {
-    auto root = fs::temp_directory_path() / ("cspark-internal-" + std::to_string(getpid()));
+    auto root = fs::temp_directory_path() / ("lemo-internal-" + std::to_string(getpid()));
     try {
         fs::create_directories(root);
         root = fs::canonical(root);
@@ -440,8 +440,8 @@ int main() {
         check(precise && nullable, "DECIMAL precision/NULL changed in persisted Parquet");
         check(InternalTableFormat{}.plan(t2, LocalFileIO{}).table.schema == types, "DECIMAL/DATE schema lost");
         auto text = encode_internal_snapshot(decode_internal_snapshot(LocalFileIO{}.read_metadata(t2.metadata_uri)));
-        for (const auto &bad : {text + "trailing", std::string("CSPARK_INTERNAL_TABLE 2\n"),
-                               std::string("CSPARK_INTERNAL_TABLE 1\n\"x\" \"y\" \"z\" \"\" -1")})
+        for (const auto &bad : {text + "trailing", std::string("LEMO_INTERNAL_TABLE 2\n"),
+                               std::string("LEMO_INTERNAL_TABLE 1\n\"x\" \"y\" \"z\" \"\" -1")})
             rejects([&] { decode_internal_snapshot(bad); }, "malformed metadata accepted");
         // Checksums, summaries and union uniqueness are validated before planning.
         auto metadata = decode_internal_snapshot(LocalFileIO{}.read_metadata(t2.metadata_uri));
@@ -449,7 +449,7 @@ int main() {
               "snapshot still embeds the full data list");
         const auto manifest_path = metadata.manifests[0].path;
         const auto manifest_text = LocalFileIO{}.read_metadata(manifest_path);
-        check(manifest_text.rfind("CSPARK_INTERNAL_MANIFEST 1\n", 0) == 0, "current manifest format changed");
+        check(manifest_text.rfind("LEMO_INTERNAL_MANIFEST 1\n", 0) == 0, "current manifest format changed");
         auto manifest = decode_internal_manifest(manifest_text);
         check(manifest.files.size() == 2 && manifest.table_id == t2.table_id, "manifest lost selected tasks");
         auto wrong_summary = metadata; ++wrong_summary.manifests[0].rows;

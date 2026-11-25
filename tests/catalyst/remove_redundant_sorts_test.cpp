@@ -1,17 +1,17 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/remove_redundant_sorts.hpp"
-#include "cspark/catalyst/optimizer/eliminate_sorts.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/optimizer/remove_redundant_sorts.hpp"
+#include "lemo/catalyst/optimizer/eliminate_sorts.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 
 // Fixed Spark 4.0.1 / 29434ea: RemoveRedundantSorts.scala:29-62;
 // EliminateSortsSuite:431-449 and Optimizer.scala:238-240.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using LP = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
@@ -97,7 +97,7 @@ public:
 };
 auto original_batch() {
     Fixture f; duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({f.a,f.b,f.c}));
+    lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({f.a,f.b,f.c}));
     auto a = compiler.bind_order(asc(f.a)), b = compiler.bind_order(asc(f.b)), c = compiler.bind_order(asc(f.c));
     OptimizerServices::Arguments arguments;arguments.partition_expression_options.num_shuffle_partitions=17;
     auto services=make<OptimizerServices>(arguments);
@@ -120,16 +120,16 @@ auto original_batch() {
     }
     auto original = sorted(sorted(f.input,{a},true),{b},false);
     {
-        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        auto exclusion_conf = lemo::sql::internal::SQLConf::get()->clone();
         exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.RemoveRedundantSorts");
-        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+        lemo::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
             check(make<SortingOptimizer>(settings)->execute(original)->fast_equals(*original),"optional rewrite excluded leaves valid original sort structure");
         });
     }
     {
-        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        auto exclusion_conf = lemo::sql::internal::SQLConf::get()->clone();
         exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.EliminateSorts");
-        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+        lemo::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
             check(bool(cast<const RepartitionByExpression>(as<Sort>(make<SortingOptimizer>(settings)->execute(original))->child())),
                 "remaining original rule executes when other optional optimization is excluded");
         });
@@ -140,7 +140,7 @@ auto original_batch() {
     return original;
 }
 }
-int main() { cspark::test::initialize_planner_conf();
-    try { cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){direct_rule();return original_batch();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto sort=access.borrow(root);auto result=as<Sort>(make<RemoveRedundantSorts>(PartitionExpressionOptions{17})->apply(sort));check(!result->global() && as<RepartitionByExpression>(result->child())->num_partitions()==17 && result->order()==sort->order(),"Root retains original sort fields for actual redundant-sort consumer across frames");}); std::cout << "RemoveRedundantSorts and original batch contracts passed\n"; return 0; }
+int main() { lemo::test::initialize_planner_conf();
+    try { lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){direct_rule();return original_batch();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto sort=access.borrow(root);auto result=as<Sort>(make<RemoveRedundantSorts>(PartitionExpressionOptions{17})->apply(sort));check(!result->global() && as<RepartitionByExpression>(result->child())->num_partitions()==17 && result->order()==sort->order(),"Root retains original sort fields for actual redundant-sort consumer across frames");}); std::cout << "RemoveRedundantSorts and original batch contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -15,18 +15,18 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/update_outer_references.hpp"
-#include "cspark/catalyst/analysis/pull_out_nondeterministic.hpp"
-#include "cspark/catalyst/analysis/cleanup_aliases.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/update_outer_references.hpp"
+#include "lemo/catalyst/analysis/pull_out_nondeterministic.hpp"
+#include "lemo/catalyst/analysis/cleanup_aliases.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include "planner_conf_fixture.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
@@ -77,7 +77,7 @@ private:mutable PlanningFields<int>fields_;
 };
 // Metadata only. There is no C++ RNG, UDF evaluator or partition state.
 class RandomFixture final : public NondeterministicExpression<LeafExpression> {
-    struct GCArgs{PreparedOrigin origin;LeafLike<Expression>::PreparedChildren children;std::tuple<int64_t> fields;};friend struct cspark::catalyst::NodeFactory<RandomFixture>;
+    struct GCArgs{PreparedOrigin origin;LeafLike<Expression>::PreparedChildren children;std::tuple<int64_t> fields;};friend struct lemo::catalyst::NodeFactory<RandomFixture>;
     static GCArgs prepare(PlanningOwnerAccess &access,int64_t seed){auto origin=capture_origin();return {std::move(origin),LeafLike<Expression>::prepare_children(access,{}),{seed}};}
 public:
     RandomFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:NondeterministicExpression<LeafExpression>(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
@@ -113,10 +113,10 @@ private:PlanningFields<cppgc::Member<const Probe>>fields_;
 }
 int main() {
     try {
-        using namespace cspark::catalyst;
+        using namespace lemo::catalyst;
         static_assert(std::is_abstract_v<Analyzer>, "default Analyzer still requires complete analysis checks");
-        auto conf = cspark::test::initialize_planner_conf();
-        cspark::execution::PlanningHeapHost heap;
+        auto conf = lemo::test::initialize_planner_conf();
+        lemo::execution::PlanningHeapHost heap;
         heap.invoke([&](PlanningOwnerAccess &){
         auto manager = make<CatalogManager>(make<Plugin>(),make<Session>(),make<CatalogManagerSettings>());
         conf->set_conf_string("spark.sql.analyzer.maxIterations", "5");
@@ -159,9 +159,9 @@ int main() {
         check(!result->analyzed() && host->execute(result)->fast_equals(*result), "post-resolution batches are stable and do not accept analysis");
         auto alias_input = make<Project>(Project::ProjectList{make<Alias>(make<Alias>(a,"nested"),"top")},data);
         bool exhausted = false;
-        auto limited_conf = std::make_shared<cspark::sql::internal::SQLConf>();
+        auto limited_conf = std::make_shared<lemo::sql::internal::SQLConf>();
         limited_conf->set_conf_string("spark.sql.analyzer.maxIterations", "2");
-        cspark::sql::internal::SQLConf::with_existing_conf(limited_conf, [&] {
+        lemo::sql::internal::SQLConf::with_existing_conf(limited_conf, [&] {
             try { host->execute(alias_input); }
             catch (const std::runtime_error &e) { exhausted = std::string(e.what()).find("spark.sql.analyzer.maxIterations") != std::string::npos; }
         });

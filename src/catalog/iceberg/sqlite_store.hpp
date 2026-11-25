@@ -4,7 +4,7 @@
 #include <mutex>
 #include <sqlite3.h>
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 // An operation owns its store and SqlCatalog instance. No thread-local/global
 // commit identity: all upstream retries use this explicit immutable context.
 struct CommitContext {
@@ -18,7 +18,7 @@ struct CommitContext {
     std::vector<std::string> unused_write_files = {};
     std::optional<uint64_t> deleted_rows;
 };
-inline constexpr std::string_view kManifestRewritePayload = "CSPARK_REWRITE_MANIFESTS";
+inline constexpr std::string_view kManifestRewritePayload = "LEMO_REWRITE_MANIFESTS";
 
 struct CommitReceipt {
     std::string metadata_location;
@@ -183,4 +183,4 @@ class SqliteStore final : public iceberg::sql::CatalogStore {
     iceberg::Status finish_write();
     iceberg::Status validate_context(std::string_view ns, std::string_view table);
 };
-} // namespace cspark::metadata
+} // namespace lemo::metadata

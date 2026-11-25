@@ -3,6 +3,7 @@
 import argparse,hashlib,json,os,platform,re,shutil,subprocess,tarfile,urllib.request,zipfile
 from pathlib import Path
 from bootstrap_provenance import fingerprint
+from repository_downloads import copy_archive
 ROOT=Path(__file__).resolve().parents[1]
 VERSION='3.4.2'
 PINS={
@@ -25,6 +26,7 @@ def verified(root,destination,grpc_prefix=None,compiler=None):
  except (OSError,ValueError,KeyError):return False
 def run(*args,**kw):subprocess.run(list(map(str,args)),check=True,**kw)
 def download(url,path,pin):
+ if not path.exists():copy_archive(ROOT,path.name,pin,path)
  if path.exists() and sha(path)!=pin:raise RuntimeError('preserving mismatched archive: '+str(path))
  if not path.exists():
   temporary=path.with_suffix('.partial')

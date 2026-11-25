@@ -1,4 +1,4 @@
-#include "cspark/plan/plan.hpp"
+#include "lemo/plan/plan.hpp"
 #include "shuffle_read_analysis.hpp"
 
 #include <algorithm>
@@ -9,7 +9,7 @@
 #include <map>
 #include <tuple>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool value, const std::string &message) {
     if (!value) throw std::runtime_error("execution plan: " + message);
@@ -123,7 +123,7 @@ static std::string describe_plan_impl(const ExecutionPlan &plan,const std::vecto
     const ExecutionPlanSnapshot *definition,size_t max_bytes) {
     PlanText text(max_bytes);size_t total_tasks=0;
     for(const auto &stage:plan.stages)total_tasks+=stage.tasks.size();
-    text.line("CSPARK_PLAN 1");text.line("partitions ",plan.partition_count);text.line("rule duckdb_hash_2_0_0");
+    text.line("LEMO_PLAN 1");text.line("partitions ",plan.partition_count);text.line("rule duckdb_hash_2_0_0");
     text.line("result_stage ",plan.result_stage);text.line("summary stages ",plan.stages.size()," tasks ",total_tasks);
     if(!plan.strategy_reason.empty())text.line("strategy ",display_field(plan.strategy_reason));
     for(size_t i=0;i<std::min<size_t>(16,plan.snapshots.size());++i) {
@@ -235,4 +235,4 @@ std::string describe_plan(const ExecutionPlan &plan,size_t max_bytes) {
 std::string describe_plan(const ExecutionPlanSnapshot &plan,size_t max_bytes) {
     return describe_plan_impl(plan.plan(),plan.topological_order(),&plan,max_bytes);
 }
-} // namespace cspark
+} // namespace lemo

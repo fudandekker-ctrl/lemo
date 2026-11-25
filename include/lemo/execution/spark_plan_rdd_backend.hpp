@@ -1,0 +1,78 @@
+#pragma once
+#include "lemo/execution/planning_rdd.hpp"
+#include <stdexcept>
+#include <vector>
+namespace duckdb { class DataChunk; }
+namespace lemo::rdd { template<class T> class RDD; }
+namespace lemo::execution {
+namespace exchange { class ShuffleExchangeExec; }
+namespace joins { class ShuffledHashJoinExec; }
+namespace aggregate { class HashAggregateExec; class SortAggregateExec; }
+namespace window { class WindowExec; }
+class ProjectExec;
+class UnionExec;
+class CoalesceExec;
+class LocalTableScanExec;
+class RangeExec;
+class FilterExec;
+class SortExec;
+class BaseLimitExec;
+class CollectLimitExec;
+class TakeOrderedAndProjectExec;
+namespace datasources::v2 { class BatchScanExec; }
+// Query-owned typed execution collaborator, not a planning/strategy callback.
+// Installed on the final prepared physical clone before execute's LazyTry starts.
+// It produces managed owner-local planning views around the actual graph-free
+// native RDD cores. Task execution never calls this collaborator or reads PP.
+// No default context, Task backend or successful empty fallback is installed.
+class SparkPlanRDDBackend : public PlanningHeapObject {
+public:
+    using Ptr = PlanningBorrow<const SparkPlanRDDBackend>;
+    using BatchRDDPtr = PlanningRDD::Ptr;
+    ~SparkPlanRDDBackend() noexcept override = default;
+    virtual BatchRDDPtr local_table_scan(PlanningBorrow<const LocalTableScanExec>) const {
+        throw std::logic_error("LocalTableScan requires the actual native collection RDD backend");
+    }
+    virtual BatchRDDPtr range(PlanningBorrow<const RangeExec>) const {
+        throw std::logic_error("Range requires the actual native single-slice RDD backend");
+    }
+    virtual BatchRDDPtr data_source(PlanningBorrow<const datasources::v2::BatchScanExec>) const = 0;
+    virtual BatchRDDPtr union_all(PlanningBorrow<const UnionExec>, std::vector<BatchRDDPtr>) const {
+        throw std::logic_error("Union requires its actual native partition-union backend");
+    }
+    virtual BatchRDDPtr coalesce(PlanningBorrow<const CoalesceExec>, BatchRDDPtr) const {
+        throw std::logic_error("Coalesce requires its actual native narrow dependency backend");
+    }
+    virtual BatchRDDPtr project(PlanningBorrow<const ProjectExec>, BatchRDDPtr parent) const = 0;
+    virtual BatchRDDPtr shuffle_exchange(PlanningBorrow<const exchange::ShuffleExchangeExec>, BatchRDDPtr) const {
+        throw std::logic_error("ShuffleExchange requires the Stage/Task Shuffle backend");
+    }
+    virtual BatchRDDPtr shuffled_hash_join(PlanningBorrow<const joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const {
+        throw std::logic_error("ShuffledHashJoinExec requires the complete DuckDB Task join backend");
+    }
+    virtual BatchRDDPtr window(PlanningBorrow<const ::lemo::execution::window::WindowExec>, BatchRDDPtr) const {
+        throw std::logic_error("Window requires the actual native Window RDD backend");
+    }
+    virtual BatchRDDPtr hash_aggregate(PlanningBorrow<const aggregate::HashAggregateExec>, BatchRDDPtr) const {
+        throw std::logic_error("HashAggregate requires the complete DuckDB Task backend");
+    }
+    virtual BatchRDDPtr sort_aggregate(PlanningBorrow<const aggregate::SortAggregateExec>, BatchRDDPtr) const {
+        throw std::logic_error("SortAggregate requires the complete DuckDB Task backend");
+    }
+    virtual BatchRDDPtr limit(PlanningBorrow<const BaseLimitExec>, BatchRDDPtr) const {
+        throw std::logic_error("Limit requires the complete DuckDB Task backend");
+    }
+    virtual BatchRDDPtr collect_limit(PlanningBorrow<const CollectLimitExec>, BatchRDDPtr) const {
+        throw std::logic_error("CollectLimit requires its actual native phase backend");
+    }
+    virtual BatchRDDPtr take_ordered(PlanningBorrow<const TakeOrderedAndProjectExec>, BatchRDDPtr) const {
+        throw std::logic_error("TakeOrdered requires its actual native phase backend");
+    }
+    virtual BatchRDDPtr sort(PlanningBorrow<const SortExec>, BatchRDDPtr) const {
+        throw std::logic_error("Sort requires the complete DuckDB Task backend");
+    }
+    virtual BatchRDDPtr filter(PlanningBorrow<const FilterExec>, BatchRDDPtr parent) const = 0;
+protected:
+    explicit SparkPlanRDDBackend(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+};
+} // namespace lemo::execution

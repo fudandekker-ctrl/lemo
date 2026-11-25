@@ -15,24 +15,24 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/expressions/alias_helper.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/expressions/alias_helper.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
 #include <iostream>
 #include "../planning_fixture.hpp"
 
 namespace {
-using namespace cspark::catalyst;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
-using Access = cspark::execution::PlanningOwnerAccess;
+using namespace lemo::catalyst;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
+using Access = lemo::execution::PlanningOwnerAccess;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class F> void unresolved(F action, const char *field) {
     try { action(); } catch (const std::logic_error &error) { if (std::string(error.what()).find(field) != std::string::npos) return; throw; }
     throw std::runtime_error(std::string("expected unresolved field: ") + field);
 }
-void denied_named_contracts(const cspark::execution::PlanningBorrow<const NamedExpression> &node) {
+void denied_named_contracts(const lemo::execution::PlanningBorrow<const NamedExpression> &node) {
     check(!node->resolved() && !node->foldable(), "resolved child cannot resolve or fold an unbound name");
     unresolved([&] { node->name(); }, "name");
     unresolved([&] { node->expr_id(); }, "exprId");
@@ -75,9 +75,9 @@ void alias_helper_boundary() {
     check(replaced && replaced->names() == multi->names() && replaced->child() == defined->child() && !replaced->resolved(),
         "name-preserving rewrite handles MultiAlias without resolving it or losing names");
 }
-class CallCounter final : public cspark::execution::PlanningHeapObject {
+class CallCounter final : public lemo::execution::PlanningHeapObject {
     struct GCArgs {};
-    friend struct cspark::catalyst::NodeFactory<CallCounter>;
+    friend struct lemo::catalyst::NodeFactory<CallCounter>;
     static GCArgs prepare(Access &) { return {}; }
 public:
     CallCounter(Access &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
@@ -89,9 +89,9 @@ private:
 void unresolved_alias_function() {
     auto a = planning_node<AttributeReference>("a", duckdb::LogicalType::BOOLEAN);
     auto child = planning_node<IsNull>(a);
-    auto access = cspark::execution::CurrentAccess::get();
+    auto access = lemo::execution::CurrentAccess::get();
     auto counter = planning_node<CallCounter>();
-    using Captures = std::tuple<cspark::execution::PlanningBorrow<const CallCounter>>;
+    using Captures = std::tuple<lemo::execution::PlanningBorrow<const CallCounter>>;
     auto make_function = [&] {
         return UnresolvedAlias::AliasFunction::make(access, Captures(counter),
             [](Access &, const Captures &captures, const Expression::Ptr &expression) {
@@ -117,6 +117,6 @@ void unresolved_alias_function() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host; host.invoke([](Access &) { multiple_aliases(); unresolved_alias_function(); alias_helper_boundary(); }); host.collect(); host.close(); std::cout << "Unresolved alias descriptor contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host; host.invoke([](Access &) { multiple_aliases(); unresolved_alias_function(); alias_helper_boundary(); }); host.collect(); host.close(); std::cout << "Unresolved alias descriptor contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

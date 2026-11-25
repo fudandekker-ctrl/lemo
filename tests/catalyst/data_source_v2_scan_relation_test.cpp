@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/supports_read.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/connector/read/supports_report_statistics.hpp"
+#include "lemo/catalyst/catalog/supports_read.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class Error, class F> void rejects(F action) {
     try { action(); } catch (const Error &) { return; }
@@ -246,6 +246,6 @@ void invalid_schemas_and_properties() {
 }
 } // namespace
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){metadata_and_identity(); reported_statistics(); invalid_schemas_and_properties();}); std::cout << "DataSourceV2 batch scan contracts passed\n"; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){metadata_and_identity(); reported_statistics(); invalid_schemas_and_properties();}); std::cout << "DataSourceV2 batch scan contracts passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

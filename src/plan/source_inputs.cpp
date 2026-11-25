@@ -1,7 +1,7 @@
-#include "cspark/plan/source_inputs.hpp"
+#include "lemo/plan/source_inputs.hpp"
 #include <filesystem>
 
-namespace cspark::physical {
+namespace lemo::physical {
 void append_fixed_source_inputs(std::vector<PlanInput> &inputs, std::vector<PlanInputPort> &ports,
         SourcePartitionDomain source, const PhysicalSourcePartition &split,
         const Schema &parquet_read_schema, uint32_t native_port) {
@@ -21,4 +21,4 @@ void append_fixed_source_inputs(std::vector<PlanInput> &inputs, std::vector<Plan
     }
     ports.push_back(std::move(read));
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

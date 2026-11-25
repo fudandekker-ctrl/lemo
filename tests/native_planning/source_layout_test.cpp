@@ -1,23 +1,23 @@
-#include "cspark/cli/query_planning.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include "../../src/native_planning/query_internal.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/view_catalog_entry.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
 #include <sstream>
-#include "cspark/plan/native_query.hpp"
+#include "lemo/plan/native_query.hpp"
 #include <unistd.h>
-#include "cspark/native_planning/query.hpp"
-#include "cspark/native_planning/task.hpp"
+#include "lemo/native_planning/query.hpp"
+#include "lemo/native_planning/task.hpp"
 #include <duckdb.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <unistd.h>
-#include "cspark/executor/executor.hpp"
+#include "lemo/executor/executor.hpp"
 namespace fs=std::filesystem;
-using namespace cspark;
+using namespace lemo;
 namespace {
 void check(bool ok,const std::string &message){if(!ok)throw std::runtime_error(message);}
 template<class F>void rejects(F action){bool rejected=false;try{action();}catch(const std::exception &){rejected=true;}check(rejected,"invalid source layout accepted");}
@@ -81,7 +81,7 @@ void direct_source_contracts(const TableCatalog &fixed,const NativeQuery &query,
         "another connection overwrote the source projection");
 }
 }
-int main(){const auto root=fs::temp_directory_path()/("cspark-source-layout-"+std::to_string(getpid()));try{
+int main(){const auto root=fs::temp_directory_path()/("lemo-source-layout-"+std::to_string(getpid()));try{
     check(fs::create_directory(root),"fresh layout fixture required");const auto file=root/"physical.parquet",bad=root/"bad.parquet";
     duckdb::DuckDB database(nullptr);duckdb::Connection writer(database);
     auto result=writer.Query("COPY (SELECT * FROM (VALUES ('c'::VARCHAR,11::BIGINT,'a'::VARCHAR),('d',12,'b'),('d',12,'b')) t(_hoodie_commit_time,n,label)) TO "+sql_string(file.string())+" (FORMAT PARQUET)");check(!result->HasError(),result->GetError());

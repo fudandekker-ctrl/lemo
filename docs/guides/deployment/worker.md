@@ -1,25 +1,27 @@
 # 单机 Worker：DuckDB 管理与任务执行
 
+参数统一查阅[配置与参数参考](../../reference/configuration.md)。规范名称已接入；旧 CLI/环境/实例字段兼容，PG 设置须按迁移表更新。
+
 功能契约见[Task 到达后的行为](../../design/worker.md#task-execution-contract)，组件、实例模型与 engine 边界见[节点内执行架构](../../design/worker.md#task-execution-architecture)。本页维护资源配置和操作方法，运行结论以实际 runner 报告为准。
 
 ## 资源策略与在线管理
 
 设计以[标准架构第 5.1—5.6 节](../../design/worker.md#51-资源管理的范围与状态归属)为准。当前仅支持 `shared`：一个常驻 DuckDB 实例，Task 使用独立连接，共享实例线程、内存和 spill 总预算；连接临时对象与取消相互隔离，不提供 OS CPU/RSS 硬隔离。单实例 Task 固定份额尚未实现。
 
-启动配置为 `CSPARK_WORKER_RESOURCE_MODE=shared`、`CSPARK_WORKER_SLOTS=1..64` 和 `CSPARK_WORKER_PROCESS_PARTIAL=0|1`；默认 2 槽位、分段调度关闭。槽位控制接纳数量，不拆分实例预算。旧 `fixed` 多实例模式已退役，启动和配置更新均明确拒绝。不提供 fixed 配置的转换路径。
+启动配置为 `LEMO_WORKER_RESOURCE_MODE=shared`、`LEMO_WORKER_SLOTS=1..64` 和 `LEMO_WORKER_ENGINE_PROCESS_PARTIAL_ENABLED=0|1`；默认 2 槽位、分段调度关闭。槽位控制接纳数量，不拆分实例预算。旧 `fixed` 多实例模式已退役，启动和配置更新均明确拒绝。不提供 fixed 配置的转换路径。
 
 查询配置：
 
 ```sh
-./build/test-runner/cspark worker-resources 127.0.0.1:19091
+./build/test-runner/lemo worker-resources 127.0.0.1:19091
 ```
 
 更新使用完整目标配置、当前生效 revision 和唯一请求 ID；参数依次为 endpoint、revision、request ID、mode、slots、threads、memory bytes、spill bytes（shared 可用 default）、分段调度 0/1。例如从 revision 1 在线调整共享预算，再在 revision 2 切成固定配额：
 
 ```sh
-./build/test-runner/cspark worker-resources 127.0.0.1:19091 1 tune-1 shared 2 4 512000000 1000000000 1
-./build/test-runner/cspark worker-resources 127.0.0.1:19091
-./build/test-runner/cspark worker-resources 127.0.0.1:19091 2 resize-2 shared 2 4 512000000 1000000000 0
+./build/test-runner/lemo worker-resources 127.0.0.1:19091 1 tune-1 shared 2 4 512000000 1000000000 1
+./build/test-runner/lemo worker-resources 127.0.0.1:19091
+./build/test-runner/lemo worker-resources 127.0.0.1:19091 2 resize-2 shared 2 4 512000000 1000000000 0
 ```
 
 后一个更新须等待前一个完成后提交；示例不表示两条更新可无等待连续执行。响应为 `CSPARK_RESOURCE_STATUS 1 revision target_revision "state" "request_id" "error" "effective_config" "target_config" confirmed_revision`；config 为有版本的 `CSPARK_RESOURCES 1 "mode" slots threads memory_bytes has_spill spill_bytes process_partial`。`effective` 是最后核对的配置；unavailable 时不能据它推断当前实例仍可用。`confirmed_revision` 是 master 已确认的版本；独立 Worker 等于本地生效版本，托管 Worker 的配置整体确认需等心跳核对。历史幂等重放返回该请求回执，不冒充当前最新状态；读取当前状态用 get。
@@ -39,9 +41,9 @@
 Worker 通过现有注册入口启动，不能作为 SQL 提交端，也不提供独立 serve 部署模式：
 
 ```sh
-CSPARK_WORKER_THREADS=4 CSPARK_WORKER_MEMORY_BYTES=512000000 \
-  ./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-local
-./build/test-runner/cspark worker-stats 127.0.0.1:19091
+LEMO_WORKER_ENGINE_THREADS=4 LEMO_WORKER_ENGINE_MEMORY_BYTES=512000000 \
+  ./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-local
+./build/test-runner/lemo worker-stats 127.0.0.1:19091
 ```
 
 master 必须已启动。Worker 注册后续租并执行 master 派发的 Task；业务 SQL 经 PG frontend 或 master 的集群提交接口进入。S3 发布及原生表输出回调统一在注册式启动入口安装。内部协议、资源和版本限制见[集群入口](cluster.md)及[任务协议](../../reference/protocols/task.md)。
@@ -57,15 +59,15 @@ WorkerServer（注册身份、队列、Attempt、输入准备、发布与清理�
   → 关闭连接，保留 Worker 实例
 ```
 
-`cspark_worker` 位于 `src/worker/`、`include/cspark/worker/`，包含任务服务、执行核心和注册心跳；依赖公共协议、通信、存储和执行器，不依赖 master、catalog 或 frontend。`WorkerNode` 是无网络依赖的执行核心；`WorkerServer` 组合公共 `NetworkServer`，负责可配置执行槽位、任务身份、取消路由、结果发布和清理。`NetworkServer` 本身不包含 Task/Attempt 或 DuckDB 状态，也用于 Catalog 和 Coordinator 文件服务。`execute_task` 接口保留给一次性子进程等调用方，声明迁至 `worker/task_execution.hpp`。
+`lemo_worker` 位于 `src/worker/`、`include/lemo/worker/`，包含任务服务、执行核心和注册心跳；依赖公共协议、通信、存储和执行器，不依赖 master、catalog 或 frontend。`WorkerNode` 是无网络依赖的执行核心；`WorkerServer` 组合公共 `NetworkServer`，负责可配置执行槽位、任务身份、取消路由、结果发布和清理。`NetworkServer` 本身不包含 Task/Attempt 或 DuckDB 状态，也用于 Catalog 和 Coordinator 文件服务。`execute_task` 接口保留给一次性子进程等调用方，声明迁至 `worker/task_execution.hpp`。
 
 执行器分为持有 `duckdb_database` 的 `DuckDBInstance` 和持有独立 `duckdb_connection` 的 `DuckDBExecutor`。Worker 启动监听前创建唯一实例；每个任务新建连接，结束后断开，不复用带任务状态的连接。连接持有实例的共享所有权，防止实例先销毁。原独立 `DuckDBExecutor(path[, resources])` 仍可使用，默认 2 线程、256000000 字节；它不影响常驻 Worker 的配置。
 
 ## 资源与隔离
 
-Worker 的 `CSPARK_WORKER_THREADS` 默认 4，范围 `1..INT32_MAX`；`CSPARK_WORKER_MEMORY_BYTES` 默认 512000000，范围 `1..INT64_MAX`，均只接受无符号十进制整数，非法值在监听前拒绝。shared 配置是整个 DuckDB 实例的线程/内存预算，槽位共享。一个任务可使用当前可用预算，多个任务在同一实例中竞争；不提供每任务最低资源保证。DuckDB 内存限制不等于整个 Worker 进程的 RSS 硬限制。
+Worker 的 `LEMO_WORKER_ENGINE_THREADS` 默认 4，范围 `1..INT32_MAX`；`LEMO_WORKER_ENGINE_MEMORY_BYTES` 默认 512000000，范围 `1..INT64_MAX`，均只接受无符号十进制整数，非法值在监听前拒绝。shared 配置是整个 DuckDB 实例的线程/内存预算，槽位共享。一个任务可使用当前可用预算，多个任务在同一实例中竞争；不提供每任务最低资源保证。DuckDB 内存限制不等于整个 Worker 进程的 RSS 硬限制。
 
-可选 `CSPARK_WORKER_MAX_TEMP_BYTES` 范围为 `0..INT64_MAX`，同样只接受无符号十进制字节数；未设置时保留 DuckDB v2.0.0 的默认 spill 限制，0 禁止磁盘 spill。该配置在实例创建时传入 `max_temp_directory_size`，多个任务共享；不包含下载输入、Parquet 输出或表发布恢复文件。`resources.txt` 仅在显式配置时增加 `max_temp_bytes` 行，服务启动后通过上述版本化管理接口在线调整。
+可选 `LEMO_WORKER_ENGINE_MAX_TEMP_BYTES` 范围为 `0..INT64_MAX`，同样只接受无符号十进制字节数；未设置时保留 DuckDB v2.0.0 的默认 spill 限制，0 禁止磁盘 spill。该配置在实例创建时传入 `max_temp_directory_size`，多个任务共享；不包含下载输入、Parquet 输出或表发布恢复文件。`resources.txt` 仅在显式配置时增加 `max_temp_bytes` 行，服务启动后通过上述版本化管理接口在线调整。
 
 历史 v1.4.3 实测仅通过 open-time config 设置上限时，设置值虽然可读回，实际排序仍能越过 0 字节上限写盘。因此实例创建后、对任务开放前，通过临时连接执行一次 `SET max_temp_directory_size` 并关闭连接；设置失败则启动失败。这与[该版本的设置实现](https://github.com/duckdb/duckdb/blob/v1.4.3/src/main/settings/custom_settings.cpp)一致：数据库存在时，SET 才调用 buffer manager 的 `SetSwapLimit`。该反例属于旧版本，不推断 2.0.0 仍有相同缺陷；当前保留显式 SET 与真实写盘限制验收，不能只检查 `current_setting`。依赖升级依据见[2.0.0 审计](../../work-items/duckdb-2-upgrade-audit.md)。
 
@@ -75,7 +77,7 @@ Worker 的 `CSPARK_WORKER_THREADS` 默认 4，范围 `1..INT32_MAX`；`CSPARK_WO
 
 httpfs 扩展和 S3 Secret 在同一实例内串行初始化一次，初始化失败不登记完成，可由后续任务重试。配置来自进程环境，按实例初始化时固定；修改扩展路径或凭据应重启 Worker，不支持每任务切换配置。Secret 不写入计划、任务或诊断日志。
 
-HDFS 读取默认通过 libhdfspp 原生协议，构建须包含固定 SDK，运行须提供 RPC 端点；显式 `CSPARK_HDFS_READ_BACKEND=webhdfs` 保留兼容后端。两者均通过原生文件系统会话接入，不再加载本机 HTTP 转接服务，也不为 HDFS 设置 `http_retries=0`。混合 S3 输入仍初始化 httpfs；S3 默认重试和表发布的独立 PUT/回执逻辑保留。
+HDFS 读取默认通过 libhdfspp 原生协议，构建须包含固定 SDK，运行须提供 RPC 端点；显式 `LEMO_STORAGE_HDFS_READ_BACKEND=webhdfs` 保留兼容后端。两者均通过原生文件系统会话接入，不再加载本机 HTTP 转接服务，也不为 HDFS 设置 `http_retries=0`。混合 S3 输入仍初始化 httpfs；S3 默认重试和表发布的独立 PUT/回执逻辑保留。
 
 ## 错误与执行 API
 
@@ -95,7 +97,7 @@ SQL 兼容入口内部保留 2.0.0 仍提供的已弃用入口 `duckdb_pending_p
 
 `Worker.AttemptTimings` 使用 incarnation + TaskIdentity 围栏，返回类型化 AttemptTimingsResponse，包含 ready、started_ms、finished_ms、total_ns、input_fetch_ns、task_execute_ns、publication_ns。ready 为 false 表示尚未完成采集，不能把零值当作实测耗时。总耗时和各阶段使用 Worker 单调时钟，起止时间为 Worker Unix 毫秒；总耗时含未单列的校验等准备开销。task_execute_ns 包含原生计算和候选写出；publication_ns 还包含可选表/存储适配与 Shuffle 物理输出整理，不等于业务表提交耗时。
 
-计时覆盖实际执行的成功/失败 Attempt。旧 SQL Task 的 `CSPARK_PROFILE_TASKS` 文件收集及 Profile RPC 已退役。master 在已确认的成功、执行失败和输入失败路径读取并保留有界诊断，Worker 失联时不伪造实测值。诊断读取失败不改变调度选择或查询结果。接口不保留任务文件、不改变清理状态，原有执行协议和版本号保持不变。
+计时覆盖实际执行的成功/失败 Attempt。旧 SQL Task 的 `LEMO_PROFILE_TASKS` 文件收集及 Profile RPC 已退役。master 在已确认的成功、执行失败和输入失败路径读取并保留有界诊断，Worker 失联时不伪造实测值。诊断读取失败不改变调度选择或查询结果。接口不保留任务文件、不改变清理状态，原有执行协议和版本号保持不变。
 
 ## 输入准备与单输出执行
 
@@ -108,16 +110,16 @@ Worker 登记固定输入后，文件读取等待对应块完成摘要验证；�
 <a id="shuffle-storage-policy"></a>
 ## 物化 Shuffle 存储选择
 
-`CSPARK_SHUFFLE_STORAGE=direct|consolidated` 在 Worker 启动时读取并固定，默认 `direct`；空值和未知值使启动失败，不静默回退。它不通过在线资源更新改变，也不改变 Exchange 的分区或 Attempt 选择语义。`direct` 直接发布 Task 已写出的桶文件，不做额外合并复制；`consolidated` 将各桶的逻辑 Parquet 流交错写入每端口容器，由不可变段索引恢复完整桶文件，不再全量缓冲所有桶或完成桶文件后复制合并。后者减少物理文件数，仍有原生行组缓冲、spill、段索引和消费窗口成本，不保证查询更快。格式和生命周期见[Shuffle 设计](../../design/execution/shuffle.md#shuffle-materialization)。
+`LEMO_WORKER_SHUFFLE_STORAGE_MODE=direct|consolidated` 在 Worker 启动时读取并固定，默认 `direct`；空值和未知值使启动失败，不静默回退。它不通过在线资源更新改变，也不改变 Exchange 的分区或 Attempt 选择语义。`direct` 直接发布 Task 已写出的桶文件，不做额外合并复制；`consolidated` 将各桶的逻辑 Parquet 流交错写入每端口容器，由不可变段索引恢复完整桶文件，不再全量缓冲所有桶或完成桶文件后复制合并。后者减少物理文件数，仍有原生行组缓冲、spill、段索引和消费窗口成本，不保证查询更快。格式和生命周期见[Shuffle 设计](../../design/execution/shuffle.md#shuffle-materialization)。
 
-`CSPARK_WORKER_PROCESS_MEMORY_BYTES` 可选，启动时设为正整数字节。Linux 未显式配置时使用可见有限 cgroup 内存上限；显式值不能覆盖更小的可见 OS 限额。RSS达到90%时暂停新Task，回落至80%恢复，并为下一批编码目标保留余量；不会因进程压力终止在跑Task。共享DuckDB预算现在也包含受管Shuffle输出驻留页，`CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES`是输出子上限，不是额外计算内存。没有有限OS上限且未显式配置时不启用进程准入保护；平台观测和剩余预算外开销见[Worker内存保护](../../design/worker.md#worker-process-memory-admission)。这些设置不提高容器限制，也不构成RSS硬隔离。
+`LEMO_WORKER_PROCESS_MEMORY_BYTES` 可选，启动时设为正整数字节。Linux 未显式配置时使用可见有限 cgroup 内存上限；显式值不能覆盖更小的可见 OS 限额。RSS达到90%时暂停新Task，回落至80%恢复，并为下一批编码目标保留余量；不会因进程压力终止在跑Task。共享DuckDB预算现在也包含受管Shuffle输出驻留页，`LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES`是输出子上限，不是额外计算内存。没有有限OS上限且未显式配置时不启用进程准入保护；平台观测和剩余预算外开销见[Worker内存保护](../../design/worker.md#worker-process-memory-admission)。这些设置不提高容器限制，也不构成RSS硬隔离。
 
-`CSPARK_SHUFFLE_BUFFERING=immediate|partitioned` 在启动时固定，保留默认值 `immediate` 及空值/未知值拒绝规则。多桶 Hash/Range Shuffle 在两种配置下均使用原生受管批次路径：每批追加后释放 pins，由共享 DuckDB 实例按原内存/临时磁盘预算 spill，达到原生行/字节目标即编码最终 Parquet。不能用 `immediate` 恢复每桶长期持有活跃 append pins 的路径。Single、单桶及表输出沿原路径。Direct/Consolidated 仍只决定产物存储布局；不据本次内存修复承诺性能提升，批次准备目标也不等于进程 RSS 硬限制。资源及上游适配限制见[Writer 设计](../../design/execution/shuffle.md#shuffle-writer-evolution)。
+`LEMO_WORKER_SHUFFLE_BUFFERING_MODE=immediate|partitioned` 在启动时固定，保留默认值 `immediate` 及空值/未知值拒绝规则。多桶 Hash/Range Shuffle 在两种配置下均使用原生受管批次路径：每批追加后释放 pins，由共享 DuckDB 实例按原内存/临时磁盘预算 spill，达到原生行/字节目标即编码最终 Parquet。不能用 `immediate` 恢复每桶长期持有活跃 append pins 的路径。Single、单桶及表输出沿原路径。Direct/Consolidated 仍只决定产物存储布局；不据本次内存修复承诺性能提升，批次准备目标也不等于进程 RSS 硬限制。资源及上游适配限制见[Writer 设计](../../design/execution/shuffle.md#shuffle-writer-evolution)。
 
-Worker 连续心跳失败达到 `CSPARK_WORKER_HEARTBEAT_MAX_FAILURES`（默认60）后主动退役旧执行注册，停止旧任务并自动重连；短暂丢回复不会立即取消。进程根目录需独占，重启自动回收旧临时会话。运行错误日志位于 `logs/worker.log`，与会话目录分开轮转。
+Worker 连续心跳失败达到 `LEMO_WORKER_HEARTBEAT_MAX_FAILURES`（默认60）后主动退役旧执行注册，停止旧任务并自动重连；短暂丢回复不会立即取消。进程根目录需独占，重启自动回收旧临时会话。运行错误日志位于 `logs/worker.log`，与会话目录分开轮转。
 
-Shuffle 输入采用本地借用、远端内存和磁盘三类介质。`CSPARK_SHUFFLE_MEMORY_BYTES` 设置每个 Worker 的远端输入缓冲总上限，默认256MiB；接收中和驻留数据都计入，0关闭内存层。块过大或剩余额度不足时直接落盘，不因内存满而等待；内存分配失败也退回磁盘。磁盘副本继续受 `CSPARK_SHUFFLE_STAGING_BYTES` 管理，同 Worker 原输出和内存输入不重复计入私有磁盘暂存。同 Worker 直接读取仍验证选中摘要并等待读者退出后清理。
+Shuffle 输入采用本地借用、远端内存和磁盘三类介质。`LEMO_WORKER_SHUFFLE_INPUT_MEMORY_BYTES` 设置每个 Worker 的远端输入缓冲总上限，默认256MiB；接收中和驻留数据都计入，0关闭内存层。块过大或剩余额度不足时直接落盘，不因内存满而等待；内存分配失败也退回磁盘。磁盘副本继续受 `LEMO_WORKER_SHUFFLE_INPUT_STAGING_BYTES` 管理，同 Worker 原输出和内存输入不重复计入私有磁盘暂存。同 Worker 直接读取仍验证选中摘要并等待读者退出后清理。
 
-`CSPARK_SHUFFLE_LOCAL_READ` 默认为1，设为0可单独关闭同 Worker 直读并回到既有 RPC/磁盘路径；与输入内存上限独立。内存层关闭不影响本地直读，本地直读关闭不影响其他 Worker 的内存输入。
+`LEMO_WORKER_SHUFFLE_LOCAL_READ_ENABLED` 默认为1，设为0可单独关闭同 Worker 直读并回到既有 RPC/磁盘路径；与输入内存上限独立。内存层关闭不影响本地直读，本地直读关闭不影响其他 Worker 的内存输入。
 
-远端 Shuffle 小块默认可批量获取，设置 `CSPARK_SHUFFLE_BATCH_FETCH=0` 独立退回原单块下载；仅接受 0/1，需在 Worker 启动前设置。不改变计算槽、读取并发、同来源额度或后台维护周期。限制及恢复边界见[批量获取合同](../../design/execution/shuffle.md#有界-shuffle-批量获取)。
+远端 Shuffle 小块默认可批量获取，设置 `LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED=0` 独立退回原单块下载；仅接受 0/1，需在 Worker 启动前设置。不改变计算槽、读取并发、同来源额度或后台维护周期。限制及恢复边界见[批量获取合同](../../design/execution/shuffle.md#有界-shuffle-批量获取)。

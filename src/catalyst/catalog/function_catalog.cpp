@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/function_catalog.hpp"
-#include "cspark/catalyst/catalog/catalog_errors.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/catalog/function_catalog.hpp"
+#include "lemo/catalyst/catalog/catalog_errors.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include <array>
 #include <random>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 std::string BoundFunction::canonical_name() const {
     // Source default UUID is fresh for every call, including the same object.
     std::random_device random;
@@ -52,4 +52,4 @@ PlanningBorrow<const FunctionCatalog> as_function_catalog(const PlanningBorrow<c
     if (!catalog) throw QueryCompilationErrors::missing_catalog_ability_error(plugin->name(), "functions");
     return catalog;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

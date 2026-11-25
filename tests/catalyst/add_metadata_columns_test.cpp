@@ -15,19 +15,19 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/add_metadata_columns.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/resolve_natural_and_using_join.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/metadata_attribute.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/hint_nodes.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/analysis/add_metadata_columns.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/resolve_natural_and_using_join.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/metadata_attribute.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/hint_nodes.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
@@ -77,7 +77,7 @@ protected:
     RuleExecutorSettings settings()const override{RuleExecutorSettings settings;settings.testing=true;return settings;}
 private:PlanningFields<>fields_;
 };
-class Checker final:public cspark::execution::PlanningHeapObject,public CheckAnalysis {
+class Checker final:public lemo::execution::PlanningHeapObject,public CheckAnalysis {
     struct GCArgs{GCBase base;std::tuple<>fields;};friend struct NodeFactory<Checker>;
     static GCArgs prepare(PlanningOwnerAccess &access){CheckAnalysisSettings checks;checks.name_comparator=exact();return {prepare_base(access,{},std::move(checks)),{}};}
 public:
@@ -211,7 +211,7 @@ void using_hidden_keys_do_not_expose_scan_metadata() {
     auto lowered = project_of(make<ResolveNaturalAndUsingJoin>(exact())->apply(using_join));
     auto join = cast<const Join>(lowered->child());
     duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq(LogicalPlan::Attributes{left_key, right_key}));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq(LogicalPlan::Attributes{left_key, right_key}));
     auto equality = compiler.bind_equality(cast<const BinaryComparison>(*join->condition()));
     auto bound_join = make<Join>(left, right, join->join_type(), equality, join->hint());
     auto bound = make<Project>(lowered->project_list().to_vector(),bound_join);
@@ -232,7 +232,7 @@ void using_hidden_keys_do_not_expose_scan_metadata() {
 } // namespace
 int main() {
     try {
-        cspark::execution::PlanningHeapHost heap;
+        lemo::execution::PlanningHeapHost heap;
         auto root=heap.export_root([](PlanningOwnerAccess &){auto result=project_propagation_and_fixed_point();
         filter_schema_and_annotation_recovery();
         guards_and_existing_input();

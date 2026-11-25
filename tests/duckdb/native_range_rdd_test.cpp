@@ -1,10 +1,10 @@
 #include "native_rdd_fixture.hpp"
 #include "../rdd/context_fixture.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/protocol/task.hpp"
-#include "cspark/native_planning/fragment.hpp"
-#include "cspark/spark_task/range.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/protocol/task.hpp"
+#include "lemo/native_planning/fragment.hpp"
+#include "lemo/spark_task/range.hpp"
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb.hpp>
 #include <atomic>
@@ -13,7 +13,7 @@
 #include <limits>
 #include <unistd.h>
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c=catalyst;
 namespace e=execution;
 namespace d=duckdb;
@@ -62,7 +62,7 @@ private:
     std::weak_ptr<Services> owner_;
 };
 } // namespace
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<::Services>> {
     static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value) { validate(value); return value; }
     static void validate(const std::shared_ptr<::Services> &value) { ::Services::validate(value); }

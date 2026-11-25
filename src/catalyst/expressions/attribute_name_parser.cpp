@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/util/attribute_name_parser.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/util/attribute_name_parser.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 std::vector<std::string> AttributeNameParser::parse_attribute_name(const std::string &name) {
     const auto fail = [&] { throw NameResolutionError("INVALID_ATTRIBUTE_NAME_SYNTAX", "42601", {{"name", name}}); };
     std::vector<std::string> parts;
@@ -46,4 +46,4 @@ std::vector<std::string> AttributeNameParser::parse_attribute_name(const std::st
     parts.push_back(std::move(current));
     return parts;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -2,10 +2,10 @@
 // SQLExecution.scala:291-317 clones actual Context properties before submission;
 // SQLConf.scala:145-157 scopes the same conf identity. Native RAII additionally
 // restores properties on failure; no SparkSession frame is transferred.
-#include "cspark/cli/planning_request_context.hpp"
+#include "lemo/cli/planning_request_context.hpp"
 #include <exception>
 #include <stdexcept>
-namespace cspark {
+namespace lemo {
 PlanningRequestContext PlanningRequestContext::capture(std::shared_ptr<NativeSparkContext> context,
         sql::internal::SQLConf::Ptr configuration) {
     if (!context || !configuration)
@@ -51,4 +51,4 @@ PlanningRequestContext::OwnerScope::~OwnerScope() noexcept {
     if (thread_ != std::this_thread::get_id()) std::terminate();
     context_->set_local_properties(previous_properties_);
 }
-} // namespace cspark
+} // namespace lemo

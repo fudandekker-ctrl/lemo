@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/replicate_rows.hpp"
+#include "lemo/catalyst/expressions/replicate_rows.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 ReplicateRows::Prepared ReplicateRows::prepare(PlanningOwnerAccess &access, Children children) {
     auto origin = capture_origin();
     if (children.empty()) throw std::invalid_argument("ReplicateRows requires a multiplier expression");
@@ -68,4 +68,4 @@ std::string ReplicateRows::code_arguments() const {
     }
     return result + "}";
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

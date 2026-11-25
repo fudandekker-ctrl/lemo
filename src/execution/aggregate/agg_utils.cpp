@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/aggregate/agg_utils.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
+#include "lemo/execution/aggregate/agg_utils.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
 #include <unordered_map>
-#include "cspark/execution/spark_planner_backend.hpp"
-namespace cspark::execution::aggregate {
+#include "lemo/execution/spark_planner_backend.hpp"
+namespace lemo::execution::aggregate {
 namespace {
 namespace c = catalyst;
 using Names = AggUtils::NamedList;
@@ -162,4 +162,4 @@ std::vector<SparkPlan::Ptr> AggUtils::plan_aggregate_with_one_distinct(const Nam
     return {create_aggregate({expressions(grouping_attributes), false, std::nullopt, grouping_attributes, final, final_attributes,
         static_cast<int32_t>(grouping_attributes.size()), results, std::move(distinct_node)})};
 }
-} // namespace cspark::execution::aggregate
+} // namespace lemo::execution::aggregate

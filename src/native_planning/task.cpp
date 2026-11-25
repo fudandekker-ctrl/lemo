@@ -10,11 +10,11 @@
 #include <duckdb/planner/operator/logical_cteref.hpp>
 #include <duckdb/planner/operator/logical_materialized_cte.hpp>
 #include <duckdb/planner/planner.hpp>
-#include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/scan_preparation.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/common/log_record.hpp"
-#include "cspark/common/query_trace.h"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/scan_preparation.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/common/query_trace.h"
 #include <duckdb/common/multi_file/multi_file_states.hpp>
 #include <duckdb/common/multi_file/multi_file_reader.hpp>
 #include <duckdb/common/multi_file/multi_file_function.hpp>
@@ -31,7 +31,7 @@
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
-#include "cspark/duckdb/types.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <duckdb/main/relation.hpp>
 #include <duckdb/parser/query_node/select_node.hpp>
 #include <duckdb/parser/expression/constant_expression.hpp>
@@ -42,7 +42,13 @@
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/execution/column_binding_resolver.hpp>
+#include <duckdb/execution/operator/projection/physical_projection.hpp>
+#include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/optimizer/column_binding_replacer.hpp>
+#include <duckdb/optimizer/optimizer.hpp>
+#include <duckdb/optimizer/optimizer_extension.hpp>
+#include <duckdb/optimizer/join_filter_pushdown_optimizer.hpp>
+#include <duckdb/execution/operator/join/join_filter_pushdown.hpp>
 #include <duckdb/execution/physical_plan_generator.hpp>
 #include <stdexcept>
 #include <algorithm>
@@ -51,7 +57,7 @@
 #include <duckdb/parser/tableref/subqueryref.hpp>
 #include <duckdb/parser/expression/columnref_expression.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d = duckdb;
 // A distributed Map has already selected its Join associations. Expose its
@@ -82,7 +88,7 @@ public:
         estimated_cardinality = join_->estimated_cardinality;
         has_estimated_cardinality = join_->has_estimated_cardinality;
     }
-    d::string GetExtensionName() const override { return "cspark_map_join"; }
+    d::string GetExtensionName() const override { return "lemo_map_join"; }
     bool SupportSerialization() const override { return false; }
     d::vector<d::ColumnBinding> GetColumnBindings() override {
         return GenerateColumnBindings(output_index_, types.size());
@@ -106,6 +112,7 @@ protected:
         types = join_->types;
     }
 private:
+    friend class MapJoinFilterView;
     // DuckDB's Join resolver handles comparison sides separately and residuals
     // against both inputs. Reuse it, including projection maps and Join types.
     // Swapping back also retains expressions rewritten by the local optimizer.
@@ -129,6 +136,86 @@ private:
     d::TableIndex output_index_;
     d::unique_ptr<d::LogicalComparisonJoin> join_;
 };
+// Only the optional late filter pass sees these native Joins. A projection
+// preserves each frozen Join's public bindings while the pass follows its
+// optimized children. Restore wrappers in reverse order, including on errors.
+class MapJoinFilterView {
+public:
+    explicit MapJoinFilterView(d::unique_ptr<d::LogicalOperator> &slot) : slot_(slot) {
+        auto &map = static_cast<LogicalMapJoin &>(*slot);
+        d::vector<d::unique_ptr<d::Expression>> expressions;
+        {
+            LogicalMapJoin::JoinAccess access(map);
+            const auto bindings = map.join_->GetColumnBindings();
+            for (size_t i = 0; i < bindings.size(); ++i)
+                expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(map.types[i], bindings[i]));
+        }
+        auto projection = d::make_uniq<d::LogicalProjection>(map.output_index_, std::move(expressions));
+        projection->types = map.types;
+        projection->children.reserve(1);
+        access_ = std::make_unique<LogicalMapJoin::JoinAccess>(map);
+        owner_ = std::move(slot);
+        projection->children.push_back(std::move(map.join_));
+        slot = std::move(projection);
+    }
+    ~MapJoinFilterView() {
+        auto &map = static_cast<LogicalMapJoin &>(*owner_);
+        map.join_ = d::unique_ptr_cast<d::LogicalOperator, d::LogicalComparisonJoin>(std::move(slot_->children[0]));
+        access_.reset();
+        slot_ = std::move(owner_);
+    }
+private:
+    d::unique_ptr<d::LogicalOperator> &slot_;
+    d::unique_ptr<d::LogicalOperator> owner_;
+    std::unique_ptr<LogicalMapJoin::JoinAccess> access_;
+};
+void finalize_native_scan_filters(d::OptimizerExtensionInput &input, d::unique_ptr<d::LogicalOperator> &root) {
+    if (d::Optimizer::OptimizerDisabled(input.context, d::OptimizerType::JOIN_FILTER_PUSHDOWN)) return;
+    struct Views {
+        std::vector<std::unique_ptr<MapJoinFilterView>> items;
+        ~Views() { while (!items.empty()) items.pop_back(); }
+    } views;
+    const auto expose = [&](const auto &self, d::unique_ptr<d::LogicalOperator> &op) -> void {
+        if (op->type == d::LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR &&
+            op->Cast<d::LogicalExtensionOperator>().GetExtensionName() == "lemo_map_join")
+            views.items.push_back(std::make_unique<MapJoinFilterView>(op));
+        for (auto &child : op->children) self(self, child);
+    };
+    expose(expose, root);
+    // Ordinary native Joins already received this pass in DuckDB. Only plans
+    // containing frozen selected Joins require the late adaptation.
+    if (views.items.empty()) return;
+    d::JoinFilterPushdownOptimizer filters(input.optimizer);
+    filters.VisitOperator(*root);
+    std::map<d::TableIndex, d::LogicalGet *> scans;
+    const auto collect = [&](const auto &self, d::LogicalOperator &op) -> void {
+        if (op.type == d::LogicalOperatorType::LOGICAL_GET) {
+            auto &get = op.Cast<d::LogicalGet>();
+            if (!scans.emplace(get.table_index, &get).second)
+                throw std::invalid_argument("native scan filter has ambiguous table binding");
+        }
+        for (auto &child : op.children) self(self, *child);
+    };
+    collect(collect, *root);
+    const auto verify = [&](const auto &self, d::LogicalOperator &op) -> void {
+        if (op.type == d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+            auto &join = op.Cast<d::LogicalComparisonJoin>();
+            if (join.filter_pushdown) for (const auto &probe : join.filter_pushdown->probe_info)
+                for (const auto &column : probe.columns) {
+                    const auto &binding = column.probe_column_index;
+                    const auto scan = scans.find(binding.table_index);
+                    if (scan == scans.end() || scan->second->dynamic_filters != probe.dynamic_filters ||
+                        binding.column_index.GetIndex() >= scan->second->GetColumnIds().size())
+                        throw std::invalid_argument("native scan filter target differs from final scan layout");
+                    auto &get = *scan->second;
+                    if (!get.GetColumnType(get.GetColumnIndex(binding)).EqualsIncludingCollation(column.storage_type))
+                        throw std::invalid_argument("native scan filter type differs from final scan layout");
+                }
+        }
+        for (auto &child : op.children) self(self, *child);
+    };
+    verify(verify, *root);
+}
 void lower_map_joins(d::unique_ptr<d::LogicalOperator> &root) {
     // Extension statistics propagation only visits children. Give selected
     // Joins a separate output binding domain so child non-null statistics
@@ -411,12 +498,24 @@ public:
             d::make_uniq<d::BoundColumnRefExpression>(child->types[i],bindings[i]));
         children.push_back(std::move(child));types={d::LogicalType::BIGINT};
     }
-    d::string GetExtensionName() const override { return "cspark_shuffle_sink"; }
+    d::string GetExtensionName() const override { return "lemo_shuffle_sink"; }
     bool SupportSerialization() const override { return false; }
     d::vector<d::ColumnBinding> GetColumnBindings() override { return GenerateColumnBindings(index_,1); }
     d::vector<d::TableIndex> GetTableIndex() const override { return {index_}; }
     d::PhysicalOperator &CreatePlan(d::ClientContext &,d::PhysicalPlanGenerator &planner) override {
-        auto &sink=planner.Make<PhysicalShuffleSink>(sink_);sink.children.push_back(planner.CreatePlan(*children[0]));return sink;
+        auto *input=&planner.CreatePlan(*children[0]);
+        bool identity=expressions.size()==input->GetTypes().size();
+        d::vector<d::LogicalType> payload_types;
+        for(size_t i=0;i<expressions.size();++i) {
+            payload_types.push_back(expressions[i]->GetReturnType());
+            identity=identity && expressions[i]->GetExpressionType()==d::ExpressionType::BOUND_REF &&
+                expressions[i]->Cast<d::BoundReferenceExpression>().Index()==i;
+        }
+        if(!identity) {
+            auto &projection=planner.Make<d::PhysicalProjection>(std::move(payload_types),std::move(expressions),estimated_cardinality);
+            projection.children.push_back(*input);input=&projection;
+        }
+        auto &sink=planner.Make<PhysicalShuffleSink>(sink_);sink.children.push_back(*input);return sink;
     }
 protected:
     void ResolveTypes() override { types={d::LogicalType::BIGINT}; }
@@ -439,7 +538,7 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
     const NativeTaskOutputFactory &outputs = {}, const NativeTaskRegion *cached = nullptr) {
     const auto decoded = cached ? NativeTaskRegion{} : decode_native_region(fragment);
     const auto &region = cached ? *cached : decoded;
-    auto lifetime = connection.context->registered_state->GetOrCreate<RegionConnections>("cspark_execution_region_connections_v1");
+    auto lifetime = connection.context->registered_state->GetOrCreate<RegionConnections>("lemo_execution_region_connections_v1");
     lifetime->connections.clear();
     std::vector<std::shared_ptr<NativeLogicalPlan>> plans;
     std::map<uint32_t,std::shared_ptr<NativeLogicalPlan>> definitions;
@@ -551,7 +650,7 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         // producers that themselves consume an earlier shared computation.
         for (auto entry = producers.rbegin(); entry != producers.rend(); ++entry) {
             auto &producer = entry->second;
-            root = d::make_uniq<d::LogicalMaterializedCTE>(d::Identifier("cspark_shared_" + std::to_string(entry->first)),
+            root = d::make_uniq<d::LogicalMaterializedCTE>(d::Identifier("lemo_shared_" + std::to_string(entry->first)),
                 owners.at(entry->first), producer.types.size(), std::move(producer.root), std::move(root),
                 d::CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
         }
@@ -564,6 +663,7 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
         if (item.second > 1024) throw std::invalid_argument("native execution region depth limit");
         for (const auto &child : item.first->children) pending.emplace_back(child.get(),item.second + 1);
     }
+    if (!metadata) prepare_native_scan_filters(connection);
     lower_map_joins(root); return root;
 }
 } // namespace
@@ -667,7 +767,7 @@ void check_collection_files(d::Connection &connection,const NativeFragmentSource
             const auto &path=input.locations[file];
             auto reader=bind.initial_reader && bind.initial_reader->GetFileName()==path?bind.initial_reader:
                 bind.multi_file_reader->CreateReader(*connection.context,d::OpenFileInfo(path),*options,bind.file_options,*bind.interface);
-            if (!input.parquet_read_schema.empty() && cspark_query_trace_enabled()) capture_log([&] {
+            if (!input.parquet_read_schema.empty() && lemo_query_trace_enabled()) capture_log([&] {
                 LogRecord record("worker", "parquet", "DEBUG", "managed_parquet_footer");
                 record.field("path", path);
                 emit_log(std::clog, std::move(record));
@@ -1045,10 +1145,27 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
     auto root = restore_native_fragment(connection, native_fragment(connection,fragment), bindings, shared_references);
     // Region composition still needs copyable native logical operators. Lower
     // selected Joins once, after all CTE owners and consumers are assembled.
-    if (!shared_references && fragment.format_version==22) lower_map_joins(root);
+    if (!shared_references && fragment.format_version==22) {
+        if (!metadata) prepare_native_scan_filters(connection);
+        lower_map_joins(root);
+    }
     return root;
 }
 } // namespace
+void prepare_native_scan_filters(d::Connection &connection) {
+    // Definitions are shared by the database; callbacks carry no task state.
+    // Keep registration idempotent across the Worker instance's connections.
+    static std::mutex registration_mutex;
+    std::lock_guard<std::mutex> guard(registration_mutex);
+    auto &manager = d::ExtensionCallbackManager::Get(*connection.context);
+    {
+        for (const auto &extension : manager.OptimizerExtensions())
+            if (extension.optimize_function == finalize_native_scan_filters) return;
+    }
+    d::OptimizerExtension extension;
+    extension.optimize_function = finalize_native_scan_filters;
+    manager.Register(std::move(extension));
+}
 d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const NativeTaskOutputFactory &outputs, std::shared_ptr<const TaskComputationBase> computation) {
@@ -1058,4 +1175,4 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
         computation?computation->region().get():nullptr);
     return restore_task_node(connection, fragment, inputs, {}, false);
 }
-} // namespace cspark
+} // namespace lemo

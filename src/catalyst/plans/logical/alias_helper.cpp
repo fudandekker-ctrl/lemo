@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/alias_helper.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/alias_helper.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 AliasHelper::AliasMap AliasHelper::get_alias_map(const Project &project) {
     return get_alias_map(project.project_list().to_vector());
 }
@@ -32,4 +32,4 @@ AliasHelper::AliasMap AliasHelper::get_alias_map(const Aggregate &aggregate) {
     }
     return AliasMap(std::move(aliases));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/script_transformation.hpp"
+#include "lemo/catalyst/plans/logical/script_transformation.hpp"
 #include <tuple>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool ScriptInputOutputSchema::operator==(const ScriptInputOutputSchema &other) const {
     return std::tie(input_row_format, output_row_format, input_serde_class, output_serde_class,
         input_serde_props, output_serde_props, record_reader_class, record_writer_class, schema_less) ==
@@ -94,4 +94,4 @@ ScriptTransformation::JsonFields ScriptTransformation::json_fields() const {
     for (size_t i = 0; i < attributes.size(); ++i) { if (i) output_text += ','; output_text += attributes[i]->to_json(); }
     return {{"script", quote_json(script())}, {"output", output_text + ']'}, {"ioschema", ioschema().to_json()}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

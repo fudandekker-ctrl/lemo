@@ -1,26 +1,26 @@
 #include "native_rdd_fixture.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/fixed_input.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/rdd/native_spark_context.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
-#include "cspark/execution/spark_strategies.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
-#include "cspark/table/parquet.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/fixed_input.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/table/parquet.hpp"
+#include "lemo/executor/executor.hpp"
 #include <atomic>
 #include <filesystem>
 #include <iostream>
 #include <unistd.h>
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c=catalyst; namespace e=execution; namespace d=duckdb; namespace a=e::aggregate;
 namespace fs=std::filesystem;
 void check(bool condition,const char *message){if(!condition)throw std::runtime_error(message);}
@@ -62,7 +62,7 @@ private: explicit Services(std::shared_ptr<NativeSparkContext> context):context_
     std::weak_ptr<Services> owner_;const std::shared_ptr<NativeSparkContext> context_;
 };
 } // namespace
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<::Services>> {
     static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value){validate(value);return value;}
     static void validate(const std::shared_ptr<::Services> &value){::Services::validate(value);}

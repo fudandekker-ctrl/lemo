@@ -148,7 +148,7 @@ class PgConnection:
         self.lib=lib;self.handle=None
         params={'host':config['socket'],'port':str(config['port']),'user':config['user'],
                 'dbname':config.get('database','postgres'),'connect_timeout':'3',
-                'application_name':'cspark-web','client_encoding':'UTF8'}
+                'application_name':'lemo-web','client_encoding':'UTF8'}
         keys=(C.c_char_p*(len(params)+1))(*[s.encode() for s in params],None)
         vals=(C.c_char_p*(len(params)+1))(*[s.encode() for s in params.values()],None)
         self.handle=lib.PQconnectdbParams(keys,vals,0)

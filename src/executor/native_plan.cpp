@@ -1,5 +1,5 @@
-#include "cspark/executor/executor.hpp"
-#include "cspark/executor/native_plan.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/executor/native_plan.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/client_config.hpp>
@@ -21,7 +21,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace cspark {
+namespace lemo {
 namespace {
 std::optional<duckdb_error_type> native_error_type(duckdb::ExceptionType type) {
     // v2.0.0's ExceptionType and duckdb_error_type have identical numeric
@@ -150,7 +150,7 @@ d::unique_ptr<d::SQLStatement> native_create_table_statement(
     {
         std::lock_guard<std::mutex> lock(registration);
         connection.context->RunFunctionInTransaction([&] {
-            d::TableFunction function(d::Identifier("cspark_native_write_source"), {}, nullptr);
+            d::TableFunction function(d::Identifier("lemo_native_write_source"), {}, nullptr);
             function.bind_operator = bind_write_source;
             d::CreateTableFunctionInfo info(std::move(function));
             info.on_conflict = d::OnCreateConflict::IGNORE_ON_CONFLICT;
@@ -330,9 +330,9 @@ void NativeQueryStream::close_no_throw() noexcept {
     try { close(); } catch (...) {}
 }
 
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 void validate_chunk(duckdb_data_chunk chunk, const Schema &schema) {
     validate_chunk(chunk, decode_duckdb_schema(schema));
 }
@@ -359,4 +359,4 @@ void validate_chunk(duckdb_data_chunk chunk, const DuckDBSchema &schema) {
         }
     }
 }
-} // namespace cspark
+} // namespace lemo

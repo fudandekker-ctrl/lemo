@@ -15,17 +15,17 @@
  * limitations under the License.
  */
 // C++ adaptation of Spark 4.0.1 ResourceProfile.scala:356-487 default profile/summary.
-#include "cspark/rdd/resource_profile.hpp"
-#include "cspark/rdd/rdd_base.hpp"
-#include "cspark/rdd/resource_utils.hpp"
-#include "cspark/rdd/executor_resource_requests.hpp"
-#include "cspark/rdd/utils.hpp"
-#include "cspark/configuration/internal_config.hpp"
-#include "cspark/configuration/python_config.hpp"
-#include "cspark/configuration/java_number_parsing.hpp"
+#include "lemo/rdd/resource_profile.hpp"
+#include "lemo/rdd/rdd_base.hpp"
+#include "lemo/rdd/resource_utils.hpp"
+#include "lemo/rdd/executor_resource_requests.hpp"
+#include "lemo/rdd/utils.hpp"
+#include "lemo/configuration/internal_config.hpp"
+#include "lemo/configuration/python_config.hpp"
+#include "lemo/configuration/java_number_parsing.hpp"
 #include <mutex>
 #include <set>
-namespace cspark::resource {
+namespace lemo::resource {
 namespace {
 struct DefaultProfileState {
     std::recursive_mutex mutex;

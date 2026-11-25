@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+namespace lemo::catalyst {
 Expression::Children SubExprUtils::get_outer_references(const Expression &expression) {
     Expression::Children result;
     std::function<void(const Expression &)> collect = [&](const Expression &node) {
@@ -38,4 +38,4 @@ Expression::Children SubExprUtils::get_outer_references(const Expression &expres
     collect(expression);
     return result;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

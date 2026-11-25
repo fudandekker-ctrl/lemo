@@ -16,9 +16,9 @@ void broadcast_replay_body_cases() {
             return description->replay_body(value,index,empty_counts,build);
         };
     };
-    Environment total("CSPARK_REPLAY_SHARED_BYTES","1048576"),query_limit("CSPARK_REPLAY_QUERY_BYTES","1048576");
+    Environment total("LEMO_WORKER_REPLAY_CACHE_BYTES","1048576"),query_limit("LEMO_WORKER_REPLAY_CACHE_PER_QUERY_BYTES","1048576");
     using Cache=worker_detail::TaskMetadataCache<std::string>;
-    Cache pool("CSPARK_REPLAY_SHARED_BYTES","CSPARK_REPLAY_QUERY_BYTES");
+    Cache pool("LEMO_WORKER_REPLAY_CACHE_BYTES","LEMO_WORKER_REPLAY_CACHE_PER_QUERY_BYTES");
     std::atomic<unsigned> body_builds{0};
     const TaskReplayShare share=[&](const std::string &raw,bool quoted)->Bytes {
         if(!quoted)++body_builds;
@@ -57,7 +57,7 @@ void broadcast_replay_body_cases() {
     domain.blocks={{block.producer,block.incarnation,block.port,block.partition,task.files[0],task.input_sha256.at(0),false}};
     auto scan=task;scan.scan_keys={domain};const auto before=body_builds.load();
     const auto scan_proof=make_task_replay(scan,share,prepared);
-    check(scan_proof.flatten().find("CSPARK_REMOTE 11\n")==0 && scan_proof.flatten()==encode_remote_task(scan),
+    check(scan_proof.flatten().find("LEMO_REMOTE 11\n")==0 && scan_proof.flatten()==encode_remote_task(scan),
         "Remote11 reused incompatible Remote9 body");
     check(body_builds==before+1 && make_task_replay(scan,share,prepared)==scan_proof && body_builds==before+1,
         "encoding profiles were not independently memoized");
@@ -70,7 +70,7 @@ void broadcast_replay_body_cases() {
     repeated.broadcasts[0].version=broadcast_version(repeated,repeated.broadcasts[0]);
     const auto repeated_prepared=provider(describe(repeated));
     const auto repeated_proof=make_task_replay(repeated,share,repeated_prepared);
-    check(repeated_proof.flatten().find("CSPARK_REMOTE 10\n")==0 && repeated_proof.flatten()==encode_remote_task(repeated) &&
+    check(repeated_proof.flatten().find("LEMO_REMOTE 10\n")==0 && repeated_proof.flatten()==encode_remote_task(repeated) &&
         make_task_replay(repeated,share)==repeated_proof,"Remote10 empty/repeated proof changed old bytes");
     // No control caller waits for the body loader, and exceptions release it.
     auto cold=describe(task);std::promise<void> entered,resume;auto gate=resume.get_future().share();
@@ -89,8 +89,8 @@ void broadcast_replay_body_cases() {
     catch(const std::runtime_error &){threw=true;}
     check(threw && bool(failed->replay_body(task,0,false,[&] {return leader_bytes;})),"failed body loader stayed claimed");
     // Weak derived memo must not pin bytes or quota after index/receipt exit.
-    {Environment small_total("CSPARK_REPLAY_SHARED_BYTES","1024"),small_query("CSPARK_REPLAY_QUERY_BYTES","1024");
-        Cache lifetime("CSPARK_REPLAY_SHARED_BYTES","CSPARK_REPLAY_QUERY_BYTES");auto owner=describe(task);
+    {Environment small_total("LEMO_WORKER_REPLAY_CACHE_BYTES","1024"),small_query("LEMO_WORKER_REPLAY_CACHE_PER_QUERY_BYTES","1024");
+        Cache lifetime("LEMO_WORKER_REPLAY_CACHE_BYTES","LEMO_WORKER_REPLAY_CACHE_PER_QUERY_BYTES");auto owner=describe(task);
         Cache::Key key{task.registration,"canonical",task.spec.identity.query_id,"body",0};unsigned builds=0;
         const auto build=[&]()->Bytes {++builds;auto loading=lifetime.begin(key,1024);if(!loading)return {};
             return loading->publish(std::make_shared<const std::string>(encode_broadcast_replay_body(task.broadcasts[0],false))).base;};

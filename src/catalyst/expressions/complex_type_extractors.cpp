@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
 #include <limits>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 std::string native_field_name(const duckdb::LogicalType &type, duckdb::idx_t ordinal) {
     return duckdb::StructType::IsUnnamed(type) ? duckdb::TupleType::GetChildName(ordinal) :
@@ -228,4 +228,4 @@ Expression::Ptr GetMapValue::copy_with_children(Children children) const {
 std::string GetMapValue::arg_string(size_t fields) const { return child()->simple_string(fields) + '[' + key()->simple_string(fields) + ']'; }
 std::string GetMapValue::code_arguments() const { return child()->as_code() + ',' + key()->as_code(); }
 AnyTreeNode::JsonFields GetMapValue::json_fields() const { return {{"child", child()->to_json()}, {"key", key()->to_json()}}; }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

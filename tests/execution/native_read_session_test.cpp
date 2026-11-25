@@ -1,4 +1,4 @@
-#include "cspark/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,23 +16,23 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/cli/native_read_session.hpp"
+#include "lemo/cli/native_read_session.hpp"
 #include "native_query_services_fixture.hpp"
-#include "cspark/execution/experimental_methods.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/native_planning/fixed_scan.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/table/parquet.hpp"
-#include "cspark/storage/storage.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/rdd/thread_context.hpp"
+#include "lemo/execution/experimental_methods.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/table/parquet.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/rdd/thread_context.hpp"
 #include "../rdd/context_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
 #include <unistd.h>
@@ -43,7 +43,7 @@
 #include <mutex>
 #include <thread>
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c = catalyst;
 namespace e = execution;
 namespace d = duckdb;

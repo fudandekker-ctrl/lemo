@@ -1,7 +1,7 @@
 #pragma once
-#include "cspark/worker/shuffle_io.hpp"
+#include "lemo/worker/shuffle_io.hpp"
 
-namespace cspark::worker_detail {
+namespace lemo::worker_detail {
 // Shared ordinary-artifact handle. Runtime may request cleanup; only the
 // lifecycle owner mutates readers, publication metadata, quota and retry state.
 class AttemptArtifacts {
@@ -18,4 +18,4 @@ private:
     std::optional<ResultManifest> result_;
     std::vector<MaterializedShuffleBlock> output_blocks_;
 };
-} // namespace cspark::worker_detail
+} // namespace lemo::worker_detail

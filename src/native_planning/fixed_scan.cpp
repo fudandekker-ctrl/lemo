@@ -1,10 +1,10 @@
-#include "cspark/native_planning/fixed_scan.hpp"
-#include "cspark/catalyst/connector/read/supports_report_statistics.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
 #include "fixed_source.hpp"
 #include <limits>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace c = catalyst;
 namespace p = physical;
 using Access = c::PlanningOwnerAccess;
@@ -117,4 +117,4 @@ NativeQueryTable::ReadBuilder make_native_fixed_read_builder(Access &access, Tab
         +[](Access &, const std::tuple<> &, p::SourcePartitionDomain domain) { return p::fixed_source_domain_partitions(domain); });
     return make_native_fixed_read_builder(access, std::move(fixed), std::move(split));
 }
-} // namespace cspark
+} // namespace lemo

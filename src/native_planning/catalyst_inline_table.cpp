@@ -1,17 +1,17 @@
-#include "cspark/native_planning/catalyst_inline_table.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_conversion_failure.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/catalyst/expressions/eval_helper.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/native_planning/catalyst_inline_table.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_conversion_failure.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/catalyst/expressions/eval_helper.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <duckdb/main/client_context.hpp>
-#include "cspark/common/cancelled.hpp"
+#include "lemo/common/cancelled.hpp"
 #include <algorithm>
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression_binder.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
-#include "cspark/catalyst/expressions/cast.hpp"
-namespace cspark {
+#include "lemo/catalyst/expressions/cast.hpp"
+namespace lemo {
 namespace c = catalyst;
 NativeInlineTableEvaluator::GCArgs NativeInlineTableEvaluator::prepare(c::PlanningOwnerAccess &, NativePlanningConnection owner) {
     if (!owner || !owner.get()->context) throw std::invalid_argument("inline table requires live native owner");
@@ -108,4 +108,4 @@ execution::PlanningBorrow<const c::LocalRelationData> NativeInlineTableEvaluator
     for (const auto &chunk : chunks) references.push_back(*chunk);
     return catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(connection_lease(), std::move(types), references));
 }
-} // namespace cspark
+} // namespace lemo

@@ -1,26 +1,26 @@
-#include "cspark/catalyst/expressions/equivalent_expressions.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/update_fields.hpp"
+#include "lemo/catalyst/expressions/equivalent_expressions.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/update_fields.hpp"
 #include "../planning_fixture.hpp"
 #include <iostream>
 #include <atomic>
 namespace {
-namespace c = cspark::catalyst; namespace d = duckdb;
+namespace c = lemo::catalyst; namespace d = duckdb;
 using Expr = c::Expression::Ptr;
-using Access = cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
+using Access = lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
 void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
 // Planning-only fixture: no local evaluator. Optional transparent canonicalization
 // recreates SPARK-36073; flags model source trait/pattern classification.
 class Probe final : public c::UnaryExpression {
     using Fields = c::PlanningFields<bool, bool, c::TreePattern>;
     struct GCArgs { PreparedOrigin origin; c::UnaryLike<c::Expression>::PreparedChildren children; Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<Probe>;
+    friend struct lemo::catalyst::NodeFactory<Probe>;
     static GCArgs prepare(Access &access, Expr child, bool transparent = false, bool volatile_expr = false,
                           c::TreePattern pattern = c::TreePattern::NOT) {
         auto origin = capture_origin();
@@ -54,10 +54,10 @@ private:
     c::TreePattern pattern() const { return fields_.get<2>(); }
     Fields fields_;
 };
-class TestSwitch final : public cspark::execution::PlanningHeapObject {
+class TestSwitch final : public lemo::execution::PlanningHeapObject {
     using Fields = c::PlanningFields<bool>;
     struct GCArgs { Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<TestSwitch>;
+    friend struct lemo::catalyst::NodeFactory<TestSwitch>;
     static GCArgs prepare(Access &, bool value) { return {Fields(std::make_tuple(value))}; }
 public:
     TestSwitch(Access &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
@@ -72,7 +72,7 @@ private:
 };
 Expr neg(Expr expr) { return planning_node<c::Not>(expr); }
 Expr both(Expr a, Expr b) { return planning_node<c::And>(a, b); }
-int count(cspark::execution::PlanningBorrow<const c::EquivalentExpressions> eq, Expr e) { auto state = eq->get_expr_state(e); return state ? state->use_count() : 0; }
+int count(lemo::execution::PlanningBorrow<const c::EquivalentExpressions> eq, Expr e) { auto state = eq->get_expr_state(e); return state ? state->use_count() : 0; }
 void run() {
     auto a = planning_node<c::AttributeReference>("a", d::LogicalType::BOOLEAN);
     auto b = planning_node<c::AttributeReference>("b", d::LogicalType::BOOLEAN);
@@ -142,11 +142,11 @@ void run() {
         planning_node<c::Or>(conditional_inner, x)));
     check(count(nested_common, x) == 2 && count(nested_common, conditional_inner) == 1 &&
         nested_common->get_common_subexpressions().size() == 1, "SPARK-36073 nested common child retained when removing common conditional parent");
-    auto access = cspark::execution::CurrentAccess::get();
+    auto access = lemo::execution::CurrentAccess::get();
     auto running = planning_node<TestSwitch>(false);
     c::EquivalentExpressionsOptions task_options;
     task_options.in_running_task = c::PlanningClosure<bool()>::make(access, std::make_tuple(running),
-        [](Access &, const std::tuple<cspark::execution::PlanningBorrow<const TestSwitch>> &captures) {
+        [](Access &, const std::tuple<lemo::execution::PlanningBorrow<const TestSwitch>> &captures) {
             return std::get<0>(captures)->value();
         });
     auto task = planning_node<c::EquivalentExpressions>(task_options);
@@ -181,21 +181,21 @@ void run() {
     check(count(wrapped, shortcut_expr) == 1 && !wrapped->get_expr_state(x) && count(conditional_shortcut, x) == 1 &&
         !conditional_shortcut->get_expr_state(shortcut_expr), "conditional shortcut registers left; ordinary wrapper registers OR then left children");
 }
-void retained_state_contract(cspark::execution::PlanningHeapHost &host) {
+void retained_state_contract(lemo::execution::PlanningHeapHost &host) {
     host.collect();
     const auto destroyed_before = TestSwitch::destroyed();
-    cspark::execution::PlanningRoot<const c::EquivalentExpressions> retained;
-    cspark::execution::PlanningRoot<const c::ExpressionStats> saved;
+    lemo::execution::PlanningRoot<const c::EquivalentExpressions> retained;
+    lemo::execution::PlanningRoot<const c::ExpressionStats> saved;
     host.invoke([&](Access &access) {
         auto running = planning_node<TestSwitch>(false);
         auto fallback = planning_node<Probe>(planning_node<c::AttributeReference>("capture_only", d::LogicalType::BOOLEAN));
         c::EquivalentExpressionsOptions options;
         options.in_running_task = c::PlanningClosure<bool()>::make(access, std::make_tuple(running),
-            [](Access &, const std::tuple<cspark::execution::PlanningBorrow<const TestSwitch>> &captures) {
+            [](Access &, const std::tuple<lemo::execution::PlanningBorrow<const TestSwitch>> &captures) {
                 return std::get<0>(captures)->value();
             });
         options.is_codegen_fallback = c::PlanningClosure<bool(const Expr &)>::make(access, std::make_tuple(fallback),
-            [](Access &owner, const std::tuple<cspark::execution::PlanningBorrow<const Probe>> &captures, const Expr &expression) {
+            [](Access &owner, const std::tuple<lemo::execution::PlanningBorrow<const Probe>> &captures, const Expr &expression) {
                 check(std::get<0>(captures)->child()->data_type() == d::LogicalType::BOOLEAN,
                       "closed fallback retains its otherwise unreferenced expression graph");
                 return owner.same_identity(expression, std::get<0>(captures));
@@ -240,5 +240,5 @@ void retained_state_contract(cspark::execution::PlanningHeapHost &host) {
     check(TestSwitch::destroyed() == destroyed_before + 1, "last Eq root removal releases callback captures");
 }
 }
-int main() { try { cspark::execution::PlanningHeapHost host; host.invoke([](Access &) { run(); }); retained_state_contract(host); host.close(); std::cout << "EquivalentExpressions contracts passed\n"; return 0; }
+int main() { try { lemo::execution::PlanningHeapHost host; host.invoke([](Access &) { run(); }); retained_state_contract(host); host.close(); std::cout << "EquivalentExpressions contracts passed\n"; return 0; }
 catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

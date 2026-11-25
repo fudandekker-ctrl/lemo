@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/v2_resolution_plans.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/v2_resolution_plans.hpp"
+namespace lemo::catalyst {
 namespace {
 std::string parts_json(const std::vector<std::string> &parts) {
     std::string result = "["; for (const auto &part : parts) { if (result.size() > 1) result += ','; result += AnyTreeNode::quote_json(part); } return result + ']';
@@ -117,4 +117,4 @@ size_t UnresolvedFunctionName::parameter_hash() const {
     if(possible_qualified_name())hash^=parts_hash(*possible_qualified_name(),1);
     return hash;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

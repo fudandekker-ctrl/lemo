@@ -1,4 +1,4 @@
-#include "cspark/common/fingerprint.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include <array>
 #include <algorithm>
 #include <cerrno>
@@ -8,7 +8,7 @@
 #include <unistd.h>
 #include "sha256.hpp"
 
-namespace cspark {
+namespace lemo {
 struct FingerprintStream::Impl {
     detail::Sha256 digest;
     uint64_t bytes = 0;
@@ -129,4 +129,4 @@ FileFingerprint fingerprint_local_segments(const std::filesystem::path &path,con
         unchanged(before,after) && unchanged(after,named),"file changed during fingerprint");
     if(check)check();auto result=digest.finish();require(result.bytes==expected,"segmented fingerprint coverage differs");return result;
 }
-} // namespace cspark
+} // namespace lemo

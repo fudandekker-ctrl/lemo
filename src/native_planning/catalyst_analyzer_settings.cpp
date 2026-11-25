@@ -15,20 +15,20 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/native_planning/catalyst_analyzer_settings.hpp"
-#include "cspark/catalyst/planning_sql_conf.hpp"
-#include "cspark/catalyst/rules/planning_rules_settings.hpp"
-#include "cspark/native_planning/catalyst_analyzer_read.hpp"
-#include "cspark/native_planning/catalyst_collation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_type_coercion.hpp"
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/native_planning/catalyst_analyzer_settings.hpp"
+#include "lemo/catalyst/planning_sql_conf.hpp"
+#include "lemo/catalyst/rules/planning_rules_settings.hpp"
+#include "lemo/native_planning/catalyst_analyzer_read.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_type_coercion.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
-#include "cspark/catalyst/analysis/analyzer_resolution_services.hpp"
-#include "cspark/catalyst/analysis/function_resolution.hpp"
-#include "cspark/catalyst/analysis/relation_resolution.hpp"
+#include "lemo/catalyst/analysis/analyzer_resolution_services.hpp"
+#include "lemo/catalyst/analysis/function_resolution.hpp"
+#include "lemo/catalyst/analysis/relation_resolution.hpp"
 #include <utility>
-namespace cspark {
+namespace lemo {
 namespace {
 namespace c = catalyst;
 } // namespace
@@ -147,4 +147,4 @@ c::AnalyzerSettings make_native_read_analyzer_settings(
     result.resolution_services = c::NodeFactory<c::AnalyzerResolutionServices>::make(access, std::move(services));
     return result;
 }
-} // namespace cspark
+} // namespace lemo

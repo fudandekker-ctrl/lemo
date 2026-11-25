@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_natural_and_using_join.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/metadata_attribute.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/resolve_natural_and_using_join.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/metadata_attribute.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <unordered_map>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 using Attributes = LogicalPlan::Attributes;
 LogicalPlan::Ptr ResolveNaturalAndUsingJoin::common_natural_join_processing(
         const Ptr &left, const Ptr &right, const JoinType::Ptr &type, const std::vector<std::string> &names,
@@ -117,4 +117,4 @@ LogicalPlan::Ptr ResolveNaturalAndUsingJoin::apply(const Ptr &plan) const {
             return project;
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

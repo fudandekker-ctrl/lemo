@@ -15,30 +15,30 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
-#include "cspark/catalyst/optimizer/check_cartesian_products.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/subquery.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_value_window.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/catalyst/optimizer/check_cartesian_products.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_value_window.hpp"
 #include "planner_conf_fixture.hpp"
 #include <iostream>
 #include <type_traits>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
-class Counter final : public cspark::execution::PlanningHeapObject {
+class Counter final : public lemo::execution::PlanningHeapObject {
     struct GCArgs{std::tuple<int>fields;};friend struct NodeFactory<Counter>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
 public:
@@ -59,7 +59,7 @@ public:
     Ptr apply(const Ptr &p)const override{auto access=CurrentAccess::get();++access.local(fields_.get<0>())->value();auto action=FieldRead<Stored>::read(access,fields_.get<1>());return action?action(p):p;}
 private:PlanningFields<cppgc::Member<const Counter>,Stored>fields_;
 };
-class Log final : public cspark::execution::PlanningHeapObject {
+class Log final : public lemo::execution::PlanningHeapObject {
     using Entries=std::vector<std::pair<PlanChangeLogLevel,std::string>>;
     struct GCArgs{std::tuple<Entries>fields;};friend struct NodeFactory<Log>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{Entries{}}};}
@@ -140,13 +140,13 @@ auto row() { return make<OneRowRelation>(); }
 auto literal(int n) { return make<Literal>(duckdb::Value::INTEGER(n)); }
 auto project(Expression::Ptr e) { return make<Project>(Project::ProjectList{make<Alias>(e, "value")}, row()); }
 // Explicit observation host, matching the existing SQLConf scope fixtures.
-class ConfigurationRuntime final : public cspark::sql::internal::SQLConfRuntime {
+class ConfigurationRuntime final : public lemo::sql::internal::SQLConfRuntime {
 public:
     bool is_scheduler_event_loop_thread() const override { return false; }
     bool is_testing() const override { return true; }
 };
 void inherited_configuration_scope() {
-    namespace sql = cspark::sql::internal;
+    namespace sql = lemo::sql::internal;
     static_assert(std::is_convertible_v<Optimizer *, SQLConfHelper *>,
                   "Optimizer publicly exposes its source SQLConfHelper contract");
     static_assert(std::is_same_v<decltype(std::declval<const Optimizer &>().conf()), sql::SQLConf::Ptr>);
@@ -191,12 +191,12 @@ void native_batch_assembly() {
     check(missing_services, "native LocalRelation group must not fabricate evaluator");
     unconfigured->check_missing();
     duckdb::DuckDB database(nullptr);
-    auto connection=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    auto connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
     OptimizerServices::Arguments service_args;
-    service_args.local_relations=make<cspark::NativeLocalRelationEvaluator>(connection);
+    service_args.local_relations=make<lemo::NativeLocalRelationEvaluator>(connection);
     service_args.cross_join_enabled=false;
     auto services=make<OptimizerServices>(service_args);
-    cspark::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "9");
+    lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "9");
     OptimizerSettings settings; settings.services = services;
     auto probe=make<BatchProbe>(settings);
     const auto groups = probe->available();
@@ -249,7 +249,7 @@ void native_batch_assembly() {
 void explicit_native_assembly_exclusions() {
     const std::string prefix = "org.apache.spark.sql.catalyst.optimizer.";
     const std::string key = "spark.sql.optimizer.excludedRules";
-    const auto conf = cspark::sql::internal::SQLConf::get();
+    const auto conf = lemo::sql::internal::SQLConf::get();
     // The two existing candidates are not native-qualified; retaining their
     // independent tests does not authorize installing them into this consumer.
     const std::vector<std::string> missing{"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
@@ -268,16 +268,16 @@ void explicit_native_assembly_exclusions() {
         throw std::runtime_error("unavailable implementation accepted without explicit exclusion");
     };
     duckdb::DuckDB database(nullptr);
-    auto connection=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    auto connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
     OptimizerServices::Arguments native_args;
     auto access=CurrentAccess::get();
-    using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>>;
+    using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>>;
     native_args.constant_evaluator=ConstantEvaluator::make(access,Captures(qualify_native(connection)),[](PlanningOwnerAccess &,const Captures &captures,const Expression::Ptr &e){
-        return ConstantEvaluation::evaluated(cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_constant(e));
+        return ConstantEvaluation::evaluated(lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).evaluate_constant(e));
     });
     native_args.eliminate_outer_join.evaluate=native_args.constant_evaluator;
     native_args.scalar_subqueries.evaluator=native_args.constant_evaluator;
-    native_args.window_functions=cspark::make_native_window_functions_backend(access,connection);
+    native_args.window_functions=lemo::make_native_window_functions_backend(access,connection);
     auto native=make<OptimizerServices>(native_args);
     OptimizerSettings settings; settings.services = native;
     auto optimizer=make<BatchProbe>(settings);
@@ -427,7 +427,7 @@ public:
 private:mutable PlanningFields<bool>fields_;
 };
 void assembly_exclusion_snapshot() {
-    const auto conf = cspark::sql::internal::SQLConf::get();
+    const auto conf = lemo::sql::internal::SQLConf::get();
     const std::string key = "spark.sql.optimizer.excludedRules";
     const std::string rule = "org.apache.spark.sql.catalyst.optimizer.DecimalAggregates";
     auto probe=make<AssemblySnapshotProbe>();
@@ -455,7 +455,7 @@ void exclusion_and_flattening() {
     const auto strategy = Optimizer::fixed_point(7, false, "test.maximum");
     const std::vector<Batch> original{{"first", strategy, {a, required, b}}, {"removed", Optimizer::once, {a}}, {"custom empty", Optimizer::once, {}}};
     auto logs=make<Log>();
-    const auto configuration = cspark::sql::internal::SQLConf::get();
+    const auto configuration = lemo::sql::internal::SQLConf::get();
     const std::string exclusion_key = "spark.sql.optimizer.excludedRules";
     configuration->set_conf_string(exclusion_key, ", optional.a, missing, " + protected_name + ",optional.a, ");
     OptimizerSettings settings;
@@ -498,7 +498,7 @@ void exclusion_and_flattening() {
     const auto names = unconfigured->Optimizer::non_excludable_rules();
     check(names.size() == 16 && names.front() == protected_name && names.back() == "org.apache.spark.sql.catalyst.optimizer.Optimizer$OptimizeSubqueries", "fixed source non-excludable list");
     check(unconfigured->excluded_once_batches() == std::set<std::string>({"PartitionPruning", "RewriteSubquery", "Extract Python UDFs", "Infer Filters"}), "source Once exemptions");
-    cspark::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "23");
+    lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "23");
     auto configured=custom({}); const auto fixed = configured->optimizer_fixed_point();
     check(fixed.max_iterations == 23 && !fixed.error_on_exceed && fixed.max_iterations_setting == "spark.sql.optimizer.maxIterations", "optimizer fixed point has its source configuration and defaults");
     try { make<UnassembledOptimizer>(settings)->execute(row()); throw std::logic_error("reduced default optimizer accepted"); }
@@ -520,7 +520,7 @@ void real_rule_and_validation() {
     auto optimizer=custom({{"boolean", Optimizer::once, {simplify}}}, checked);
     auto optimized = cast<const Project>(optimizer->execute(plan));
     check(optimized && cast<const Alias>(optimized->project_list()[0])->child()->fast_equals(*Literal::true_literal()), "real rule executes under full optimizer validation");
-    const auto configuration = cspark::sql::internal::SQLConf::get();
+    const auto configuration = lemo::sql::internal::SQLConf::get();
     configuration->set_conf_string("spark.sql.optimizer.excludedRules", simplify->rule_name());
     check(optimizer->execute(plan) == plan, "optional optimization disabled retains legal original plan");
     configuration->unset_conf("spark.sql.optimizer.excludedRules");
@@ -536,10 +536,10 @@ void real_rule_and_validation() {
     OptimizerSettings light; light.rule_executor.full_validation = false;
     try { custom({{"break", Optimizer::fixed_point(1), {unresolved}}}, light)->execute(plan); throw std::logic_error("unresolved result accepted"); }
     catch (const PlanValidationError &e) { check(std::string(e.what()).find("became unresolved") != std::string::npos, "lightweight validation remains active without full validation"); }
-    duckdb::DuckDB db(nullptr);auto connection=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
+    duckdb::DuckDB db(nullptr);auto connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db));
     auto native_checks=make<Counter>();
-    using GroupCaptures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,PlanningBorrow<const Counter>>;
-    checked.grouping_type_check=ExprUtils::GroupingTypeCheck::make(access,GroupCaptures(qualify_native(connection),native_checks),[](PlanningOwnerAccess &,const GroupCaptures &captures,const duckdb::LogicalType &type){++std::get<1>(captures)->value();return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).check_grouping_type(type);});
+    using GroupCaptures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,PlanningBorrow<const Counter>>;
+    checked.grouping_type_check=ExprUtils::GroupingTypeCheck::make(access,GroupCaptures(qualify_native(connection),native_checks),[](PlanningOwnerAccess &,const GroupCaptures &captures,const duckdb::LogicalType &type){++std::get<1>(captures)->value();return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({})).check_grouping_type(type);});
     auto attr = make<AttributeReference>("a", duckdb::LogicalType::INTEGER);
     auto aggregate = make<Aggregate>(Expression::Children{attr}, Aggregate::AggregateList{attr}, make<LocalRelation>(LogicalPlan::Attributes{attr}));
     auto native=custom({}, checked);
@@ -567,7 +567,7 @@ void iterations_and_once() {
         auto named = cast<const NamedExpression>(alias->with_new_children({literal(number - 1)}));
         return make<Project>(Project::ProjectList{named}, proj->child());
     }));
-    cspark::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "2");
+    lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "2");
     OptimizerSettings settings; settings.rule_executor.testing = true;
     auto probe=custom({}, settings);
     try { custom({{"decrement", probe->optimizer_fixed_point(), {decrement}}}, settings)->execute(project(literal(4))); throw std::logic_error("iteration limit bypassed"); }
@@ -636,7 +636,7 @@ void cte_stats() {
     check(updated_scalar && cast<const CTERelationRef>(updated_scalar->plan())->stats_opt().has_value(), "CTE stats map explicitly crosses expression subquery boundary");
     check(update->apply(ref1) == ref1, "statistics map is fresh for every apply");
 }
-void retained_callback(cspark::execution::PlanningHeapHost &heap){
+void retained_callback(lemo::execution::PlanningHeapHost &heap){
     auto root=heap.export_root([](PlanningOwnerAccess &access){
         auto target=project(literal(7));using Captures=std::tuple<PlanningBorrow<const Project>>;
         auto action=Action::make(access,Captures(target),[](PlanningOwnerAccess &,const Captures &captures,const Plan &) -> Plan{return std::get<0>(captures);});
@@ -657,9 +657,9 @@ void retained_callback(cspark::execution::PlanningHeapHost &heap){
 }
 int main() {
     try {
-        cspark::test::initialize_planner_conf();
-        using Conf = cspark::sql::internal::SQLConf;
-        cspark::execution::PlanningHeapHost heap;
+        lemo::test::initialize_planner_conf();
+        using Conf = lemo::sql::internal::SQLConf;
+        lemo::execution::PlanningHeapHost heap;
         heap.invoke([&](PlanningOwnerAccess &){
         for (const auto scenario : {inherited_configuration_scope, native_batch_assembly,
                  explicit_native_assembly_exclusions, assembly_exclusion_snapshot,

@@ -1,6 +1,6 @@
 #pragma once
-#include "cspark/rdd/rdd_base.hpp"
-namespace cspark::test {
+#include "lemo/rdd/rdd_base.hpp"
+namespace lemo::test {
 // Explicit source metadata for RDD fixtures. No production TLS or stack capture
 // is supplied here; these immutable values keep tests on their own contracts.
 class RDDProvenanceContext : public SparkContext {

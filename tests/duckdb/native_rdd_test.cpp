@@ -2,20 +2,20 @@
 #include <cstdlib>
 #include <unistd.h>
 #include "../rdd/context_fixture.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/native_planning/fixed_input.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/query_execution.hpp"
-#include "cspark/execution/experimental_methods.hpp"
-#include "cspark/execution/native_preparations.hpp"
-#include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/table/parquet.hpp"
-#include "cspark/storage/storage.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/native_planning/fixed_input.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/experimental_methods.hpp"
+#include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/table/parquet.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/executor/executor.hpp"
 #include <duckdb.hpp>
 #include <algorithm>
 #include <atomic>
@@ -24,7 +24,7 @@
 #include <mutex>
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c = catalyst;
 namespace e = execution;
 namespace d = duckdb;
@@ -112,7 +112,7 @@ private:
     std::weak_ptr<PlanningServices> owner_;
 };
 } // namespace
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<::PlanningServices>> {
     static std::shared_ptr<::PlanningServices> prepare(std::shared_ptr<::PlanningServices> value){validate(value);return value;}
     static void validate(const std::shared_ptr<::PlanningServices> &value){::PlanningServices::validate(value);}
@@ -202,8 +202,8 @@ void actual_lineage(const Directory &directory) {
             rdd->region()->output()[0]->name()=="duplicate" && rdd->region()->output()[1]->name()=="duplicate",
             "detached physical region lost duplicate public output ordinals");
         auto deps=rdd->dependencies();
-        check(deps->size()==1 && bool(std::dynamic_pointer_cast<cspark::rdd::OneToOneDependency<d::DataChunk>>(deps->at(0))) &&
-            std::dynamic_pointer_cast<cspark::rdd::NarrowDependencyNode>(deps->at(0))->get_parents(2)==std::vector<int32_t>({2}),
+        check(deps->size()==1 && bool(std::dynamic_pointer_cast<lemo::rdd::OneToOneDependency<d::DataChunk>>(deps->at(0))) &&
+            std::dynamic_pointer_cast<lemo::rdd::NarrowDependencyNode>(deps->at(0))->get_parents(2)==std::vector<int32_t>({2}),
             "native narrow lineage lacks its actual one-to-one dependency");
         auto source=rdd->source_rdd();
         check(source->dependencies()->empty() && source->get_num_partitions()==3,"source RDD dependency/domain changed");

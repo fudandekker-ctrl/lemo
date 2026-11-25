@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Spark 4.0.1 ByteUnit.java at 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/configuration/byte_unit.hpp"
+#include "lemo/configuration/byte_unit.hpp"
 #include <limits>
 #include <stdexcept>
 #include <string>
-namespace cspark::network::util {
+namespace lemo::network::util {
 const ByteUnit ByteUnit::BYTE(1, "BYTE");
 const ByteUnit ByteUnit::KiB(int64_t(1) << 10, "KiB");
 const ByteUnit ByteUnit::MiB(int64_t(1) << 20, "MiB");

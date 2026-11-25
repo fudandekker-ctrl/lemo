@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class RemoteS3Cancellation(unittest.TestCase):
     def test_stalled_backend(self):
-        config = json.loads(Path(os.environ['CSPARK_S3_CANCEL_REMOTE_CONFIG']).read_text())
+        config = json.loads(Path(os.environ['LEMO_S3_CANCEL_REMOTE_CONFIG']).read_text())
         directory = (ROOT / config['output']).resolve()
         self.assertTrue(directory.is_relative_to((ROOT / 'runs').resolve()))
         driver = (directory / config['driver']).resolve()

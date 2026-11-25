@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render retained Spark/cspark comparison evidence; does not execute SQL."""
+"""Render retained Spark/lemo comparison evidence; does not execute SQL."""
 import argparse
 from decimal import Decimal
 import html
@@ -38,7 +38,7 @@ def render(report, dataset_label, include_supplemental=False, context=None, data
         rows, first_rows, differences = [], [], []
         matched = changed = incomplete = failed = pending = cancelled = single = cpp_wins = spark_wins = covered = 0
         for item in items:
-            cpp, spark, checks = item['cspark'], item['spark'], item['checks']
+            cpp, spark, checks = item['lemo'], item['spark'], item['checks']
             errors = any(row.get('errors') for row in cpp + spark)
             if any(row.get('executed', True) for row in cpp) and any(row.get('executed', True) for row in spark):
                 covered += 1
@@ -60,7 +60,7 @@ def render(report, dataset_label, include_supplemental=False, context=None, data
                 status, css = ('未运行' if stopped else '待运行'), 'warn'
             elif stopped and cpp and not spark:
                 single += 1
-                status, css = '仅 cspark 完成', 'warn'
+                status, css = '仅 lemo 完成', 'warn'
             elif not complete:
                 incomplete += 1
                 status, css = '证据不完整', 'warn'
@@ -85,7 +85,7 @@ def render(report, dataset_label, include_supplemental=False, context=None, data
                 value = item.get(key)
                 return f'{value:.3f}' if value is not None else '—'
 
-            ratio = item.get('cspark_first_over_spark') if first_only else item.get('cspark_over_spark')
+            ratio = item.get('lemo_first_over_spark') if first_only else item.get('lemo_over_spark')
             comparable = complete and same and not errors and ratio is not None
             if comparable:
                 cpp_wins += int(ratio < 1)
@@ -94,7 +94,7 @@ def render(report, dataset_label, include_supplemental=False, context=None, data
             if ratio is not None and not comparable:
                 ratio_text += ' *'
             name = f"Q{item['query']}" if isinstance(item['query'], int) else str(item['query'])
-            cpp_value = first(cpp) if first_only else median('cspark_warm_median')
+            cpp_value = first(cpp) if first_only else median('lemo_warm_median')
             spark_value = first(spark) if first_only else median('spark_warm_median')
             rows.append('<tr><td class="query">' + escape(name) +
                         f'<span class="mobile badge {css}">{escape(status)}</span></td>' +
@@ -107,7 +107,7 @@ def render(report, dataset_label, include_supplemental=False, context=None, data
                       if check.get('numeric_differences')]
             if not same and deltas and any(not check['numeric_normalized_bag'] for check in checks):
                 delta = max(deltas, key=lambda row: Decimal(row['abs_difference']))
-                differences.append(cells((name, delta['abs_difference'], delta['cspark'], delta['spark'])))
+                differences.append(cells((name, delta['abs_difference'], delta['lemo'], delta['spark'])))
 
         title = 'TPC-DS' if group.startswith('tpcds') else '补充诊断 · ' + group
         data = datasets.get(group)
@@ -140,15 +140,15 @@ def render(report, dataset_label, include_supplemental=False, context=None, data
         if pending:
             counts += f' · {pending} 条待运行'
         if stopped:
-            counts = f'{single} 条仅 cspark 完成 · {failed} 条错误/超时 · {cancelled} 条中止 · {pending} 条未运行'
-        verdict = f'在结果数值一致且样本完整的查询中，Spark 更快 {spark_wins} 条，cspark 更快 {cpp_wins} 条。'
+            counts = f'{single} 条仅 lemo 完成 · {failed} 条错误/超时 · {cancelled} 条中止 · {pending} 条未运行'
+        verdict = f'在结果数值一致且样本完整的查询中，Spark 更快 {spark_wins} 条，lemo 更快 {cpp_wins} 条。'
         if not cpp_wins and not spark_wins and not matched:
             verdict = '尚无符合比较契约的双边样本，不能给出性能或正确性对比结论。'
         caption = (('首次观测耗时 · 用户提前停止，未完成预热和双边比较。' if stopped else
-                    '首次单次 · 耗时比 = cspark ÷ Spark（>1 为 Spark 更快）· 未预热，差异项仅供观察。') if first_only else
-                   '预热 3 次中位数 · 耗时比 = cspark ÷ Spark，>1 表示 Spark 更快。 * 结果有差异或证据不足，仅列观测耗时。')
+                    '首次单次 · 耗时比 = lemo ÷ Spark（>1 为 Spark 更快）· 未预热，差异项仅供观察。') if first_only else
+                   '预热 3 次中位数 · 耗时比 = lemo ÷ Spark，>1 表示 Spark 更快。 * 结果有差异或证据不足，仅列观测耗时。')
         diff_html = ('<div class="difference"><h3>需要关注的结果差异</h3>' +
-                     table(('SQL', '最大绝对差', 'cspark 示例', 'Spark 示例'), differences) +
+                     table(('SQL', '最大绝对差', 'lemo 示例', 'Spark 示例'), differences) +
                      '</div>') if differences else ''
         finding_rows = [cells((f"Q{item['query']}", report['findings'][str(item['query'])]['label'],
                                report['findings'][str(item['query'])]['reason']))
@@ -158,10 +158,10 @@ def render(report, dataset_label, include_supplemental=False, context=None, data
         sections.append(
             '<section><div class="section-heading"><h2>' + escape(title) + '</h2><span class="muted">' +
             escape(counts) + '</span></div>' + overview + '<p class="verdict">' + escape(verdict) + '</p>' +
-            table(('SQL', 'cspark / s', 'Spark / s', '耗时比', '结果'), rows).replace('<table>', '<table class="performance">', 1) +
+            table(('SQL', 'lemo / s', 'Spark / s', '耗时比', '结果'), rows).replace('<table>', '<table class="performance">', 1) +
             '<p class="caption">' + escape(caption) + '</p>' + diff_html +
             '<div class="appendix">' + reviewed_html + data_details +
-            '<details><summary>首次执行耗时</summary>' + table(('SQL', 'cspark / s', 'Spark / s'), first_rows) +
+            '<details><summary>首次执行耗时</summary>' + table(('SQL', 'lemo / s', 'Spark / s'), first_rows) +
             '<p class="muted">没有清空 OS 缓存，首次样本不代表冷盘测试。</p></details></div></section>')
     if not sections:
         raise ValueError('No selected TPC-DS comparison group in input')
@@ -207,12 +207,12 @@ def render(report, dataset_label, include_supplemental=False, context=None, data
     if progress and report.get('status') != 'complete':
         planned = report.get('selected_query_count', 99)
         progress_html = '<p class="muted">首轮覆盖：' + escape(
-            f"cspark {progress['cspark']['first_queries_attempted']}/{planned} · "
+            f"lemo {progress['lemo']['first_queries_attempted']}/{planned} · "
             f"Spark {progress['spark']['first_queries_attempted']}/{planned}") + '</p>'
     return f'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TPC-DS · cspark 与 Spark SQL</title>
+<title>TPC-DS · lemo 与 Spark SQL</title>
 <style>
 :root{{color-scheme:light;font-family:system-ui,-apple-system,sans-serif;color:#24354b;background:#f5f7fb}}
 *{{box-sizing:border-box}}body{{max-width:1100px;margin:40px auto;padding:0 24px;line-height:1.55}}
@@ -233,12 +233,12 @@ details[open]>summary{{margin-bottom:16px}}pre{{white-space:pre-wrap;overflow-wr
 .notice{{padding:10px 14px;border-left:3px solid #d69b36;background:#fff8e9;font-size:12px;color:#795e2c}}footer{{font-size:11px;color:#78869a;margin:22px 0}}code{{overflow-wrap:anywhere}}
 @media(max-width:640px){{body{{margin:22px auto;padding:0 14px}}section{{padding:16px}}.cards{{grid-template-columns:repeat(2,1fr)}}h1{{font-size:25px}}.card strong{{font-size:21px}}.performance{{font-size:13px}}.performance th,.performance td{{padding:11px 8px}}.performance th:nth-child(4),.performance th:nth-child(5),.performance td:nth-child(4),.performance td:nth-child(5){{display:none}}.mobile{{display:block;width:fit-content;margin-top:4px;font-size:9px}}.ratio{{margin-left:auto;color:#7b8798;font-weight:400}}}}
 </style></head><body>
-<header><span class="eyebrow">BENCHMARK REPORT</span><h1>cspark 与 Spark SQL</h1><div class="muted">{escape(dataset_label)}</div></header>
+<header><span class="eyebrow">BENCHMARK REPORT</span><h1>lemo 与 Spark SQL</h1><div class="muted">{escape(dataset_label)}</div></header>
 {progress_html}
 {resource_html}
 {notice_html}
 {''.join(sections)}
-<section><h2>配置与证据</h2>{context_html}<details><summary>比较方法与版本</summary><p>cspark 提交：<code>{escape(report['main_commit'])}</code></p>
+<section><h2>配置与证据</h2>{context_html}<details><summary>比较方法与版本</summary><p>lemo 提交：<code>{escape(report['main_commit'])}</code></p>
 <ul><li>{escape(timing_method)}</li><li>数值一致不代表返回类型或全部 SQL 语义兼容；差异不以宽松容差改判为通过。</li><li>页面仅渲染已有证据，不执行 SQL；完整记录见同目录 REPORT.md。</li></ul></details>
 <details><summary>原始逐轮 JSON</summary><pre>{raw}</pre></details></section>
 <footer>数据、结果和证据保留；页面调整不改变原始测试记录。</footer>

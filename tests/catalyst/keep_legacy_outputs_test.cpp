@@ -16,13 +16,13 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/keep_legacy_outputs.hpp"
-#include "cspark/catalyst/plans/logical/v2_commands.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/keep_legacy_outputs.hpp"
+#include "lemo/catalyst/plans/logical/v2_commands.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 using Plan = LogicalPlan::Ptr;
@@ -152,7 +152,7 @@ void batch_contract() {
     check(make<Host>(false)->execute(input) == input, "Analyzer query configuration reaches actual rule");
 }
 } // namespace
-int main() { cspark::test::initialize_planner_conf();
-    try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){descriptors();rewrite_contract();batch_contract();}); std::cout << "KeepLegacyOutputs contracts passed\n"; return 0; }
+int main() { lemo::test::initialize_planner_conf();
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){descriptors();rewrite_contract();batch_contract();}); std::cout << "KeepLegacyOutputs contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

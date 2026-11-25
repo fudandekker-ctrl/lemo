@@ -1,10 +1,11 @@
-#include "cspark/common/rpc_trace.hpp"
-#include "cspark/common/async_log.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/common/rpc_trace.hpp"
+#include "lemo/common/async_log.hpp"
 #include "../rpc_fixture.hpp"
 #include "../../src/transport/grpc_detail.hpp"
 #include "../../src/transport/work_pool.hpp"
-#include "cspark/transport/client.hpp"
-#include "cspark/transport/server.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/transport/server.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include <atomic>
@@ -29,7 +30,7 @@
 #include <unistd.h>
 
 extern char **environ;
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 namespace {
@@ -43,7 +44,7 @@ void wait_for(const std::function<bool()> &predicate) {
 }
 bool has_download_staging(const fs::path &directory) {
     for(const auto &entry:fs::directory_iterator(directory))
-        if(entry.path().filename().string().rfind(".cspark-download-",0)==0)return true;
+        if(entry.path().filename().string().rfind(".lemo-download-",0)==0)return true;
     return false;
 }
 void membership_inventory_identity(const fs::path &root) {
@@ -555,7 +556,7 @@ void asynchronous_isolation(const fs::path &root, const Endpoint &healthy) {
 }
 }
 int main(int argc,char **argv) {
-    const auto root = fs::temp_directory_path() / ("cspark-grpc-" + std::to_string(getpid()));
+    const auto root = fs::temp_directory_path() / ("lemo-grpc-" + std::to_string(getpid()));
     try {
         if(argc==4 && std::string(argv[1])=="--artifact-server-child") {
             const fs::path directory=argv[2];const auto port=std::stoul(argv[3]);check(port<=65535,"invalid child port");
@@ -686,7 +687,7 @@ int main(int argc,char **argv) {
             explicit TraceCapture(std::streambuf *buffer) : previous(std::clog.rdbuf(buffer)) {}
             ~TraceCapture() { std::clog.rdbuf(previous); }
         } capture(trace.rdbuf());
-        setenv("CSPARK_QUERY_TRACE", "1", 1);
+        setenv("LEMO_QUERY_TRACE_ENABLED", "1", 1);
         std::atomic<unsigned> mutations{0}, held{0}, busy{0};
         std::mutex gate_mutex; std::condition_variable gate; bool release = false;
         auto server = std::make_unique<NetworkServer>(Endpoint{"127.0.0.1", 0}, "127.0.0.1", root / "server");
@@ -703,16 +704,53 @@ int main(int argc,char **argv) {
         server->start();
         const auto endpoint = server->endpoint();
         {
-            unsetenv("CSPARK_QUERY_TRACE");
+            unsetenv("LEMO_QUERY_TRACE_ENABLED");
             check(new_rpc_trace_parent().empty(),"disabled trace allocated an identity");
             const auto before=trace.str().size();
             check(RpcClient(endpoint,3000).health()==server->incarnation(),"disabled tracing changed RPC");
             drain_logging();check(trace.str().size()==before,"disabled RPC emitted trace");
-            setenv("CSPARK_QUERY_TRACE","1",1);
+            setenv("LEMO_QUERY_TRACE_ENABLED","1",1);
             const auto parent=new_rpc_trace_parent();
             check(valid_rpc_trace_parent(parent) && !valid_rpc_trace_parent("malformed"),"traceparent validation");
             RpcTraceContext scope(parent);
             check(RpcClient(endpoint,3000).health()==server->incarnation(),"traced health failed");
+        }
+        {
+            const auto parent=new_rpc_trace_parent();
+            // A request remains sampled when the receiving process default is off.
+            unsetenv("LEMO_QUERY_TRACE_ENABLED");
+            check(!lemo_query_trace_enabled(),"trace default unexpectedly enabled");
+            {
+                RpcTraceContext on(parent);
+                check(lemo_query_trace_enabled(),"request sampling ignored with process trace off");
+                check(RpcClient(endpoint,3000).health()==server->incarnation(),"request-scoped trace RPC failed");
+                {
+                    RpcTraceContext off(std::string{});
+                    check(!lemo_query_trace_enabled() && current_rpc_trace_parent().empty(),"nested off scope leaked parent");
+                }
+                check(current_rpc_trace_parent()==parent,"nested trace decision not restored");
+            }
+            check(!lemo_query_trace_enabled(),"trace scope leaked after completion");
+            std::vector<std::future<void>> scoped;
+            for (unsigned i=0;i<8;++i) scoped.push_back(std::async(std::launch::async,[&,i] {
+                {
+                    RpcTraceContext scope(i%2 ? parent : std::string{});
+                    for(unsigned j=0;j<8;++j) {
+                        check(bool(lemo_query_trace_enabled())==bool(i%2),"concurrent sampling decisions crossed");
+                        check(RpcClient(endpoint,3000).health()==server->incarnation(),"concurrent traced/untraced RPC failed");
+                    }
+                }
+                check(!lemo_query_trace_enabled(),"helper retained completed trace context");
+            }));
+            for(auto &work:scoped)work.get();
+            setenv("LEMO_QUERY_TRACE_ENABLED","1",1);
+            {
+                RpcTraceContext off(std::string{});
+                drain_logging();
+                const auto before=trace.str().size();
+                check(RpcClient(endpoint,3000).health()==server->incarnation(),"explicit off RPC failed");
+                drain_logging();check(trace.str().size()==before,"process default overrode explicit off request");
+            }
         }
         {
             const auto first=new_rpc_trace_parent(),second=new_rpc_trace_parent();
@@ -759,7 +797,7 @@ int main(int argc,char **argv) {
             { std::lock_guard<std::mutex> lock(gate_mutex); release = true; }
             gate.notify_all(); throw;
         }
-        auto cancellation=cspark::invoke_rpc<wire::Ack,wire::Worker::Stub>(endpoint,500,wire::TaskRequest{},&wire::Worker::Stub::CancelTask);
+        auto cancellation=lemo::invoke_rpc<wire::Ack,wire::Worker::Stub>(endpoint,500,wire::TaskRequest{},&wire::Worker::Stub::CancelTask);
         check(cancellation.state()=="accepted","ordinary queue starvation blocked lifecycle RPC");
         { std::lock_guard<std::mutex> lock(gate_mutex); release = true; }
         gate.notify_all();

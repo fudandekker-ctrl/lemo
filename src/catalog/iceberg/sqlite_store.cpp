@@ -1,9 +1,9 @@
 #include "sqlite_store.hpp"
-#include "cspark/catalog/metadata_seal_limits.hpp"
+#include "lemo/catalog/metadata_seal_limits.hpp"
 #include <stdexcept>
 #include <iceberg/util/macros.h>
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 using namespace iceberg;
 namespace {
 struct SqlError : std::runtime_error {
@@ -540,9 +540,9 @@ Result<int64_t> SqliteStore::RenameTable(std::string_view, std::string_view, std
                                          std::string_view) {
     return NotSupported("rename requires service identity and recovery protocol");
 }
-} // namespace cspark::metadata
+} // namespace lemo::metadata
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 using namespace iceberg;
 Status SqliteStore::enable_query_only() {
     return exec("PRAGMA query_only=ON");
@@ -918,7 +918,7 @@ Status SqliteStore::visit_terminal_writes(const std::function<void(std::string,s
     std::lock_guard lock(mutex_);
     try {
         Statement rows(db_, "SELECT payload,coalesce(selected,'') FROM ice_operations "
-            "WHERE payload NOT LIKE 'CSPARK_EXPIRE %' AND catalog=? AND state IN ('committed','aborted') "
+            "WHERE payload NOT LIKE 'LEMO_EXPIRE %' AND catalog=? AND state IN ('committed','aborted') "
             "AND (selected GLOB '[0-9]*' OR selected GLOB 'matched_rows *' OR selected GLOB 'seal_log_v1 *' "
             "OR (state='aborted' AND selected IS NULL))");
         rows.bind(1,catalog_);
@@ -937,9 +937,9 @@ Result<bool> SqliteStore::is_pinned(std::string_view metadata) {
         return error(e);
     }
 }
-} // namespace cspark::metadata
+} // namespace lemo::metadata
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 using namespace iceberg;
 Result<std::optional<std::string>> SqliteStore::seal_record(const CommitContext &ctx) {
     std::lock_guard lock(mutex_);
@@ -1350,7 +1350,7 @@ Result<std::vector<SqliteStore::AbortedObject>> SqliteStore::pending_aborted_obj
             "JOIN ice_operations w ON w.catalog=o.catalog AND w.operation=o.operation "
             "WHERE g.catalog=? AND g.done=0 AND o.bytes>=0 AND length(o.sha256)=64 AND "
             "(w.state='aborted' OR EXISTS(SELECT 1 FROM ice_write_attempts a WHERE a.catalog=o.catalog "
-            "AND a.path=o.path AND a.operation=o.operation AND a.discarded=1 AND a.closed=1) OR w.payload='CSPARK_REWRITE_MANIFESTS') "
+            "AND a.path=o.path AND a.operation=o.operation AND a.discarded=1 AND a.closed=1) OR w.payload='LEMO_REWRITE_MANIFESTS') "
             "ORDER BY g.attempts,g.rowid LIMIT 32");
         rows.bind(1,catalog_);
         std::vector<AbortedObject> result;
@@ -1388,9 +1388,9 @@ Result<std::vector<SqliteStore::Object>> SqliteStore::objects(const CommitContex
         return error(e);
     }
 }
-} // namespace cspark::metadata
+} // namespace lemo::metadata
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 iceberg::Result<int64_t> SqliteStore::revision_of(std::string_view ns, std::string_view table,
                                                   std::string_view location) {
     std::lock_guard lock(mutex_);
@@ -1403,9 +1403,9 @@ iceberg::Result<int64_t> SqliteStore::revision_of(std::string_view ns, std::stri
         return error(e);
     }
 }
-} // namespace cspark::metadata
+} // namespace lemo::metadata
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 using namespace iceberg;
 Status SqliteStore::enqueue_maintenance(const CommitContext &ctx,std::string_view base) {
     ICEBERG_RETURN_UNEXPECTED(begin_write(ctx));
@@ -1586,18 +1586,18 @@ Result<std::optional<std::string>> SqliteStore::commit_result(const CommitContex
     ICEBERG_ASSIGN_OR_RAISE(auto committed,receipt(ctx));if(!committed)return std::optional<std::string>{};
     try {Statement q(db_,"SELECT result FROM ice_commit_results WHERE catalog=? AND operation=?");q.bind(1,catalog_);q.bind(2,ctx.operation_id);if(q.next())return std::optional(q.text(0));return std::optional<std::string>{};}catch(const SqlError &e){return error(e);}
 }
-} // namespace cspark::metadata
+} // namespace lemo::metadata
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 iceberg::Result<std::vector<SqliteStore::SavedCommit>> SqliteStore::saved_commits(std::string_view ns,std::string_view table) {
     std::lock_guard lock(mutex_);
-    try {Statement q(db_,"SELECT operation,payload,table_id,metadata FROM ice_commits WHERE payload!='CSPARK_REWRITE_MANIFESTS' AND catalog=? AND table_id=(SELECT table_id FROM ice_tables WHERE catalog=ice_commits.catalog AND ns=? AND name=?) ORDER BY rowid");q.bind(1,catalog_);q.bind(2,ns);q.bind(3,table);std::vector<SavedCommit> result;
+    try {Statement q(db_,"SELECT operation,payload,table_id,metadata FROM ice_commits WHERE payload!='LEMO_REWRITE_MANIFESTS' AND catalog=? AND table_id=(SELECT table_id FROM ice_tables WHERE catalog=ice_commits.catalog AND ns=? AND name=?) ORDER BY rowid");q.bind(1,catalog_);q.bind(2,ns);q.bind(3,table);std::vector<SavedCommit> result;
         while(q.next())result.push_back({{q.text(0),q.text(1),q.text(2),std::string(ns),std::string(table)},q.text(3)});return result;
     }catch(const SqlError &e){return error(e);}
 }
 }
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 using namespace iceberg;
 Result<std::string> SqliteStore::metadata_identity(std::string_view ns,std::string_view table,std::string_view metadata) {
     std::lock_guard lock(mutex_);
@@ -1699,18 +1699,18 @@ Status SqliteStore::complete_drop(const Drop &d) {
         Statement q(db_,"UPDATE ice_drops SET state='done',error='' WHERE operation=? AND state='deleting' AND NOT EXISTS(SELECT 1 FROM ice_drop_items WHERE operation=? AND done=0)");q.bind(1,d.operation);q.bind(2,d.operation);q.next();return {};
     }catch(const SqlError &e){return error(e);}
 }
-} // namespace cspark::metadata
+} // namespace lemo::metadata
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 iceberg::Result<std::vector<SqliteStore::SavedCommit>> SqliteStore::saved_commits_by_id(std::string_view id) {
     std::lock_guard lock(mutex_);
-    try {Statement q(db_,"SELECT operation,payload,table_id,ns,name,metadata FROM ice_commits WHERE payload!='CSPARK_REWRITE_MANIFESTS' AND catalog=? AND table_id=? ORDER BY rowid");q.bind(1,catalog_);q.bind(2,id);std::vector<SavedCommit> result;
+    try {Statement q(db_,"SELECT operation,payload,table_id,ns,name,metadata FROM ice_commits WHERE payload!='LEMO_REWRITE_MANIFESTS' AND catalog=? AND table_id=? ORDER BY rowid");q.bind(1,catalog_);q.bind(2,id);std::vector<SavedCommit> result;
         while(q.next())result.push_back({{q.text(0),q.text(1),q.text(2),q.text(3),q.text(4)},q.text(5)});return result;
     }catch(const SqlError &e){return error(e);}
 }
 }
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 iceberg::Result<std::vector<std::string>> SqliteStore::schema_roots(std::string_view ns,std::string_view table) {
     std::lock_guard lock(mutex_);
     try {Statement q(db_,"SELECT s.base FROM ice_schema_updates s JOIN ice_operations w ON w.catalog=s.catalog AND w.operation=s.operation WHERE s.catalog=? AND w.table_id=(SELECT table_id FROM ice_tables WHERE catalog=w.catalog AND ns=? AND name=?) AND w.state IN ('preparing','ready','committing')");q.bind(1,catalog_);q.bind(2,ns);q.bind(3,table);std::vector<std::string> result;
@@ -1719,7 +1719,7 @@ iceberg::Result<std::vector<std::string>> SqliteStore::schema_roots(std::string_
 }
 }
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 using namespace iceberg;
 Status SqliteStore::prepare_schema_client(const CommitContext *ctx,const SchemaClient &c) {
     return RunInTransaction([&]() -> Status {

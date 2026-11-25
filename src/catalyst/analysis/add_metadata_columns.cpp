@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/add_metadata_columns.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/hint_nodes.hpp"
-#include "cspark/catalyst/expressions/metadata_attribute.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/add_metadata_columns.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/hint_nodes.hpp"
+#include "lemo/catalyst/expressions/metadata_attribute.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Attributes AddMetadataColumns::get_metadata_attributes(const Ptr &plan) {
     LogicalPlan::Attributes result;
     for (const auto &root : plan->expressions()) root->foreach([&](const Expression::Ptr &e) {
@@ -87,4 +87,4 @@ LogicalPlan::Ptr AddMetadataColumns::apply(const Ptr &plan) const {
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(original_output.begin(), original_output.end()), rewritten); }();
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

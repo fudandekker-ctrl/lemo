@@ -1,7 +1,7 @@
-#include "cspark/native_planning/planning_native_snapshot.hpp"
-#include "cspark/native_planning/catalyst_concat.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_concat.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/function/scalar/string_functions.hpp>
 #include <duckdb/function/cast/cast_function_set.hpp>
@@ -9,7 +9,7 @@
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
-namespace cspark {
+namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
 d::unique_ptr<d::Expression> bind_template(d::Connection &connection,c::NativeConcatKind kind,const std::vector<c::AnnotatedType> &arguments){
@@ -155,4 +155,4 @@ bool can_distribute_native_concat_cast(d::Connection &connection,const c::Concat
     if(source.id()!=d::LogicalTypeId::BLOB||a->kind()!=c::NativeConcatKind::Operator)return false;
     bool builtin=false;connection.context->RunFunctionInTransaction([&]{builtin=!d::CastFunctionSet::Get(*connection.context).CanOverrideDefaultCast(source,target);});return builtin;
 }
-} // namespace cspark
+} // namespace lemo

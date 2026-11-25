@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
 #include <atomic>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 std::string lambda_name(const std::vector<std::string> &parts) {
     std::string result;
@@ -153,4 +153,4 @@ PlanningBorrow<const LambdaFunction> LambdaFunction::identity() {
 }
 std::string LambdaFunction::arg_string(size_t fields) const { return function()->simple_string(fields) + ", arguments=" + std::to_string(arguments().size()) + (hidden() ? ", hidden" : ""); }
 LambdaFunction::JsonFields LambdaFunction::json_fields() const { return {{"function", function()->to_json()}, {"hidden", hidden() ? "true" : "false"}, {"argumentsCount", std::to_string(arguments().size())}}; }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

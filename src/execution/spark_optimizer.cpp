@@ -15,24 +15,24 @@
  * limitations under the License.
  */
 // Fixed Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/spark_optimizer.hpp"
+#include "lemo/execution/spark_optimizer.hpp"
 #include <algorithm>
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
-#include "cspark/catalyst/optimizer/push_down_predicates.hpp"
-#include "cspark/catalyst/optimizer/replace_cte_ref_with_repartition.hpp"
-#include "cspark/catalyst/optimizer/limit_push_down_through_window.hpp"
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
-#include "cspark/catalyst/optimizer/limit_push_down.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/catalyst/optimizer/prune_filters.hpp"
-#include "cspark/catalyst/optimizer/rewrite_distinct_aggregates.hpp"
-#include "cspark/catalyst/optimizer/check_cartesian_products.hpp"
-#include "cspark/catalyst/optimizer/column_pruning.hpp"
-#include "cspark/catalyst/optimizer/push_predicate_through_non_join.hpp"
-#include "cspark/catalyst/optimizer/push_projection_through_limit.hpp"
-#include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
-#include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
-namespace cspark::execution {
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/catalyst/optimizer/push_down_predicates.hpp"
+#include "lemo/catalyst/optimizer/replace_cte_ref_with_repartition.hpp"
+#include "lemo/catalyst/optimizer/limit_push_down_through_window.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/catalyst/optimizer/limit_push_down.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/optimizer/prune_filters.hpp"
+#include "lemo/catalyst/optimizer/rewrite_distinct_aggregates.hpp"
+#include "lemo/catalyst/optimizer/check_cartesian_products.hpp"
+#include "lemo/catalyst/optimizer/column_pruning.hpp"
+#include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
+#include "lemo/catalyst/optimizer/push_projection_through_limit.hpp"
+#include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
+#include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
+namespace lemo::execution {
 SparkOptimizer::GCBase SparkOptimizer::prepare_optimizer(PlanningOwnerAccess &access,
         PlanningBorrow<const catalyst::CatalogManager> manager,
         PlanningBorrow<const catalyst::SessionCatalog> catalog,
@@ -149,4 +149,4 @@ SparkOptimizer::Batch SparkOptimizer::replace_cte_with_repartition_batch() const
     auto access = catalyst::CurrentAccess::get();
     return Batch{"Replace CTE with Repartition", once, {catalyst::NodeFactory<catalyst::ReplaceCTERefWithRepartition>::make(access, services().partition_expression_options)}};
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

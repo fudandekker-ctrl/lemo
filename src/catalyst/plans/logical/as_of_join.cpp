@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/as_of_join.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/predicates.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/as_of_join.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/predicates.hpp"
+namespace lemo::catalyst {
 AsOfJoin::GCArgs AsOfJoin::prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, Expression::Ptr asof,
         std::optional<Expression::Ptr> condition, JoinType::Ptr type, Expression::Ptr order, std::optional<Expression::Ptr> assertion) {
     Children raw_children{std::move(left), std::move(right)};
@@ -122,4 +122,4 @@ PlanningBorrow<const AsOfJoin> AsOfJoin::create(Ptr left,Ptr right,Expression::P
     if(tolerance)assertion=NodeFactory<GreaterThanOrEqual>::make(access, *tolerance,backend.default_value(*tolerance));
     return NodeFactory<AsOfJoin>::make(access, std::move(left),std::move(right),asof,std::move(condition),std::move(type),order,assertion);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,10 +1,10 @@
-#include "cspark/table/scan.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/table/scan.hpp"
+#include "lemo/executor/executor.hpp"
 #include <deque>
 #include <set>
 #include <unistd.h>
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 namespace {
 void require(bool value, const char *message) { if (!value) throw std::runtime_error(std::string("Iceberg references: ") + message); }
@@ -18,7 +18,7 @@ std::string text(duckdb_data_chunk chunk, idx_t column, idx_t row) {
 struct Temporary {
     fs::path path;
     Temporary() {
-        auto pattern = (fs::temp_directory_path() / "cspark-references-XXXXXX").string();
+        auto pattern = (fs::temp_directory_path() / "lemo-references-XXXXXX").string();
         require(::mkdtemp(pattern.data()) != nullptr, "cannot create temporary directory"); path = pattern;
     }
     ~Temporary() { std::error_code error; fs::remove_all(path, error); }
@@ -105,4 +105,4 @@ std::vector<std::string> collect_iceberg_references(const std::string &metadata_
     }
     return {references.begin(), references.end()};
 }
-} // namespace cspark
+} // namespace lemo

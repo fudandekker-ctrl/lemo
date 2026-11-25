@@ -1,9 +1,9 @@
-#include "cspark/execution/adaptive/materialization_future.hpp"
-#include "cspark/catalyst/trees/planning_fields.hpp"
+#include "lemo/execution/adaptive/materialization_future.hpp"
+#include "lemo/catalyst/trees/planning_fields.hpp"
 #include <stdexcept>
 #include <thread>
 
-namespace cspark::execution::adaptive {
+namespace lemo::execution::adaptive {
 struct NativeMaterializationSignal::State final {
     State() : future(promise.get_future().share()) {}
     std::promise<void> promise;
@@ -220,7 +220,7 @@ void MaterializationProducerGuard::close() {
 }
 }
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 void NativeQualification<execution::adaptive::NativeMaterializationSignal>::validate(
         const execution::adaptive::NativeMaterializationSignal &signal) {
     if (!signal.valid()) throw std::invalid_argument("invalid native materialization signal");

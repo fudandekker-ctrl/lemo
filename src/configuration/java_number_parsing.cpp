@@ -16,7 +16,7 @@
  */
 // Java Double.parseDouble grammar: OpenJDK jdk17u jdk-17.0.13+11 Double/FloatingDecimal.
 // Numeric conversion uses the native C-locale parser; non-nearest rounding is explicitly unsupported.
-#include "cspark/configuration/java_number_parsing.hpp"
+#include "lemo/configuration/java_number_parsing.hpp"
 #include <cfenv>
 #include <cstdlib>
 #include <limits>
@@ -24,7 +24,7 @@
 #if defined(__APPLE__)
 #include <xlocale.h>
 #endif
-namespace cspark::internal::config {
+namespace lemo::internal::config {
 namespace {
 bool numeric_literal(const std::string &value, size_t i) {
     const bool hex = i + 1 < value.size() && value[i] == '0' && (value[i + 1] == 'x' || value[i + 1] == 'X');

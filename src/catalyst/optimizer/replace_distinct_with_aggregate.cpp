@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/replace_distinct_with_aggregate.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/replace_distinct_with_aggregate.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr ReplaceDistinctWithAggregate::apply(const Ptr&plan)const{
     if(!plan)throw std::invalid_argument("null distinct replacement plan");
     return plan->transform_with_pruning([](const TreePatternBits&bits){return bits.contains_pattern(TreePattern::DISTINCT_LIKE);},rule_id(),[](const Ptr&p)->std::optional<Ptr>{
         if(const auto d = CurrentAccess::get().cast<const Distinct>(p)){auto output=d->child()->output();return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, LogicalPlan::Expressions(output.begin(),output.end()),Aggregate::AggregateList(output.begin(),output.end()),d->child()); }();}return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

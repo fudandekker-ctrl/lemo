@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_references_in_sort.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_references_in_sort.hpp"
+namespace lemo::catalyst {
 namespace {
 SortOrder::Ordering as_orders(const Expression::Children &expressions) {
     SortOrder::Ordering result;
@@ -74,4 +74,4 @@ SortOrder::Ordering ResolveReferencesInSort::resolve_order_by_all(bool global, c
     }
     return expanded;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

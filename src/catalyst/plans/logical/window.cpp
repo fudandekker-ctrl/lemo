@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 Window::GCArgs Window::prepare(PlanningOwnerAccess &access,WindowExpressions windows,Expressions partitions,SortOrder::Ordering orders,Ptr child,PlanningBorrow<const WindowHint> hint) {
     Children raw_children{std::move(child)};auto origin=capture_origin();auto children=UnaryLike<LogicalPlan>::prepare_children(access,std::move(raw_children));
     for(const auto &e:windows)if(!e)throw std::invalid_argument("null Window named expression");
@@ -145,4 +145,4 @@ std::string WindowGroupLimit::arg_string(size_t fields) const {
     }
     return result + ", " + std::to_string(limit());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

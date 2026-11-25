@@ -1,40 +1,40 @@
-#include "cspark/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
 // Real fixed Spark 4.0.1 LikeSimplification Rule tests. Core source:
 // expressions.scala:751-837 and complete LikeSimplificationSuite at commit
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e. Additional refusal expectations
 // follow the explicitly approved deterministic/nonthrowing and UTF16 guards.
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/like_simplification.hpp"
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/native_planning/catalyst_string_predicate.hpp"
-#include "cspark/native_planning/catalyst_string_unary.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/optimizer/collapse_project.hpp"
-#include "cspark/native_planning/catalyst_like.hpp"
+#include "lemo/catalyst/optimizer/like_simplification.hpp"
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/native_planning/catalyst_string_predicate.hpp"
+#include "lemo/native_planning/catalyst_string_unary.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/optimizer/collapse_project.hpp"
+#include "lemo/native_planning/catalyst_like.hpp"
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
 
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <duckdb/main/client_context.hpp>
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 #include <functional>
 #include <stdexcept>
 #include <utility>
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
 template<class T,class... Args>auto make(Args&&... args){auto access=c::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const e::PlanningBorrow<U> &value){auto access=c::CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=c::CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -46,7 +46,7 @@ auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType
 Expr literal(d::Value value){return make<c::Literal>(std::move(value));}
 auto project(Expr value,Plan child){return make<c::Project>(c::Project::ProjectList{make<c::Alias>(value,"result")},child);}
 struct Fixture {
-    d::DuckDB database{nullptr};cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));d::Connection &connection=*lease.get();cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));d::Connection &connection=*lease.get();lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 class Input final:public e::LeafExecNode{
@@ -91,7 +91,7 @@ public:
  std::vector<StrategyPtr>strategies()const override{auto access=c::CurrentAccess::get();std::vector<StrategyPtr>result;for(const auto &s:fields_.get<0>())result.push_back(access.local(s));return result;}
 private:mutable c::PlanningFields<Strategies>fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -103,9 +103,9 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=make<Input>(leaf->output());auto inputs=make<Inputs>();inputs->set_bindings({{leaf,input_plan}});
     auto planner=make<Planner>();planner->set_configured({inputs,make<e::BasicOperators>()});auto prepared=make<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
-    cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
+    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
+    lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     f.connection.context->RunFunctionInTransaction([&]{
         d::MemoryStream stream;d::BinarySerializer::Serialize(*native,stream);stream.Rewind();
         d::bound_parameter_map_t parameters;native=d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream,*f.connection.context,parameters);native->ResolveOperatorTypes();
@@ -132,28 +132,28 @@ e::PlanningBorrow<const c::MultiLikeBase> multi(int kind, Expr child, Patterns p
     throw std::logic_error("invalid MultiLike kind");
 }
 Expr native_like(Fixture &f, Expr child, Expr pattern, char16_t escape = u'\\') {
-    return cspark::bind_native_like(f.connection, make<c::Like>(child, pattern, escape));
+    return lemo::bind_native_like(f.connection, make<c::Like>(child, pattern, escape));
 }
 Expr native_multi(Fixture &f, int kind, Expr child, Patterns patterns) {
-    return cspark::bind_native_multi_like(f.connection, multi(kind, child, std::move(patterns)));
+    return lemo::bind_native_multi_like(f.connection, multi(kind, child, std::move(patterns)));
 }
 using LikeValidate=decltype(c::LikeSimplificationBindings::validate_source);
 using LikeString=decltype(c::LikeSimplificationBindings::bind_string_predicate);
 using LikeLength=decltype(c::LikeSimplificationBindings::bind_length);
 using LikeComparison=decltype(c::LikeSimplificationBindings::bind_comparison);
 using LikeMulti=decltype(c::LikeSimplificationBindings::bind_multi);
-using NativeCaptures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>>;
+using NativeCaptures=std::tuple<c::QualifiedNative<lemo::NativePlanningConnection>>;
 c::LikeSimplificationBindings bindings(Fixture &f){
  c::LikeSimplificationBindings b;NativeCaptures captures{c::qualify_native(f.lease)};
  b.validate_source=closure<LikeValidate>(captures,[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const Expr &expression){
   auto connection=std::get<0>(captures).get().get();
-  if(auto like=planning_cast<const c::Like>(expression)){(void)cspark::restore_native_like(*connection,*like);return;}
-  auto many=planning_cast<const c::MultiLikeBase>(expression);if(!many)throw std::logic_error("unexpected source expression family");(void)cspark::restore_native_multi_like(*connection,*many);
+  if(auto like=planning_cast<const c::Like>(expression)){(void)lemo::restore_native_like(*connection,*like);return;}
+  auto many=planning_cast<const c::MultiLikeBase>(expression);if(!many)throw std::logic_error("unexpected source expression family");(void)lemo::restore_native_multi_like(*connection,*many);
  });
- b.bind_string_predicate=closure<LikeString>(captures,[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::StringPredicate> &p){return cspark::bind_native_string_predicate(*std::get<0>(captures).get().get(),p);});
- b.bind_length=closure<LikeLength>(captures,[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::Length> &p){return cspark::bind_native_string_unary(*std::get<0>(captures).get().get(),p);});
- b.bind_comparison=closure<LikeComparison>(captures,[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::BinaryComparison> &p){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),c::AttributeSeq({})).bind_comparison(p);});
- b.bind_multi=closure<LikeMulti>(captures,[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::MultiLikeBase> &p){return cspark::bind_native_multi_like(*std::get<0>(captures).get().get(),p);});
+ b.bind_string_predicate=closure<LikeString>(captures,[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::StringPredicate> &p){return lemo::bind_native_string_predicate(*std::get<0>(captures).get().get(),p);});
+ b.bind_length=closure<LikeLength>(captures,[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::Length> &p){return lemo::bind_native_string_unary(*std::get<0>(captures).get().get(),p);});
+ b.bind_comparison=closure<LikeComparison>(captures,[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::BinaryComparison> &p){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),c::AttributeSeq({})).bind_comparison(p);});
+ b.bind_multi=closure<LikeMulti>(captures,[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::MultiLikeBase> &p){return lemo::bind_native_multi_like(*std::get<0>(captures).get().get(),p);});
  return b;
 }
 template<class F> void rejected(F action) {
@@ -430,20 +430,20 @@ void collaborator_and_source_boundaries(Fixture &f) {
     bad=b;bad.bind_string_predicate={};rejected([&]{make<c::LikeSimplification>(bad)->apply(original);});
     bad=b;bad.bind_string_predicate=closure<LikeString>(std::tuple<>{},[](e::PlanningOwnerAccess &,const std::tuple<> &,const e::PlanningBorrow<const c::StringPredicate> &)->e::PlanningBorrow<const c::StringPredicate>{return {};});
     rejected([&]{make<c::LikeSimplification>(bad)->apply(original);});
-    bad=b;bad.bind_string_predicate=closure<LikeString>(NativeCaptures{c::qualify_native(f.lease)},[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::StringPredicate> &p){return cspark::bind_native_string_predicate(*std::get<0>(captures).get().get(),make<c::EndsWith>(p->left(),p->right()));});
+    bad=b;bad.bind_string_predicate=closure<LikeString>(NativeCaptures{c::qualify_native(f.lease)},[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::StringPredicate> &p){return lemo::bind_native_string_predicate(*std::get<0>(captures).get().get(),make<c::EndsWith>(p->left(),p->right()));});
     rejected([&]{make<c::LikeSimplification>(bad)->apply(original);});
-    bad=b;bad.bind_string_predicate=closure<LikeString>(NativeCaptures{c::qualify_native(f.lease)},[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::StringPredicate> &p){return cspark::bind_native_string_predicate(*std::get<0>(captures).get().get(),make<c::StartsWith>(text("different input"),p->right()));});
+    bad=b;bad.bind_string_predicate=closure<LikeString>(NativeCaptures{c::qualify_native(f.lease)},[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::StringPredicate> &p){return lemo::bind_native_string_predicate(*std::get<0>(captures).get().get(),make<c::StartsWith>(text("different input"),p->right()));});
     rejected([&]{make<c::LikeSimplification>(bad)->apply(original);});
     bad=b;bad.bind_length={};rejected([&]{make<c::LikeSimplification>(bad)->apply(both);});
     bad=b;bad.bind_length=closure<LikeLength>(std::tuple<>{},[](e::PlanningOwnerAccess &,const std::tuple<> &,const e::PlanningBorrow<const c::Length> &)->e::PlanningBorrow<const c::Length>{return {};});rejected([&]{make<c::LikeSimplification>(bad)->apply(both);});
     bad=b;bad.bind_comparison={};rejected([&]{make<c::LikeSimplification>(bad)->apply(equality);});
-    bad=b;bad.bind_comparison=closure<LikeComparison>(NativeCaptures{c::qualify_native(f.lease)},[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::BinaryComparison> &p){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),c::AttributeSeq({})).bind_comparison(make<c::LessThan>(p->left(),p->right()));});
+    bad=b;bad.bind_comparison=closure<LikeComparison>(NativeCaptures{c::qualify_native(f.lease)},[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::BinaryComparison> &p){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),c::AttributeSeq({})).bind_comparison(make<c::LessThan>(p->left(),p->right()));});
     rejected([&]{make<c::LikeSimplification>(bad)->apply(equality);});
     bad=b;bad.bind_multi={};rejected([&]{make<c::LikeSimplification>(bad)->apply(many);});
     bad=b;bad.bind_multi=closure<LikeMulti>(std::tuple<>{},[](e::PlanningOwnerAccess &,const std::tuple<> &,const e::PlanningBorrow<const c::MultiLikeBase> &)->e::PlanningBorrow<const c::MultiLikeBase>{return {};});rejected([&]{make<c::LikeSimplification>(bad)->apply(many);});
-    bad=b;bad.bind_multi=closure<LikeMulti>(NativeCaptures{c::qualify_native(f.lease)},[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::MultiLikeBase> &p){return cspark::bind_native_multi_like(*std::get<0>(captures).get().get(),make<c::LikeAny>(p->child(),p->patterns()));});
+    bad=b;bad.bind_multi=closure<LikeMulti>(NativeCaptures{c::qualify_native(f.lease)},[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::MultiLikeBase> &p){return lemo::bind_native_multi_like(*std::get<0>(captures).get().get(),make<c::LikeAny>(p->child(),p->patterns()));});
     rejected([&]{make<c::LikeSimplification>(bad)->apply(many);});
-    bad=b;bad.bind_multi=closure<LikeMulti>(NativeCaptures{c::qualify_native(f.lease)},[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::MultiLikeBase> &p){return cspark::bind_native_multi_like(*std::get<0>(captures).get().get(),p->with_new_patterns({"different%"}));});
+    bad=b;bad.bind_multi=closure<LikeMulti>(NativeCaptures{c::qualify_native(f.lease)},[](e::PlanningOwnerAccess &,const NativeCaptures &captures,const e::PlanningBorrow<const c::MultiLikeBase> &p){return lemo::bind_native_multi_like(*std::get<0>(captures).get().get(),p->with_new_patterns({"different%"}));});
     rejected([&]{make<c::LikeSimplification>(bad)->apply(many);});
     bad=b;bad.bind_comparison=closure<LikeComparison>(std::tuple<>{},[](e::PlanningOwnerAccess &,const std::tuple<> &,const e::PlanningBorrow<const c::BinaryComparison> &)->e::PlanningBorrow<const c::BinaryComparison>{throw std::runtime_error("like comparison sentinel");});
     rejects([&]{make<c::LikeSimplification>(bad)->apply(equality);},"like comparison sentinel");
@@ -470,7 +470,7 @@ void traversal_identity_and_exclusion(Fixture &f) {
           conjunction->right()->node_name()=="StartsWith", "source transform changes outer expression but never enters subquery plan");
     c::OptimizerServices::Arguments service_args;service_args.like_simplification=bindings(f);c::OptimizerSettings settings;settings.services=make<c::OptimizerServices>(std::move(service_args));
     auto optimized=make<Configured>(settings)->execute(original);check(result(optimized)->node_name()=="StartsWith","query-owned OptimizerServices supplies actual Rule");
-    using Conf=cspark::sql::internal::SQLConf;auto excluded=Conf::get()->clone();
+    using Conf=lemo::sql::internal::SQLConf;auto excluded=Conf::get()->clone();
     excluded->set_conf_string("spark.sql.optimizer.excludedRules","org.apache.spark.sql.catalyst.optimizer.LikeSimplification");
     Conf::with_existing_conf(excluded,[&]{
         check(make<Configured>(settings)->execute(original)==original,"real optional rule exclusion preserves original legal plan");
@@ -486,7 +486,7 @@ void traversal_identity_and_exclusion(Fixture &f) {
 } // namespace
 int main() {
     try {
-        cspark::test::initialize_planner_conf();
+        lemo::test::initialize_planner_conf();
         e::PlanningHeapHost heap;heap.invoke([&](e::PlanningOwnerAccess &){
         Fixture fixture;
         single_branches(fixture);

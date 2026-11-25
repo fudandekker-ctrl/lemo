@@ -1,6 +1,6 @@
-#include "cspark/runtime_filter/program.hpp"
+#include "lemo/runtime_filter/program.hpp"
 
-namespace cspark::runtime_filter {
+namespace lemo::runtime_filter {
 namespace {
 // Conservative bound for the scalar-schema SCAN_KEYS text, including quoting.
 // Budgeting references does not inspect or construct the filtering key values.
@@ -70,4 +70,4 @@ ExecutionPreparationFactory make_preparation(std::vector<Binding> bindings,std::
         throw std::invalid_argument("invalid runtime filter preparation budget");
     return [bindings=std::move(bindings),wait] {return std::make_unique<Preparation>(bindings,wait);};
 }
-} // namespace cspark::runtime_filter
+} // namespace lemo::runtime_filter

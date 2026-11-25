@@ -1,15 +1,19 @@
-#include "cspark/native_planning/query.hpp"
+#include "lemo/native_planning/query.hpp"
+#include "lemo/native_planning/runtime.hpp"
+#include "lemo/plan/statement.hpp"
+#include "lemo/common/floating_point.hpp"
+#include <duckdb/common/types/uuid.hpp>
 #include "query_internal.hpp"
 #include "fixed_source.hpp"
-#include "cspark/plan/native_scalar.hpp"
-#include "cspark/plan/native_aggregate.hpp"
-#include "cspark/plan/native_range.hpp"
-#include "cspark/plan/native_subquery.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/duckdb/types.hpp"
-#include "cspark/native_planning/optimizer.hpp"
-#include "cspark/common/integer_series.hpp"
-#include "cspark/common/startup_trace.hpp"
+#include "lemo/plan/native_scalar.hpp"
+#include "lemo/plan/native_aggregate.hpp"
+#include "lemo/plan/native_range.hpp"
+#include "lemo/plan/native_subquery.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/duckdb/types.hpp"
+#include "lemo/native_planning/optimizer.hpp"
+#include "lemo/common/integer_series.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
@@ -58,7 +62,7 @@
 #include <iomanip>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d=duckdb;
 void require(bool ok,const char *message) {if(!ok)throw std::invalid_argument(message);}
@@ -97,9 +101,16 @@ void count_compat_arguments(d::vector<d::unique_ptr<d::ParsedExpression>> &argum
         else filter=std::move(present);
     }
     if(distinct) {
-        d::vector<d::FunctionArgument> fields;
-        for(size_t i=0;i<arguments.size();++i)fields.emplace_back(d::Identifier("__cspark_count_"+std::to_string(i+1)),std::move(arguments[i]));
-        arguments.clear();arguments.push_back(d::make_uniq<d::FunctionExpression>(d::Identifier("struct_pack"),std::move(fields)));
+        // A native comparison key preserves tuple equality (including NaN and
+        // signed zero) without introducing a private STRUCT boundary. The
+        // existing NULL filter still defines COUNT's all-arguments-present rule.
+        d::vector<d::unique_ptr<d::ParsedExpression>> keys;
+        for (auto &argument : arguments) {
+            keys.push_back(std::move(argument));
+            keys.push_back(d::ConstantExpression::FromValue(d::Value("ASC NULLS FIRST")));
+        }
+        arguments.clear();
+        arguments.push_back(d::make_uniq<d::FunctionExpression>(d::Identifier("create_sort_key"), std::move(keys)));
     } else arguments.clear();
 }
 struct NativeExpressionScope {
@@ -867,6 +878,90 @@ d::unique_ptr<d::QueryNode> composition_query(d::Connection &connection,const Na
     return root;
 }
 }
+std::vector<std::optional<std::string>> bind_identity_partition_values(
+    const NativeQuery &scope, const DataType &type, NativePlanningRuntime &runtime) {
+    const auto literals = overwrite_scope_literals(scope);
+    const auto target = decode_duckdb_type(type);
+    d::Connection connection(runtime.database());
+    std::vector<std::optional<std::string>> result;
+    connection.context->RunFunctionInTransaction([&] {
+        auto node = d::make_uniq<d::SelectNode>();
+        node->from_table = d::make_uniq<d::EmptyTableRef>();
+        for (const auto &literal : literals)
+            node->select_list.push_back(expression(literal, false, nullptr, nullptr, true));
+        auto statement = d::make_uniq<d::SelectStatement>();
+        statement->node = std::move(node);
+        d::Planner planner(*connection.context);
+        planner.CreatePlan(std::move(statement));
+        require(planner.plan && planner.plan->type == d::LogicalOperatorType::LOGICAL_PROJECTION &&
+            planner.plan->expressions.size() == literals.size(), "partition literal binding");
+        for (const auto &bound : planner.plan->expressions) {
+            auto original = d::ExpressionExecutor::EvaluateScalar(*connection.context, *bound);
+            if (original.IsNull()) { result.push_back(std::nullopt); continue; }
+            require(original.type() == target || (original.type().IsNumeric() && target.IsNumeric()),
+                "partition literal type differs from the identity column; use an explicit cast");
+            const auto value = original.DefaultCastAs(target);
+            require(d::Value::NotDistinctFrom(value.DefaultCastAs(original.type()), original),
+                "partition literal cannot be converted exactly to the identity column");
+            std::string bytes;
+            const auto little = [&](uint64_t bits, size_t width) {
+                for (size_t i = 0; i < width; ++i) bytes += static_cast<char>(bits >> (8 * i));
+            };
+            switch (type.kind) {
+            case TypeKind::Boolean: little(value.GetValue<bool>(), 1); break;
+            case TypeKind::Integer: little(static_cast<uint32_t>(value.GetValue<int32_t>()), 4); break;
+            case TypeKind::BigInt: little(static_cast<uint64_t>(value.GetValue<int64_t>()), 8); break;
+            case TypeKind::Date: {
+                const auto date = value.GetValue<d::date_t>();
+                require(date.IsFinite(), "infinite partition DATE");
+                little(static_cast<uint32_t>(date.days), 4); break;
+            }
+            case TypeKind::Time: {
+                const auto micros = value.GetValue<d::dtime_t>().value;
+                require(micros >= 0 && micros < 86400000000LL, "partition TIME outside a day");
+                little(static_cast<uint64_t>(micros), 8); break;
+            }
+            case TypeKind::Timestamp:
+            case TypeKind::TimestampTz: {
+                const auto timestamp = value.GetValue<d::timestamp_t>();
+                require(timestamp.IsFinite(), "infinite partition TIMESTAMP");
+                little(static_cast<uint64_t>(timestamp.value), 8); break;
+            }
+            case TypeKind::Float: little(iceberg_float_bits(value.GetValue<float>()), 4); break;
+            case TypeKind::Double: little(iceberg_float_bits(value.GetValue<double>()), 8); break;
+            case TypeKind::Varchar:
+            case TypeKind::Blob: bytes = d::StringValue::Get(value); break;
+            case TypeKind::Uuid: {
+                bytes.resize(16);
+                d::UUID::ToBlob(value.GetValueUnsafe<d::hugeint_t>(), reinterpret_cast<d::data_ptr_t>(bytes.data()));
+                break;
+            }
+            case TypeKind::Decimal: {
+                __int128 unscaled;
+                switch (value.type().InternalType()) {
+                case d::PhysicalType::INT16: unscaled = value.GetValueUnsafe<int16_t>(); break;
+                case d::PhysicalType::INT32: unscaled = value.GetValueUnsafe<int32_t>(); break;
+                case d::PhysicalType::INT64: unscaled = value.GetValueUnsafe<int64_t>(); break;
+                default: {
+                    const auto wide = value.GetValueUnsafe<d::hugeint_t>();
+                    unscaled = static_cast<__int128>(wide.upper) * (__int128{1} << 64) + wide.lower;
+                }
+                }
+                const auto bits = static_cast<unsigned __int128>(unscaled);
+                for (size_t i = 16; i > 0; --i) bytes += static_cast<char>(bits >> (8 * (i - 1)));
+                while (bytes.size() > 1 &&
+                    ((static_cast<unsigned char>(bytes[0]) == 0 && !(static_cast<unsigned char>(bytes[1]) & 128)) ||
+                     (static_cast<unsigned char>(bytes[0]) == 255 && (static_cast<unsigned char>(bytes[1]) & 128))))
+                    bytes.erase(bytes.begin());
+                break;
+            }
+            default: throw std::invalid_argument("unsupported identity partition literal type");
+            }
+            result.emplace_back(std::move(bytes));
+        }
+    });
+    return result;
+}
 namespace native_query_detail {
 bool public_integer_sum_projection(const Expression &value, const NativeQueryBlock &block) {
     return is_public_integer_sum_projection(value, block);
@@ -881,7 +976,7 @@ struct QuerySourceState : d::ClientContextState {
     using Projection = std::vector<std::pair<std::string,std::string>>;
     std::map<uint32_t,Projection> projections;
 };
-constexpr const char *query_sources_key = "cspark_native_query_sources_v1";
+constexpr const char *query_sources_key = "lemo_native_query_sources_v1";
 }
 d::unique_ptr<d::TableRef> logical_source(d::Connection &connection,uint32_t port) {
     const auto sources=connection.context->registered_state->Get<QuerySourceState>(query_sources_key);
@@ -1001,4 +1096,4 @@ std::vector<NativeTaskSource> bind_sources(d::Connection &connection,const Nativ
 }
 } // namespace native_query_detail
 
-} // namespace cspark
+} // namespace lemo

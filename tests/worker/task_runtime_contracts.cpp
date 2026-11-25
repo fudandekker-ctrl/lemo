@@ -3,7 +3,7 @@
 #include <future>
 #include <mutex>
 
-namespace cspark::test {
+namespace lemo::test {
 namespace {
 void check(bool value,const char *message) {if(!value)throw std::runtime_error(message);}
 template<class Action> void rejects(Action action) {
@@ -174,4 +174,4 @@ void task_runtime_contracts() {
     gate.stopping=true;
     rejects([&] {stopping.admit_locked(task,"shutdown",gate,context);});
 }
-} // namespace cspark::test
+} // namespace lemo::test

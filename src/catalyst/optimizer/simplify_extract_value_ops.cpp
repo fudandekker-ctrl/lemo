@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/simplify_extract_value_ops.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/update_fields.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/optimizer/simplify_extract_value_ops.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/update_fields.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool SimplifyExtractValueOps::discardable(const Expression::Ptr &expression) {
     return expression->deterministic() && !expression->throwable();
 }
@@ -115,4 +115,4 @@ LogicalPlan::Ptr SimplifyExtractValueOps::apply(const Ptr &plan) const {
             [&](const Expression::Ptr &expression) { return simplify(expression); });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

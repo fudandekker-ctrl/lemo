@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/with.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/with.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 #include <atomic>
 #include <unordered_set>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 std::atomic<int64_t> current_common_expression_id{0};
 Expression::Children with_children(const Expression::Ptr &child, const With::Definitions &defs) {
@@ -202,4 +202,4 @@ std::string With::code_arguments() const {
     for (size_t i = 0; i < defs().size(); ++i) { if (i) result += ", "; result += defs()[i]->as_code(); }
     return result + "}";
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

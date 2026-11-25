@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 std::string names_json(const std::vector<std::string> &names) {
     std::string result = "[";
@@ -68,4 +68,4 @@ Expression::Ptr UnresolvedAlias::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("UnresolvedAlias arity");
     return NodeFactory<UnresolvedAlias>::make(access, children[0], alias_function());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

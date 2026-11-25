@@ -3,28 +3,28 @@
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
 #include "../execution/native_query_services_fixture.hpp"
-#include "cspark/spark_task/native_rdd_planning.hpp"
-#include "cspark/cli/native_read_planning.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
-#include "cspark/cli/query_planning.hpp"
-#include "cspark/execution/experimental_methods.hpp"
-#include "cspark/execution/sql_execution_rdd.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/struct_field.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/rdd/coalesced_partitioner.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/table/parquet.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/spark_task/native_rdd_planning.hpp"
+#include "lemo/cli/native_read_planning.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/cli/query_planning.hpp"
+#include "lemo/execution/experimental_methods.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/struct_field.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/rdd/coalesced_partitioner.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/table/parquet.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <algorithm>
 #include <atomic>
 #include <iostream>
@@ -34,7 +34,7 @@
 #include <string>
 #include <vector>
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c = catalyst;
 namespace e = execution;
 namespace p = physical;

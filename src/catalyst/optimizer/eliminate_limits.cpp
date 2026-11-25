@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/eliminate_limits.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/optimizer/eliminate_limits.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 int32_t EliminateLimits::evaluate_integer(const Expression::Ptr &expression) const {
     if (!options_value().evaluate) throw UnsupportedOptimizerPath("EliminateLimits requires native constant evaluation");
     const auto result = options_value().evaluate(expression);
@@ -85,4 +85,4 @@ LogicalPlan::Ptr EliminateLimits::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

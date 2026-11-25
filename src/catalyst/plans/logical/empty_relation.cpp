@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/empty_relation.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/empty_relation.hpp"
+namespace lemo::catalyst {
 EmptyRelation::GCArgs EmptyRelation::prepare(PlanningOwnerAccess &access, Ptr logical) {
     auto origin = capture_origin();
     auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
@@ -40,4 +40,4 @@ LogicalPlan::Ptr EmptyRelation::copy_with_expressions(Expressions expressions) c
     auto access = CurrentAccess::get();
     return NodeFactory<EmptyRelation>::make(access, logical());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

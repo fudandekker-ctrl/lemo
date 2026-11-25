@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_expressions_with_name_placeholders.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_expressions_with_name_placeholders.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr ResolveExpressionsWithNamePlaceholders::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null name placeholder resolution plan");
     return plan->resolve_expressions_with_pruning([](const TreePatternBits &bits) {
@@ -40,4 +40,4 @@ LogicalPlan::Ptr ResolveExpressionsWithNamePlaceholders::apply(const Ptr &plan) 
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<CreateNamedStruct>::make(access, std::move(children)); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

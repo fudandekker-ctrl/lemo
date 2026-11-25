@@ -77,11 +77,11 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 
 实现检查点为 `d8a7aa4e`。本轮验证沿 LP/PP、必要准备、RDD/EP 和受限 AQE 的实际交接选择，未执行全仓或多机验收。测试夹具修复只补齐心跳中的 Worker 重启身份字段，不改变生产注册、调度或恢复合同，也未放宽超时、数据量或断言。
 
-- 必要准备、EP 合同与模块边界见[聚焦报告](../../runs/test-runner/20261119T050103Z-55e0703a/report.json)；补充读取、映射、非等值 AQE、计划服务、共享 Shuffle、统计及任务定义见[补充报告](../../runs/test-runner/20261119T050535Z-797e5a43/report.json)。这些报告分别属于其实际制品，不能合并计作最终全仓通过。
-- 补充报告中的 `native_physical_reuse` 超时已在同强度复核中通过（34.6 秒），见[复核报告](../../runs/test-runner/20261119T062155Z-a5ff1af5/report.json)；超时波动原因仍未确定。`native_physical_skew` 的容量等待在清理前基线也复现，修正测试夹具身份字段丢失后，原场景及新增字段往返断言所在的 `transport_rpc` 均通过，见[修复报告](../../runs/test-runner/20261119T062503Z-4b7550f9/report.json)。
-- `native_join_choice_audit` 的前序 Join Hash 布局复用断言仍失败，见[策略审计报告](../../runs/test-runner/20261119T042130Z-38b12c59/report.json)；`native_analysis` 仍触发普通 Join 单任务闭合的能力拒绝，见[分析报告](../../runs/test-runner/20261119T043615Z-e488023d/report.json)。两项均已在各自变更前基线复现，未在本轮修复，不能据此宣称整体回归通过。下一步分别核对实际布局证明与测试预期、闭合求值域与单任务准入；不通过放宽断言或恢复旧规划路径消除失败。
+- 历史验证范围包括必要准备、EP 合同与模块边界，以及补充读取、映射、非等值 AQE、计划服务、共享 Shuffle、统计及任务定义。各次验证分别属于其实际制品，不能合并计作最终全仓通过。
+- 补充报告中的 `native_physical_reuse` 超时已在同强度复核中通过（34.6 秒）；超时波动原因仍未确定。`native_physical_skew` 的容量等待在清理前基线也复现，修正测试夹具身份字段丢失后，原场景及新增字段往返断言所在的 `transport_rpc` 均通过。
+- `native_join_choice_audit` 的前序 Join Hash 布局复用断言仍失败；`native_analysis` 仍触发普通 Join 单任务闭合的能力拒绝。两项均已在各自变更前基线复现，未在本轮修复，不能据此宣称整体回归通过。下一步分别核对实际布局证明与测试预期、闭合求值域与单任务准入；不通过放宽断言或恢复旧规划路径消除失败。
 
-与远端 `main` 的 `e3246a68` 集成后，EP、Join、排序、聚合、边界、基础 AQE 及模块边界共 7 项通过，见[合并验证](../../runs/test-runner/20261119T065116Z-cd84dc5a/report.json)；全局窗口及有序状态窗口 2 项通过，见[窗口验证](../../runs/test-runner/20261119T065420Z-9b0bf1c2/report.json)。`native_physical_skew` 此时在规划阶段因 `complete global aggregate would gather input rows into one task` 被拒绝；远端 `e3246a68` 的独立源码快照原样运行也复现同一拒绝。主线新增的聚合完整域校验保持，不把较早制品的 skew 通过外推到合并结果；该入口仍待核对聚合阶段与测试形态，未通过削弱准入消除失败。
+与远端 `main` 的 `e3246a68` 集成后，EP、Join、排序、聚合、边界、基础 AQE 及模块边界共 7 项通过；全局窗口及有序状态窗口 2 项通过。`native_physical_skew` 此时在规划阶段因 `complete global aggregate would gather input rows into one task` 被拒绝；远端 `e3246a68` 的独立源码快照原样运行也复现同一拒绝。主线新增的聚合完整域校验保持，不把较早制品的 skew 通过外推到合并结果；该入口仍待核对聚合阶段与测试形态，未通过削弱准入消除失败。
 
 ### 较早制品的回归记录（2026-11-04 起）
 
@@ -166,6 +166,17 @@ UT/IT/E2E 的划分取决于实际测试边界，不取决于目录、语言、�
 Nightly 完整观测默认只预览；明确要求保留后才进入测试文档和历史趋势，见 [Nightly 流程](runner.md#nightly-测试与显式归档)。此归档是显式选择的测试证据，不改变其他临时现场的清理规则。
 
 验证证据通常指实际命令、源码/制品与依赖摘要、配置、结果报告及定位问题所需的日志；不等于每次运行的完整目录。成功测试的临时数据库、复制的模块、Worker 中间输出及可重新生成的输入不作长期证据保留。失败或中断时，仅为尚未解决的问题暂留必要现场；问题关闭后可以回收，不因曾经失败而永久保存。
+
+共享依赖缓存也属于空间盘点范围，不只检查 checkout 内的 `runs/`、`build/`、`.deps/`。当前使用的包、传递依赖及实际回退窗口需要的材料继续保留；历史包和压缩包不因位于共享缓存而永久保留，也不按时间或数量直接淘汰。删除压缩包前核验替代安装及恢复用途，删除安装前核验所有关联工作区和包间引用。没有明确用途的历史副本应核查退出，不另作全量备份。具体操作见 [cspark-cleanup](../../skills/cspark-cleanup/SKILL.md)。
+
+人工或代理集中清理时，先按以下边界保护 worktree 和分支；满足任一保留条件就跳过，不删除其内部的构建、依赖或测试产物：
+
+- worktree 关联任一未归档聊天即整体保留；聊天 idle、notLoaded、执行完成或没有进程都不代表已归档。关联或归档状态无法核实时保留。
+- 有未提交内容的 worktree 整体保留，包括 staged、unstaged、未跟踪文件及仍有实际用途的 ignored 数据；未确认用途的数据保留。不用 stash、临时提交或搬走文件来规避保护。
+- 分支存在尚未合入远端 main 的提交时，分支和关联 worktree 保留；detached HEAD 同样核对。先更新实际远端的 main 引用，再检查 tip 是否为远端 main 的祖先。远端不可达、祖先判断失败或 cherry-pick/squash 后无法直接证明合入时保留，不凭相似 diff 或提交标题判定。
+- 其余对象可在用户授权范围内清理，仍须排除进程占用、共享依赖的直接/传递引用、明确归档、指定保留材料及未解决问题。共享缓存位于 worktree 外也须保护这些 worktree 引用的依赖；移除 worktree 与删除分支分别记录，远端分支删除需要明确授权。
+
+清理完成后报告范围、实际删除的 worktree/branch/产物、按删除项估计的回收量、同一文件系统清理前后的可用空间及净变化，并列出本次检查范围内所有未清理的 worktree/branch 及逐项理由。说明硬链接、克隆或并行写入对估算的影响，链接清理记录；没有删除也报告当前空间及跳过原因。以下夹具在自己成功退出时的正常清理责任仍沿用原合同，不受集中清理的聊天归档门槛影响。
 
 任务收尾时处理本任务产生的中间产物，按以下规则控制副本数量：
 
@@ -294,12 +305,12 @@ PG 安装的 Portal 补丁摘要必须匹配当前源码，不匹配时按[部�
 
 比较保持完整行袋和重复次数，NaN规范化后只与NaN匹配，NULL只与NULL匹配，无穷及有符号零保持浮点语义。先按精确列及浮点NULL/NaN位置分组；浮点容差不具传递性，因此不能依赖NaN排序、逐行排序配对、贪心匹配或先抵消相同行。只有完整袋精确相等时直接通过，否则在各组用增广路径检查一一匹配；实现为迭代搜索，避免递归深度限制。该比较器用于小规模参考fixture，不承诺大结果性能，也不提供ORDER BY顺序证明；有序结果仍由各自有序比较入口负责。
 
-`native_query_oracle` 工程检查覆盖大整数单位变异、高精度DECIMAL末位差异、不同精确值被替换为重复行、NaN行袋换序、NULL/无穷、混合精确/浮点列、行宽/数量及非贪心匹配反例。真实 `pg_native_query_grouping_sets` 保留显式 `CSPARK_AUDIT_ORACLE_MUTATIONS=1` 探针，以固定DuckDB SQL产生参考并只注入actual；此模式验证比较器拒绝错误及接纳等价行袋，不将注入错误归因于引擎。共享helper的GroupingSets、窗口值、RANGE、聚合和COUNT消费者分别由具名PG专项验证，不能凭单一绿测外推全部SQL。
+`native_query_oracle` 工程检查覆盖大整数单位变异、高精度DECIMAL末位差异、不同精确值被替换为重复行、NaN行袋换序、NULL/无穷、混合精确/浮点列、行宽/数量及非贪心匹配反例。真实 `pg_native_query_grouping_sets` 保留显式 `LEMO_AUDIT_ORACLE_MUTATIONS=1` 探针，以固定DuckDB SQL产生参考并只注入actual；此模式验证比较器拒绝错误及接纳等价行袋，不将注入错误归因于引擎。共享helper的GroupingSets、窗口值、RANGE、聚合和COUNT消费者分别由具名PG专项验证，不能凭单一绿测外推全部SQL。
 
 <a id="legacy-recovery-storage-premise"></a>
 ### 恢复故障注入的存储前提
 
-`network_concurrent_recovery` 的注册命令显式设置 `CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES=0`，删除选中生产者的旧文件输出；`network_managed_recovery` 显式设置1，按选中摘要删除唯一spill。两者都在子进程启动前固定后端，不依赖未设置时的产品默认值或调用环境。夹具仅接受这两个明确配置，在创建Worker前拒绝其他/缺省配置，避免在错误介质上执行看似有效的故障注入。
+`network_concurrent_recovery` 的注册命令显式设置 `LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES=0`，删除选中生产者的旧文件输出；`network_managed_recovery` 显式设置1，按选中摘要删除唯一spill。两者都在子进程启动前固定后端，不依赖未设置时的产品默认值或调用环境。夹具仅接受这两个明确配置，在创建Worker前拒绝其他/缺省配置，避免在错误介质上执行看似有效的故障注入。
 
 两场景保留真实Worker的生产者重算、下游重试期间无关sibling仍运行、原Attempt预算和最终完整结果断言。预算1只使本场景输出确定驻留磁盘，不代表默认512MiB受管输出的驻留/迁移故障已被穷尽；产品默认值保持。此修复是测试故障前提与注册同步，不改变Shuffle恢复或输出权威。
 
@@ -376,8 +387,8 @@ PG 优化场景不再断言已无生产输出者的旧 `auto MapJoin build=... s
 显式计时不改变注册、断言或隔离，默认关闭：
 
 ```sh
-CSPARK_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_sql_udf pg_window_initialization --list
-CSPARK_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_sql_udf pg_window_initialization
+LEMO_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_sql_udf pg_window_initialization --list
+LEMO_RESIDENT_TIMING=1 python3 scripts/run_tests.py --tests pg_sql_udf pg_window_initialization
 ```
 
 每个入口在自身输出目录写 `timing.json`；正常返回及可捕获异常在清理后记录，SIGKILL/强制超时不保证生成。data_preparation、服务启动、frontend 初始化/启动、source_binding、oracle_start、scenario_execution 与 cleanup 分开计时；同阶段多次进入累计，正文包含准备、SQL 和校验，不是纯引擎时间。
@@ -393,12 +404,12 @@ resident fixture 的来源绑定复用只改变准备组织，仍保持原始 DD
 
 PG adapter、原生算子/分析及来源布局测试使用 NativeQuery/SourceBinding。原生格式往返和拒绝合同归 `native_query_contract`；Parquet footer 统计归扫描测试；消费和固定快照场景调用生产原生编译器。计划说明与策略验证使用 master ExplainPlan、cluster-sql 和注册 Worker。SQL 解析由 PG 测试覆盖。
 
-Worker 测试链接生产 `cspark_worker`。worker_server_fixture 提供资源与故障宿主，执行同一生产 Worker；资源脚本通过 `protocol_wire_fixture resource-task` 取得固定 constant/long/oom 场景。协议拒绝用例核对无效载荷，CloseQuery/Ack 核对队列、期限与取消，AttemptTimings 核对计时。
+Worker 测试链接生产 `lemo_worker`。worker_server_fixture 提供资源与故障宿主，执行同一生产 Worker；资源脚本通过 `protocol_wire_fixture resource-task` 取得固定 constant/long/oom 场景。协议拒绝用例核对无效载荷，CloseQuery/Ack 核对队列、期限与取消，AttemptTimings 核对计时。
 
 cluster_service 与跨主机调度场景提交有效 NativeQuery，通过测试 principal 选择故障形状；query_status/cluster-status 使用生产协议续租。活查询输出失效修复与 master 退出后查询失败分别验证。控制台预置数据由 metadata_seed_fixture 准备；传输/provider 单元测试不替代真实 HDFS/S3 服务验收。
 
-原始 TPC-DS 本机观测入口 `pg_resident --case tpcds-local` 可用 `CSPARK_TPCDS_AQE=on|off` 显式选择 AQE，默认仍为 off；结果须检查 observation/report.json 的逐查询执行与比较，runner passed 本身不表示全部 SQL 正确。
+原始 TPC-DS 本机观测入口 `pg_resident --case tpcds-local` 可用 `LEMO_TPCDS_AQE=on|off` 显式选择 AQE，默认仍为 off；结果须检查 observation/report.json 的逐查询执行与比较，runner passed 本身不表示全部 SQL 正确。
 
 ## 固定测试基线
 
-首轮 SF10 单轮 cspark 与历史 Spark 的混合来源基线见[项目 README](../../README.md#第一轮测试基线)。它单独保留，不作为标准 nightly 完整轮次记录；原始被测版本及每个引擎的来源不得随最新 main 更新而改写。
+首轮 SF10 单轮 lemo 与历史 Spark 的混合来源基线见[项目 README](../../README.md#第一轮测试基线)。它单独保留，不作为标准 nightly 完整轮次记录；原始被测版本及每个引擎的来源不得随最新 main 更新而改写。

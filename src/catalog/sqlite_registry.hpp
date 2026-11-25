@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <string>
 
-namespace cspark::metadata {
+namespace lemo::metadata {
 // Private registry I/O only. Callers retain transactions and error semantics.
 template <class Errors> struct RegistryDatabase {
     sqlite3 *db = nullptr;
@@ -55,4 +55,4 @@ template <class Errors> struct RegistryDatabase {
         }
     };
 };
-} // namespace cspark::metadata
+} // namespace lemo::metadata

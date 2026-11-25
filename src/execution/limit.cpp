@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/limit.hpp"
-#include "cspark/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include <algorithm>
 #include <algorithm>
-namespace cspark::execution {
+namespace lemo::execution {
 SparkPlan::Ptr BaseLimitExec::copy_with_expressions(Expressions expressions) const {
     if (!expressions.empty()) throw std::invalid_argument("Limit has no expression fields");
     return copy_with_children({child()});
@@ -212,4 +212,4 @@ PlanningRDD::Ptr TakeOrderedAndProjectExec::do_execute() const {
     if(!result)throw std::logic_error("TakeOrdered RDD backend returned null");
     return result;
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

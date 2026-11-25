@@ -1,10 +1,10 @@
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <iostream>
 namespace {
-namespace c = cspark::catalyst; namespace d = duckdb;
+namespace c = lemo::catalyst; namespace d = duckdb;
 using Expr = c::Expression::Ptr;
 void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
 template<class T,class... Args>auto make(Args &&...args){auto access=c::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
@@ -99,5 +99,5 @@ auto run() {
     return mixed;
 }
 }
-int main() { try {cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){return run();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto plan=access.borrow(root);auto result=c::PhysicalAggregation::unapply(plan);check(result && result->aggregate_expressions.size()==3 && !result->aggregate_expressions[0]->is_distinct() && result->aggregate_expressions[1]->is_distinct() && result->aggregate_expressions[2]->filter() && result->child==plan->child(),"Root retains aggregate DISTINCT/filter identity and actual pattern consumer across frames");}); std::cout << "PhysicalAggregation contracts passed\n"; return 0; }
+int main() { try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){return run();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto plan=access.borrow(root);auto result=c::PhysicalAggregation::unapply(plan);check(result && result->aggregate_expressions.size()==3 && !result->aggregate_expressions[0]->is_distinct() && result->aggregate_expressions[1]->is_distinct() && result->aggregate_expressions[2]->filter() && result->child==plan->child(),"Root retains aggregate DISTINCT/filter identity and actual pattern consumer across frames");}); std::cout << "PhysicalAggregation contracts passed\n"; return 0; }
 catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

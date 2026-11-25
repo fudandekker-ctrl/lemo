@@ -1,31 +1,31 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/native_planning/catalyst_type_coercion.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/analysis/datetime_operations.hpp"
-#include "cspark/catalyst/analysis/resolve_functions.hpp"
-#include "cspark/catalyst/analysis/function_resolution.hpp"
-#include "cspark/catalyst/analysis/relation_resolution.hpp"
-#include "cspark/catalyst/analysis/unresolved_function.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/catalog/session_catalog.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/expressions/datetime_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/native_planning/catalyst_type_coercion.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/analysis/datetime_operations.hpp"
+#include "lemo/catalyst/analysis/resolve_functions.hpp"
+#include "lemo/catalyst/analysis/function_resolution.hpp"
+#include "lemo/catalyst/analysis/relation_resolution.hpp"
+#include "lemo/catalyst/analysis/unresolved_function.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/catalog/session_catalog.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <duckdb.hpp>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 using E = Expression::Ptr;
 using P = LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -42,7 +42,7 @@ d::Value oracle(d::Connection &connection, const std::string &sql) {
 }
 class Session final:public SessionCatalog {
     struct GCArgs { BaseGCArgs base; };
-    friend struct cspark::catalyst::NodeFactory<Session>;
+    friend struct lemo::catalyst::NodeFactory<Session>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const FunctionRegistry> registry,
         PlanningBorrow<const FunctionRegistry> builtins) { return {prepare_base(access,registry,builtins)}; }
 public:
@@ -53,7 +53,7 @@ public:
 };
 class Plugin final:public CatalogPlugin {
     struct GCArgs{};
-    friend struct cspark::catalyst::NodeFactory<Plugin>;
+    friend struct lemo::catalyst::NodeFactory<Plugin>;
     static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
     Plugin(PlanningOwnerAccess &access,GCArgs &&)noexcept:CatalogPlugin(access){}
@@ -61,11 +61,11 @@ public:
     std::string name()const override{return "spark_catalog";}
 };
 void declared_function_and_real_lookup() {
-    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto helper = planning_node<ImplicitTypeCoercion>(cspark::native_implicit_type_coercion_bindings(access,owner));
+    d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto helper = planning_node<ImplicitTypeCoercion>(lemo::native_implicit_type_coercion_bindings(access,owner));
     auto rule=planning_node<ImplicitTypeCasts>(helper,true);
-    auto function = cspark::bind_native_scalar_function(connection, "main", "pow", {AnnotatedType(d::LogicalType::DOUBLE), AnnotatedType(d::LogicalType::DOUBLE)});
+    auto function = lemo::bind_native_scalar_function(connection, "main", "pow", {AnnotatedType(d::LogicalType::DOUBLE), AnnotatedType(d::LogicalType::DOUBLE)});
     auto registry = planning_node<SimpleFunctionRegistry>();
     auto session = planning_node<Session>(registry, planning_node<SimpleFunctionRegistry>());
     auto manager = planning_node<CatalogManager>(planning_node<Plugin>(), session);
@@ -93,15 +93,15 @@ void declared_function_and_real_lookup() {
     rejects([&] { rule->apply(project(malformed)); }, "arity");
 }
 void binary_and_null_requirements() {
-    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto helper = planning_node<ImplicitTypeCoercion>(cspark::native_implicit_type_coercion_bindings(access,owner));
+    d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto helper = planning_node<ImplicitTypeCoercion>(lemo::native_implicit_type_coercion_bindings(access,owner));
     auto rule=planning_node<ImplicitTypeCasts>(helper,true);
     auto binary = planning_node<Add>(number(2), lit(d::Value::DOUBLE(0.5)), EvalMode::Ansi);
     auto converted = planning_cast<const BinaryArithmetic>(value(rule->apply(project(binary))));
     check(converted->left()->data_type() == d::LogicalType::DOUBLE && converted->right() == binary->right() && dynamic_cast<const Cast *>((&*converted->left())), "native common type casts only changed operand");
     check(!converted->resolved(), "casts do not manufacture a parent arithmetic binding");
-    auto bound = cspark::bind_native_binary_arithmetic(connection, converted);
+    auto bound = lemo::bind_native_binary_arithmetic(connection, converted);
     check(bound->resolved() && compiler.evaluate_constant(bound) == oracle(connection, "SELECT 2 + 0.5::DOUBLE"), "existing native arithmetic binder consumes coerced operands");
     auto equal = planning_node<EqualTo>(number(2), lit(d::Value::DOUBLE(2)));
     auto comparison = planning_cast<const BinaryComparison>(value(rule->apply(project(equal))));
@@ -116,7 +116,7 @@ void binary_and_null_requirements() {
     auto typed = value(rule->apply(project(date_null)));
     check(typed->resolved() && typed->children()[0]->data_type() == d::LogicalType::DATE && typed->children()[1]->data_type() == d::LogicalType::INTEGER && dynamic_cast<const Literal *>((&*typed->children()[1])), "ExpectsInputTypes creates typed native NULL literals using declared defaults");
     check(compiler.evaluate_constant(typed).IsNull(), "typed NULLs reach native date calculation");
-    auto cast=CastSupport::CastFactory::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &capture,E input,d::LogicalType target)->PlanningBorrow<const Cast>{cspark::CatalystExpressionCompiler compiler(*capture.get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(std::move(input),std::move(target)));});
+    auto cast=CastSupport::CastFactory::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &capture,E input,d::LogicalType target)->PlanningBorrow<const Cast>{lemo::CatalystExpressionCompiler compiler(*capture.get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(std::move(input),std::move(target)));});
     auto combined=planning_node<CombinedTypeCoercionRule>(CombinedTypeCoercionRule::Rules{planning_node<ImplicitTypeCasts>(helper),planning_node<DateTimeOperations>(cast)});
     auto start_string = planning_node<DateSub>(lit(d::Value("2021-01-01")), lit(d::Value(d::LogicalType::SQLNULL)));
     auto combined_result = value(combined->apply(project(start_string)));
@@ -127,9 +127,9 @@ void binary_and_null_requirements() {
     rejects([&] { helper->apply(planning_node<UnaryPositive>(lit(d::Value(d::LogicalType::SQLNULL)))); }, "abstract family");
 }
 void service_errors() {
-    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto function = cspark::bind_native_scalar_function(connection, "main", "abs", {AnnotatedType(d::LogicalType::DOUBLE)});
+    d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto function = lemo::bind_native_scalar_function(connection, "main", "abs", {AnnotatedType(d::LogicalType::DOUBLE)});
     auto node = planning_node<ApplyFunctionExpression>(function, Expression::Children{number(2)});
     auto missing=planning_node<ImplicitTypeCoercion>();
     rejects([&] { missing->apply(node); }, "implicit-cast service");
@@ -143,13 +143,13 @@ void service_errors() {
     auto unsupported = planning_node<DateAdd>(lit(d::Value(d::LogicalType::SQLNULL)), number(1));
     auto bad_default=planning_node<ImplicitTypeCoercion>(ImplicitTypeCoercion::FindTightestCommonType{},ImplicitTypeCoercion::ImplicitCast{},ImplicitTypeCoercion::DefaultConcreteType::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const NativeInputType &)->AnnotatedType{return AnnotatedType(d::LogicalType::VARCHAR);}));
     rejects([&] { bad_default->apply(unsupported); }, "violates");
-    auto native = planning_node<ImplicitTypeCoercion>(cspark::native_implicit_type_coercion_bindings(access,owner));
+    auto native = planning_node<ImplicitTypeCoercion>(lemo::native_implicit_type_coercion_bindings(access,owner));
     auto transform = planning_node<ImplicitTypeCasts>(native)->transform();
     check((*transform(node))->resolved(), "helper ownership outlives temporary rule");
     rejects([&] { (void)RuleIdCollection().get_rule_id(planning_node<ImplicitTypeCasts>(native)->rule_name()); }, "not registered");
 }
 }
 int main() {
-    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{declared_function_and_real_lookup(); binary_and_null_requirements(); service_errors();}); std::cout << "implicit coercion native contracts passed\n"; return 0; }
+    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{declared_function_and_real_lookup(); binary_and_null_requirements(); service_errors();}); std::cout << "implicit coercion native contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/pivot.hpp"
-#include "cspark/catalyst/plans/logical/logical_plan_visitor.hpp"
+#include "lemo/catalyst/plans/logical/pivot.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan_visitor.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 Pivot::GCArgs Pivot::prepare(PlanningOwnerAccess &access, std::optional<NamedList> groups,
         Expression::Ptr column, Expressions values, Expressions aggregates, Ptr child) {
     Children raw_children{std::move(child)};
@@ -138,4 +138,4 @@ Pivot::JsonFields Pivot::json_fields() const {
     return {{"groupByDefined", groups ? "true" : "false"}, {"pivotColumn", pivot_column()->to_json()},
         {"pivotValuesCount", std::to_string(values.size())}, {"aggregatesCount", std::to_string(aggregates.size())}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/execution/spark_plan_rdd_backend.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
-namespace cspark::execution::aggregate {
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
+namespace lemo::execution::aggregate {
 SortAggregateExec::Prepared SortAggregateExec::prepare(PlanningOwnerAccess &access,
         std::optional<Expressions> required, bool streaming, std::optional<int32_t> partitions,
         NamedList groups, AggregateList aggregates, Attributes attributes, int32_t offset,
@@ -129,4 +129,4 @@ PlanningBorrow<const SortAggregateExec> detail::make_sort_aggregate(std::optiona
     return catalyst::NodeFactory<SortAggregateExec>::make(access, std::move(required), streaming, partitions, std::move(groups), std::move(aggregates),
         std::move(attributes), offset, std::move(results), std::move(child), options);
 }
-} // namespace cspark::execution::aggregate
+} // namespace lemo::execution::aggregate

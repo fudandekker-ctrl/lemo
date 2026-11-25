@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/plan_logger.hpp"
+#include "lemo/catalyst/analysis/resolver/plan_logger.hpp"
 #include <sstream>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 std::string side_by_side(const std::string &before, const std::string &after) {
     std::vector<std::string> left, right;
@@ -53,4 +53,4 @@ void PlanLogger::log_expression_tree_resolution_event(const Expression::Ptr &exp
 void PlanLogger::log_expression_tree_resolution(const Expression::Ptr &before, const Expression::Ptr &after) const {
     log(settings().expression_level, [&] { return "=== Unresolved expression tree -> Resolved expression tree ===\n" + side_by_side(before->tree_string(), after->tree_string()); });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

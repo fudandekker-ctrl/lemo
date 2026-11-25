@@ -1,22 +1,22 @@
 #include "../planning_fixture.hpp"
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/optimizer/collapse_project.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/collapse_project.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 namespace {
-namespace c = cspark::catalyst; namespace d = duckdb;
+namespace c = lemo::catalyst; namespace d = duckdb;
 using Expr = c::Expression::Ptr; using Plan = c::LogicalPlan::Ptr; using Names = c::CollapseProject::NamedList;
-template<class T, class... Args> auto make(Args &&...args) { return cspark::test::planning_node<T>(std::forward<Args>(args)...); }
-template<class T, class U> auto cast(const c::PlanningBorrow<U> &value) { return cspark::test::planning_cast<T>(value); }
+template<class T, class... Args> auto make(Args &&...args) { return lemo::test::planning_node<T>(std::forward<Args>(args)...); }
+template<class T, class U> auto cast(const c::PlanningBorrow<U> &value) { return lemo::test::planning_cast<T>(value); }
 void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
 Expr number(int n) { return make<c::Literal>(d::Value::INTEGER(n)); }
 Expr cost(Expr e) { return make<c::Coalesce>(c::Expression::Children{e, number(1)}); }
@@ -24,7 +24,7 @@ class Volatile final : public c::UnaryExpression {
 public:
 private:
     struct GCArgs { PreparedOrigin origin; c::UnaryLike<c::Expression>::PreparedChildren children; std::tuple<> fields; };
-    friend struct cspark::catalyst::NodeFactory<Volatile>;
+    friend struct lemo::catalyst::NodeFactory<Volatile>;
     static GCArgs prepare(c::PlanningOwnerAccess &access, Expr child) {
         auto origin = capture_origin();
         return {std::move(origin), prepare_children(access, {std::move(child)}), {}};
@@ -48,7 +48,7 @@ private:
 };
 class Executor final : public c::RuleExecutor<c::LogicalPlan> {
     struct GCArgs { std::tuple<c::CollapseProjectOptionsStored, bool> fields; };
-    friend struct cspark::catalyst::NodeFactory<Executor>;
+    friend struct lemo::catalyst::NodeFactory<Executor>;
     static GCArgs prepare(c::PlanningOwnerAccess &access, c::CollapseProjectOptions options, bool enabled = true) {
         return {{c::FieldCodec<c::CollapseProjectOptions>::store(access, std::move(options)), enabled}};
     }
@@ -68,38 +68,38 @@ protected:
 private:
     c::PlanningFields<c::CollapseProjectOptionsStored, bool> fields_;
 };
-c::CollapseProjectOptions services(const cspark::NativePlanningConnection &lease, c::LogicalPlan::Attributes attributes) {
+c::CollapseProjectOptions services(const lemo::NativePlanningConnection &lease, c::LogicalPlan::Attributes attributes) {
     auto access = c::CurrentAccess::get();
-    using Captures = std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>, c::LogicalPlan::Attributes>;
+    using Captures = std::tuple<c::QualifiedNative<lemo::NativePlanningConnection>, c::LogicalPlan::Attributes>;
     const Captures captures{c::qualify_native(lease), std::move(attributes)};
     c::CollapseProjectOptions options;
     options.constant_evaluator = decltype(options.constant_evaluator)::make(access, captures,
         [](c::PlanningOwnerAccess &, const Captures &values, const Expr &e) {
-            return cspark::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).evaluate_for_folding(e);
+            return lemo::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).evaluate_for_folding(e);
         });
     options.equality = decltype(options.equality)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &values, const Expr &l, const Expr &r) {
-            return access.cast<const c::EqualTo>(cspark::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).bind_comparison(make<c::EqualTo>(l, r)));
+            return access.cast<const c::EqualTo>(lemo::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).bind_comparison(make<c::EqualTo>(l, r)));
         });
     options.null_safe_equality = decltype(options.null_safe_equality)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &values, const Expr &l, const Expr &r) {
-            return access.cast<const c::EqualNullSafe>(cspark::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).bind_comparison(make<c::EqualNullSafe>(l, r)));
+            return access.cast<const c::EqualNullSafe>(lemo::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).bind_comparison(make<c::EqualNullSafe>(l, r)));
         });
     options.map_keys = decltype(options.map_keys)::make(access, captures,
         [](c::PlanningOwnerAccess &, const Captures &values, const c::CreateMap &map, const Expr &key) {
-            return cspark::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).map_lookup_rewrite_keys_safe(map, key);
+            return lemo::CatalystExpressionCompiler(*std::get<0>(values).get().get(), c::AttributeSeq(std::get<1>(values))).map_lookup_rewrite_keys_safe(map, key);
         });
     return options;
 }
 
 c::PlanningBorrow<const c::Project> project(Names names, Plan child, c::AliasProjectionOptions options = {}) { return make<c::Project>(std::move(names), child, options); }
 auto run(d::DuckDB &database) {
-    auto lease = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    auto lease = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
     auto &connection = *lease.get();
     auto a = make<c::AttributeReference>("a", d::LogicalType::INTEGER);
     auto b = make<c::AttributeReference>("b", d::LogicalType::INTEGER);
     auto source = make<c::LocalRelation>(c::LogicalPlan::Attributes{a, b});
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({a, b}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({a, b}));
     auto options = services(lease, {a, b}); auto executor = make<Executor>(options); auto rule = make<c::CollapseProject>(options);
     auto alias = make<c::Alias>(cost(a), "x"); auto x = alias->to_attribute();
     auto lower = project({alias, b}, source, c::AliasProjectionOptions{7, true});
@@ -169,7 +169,7 @@ auto run(d::DuckDB &database) {
     input.data[0].SetValue(0, d::Value::INTEGER(10)); input.data[0].SetValue(1, d::Value(d::LogicalType::INTEGER)); input.data[0].SetValue(2, d::Value::INTEGER(30));
     for (d::idx_t i = 0; i < 3; ++i) input.data[1].SetValue(i, d::Value::INTEGER(static_cast<int>(i)));
     auto evaluate = [&](const c::Project &p, const c::LogicalPlan::Attributes &attrs, d::DataChunk &rows) {
-        cspark::CatalystExpressionCompiler local(connection, c::AttributeSeq(attrs));
+        lemo::CatalystExpressionCompiler local(connection, c::AttributeSeq(attrs));
         d::vector<d::unique_ptr<d::Expression>> native; d::vector<d::LogicalType> types;
         for (const auto &e : p.project_list()) { native.push_back(local.compile(e)); types.push_back(e->data_type()); }
         auto output_chunk = d::make_uniq<d::DataChunk>(); output_chunk->Initialize(d::Allocator::DefaultAllocator(), types);
@@ -186,7 +186,7 @@ auto run(d::DuckDB &database) {
 int main() {
     try {
         d::DuckDB database(nullptr);
-        cspark::execution::PlanningHeapHost host;
+        lemo::execution::PlanningHeapHost host;
         auto root = host.export_root([&](c::PlanningOwnerAccess &) { auto executor = run(database); return executor; });
         host.collect();
         host.invoke([&](c::PlanningOwnerAccess &access) {

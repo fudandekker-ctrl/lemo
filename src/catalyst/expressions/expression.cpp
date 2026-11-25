@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/expression.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/expressions/expression.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
 #include <cctype>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 Expression::Expression(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept
     : TreeNode<Expression>(access, std::move(origin)),
       graph_cache_(std::tuple<std::unique_ptr<AttributeSetStored>, std::optional<cppgc::Member<const Expression>>>{}) {
@@ -104,4 +104,4 @@ std::string Expression::sql() const {
     for (size_t i = 0; i < children().size(); ++i) { if (i) result += ", "; result += children()[i]->sql(); }
     return result + ")";
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

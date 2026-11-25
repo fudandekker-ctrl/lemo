@@ -1,20 +1,20 @@
 #include "context_fixture.hpp"
-#include "cspark/rdd/rdd.hpp"
-#include "cspark/rdd/shuffle_dependency.hpp"
+#include "lemo/rdd/rdd.hpp"
+#include "lemo/rdd/shuffle_dependency.hpp"
 #include <iostream>
 #include <thread>
 #include <atomic>
 #include <condition_variable>
 #include <functional>
 namespace {
-namespace r=cspark::rdd;
+namespace r=lemo::rdd;
 using Level=r::DeterministicLevel;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void fails(F action,const std::string &text) {
     try { action(); } catch (const std::exception &e) { if (std::string(e.what()).find(text)!=std::string::npos) return;throw; }
     throw std::runtime_error("expected metadata failure");
 }
-class Context final : public cspark::test::RDDProvenanceContext {
+class Context final : public lemo::test::RDDProvenanceContext {
 public:
     int32_t new_rdd_id() override { return next.fetch_add(1); }
 private:
@@ -23,7 +23,7 @@ private:
 class Node : public r::RDD<int> {
 public:
     Node(std::shared_ptr<Context> context,Dependencies deps={}) : RDD(std::move(context),std::move(deps)) {}
-    IteratorPtr compute(const r::Partition &,cspark::TaskContext &) const override { throw std::logic_error("metadata-only fixture cannot compute values"); }
+    IteratorPtr compute(const r::Partition &,lemo::TaskContext &) const override { throw std::logic_error("metadata-only fixture cannot compute values"); }
     r::Partitioner::Ptr partitioning;
     r::Partitioner::Ptr partitioner() const override { ++partitioner_reads;if (fail_partitioner) throw std::runtime_error("partitioner failure");return partitioning; }
     mutable int partitioner_reads=0;
@@ -48,7 +48,7 @@ protected:
 class Recovery final : public r::CheckpointRDD<int> {
 public:
     explicit Recovery(std::shared_ptr<Context> context) : CheckpointRDD(std::move(context)) {}
-    IteratorPtr compute(const r::Partition &,cspark::TaskContext &) const override { throw std::logic_error("metadata checkpoint fixture has no data backend"); }
+    IteratorPtr compute(const r::Partition &,lemo::TaskContext &) const override { throw std::logic_error("metadata checkpoint fixture has no data backend"); }
 protected:
     Partitions get_partitions() const override { return {}; }
 };
@@ -94,9 +94,9 @@ public:
     bool shuffle_merge_finalized() const override { return true; }
     const MergerLocations &get_merger_locs() const override { return locations; }
     void set_merger_locs(MergerLocations value) override { locations=std::move(value); }
-    std::shared_ptr<cspark::shuffle::ShuffleHandle> shuffle_handle() const override { throw std::logic_error("no registered shuffle in metadata fixture"); }
-    std::shared_ptr<cspark::serializer::Serializer> serializer() const override { throw std::logic_error("no IO"); }
-    std::shared_ptr<cspark::shuffle::ShuffleWriteProcessor> shuffle_writer_processor() const override { throw std::logic_error("no IO"); }
+    std::shared_ptr<lemo::shuffle::ShuffleHandle> shuffle_handle() const override { throw std::logic_error("no registered shuffle in metadata fixture"); }
+    std::shared_ptr<lemo::serializer::Serializer> serializer() const override { throw std::logic_error("no IO"); }
+    std::shared_ptr<lemo::shuffle::ShuffleWriteProcessor> shuffle_writer_processor() const override { throw std::logic_error("no IO"); }
 };
 std::shared_ptr<Node> forced(const std::shared_ptr<Context> &context,Level level) {
     auto node=std::make_shared<Node>(context);node->forced=true;node->forced_level=level;return node;

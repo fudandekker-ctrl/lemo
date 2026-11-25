@@ -1,3 +1,4 @@
+#include "lemo/common/wire_namespace.hpp"
 // Exercise the production submit client through real gRPC. First replies are
 // lost deliberately; the fixed Task envelope, not mutable fixture state, is oracle.
 struct MoveSubmitPeer final:wire::Worker::Service {

@@ -1,12 +1,12 @@
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
 #include <iostream>
 #include "managed_physical_fixture.hpp"
 namespace {
-namespace c = cspark::catalyst; namespace e = cspark::execution; namespace agg = e::aggregate; namespace d = duckdb;
-using cspark::test::physical::make;
-using cspark::test::physical::cast;
+namespace c = lemo::catalyst; namespace e = lemo::execution; namespace agg = e::aggregate; namespace d = duckdb;
+using lemo::test::physical::make;
+using lemo::test::physical::cast;
 using Expr = c::Expression::Ptr; using Attrs = e::SparkPlan::Attributes; using Named = e::PlanningBorrow<const c::NamedExpression>;
 using Names = std::vector<Named>; using AExprs = std::vector<e::PlanningBorrow<const c::AggregateExpression>>;
 void check(bool v, const char *m) { if (!v) throw std::runtime_error(m); }
@@ -217,5 +217,5 @@ void run() {
     rejects([&] { local->execute(); }, "SparkPlan native RDD backend unavailable");
 }
 }
-int main() { try { cspark::test::physical::owner_run(run); std::cout << "Aggregate planning contracts passed\n"; return 0; }
+int main() { try { lemo::test::physical::owner_run(run); std::cout << "Aggregate planning contracts passed\n"; return 0; }
 catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

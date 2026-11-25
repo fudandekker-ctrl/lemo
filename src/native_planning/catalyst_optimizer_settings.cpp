@@ -15,26 +15,26 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/native_planning/catalyst_optimizer_settings.hpp"
-#include "cspark/native_planning/catalyst_optimizer_read.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_least.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/native_planning/catalyst_set_operations.hpp"
-#include "cspark/native_planning/catalyst_map.hpp"
-#include "cspark/native_planning/catalyst_current_time.hpp"
-#include "cspark/native_planning/catalyst_special_datetime.hpp"
-#include "cspark/native_planning/catalyst_as_of_join.hpp"
-#include "cspark/native_planning/catalyst_inline_table.hpp"
-#include "cspark/native_planning/catalyst_collation.hpp"
-#include "cspark/native_planning/catalyst_value_window.hpp"
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
-#include "cspark/configuration/config_helpers.hpp"
+#include "lemo/native_planning/catalyst_optimizer_settings.hpp"
+#include "lemo/native_planning/catalyst_optimizer_read.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_least.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/native_planning/catalyst_set_operations.hpp"
+#include "lemo/native_planning/catalyst_map.hpp"
+#include "lemo/native_planning/catalyst_current_time.hpp"
+#include "lemo/native_planning/catalyst_special_datetime.hpp"
+#include "lemo/native_planning/catalyst_as_of_join.hpp"
+#include "lemo/native_planning/catalyst_inline_table.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
+#include "lemo/native_planning/catalyst_value_window.hpp"
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/configuration/config_helpers.hpp"
 #include <set>
 #include <cmath>
-namespace cspark {
+namespace lemo {
 namespace c = catalyst;
 namespace {
 void check_native_optimizer_exclusions(const sql::internal::SQLConf &query_conf) {
@@ -198,4 +198,4 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     });
     return result;
 }
-} // namespace cspark
+} // namespace lemo

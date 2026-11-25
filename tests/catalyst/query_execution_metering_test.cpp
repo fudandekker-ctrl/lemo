@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -43,7 +43,7 @@ protected:
 class Value final : public LeafLike<Node> {
 private:
     using Base = LeafLike<Node>;
-    friend struct cspark::catalyst::NodeFactory<Value>;
+    friend struct lemo::catalyst::NodeFactory<Value>;
     using GCArgs = std::tuple<PreparedOrigin, Base::PreparedChildren, int>;
     static GCArgs prepare(PlanningOwnerAccess &access, int value) {
         return {capture_origin(), Base::prepare_children(access, {}), value};
@@ -60,7 +60,7 @@ protected:
     size_t parameter_hash() const override { return std::hash<int>{}(value_); }
     Ptr copy_with_children(Children children) const override {
         if (!children.empty()) throw std::invalid_argument("metering Value is a leaf");
-        auto access = cspark::execution::CurrentAccess::get();
+        auto access = lemo::execution::CurrentAccess::get();
         return NodeFactory<Value>::make(access, value_);
     }
 private:
@@ -69,18 +69,18 @@ private:
 constexpr const char *failed_rule = "metering-validation-failure";
 class InvalidRewrite final : public Rule<Node> {
 private:
-    friend struct cspark::catalyst::NodeFactory<InvalidRewrite>;
+    friend struct lemo::catalyst::NodeFactory<InvalidRewrite>;
     using GCArgs = std::tuple<std::string>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {failed_rule}; }
 public:
     InvalidRewrite(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Rule(access, std::move(std::get<0>(args))) {}
     Ptr apply(const Ptr &) const override {
-        auto access = cspark::execution::CurrentAccess::get(); return NodeFactory<Value>::make(access, 0);
+        auto access = lemo::execution::CurrentAccess::get(); return NodeFactory<Value>::make(access, 0);
     }
 };
 class RejectingExecutor final : public RuleExecutor<Node> {
 private:
-    friend struct cspark::catalyst::NodeFactory<RejectingExecutor>;
+    friend struct lemo::catalyst::NodeFactory<RejectingExecutor>;
     using GCArgs = std::tuple<cppgc::Member<const InvalidRewrite>>;
     static GCArgs prepare(PlanningOwnerAccess &access) { return {access.member(NodeFactory<InvalidRewrite>::make(access))}; }
 public:
@@ -89,7 +89,7 @@ public:
 protected:
     std::string name() const override { return "MeteringValidation"; }
     std::vector<Batch> batches() const override {
-        auto access = cspark::execution::CurrentAccess::get();
+        auto access = lemo::execution::CurrentAccess::get();
         return {{"validation", fixed_point(1), {access.local(rewrite_)}}};
     }
     RuleExecutorSettings settings() const override {
@@ -107,7 +107,7 @@ void failed_validation_visibility() {
     // Spark RuleExecutor.scala:245-275 records effective metrics before validation,
     // then total time/runs only after validation succeeds. Exercise that real path.
     try {
-        cspark::execution::PlanningHeapHost host;
+        lemo::execution::PlanningHeapHost host;
         host.invoke([](PlanningOwnerAccess &access) {
             auto executor = NodeFactory<RejectingExecutor>::make(access);
             executor->execute(NodeFactory<Value>::make(access, 1));

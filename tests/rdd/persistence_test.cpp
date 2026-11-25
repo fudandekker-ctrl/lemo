@@ -1,10 +1,10 @@
 #include "context_fixture.hpp"
-#include "cspark/rdd/rdd.hpp"
+#include "lemo/rdd/rdd.hpp"
 #include <iostream>
 #include <map>
 namespace {
-namespace r=cspark::rdd;
-using Level=cspark::storage::StorageLevel;
+namespace r=lemo::rdd;
+using Level=lemo::storage::StorageLevel;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action,const std::string &message) {
     try { action(); } catch (const std::exception &error) {
@@ -13,17 +13,17 @@ template<class F> void rejects(F action,const std::string &message) {
     }
     throw std::runtime_error("expected persistence refusal");
 }
-class Task final : public cspark::TaskContextImpl {
+class Task final : public lemo::TaskContextImpl {
 public:
     Task() : TaskContextImpl(1,0,0,7,0,1,{},std::make_shared<LocalProperties>(),{},{},1) {}
-    std::vector<std::shared_ptr<cspark::metrics::source::Source>> get_metrics_sources(const std::string &) const override { throw std::logic_error("not used"); }
-    void register_accumulator(std::shared_ptr<cspark::util::AccumulatorV2Node>) override { throw std::logic_error("not used"); }
+    std::vector<std::shared_ptr<lemo::metrics::source::Source>> get_metrics_sources(const std::string &) const override { throw std::logic_error("not used"); }
+    void register_accumulator(std::shared_ptr<lemo::util::AccumulatorV2Node>) override { throw std::logic_error("not used"); }
 };
 class Split final : public r::Partition { public: int32_t index() const override { return 0; } };
 class Data final : public r::RDD<int> {
 public:
-    explicit Data(std::shared_ptr<cspark::SparkContext> context) : RDD(std::move(context),{}) {}
-    IteratorPtr compute(const r::Partition &,cspark::TaskContext &) const override {
+    explicit Data(std::shared_ptr<lemo::SparkContext> context) : RDD(std::move(context),{}) {}
+    IteratorPtr compute(const r::Partition &,lemo::TaskContext &) const override {
         ++computes;throw std::runtime_error("original compute marker");
     }
     mutable int computes=0;
@@ -31,7 +31,7 @@ protected:
     Partitions get_partitions() const override { return {std::make_shared<Split>()}; }
 };
 using Events=std::shared_ptr<std::vector<std::string>>;
-class Cleaner final : public cspark::ContextCleaner {
+class Cleaner final : public lemo::ContextCleaner {
 public:
     explicit Cleaner(Events events) : events(std::move(events)) {}
     Events events;
@@ -44,7 +44,7 @@ public:
     }
     void register_shuffle_for_cleanup(const std::shared_ptr<const r::ShuffleDependencyNode> &) override { throw std::logic_error("not used"); }
 };
-class Context final : public cspark::test::RDDProvenanceContext {
+class Context final : public lemo::test::RDDProvenanceContext {
 public:
     Context() : cleanup(std::make_shared<Cleaner>(events)) {}
     Events events=std::make_shared<std::vector<std::string>>();
@@ -53,7 +53,7 @@ public:
     bool fail_cleaner=false,fail_persist=false,fail_remove=false,blocking=false;
     int32_t next=0;
     int32_t new_rdd_id() override { return next++; }
-    std::shared_ptr<cspark::ContextCleaner> cleaner() const override {
+    std::shared_ptr<lemo::ContextCleaner> cleaner() const override {
         events->push_back("cleaner lookup");if (fail_cleaner) throw std::runtime_error("cleaner lookup failure");return cleanup;
     }
     void persist_rdd(const std::shared_ptr<r::RDDNode> &rdd) override {
@@ -106,10 +106,10 @@ void parameter_boundaries() {
     check(rdd->get_storage_level()==Level::none() && *context->events==std::vector<std::string>({"cleaner lookup","persist registration","cleaner lookup","persist registration"}),"source NONE is assignable and subsequent NONE persist registers again");
     context->events->clear();auto invalid=Level::from_flags(0,0);rdd->persist(invalid);
     check(rdd->get_storage_level()==invalid && !invalid->is_valid(),"metadata registration does not invent a StorageLevel validity guard absent from source persist");
-    class Unbound final : public cspark::test::RDDProvenanceContext {
+    class Unbound final : public lemo::test::RDDProvenanceContext {
     public:
         int32_t new_rdd_id() override { return 0; }
-        std::shared_ptr<cspark::ContextCleaner> cleaner() const override { return {}; }
+        std::shared_ptr<lemo::ContextCleaner> cleaner() const override { return {}; }
     };
     auto unbound=std::make_shared<Data>(std::make_shared<Unbound>());
     rejects([&] { unbound->persist(); },"registration is not connected");

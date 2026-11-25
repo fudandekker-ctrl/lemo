@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/expand_exec.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
-namespace cspark::execution {
+#include "lemo/execution/expand_exec.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
+namespace lemo::execution {
 ExpandExec::Prepared ExpandExec::prepare(PlanningOwnerAccess &access,
         Projections projections, Attributes output, Ptr child) {
     StoredProjections stored_projections;
@@ -76,4 +76,4 @@ std::string ExpandExec::arg_string(size_t fields) const {
         for(size_t j=0;j<std::min(fields,projections()[i].size());++j){if(j)result+=", ";result+=projections()[i][j]->simple_string(fields);}result+=']';}return result;
 }
 PlanningRDD::Ptr ExpandExec::do_execute() const {throw std::logic_error("Expand requires the complete DuckDB Task backend");}
-} // namespace cspark::execution
+} // namespace lemo::execution

@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/trees/origin.hpp"
-#include "cspark/catalyst/trees/query_context.hpp"
+#include "lemo/catalyst/trees/origin.hpp"
+#include "lemo/catalyst/trees/query_context.hpp"
 #include <algorithm>
 #include <sstream>
 #include <stdexcept>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 thread_local Origin current_origin;
 std::u16string number(int64_t value) {
@@ -114,4 +114,4 @@ std::u16string Origin::sql_summary() const {
     }
     return output;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

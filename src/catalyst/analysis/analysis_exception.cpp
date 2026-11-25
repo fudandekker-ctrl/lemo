@@ -1,8 +1,8 @@
 // Foundation analysis error adapters belong to the expressions owner. They
 // depend only on the common failure record, never on extended LP annotation.
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <typeinfo>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 Origin restore_origin(const PlanningFailureOriginValue &value) {
     Origin origin;
@@ -53,4 +53,4 @@ AnalysisException::AnalysisException(PlanningFailureHandle handle)
       failure_(std::move(handle)) {}
 CatalystInternalError::CatalystInternalError(PlanningFailureHandle handle)
     : std::logic_error(handle.simple_message()), origin(restore_origin(require_value(handle).origin())), failure_(std::move(handle)) {}
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

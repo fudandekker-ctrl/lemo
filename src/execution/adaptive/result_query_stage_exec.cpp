@@ -1,5 +1,5 @@
-#include "cspark/execution/adaptive/result_query_stage_exec.hpp"
-namespace cspark::execution::adaptive {
+#include "lemo/execution/adaptive/result_query_stage_exec.hpp"
+namespace lemo::execution::adaptive {
 ResultQueryStageExec::GCArgs ResultQueryStageExec::prepare(PlanningOwnerAccess &access,
         int32_t id, Ptr plan, Handler handler) {
     if (!handler) throw std::invalid_argument("ResultQueryStage requires its actual resultHandler");
@@ -61,4 +61,4 @@ void ResultQueryStageSubmission::publish() const {
         }
     });
 }
-} // namespace cspark::execution::adaptive
+} // namespace lemo::execution::adaptive

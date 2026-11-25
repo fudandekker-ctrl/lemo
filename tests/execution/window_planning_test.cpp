@@ -1,14 +1,14 @@
-#include "cspark/execution/window/window_exec.hpp"
-#include "cspark/execution/window/window_group_limit_exec.hpp"
-#include "cspark/execution/remove_redundant_window_group_limits.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
+#include "lemo/execution/window/window_exec.hpp"
+#include "lemo/execution/window/window_group_limit_exec.hpp"
+#include "lemo/execution/remove_redundant_window_group_limits.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
 #include <iostream>
 #include "managed_physical_fixture.hpp"
 // Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
@@ -16,11 +16,11 @@
 // PhysicalWindow and RemoveRedundantWindowGroupLimitsSuite. Planning only;
 // property leaves and rank fixture never evaluate data or implement SQL rank.
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 namespace w = e::window;
-using cspark::test::physical::make;
-using cspark::test::physical::cast;
+using lemo::test::physical::make;
+using lemo::test::physical::cast;
 using PP = e::SparkPlan::Ptr;
 using LP = c::LogicalPlan::Ptr;
 using Attributes = e::SparkPlan::Attributes;
@@ -212,6 +212,6 @@ void physical_requirements() {
 }
 } // namespace
 int main() {
-    try { cspark::test::physical::owner_run([] { logical_and_planner(); physical_requirements(); }); std::cout << "Window planning contracts passed\n"; return 0; }
+    try { lemo::test::physical::owner_run([] { logical_and_planner(); physical_requirements(); }); std::cout << "Window planning contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

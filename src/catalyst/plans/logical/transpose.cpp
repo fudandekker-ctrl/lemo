@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/transpose.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/transpose.hpp"
+namespace lemo::catalyst {
 Transpose::GCArgs Transpose::prepare(PlanningOwnerAccess &access, Attributes output, Data data) {
     auto origin = capture_origin();
     auto children = LeafLike<LogicalPlan>::prepare_children(access, {});
@@ -68,4 +68,4 @@ std::string Transpose::arg_string(size_t max_fields) const {
     if (attributes.size() > max_fields) result += "...";
     return result + "], nativeRows=" + std::to_string(data() ? data()->row_count() : 0);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,17 +15,17 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/stats_estimation/join_estimation.hpp"
-#include "cspark/catalyst/plans/logical/stats_estimation/value_interval.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/join_estimation.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/value_interval.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <unordered_map>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Entries = AttributeMap<ColumnStat>::Entries;
 using Key = PlanningBorrow<const AttributeReference>;
@@ -207,4 +207,4 @@ private:
 std::optional<Statistics> JoinEstimation::estimate(const Join &join, const StatisticsOptions &options) {
     return Estimator(join, options).estimate();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

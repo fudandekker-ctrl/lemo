@@ -1,13 +1,13 @@
-#include "cspark/execution/joins/shuffled_join.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/execution/joins/shuffled_join.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
-namespace j = cspark::execution::joins;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
+namespace j = lemo::execution::joins;
 using Exprs = e::SparkPlan::Expressions;
 using Attrs = e::SparkPlan::Attributes;
 void check(bool v, const char *s) { if (!v) throw std::runtime_error(s); }
@@ -27,7 +27,7 @@ c::AttributePtr nested_attribute() {
 class Input final : public e::LeafExecNode {
     using StoredAttrs = std::vector<cppgc::Member<const c::Attribute>>;
     struct GCArgs { GCBase base; std::tuple<StoredAttrs, cppgc::Member<const c::Partitioning>> fields; };
-    friend struct cspark::catalyst::NodeFactory<Input>;
+    friend struct lemo::catalyst::NodeFactory<Input>;
     static GCArgs prepare(e::PlanningOwnerAccess &access, Attrs attrs, c::PartitioningPtr partitioning) {
         auto stored = c::FieldCodec<Attrs>::store(access, attrs);
         return {prepare_base(access), {std::move(stored), access.member(partitioning)}};
@@ -62,7 +62,7 @@ class JoinProbe final : public j::ShuffledJoin {
     using StoredCondition = std::optional<cppgc::Member<const c::Expression>>;
     using Stored = std::tuple<StoredExprs, StoredExprs, cppgc::Member<const c::JoinType>, bool, StoredCondition>;
     struct GCArgs { GCBase base; Stored fields; };
-    friend struct cspark::catalyst::NodeFactory<JoinProbe>;
+    friend struct lemo::catalyst::NodeFactory<JoinProbe>;
     static GCArgs prepare(e::PlanningOwnerAccess &access, Exprs left_keys, Exprs right_keys,
             c::JoinType::Ptr type, Ptr left, Ptr right, bool skew = false, bool all = false,
             std::optional<c::Expression::Ptr> condition = {}) {

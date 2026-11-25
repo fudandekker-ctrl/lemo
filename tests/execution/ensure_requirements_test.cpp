@@ -1,18 +1,18 @@
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/execution/exchange/broadcast_exchange_exec.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/catalyst/plans/logical/logical_plan.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include <iostream>
 #include "managed_physical_fixture.hpp"
 
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 namespace x = e::exchange;
-using cspark::test::physical::make;
-using cspark::test::physical::cast;
-using Identity = cspark::test::physical::Identity;
+using lemo::test::physical::make;
+using lemo::test::physical::cast;
+using Identity = lemo::test::physical::Identity;
 using Keys = c::Expression::Children;
 using Dist = x::EnsureRequirements::DistributionPtr;
 using Orders = c::SortOrder::Ordering;
@@ -241,4 +241,4 @@ void broadcast() {
     rejects([&] { make<x::BroadcastExchangeExec>(nullptr,input); });
 }
 }
-int main() { try { cspark::test::physical::owner_run([] { ordinary_and_root(); co_partition_matrix(); single_and_repartition(); broadcast(); }); std::cout << "EnsureRequirements ordinary planning contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+int main() { try { lemo::test::physical::owner_run([] { ordinary_and_root(); co_partition_matrix(); single_and_repartition(); broadcast(); }); std::cout << "EnsureRequirements ordinary planning contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

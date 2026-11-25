@@ -15,17 +15,17 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/grouping.hpp"
-#include "cspark/catalyst/expressions/virtual_column.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/expressions/grouping.hpp"
+#include "lemo/catalyst/expressions/virtual_column.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 #include <limits>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -53,7 +53,7 @@ void symbols_and_rejection() {
     check(changed->legacy_integer_grouping_id() && changed->children()[0]==b && !gid->fast_equals(*integer_gid) &&
         gid->clone()->fast_equals(*gid) && gid->clone()->hash_code()==gid->hash_code(), "grouping_id type config and arguments survive copy/hash");
     duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq(LogicalPlan::Attributes{a}));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq(LogicalPlan::Attributes{a}));
     for (const Expression::Ptr &e : Expression::Children{grouping,gid,make<Cube>(BaseGroupingSets::Groups{{a}})})
         rejects<std::invalid_argument>([&] { compiler.compile(e); });
     check(!make<Cube>(BaseGroupingSets::Groups{{a}})->resolved(), "collection placeholder remains unresolved while function markers await replacement");
@@ -133,7 +133,7 @@ void widths() {
 }
 } // namespace
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ symbols_and_rejection(); masks_and_identity(); duplicates(); widths(); }); }
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ symbols_and_rejection(); masks_and_identity(); duplicates(); widths(); }); }
     catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
     return 0;
 }

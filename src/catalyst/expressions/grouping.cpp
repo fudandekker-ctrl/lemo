@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/grouping.hpp"
-#include "cspark/catalyst/expressions/virtual_column.hpp"
+#include "lemo/catalyst/expressions/grouping.hpp"
+#include "lemo/catalyst/expressions/virtual_column.hpp"
 #include <limits>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Children = Expression::Children;
 using Groups = BaseGroupingSets::Groups;
@@ -224,4 +224,4 @@ std::optional<GroupingAnalytics::Result> GroupingAnalytics::unapply(const Expres
     }
     return Result{std::move(selected), BaseGroupingSets::distinct_group_by_exprs(groups)};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

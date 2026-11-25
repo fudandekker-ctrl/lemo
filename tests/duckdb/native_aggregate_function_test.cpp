@@ -1,15 +1,15 @@
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
-#include "cspark/execution/spark_strategies.hpp"
-#include "cspark/execution/spark_planner_backend.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/optimizer/rewrite_distinct_aggregates.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/execution/spark_planner_backend.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/optimizer/rewrite_distinct_aggregates.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
@@ -25,11 +25,11 @@
 #include <iostream>
 #include "../planning_fixture.hpp"
 namespace {
-namespace c = cspark::catalyst; namespace d = duckdb;
-using Expr = c::Expression::Ptr; using Fn = cspark::execution::PlanningBorrow<const c::NativeAggregateFunction>;
-using Access = cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c = lemo::catalyst; namespace d = duckdb;
+using Expr = c::Expression::Ptr; using Fn = lemo::execution::PlanningBorrow<const c::NativeAggregateFunction>;
+using Access = lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool v,const char *m) { if(!v) throw std::runtime_error(m); }
 template<class F> void rejects(F f,const char *text) {
     try { f(); } catch(const std::exception &e) { if(std::string(e.what()).find(text)!=std::string::npos) return; throw; }
@@ -49,7 +49,7 @@ d::Value execute(d::Connection &con,const Fn &function,const std::string &input_
         child=std::move(planner.plan);
     });
     const auto bindings=child->GetColumnBindings();
-    auto expression=cspark::restore_native_aggregate_function(con,*function,export_state || merge);
+    auto expression=lemo::restore_native_aggregate_function(con,*function,export_state || merge);
     d::unique_ptr<d::Expression> aggregate=std::move(expression);
     const size_t argument_offset=merge ? 1U : 0U;
     d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(aggregate,[&](auto &ref,auto &node) {
@@ -66,7 +66,7 @@ d::Value execute(d::Connection &con,const Fn &function,const std::string &input_
         d::vector<d::unique_ptr<d::Expression>> arguments;
         arguments.push_back(d::make_uniq<d::BoundColumnRefExpression>(function->definition()->state_type(),state_binding));
         d::vector<d::unique_ptr<d::Expression>> combines;
-        combines.push_back(cspark::bind_native_aggregate(con,"main","combine_aggr",std::move(arguments)));
+        combines.push_back(lemo::bind_native_aggregate(con,"main","combine_aggr",std::move(arguments)));
         auto combined=d::make_uniq<d::LogicalAggregate>(d::TableIndex(110),d::TableIndex(111),std::move(combines));
         combined->children.push_back(std::move(root)); root=std::move(combined);
     }
@@ -74,7 +74,7 @@ d::Value execute(d::Connection &con,const Fn &function,const std::string &input_
         d::vector<d::unique_ptr<d::Expression>> arguments;
         arguments.push_back(d::make_uniq<d::BoundColumnRefExpression>(function->definition()->state_type(),root->GetColumnBindings()[0]));
         d::vector<d::unique_ptr<d::Expression>> results;
-        results.push_back(cspark::bind_native_scalar(con,"main","finalize",std::move(arguments)));
+        results.push_back(lemo::bind_native_scalar(con,"main","finalize",std::move(arguments)));
         auto projection=d::make_uniq<d::LogicalProjection>(d::TableIndex(120),std::move(results));
         projection->children.push_back(std::move(root)); root=std::move(projection);
     }
@@ -85,13 +85,13 @@ d::Value execute(d::Connection &con,const Fn &function,const std::string &input_
 }
 // Fixture lowering of a complete grouped LP through real production scalar /
 // aggregate definitions. It is not the production Task or distributed backend.
-auto execute_grouped(d::Connection &con,cspark::execution::PlanningBorrow<const c::Aggregate> plan,const std::string &input_sql) {
+auto execute_grouped(d::Connection &con,lemo::execution::PlanningBorrow<const c::Aggregate> plan,const std::string &input_sql) {
     const auto extracted=c::PhysicalAggregation::unapply(plan);
     d::unique_ptr<d::LogicalOperator> input;
     auto statements=con.ExtractStatements(input_sql);
     con.context->RunFunctionInTransaction([&]{ d::Planner planner(*con.context); planner.CreatePlan(std::move(statements.at(0))); input=std::move(planner.plan); });
     const auto bindings=input->GetColumnBindings();
-    cspark::CatalystExpressionCompiler compiler(con,c::AttributeSeq(plan->child()->output()));
+    lemo::CatalystExpressionCompiler compiler(con,c::AttributeSeq(plan->child()->output()));
     const auto columns=[&](d::unique_ptr<d::Expression> expression,const auto &layout) {
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(expression,[&](auto &ref,auto &node){
             node=d::make_uniq<d::BoundColumnRefExpression>(ref.GetReturnType(),layout.at(ref.Index()));
@@ -103,7 +103,7 @@ auto execute_grouped(d::Connection &con,cspark::execution::PlanningBorrow<const 
     for(const auto &aggregate:extracted->aggregate_expressions) {
         auto function=planning_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
         check(bool(function),"group fixture requires real native aggregate definitions");
-        d::unique_ptr<d::Expression> call=cspark::restore_native_aggregate_function(con,*function);
+        d::unique_ptr<d::Expression> call=lemo::restore_native_aggregate_function(con,*function);
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(call,[&](auto &ref,auto &node){
             node=compiler.compile(function->children()[ref.Index()]);
         });
@@ -113,7 +113,7 @@ auto execute_grouped(d::Connection &con,cspark::execution::PlanningBorrow<const 
     auto grouped=d::make_uniq<d::LogicalAggregate>(d::TableIndex(210),d::TableIndex(211),std::move(calls));
     for(const auto &group:extracted->grouping_expressions) grouped->groups.push_back(columns(compiler.compile(group),bindings));
     grouped->children.push_back(std::move(input)); const auto result_bindings=grouped->GetColumnBindings();
-    cspark::CatalystExpressionCompiler results(con,c::AttributeSeq(output_attributes));
+    lemo::CatalystExpressionCompiler results(con,c::AttributeSeq(output_attributes));
     d::vector<d::unique_ptr<d::Expression>> projections;
     for(const auto &output:extracted->result_expressions) projections.push_back(columns(results.compile(output),result_bindings));
     auto root=d::make_uniq<d::LogicalProjection>(d::TableIndex(212),std::move(projections)); root->children.push_back(std::move(grouped));
@@ -128,12 +128,12 @@ void equal(const d::Value &a,const d::Value &b,const char *text) {
 class LookalikeCount final : public c::NativeAggregateDefinition {
     using Fields = c::PlanningFields<cppgc::Member<const c::NativeAggregateDefinition>>;
     struct GCArgs { Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<LookalikeCount>;
-    static GCArgs prepare(Access &access,cspark::execution::PlanningBorrow<const c::NativeAggregateDefinition> delegate) {
+    friend struct lemo::catalyst::NodeFactory<LookalikeCount>;
+    static GCArgs prepare(Access &access,lemo::execution::PlanningBorrow<const c::NativeAggregateDefinition> delegate) {
         return {Fields(std::make_tuple(access.member(delegate)))};
     }
-    cspark::execution::PlanningBorrow<const c::NativeAggregateDefinition> delegate() const {
-        auto access=cspark::execution::CurrentAccess::get();return access.local(fields_.get<0>());
+    lemo::execution::PlanningBorrow<const c::NativeAggregateDefinition> delegate() const {
+        auto access=lemo::execution::CurrentAccess::get();return access.local(fields_.get<0>());
     }
 public:
     LookalikeCount(Access &access,GCArgs &&args) noexcept : NativeAggregateDefinition(access),fields_(std::move(args.fields)) {}
@@ -143,7 +143,7 @@ public:
     const d::LogicalType &state_type() const override { return delegate()->state_type(); }
     const std::string &name() const override { return delegate()->name(); }
     bool nullable() const override { return delegate()->nullable(); }
-    cspark::execution::PlanningBorrow<const c::Literal> default_result() const override { return delegate()->default_result(); }
+    lemo::execution::PlanningBorrow<const c::Literal> default_result() const override { return delegate()->default_result(); }
     bool deterministic() const override { return delegate()->deterministic(); }
     bool throwable() const override { return delegate()->throwable(); }
     bool order_dependent() const override { return delegate()->order_dependent(); }
@@ -154,35 +154,35 @@ private: Fields fields_;
 };
 // The real strategy consumes a managed collaborator. Recorded requests retain
 // their actual nine fields through the recursive codec, never lexical Borrows.
-class AggregateBackend final : public cspark::execution::SparkPlannerBackend {
-    using Request=cspark::execution::aggregate::AggregateExecRequest;
+class AggregateBackend final : public lemo::execution::SparkPlannerBackend {
+    using Request=lemo::execution::aggregate::AggregateExecRequest;
     using RequestTuple=std::tuple<decltype(Request::required_child_distribution_expressions),bool,std::optional<int32_t>,
         decltype(Request::grouping_expressions),decltype(Request::aggregate_expressions),decltype(Request::aggregate_attributes),
         int32_t,decltype(Request::result_expressions),decltype(Request::child)>;
     using Stored=typename c::FieldCodec<RequestTuple>::Stored;
     using Fields=c::PlanningFields<std::vector<Stored>>;
     struct GCArgs { Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<AggregateBackend>;
+    friend struct lemo::catalyst::NodeFactory<AggregateBackend>;
     static GCArgs prepare(Access &) { return {Fields(std::make_tuple(std::vector<Stored>{}))}; }
 public:
     AggregateBackend(Access &access,GCArgs &&args) noexcept : SparkPlannerBackend(access),fields_(std::move(args.fields)) {}
-    cspark::execution::SparkPlan::Ptr make_aggregate(Request request) const override {
-        auto access=cspark::execution::CurrentAccess::get();
+    lemo::execution::SparkPlan::Ptr make_aggregate(Request request) const override {
+        auto access=lemo::execution::CurrentAccess::get();
         const RequestTuple tuple{request.required_child_distribution_expressions,request.is_streaming,
             request.num_shuffle_partitions,request.grouping_expressions,request.aggregate_expressions,request.aggregate_attributes,
             request.initial_input_buffer_offset,request.result_expressions,request.child};
         fields_.get<0>().push_back(c::FieldCodec<RequestTuple>::store(access,tuple));
-        return planning_node<cspark::execution::aggregate::SortAggregateExec>(request.required_child_distribution_expressions,
+        return planning_node<lemo::execution::aggregate::SortAggregateExec>(request.required_child_distribution_expressions,
             request.is_streaming,request.num_shuffle_partitions,request.grouping_expressions,request.aggregate_expressions,
             request.aggregate_attributes,request.initial_input_buffer_offset,request.result_expressions,request.child);
     }
     Expr normalize_key(const Expr &key) const override { return key; } // INTEGER keys need no floating normalization.
-    cspark::execution::PlanningBorrow<const c::Literal> default_literal(const Expr &) const override { throw std::logic_error("unused aggregate default backend"); }
+    lemo::execution::PlanningBorrow<const c::Literal> default_literal(const Expr &) const override { throw std::logic_error("unused aggregate default backend"); }
     bool hash_key_supported(const Expr &) const override { throw std::logic_error("unused aggregate hash backend"); }
     bool orderable_keys(const c::Expression::Children &) const override { throw std::logic_error("unused aggregate ordering backend"); }
-    cspark::execution::PlanningBorrow<const c::HintErrorHandler> hint_error_handler() const override { throw std::logic_error("unused aggregate hint backend"); }
+    lemo::execution::PlanningBorrow<const c::HintErrorHandler> hint_error_handler() const override { throw std::logic_error("unused aggregate hint backend"); }
     std::vector<Request> requests() const {
-        auto access=cspark::execution::CurrentAccess::get();
+        auto access=lemo::execution::CurrentAccess::get();
         std::vector<Request> result;result.reserve(fields_.get<0>().size());
         for(const auto &stored:fields_.get<0>()) {
             auto tuple=c::FieldRead<Stored>::read(access,stored);
@@ -197,26 +197,26 @@ private:
     mutable Fields fields_;
 };
 void count_identity(const Fn &count, const Fn &star, const Fn &other) {
-    using Role = cspark::NativeCountRole;
-    check(cspark::native_count_role(*count)==Role::Arguments&&cspark::native_count_role(*star)==Role::Star&&cspark::native_count_role(*other)==Role::None,"typed native Count/Star identities are separate from other aggregates");
+    using Role = lemo::NativeCountRole;
+    check(lemo::native_count_role(*count)==Role::Arguments&&lemo::native_count_role(*star)==Role::Star&&lemo::native_count_role(*other)==Role::None,"typed native Count/Star identities are separate from other aggregates");
     check(count->tree_pattern_bits().contains_pattern(c::TreePattern::COUNT)&&!star->tree_pattern_bits().contains_pattern(c::TreePattern::COUNT),"source Count pattern marks argument Count, not native nullary CountStar");
     auto clone=planning_cast<const c::NativeAggregateFunction>(count->clone());
-    check(cspark::native_count_role(*clone)==Role::Arguments&&clone->fast_equals(*count),"clone keeps verified Count identity");
+    check(lemo::native_count_role(*clone)==Role::Arguments&&clone->fast_equals(*count),"clone keeps verified Count identity");
     auto stale=planning_cast<const c::NativeAggregateFunction>(count->with_new_children({attr("new_type",d::LogicalType::VARCHAR)}));
-    check(cspark::native_count_role(*stale)==Role::None,"incompatible argument binding cannot be matched as Count");
+    check(lemo::native_count_role(*stale)==Role::None,"incompatible argument binding cannot be matched as Count");
     auto fake=planning_node<c::NativeAggregateFunction>(c::Expression::Children(count->children().begin(),count->children().end()),planning_node<LookalikeCount>(count->definition()));
     check(fake->resolved()&&fake->pretty_name()==count->pretty_name()&&fake->tree_pattern_bits().contains_pattern(c::TreePattern::COUNT),"lookalike preserves name and pattern to test the real identity boundary");
-    check(cspark::native_count_role(*fake)==Role::None,"name, shape and COUNT hint cannot forge adapter identity");
+    check(lemo::native_count_role(*fake)==Role::None,"name, shape and COUNT hint cannot forge adapter identity");
 }
 void count_catalog_identity() {
     d::DuckDB database(nullptr); d::Connection con(database);
     for (const auto &type : std::vector<d::LogicalType>{d::LogicalType::VARCHAR,d::LogicalType::DOUBLE,
             d::LogicalType::LIST(d::LogicalType::INTEGER),d::LogicalType::STRUCT({{"n",d::LogicalType::INTEGER}})}) {
-        auto function=cspark::bind_native_count(con,attr("input",type));
-        check(cspark::native_count_role(*function)==cspark::NativeCountRole::Arguments&&function->binding_matches_input(),"verified Count identity covers actual native type-driven overload binding");
+        auto function=lemo::bind_native_count(con,attr("input",type));
+        check(lemo::native_count_role(*function)==lemo::NativeCountRole::Arguments&&function->binding_matches_input(),"verified Count identity covers actual native type-driven overload binding");
     }
-    auto input=attr("v",d::LogicalType::BIGINT);auto count=cspark::bind_native_count(con,input);auto max=cspark::bind_native_max(con,input);
-    auto native=cspark::restore_native_aggregate_function(con,*max);
+    auto input=attr("v",d::LogicalType::BIGINT);auto count=lemo::bind_native_count(con,input);auto max=lemo::bind_native_max(con,input);
+    auto native=lemo::restore_native_aggregate_function(con,*max);
     auto lookalike=*native->Function().GetDefinition();lookalike.SetName("count");
     // Isolated in-memory user catalog supplies a real, differently implemented
     // native aggregate of the same name/result type. The adapter binds system explicitly.
@@ -228,8 +228,8 @@ void count_catalog_identity() {
     });
     const std::string data="SELECT * FROM (VALUES (1::BIGINT),(7),(NULL)) t(v)";
     equal(query(con,"SELECT memory.main.count(v) FROM (VALUES (1::BIGINT),(7),(NULL)) t(v)")->Collection().GetValue(0,0),d::Value::BIGINT(7),"explicit user-catalog count name really selects a different native implementation");
-    auto system_count=cspark::bind_native_count(con,input);
-    check(cspark::native_count_role(*system_count)==cspark::NativeCountRole::Arguments&&system_count->semantic_equals(*count),"adapter's explicit system catalog binding ignores user name collision");
+    auto system_count=lemo::bind_native_count(con,input);
+    check(lemo::native_count_role(*system_count)==lemo::NativeCountRole::Arguments&&system_count->semantic_equals(*count),"adapter's explicit system catalog binding ignores user name collision");
     equal(execute(con,system_count,data),d::Value::BIGINT(2),"fresh verified system Count is isolated from user-catalog function of same name");
     equal(execute(con,count,data),d::Value::BIGINT(2),"frozen Count restoration stays in system catalog despite user name collision");
 }
@@ -243,10 +243,10 @@ void min_by_contracts() {
         {{"x",d::LogicalType::INTEGER,true,c::MetadataBuilder().put("origin",std::string("asof-right")).build(),{}}});
     {
         d::DuckDB producer(nullptr);d::Connection con(producer);
-        integer_min=cspark::bind_native_min_by(con,attr("v",d::LogicalType::INTEGER),attr("k",d::LogicalType::INTEGER));
+        integer_min=lemo::bind_native_min_by(con,attr("v",d::LogicalType::INTEGER),attr("k",d::LogicalType::INTEGER));
         auto value=planning_node<c::AttributeReference>("right_row",structure,false,c::Metadata{},c::ExprId::new_expr_id(),
             std::vector<std::string>{},annotations);
-        struct_min=cspark::bind_native_min_by(con,value,attr("distance",d::LogicalType::INTEGER));
+        struct_min=lemo::bind_native_min_by(con,value,attr("distance",d::LogicalType::INTEGER));
         check(integer_min->children().size()==2 && integer_min->binding_matches_input() && integer_min->nullable() &&
             !integer_min->default_result() && integer_min->data_type()==d::LogicalType::INTEGER && !integer_min->foldable(),
             "MinBy preserves two native arguments, value result type and nullable empty default");
@@ -260,13 +260,13 @@ void min_by_contracts() {
             integer_min->agg_buffer_attributes().size()==1 &&
             integer_min->agg_buffer_attributes()[0]->expr_id()!=integer_min->input_agg_buffer_attributes()[0]->expr_id(),
             "MinBy uses one native exported state with distinct local/input identities");
-        const auto duplicate=cspark::bind_native_min_by(con,integer_min->children()[0],integer_min->children()[1]);
+        const auto duplicate=lemo::bind_native_min_by(con,integer_min->children()[0],integer_min->children()[1]);
         check(integer_min->semantic_equals(*duplicate) && integer_min->semantic_hash()==duplicate->semantic_hash(),
             "separate native MinBy bindings retain calculation identity");
         auto changed=planning_cast<const c::NativeAggregateFunction>(integer_min->with_new_children(
             {integer_min->children()[0],attr("k",d::LogicalType::BIGINT)}));
         check(!changed->resolved() && changed->check_input_data_types().is_failure(),"changed ordering type requires MinBy rebind");
-        rejects([&]{cspark::restore_native_aggregate_function(con,*changed);},"require rebinding");
+        rejects([&]{lemo::restore_native_aggregate_function(con,*changed);},"require rebinding");
         auto changed_value=planning_cast<const c::NativeAggregateFunction>(integer_min->with_new_children(
             {attr("v",d::LogicalType::VARCHAR),integer_min->children()[1]}));
         check(!changed_value->resolved(),"changed value type cannot reuse result/state definition");
@@ -315,17 +315,17 @@ void run() {
     auto integer=attr("v",d::LogicalType::INTEGER);
     {
         d::DuckDB producer(nullptr); d::Connection con(producer);
-        maximum=cspark::bind_native_max(con,integer);
-        first=cspark::bind_native_first(con,integer,false);
-        first_nonnull=cspark::bind_native_first(con,integer,true);
-        boolean_max=cspark::bind_native_max(con,attr("condition",d::LogicalType::BOOLEAN));
-        string_max=cspark::bind_native_max(con,attr("s",d::LogicalType::VARCHAR));
-        string_first=cspark::bind_native_first(con,attr("s",d::LogicalType::VARCHAR),true);
+        maximum=lemo::bind_native_max(con,integer);
+        first=lemo::bind_native_first(con,integer,false);
+        first_nonnull=lemo::bind_native_first(con,integer,true);
+        boolean_max=lemo::bind_native_max(con,attr("condition",d::LogicalType::BOOLEAN));
+        string_max=lemo::bind_native_max(con,attr("s",d::LogicalType::VARCHAR));
+        string_first=lemo::bind_native_first(con,attr("s",d::LogicalType::VARCHAR),true);
         auto nocase=d::LogicalType::VARCHAR_COLLATION("nocase");
-        nocase_max=cspark::bind_native_max(con,attr("s",nocase));
-        decimal_first=cspark::bind_native_first(con,attr("d",d::LogicalType::DECIMAL(12,2)),true);
-        list_first=cspark::bind_native_first(con,attr("l",d::LogicalType::LIST(d::LogicalType::INTEGER)),true);
-        struct_first=cspark::bind_native_first(con,attr("s",d::LogicalType::STRUCT({{"x",d::LogicalType::INTEGER}})),true);
+        nocase_max=lemo::bind_native_max(con,attr("s",nocase));
+        decimal_first=lemo::bind_native_first(con,attr("d",d::LogicalType::DECIMAL(12,2)),true);
+        list_first=lemo::bind_native_first(con,attr("l",d::LogicalType::LIST(d::LogicalType::INTEGER)),true);
+        struct_first=lemo::bind_native_first(con,attr("s",d::LogicalType::STRUCT({{"x",d::LogicalType::INTEGER}})),true);
         const auto struct_type=struct_first->data_type();
         auto annotated=c::TypeAnnotations::struct_type(struct_type,{{"x",d::LogicalType::INTEGER,false,c::MetadataBuilder().put("source",std::string("new")).build(),{}}});
         auto new_argument=planning_node<c::AttributeReference>("s",struct_type,true,c::Metadata{},c::ExprId::new_expr_id(),std::vector<std::string>{},annotated);
@@ -333,11 +333,11 @@ void run() {
         check(!changed_annotations->resolved(),"rewriting nested annotations invalidates captured argument/result contract");
         auto nonnullable=planning_cast<const c::NativeAggregateFunction>(maximum->with_new_children({integer->with_nullability(false)}));
         check(nonnullable->resolved(),"outer column nullability change does not change native binding types");
-        count=cspark::bind_native_count(con,integer);
-        count_star=cspark::bind_native_count_star(con);
-        sum=cspark::bind_native_sum(con,integer);
-        decimal_sum=cspark::bind_native_sum(con,attr("d",d::LogicalType::DECIMAL(38,0)));
-        double_sum=cspark::bind_native_sum(con,attr("d",d::LogicalType::DOUBLE));
+        count=lemo::bind_native_count(con,integer);
+        count_star=lemo::bind_native_count_star(con);
+        sum=lemo::bind_native_sum(con,integer);
+        decimal_sum=lemo::bind_native_sum(con,attr("d",d::LogicalType::DECIMAL(38,0)));
+        double_sum=lemo::bind_native_sum(con,attr("d",d::LogicalType::DOUBLE));
         check(count->data_type()==d::LogicalType::BIGINT && !count->nullable() && count->default_result() &&
             count->default_result()->value().GetValue<int64_t>()==0 && count_star->default_result() && count_star->children().empty(),
             "Count metadata uses native BIGINT and engine-evaluated non-NULL empty default");
@@ -347,11 +347,11 @@ void run() {
         check(!count->definition()->state_type().EqualsIncludingCollation(count_star->definition()->state_type()),
             "count and count_star native state identity is not collapsed to physical BIGINT layout");
         count_identity(count,count_star,maximum);
-        cspark::CatalystExpressionCompiler constants(con,c::AttributeSeq({}));
+        lemo::CatalystExpressionCompiler constants(con,c::AttributeSeq({}));
         auto bad_cast=constants.bind_cast(planning_node<c::Cast>(planning_node<c::Literal>(d::Value("bad")),d::LogicalType::INTEGER));
-        check(cspark::bind_native_count(con,bad_cast)->default_result()->value().GetValue<int64_t>()==0,
+        check(lemo::bind_native_count(con,bad_cast)->default_result()->value().GetValue<int64_t>()==0,
             "default-result binding does not execute the real child expression");
-        auto duplicate=cspark::bind_native_max(con,integer);
+        auto duplicate=lemo::bind_native_max(con,integer);
         check(maximum->semantic_equals(*duplicate) && maximum->semantic_hash()==duplicate->semantic_hash(),"equivalent separately bound builtin definitions deduplicate");
         check(maximum->resolved() && maximum->nullable() && !maximum->foldable() && maximum->throwable() && !maximum->default_result(),"real native Max planning facts and NULL default");
         check(first_nonnull->order_dependent() && first->order_dependent() && !maximum->order_dependent(),"order dependency is preserved independently of deterministic flag");
@@ -364,12 +364,12 @@ void run() {
         auto changed=planning_cast<const c::NativeAggregateFunction>(maximum->with_new_children({attr("different",d::LogicalType::VARCHAR)}));
         check(!changed->resolved() && !changed->deterministic() && changed->check_input_data_types().is_failure(),"rewriting argument type invalidates native binding");
         rejects([&]{changed->agg_buffer_attributes();},"require rebinding");
-        rejects([&]{cspark::restore_native_aggregate_function(con,*changed);},"require rebinding");
+        rejects([&]{lemo::restore_native_aggregate_function(con,*changed);},"require rebinding");
         auto renamed=planning_cast<const c::NativeAggregateFunction>(maximum->with_new_children({integer->with_name("cosmetic")}));
         check(renamed->resolved() && renamed->semantic_equals(*maximum),"cosmetic argument rewrite retains compatible binding and semantic identity");
     }
     d::DuckDB consumer(nullptr);
-    auto connection_lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(consumer));
+    auto connection_lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(consumer));
     auto &con=*connection_lease.get(); query(con,"SET threads=1");
     const std::string values="SELECT * FROM (VALUES (NULL::INTEGER),(2),(9),(3)) t(v)";
     equal(execute(con,maximum,values),d::Value::INTEGER(9),"restored Max executes after producer instance destruction");
@@ -380,7 +380,7 @@ void run() {
     check(execute(con,maximum,"SELECT NULL::INTEGER v WHERE false").IsNull() && execute(con,first_nonnull,"SELECT NULL::INTEGER v").IsNull(),"empty/all-NULL native Max/First defaults remain NULL");
     equal(execute(con,boolean_max,"SELECT * FROM (VALUES (NULL::BOOLEAN),(false),(true)) t(v)"),d::Value::BOOLEAN(true),"native boolean Max supports DISTINCT filter existential reduction");
     equal(execute(con,string_max,"SELECT * FROM (VALUES ('alpha'::VARCHAR),('zeta'),(NULL)) t(v)"),d::Value("zeta"),"native variable-width Max");
-    auto collated_definition=cspark::restore_native_aggregate_function(con,*nocase_max);
+    auto collated_definition=lemo::restore_native_aggregate_function(con,*nocase_max);
     check(collated_definition->GetChildren().size()==2,"collated Max retains derived comparison key from native binding");
     equal(execute(con,nocase_max,"SELECT v COLLATE nocase FROM (VALUES ('Z'::VARCHAR),('a'),(NULL)) t(v)"),query(con,"SELECT max(v COLLATE nocase) FROM (VALUES ('Z'::VARCHAR),('a'),(NULL)) t(v)")->Collection().GetValue(0,0),"collated frozen definition agrees with native SQL oracle");
     equal(execute(con,nocase_max,"SELECT v COLLATE nocase FROM (VALUES ('Z'::VARCHAR),('a'),(NULL)) t(v)",true),
@@ -414,35 +414,35 @@ void run() {
     rejects([&]{execute(con,decimal_sum,overflowing);},"Overflow in SUM of DECIMAL");
     rejects([&]{execute(con,decimal_sum,overflowing,true);},"Overflow in SUM of DECIMAL");
     query(con,"SET default_collation='nocase'");
-    rejects([&]{cspark::restore_native_aggregate_function(con,*string_max);},"binding environment changed");
+    rejects([&]{lemo::restore_native_aggregate_function(con,*string_max);},"binding environment changed");
     query(con,"SET default_collation=''");
     auto x=attr("x",d::LogicalType::INTEGER),y=attr("y",d::LogicalType::INTEGER),f=attr("f",d::LogicalType::BOOLEAN);
-    cspark::CatalystExpressionCompiler compiler(con,c::AttributeSeq(c::LogicalPlan::Attributes{x,y,f}));
+    lemo::CatalystExpressionCompiler compiler(con,c::AttributeSeq(c::LogicalPlan::Attributes{x,y,f}));
     c::RewriteDistinctAggregateBindings bindings;
-    auto access=cspark::execution::CurrentAccess::get();
-    using Captures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>,c::LogicalPlan::Attributes>;
+    auto access=lemo::execution::CurrentAccess::get();
+    using Captures=std::tuple<c::QualifiedNative<lemo::NativePlanningConnection>,c::LogicalPlan::Attributes>;
     const Captures captures{c::qualify_native(connection_lease),c::LogicalPlan::Attributes{x,y,f}};
     bindings.max=c::PlanningClosure<c::RewriteDistinctAggregateBindings::Function(const Expr &)>::make(access,captures,
         [](Access &,const Captures &values,const Expr &child)->c::RewriteDistinctAggregateBindings::Function {
-            return cspark::bind_native_max(*std::get<0>(values).get().get(),child);
+            return lemo::bind_native_max(*std::get<0>(values).get().get(),child);
         });
     bindings.first=c::PlanningClosure<c::RewriteDistinctAggregateBindings::Function(const Expr &,bool)>::make(access,captures,
         [](Access &,const Captures &values,const Expr &child,bool ignore)->c::RewriteDistinctAggregateBindings::Function {
-            return cspark::bind_native_first(*std::get<0>(values).get().get(),child,ignore);
+            return lemo::bind_native_first(*std::get<0>(values).get().get(),child,ignore);
         });
-    bindings.equality=c::PlanningClosure<cspark::execution::PlanningBorrow<const c::EqualTo>(const Expr &,const Expr &)>::make(access,captures,
-        [](Access &,const Captures &values,const Expr &left,const Expr &right)->cspark::execution::PlanningBorrow<const c::EqualTo> {
-            cspark::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),c::AttributeSeq(std::get<1>(values)));
+    bindings.equality=c::PlanningClosure<lemo::execution::PlanningBorrow<const c::EqualTo>(const Expr &,const Expr &)>::make(access,captures,
+        [](Access &,const Captures &values,const Expr &left,const Expr &right)->lemo::execution::PlanningBorrow<const c::EqualTo> {
+            lemo::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),c::AttributeSeq(std::get<1>(values)));
             return planning_cast<const c::EqualTo>(compiler.bind_equality(planning_node<c::EqualTo>(left,right)));
         });
-    auto dx=cspark::bind_native_max(con,x)->to_aggregate_expression(true,f),dy=cspark::bind_native_max(con,y)->to_aggregate_expression(true);
-    auto normal=cspark::bind_native_max(con,x)->to_aggregate_expression();
+    auto dx=lemo::bind_native_max(con,x)->to_aggregate_expression(true,f),dy=lemo::bind_native_max(con,y)->to_aggregate_expression(true);
+    auto normal=lemo::bind_native_max(con,x)->to_aggregate_expression();
     auto input=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{x,y,f});
     auto plan=planning_node<c::Aggregate>(c::Expression::Children{},c::Aggregate::AggregateList{planning_node<c::Alias>(dx,"dx"),planning_node<c::Alias>(dy,"dy"),planning_node<c::Alias>(normal,"regular")},input);
     auto rewritten=planning_cast<const c::Aggregate>(planning_node<c::RewriteDistinctAggregates>(bindings)->apply(plan));
     check(rewritten->resolved() && planning_cast<const c::Expand>(rewritten->child()->children()[0]),"DISTINCT rewrite uses real native Max/First/EqualTo bindings without metadata aggregate fixtures");
-    auto distinct_count=cspark::bind_native_count(con,x)->to_aggregate_expression(true,f);
-    auto distinct_sum=cspark::bind_native_sum(con,y)->to_aggregate_expression(true);
+    auto distinct_count=lemo::bind_native_count(con,x)->to_aggregate_expression(true,f);
+    auto distinct_sum=lemo::bind_native_sum(con,y)->to_aggregate_expression(true);
     auto regular_count=count_star->to_aggregate_expression();
     auto count_plan=planning_node<c::Aggregate>(c::Expression::Children{},c::Aggregate::AggregateList{
         planning_node<c::Alias>(distinct_count,"dc"),planning_node<c::Alias>(distinct_sum,"ds"),planning_node<c::Alias>(regular_count,"rows")},input);
@@ -450,13 +450,13 @@ void run() {
     auto count_default=planning_cast<const c::Coalesce>(planning_cast<const c::Alias>(count_rewrite->aggregate_expressions().back())->child());
     check(count_rewrite->resolved() && count_default && count_default->children()[1]->fast_equals(*count_star->default_result()) &&
         !count_rewrite->aggregate_expressions().back()->nullable(),"DISTINCT rewrite repairs regular CountStar empty-input result using real native default");
-    namespace e = cspark::execution;
+    namespace e = lemo::execution;
     namespace a = e::aggregate;
     auto backend=planning_node<AggregateBackend>();
     auto strategy=planning_node<e::Aggregation>(backend);
     auto native_plan=planning_node<c::Aggregate>(c::Expression::Children{x},c::Aggregate::AggregateList{
-        x,planning_node<c::Alias>(cspark::bind_native_count(con,y)->to_aggregate_expression(true),"dc"),
-        planning_node<c::Alias>(cspark::bind_native_sum(con,y)->to_aggregate_expression(),"s")},input);
+        x,planning_node<c::Alias>(lemo::bind_native_count(con,y)->to_aggregate_expression(true),"dc"),
+        planning_node<c::Alias>(lemo::bind_native_sum(con,y)->to_aggregate_expression(),"s")},input);
     auto native_physical=strategy->apply(native_plan);
     auto requests=backend->requests();
     check(native_physical.size()==1 && requests.size()==4 && requests[3].required_child_distribution_expressions->size()==1,
@@ -471,17 +471,17 @@ void run() {
         "multi-DISTINCT rewrite outer relation reaches normal two-phase Aggregation path");
     const auto k=attr("k",d::LogicalType::VARCHAR_COLLATION("nocase"));
     const auto k_input=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{k});
-    const auto raw_count=cspark::bind_native_count(con,k)->to_aggregate_expression();
+    const auto raw_count=lemo::bind_native_count(con,k)->to_aggregate_expression();
     const auto output_alias=planning_node<c::Alias>(planning_node<c::Coalesce>(c::Expression::Children{k}),"display");
     const auto collated_plan=planning_node<c::Aggregate>(c::Expression::Children{k},c::Aggregate::AggregateList{
         k,output_alias,planning_node<c::Alias>(raw_count,"n")},k_input);
     check(output_alias->resolved(),"fixture Coalesce has identical native collation types");
-    const auto prepared=cspark::prepare_native_aggregate_grouping(con,collated_plan);
+    const auto prepared=lemo::prepare_native_aggregate_grouping(con,collated_plan);
     check(prepared!=collated_plan && prepared->resolved() && prepared->output()[0]->expr_id()==k->expr_id() &&
         prepared->output()[1]->expr_id()==output_alias->expr_id(),"collation preparation retains output identities and resolves real definitions");
     const auto prepared_key=planning_cast<const c::ApplyFunctionExpression>(prepared->grouping_expressions()[0]);
     check(prepared_key && prepared_key->deterministic() && !prepared_key->foldable() &&
-        cspark::prepare_native_aggregate_grouping(con,prepared)==prepared,"prepared key is a stable native scalar expression; adaptation is idempotent");
+        lemo::prepare_native_aggregate_grouping(con,prepared)==prepared,"prepared key is a stable native scalar expression; adaptation is idempotent");
     check(planning_cast<const c::Alias>(prepared->aggregate_expressions().back())->child()==raw_count,
         "representative replacement does not descend into existing aggregate arguments");
     const auto selected=execute_grouped(con,prepared,"SELECT k COLLATE nocase AS k FROM (VALUES ('Z'::VARCHAR),('z')) t(k)");
@@ -494,10 +494,10 @@ void run() {
         "NULL grouping preserves original NULL and wrapped output semantics");
     check(execute_grouped(con,prepared,"SELECT NULL::VARCHAR COLLATE nocase AS k WHERE false")->RowCount()==0,
         "empty grouped input does not create a representative row");
-    const auto filtered_count=cspark::bind_native_count(con,k)->to_aggregate_expression(false,c::Literal::false_literal());
+    const auto filtered_count=lemo::bind_native_count(con,k)->to_aggregate_expression(false,c::Literal::false_literal());
     auto filter_plan=planning_node<c::Aggregate>(c::Expression::Children{k},c::Aggregate::AggregateList{
         k,planning_node<c::Alias>(filtered_count,"filtered")},k_input);
-    const auto filter_prepared=cspark::prepare_native_aggregate_grouping(con,filter_plan);
+    const auto filter_prepared=lemo::prepare_native_aggregate_grouping(con,filter_plan);
     check(planning_cast<const c::Alias>(filter_prepared->aggregate_expressions().back())->child()==filtered_count,
         "group representative adaptation preserves complete aggregate FILTER subtree");
     auto filtered_result=execute_grouped(con,filter_prepared,"SELECT k COLLATE nocase AS k FROM (VALUES ('Z'::VARCHAR),('z')) t(k)");
@@ -511,11 +511,11 @@ void run() {
     const auto default_key=attr("dk",d::LogicalType::VARCHAR);
     const auto default_input=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{default_key});
     auto default_plan=planning_node<c::Aggregate>(c::Expression::Children{default_key},c::Aggregate::AggregateList{default_key},default_input);
-    const auto default_prepared=cspark::prepare_native_aggregate_grouping(con,default_plan);
+    const auto default_prepared=lemo::prepare_native_aggregate_grouping(con,default_plan);
     query(con,"SET default_collation=''");
-    cspark::CatalystExpressionCompiler default_compiler(con,c::AttributeSeq(default_input->output()));
+    lemo::CatalystExpressionCompiler default_compiler(con,c::AttributeSeq(default_input->output()));
     rejects([&]{default_compiler.compile(default_prepared->grouping_expressions()[0]);},"binding environment changed");
-    auto literal_function=cspark::bind_native_callable(con,"main","length",c::AnnotatedType(d::LogicalType::VARCHAR));
+    auto literal_function=lemo::bind_native_callable(con,"main","length",c::AnnotatedType(d::LogicalType::VARCHAR));
     auto literal_call=planning_node<c::ApplyFunctionExpression>(literal_function,c::Expression::Children{planning_node<c::Literal>(d::Value("abc"))});
     check(literal_call->foldable() && literal_call->resolved() && compiler.evaluate_constant(literal_call).GetValue<int64_t>()==3,
         "ApplyFunctionExpression follows source foldability and executes only through native compiler");
@@ -525,4 +525,4 @@ void run() {
     check(!extracted->aggregate_expressions.empty(),"native aggregate descriptions feed permanent physical extractor");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](Access &){run();min_by_contracts();count_catalog_identity();});host.close();std::cout<<"Native aggregate definitions passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](Access &){run();min_by_contracts();count_catalog_identity();});host.close();std::cout<<"Native aggregate definitions passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

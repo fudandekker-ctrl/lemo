@@ -1,5 +1,5 @@
 #pragma once
-#include "cspark/native_planning/task.hpp"
+#include "lemo/native_planning/task.hpp"
 #include "row_domains.hpp"
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
@@ -14,7 +14,7 @@
 #include <set>
 #include <vector>
 
-namespace cspark::native_query_detail {
+namespace lemo::native_query_detail {
 namespace grouping_cte_scope_detail {
 namespace d = duckdb;
 using Path = std::vector<size_t>;
@@ -42,7 +42,7 @@ inline bool has_state(d::LogicalOperator &node) {
 // Preserve lexical CTE visibility: an owner is visible only in child 1, never
 // its own non-recursive producer. Binding witnesses do not authorize a free CTE.
 inline bool valid_scope(d::LogicalOperator &node, const Scope &visible,
-                        cspark::detail::RowWitnesses &produced, cspark::detail::RowWitnesses &referenced) {
+                        lemo::detail::RowWitnesses &produced, lemo::detail::RowWitnesses &referenced) {
     using K = d::LogicalOperatorType;
     if (node.type == K::LOGICAL_DELIM_JOIN || node.type == K::LOGICAL_DELIM_GET ||
         node.type == K::LOGICAL_RECURSIVE_CTE) return false;
@@ -80,7 +80,7 @@ inline bool valid_scope(d::LogicalOperator &node, const Scope &visible,
 
 inline bool business_producer(d::LogicalOperator &node, const Scope &visible) {
     if (!public_boundary(node) || has_state(node) || node.HasSideEffects()) return false;
-    cspark::detail::RowWitnesses produced, referenced;
+    lemo::detail::RowWitnesses produced, referenced;
     if (!valid_scope(node, visible, produced, referenced)) return false;
     for (const auto &binding : referenced) if (!produced.count(binding)) return false;
     return true;
@@ -203,4 +203,4 @@ inline size_t normalize(d::unique_ptr<d::LogicalOperator> &root, const Scope &vi
 inline size_t normalize_grouping_cte_scopes(duckdb::unique_ptr<duckdb::LogicalOperator> &root) {
     return grouping_cte_scope_detail::normalize(root, {});
 }
-} // namespace cspark::native_query_detail
+} // namespace lemo::native_query_detail

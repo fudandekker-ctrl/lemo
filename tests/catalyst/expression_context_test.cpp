@@ -15,20 +15,20 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/support_query_context.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/support_query_context.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 #include "../planning_fixture.hpp"
 
 namespace {
-using namespace cspark::catalyst;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using namespace lemo::catalyst;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 class ContextExpr final : public SupportQueryContextExpression<UnaryExpression> {
     using Fields = PlanningFields<bool>;
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; PreparedQueryContext context; Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<ContextExpr>;
+    friend struct lemo::catalyst::NodeFactory<ContextExpr>;
     static GCArgs prepare(PlanningOwnerAccess &access, Ptr child, bool enabled) {
         auto origin = capture_origin();
         auto children = prepare_children(access, Children{std::move(child)});
@@ -97,6 +97,6 @@ void context_contracts() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { context_contracts(); }); host.close(); std::cout << "Expression query context contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host; host.invoke([](PlanningOwnerAccess &) { context_contracts(); }); host.close(); std::cout << "Expression query context contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

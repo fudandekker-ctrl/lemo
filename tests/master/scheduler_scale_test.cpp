@@ -1,14 +1,15 @@
+#include "lemo/common/environment.hpp"
 #include "../scheduler_backend_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/cli/query_planning.hpp"
-#include "cspark/master/task_scheduler.hpp"
-#include "cspark/master/fifo_queue.hpp"
-#include "cspark/master/registry.hpp"
-#include "cspark/master/dispatch_fence.hpp"
-#include "cspark/master/planning.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/worker/client.hpp"
+#include "lemo/cli/query_planning.hpp"
+#include "lemo/master/task_scheduler.hpp"
+#include "lemo/master/fifo_queue.hpp"
+#include "lemo/master/registry.hpp"
+#include "lemo/master/dispatch_fence.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/worker/client.hpp"
 #include "../rpc_fixture.hpp"
 #include <algorithm>
 #include <atomic>
@@ -23,7 +24,7 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
-using namespace cspark;
+using namespace lemo;
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 static std::atomic<bool> stopping{false};
@@ -40,7 +41,7 @@ public:
                 WorkerResourceConfig resources; resources.slots = 64; resources.threads = 1; resources.memory_bytes = 268435456;
                 std::ostringstream out;
                 // This fixture tests scheduling scale, not old Task capability rejection.
-                out << "CSPARK_WORKER_INVENTORY 4 \"scale-fixture\" \"v2.0.0\" " << WorkerInventory{}.task_protocol << ' ' << WorkerInventory{}.remote_protocol << " \"duckdb_hash_2_0_0\" 64 1 268435456 0 1 1 "
+                out << "LEMO_WORKER_INVENTORY 4 \"scale-fixture\" \"v2.0.0\" " << WorkerInventory{}.task_protocol << ' ' << WorkerInventory{}.remote_protocol << " \"duckdb_hash_2_0_0\" 64 1 268435456 0 1 1 "
                     << std::quoted(encode_worker_resources(resources)) << " 0 0";
                 return RpcResponse{0, out.str()};
             }
@@ -123,7 +124,7 @@ static void run_case(Endpoint endpoint, unsigned total, unsigned concurrency, un
         "scale Worker cannot execute the measured Task protocol");
     ClusterRegistry registry(600000, 3000); registry.register_worker("scale-fixture", incarnation, endpoint);
     FifoTaskQueue fifo; TaskSchedulerImpl scheduler;
-    const bool diagnostic = std::getenv("CSPARK_SCHEDULER_SCALE_DIAGNOSTIC") != nullptr;
+    const bool diagnostic = lemo::get_environment("LEMO_SCHEDULER_SCALE_DIAGNOSTIC") != nullptr;
     uint64_t placements = 0, placement_ns = 0;
     std::vector<std::unique_ptr<Query>> queries;
     const auto begin = Clock::now();
@@ -159,7 +160,7 @@ static void run_case(Endpoint endpoint, unsigned total, unsigned concurrency, un
                 return result;
             };
         }
-        q->context = scheduler.create_query(name, options,hooks,cspark::test::with_dispatch(callbacks));
+        q->context = scheduler.create_query(name, options,hooks,lemo::test::with_dispatch(callbacks));
         q->context->initialize();
         std::vector<RemoteTask> tasks;
         for (unsigned task = i; task < total; task += concurrency) tasks.push_back(request(name, task));
@@ -221,17 +222,17 @@ int main(int argc, char **argv) {
             while (!stopping) std::this_thread::sleep_for(std::chrono::milliseconds(50));
             return 0;
         }
-        const auto root = fs::temp_directory_path() / ("cspark-scale-" + std::to_string(getpid()));
+        const auto root = fs::temp_directory_path() / ("lemo-scale-" + std::to_string(getpid()));
         require(fs::create_directory(root), "fresh scale directory required");
         std::unique_ptr<FixtureWorker> local;
         Endpoint endpoint;
-        const char *remote = std::getenv("CSPARK_SCHEDULER_SCALE_ENDPOINT");
+        const char *remote = lemo::get_environment("LEMO_SCHEDULER_SCALE_ENDPOINT");
         if (remote) endpoint = Endpoint::parse(remote);
         else { local = std::make_unique<FixtureWorker>(Endpoint{"127.0.0.1", 0}, root / "worker"); endpoint = local->server.endpoint(); }
         std::ofstream file;
-        if (const char *path = std::getenv("CSPARK_SCHEDULER_SCALE_REPORT")) { require(!fs::exists(path), "scale report already exists"); file.open(path); require(bool(file), "cannot open scale report"); }
+        if (const char *path = lemo::get_environment("LEMO_SCHEDULER_SCALE_REPORT")) { require(!fs::exists(path), "scale report already exists"); file.open(path); require(bool(file), "cannot open scale report"); }
         auto &out = file.is_open() ? static_cast<std::ostream &>(file) : std::cout;
-        if (std::getenv("CSPARK_SCHEDULER_SCALE_DIAGNOSTIC")) {
+        if (lemo::get_environment("LEMO_SCHEDULER_SCALE_DIAGNOSTIC")) {
             require(remote != nullptr, "diagnostic requires an exclusive remote fixture endpoint");
             run_case(endpoint, 10000, 8, 0, out);
         } else {

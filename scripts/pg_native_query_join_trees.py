@@ -31,7 +31,7 @@ def run_join_trees(*, assert_composition, distributed_explain, failed, literal, 
         actual=query(body);expected_multi=native_expected(body)
         assert numeric_bag(actual)==numeric_bag(expected_multi.elements()),(body,actual,expected_multi)
     for body in [multi_projection+multi_inner,multi_projection+multi_bushy,multi_projection+multi_outer]:
-        multi_wire=query('SELECT cspark_compile('+literal(body)+')')[0][0]
+        multi_wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
         assert_composition(multi_wire)
         distributed_explain(body)
     multi_ordered=[
@@ -51,8 +51,8 @@ def run_join_trees(*, assert_composition, distributed_explain, failed, literal, 
     assert distributed_explain('EXECUTE native_multi(TRUE,5,2)')==multi_cache
     assert query('EXECUTE native_multi(TRUE,5,2)')
     query('SET plan_cache_mode=auto')
-    query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.orders TO cspark_reader')
-    query('RESET ROLE; REVOKE SELECT ON business.orders FROM cspark_reader; SET ROLE cspark_reader')
+    query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
+    query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
     failed('EXECUTE native_multi(TRUE,5,2)','42501')
     failed('EXPLAIN EXECUTE native_multi(TRUE,5,2)','42501')
-    query('RESET ROLE; GRANT SELECT ON business.orders TO cspark_reader')
+    query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader')

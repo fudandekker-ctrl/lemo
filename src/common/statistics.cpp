@@ -1,8 +1,8 @@
-#include "cspark/common/statistics.hpp"
+#include "lemo/common/statistics.hpp"
 #include <algorithm>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 const char *statistics_unavailable_name(StatisticsUnavailable value) noexcept {
     switch(value) {
     case StatisticsUnavailable::None: return "none";
@@ -135,4 +135,4 @@ void add_statistics(TableStatistics &total, const TableStatistics &file) {
     total.rows=total.rows_known?total.rows+file.rows:0;
     total.data_bytes=total.data_bytes_known?total.data_bytes+file.data_bytes:0;
 }
-} // namespace cspark
+} // namespace lemo

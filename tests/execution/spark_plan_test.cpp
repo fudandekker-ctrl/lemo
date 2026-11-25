@@ -1,17 +1,17 @@
-#include "cspark/execution/spark_plan.hpp"
-#include "cspark/execution/subquery.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/execution/spark_plan.hpp"
+#include "lemo/execution/subquery.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <atomic>
 #include <iostream>
 #include <thread>
 #include "managed_physical_fixture.hpp"
 
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
-using cspark::test::physical::make;
-using cspark::test::physical::cast;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
+using lemo::test::physical::make;
+using lemo::test::physical::cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("expected physical plan failure"); }
 class State final : public e::PlanningHeapObject {
@@ -76,7 +76,7 @@ protected:
         return {};
     }
     e::PlanningRDD::Ptr do_execute_columnar() const override { ++state()->columnar(); return {}; }
-    std::any do_execute_broadcast() const override { ++state()->broadcast(); return std::shared_ptr<cspark::broadcast::Broadcast<int>>{}; }
+    std::any do_execute_broadcast() const override { ++state()->broadcast(); return std::shared_ptr<lemo::broadcast::Broadcast<int>>{}; }
 private:
     c::PlanningFields<cppgc::Member<const State>, std::string, StoredChildren, StoredExpressions> fields_;
 };
@@ -229,4 +229,4 @@ void concurrent_lifecycle() {
 }
 
 }
-int main() { try { cspark::test::physical::owner_run(run); concurrent_lifecycle(); std::cout << "SparkPlan tree and execution lifecycle contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
+int main() { try { lemo::test::physical::owner_run(run); concurrent_lifecycle(); std::cout << "SparkPlan tree and execution lifecycle contracts passed\n"; return 0; } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }

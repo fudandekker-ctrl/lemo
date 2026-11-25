@@ -15,27 +15,27 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/adaptive/query_stage_exec.hpp"
-#include "cspark/execution/adaptive/broadcast_query_stage_exec.hpp"
-#include "cspark/execution/adaptive/result_query_stage_exec.hpp"
-#include "cspark/execution/adaptive/query_stage_id_generator.hpp"
+#include "lemo/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
+#include "lemo/execution/adaptive/result_query_stage_exec.hpp"
+#include "lemo/execution/adaptive/query_stage_id_generator.hpp"
 #include <algorithm>
 #include <array>
-#include "cspark/execution/adaptive/logical_query_stage.hpp"
-#include "cspark/execution/adaptive/logical_query_stage_strategy.hpp"
-#include "cspark/execution/adaptive/aqe_propagate_empty_relation.hpp"
-#include "cspark/catalyst/plans/logical/empty_relation.hpp"
-#include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/analysis/planning_native_error.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/extended_analysis_exception.hpp"
+#include "lemo/execution/adaptive/logical_query_stage.hpp"
+#include "lemo/execution/adaptive/logical_query_stage_strategy.hpp"
+#include "lemo/execution/adaptive/aqe_propagate_empty_relation.hpp"
+#include "lemo/catalyst/plans/logical/empty_relation.hpp"
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/analysis/planning_native_error.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/extended_analysis_exception.hpp"
 #include <iostream>
 #include <thread>
 #include <atomic>
@@ -44,7 +44,7 @@
 #include <limits>
 
 namespace stage_fixture { class Error; struct TestValue; class CountingPayload; class ShuffleRuntime; class BroadcastRuntime; }
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<stage_fixture::Error> { static stage_fixture::Error prepare(stage_fixture::Error); static void validate(const stage_fixture::Error &) {} };
 template<> struct NativeQualification<stage_fixture::TestValue> { static stage_fixture::TestValue prepare(stage_fixture::TestValue); static void validate(const stage_fixture::TestValue &) {} };
 template<> struct NativeQualification<stage_fixture::CountingPayload> { static stage_fixture::CountingPayload prepare(stage_fixture::CountingPayload); static void validate(const stage_fixture::CountingPayload &) {} };
@@ -58,7 +58,7 @@ template<> struct NativeQualification<std::shared_ptr<stage_fixture::BroadcastRu
 };
 }
 namespace stage_fixture {
-namespace c = cspark::catalyst; namespace e = cspark::execution; namespace aq = e::adaptive;
+namespace c = lemo::catalyst; namespace e = lemo::execution; namespace aq = e::adaptive;
 using PP = e::SparkPlan::Ptr; using LP = c::LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F &&action) {
@@ -862,7 +862,7 @@ void producer_close_during_collection() {
 
 }
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 stage_fixture::Error NativeQualification<stage_fixture::Error>::prepare(stage_fixture::Error value) { return value; }
 stage_fixture::TestValue NativeQualification<stage_fixture::TestValue>::prepare(stage_fixture::TestValue value) { return value; }
 stage_fixture::CountingPayload NativeQualification<stage_fixture::CountingPayload>::prepare(stage_fixture::CountingPayload value) { return value; }
@@ -876,8 +876,8 @@ void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::vali
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
-        host.invoke([](cspark::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
+        lemo::execution::PlanningHeapHost host;
+        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
         host.collect();host.close();
         stage_fixture::query_stage_id_scope();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

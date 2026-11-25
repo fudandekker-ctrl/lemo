@@ -1,26 +1,26 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/eliminate_aggregate_filter.hpp"
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/nondeterministic.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/spark_task/aggregate.hpp"
-#include "cspark/execution/spark_strategies.hpp"
+#include "lemo/catalyst/optimizer/eliminate_aggregate_filter.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/nondeterministic.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/spark_task/aggregate.hpp"
+#include "lemo/execution/spark_strategies.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/main/client_context.hpp>
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 
 // Fixed Spark Optimizer.scala:558-574 and EliminateAggregateFilterSuite.
 // Empty result computation is the actual DuckDB aggregate, never a C++ buffer.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast_node(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class F> auto closure(const Captures &captures,F fn) {auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -58,7 +58,7 @@ class Hint final : public AggregateHint {
     struct GCArgs {};friend struct NodeFactory<Hint>;static GCArgs prepare(PlanningOwnerAccess &) {return {};}
 public:Hint(PlanningOwnerAccess &access,GCArgs &&) noexcept : AggregateHint(access) {}
 };
-class Probe final : public cspark::execution::PlanningHeapObject {
+class Probe final : public lemo::execution::PlanningHeapObject {
     struct GCArgs {std::tuple<int> fields;};friend struct NodeFactory<Probe>;static GCArgs prepare(PlanningOwnerAccess &) {return {{0}};}
 public:
     Probe(PlanningOwnerAccess &access,GCArgs &&args) noexcept : PlanningHeapObject(access),fields_(std::move(args.fields)) {}
@@ -67,26 +67,26 @@ public:
 private:mutable PlanningFields<int> fields_;
 };
 struct Fixture {
-    d::DuckDB database{nullptr};cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    d::DuckDB database{nullptr};lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
     d::Connection &connection=*lease.get();
     AttributePtr a=make<AttributeReference>("a",d::LogicalType::INTEGER);
     AttributePtr key=make<AttributeReference>("k",d::LogicalType::INTEGER);
     LP leaf=make<LocalRelation>(LogicalPlan::Attributes{a,key});
-    cspark::CatalystExpressionCompiler compiler{connection,AttributeSeq({a,key})};
+    lemo::CatalystExpressionCompiler compiler{connection,AttributeSeq({a,key})};
     PlanningBorrow<const Probe> probe=make<Probe>();
     int evaluations() const {return probe->count();}
     EliminateAggregateFilter::EmptyEvaluator evaluator() {
-        using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,PlanningBorrow<const Probe>>;
+        using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,PlanningBorrow<const Probe>>;
         return closure<EliminateAggregateFilter::EmptyEvaluator>(Captures{qualify_native(lease),probe},[](PlanningOwnerAccess &,const Captures &captures,const AggregateFunction &function) {
             std::get<1>(captures)->increment();const auto *native=dynamic_cast<const NativeAggregateFunction *>(&function);
             if(!native)throw UnsupportedOptimizerPath("unported empty aggregate provider");
-            return cspark::evaluate_native_aggregate_empty_result(*std::get<0>(captures).get().get(),*native);
+            return lemo::evaluate_native_aggregate_empty_result(*std::get<0>(captures).get().get(),*native);
         });
     }
     ConstantEvaluator folder() {
-        using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,AttributePtr,AttributePtr>;
+        using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,AttributePtr,AttributePtr>;
         return closure<ConstantEvaluator>(Captures{qualify_native(lease),a,key},[](PlanningOwnerAccess &,const Captures &captures,const Expr &e) {
-            cspark::CatalystExpressionCompiler compiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures),std::get<2>(captures)}));return compiler.evaluate_for_folding(e);
+            lemo::CatalystExpressionCompiler compiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures),std::get<2>(captures)}));return compiler.evaluate_for_folding(e);
         });
     }
     LP plan(const PlanningBorrow<const AggregateExpression> &value, bool grouped=false) {
@@ -132,7 +132,7 @@ public:Unassembled(PlanningOwnerAccess &access,GCArgs &&args) noexcept : Optimiz
 };
 void structural_contracts() {
     Fixture f;
-    auto sum=cspark::bind_native_sum(f.connection,f.a);
+    auto sum=lemo::bind_native_sum(f.connection,f.a);
     auto rule=make<EliminateAggregateFilter>(f.evaluator());
     for(auto mode:{AggregateMode::Partial,AggregateMode::PartialMerge,AggregateMode::Final,AggregateMode::Complete})
         for(bool distinct:{false,true}) for(bool grouped:{false,true}) {
@@ -158,7 +158,7 @@ void structural_contracts() {
                 cast_node<const Literal>(output(false_result))->value().IsNull(),"FALSE keeps global/grouped relation for every mode/distinct");
         }
     check(f.evaluations()==16,"only FALSE branches invoke empty computation");
-    auto count=cspark::bind_native_count(f.connection,f.a);
+    auto count=lemo::bind_native_count(f.connection,f.a);
     auto absent=make<AggregateExpression>(count,AggregateMode::Complete,false);
     auto absent_plan=f.plan(absent);
     check(rule->apply(absent_plan)==absent_plan,"no filter unchanged");
@@ -177,13 +177,13 @@ void structural_contracts() {
 void native_results_and_combinations() {
     Fixture f;
     std::vector<std::pair<Fn,std::string>> functions{
-        {cspark::bind_native_count(f.connection,f.a),"count(a)"},
-        {cspark::bind_native_count_star(f.connection),"count(*)"},
-        {cspark::bind_native_sum(f.connection,f.a),"sum(a)"},
-        {cspark::bind_native_max(f.connection,f.a),"max(a)"},
-        {cspark::bind_native_first(f.connection,f.a,false),"first(a)"},
-        {cspark::bind_native_first(f.connection,f.a,true),"any_value(a)"},
-        {cspark::bind_native_min_by(f.connection,f.a,f.key),"arg_min_null(a,k)"}};
+        {lemo::bind_native_count(f.connection,f.a),"count(a)"},
+        {lemo::bind_native_count_star(f.connection),"count(*)"},
+        {lemo::bind_native_sum(f.connection,f.a),"sum(a)"},
+        {lemo::bind_native_max(f.connection,f.a),"max(a)"},
+        {lemo::bind_native_first(f.connection,f.a,false),"first(a)"},
+        {lemo::bind_native_first(f.connection,f.a,true),"any_value(a)"},
+        {lemo::bind_native_min_by(f.connection,f.a,f.key),"arg_min_null(a,k)"}};
     auto rule=make<EliminateAggregateFilter>(f.evaluator());
     for(const auto &entry:functions) {
         auto plan=f.plan(f.call(entry.first,Literal::false_literal(),AggregateMode::Complete,true));
@@ -194,7 +194,7 @@ void native_results_and_combinations() {
         sql->Complete(); if(sql->HasError()) sql->ThrowError();
         auto expected=sql->Collection().GetValue(0,0);
         check(d::Value::NotDistinctFrom(result->value(),expected),"empty native aggregate agrees with independent SQL FILTER FALSE");
-        if(cspark::native_count_role(*entry.first)!=cspark::NativeCountRole::None)
+        if(lemo::native_count_role(*entry.first)!=lemo::NativeCountRole::None)
             check(!result->value().IsNull() && result->value().GetValue<int64_t>()==0,"fixed Count initialized result is zero");
         else check(result->value().IsNull(),"tested fixed sum/max/first/min_by empty final results are NULL");
     }
@@ -217,7 +217,7 @@ void native_results_and_combinations() {
     auto outer=make<Project>(Project::ProjectList{make<Alias>(subquery,"sub")},f.leaf);
     check(rule->apply(outer)==outer && subquery->plan()==inner,"held subquery stays with explicit subquery recursion");
     auto bad_cast=f.compiler.bind_cast(make<Cast>(make<Literal>(d::Value("invalid integer")),d::LogicalType::INTEGER));
-    auto count_bad=cspark::bind_native_count(f.connection,bad_cast);
+    auto count_bad=lemo::bind_native_count(f.connection,bad_cast);
     const auto before_rejection=f.evaluations();
     rejects([&]{rule->apply(f.plan(f.call(count_bad,Literal::false_literal())));},"unqualified argument evaluation");
     auto volatile_count=cast_node<const NativeAggregateFunction>(count->with_new_children({make<VolatileArgument>(f.a)}));
@@ -229,7 +229,7 @@ void native_results_and_combinations() {
     OptimizerSettings settings;
     auto false_plan=f.plan(f.call(count,Literal::false_literal()));
     {
-        using Conf = cspark::sql::internal::SQLConf;
+        using Conf = lemo::sql::internal::SQLConf;
         auto excluded_conf = Conf::get()->clone();
         excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.EliminateAggregateFilter");
         Conf::with_existing_conf(excluded_conf, [&] {
@@ -245,15 +245,15 @@ void native_results_and_combinations() {
     auto failed=make<EliminateAggregateFilter>(closure<EliminateAggregateFilter::EmptyEvaluator>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const AggregateFunction &)->d::Value{throw std::runtime_error("empty finalize failed");}));
     rejects([&]{failed->apply(false_plan);},"empty finalize failed");
     auto stale=count->with_new_children({make<AttributeReference>("different",d::LogicalType::VARCHAR)});
-    rejects([&]{cspark::evaluate_native_aggregate_empty_result(f.connection,*cast_node<const NativeAggregateFunction>(stale));},"rebinding");
+    rejects([&]{lemo::evaluate_native_aggregate_empty_result(f.connection,*cast_node<const NativeAggregateFunction>(stale));},"rebinding");
     // Preserve the old meaning/timing of default_result metadata.
     check(count->default_result() && !functions[2].first->default_result(),"empty FALSE service does not broaden default_result metadata");
 }
 std::vector<std::string> execute_phase(Fixture &f, const LP &logical, const std::string &input_sql) {
     const auto aggregate=cast_node<const Aggregate>(logical);
     check(bool(aggregate),"complete phase retains Aggregate relation");
-    cspark::execution::aggregate::AggregateExecRequest request;
-    request.child=make<cspark::execution::PlanLater>(aggregate->child());
+    lemo::execution::aggregate::AggregateExecRequest request;
+    request.child=make<lemo::execution::PlanLater>(aggregate->child());
     for(const auto &key:aggregate->grouping_expressions())
         request.grouping_expressions.push_back(cast_node<const NamedExpression>(key));
     for(const auto &named:aggregate->aggregate_expressions()) {
@@ -272,9 +272,9 @@ std::vector<std::string> execute_phase(Fixture &f, const LP &logical, const std:
     f.connection.context->RunFunctionInTransaction([&] {
         d::Planner planner(*f.connection.context);planner.CreatePlan(std::move(statements[0]));input=std::move(planner.plan);
     });
-    auto native=cspark::compile_native_aggregate_phase(f.connection,request,std::move(input),
+    auto native=lemo::compile_native_aggregate_phase(f.connection,request,std::move(input),
         {d::TableIndex(1000),d::TableIndex(1001),d::TableIndex(1002),d::TableIndex(1003)},
-        cspark::NativeAggregateDistinctInput::NoDistinct);
+        lemo::NativeAggregateDistinctInput::NoDistinct);
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));
     result->Complete();if(result->HasError())result->ThrowError();
     const auto expected_output=logical->output();
@@ -291,7 +291,7 @@ std::vector<std::string> execute_phase(Fixture &f, const LP &logical, const std:
 }
 void native_relation_cardinality() {
     Fixture f;
-    auto count=cspark::bind_native_count(f.connection,f.a);
+    auto count=lemo::bind_native_count(f.connection,f.a);
     auto rule=make<EliminateAggregateFilter>(f.evaluator());
     for(bool grouped:{false,true}) for(bool empty:{false,true}) for(bool filter:{false,true}) {
         auto plan=f.plan(f.call(count,filter?Literal::true_literal():Literal::false_literal()),grouped);
@@ -308,10 +308,10 @@ void original_task_error_boundary() {
     auto text=make<AttributeReference>("text",d::LogicalType::VARCHAR);
     auto input_lp=make<LocalRelation>(LogicalPlan::Attributes{text,f.key});
     auto cast=f.compiler.bind_cast(make<Cast>(text,d::LogicalType::INTEGER));
-    auto count=cspark::bind_native_count(f.connection,cast);
+    auto count=lemo::bind_native_count(f.connection,cast);
     auto call=f.call(count,Literal::false_literal());
-    cspark::execution::aggregate::AggregateExecRequest request;
-    request.child=make<cspark::execution::PlanLater>(input_lp);
+    lemo::execution::aggregate::AggregateExecRequest request;
+    request.child=make<lemo::execution::PlanLater>(input_lp);
     request.aggregate_expressions={call}; request.aggregate_attributes={call->result_attribute()};
     request.result_expressions={make<Alias>(call->result_attribute(),"answer")};
     auto statements=f.connection.ExtractStatements("SELECT text,k FROM (VALUES ('invalid integer',1::INTEGER),('3',1)) t(text,k)");
@@ -319,9 +319,9 @@ void original_task_error_boundary() {
     f.connection.context->RunFunctionInTransaction([&] {
         d::Planner planner(*f.connection.context);planner.CreatePlan(std::move(statements[0]));input=std::move(planner.plan);
     });
-    auto native=cspark::compile_native_aggregate_phase(f.connection,request,std::move(input),
+    auto native=lemo::compile_native_aggregate_phase(f.connection,request,std::move(input),
         {d::TableIndex(1000),d::TableIndex(1001),d::TableIndex(1002),d::TableIndex(1003)},
-        cspark::NativeAggregateDistinctInput::NoDistinct);
+        lemo::NativeAggregateDistinctInput::NoDistinct);
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));
     result->Complete();
     check(result->HasError() && result->GetError().find("Could not convert")!=std::string::npos,
@@ -333,14 +333,14 @@ void independent_instance() {
     Fn saved;
     {
         d::DuckDB producer{nullptr};d::Connection connection{producer};
-        saved=cspark::bind_native_sum(connection,make<AttributeReference>("a",d::LogicalType::INTEGER));
+        saved=lemo::bind_native_sum(connection,make<AttributeReference>("a",d::LogicalType::INTEGER));
     }
     d::DuckDB consumer{nullptr};d::Connection connection{consumer};
-    auto empty=cspark::evaluate_native_aggregate_empty_result(connection,*saved);
+    auto empty=lemo::evaluate_native_aggregate_empty_result(connection,*saved);
     check(empty.IsNull() && empty.type().EqualsIncludingCollation(saved->data_type()),"fresh instance restores native definition and initializes empty aggregate");
 }
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){cspark::test::initialize_planner_conf(); structural_contracts();native_results_and_combinations();native_relation_cardinality();original_task_error_boundary();independent_instance(); });std::cout<<"aggregate filter contracts passed\n";return 0; }
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){lemo::test::initialize_planner_conf(); structural_contracts();native_results_and_combinations();native_relation_cardinality();original_task_error_boundary();independent_instance(); });std::cout<<"aggregate filter contracts passed\n";return 0; }
     catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

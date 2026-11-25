@@ -15,21 +15,21 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/planning_native_values.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/planning_native_values.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <duckdb.hpp>
 #include <iostream>
 #include <limits>
 #include <type_traits>
 
 namespace {
-using namespace cspark::catalyst;
-using cspark::test::planning_node;
+using namespace lemo::catalyst;
+using lemo::test::planning_node;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 void flags_and_identity() {
     auto null = planning_node<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN));
@@ -127,7 +127,7 @@ void native_bound_values() {
     fields[0].metadata = MetadataBuilder().put("comment", std::string("literal metadata")).build();
     auto annotations = TypeAnnotations::struct_type(struct_value.type(), std::move(fields));
     auto annotated = planning_node<Literal>(struct_value, annotations);
-    auto annotated_copy = cspark::test::planning_cast<const Literal>(annotated->clone());
+    auto annotated_copy = lemo::test::planning_cast<const Literal>(annotated->clone());
     check(same_type_annotations(annotated->type_annotations(), annotations) && annotated_copy &&
         same_type_annotations(annotated_copy->type_annotations(), annotated->type_annotations()) &&
         annotated->type_annotations()->fields()[0].metadata.get<std::string>("comment") == "literal metadata",
@@ -209,8 +209,8 @@ void native_owned_normalization() {
     check(unknown_rejected && pointer_rejected, "normalization rejects unknown payload subclasses and pointer types");
 }
 void rooted_literal_survives_collection() {
-    cspark::execution::PlanningHeapHost host;
-    cspark::execution::PlanningRoot<const Literal> retained;
+    lemo::execution::PlanningHeapHost host;
+    lemo::execution::PlanningRoot<const Literal> retained;
     size_t identity = 0;
     const TreeNodeTag<std::string> tag{"rooted-literal"};
     host.invoke([&](PlanningOwnerAccess &access) {
@@ -240,7 +240,7 @@ void rooted_literal_survives_collection() {
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
+        lemo::execution::PlanningHeapHost host;
         host.invoke([](PlanningOwnerAccess &) { flags_and_identity(); prepared_literal_real_entry(); native_bound_values(); native_owned_normalization(); });
         host.close();
         rooted_literal_survives_collection();

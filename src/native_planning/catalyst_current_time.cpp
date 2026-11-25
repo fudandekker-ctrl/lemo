@@ -1,11 +1,11 @@
-#include "cspark/native_planning/catalyst_current_time.hpp"
-#include "cspark/catalyst/expressions/planning_native_values.hpp"
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/native_planning/catalyst_current_time.hpp"
+#include "lemo/catalyst/expressions/planning_native_values.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/common/types/timestamp.hpp>
 #include <duckdb/transaction/meta_transaction.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
-namespace cspark {
+namespace lemo {
 namespace d=duckdb;
 namespace c=catalyst;
 namespace {
@@ -61,4 +61,4 @@ c::PlanningBorrow<const c::CurrentTimeSnapshot> NativeCurrentTimeProvider::captu
     });
     return native_current_time_snapshot(access, fields_.get<0>().get(),std::move(timestamp),std::move(timezone));
 }
-} // namespace cspark
+} // namespace lemo

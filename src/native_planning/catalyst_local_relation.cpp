@@ -1,5 +1,5 @@
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-namespace cspark {
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+namespace lemo {
 namespace {
 class NativeData final : public catalyst::LocalRelationData {
     using GCArgs = std::tuple<catalyst::QualifiedNative<NativeLocalRelationSnapshot>>;
@@ -32,4 +32,4 @@ std::shared_ptr<const NativeLocalRelationData> native_local_relation_data(const 
     if (!native) throw std::invalid_argument("unported LocalRelation data provider");
     return native->native_data();
 }
-} // namespace cspark
+} // namespace lemo

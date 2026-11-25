@@ -130,7 +130,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     faults['ddl_block_recover'] = False
     op = latest('published')[0]
     wait_for(lambda: any(item['operation'] == op and item['message'] and 'schema changed' in item['message']
-                         for item in json.loads(query('SELECT pg_catalog.cspark_ddl_status()')[0][0])),
+                         for item in json.loads(query('SELECT pg_catalog.lemo_ddl_status()')[0][0])),
              'namespace replacement was not diagnosed')
     assert query("SELECT to_regclass('created.published') IS NULL") == [['t']]
     faults['ddl_block_recover'] = True
@@ -140,7 +140,7 @@ def exercise(binary, endpoint, store, root, schema, run, query, client, new_clie
     query('CREATE VIEW created.published AS SELECT 1 AS x')
     faults['ddl_block_recover'] = False
     wait_for(lambda: any(item['operation'] == op and item['message'] and 'conflicts' in item['message']
-                         for item in json.loads(query('SELECT pg_catalog.cspark_ddl_status()')[0][0])),
+                         for item in json.loads(query('SELECT pg_catalog.lemo_ddl_status()')[0][0])),
              'PG name conflict was not diagnosed')
     query('DROP VIEW created.published')
     faults['ddl_block_recover'] = True

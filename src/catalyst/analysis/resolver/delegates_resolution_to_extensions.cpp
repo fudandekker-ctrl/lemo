@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/delegates_resolution_to_extensions.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolver/delegates_resolution_to_extensions.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+namespace lemo::catalyst {
 std::optional<LogicalPlan::Ptr> DelegatesResolutionToExtensions::try_delegate_resolution_to_extension(
     const LogicalPlan::Ptr &plan, const LogicalPlanResolver &resolver) const {
     std::optional<LogicalPlan::Ptr> result;
@@ -35,4 +35,4 @@ std::optional<LogicalPlan::Ptr> DelegatesResolutionToExtensions::try_delegate_re
     }
     return result;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

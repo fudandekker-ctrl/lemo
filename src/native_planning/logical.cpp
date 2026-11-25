@@ -1,6 +1,6 @@
-#include "cspark/native_planning/logical.hpp"
-#include "cspark/native_planning/semantic.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/native_planning/logical.hpp"
+#include "lemo/native_planning/semantic.hpp"
+#include "lemo/duckdb/types.hpp"
 #include "query_internal.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/binder.hpp>
@@ -21,7 +21,7 @@
 #include <set>
 #include <stdexcept>
 
-namespace cspark::logical {
+namespace lemo::logical {
 namespace d = duckdb;
 namespace {
 void require(bool ok, const char *message) {
@@ -354,4 +354,4 @@ NativeLogicalPlan lower(d::Connection &connection, const Plan &plan) {
     });
     return result;
 }
-} // namespace cspark::logical
+} // namespace lemo::logical

@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/eliminate_subquery_aliases.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/eliminate_subquery_aliases.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr EliminateSubqueryAliases::apply(const Ptr&plan)const{
     if(!plan)throw std::invalid_argument("null alias elimination plan");
     return AnalysisHelperContext::allow_invoking_transforms_in_analyzer([&]{
         return plan->transform_up_with_pruning([](const TreePatternBits&){return true;},rule_id(),[](const Ptr&p)->std::optional<Ptr>{if(const auto*a=dynamic_cast<const SubqueryAlias*>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))return a->child();return {};});
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

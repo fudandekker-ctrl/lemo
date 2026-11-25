@@ -22,7 +22,7 @@ class CleanupContracts(unittest.TestCase):
         (self.data / 'PG_VERSION').write_text('17\n')
         (self.data / 'postgresql.conf').write_text('port=55432\n')
         (self.data / 'rows').write_bytes(b'test rows')
-        (self.modules / 'cspark_pg.so').write_bytes(b'module')
+        (self.modules / 'lemo_pg.so').write_bytes(b'module')
         (self.frontend / 'postgres.log').write_text('diagnostic\n')
         (self.root / 'result.json').write_text('{"status":"passed"}')
 
@@ -41,7 +41,7 @@ class CleanupContracts(unittest.TestCase):
     def test_failure_keeps_complete_scene(self):
         self.clean(False)
         self.assertTrue((self.data / 'rows').is_file())
-        self.assertTrue((self.modules / 'cspark_pg.so').is_file())
+        self.assertTrue((self.modules / 'lemo_pg.so').is_file())
         self.assertFalse((self.frontend / 'fixture-cleanup.json').exists())
 
     def test_postmaster_marker_prevents_deletion(self):

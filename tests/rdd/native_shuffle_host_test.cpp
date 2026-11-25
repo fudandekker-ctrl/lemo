@@ -1,12 +1,12 @@
-#include "cspark/rdd/native_spark_context.hpp"
-#include "cspark/rdd/shuffle_dependency.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
+#include "lemo/rdd/shuffle_dependency.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
 #include <iostream>
 #include <string>
 #include <type_traits>
 namespace duckdb { class DataChunk; }
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace r=rdd;
 using Dep=r::ShuffleDependency<int32_t,duckdb::DataChunk,void,duckdb::DataChunk>;
 static_assert(!std::is_copy_constructible<NativeShuffleHandle>::value &&

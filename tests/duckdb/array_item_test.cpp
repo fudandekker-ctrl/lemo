@@ -1,7 +1,7 @@
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
@@ -12,11 +12,11 @@
 #include "../planning_fixture.hpp"
 
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Native = d::unique_ptr<d::Expression>;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &text) {
@@ -26,7 +26,7 @@ template<class F> void rejects(F action, const std::string &text) {
 Native constant(d::Value value) { return d::make_uniq<d::BoundConstantExpression>(std::move(value)); }
 Native call(d::Connection &connection, const std::string &name, Native argument) {
     d::vector<Native> args; args.push_back(std::move(argument));
-    return cspark::bind_native_scalar(connection, "main", name, std::move(args));
+    return lemo::bind_native_scalar(connection, "main", name, std::move(args));
 }
 // Instrumentation exists only in this fixture, executed by DuckDB's native
 // executor. No sequence/catalog mutation or production compute callback.
@@ -83,7 +83,7 @@ void arrays() {
         auto list=planning_node<c::AttributeReference>("l",batch->data[0].GetType());
         auto index=planning_node<c::AttributeReference>("i",d::LogicalType::BIGINT);
         // Reverse physical column order to exercise ordinal capture rebasing.
-        cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({index,list}));
+        lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({index,list}));
         auto native=compiler.compile(planning_node<c::GetArrayItem>(list,index,false));
         d::DataChunk rows; rows.Initialize(d::Allocator::DefaultAllocator(),{index->data_type(),list->data_type()});
         rows.SetChildCardinality(batch->size());
@@ -101,7 +101,7 @@ void arrays() {
         rows.data[0].Slice(selected,5);rows.data[1].Slice(selected,5);rows.SetChildCardinality(5);
         execute(*native,order); execute(*strict,order);
     }
-    cspark::CatalystExpressionCompiler constants(connection,c::AttributeSeq(std::vector<c::AttributePtr>{}));
+    lemo::CatalystExpressionCompiler constants(connection,c::AttributeSeq(std::vector<c::AttributePtr>{}));
     for (auto sql : {"SELECT []::INTEGER[]", "SELECT [NULL]::INTEGER[]", "SELECT [[1,2],[3]]", "SELECT [{'n':1}, {'n':2}]"}) {
         auto value=sql_value(connection,sql); auto literal=planning_node<c::Literal>(value);
         auto idx=planning_node<c::Literal>(d::Value::INTEGER(0));
@@ -113,7 +113,7 @@ void arrays() {
     auto indices=planning_node<c::AttributeReference>("indices",d::LogicalType::LIST(d::LogicalType::BIGINT));
     auto source=planning_node<c::AttributeReference>("source",d::LogicalType::LIST(d::LogicalType::INTEGER));
     auto slot=planning_node<c::AttributeReference>("slot",d::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler nested(connection,c::AttributeSeq({indices,source,slot}));
+    lemo::CatalystExpressionCompiler nested(connection,c::AttributeSeq({indices,source,slot}));
     auto native=nested.compile(planning_node<c::GetArrayItem>(source,planning_node<c::GetArrayItem>(indices,slot,true),true));
     d::DataChunk rows;rows.Initialize(d::Allocator::DefaultAllocator(),{indices->data_type(),source->data_type(),slot->data_type()});rows.SetChildCardinality(2);
     for(d::idx_t i=0;i<2;++i){rows.data[0].SetValue(i,sql_value(connection,"SELECT [1,0]::BIGINT[]"));rows.data[1].SetValue(i,sql_value(connection,"SELECT [10,20]"));rows.data[2].SetValue(i,d::Value::INTEGER(i));}
@@ -123,9 +123,9 @@ void arrays() {
 void evaluation_boundaries() {
     d::DuckDB database(nullptr); d::Connection connection(database);
     const auto list_type=d::LogicalType::LIST(d::LogicalType::INTEGER);
-    auto bad_index=[&]{return cspark::bind_native_cast(connection,constant(d::Value("bad")),d::LogicalType::BIGINT);};
-    auto skipped=cspark::bind_native_array_item(connection,constant(d::Value(list_type)),bad_index(),{},true);
-    rejects([&]{cspark::evaluate_native_constant(connection,*skipped);},"deterministic constant");
+    auto bad_index=[&]{return lemo::bind_native_cast(connection,constant(d::Value("bad")),d::LogicalType::BIGINT);};
+    auto skipped=lemo::bind_native_array_item(connection,constant(d::Value(list_type)),bad_index(),{},true);
+    rejects([&]{lemo::evaluate_native_constant(connection,*skipped);},"deterministic constant");
     connection.context->RunFunctionInTransaction([&]{
         d::DataChunk rows; rows.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::INTEGER}); rows.SetChildCardinality(1);
         d::ExpressionExecutor executor(*connection.context,*skipped); d::Vector output(d::LogicalType::INTEGER);
@@ -133,26 +133,26 @@ void evaluation_boundaries() {
         check(output.GetValue(0).IsNull(),"NULL array skips a throwing ordinal in native execution");
     });
     auto list=sql_value(connection,"SELECT [7]");
-    auto selected=cspark::bind_native_array_item(connection,constant(list),bad_index(),{},false);
-    rejects([&]{cspark::evaluate_native_constant(connection,*selected);},"Could not convert");
+    auto selected=lemo::bind_native_array_item(connection,constant(list),bad_index(),{},false);
+    rejects([&]{lemo::evaluate_native_constant(connection,*selected);},"Could not convert");
     int64_t array_count=0, index_count=0;
     auto array=call(connection,"list_value",counter("array_probe",array_count));
     d::vector<Native> mod;mod.push_back(counter("index_probe",index_count));mod.push_back(constant(d::Value::BIGINT(1)));
-    auto ordinal=cspark::bind_native_scalar(connection,"main","%",std::move(mod),true);
-    auto volatile_access=cspark::bind_native_array_item(connection,std::move(array),std::move(ordinal),{},true);
-    check(cspark::native_expression_properties(*volatile_access).volatile_expression,"invoke propagates volatility from arguments and lambda body");
-    rejects([&]{cspark::evaluate_native_constant(connection,*volatile_access);},"deterministic constant");
+    auto ordinal=lemo::bind_native_scalar(connection,"main","%",std::move(mod),true);
+    auto volatile_access=lemo::bind_native_array_item(connection,std::move(array),std::move(ordinal),{},true);
+    check(lemo::native_expression_properties(*volatile_access).volatile_expression,"invoke propagates volatility from arguments and lambda body");
+    rejects([&]{lemo::evaluate_native_constant(connection,*volatile_access);},"deterministic constant");
     d::DataChunk rows;rows.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::INTEGER});rows.SetChildCardinality(17);
     connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*connection.context,*volatile_access);d::Vector output(d::LogicalType::BIGINT);executor.ExecuteExpression(rows,output);
         for(int i=0;i<17;++i)check(output.GetValue(i).GetValue<int64_t>()==i+1,"volatile array evaluated once per output row");});
     check(array_count==17 && index_count==17,"array and ordinal each evaluated exactly once");
-    auto null_array=cspark::bind_native_array_item(connection,constant(d::Value(list_type)),counter("index_probe",index_count),{},true);
+    auto null_array=lemo::bind_native_array_item(connection,constant(d::Value(list_type)),counter("index_probe",index_count),{},true);
     connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*connection.context,*null_array);d::Vector output(d::LogicalType::INTEGER);executor.ExecuteExpression(rows,output);
         for(int i=0;i<17;++i)check(output.GetValue(i).IsNull(),"NULL array yields typed NULL");});
     check(index_count==17,"NULL array never evaluates volatile ordinal");
     // Per-row gate: invalid strings on NULL-array rows must never be cast.
-    auto mixed=cspark::bind_native_array_item(connection,d::make_uniq<d::BoundReferenceExpression>(list_type,0),
-        cspark::bind_native_cast(connection,d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,1),d::LogicalType::BIGINT),
+    auto mixed=lemo::bind_native_array_item(connection,d::make_uniq<d::BoundReferenceExpression>(list_type,0),
+        lemo::bind_native_cast(connection,d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::VARCHAR,1),d::LogicalType::BIGINT),
         {list_type,d::LogicalType::VARCHAR},true);
     d::DataChunk mixed_rows; mixed_rows.Initialize(d::Allocator::DefaultAllocator(),{list_type,d::LogicalType::VARCHAR});mixed_rows.SetChildCardinality(4);
     for(d::idx_t i=0;i<4;++i){mixed_rows.data[0].SetValue(i,i%2?list:d::Value(list_type));mixed_rows.data[1].SetValue(i,d::Value(i%2?"0":"bad"));}
@@ -160,11 +160,11 @@ void evaluation_boundaries() {
         executor.ExecuteExpression(mixed_rows,output);
         for(d::idx_t i=0;i<4;++i)check(i%2?output.GetValue(i).GetValue<int>()==7:output.GetValue(i).IsNull(),"mixed row NULL gate skips throwing casts and preserves order");});};
     execute_mixed();mixed_rows.data[0].SetValue(0,list);rejects(execute_mixed,"Could not convert");
-    auto too_large=cspark::bind_native_array_item(connection,constant(list),constant(d::Value::UBIGINT(std::numeric_limits<uint64_t>::max())),{},false);
-    rejects([&]{cspark::evaluate_native_constant(connection,*too_large);},"out of range");
+    auto too_large=lemo::bind_native_array_item(connection,constant(list),constant(d::Value::UBIGINT(std::numeric_limits<uint64_t>::max())),{},false);
+    rejects([&]{lemo::evaluate_native_constant(connection,*too_large);},"out of range");
     auto bad_ref=d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::BIGINT,1);
-    rejects([&]{cspark::bind_native_array_item(connection,constant(list),std::move(bad_ref),{d::LogicalType::BIGINT},false);},"input layout");
+    rejects([&]{lemo::bind_native_array_item(connection,constant(list),std::move(bad_ref),{d::LogicalType::BIGINT},false);},"input layout");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](Access &){descriptors();arrays();evaluation_boundaries();});host.close();std::cout<<"Array item descriptor/native execution passed\n";return 0;}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](Access &){descriptors();arrays();evaluation_boundaries();});host.close();std::cout<<"Array item descriptor/native execution passed\n";return 0;}
 catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

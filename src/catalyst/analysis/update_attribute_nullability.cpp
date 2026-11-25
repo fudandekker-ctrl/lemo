@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/update_attribute_nullability.hpp"
+#include "lemo/catalyst/analysis/update_attribute_nullability.hpp"
 #include <unordered_map>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 LogicalPlan::Ptr UpdateAttributeNullability::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null UpdateAttributeNullability plan");
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &) { return true; },
@@ -40,4 +40,4 @@ LogicalPlan::Ptr UpdateAttributeNullability::apply(const Ptr &plan) const {
             });
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

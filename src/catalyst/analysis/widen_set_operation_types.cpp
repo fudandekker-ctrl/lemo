@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/widen_set_operation_types.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/widen_set_operation_types.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 LogicalPlan::Ptr WidenSetOperationTypes::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null set-operation widening plan");
     return plan->resolve_operators_up_with_new_output([&](const Ptr &p) { return apply_locally(p); });
@@ -77,4 +77,4 @@ LogicalPlan::Ptr WidenSetOperationTypes::widen_types(const Ptr &plan, const std:
     }
     return changed ? [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(projected), plan); }() : plan;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

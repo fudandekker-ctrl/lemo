@@ -1,10 +1,10 @@
-#include "cspark/rdd/rdd_base.hpp"
-#include "cspark/rdd/task_context.hpp"
+#include "lemo/rdd/rdd_base.hpp"
+#include "lemo/rdd/task_context.hpp"
 #include <iostream>
 #include <thread>
 #include <type_traits>
 namespace {
-using cspark::util::CallSite;
+using lemo::util::CallSite;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &part) {
     try { action(); } catch (const std::exception &error) {
@@ -15,7 +15,7 @@ template<class F> void rejects(F action, const std::string &part) {
 }
 // Installed binding for these helper tests only. This is deliberately not a
 // claim that SparkContext's production thread-local provider is implemented.
-class Context final : public cspark::SparkContext {
+class Context final : public lemo::SparkContext {
 public:
     std::shared_ptr<LocalProperties> properties = std::make_shared<LocalProperties>();
     mutable int captures = 0;
@@ -33,13 +33,13 @@ protected:
     }
 };
 void properties_and_clone() {
-    static_assert(std::is_same_v<cspark::TaskContext::LocalProperties, cspark::SparkContext::LocalProperties>);
+    static_assert(std::is_same_v<lemo::TaskContext::LocalProperties, lemo::SparkContext::LocalProperties>);
     Context context;
     check(!context.get_local_property("missing"), "source absent property");
     context.set_local_property("empty", "");context.set_local_property("key", "parent");
     check(context.get_local_property("empty") == "", "empty property differs from absence");
     auto original = context.get_local_properties();
-    auto child = cspark::util::clone_properties(original);
+    auto child = lemo::util::clone_properties(original);
     check(child && child != original && child->get_property("key") == "parent", "Utils.cloneProperties copies values into a distinct object");
     context.set_local_property("key", "changed parent");
     std::string observed;
@@ -50,7 +50,7 @@ void properties_and_clone() {
     context.set_local_properties(child);
     check(context.get_local_property("key") == "changed child", "helper reads the current installed binding rather than caching the old object");
     context.set_local_properties(nullptr);
-    check(!context.get_local_property("key") && !cspark::util::clone_properties(nullptr), "source null Properties get/clone semantics");
+    check(!context.get_local_property("key") && !lemo::util::clone_properties(nullptr), "source null Properties get/clone semantics");
     rejects([&] { context.set_local_property("x", "y"); }, "null local properties");
 }
 void overrides_and_capture() {
@@ -75,12 +75,12 @@ void overrides_and_capture() {
     check(context.get_call_site() == CallSite{"native short", "changed while capturing"}, "source evaluates short fallback before reading long property");
 }
 void unavailable_roles() {
-    class Unbound final : public cspark::SparkContext {
+    class Unbound final : public lemo::SparkContext {
     public: int32_t new_rdd_id() override { return 1; }
     } unbound;
     rejects([&] { unbound.get_local_property("x"); }, "thread-local properties are not connected");
     rejects([&] { unbound.set_local_properties(nullptr); }, "thread-local properties are not connected");
-    class NoCapture final : public cspark::SparkContext {
+    class NoCapture final : public lemo::SparkContext {
     public:
         int32_t new_rdd_id() override { return 1; }
         std::shared_ptr<LocalProperties> props = std::make_shared<LocalProperties>();

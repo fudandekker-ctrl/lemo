@@ -9,6 +9,7 @@ import platform
 import subprocess
 import sys
 import tarfile
+import shutil
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -57,8 +58,8 @@ class DeploymentContracts(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     deploy.extract(bundle, target)
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); (root / 'cspark').write_bytes(b'changed')
-            manifest = {'files': {'cspark': '0' * 64}}
+            root = Path(tmp); (root / 'lemo').write_bytes(b'changed')
+            manifest = {'files': {'lemo': '0' * 64}}
             (root / 'manifest.json').write_text(json.dumps(manifest))
             with self.assertRaisesRegex(ValueError, 'digest differs'):
                 deploy.verify_files(root, manifest)
@@ -127,7 +128,7 @@ class DeploymentContracts(unittest.TestCase):
                 if enabled:
                     console, port, *events = events
                     self.assertEqual(console[-2:], ['/release/scripts/start_role.py', 'console'])
-                    self.assertEqual(read('console')['metadata'], endpoint)
+                    self.assertEqual(read('console')['console_metadata_endpoint'], endpoint)
                     self.assertEqual(port, 18765)
                     status = json.loads((root / 'state/console-deployment.json').read_text())
                     self.assertEqual((status['phase'], status['commit'], len(status['workers'])), ('start', 'test-commit', 3))
@@ -136,12 +137,51 @@ class DeploymentContracts(unittest.TestCase):
                 catalog, ready, master, pg, worker = events
                 self.assertEqual(catalog[-2:], ['/release/scripts/start_role.py', 'metadata'])
                 self.assertEqual(ready, 'catalog-ready')
-                self.assertEqual(read('metadata')['listen'], endpoint)
+                self.assertEqual(read('metadata')['metadata_listen_endpoint'], endpoint)
                 self.assertEqual(master[-2:], ['/release/scripts/start_role.py', 'master'])
-                self.assertEqual(read('master')['metadata'], endpoint)
+                self.assertEqual(read('master')['master_metadata_endpoint'], endpoint)
                 self.assertEqual(pg[-3:], ['start', '/state/frontend', '--runtime-only'])
                 self.assertEqual(worker[-2:], ['/release/scripts/start_role.py', 'worker'])
-                self.assertEqual(read('worker')['slots'], config['nodes'][0]['slots'])
+                self.assertEqual(read('worker')['worker_slots'], config['nodes'][0]['slots'])
+
+    def test_remote_driver_has_no_checkout_import_dependency(self):
+        config=self.config(); node=config['nodes'][0]
+        with patch.object(deploy, 'ssh') as ssh:
+            deploy.remote(config,node,'initialize','fixture')
+        source=ssh.call_args.args[1][2]
+        payload=("namespace={'__name__':'isolated_remote'}; exec("+repr(source)+", namespace); "
+                 "result=namespace['role_configuration']("+repr(config)+","+repr(node)+",'worker',None); "
+                 "assert result['worker_engine_threads']=="+repr(node['threads']))
+        with tempfile.TemporaryDirectory() as directory:
+            run=subprocess.run([sys.executable,'-I','-c',payload],cwd=directory,
+                               text=True,capture_output=True,timeout=15)
+            self.assertEqual(run.returncode,0,run.stderr)
+            release=Path(directory);(release/'scripts').mkdir()
+            shutil.copy2(ROOT/'scripts/parameter_names.json',release/'scripts/parameter_names.json')
+            driver=release/'deploy_cluster.py';shutil.copy2(ROOT/'scripts/deploy_cluster.py',driver)
+            payload=("import runpy; ns=runpy.run_path("+repr(str(driver))+"); "
+                     "assert ns['parameter_field_names']()['worker']['threads']=='worker_engine_threads'")
+            run=subprocess.run([sys.executable,'-I','-c',payload],cwd=directory,
+                               text=True,capture_output=True,timeout=15)
+            self.assertEqual(run.returncode,0,run.stderr)
+
+    def test_parameter_field_aliases_conflicts_and_console_units(self):
+        from parameter_names import normalize_fields, NAMES
+        config=self.config()
+        worker=deploy.role_configuration(config, config['nodes'][0], 'worker', None)
+        legacy=normalize_fields('worker', worker)
+        self.assertEqual(launch_spec('worker', legacy), launch_spec('worker', worker))
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            launch_spec('worker', {**worker, 'slots': 3})
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            launch_spec('worker', {**worker, 'environment': {'CSPARK_WORKER_THREADS': '3'}})
+        console=deploy.role_configuration(config, config['nodes'][0], 'console', None)
+        self.assertEqual(console['console_result_retention_ms'],3600000)
+        argv,_=launch_spec('console',console)
+        self.assertEqual(float(argv[argv.index('--console-result-retention-ms')+1]),3600000)
+        self.assertEqual(float(argv[argv.index('--console-cleanup-interval-ms')+1]),30000)
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            launch_spec('console', {**console, 'result_retention_seconds':3600})
 
     def test_workers_launch_from_independent_role_settings(self):
         config = self.config()
@@ -151,12 +191,12 @@ class DeploymentContracts(unittest.TestCase):
         worker_b['options'] = {'--heartbeat-ms': 5000}
         args_a, env_a = launch_spec('worker', worker_a, Path('/release'))
         args_b, env_b = launch_spec('worker', worker_b, Path('/release'))
-        self.assertIn(worker_a['listen'], args_a)
-        self.assertIn(worker_b['listen'], args_b)
-        self.assertEqual(args_b[-2:], ['--heartbeat-ms', '5000'])
-        self.assertEqual(env_a['CSPARK_WORKER_SLOTS'], '8')
-        self.assertEqual(env_b, {'CSPARK_WORKER_SLOTS': '4', 'CSPARK_WORKER_THREADS': '6',
-                                 'CSPARK_WORKER_MEMORY_BYTES': str(4 * 1024**3)})
+        self.assertIn(worker_a['worker_listen_endpoint'], args_a)
+        self.assertIn(worker_b['worker_listen_endpoint'], args_b)
+        self.assertEqual(args_b[-2:], ['--worker-heartbeat-interval-ms', '5000'])
+        self.assertEqual(env_a['LEMO_WORKER_SLOTS'], '8')
+        self.assertEqual(env_b, {'LEMO_WORKER_SLOTS': '4', 'LEMO_WORKER_ENGINE_THREADS': '6',
+                                 'LEMO_WORKER_ENGINE_MEMORY_BYTES': str(4 * 1024**3)})
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             launch_spec('worker', {**worker_b, 'options': {'--advertise-host': 'other'}})
 
@@ -173,10 +213,10 @@ class DeploymentContracts(unittest.TestCase):
                  patch.object(start_role.os, 'execve') as execve:
                 start_role.main()
             self.assertEqual(Path.cwd(), cwd)
-            self.assertEqual(json.loads((instance/'worker.startup.json').read_text()), settings)
+            self.assertEqual(json.loads((instance/'worker.startup.json').read_text()), start_role.normalize_fields('worker', settings))
             _, argv, environment = execve.call_args.args
-            self.assertEqual(argv[1], 'join-worker')
-            self.assertEqual(environment['CSPARK_WORKER_SLOTS'], str(settings['slots']))
+            self.assertEqual(argv[1], 'worker')
+            self.assertEqual(environment['LEMO_WORKER_SLOTS'], str(settings['worker_slots']))
 
     def test_deploy_reports_verify_failure_without_stopping_console(self):
         config = self.config()
@@ -272,8 +312,8 @@ class DeploymentContracts(unittest.TestCase):
             (root / 'deployment.json').write_text(json.dumps(config))
             release = root / 'releases/a'; (release / 'pg/install/bin').mkdir(parents=True)
             (release / 'bin').mkdir(); (release / 'lib').mkdir()
-            (release / 'bin/cspark').write_bytes(bytes([127, 69, 76, 70]))
-            (release / 'lib/cspark_pg.so').write_bytes(bytes([127, 69, 76, 70]))
+            (release / 'bin/lemo').write_bytes(bytes([127, 69, 76, 70]))
+            (release / 'lib/lemo_pg.so').write_bytes(bytes([127, 69, 76, 70]))
             files = {str(p.relative_to(release)): deploy.digest(p) for p in release.rglob('*') if p.is_file()}
             (release / 'manifest.json').write_text(json.dumps({'files': files, 'machine': platform.machine()}))
             def execute_runtime(argv):
@@ -309,7 +349,7 @@ class DeploymentContracts(unittest.TestCase):
         commands, _ = runner.source_tests(ROOT)
         for call in invoke.call_args_list:
             args = runner.parser().parse_args(call.args[0][2:])
-            self.assertEqual(args.prepare_target, ['cspark', 'cspark_pg'])
+            self.assertEqual(args.prepare_target, ['lemo', 'lemo_pg'])
             self.assertEqual(args.tests, ['module_boundaries', 'metadata_runtime'])
             self.assertEqual(runner.features_for({'main': ['module_boundaries'], 'metadata': ['metadata_runtime'], 'auxiliary': []},
                                                  commands, args.prepare_target), {'native', 'metadata'})
@@ -321,8 +361,8 @@ class DeploymentContracts(unittest.TestCase):
             root = Path(tmp); (root / 'cmake').mkdir(); (root / 'scripts').mkdir()
             (root / 'tests').mkdir()
             (root / 'tests/ok.c').write_text('int main(void) { return 0; }\n')
-            (root / 'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.21)\nproject(fixture C)\nenable_testing()\nadd_executable(cspark tests/ok.c)\nadd_library(cspark_pg MODULE tests/ok.c)\nset_target_properties(cspark_pg PROPERTIES PREFIX "" SUFFIX ".so")\nadd_test(NAME worker_resources COMMAND $<TARGET_FILE:cspark>)\nset_tests_properties(worker_resources PROPERTIES LABELS "it;worker")\n')
-            args = runner.parser().parse_args(['--tests', 'worker_resources', '--prepare-target', 'cspark_pg', '--prepare-only', '--jobs', '1', '--build-jobs', '1'])
+            (root / 'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.21)\nproject(fixture C)\nenable_testing()\nadd_executable(lemo tests/ok.c)\nadd_library(lemo_pg MODULE tests/ok.c)\nset_target_properties(lemo_pg PROPERTIES PREFIX "" SUFFIX ".so")\nadd_test(NAME worker_resources COMMAND $<TARGET_FILE:lemo>)\nset_tests_properties(worker_resources PROPERTIES LABELS "it;worker")\n')
+            args = runner.parser().parse_args(['--tests', 'worker_resources', '--prepare-target', 'lemo_pg', '--prepare-only', '--jobs', '1', '--build-jobs', '1'])
             instance = runner.Runner(root, args)
             instance.report['layers'] = {'worker_resources': 'it'}
             instance.output = root / 'runs/report'; instance.output.mkdir(parents=True)
@@ -330,10 +370,10 @@ class DeploymentContracts(unittest.TestCase):
                 metadata = root / '.deps/metadata'
                 def cmake_arguments(self, features): return []
                 def identity(self, features): return {}
-            commands = {'worker_resources': '$<TARGET_FILE:cspark>'}
+            commands = {'worker_resources': '$<TARGET_FILE:lemo>'}
             instance.prepare_build(Environment(), {'native'}, commands, {'main': ['worker_resources'], 'metadata': []}, prepare=True)
             receipt = json.loads((root / 'build/test-runner/test-runner.json').read_text())
-            self.assertIn(str((root / 'build/test-runner/cspark_pg.so').resolve()), receipt['artifacts_sha256'])
+            self.assertIn(str((root / 'build/test-runner/lemo_pg.so').resolve()), receipt['artifacts_sha256'])
 
 
 if __name__ == '__main__':

@@ -1,9 +1,9 @@
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class Callback,class Captures,class F> auto closure(const Captures &captures,F fn) {auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
 void check(bool b,const char *message){if(!b)throw std::runtime_error(message);}
@@ -31,7 +31,7 @@ protected:
     bool same_parameters(const LogicalPlan &other) const override {return this==&other;}size_t parameter_hash() const override {return 0;}
 private:mutable PlanningFields<StoredOutput,StatisticsStored,int,bool,bool> fields_;
 };
-class Counter final:public cspark::execution::PlanningHeapObject {
+class Counter final:public lemo::execution::PlanningHeapObject {
     struct GCArgs {std::tuple<int> fields;};friend struct NodeFactory<Counter>;static GCArgs prepare(PlanningOwnerAccess &) {return {{0}};}
 public:
     Counter(PlanningOwnerAccess &access,GCArgs &&args) noexcept : PlanningHeapObject(access),fields_(std::move(args.fields)) {}
@@ -117,4 +117,4 @@ void native_evaluation_boundary(){
     rejects([&]{make<GlobalLimit>(null,child)->stats({});},"non-NULL native INTEGER");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){output_sizes_and_widths();row_boundaries();native_evaluation_boundary();});std::cout<<"Unary size-only statistics and native constant contract passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){output_sizes_and_widths();row_boundaries();native_evaluation_boundary();});std::cout<<"Unary size-only statistics and native constant contract passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

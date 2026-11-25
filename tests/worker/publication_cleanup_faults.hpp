@@ -5,7 +5,7 @@
 
 // Only the test Worker translation units intercept these boundaries. Production
 // libraries have no fault flag, callback, or alternate cleanup implementation.
-namespace cspark::worker_detail::publication_test {
+namespace lemo::worker_detail::publication_test {
 struct Gate {
     std::mutex mutex;
     std::condition_variable changed;

@@ -1,18 +1,18 @@
 // C++ adaptation of Spark 4.0.1, commit
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e, NormalizeFloatingNumbers.scala:61-164.
-#include "cspark/catalyst/optimizer/normalize_floating_numbers.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/constraint_expressions.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/named_expression.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/optimizer/normalize_floating_numbers.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/constraint_expressions.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <algorithm>
 #include <typeinfo>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 bool NormalizeFloatingNumbers::need_normalize_type(const duckdb::LogicalType &type) {
     using Id = duckdb::LogicalTypeId;
     if (type.id() == Id::FLOAT || type.id() == Id::DOUBLE) return true;
@@ -151,4 +151,4 @@ LogicalPlan::Ptr NormalizeFloatingNumbers::apply(const LogicalPlan::Ptr &plan) c
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

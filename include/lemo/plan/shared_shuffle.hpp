@@ -1,0 +1,146 @@
+#pragma once
+#include "lemo/plan/plan.hpp"
+#include <algorithm>
+#include <functional>
+#include <set>
+#include <tuple>
+
+namespace lemo {
+// Derived immutable layout evidence. This owns no selected Attempt or location.
+// Build once for a plan, not once for every reduce partition.
+class PlanShuffleDomains {
+public:
+    struct Domain {
+        uint32_t stage = 0, port = 0, exchange = 0, buckets = 0;
+        ExchangeKind kind = ExchangeKind::Hash;
+        std::shared_ptr<const std::vector<uint32_t>> maps;
+    };
+    template<class Plan> explicit PlanShuffleDomains(const Plan &plan, bool task_domains_checked = false) {
+        for (const auto &stage : plan.stages) {
+            if (task_domains_checked && stage.exchanges.empty()) continue;
+            auto maps = std::make_shared<std::vector<uint32_t>>();
+            for (const auto &task : stage.tasks) maps->push_back(task.id);
+            std::sort(maps->begin(),maps->end());
+            require(!maps->empty() && std::adjacent_find(maps->begin(),maps->end()) == maps->end(),
+                "invalid producer Task domain");
+            for (const auto &exchange : stage.exchanges) {
+                Domain domain{stage.id,exchange.port,exchange.id,exchange.buckets,exchange.kind,maps};
+                require(domains_.emplace(std::make_pair(stage.id,exchange.port),std::move(domain)).second,
+                    "duplicate producing output domain");
+            }
+        }
+    }
+    const Domain &domain(const ProducerPartition &producer) const {
+        const auto found = domains_.find({producer.stage_id,producer.port});
+        require(found != domains_.end(),"shared read has no producing Exchange");
+        return found->second;
+    }
+    template<class Input> const Domain &check(const Input &input) const {
+        require(input.shuffle && input.producer && input.uri.empty() && !input.empty && !input.range,
+            "shared read must name one whole Exchange domain");
+        const auto &producer = *input.producer;
+        const auto &read = *input.shuffle;
+        const auto &value = domain(producer);
+        require(read.map_begin < read.map_end && read.map_end <= value.maps->size(),"shared map range outside domain");
+        require(producer.task_id == value.maps->at(read.map_begin),"shared map anchor differs from stable domain");
+        require(producer.partition < read.bucket_end && read.bucket_end <= value.buckets,
+            "shared bucket range outside Exchange");
+        return value;
+    }
+    // Use only at a runtime read boundary. Planning/validation uses the domain
+    // and interval proof directly; it must not collect this Cartesian traversal.
+    template<class F> void for_each_block(const PlanInput &input, F visit) const {
+        const auto &value = check(input);
+        const auto &read = *input.shuffle;
+        for (uint32_t bucket = input.producer->partition; bucket < read.bucket_end; ++bucket)
+            for (uint32_t map = read.map_begin; map < read.map_end; ++map)
+                visit(ProducerPartition{value.stage,value.maps->at(map),bucket,value.port});
+    }
+    uint64_t block_count(const PlanInput &input) const {
+        check(input);
+        return uint64_t(input.shuffle->map_end - input.shuffle->map_begin) *
+            (input.shuffle->bucket_end - input.producer->partition);
+    }
+private:
+    static void require(bool valid,const char *message) {
+        if (!valid) throw std::invalid_argument(std::string("shared Shuffle: ") + message);
+    }
+    std::map<std::pair<uint32_t,uint32_t>,Domain> domains_;
+};
+
+// Sweep rectangles over original bucket boundaries. Storage is proportional to
+// read specs, not maps*buckets. Non-overlap plus exact covered length proves the
+// full stable map domain without enumerating its blocks.
+class SharedShuffleCoverage {
+public:
+    template<class Input> void add(const PlanShuffleDomains::Domain &domain,const Input &input,uint32_t consumer) {
+        if (domain_ && (domain_->stage != domain.stage || domain_->port != domain.port || domain_->exchange != domain.exchange))
+            throw std::invalid_argument("shared coverage mixes Exchanges");
+        domain_ = &domain;
+        reads_.push_back({*input.shuffle,input.producer->partition,consumer});
+    }
+    bool complete(uint32_t first,uint32_t last,bool one_consumer_per_bucket) const {
+        if (!domain_ || first >= last || last > domain_->buckets) return false;
+        struct Event {uint32_t bucket; bool add; size_t read;};
+        std::vector<Event> events;
+        for (size_t i = 0; i < reads_.size(); ++i) {
+            const auto &read = reads_[i];
+            if (read.begin < first || read.range.bucket_end > last) return false;
+            events.push_back({read.begin,true,i}); events.push_back({read.range.bucket_end,false,i});
+        }
+        std::sort(events.begin(),events.end(),[](const auto &a,const auto &b) {
+            return std::tie(a.bucket,a.add,a.read) < std::tie(b.bucket,b.add,b.read);
+        });
+        std::map<uint32_t,std::pair<uint32_t,uint32_t>> active;
+        std::map<uint32_t,size_t> consumers;
+        uint64_t covered = 0; uint32_t previous = first;
+        for (const auto &event : events) {
+            if (event.bucket != previous) {
+                if (covered != domain_->maps->size() || (one_consumer_per_bucket && consumers.size() != 1)) return false;
+                previous = event.bucket;
+            }
+            const auto &read = reads_[event.read];
+            const auto length = read.range.map_end-read.range.map_begin;
+            if (event.add) {
+                auto next = active.lower_bound(read.range.map_begin);
+                if ((next != active.end() && next->first < read.range.map_end) ||
+                    (next != active.begin() && std::prev(next)->second.first > read.range.map_begin)) return false;
+                if (!active.emplace(read.range.map_begin,std::make_pair(read.range.map_end,read.consumer)).second) return false;
+                covered += length; ++consumers[read.consumer];
+            } else {
+                auto found = active.find(read.range.map_begin);
+                if (found == active.end() || found->second != std::make_pair(read.range.map_end,read.consumer)) return false;
+                active.erase(found); covered -= length;
+                if (!--consumers.at(read.consumer)) consumers.erase(read.consumer);
+            }
+        }
+        return previous == last && covered == 0 && active.empty();
+    }
+    const PlanShuffleDomains::Domain &domain() const { return *domain_; }
+private:
+    struct Read {SharedShuffleRead range; uint32_t begin,consumer;};
+    const PlanShuffleDomains::Domain *domain_ = nullptr;
+    std::vector<Read> reads_;
+};
+
+// AQE combines logical intervals, never their per-map block lists. Exact
+// duplicates are the same repeated build domain, not repeated rows to consume.
+inline void append_shared_plan_input(PlanTask &task,PlanInputPort &port,PlanInput input) {
+    if (input.shuffle) for (auto index : port.inputs) {
+        auto &previous = task.inputs.at(index);
+        if (!previous.shuffle || !previous.producer || !input.producer ||
+            previous.producer->stage_id != input.producer->stage_id || previous.producer->port != input.producer->port) continue;
+        auto &a = *previous.shuffle; const auto &b = *input.shuffle;
+        if (a.map_begin == b.map_begin && a.map_end == b.map_end) {
+            if (previous.producer->partition == input.producer->partition && a.bucket_end == b.bucket_end) return;
+            if (a.bucket_end == input.producer->partition) { a.bucket_end = b.bucket_end; return; }
+            if (b.bucket_end == previous.producer->partition) { previous.producer->partition=input.producer->partition; return; }
+        }
+        if (previous.producer->partition == input.producer->partition && a.bucket_end == b.bucket_end) {
+            if (a.map_end == b.map_begin) { a.map_end=b.map_end; return; }
+            if (b.map_end == a.map_begin) { a.map_begin=b.map_begin; previous.producer->task_id=input.producer->task_id; return; }
+        }
+    }
+    port.inputs.push_back(static_cast<uint32_t>(task.inputs.size())); task.inputs.push_back(std::move(input));
+}
+} // namespace lemo

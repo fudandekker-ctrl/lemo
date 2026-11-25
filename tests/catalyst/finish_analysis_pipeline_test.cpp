@@ -16,31 +16,31 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/finish_analysis.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/analysis/sql_function_node.hpp"
-#include "cspark/catalyst/analysis/resolved_inline_table.hpp"
-#include "cspark/catalyst/current_user_context.hpp"
-#include "cspark/catalyst/expressions/current_context.hpp"
-#include "cspark/catalyst/expressions/current_time.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/hint_nodes.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_map.hpp"
-#include "cspark/native_planning/catalyst_current_time.hpp"
-#include "cspark/native_planning/catalyst_special_datetime.hpp"
-#include "cspark/native_planning/catalyst_as_of_join.hpp"
-#include "cspark/native_planning/catalyst_inline_table.hpp"
-#include "cspark/native_planning/catalyst_collation.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/finish_analysis.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/analysis/sql_function_node.hpp"
+#include "lemo/catalyst/analysis/resolved_inline_table.hpp"
+#include "lemo/catalyst/current_user_context.hpp"
+#include "lemo/catalyst/expressions/current_context.hpp"
+#include "lemo/catalyst/expressions/current_time.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/hint_nodes.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_map.hpp"
+#include "lemo/native_planning/catalyst_current_time.hpp"
+#include "lemo/native_planning/catalyst_special_datetime.hpp"
+#include "lemo/native_planning/catalyst_as_of_join.hpp"
+#include "lemo/native_planning/catalyst_inline_table.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <atomic>
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
 using Plan = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
@@ -109,15 +109,15 @@ protected:
     RuleExecutorSettings settings()const override{RuleExecutorSettings s;s.testing=true;return s;}
 private:PlanningFields<cppgc::Member<const Optimizer::FinishAnalysis>>fields_;
 };
-FinishAnalysisServices services(const cspark::NativePlanningConnection &connection) {
+FinishAnalysisServices services(const lemo::NativePlanningConnection &connection) {
     FinishAnalysisServices s;
     s.hint_errors = make<Handler>();
-    s.map_sort = make<cspark::NativeMapSortBackend>(connection);
-    s.current_time = make<cspark::NativeCurrentTimeProvider>(connection);
-    s.special_datetime = make<cspark::NativeSpecialDatetimeConverter>(connection);
-    s.as_of_join = make<cspark::NativeAsOfJoinBackend>(connection);
-    s.inline_tables = make<cspark::NativeInlineTableEvaluator>(connection);
-    s.collation_join = make<cspark::NativeCollationJoinBackend>(connection);
+    s.map_sort = make<lemo::NativeMapSortBackend>(connection);
+    s.current_time = make<lemo::NativeCurrentTimeProvider>(connection);
+    s.special_datetime = make<lemo::NativeSpecialDatetimeConverter>(connection);
+    s.as_of_join = make<lemo::NativeAsOfJoinBackend>(connection);
+    s.inline_tables = make<lemo::NativeInlineTableEvaluator>(connection);
+    s.collation_join = make<lemo::NativeCollationJoinBackend>(connection);
     return s;
 }
 auto project(Expression::Children expressions, Plan child = make<OneRowRelation>()) {
@@ -220,7 +220,7 @@ void map_and_guards(const Owner &owner, const FinishAnalysisServices &s, const O
     rejects<UnsupportedOptimizerPath>([&] { make<Optimizer::FinishAnalysis>(*no_catalog,s); }, "missing owner catalog rejected");
     rejects<UnsupportedOptimizerPath>([&] { owner.default_batches(); }, "complete default Optimizer remains explicitly unavailable");
 }
-void handler_ownership(cspark::execution::PlanningHeapHost &heap,const cspark::NativePlanningConnection &connection){
+void handler_ownership(lemo::execution::PlanningHeapHost &heap,const lemo::NativePlanningConnection &connection){
     const auto destroyed=observed_destructions.load(),warnings=observed_warnings.load();
     auto root=heap.export_root([&](PlanningOwnerAccess &){
         auto manager=make<CatalogManager>(make<Plugin>(),make<Session>(),make<CatalogManagerSettings>());
@@ -238,11 +238,11 @@ void handler_ownership(cspark::execution::PlanningHeapHost &heap,const cspark::N
     check(observed_destructions==destroyed+1,"hint collaborator released with owning FinishAnalysis");
 }
 }
-int main() { cspark::test::initialize_planner_conf();
+int main() { lemo::test::initialize_planner_conf();
     try {
         d::DuckDB database(nullptr);
-        auto connection=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
-        cspark::execution::PlanningHeapHost heap;
+        auto connection=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        lemo::execution::PlanningHeapHost heap;
         heap.invoke([&](PlanningOwnerAccess &){
         auto manager = make<CatalogManager>(make<Plugin>(),make<Session>(),make<CatalogManagerSettings>());
         auto owner=make<Owner>(manager); auto s = services(connection);

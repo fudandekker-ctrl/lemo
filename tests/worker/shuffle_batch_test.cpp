@@ -1,8 +1,9 @@
-#include "cspark/worker/shuffle_io.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/worker/shuffle_io.hpp"
 #include "../../src/worker/shuffle_inputs.hpp"
-#include "cspark/transport/client.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/common/fingerprint.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include <atomic>
@@ -10,11 +11,11 @@
 #include <future>
 #include <iostream>
 #include <thread>
-using namespace cspark;
+using namespace lemo;
 namespace fs=std::filesystem;
 using namespace std::chrono_literals;
 namespace {
-void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
+void check(bool value,const std::string &message){if(!value)throw std::runtime_error(message);}
 template<class F> void await(F predicate) {
     const auto until=std::chrono::steady_clock::now()+5s;
     while(!predicate()){check(std::chrono::steady_clock::now()<until,"batch gate expired");std::this_thread::sleep_for(1ms);}
@@ -22,7 +23,7 @@ template<class F> void await(F predicate) {
 const std::string payload="verified-small-block";
 class Peer final:public wire::Transport::Service {
 public:
-    enum Mode {Good,Partial,Missing,Corrupt,Stall,Deadline,Exhausted,Malformed,Old};
+    enum Mode {Good,Partial,Missing,Corrupt,Stall,Deadline,Exhausted,Malformed,Old,Busy};
     explicit Peer(Mode value):mode(value) {
         grpc::ServerBuilder builder;int port=0;
         builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);builder.RegisterService(this);
@@ -38,6 +39,7 @@ public:
         ++batches;if(mode==Old)return {grpc::StatusCode::UNIMPLEMENTED,"old peer"};
         for(int i=0;i<request->artifacts_size();++i) {
             if(i==1 && mode==Partial)return {grpc::StatusCode::UNAVAILABLE,"lost tail"};
+            if(i==1 && mode==Busy)return {grpc::StatusCode::RESOURCE_EXHAUSTED,"busy tail"};
             if(i==1 && (mode==Stall || mode==Deadline)) {
                 while(!context->IsCancelled())std::this_thread::sleep_for(1ms);
                 ++cancelled;return grpc::Status::CANCELLED;
@@ -56,7 +58,7 @@ public:
 private:std::unique_ptr<grpc::Server> server;
 };
 void worker_cases(const fs::path &root) {
-    for(const auto mode:{Peer::Good,Peer::Partial,Peer::Missing,Peer::Corrupt,Peer::Stall,Peer::Deadline,Peer::Exhausted,Peer::Malformed,Peer::Old}) {
+    for(const auto mode:{Peer::Good,Peer::Partial,Peer::Missing,Peer::Corrupt,Peer::Stall,Peer::Deadline,Peer::Exhausted,Peer::Malformed,Peer::Old,Peer::Busy}) {
         const auto directory=root/std::to_string(mode);fs::create_directories(directory);
         Peer peer(mode);const auto file=directory/"source";{std::ofstream out(file);out<<payload;}
         NetworkServer mirror({"127.0.0.1",0},"127.0.0.1",directory/"mirror");mirror.publish("backup",file);mirror.start();
@@ -75,12 +77,15 @@ void worker_cases(const fs::path &root) {
         });
         struct Stop {CancellationSource &source;~Stop(){source.cancel();}} stopping{stop};
         if(mode==Peer::Stall){await([&]{return first.load();});check(call.wait_for(0ms)!=std::future_status::ready,"early completion lost tail");stop.cancel();}
-        check(call.wait_for(6s)==std::future_status::ready,"batch did not finish/drain");
+        // The idle failure takes 3s to detect, then retries after the existing
+        // 5s backoff. The overall test timeout and other drain bounds stay put.
+        check(call.wait_for(mode==Peer::Deadline?12s:6s)==std::future_status::ready,
+            "batch did not finish/drain: mode="+std::to_string(mode));
         bool rejected=false;
         try{call.get();}catch(const Cancelled &){rejected=mode==Peer::Stall;}
         catch(const ShuffleFetchFailure &error){rejected=(mode==Peer::Deadline && error.input==21) || (mode==Peer::Exhausted && error.input==20);}
         catch(const std::runtime_error &){rejected=mode==Peer::Malformed;}
-        if(mode==Peer::Stall || mode==Peer::Deadline || mode==Peer::Exhausted || mode==Peer::Malformed)check(rejected,"batch failure classification changed");
+        if(mode==Peer::Stall || mode==Peer::Exhausted || mode==Peer::Malformed)check(rejected,"batch failure classification changed");
         else {
             check(success==2 && failure==0,"partial batch lost success or exposed a recovered primary failure");
             for(const auto &request:requests) {
@@ -88,17 +93,20 @@ void worker_cases(const fs::path &root) {
                 else check(fingerprint_local_file(request.destination).sha256==request.expected_sha256,"batch changed payload");
             }
         }
-        check(peer.batches==1 && peer.singles==(mode==Peer::Old?2u:0u),"batch bypassed grouping or retried primary");
+        const bool recovered=mode==Peer::Partial || mode==Peer::Deadline || mode==Peer::Busy;
+        check(peer.batches==1 && peer.singles==(mode==Peer::Old?2u:recovered?1u:0u),"batch bypassed grouping or repeated a completed block");
         const auto stats=budget.execution_stats();check(!stats.queued && !stats.running && !stats.batches,"batch retained admission state");
-        for(const auto &entry:fs::directory_iterator(directory))check(entry.path().filename().string().find(".cspark-download-")!=0,"batch retained temporary file");
-        if(mode==Peer::Stall || mode==Peer::Deadline){await([&]{return peer.cancelled==1;});check(success==1 && failure==1,"cancelled batch repeated a completion");}
+        check(stats.busy_retries==(mode==Peer::Busy?1u:0u),"batch changed its structured Busy classification");
+        for(const auto &entry:fs::directory_iterator(directory))check(entry.path().filename().string().find(".lemo-download-")!=0,"batch retained temporary file");
+        if(mode==Peer::Stall || mode==Peer::Deadline){await([&]{return peer.cancelled==1;});
+            check(mode==Peer::Deadline?(success==2 && failure==0):(success==1 && failure==1),"cancelled batch repeated a completion");}
         mirror.stop();mirror.join();
     }
-    setenv("CSPARK_SHUFFLE_BATCH_FETCH","0",1);
+    setenv("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED","0",1);
     Peer peer(Peer::Good);ShuffleReadBudget serial(1024*1024);
     std::vector<ShuffleReadRequest> requests;
     for(uint32_t i=0;i<2;++i)requests.push_back({i,{peer.address,"block",payload.size()},root/("off-"+std::to_string(i)),fingerprint_bytes(payload).sha256});
-    ShuffleReader{}.fetch_many(requests,serial,{},{});unsetenv("CSPARK_SHUFFLE_BATCH_FETCH");
+    ShuffleReader{}.fetch_many(requests,serial,{},{});unsetenv("LEMO_WORKER_SHUFFLE_BATCH_FETCH_ENABLED");
     check(!peer.batches && peer.singles==2,"disabled batch fetch changed conservative path");
 }
 void callback_failure(const fs::path &root) {
@@ -139,6 +147,6 @@ void production_transport(const fs::path &root) {
     server.stop();server.join();
 }
 }
-int main(){const auto root=fs::temp_directory_path()/("cspark-shuffle-batch-"+std::to_string(getpid()));
+int main(){const auto root=fs::temp_directory_path()/("lemo-shuffle-batch-"+std::to_string(getpid()));
     try{fs::create_directories(root);worker_cases(root);callback_failure(root);production_transport(root);fs::remove_all(root);std::cout<<"PASS bounded Shuffle batches\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<'\n';fs::remove_all(root);return 1;}}

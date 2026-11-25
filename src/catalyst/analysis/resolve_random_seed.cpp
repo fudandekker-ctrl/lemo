@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_random_seed.hpp"
-#include "cspark/catalyst/analysis/unresolved_seed.hpp"
-#include "cspark/catalyst/expressions/random_expressions.hpp"
+#include "lemo/catalyst/analysis/resolve_random_seed.hpp"
+#include "lemo/catalyst/analysis/unresolved_seed.hpp"
+#include "lemo/catalyst/expressions/random_expressions.hpp"
 #include <random>
 #include <mutex>
 #include <cstring>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 struct ResolveRandomSeed::NativeRandomState::State {
     std::optional<std::mt19937_64> random;
     std::mutex mutex;
@@ -62,4 +62,4 @@ LogicalPlan::Ptr ResolveRandomSeed::apply(const Ptr &plan) const {
         });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

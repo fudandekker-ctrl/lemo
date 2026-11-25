@@ -1,23 +1,23 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/optimizer/simplify_conditionals.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/simplify_conditionals.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
-namespace e=cspark::execution;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
+namespace e=lemo::execution;
 using Expr = c::Expression::Ptr;
 using Plan = c::LogicalPlan::Ptr;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -162,15 +162,15 @@ void source_contracts() {
 }
 void native_truth_tables() {
     d::DuckDB database(nullptr);
-    auto connection_owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    auto connection_owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
     d::Connection &connection=*connection_owner.get();
     auto p = planning_node<c::AttributeReference>("p", d::LogicalType::BOOLEAN, false);
     auto q = planning_node<c::AttributeReference>("q", d::LogicalType::BOOLEAN);
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({p, q}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({p, q}));
     auto bindings=planning_node<Counter>();auto access=c::CurrentAccess::get();
-    using Capture=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>,c::LogicalPlan::Attributes,e::PlanningBorrow<const Counter>>;
+    using Capture=std::tuple<c::QualifiedNative<lemo::NativePlanningConnection>,c::LogicalPlan::Attributes,e::PlanningBorrow<const Counter>>;
     auto factory=c::SimplifyConditionals::EqualityFactory::make(access,Capture{c::qualify_native(connection_owner),{p,q},bindings},[](e::PlanningOwnerAccess &,const Capture &capture,const Expr &l,const Expr &r)->e::PlanningBorrow<const c::EqualNullSafe>{
-        std::get<2>(capture)->increment();cspark::CatalystExpressionCompiler compiler(*std::get<0>(capture).get().get(),c::AttributeSeq(std::get<1>(capture)));
+        std::get<2>(capture)->increment();lemo::CatalystExpressionCompiler compiler(*std::get<0>(capture).get().get(),c::AttributeSeq(std::get<1>(capture)));
         return planning_cast<const c::EqualNullSafe>(compiler.bind_comparison(planning_node<c::EqualNullSafe>(l,r)));
     });
     auto optimizer=planning_node<Executor>(factory);
@@ -220,7 +220,7 @@ void native_comparison_case_order() {
     d::DuckDB database(nullptr);
     d::Connection connection(database);
     auto text = planning_node<c::AttributeReference>("text", d::LogicalType::VARCHAR);
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({text}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({text}));
     auto predicate = compiler.bind_cast(planning_node<c::Cast>(text, d::LogicalType::BOOLEAN));
     auto conditional = if_then(predicate, integer(1), integer(2));
     auto missing = null_value(d::LogicalType::INTEGER);
@@ -258,8 +258,8 @@ void native_comparison_case_order() {
 }
 }
 int main() {
-    cspark::test::initialize_planner_conf();
-    try {cspark::test::physical::owner_run([]{
+    lemo::test::initialize_planner_conf();
+    try {lemo::test::physical::owner_run([]{
         source_contracts(); native_truth_tables(); native_comparison_case_order();});
         std::cout << "SimplifyConditionals source cases and 216 native Boolean/NULL results passed\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

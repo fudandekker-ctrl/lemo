@@ -1,24 +1,24 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/push_down_predicates.hpp"
-#include "cspark/catalyst/optimizer/reorder_join.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/script_transformation.hpp"
-#include "cspark/catalyst/plans/logical/object.hpp"
-#include "cspark/catalyst/plans/logical/pivot.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/optimizer/push_down_predicates.hpp"
+#include "lemo/catalyst/optimizer/reorder_join.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/script_transformation.hpp"
+#include "lemo/catalyst/plans/logical/object.hpp"
+#include "lemo/catalyst/plans/logical/pivot.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -26,9 +26,9 @@
 #include <algorithm>
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Plan=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F f,const char *message){try{f();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected non-join failure");}
@@ -53,7 +53,7 @@ protected:
 private:c::PlanningFields<bool,bool> fields_;
 };
 struct Fixture{
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};d::Connection connection{database};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
     e::PlanningBorrow<const c::AttributeReference> a=attr("a"),b=attr("b");e::PlanningBorrow<const c::LocalRelation> leaf=planning_node<c::LocalRelation>(Attrs{a,b});
     Expr gt(Expr value,int number=0){auto literal=planning_node<c::Literal>(value->data_type()==d::LogicalType::BIGINT?d::Value::BIGINT(number):d::Value::INTEGER(number));return compiler.bind_comparison(planning_node<c::GreaterThan>(value,literal));}
 };
@@ -75,7 +75,7 @@ void project_and_aggregate(Fixture &f){
     check(rule->apply_locally(filter(no_overlap,p)).has_value(),"disjoint subquery output is allowed");
     auto inside=project({planning_node<c::Alias>(planning_node<c::Literal>(d::Value::INTEGER(1)),"hidden")},f.leaf);
     check(rule->apply_locally(filter(planning_node<c::Exists>(inside),p)).has_value(),"conflict test uses only subquery output, without recursively treating hidden inner-plan columns as outer references");
-    auto key=planning_node<c::Alias>(f.a,"key"),count=planning_node<c::Alias>(cspark::bind_native_count(f.connection,f.b)->to_aggregate_expression(),"n");
+    auto key=planning_node<c::Alias>(f.a,"key"),count=planning_node<c::Alias>(lemo::bind_native_count(f.connection,f.b)->to_aggregate_expression(),"n");
     auto agg=planning_node<c::Aggregate>(c::Expression::Children{f.a},c::Aggregate::AggregateList{key,count},f.leaf);
     auto key_pred=f.gt(key->to_attribute()),count_pred=f.gt(count->to_attribute());
     auto pushed=rule->apply_locally(filter(all({count_pred,key_pred}),agg));
@@ -139,7 +139,7 @@ void generic_unary(Fixture &f) {
     auto generated=attr("generated");
     auto expand=planning_node<c::Expand>(c::Expand::Projections{{f.a,f.b},{f.a,planning_node<c::Literal>(d::Value::INTEGER(1))}},Attrs{f.a,generated},f.leaf);
     auto order=planning_node<c::SortOrder>(f.a,c::SortDirection::ascending(),c::NullOrdering::nulls_first());
-    auto callable=cspark::bind_native_callable(f.connection,"main","setseed",c::AnnotatedType(d::LogicalType::DOUBLE));
+    auto callable=lemo::bind_native_callable(f.connection,"main","setseed",c::AnnotatedType(d::LogicalType::DOUBLE));
     auto append=planning_node<c::AppendColumns>(callable,d::LogicalType::DOUBLE,f.leaf->schema(),f.a,c::AppendColumns::Serializer{},f.leaf);
     check(!append->deterministic(),"opaque native callable makes node nondeterministic but is not an ordinary expression");
     auto generator=planning_node<c::Generate>(planning_node<GeneratorMetadata>(f.b),std::vector<int32_t>{},false,std::nullopt,Attrs{generated},f.leaf);
@@ -233,7 +233,7 @@ public:
     void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
 private:c::PlanningFields<Stored> fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -246,9 +246,9 @@ std::vector<std::string> execute_task(Fixture &f,const Plan &logical,const Rows 
     auto physical_input=planning_node<Input>(f.leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{f.leaf,physical_input}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});
     auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;int builds=0;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
-    cspark::NativeTaskInputBinding input{physical_input,[&](d::Connection &,const auto &allocate){++builds;return native_values(f.leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{input},options);native->ResolveOperatorTypes();
+    uint64_t next=1000;int builds=0;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
+    lemo::NativeTaskInputBinding input{physical_input,[&](d::Connection &,const auto &allocate){++builds;return native_values(f.leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{input},options);native->ResolveOperatorTypes();
     check(builds==1,"complete native Task builds input exactly once without ordinary-operator materialization");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     std::vector<std::string> bag;for(size_t row=0;row<result->RowCount();++row){std::string value;for(size_t col=0;col<result->ColumnCount();++col){if(col)value+='|';auto v=result->Collection().GetValue(col,row);value+=v.IsNull()?"NULL":v.ToString();}bag.push_back(std::move(value));}
@@ -267,4 +267,4 @@ void native_equivalence(Fixture &f) {
     check(execute_task(f,plans[0],excluded).empty()&&execute_task(f,planning_node<c::PushDownPredicates>()->apply(plans[0]),excluded).empty(),"all excluded input stays empty after pushdown");
 }
 } // namespace
-int main(){cspark::test::initialize_planner_conf();try{cspark::test::physical::owner_run([]{Fixture f;project_and_aggregate(f);window_and_union(f);generic_unary(f);composition(f);native_equivalence(f);});std::cout<<"NonJoin and composite predicate pushdown source contracts and native Task equivalence passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;project_and_aggregate(f);window_and_union(f);generic_unary(f);composition(f);native_equivalence(f);});std::cout<<"NonJoin and composite predicate pushdown source contracts and native Task equivalence passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

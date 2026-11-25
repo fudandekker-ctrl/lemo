@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/rdd/shuffle_write_processor.hpp"
-#include "cspark/rdd/shuffle_dependency.hpp"
-#include "cspark/rdd/task_metrics.hpp"
-namespace cspark::shuffle {
+#include "lemo/rdd/shuffle_write_processor.hpp"
+#include "lemo/rdd/shuffle_dependency.hpp"
+#include "lemo/rdd/task_metrics.hpp"
+namespace lemo::shuffle {
 ShuffleWriteProcessor::ShuffleWriteProcessor(std::shared_ptr<SparkEnv> environment)
     : environment_(std::move(environment)) {
     if (!environment_) throw std::invalid_argument("ShuffleWriteProcessor requires its task environment");
@@ -57,4 +57,4 @@ std::shared_ptr<scheduler::MapStatus> ShuffleWriteProcessor::write(IteratorNode 
         throw;
     }
 }
-} // namespace cspark::shuffle
+} // namespace lemo::shuffle

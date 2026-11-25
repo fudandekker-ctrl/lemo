@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/plans/logical/subquery.hpp"
-#include "cspark/catalyst/planning/operation_patterns.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
+#include "lemo/catalyst/planning/operation_patterns.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+namespace lemo::catalyst {
 Optimizer::OptimizeSubqueries::GCArgs Optimizer::OptimizeSubqueries::prepare(PlanningOwnerAccess &access, const Optimizer &owner) {
     return {"org.apache.spark.sql.catalyst.optimizer.Optimizer$OptimizeSubqueries", {access.member(owner.local_self<Optimizer>())}};
 }
@@ -92,4 +92,4 @@ LogicalPlan::Ptr Optimizer::OptimizeSubqueries::apply(const Ptr &plan) const {
         return sub->with_new_plan(remove_top_level_sort(optimize_subquery(*sub)));
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

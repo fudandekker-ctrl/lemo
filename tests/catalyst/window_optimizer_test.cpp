@@ -1,12 +1,12 @@
-#include "cspark/catalyst/optimizer/collapse_window.hpp"
-#include "cspark/catalyst/optimizer/transpose_window.hpp"
-#include "cspark/catalyst/optimizer/eliminate_window_partitions.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/window_functions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/optimizer/collapse_window.hpp"
+#include "lemo/catalyst/optimizer/transpose_window.hpp"
+#include "lemo/catalyst/optimizer/eliminate_window_partitions.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/window_functions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 
 // Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
@@ -15,7 +15,7 @@
 // Function descriptions below carry references/determinism only, with no row
 // evaluation, native callable qualification or replacement optimizer machinery.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 namespace native = duckdb;
@@ -228,6 +228,6 @@ void eliminate_contracts() {
 }
 } // namespace
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ collapse_contracts(); transpose_contracts(); eliminate_contracts(); }); std::cout << "Window optimizer structural contracts passed\n"; return 0; }
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ collapse_contracts(); transpose_contracts(); eliminate_contracts(); }); std::cout << "Window optimizer structural contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

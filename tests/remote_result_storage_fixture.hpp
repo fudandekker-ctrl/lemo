@@ -1,17 +1,18 @@
+#include "lemo/common/environment.hpp"
 #pragma once
 #include "native_query_fixture.hpp"
 #include "registered_cluster_fixture.hpp"
-#include "cspark/cli/query_planning.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/cli/query_planning.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/executor/executor.hpp"
 #include "../src/protocol/result_wire.hpp"
 #include <thread>
 #include <future>
 #include <fstream>
 #include <cstdlib>
 
-namespace cspark::test {
+namespace lemo::test {
 // Production Worker retention and batch RPCs against the fixture's remote
 // service. Input/output rows are independent of either storage implementation.
 inline void remote_result_storage_contract(const std::filesystem::path &root,bool empty=false,bool cancel=false) {
@@ -47,7 +48,7 @@ inline void remote_result_storage_contract(const std::filesystem::path &root,boo
     const auto manifest=*status.result;
     const auto hashes=client.output_hashes(incarnation,manifest);
     if(cancel) {
-        const fs::path marker=std::getenv("CSPARK_TEST_RESULT_MARKER"),release=std::getenv("CSPARK_TEST_RESULT_RELEASE");
+        const fs::path marker=lemo::get_environment("LEMO_TEST_RESULT_MARKER"),release=lemo::get_environment("LEMO_TEST_RESULT_RELEASE");
         std::atomic<bool> stopped{false};
         CancellationSource cancellation;
         auto second=task;

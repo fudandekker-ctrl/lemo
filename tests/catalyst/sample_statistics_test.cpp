@@ -1,19 +1,19 @@
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <utility>
 namespace {
 template<class T,class... Args> auto make_node(Args &&...args) {
-    auto access=cspark::execution::CurrentAccess::get();
-    return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
+    auto access=lemo::execution::CurrentAccess::get();
+    return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F f,const char *text){try{f();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected Sample statistics failure");}
 class Source final:public LeafNode {
-    struct GCArgs{PreparedOrigin origin;LeafLike<LogicalPlan>::PreparedChildren children;std::tuple<StatisticsStored,StatisticsStored,cppgc::Member<const Attribute>,int,std::vector<bool>,bool> fields;};friend struct cspark::catalyst::NodeFactory<Source>;
+    struct GCArgs{PreparedOrigin origin;LeafLike<LogicalPlan>::PreparedChildren children;std::tuple<StatisticsStored,StatisticsStored,cppgc::Member<const Attribute>,int,std::vector<bool>,bool> fields;};friend struct lemo::catalyst::NodeFactory<Source>;
     static GCArgs prepare(PlanningOwnerAccess &access,Statistics ordinary,Statistics cbo){auto origin=capture_origin();auto children=LeafLike<LogicalPlan>::prepare_children(access,{});auto normal=FieldCodec<Statistics>::store(access,std::move(ordinary));auto optimized=FieldCodec<Statistics>::store(access,std::move(cbo));auto attribute=NodeFactory<AttributeReference>::make(access,"a",duckdb::LogicalType::INTEGER);return {std::move(origin),std::move(children),{std::move(normal),std::move(optimized),access.member(attribute),0,std::vector<bool>{},false}};}
 public:
     Source(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
@@ -84,4 +84,4 @@ void failures(){
     rejects([&]{EstimationUtils::ceil_count_product(1,std::numeric_limits<double>::quiet_NaN());},"non-finite statistics ratio");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_cases_and_fields();decimal_context();failures();});std::cout<<"Sample source statistics and native decimal context passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){source_cases_and_fields();decimal_context();failures();});std::cout<<"Sample source statistics and native decimal context passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

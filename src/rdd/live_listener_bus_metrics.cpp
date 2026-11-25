@@ -4,10 +4,10 @@
  * Licensed under the Apache License, Version 2.0.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-#include "cspark/rdd/live_listener_bus_metrics.hpp"
-#include "cspark/configuration/internal_config.hpp"
+#include "lemo/rdd/live_listener_bus_metrics.hpp"
+#include "lemo/configuration/internal_config.hpp"
 #include <iostream>
-namespace cspark::scheduler {
+namespace lemo::scheduler {
 namespace {
 std::shared_ptr<SparkConf> require_conf(std::shared_ptr<SparkConf> conf) {
     if (!conf) throw std::invalid_argument("null LiveListenerBusMetrics SparkConf");

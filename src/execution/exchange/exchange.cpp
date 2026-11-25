@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/exchange/exchange.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
+#include "lemo/execution/exchange/exchange.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
 #include <algorithm>
 
-namespace cspark::execution::exchange {
+namespace lemo::execution::exchange {
 namespace c = catalyst;
 std::string Exchange::arg_string(size_t) const { return "[plan_id=" + std::to_string(id()) + ']'; }
 ReusedExchangeExec::Prepared ReusedExchangeExec::prepare(PlanningOwnerAccess &access,
@@ -112,4 +112,4 @@ std::string ReusedExchangeExec::verbose_string_with_operator_id(size_t) const {
     const auto reuse_id = !found ? "unknown" : std::to_string(*found);
     return "\n" + formatted_node_name() + " [Reuses operator id: " + reuse_id + "]\n" + format_field("Output", output()) + "\n";
 }
-} // namespace cspark::execution::exchange
+} // namespace lemo::execution::exchange

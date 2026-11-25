@@ -1,6 +1,6 @@
-#include "cspark/rdd/call_site.hpp"
-#include "cspark/rdd/operation_scope.hpp"
-#include "cspark/rdd/rdd_info.hpp"
+#include "lemo/rdd/call_site.hpp"
+#include "lemo/rdd/operation_scope.hpp"
+#include "lemo/rdd/rdd_info.hpp"
 #include <algorithm>
 #include <iostream>
 #include <mutex>
@@ -8,7 +8,7 @@
 #include <thread>
 #include <type_traits>
 namespace {
-using Scope = cspark::rdd::RDDOperationScope;
+using Scope = lemo::rdd::RDDOperationScope;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &part) {
     try { action(); } catch (const std::exception &error) {
@@ -18,7 +18,7 @@ template<class F> void rejects(F action, const std::string &part) {
     throw std::runtime_error("expected explicit unsupported path");
 }
 void call_sites() {
-    using cspark::util::CallSite;
+    using lemo::util::CallSite;
     check(CallSite::empty() == CallSite{"", ""}, "source empty call site");
     check(std::string(CallSite::SHORT_FORM) == "callSite.short" &&
         std::string(CallSite::LONG_FORM) == "callSite.long", "source property keys");
@@ -52,7 +52,7 @@ void identity_and_ancestry() {
     check(!root->equals(*some_null) && some_null->equals(Scope("scope1", Scope::Parent{Scope::Ptr{}}, root->id)),
         "source None and Some(null) remain distinct values");
     rejects([&] { some_null->get_all_scopes(); }, "parent is null");
-    cspark::storage::RDDInfo info(1, "rdd", 2, cspark::storage::StorageLevel::none(), false, {}, "site", leaf);
+    lemo::storage::RDDInfo info(1, "rdd", 2, lemo::storage::StorageLevel::none(), false, {}, "site", leaf);
     check(info.scope && *info.scope == leaf, "RDDInfo now retains the real permanent scope object");
     rejects([&] { leaf->to_json(); }, "JSON mapping is not connected");
     rejects([&] { leaf->to_string(); }, "JSON mapping is not connected");

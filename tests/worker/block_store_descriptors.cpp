@@ -1,4 +1,4 @@
-#include "cspark/worker/block_store.hpp"
+#include "lemo/worker/block_store.hpp"
 #include <sys/resource.h>
 #include <unistd.h>
 #include <filesystem>
@@ -7,14 +7,14 @@
 
 int main() {
     namespace fs=std::filesystem;
-    const auto root=fs::temp_directory_path()/("cspark-block-fds-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-block-fds-"+std::to_string(getpid()));
     try {
         rlimit limit{};
         if(getrlimit(RLIMIT_NOFILE,&limit)!=0)throw std::runtime_error("cannot read descriptor limit");
         limit.rlim_cur=std::min<rlim_t>(limit.rlim_cur,128);
         if(setrlimit(RLIMIT_NOFILE,&limit)!=0)throw std::runtime_error("cannot set isolated descriptor limit");
-        cspark::ShuffleBlockStore store(root,0,1024*1024);
-        std::vector<std::shared_ptr<const cspark::ManagedBuffer>> blocks;
+        lemo::ShuffleBlockStore store(root,0,1024*1024);
+        std::vector<std::shared_ptr<const lemo::ManagedBuffer>> blocks;
         for(unsigned i=0;i<2048;++i) {
             auto sink=store.create("bucket");const auto value=std::to_string(i);
             sink->append(value.data(),value.size());blocks.push_back(sink->seal());

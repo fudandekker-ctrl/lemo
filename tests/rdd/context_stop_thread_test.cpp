@@ -6,11 +6,11 @@
  * These fixtures install narrow stop consumers, not the complete Context.stop
  * state machine, listener guard, scheduler shutdown or exit-code overload.
  */
-#include "cspark/rdd/control_throwable.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
-#include "cspark/rdd/live_listener_bus.hpp"
-#include "cspark/rdd/rdd_base.hpp"
-#include "cspark/configuration/spark_conf.hpp"
+#include "lemo/rdd/control_throwable.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
+#include "lemo/rdd/live_listener_bus.hpp"
+#include "lemo/rdd/rdd_base.hpp"
+#include "lemo/configuration/spark_conf.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -26,9 +26,9 @@
 #include <utility>
 
 namespace {
-namespace u = cspark::util;
-namespace scheduler = cspark::scheduler;
-namespace metrics = cspark::metrics;
+namespace u = lemo::util;
+namespace scheduler = lemo::scheduler;
+namespace metrics = lemo::metrics;
 using namespace std::chrono_literals;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
@@ -77,12 +77,12 @@ struct State {
     std::atomic<int> calls{0}, logs{0};
     // Read only after the matching promise publishes these worker writes.
     std::thread::id worker, destroyer;
-    const cspark::SparkContext *identity = nullptr;
+    const lemo::SparkContext *identity = nullptr;
     bool marker = false;
     int inherited_value = 0;
     std::exception_ptr observed_error;
 };
-struct Context : cspark::SparkContext {
+struct Context : lemo::SparkContext {
     explicit Context(std::shared_ptr<State> value) : state(std::move(value)) {}
     std::shared_ptr<State> state;
     std::function<void(Context &)> stop_body;
@@ -99,7 +99,7 @@ struct Context : cspark::SparkContext {
         state->worker = std::this_thread::get_id();
         state->identity = this;
         if (stop_body) stop_body(*this);
-        else cspark::SparkContext::stop();
+        else lemo::SparkContext::stop();
         state->stopped.set_value();
     }
 protected:
@@ -170,7 +170,7 @@ struct RepeatState {
     std::shared_ptr<Gate> gate = std::make_shared<Gate>();
     std::promise<void> done;
 };
-struct RepeatContext : cspark::SparkContext {
+struct RepeatContext : lemo::SparkContext {
     explicit RepeatContext(std::shared_ptr<RepeatState> value) : state(std::move(value)) {}
     const std::shared_ptr<RepeatState> state;
     int32_t new_rdd_id() override { throw std::logic_error("not an RDD fixture"); }
@@ -266,7 +266,7 @@ void default_stop_is_an_observable_refusal() {
 }
 
 struct SourceMetricsSystem : metrics::MetricsSystem {
-    explicit SourceMetricsSystem(std::shared_ptr<cspark::SparkConf> conf) : metrics::MetricsSystem("test", std::move(conf)) {}
+    explicit SourceMetricsSystem(std::shared_ptr<lemo::SparkConf> conf) : metrics::MetricsSystem("test", std::move(conf)) {}
     std::shared_ptr<metrics::MetricRegistry> registry = std::make_shared<metrics::MetricRegistry>();
     void register_source(std::shared_ptr<metrics::source::Source> source) override {
         registry->register_metric(source->source_name(), source->metric_registry());
@@ -298,7 +298,7 @@ struct FatalListener : scheduler::SparkListener {
 // Actual production handoff: AsyncEventQueue -> Utils -> base stopInNewThread
 // -> fixture stop consumer -> the very same LiveListenerBus.stop and queue join.
 void real_listener_failure_stops_original_bus_from_another_thread() {
-    auto conf = std::make_shared<cspark::SparkConf>(false);
+    auto conf = std::make_shared<lemo::SparkConf>(false);
     auto bus = std::make_shared<scheduler::LiveListenerBus>(conf);
     auto system = std::make_shared<SourceMetricsSystem>(conf);
     auto failure = std::make_shared<FailureState>();

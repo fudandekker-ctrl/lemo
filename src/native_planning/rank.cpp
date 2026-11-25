@@ -1,12 +1,12 @@
-#include "cspark/native_planning/rank.hpp"
-#include "cspark/native_planning/offset.hpp"
+#include "lemo/native_planning/rank.hpp"
+#include "lemo/native_planning/offset.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parser/parser.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>
 #include <duckdb/planner/binder.hpp>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 namespace {
 std::string quoted(const std::string &name) {

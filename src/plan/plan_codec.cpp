@@ -1,7 +1,7 @@
-#include "cspark/plan/capacity.hpp"
-#include "cspark/common/startup_trace.hpp"
-#include "cspark/plan/plan.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/plan/capacity.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/plan/plan.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <charconv>
 #include <algorithm>
 #include <iomanip>
@@ -9,7 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 constexpr size_t max_bytes = 64 * 1024 * 1024;
 constexpr uint64_t max_entries = 10000;
@@ -93,7 +93,7 @@ template<class Writer> static void write_checked_fragment(Writer &out, const Nat
 }
 template<class Writer> static void write_plan(Writer &out, const ExecutionPlan &plan, const std::string &query_id,
     const ExecutionPlanSnapshot *definition = nullptr) {
-    out << "CSPARK_EXECUTION_PLAN " << execution_plan_wire_version << "\nquery " << wire_quoted(query_id)
+    out << "LEMO_EXECUTION_PLAN " << execution_plan_wire_version << "\nquery " << wire_quoted(query_id)
         << "\npartitions " << plan.partition_count << ' ' << name(plan.partition_rule, rules)
         << "\nresult " << plan.result_stage
         << "\nstrategy " << wire_quoted(plan.strategy_reason) << "\nsnapshots " << plan.snapshots.size() << '\n';
@@ -288,7 +288,7 @@ std::shared_ptr<const ExecutionPlanSnapshot> make_plan_snapshot_from_validation(
 ExecutionPlan decode_plan(const std::string &text, const std::string &expected_query_id) {
     if(text.size()>max_bytes)throw PlanCapacityExceeded("saved plan: byte capacity exceeded");
     require(!text.empty() && text.find('\0') == std::string::npos, "invalid payload size or NUL");
-    Reader r(text); r.field("CSPARK_EXECUTION_PLAN"); const auto version = r.number(); require(version == execution_plan_wire_version, "unsupported version; recompile saved plan");
+    Reader r(text); r.field("LEMO_EXECUTION_PLAN"); const auto version = r.number(); require(version == execution_plan_wire_version, "unsupported version; recompile saved plan");
     r.field("query"); require(!expected_query_id.empty() && r.quoted() == expected_query_id, "query identity mismatch");
     ExecutionPlan plan;
     r.field("partitions"); plan.partition_count = static_cast<uint32_t>(r.number(max_entries)); plan.partition_rule = r.enumeration(rules);
@@ -417,4 +417,4 @@ ExecutionPlan decode_plan(const std::string &text, const std::string &expected_q
     validate_plan(plan);
     return plan;
 }
-} // namespace cspark
+} // namespace lemo

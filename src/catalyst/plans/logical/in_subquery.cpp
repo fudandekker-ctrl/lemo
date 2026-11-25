@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/in_subquery.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+namespace lemo::catalyst {
 namespace {
 Expression::Children children_of(Expression::Children values, const execution::PlanningBorrow<const ListQuery> &query) {
     if (!query) throw std::invalid_argument("InSubquery requires ListQuery");
@@ -168,4 +168,4 @@ std::string InSubquery::sql() const { return "(" + value()->sql() + " IN (" + qu
 std::string InSubquery::arg_string(size_t fields) const { return value()->simple_string(fields) + " IN (" + query()->simple_string(fields) + ")"; }
 std::string InSubquery::code_arguments() const { return columns(this->values(), false) + ", " + query()->as_code(); }
 AnyTreeNode::JsonFields InSubquery::json_fields() const { return {{"valueCount", std::to_string(this->values().size())}, {"nativeBound", binding_matches_input() ? "true" : "false"}}; }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

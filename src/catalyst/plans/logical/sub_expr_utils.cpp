@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/sub_expr_utils.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/sub_expr_utils.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+namespace lemo::catalyst {
 Expression::Children SubExprUtils::get_correlated_predicates(const LogicalPlan &plan) {
     Expression::Children result;
     plan.foreach([&](const LogicalPlan::Ptr &p) {
@@ -88,4 +88,4 @@ ExpressionSet SubExprUtils::non_equivalent_groupby_cols(const LogicalPlan &query
     }
     return ExpressionSet(std::move(groups)).difference(equivalent.iterator());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

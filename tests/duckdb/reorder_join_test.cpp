@@ -1,18 +1,18 @@
-#include "cspark/catalyst/optimizer/reorder_join.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/optimizer/reorder_join.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include "../planning_fixture.hpp"
 #include <algorithm>
 #include <iostream>
 #include <tuple>
 namespace {
-namespace c = cspark::catalyst; namespace d = duckdb;
+namespace c = lemo::catalyst; namespace d = duckdb;
 using Plan = c::LogicalPlan::Ptr; using Expr = c::Expression::Ptr;
 using Input = c::ReorderJoin::Input;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 auto attr(const char *name) { return planning_node<c::AttributeReference>(name, d::LogicalType::INTEGER); }
 auto relation(c::LogicalPlan::Attributes output) { return planning_node<c::LocalRelation>(std::move(output)); }
@@ -44,7 +44,7 @@ void check_predicates(const Plan &result, const c::Expression::Children &expecte
 }
 struct Fixture {
     d::DuckDB database{nullptr}; d::Connection connection{database};
-    cspark::CatalystExpressionCompiler compiler{connection, c::AttributeSeq({})};
+    lemo::CatalystExpressionCompiler compiler{connection, c::AttributeSeq({})};
     Expr eq(Expr a, Expr b) { return compiler.bind_equality(planning_node<c::EqualTo>(a, b)); }
 };
 void source_plans(Fixture &f) {
@@ -192,7 +192,7 @@ void star_consumer(Fixture &f) {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;
+    try { lemo::execution::PlanningHeapHost host;
         host.invoke([](c::PlanningOwnerAccess &) {
             Fixture f; source_plans(f); predicate_and_identity_boundaries(f); star_consumer(f);
         });

@@ -1,9 +1,9 @@
 #include "../../src/worker/shuffle_inputs.hpp"
-#include "cspark/worker/shuffle_io.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/transport/client.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/common/partition_rows.hpp"
+#include "lemo/worker/shuffle_io.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/common/partition_rows.hpp"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -11,10 +11,10 @@
 #include <vector>
 #include <thread>
 #include <unistd.h>
-using namespace cspark;
+using namespace lemo;
 int main() {
     namespace fs=std::filesystem;
-    const auto root=fs::temp_directory_path()/("cspark-io-measure-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-io-measure-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
         const auto file=root/"payload";

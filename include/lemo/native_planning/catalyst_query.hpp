@@ -1,0 +1,60 @@
+#pragma once
+#include "lemo/plan/native_query.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/catalog/supports_read.hpp"
+#include "lemo/catalyst/trees/planning_callable.hpp"
+#include <duckdb/main/connection.hpp>
+namespace lemo::catalyst {
+// BoundRelation is the exact fixed-source value: strings/paths, recursive
+// schema values, pinned SourceSnapshot and numeric/statistics containers.
+// TableDefinition contains no callback, shared owner, or planning node.
+template<> struct NativeQualification<::lemo::BoundRelation> {
+    static ::lemo::BoundRelation prepare(::lemo::BoundRelation relation) { return relation; }
+    static void validate(const ::lemo::BoundRelation &relation) { validate_schema(relation.definition.schema); }
+};
+}
+namespace lemo {
+// Backend ingress metadata adapter, not a new logical operator or reader.
+// The source name/schema/snapshot stay attached to the permanent Table object.
+// NativeQuery excludes physical files; the later read provider owns file selection.
+// Read/Scan capability is not advertised until its real provider is installed.
+class NativeQueryTable final : public catalyst::Table, public catalyst::SupportsRead {
+public:
+    // Query-owned read construction, called only by scan preparation. Returned
+    // builders/scans must own any metadata and resources needed after this Table
+    // is released; the relation/options references are borrowed for this call.
+    // Use the supplied fixed snapshot; this callback does not authorize latest
+    // discovery, opening a reader or changing the relation/schema authority.
+    using ReadBuilder = catalyst::PlanningClosure<execution::PlanningBorrow<const catalyst::ScanBuilder>(
+        const BoundRelation &, const catalyst::CaseInsensitiveStringMap &)>;
+private:
+    using Fields = catalyst::PlanningFields<catalyst::QualifiedNative<BoundRelation>,
+        typename catalyst::FieldCodec<ReadBuilder>::Stored>;
+    struct GCArgs { Fields fields; };
+    friend struct catalyst::NodeFactory<NativeQueryTable>;
+    static GCArgs prepare(catalyst::PlanningOwnerAccess &, BoundRelation, ReadBuilder = {});
+public:
+    NativeQueryTable(catalyst::PlanningOwnerAccess &, GCArgs &&) noexcept;
+    std::string name() const override { return relation().table; }
+    catalyst::PlanSchema schema() const override;
+    std::vector<catalyst::Column::Ptr> columns() const override;
+    std::set<catalyst::TableCapability> capabilities() const override;
+    execution::PlanningBorrow<const catalyst::ScanBuilder> new_scan_builder(const catalyst::CaseInsensitiveStringMap &) const override;
+    const BoundRelation &relation() const { return fields_.get<0>().get(); }
+private:
+    ReadBuilder read_builder() const {
+        auto access = execution::CurrentAccess::get();
+        return catalyst::FieldRead<typename catalyst::FieldCodec<ReadBuilder>::Stored>::read(access, fields_.get<1>());
+    }
+    const Fields fields_;
+public:
+    void Trace(cppgc::Visitor *visitor) const override { catalyst::Table::Trace(visitor); catalyst::SupportsRead::Trace(visitor); fields_.Trace(visitor); }
+};
+// PG has already resolved relation/column IDs. This builds the permanent
+// Catalyst tree directly; it never constructs lemo::logical::Plan, invokes
+// a whole-query DuckDB planner, reads sources, or selects physical tasks.
+// Current coverage: one SELECT, fixed inputs, all four ordinary join kinds,
+// filter/project, bound columns and the scalar families documented by owner.
+// Remaining shapes fail explicitly; production entry is not switched here.
+catalyst::LogicalPlan::Ptr build_catalyst_query(duckdb::Connection &, const NativeQuery &, NativeQueryTable::ReadBuilder = {});
+}

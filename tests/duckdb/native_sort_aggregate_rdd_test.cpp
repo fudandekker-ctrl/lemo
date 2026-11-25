@@ -1,7 +1,7 @@
 #include "../native_sort_aggregate_fixture.hpp"
-#include "cspark/cli/query_planning.hpp"
-#include "cspark/execution/limit.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/cli/query_planning.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/duckdb/types.hpp"
 #include "../../src/master/planning/physical_compilation.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -10,7 +10,7 @@
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <iostream>
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace f=test::sort_aggregate;
 void factory_lineage_role(const NativeTaskFragment &fragment,const NativeTaskFragment &ordinary) {
     namespace p=physical;

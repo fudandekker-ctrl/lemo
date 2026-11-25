@@ -15,17 +15,17 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/pushdown_predicates_and_prune_columns_for_cte_def.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/subquery.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/nondeterministic.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/optimizer/pushdown_predicates_and_prune_columns_for_cte_def.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/nondeterministic.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 using Plan = LogicalPlan::Ptr;
@@ -57,7 +57,7 @@ Plan project(Plan p, std::initializer_list<size_t> indices) {
     return make<Project>(std::move(names),p);
 }
 Expr eq(duckdb::Connection &connection, Expr a, Expr b) {
-    return cspark::CatalystExpressionCompiler(connection,AttributeSeq({})).bind_comparison(make<EqualTo>(a,b));
+    return lemo::CatalystExpressionCompiler(connection,AttributeSeq({})).bind_comparison(make<EqualTo>(a,b));
 }
 class LocalBatch final : public RuleExecutor<LogicalPlan> {
     using RuleMember=cppgc::Member<const Rule<LogicalPlan>>;
@@ -185,6 +185,6 @@ void subquery_precedence(duckdb::Connection &connection) {
 }
 int main(){try{
     duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
-    cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){combined_and_fixed_point(connection);pruning_and_true(connection);boundaries(connection);subquery_precedence(connection);});
+    lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){combined_and_fixed_point(connection);pruning_and_true(connection);boundaries(connection);subquery_precedence(connection);});
     std::cout<<"CTE pushdown and cleanup source contracts passed\n";return 0;
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

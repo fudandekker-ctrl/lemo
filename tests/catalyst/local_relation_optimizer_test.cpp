@@ -15,23 +15,23 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/convert_to_local_relation.hpp"
-#include "cspark/catalyst/optimizer/propagate_empty_relation.hpp"
-#include "cspark/catalyst/analysis/update_attribute_nullability.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/current_context.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/optimizer/convert_to_local_relation.hpp"
+#include "lemo/catalyst/optimizer/propagate_empty_relation.hpp"
+#include "lemo/catalyst/analysis/update_attribute_nullability.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/current_context.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/main/client_context.hpp>
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast_node(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 namespace d = duckdb;
@@ -46,16 +46,16 @@ auto attribute(std::string name, d::LogicalType type = d::LogicalType::INTEGER, 
     return make<AttributeReference>(std::move(name), std::move(type), nullable);
 }
 auto alias(Expr e, std::string name = "value") { return make<Alias>(std::move(e), std::move(name)); }
-PlanningBorrow<const LocalRelationData> sql_data(cspark::NativePlanningConnection lease, const std::string &sql) {
+PlanningBorrow<const LocalRelationData> sql_data(lemo::NativePlanningConnection lease, const std::string &sql) {
     auto connection=lease.get();auto result = connection->Query(sql); if (result->HasError()) throw std::runtime_error(result->GetError());
     const auto types = result->GetTypes();
     std::vector<d::unique_ptr<d::DataChunk>> chunks;
     while (auto chunk = result->Fetch()) chunks.push_back(std::move(chunk));
     std::vector<std::reference_wrapper<d::DataChunk>> refs;
     for (auto &chunk : chunks) refs.push_back(*chunk);
-    return cspark::catalyst_local_relation_data(std::make_shared<cspark::NativeLocalRelationData>(lease, types, refs));
+    return lemo::catalyst_local_relation_data(std::make_shared<lemo::NativeLocalRelationData>(lease, types, refs));
 }
-void equals_sql(cspark::NativePlanningConnection lease, const PlanningBorrow<const LocalRelation> &relation, const std::string &sql, const char *message) {
+void equals_sql(lemo::NativePlanningConnection lease, const PlanningBorrow<const LocalRelation> &relation, const std::string &sql, const char *message) {
     check(relation && relation->data() && relation->data()->equals(*sql_data(lease, sql)), message);
 }
 class LocalBatch final : public RuleExecutor<LogicalPlan> {
@@ -116,7 +116,7 @@ protected:
 private:
     PlanningFields<cppgc::Member<const Attribute>> fields_;
 };
-void conversion(cspark::NativePlanningConnection lease, const PlanningBorrow<const LocalRelationEvaluator> &evaluator) {
+void conversion(lemo::NativePlanningConnection lease, const PlanningBorrow<const LocalRelationEvaluator> &evaluator) {
     auto connection=lease.get();auto rule=make<ConvertToLocalRelation>(evaluator);auto batch=make<LocalBatch>(evaluator);
     check(rule->rule_name() == "org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation", "source conversion rule identity");
     auto a = attribute("a"), b = attribute("b");
@@ -127,7 +127,7 @@ void conversion(cspark::NativePlanningConnection lease, const PlanningBorrow<con
     auto converted = cast_node<const LocalRelation>(rule->apply(reordered));
     check(converted && converted->output()[0]->expr_id() == reordered->output()[0]->expr_id() && converted->output()[2]->name() == "again", "projection output identity and names retained");
     equals_sql(lease, converted, "SELECT b,a,b FROM (VALUES (1,2),(NULL::INTEGER,3),(4,NULL::INTEGER),(1,2)) t(a,b)", "native projection preserves order, duplicates and NULL");
-    cspark::CatalystExpressionCompiler compiler(*connection, AttributeSeq({a, b}));
+    lemo::CatalystExpressionCompiler compiler(*connection, AttributeSeq({a, b}));
     auto structure = compiler.bind_named_struct(make<CreateNamedStruct>(Expression::Children{make<Literal>(d::Value("a1")), a}));
     auto nested = make<Project>(Project::ProjectList{alias(structure, "record")}, input);
     equals_sql(lease, cast_node<const LocalRelation>(rule->apply(nested)),
@@ -160,7 +160,7 @@ void conversion(cspark::NativePlanningConnection lease, const PlanningBorrow<con
     check(rule->apply(one_row) == one_row, "conversion never gathers non-LocalRelation input");
     auto text = attribute("text", d::LogicalType::VARCHAR);
     auto invalid = make<LocalRelation>(LogicalPlan::Attributes{text}, sql_data(lease, "SELECT * FROM (VALUES ('1'),('bad')) t(text)"));
-    auto cast = cspark::CatalystExpressionCompiler(*connection, AttributeSeq({text})).bind_cast(make<Cast>(text, d::LogicalType::INTEGER));
+    auto cast = lemo::CatalystExpressionCompiler(*connection, AttributeSeq({text})).bind_cast(make<Cast>(text, d::LogicalType::INTEGER));
     auto invalid_project = make<Project>(Project::ProjectList{alias(cast)}, invalid);
     rejects([&] { rule->apply(invalid_project); }, "native conversion error is not silently hidden as optimization inapplicable");
     rejects([&] { make<ConvertToLocalRelation>(PlanningBorrow<const LocalRelationEvaluator>{}); }, "missing native evaluator rejected");
@@ -169,7 +169,7 @@ void conversion(cspark::NativePlanningConnection lease, const PlanningBorrow<con
     auto unknown = make<LocalRelation>(LogicalPlan::Attributes{a}, make<UnknownData>());
     rejects([&] { rule->apply(make<Project>(Project::ProjectList{a}, unknown)); }, "unknown native data provider explicitly rejected");
 }
-void limits(cspark::NativePlanningConnection lease, const PlanningBorrow<const LocalRelationEvaluator> &evaluator) {
+void limits(lemo::NativePlanningConnection lease, const PlanningBorrow<const LocalRelationEvaluator> &evaluator) {
     auto connection=lease.get();auto rule=make<ConvertToLocalRelation>(evaluator); auto a = attribute("a", d::LogicalType::INTEGER, false);
     auto data = sql_data(lease, "SELECT i::INTEGER a FROM range(5000) t(i) ORDER BY i");
     auto input = make<LocalRelation>(LogicalPlan::Attributes{a}, data, true);
@@ -179,7 +179,7 @@ void limits(cspark::NativePlanningConnection lease, const PlanningBorrow<const L
         check(converted && converted->is_streaming() && converted->output()[0] == a, "source limit retains streaming flag and output attribute");
         equals_sql(lease, converted, "SELECT i::INTEGER a FROM range(5000) t(i) ORDER BY i LIMIT " + std::to_string(count), "native limit keeps exact ordered prefix across chunks");
     }
-    auto native = cspark::native_local_relation_data(*data); size_t callbacks = 0;
+    auto native = lemo::native_local_relation_data(*data); size_t callbacks = 0;
     native->for_each_chunk([&](const d::DataChunk &) { ++callbacks; }, d::idx_t(0));
     check(callbacks == 0, "zero-row native prefix performs no scan callback");
     native->for_each_chunk([&](const d::DataChunk &) { ++callbacks; }, d::idx_t(1));
@@ -225,9 +225,9 @@ void nullability() {
 }
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
-        d::DuckDB database(nullptr);auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
-        auto evaluator=make<cspark::NativeLocalRelationEvaluator>(lease);
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
+        d::DuckDB database(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+        auto evaluator=make<lemo::NativeLocalRelationEvaluator>(lease);
         conversion(lease,evaluator);limits(lease,evaluator);nullability();
         });
         std::cout << "LocalRelation conversion and nullable contracts passed with native batches\n"; return 0;

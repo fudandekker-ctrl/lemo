@@ -4,10 +4,10 @@
  * Licensed under the Apache License, Version 2.0.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-#include "cspark/rdd/metrics_config.hpp"
-#include "cspark/configuration/internal_config.hpp"
+#include "lemo/rdd/metrics_config.hpp"
+#include "lemo/configuration/internal_config.hpp"
 
-namespace cspark::metrics {
+namespace lemo::metrics {
 MetricsConfig::MetricsConfig(std::shared_ptr<SparkConf> conf)
     : properties(std::make_shared<LocalProperties>()), conf_(std::move(conf)) {
     if (!conf_) throw std::invalid_argument("MetricsConfig requires SparkConf");

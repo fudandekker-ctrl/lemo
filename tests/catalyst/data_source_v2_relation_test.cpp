@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/data_source_v2_relation.hpp"
-#include "cspark/catalyst/catalog/catalog_v2_util.hpp"
-#include "cspark/catalyst/catalog/supports_metadata_columns.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/catalog/catalog_v2_util.hpp"
+#include "lemo/catalyst/catalog/supports_metadata_columns.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include <type_traits>
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class Error, class F> void rejects(F action, const char *message) {
     try { action(); } catch (const Error &) { return; }
@@ -148,7 +148,7 @@ void prepared_source_contracts() {
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &access){
+        lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &access){
         prepared_source_contracts();
         auto table = make<Data>();
         const auto type = duckdb::LogicalType::LIST(duckdb::LogicalType::INTEGER);

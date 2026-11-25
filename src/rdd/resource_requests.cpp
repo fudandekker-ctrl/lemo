@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Spark 4.0.1 TaskResourceRequests.scala and ExecutorResourceRequests.scala.
-#include "cspark/rdd/task_resource_requests.hpp"
-#include "cspark/rdd/executor_resource_requests.hpp"
-#include "cspark/rdd/resource_profile.hpp"
-#include "cspark/configuration/java_utils.hpp"
+#include "lemo/rdd/task_resource_requests.hpp"
+#include "lemo/rdd/executor_resource_requests.hpp"
+#include "lemo/rdd/resource_profile.hpp"
+#include "lemo/configuration/java_utils.hpp"
 #include <mutex>
 #include <stdexcept>
 #include <utility>
-namespace cspark::resource {
+namespace lemo::resource {
 TaskResourceRequests::Requests TaskResourceRequests::requests() const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     return task_resources_;

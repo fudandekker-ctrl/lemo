@@ -1,27 +1,27 @@
-#include "cspark/native_planning/catalyst_like.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/native_planning/catalyst_like.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/planner/expression/bound_function_expression.hpp>
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
 #include <duckdb/common/serializer/binary_deserializer.hpp>
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
-#include "cspark/duckdb/expression_definition.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -36,9 +36,9 @@
 #include <algorithm>
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected StringPredicate rejection");}
@@ -47,7 +47,7 @@ Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
 Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};d::Connection connection{database};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 class Input final:public e::LeafExecNode{
@@ -110,7 +110,7 @@ public:
     std::vector<StrategyPtr> strategies()const override{auto access=e::CurrentAccess::get();return c::FieldRead<Stored>::read(access,fields_.get<0>());}
 private:const c::PlanningFields<Stored> fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -122,9 +122,9 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
-    cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
+    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
+    lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     f.connection.context->RunFunctionInTransaction([&]{
         d::MemoryStream stream;d::BinarySerializer::Serialize(*native,stream);stream.Rewind();
         d::bound_parameter_map_t parameters;native=d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream,*f.connection.context,parameters);native->ResolveOperatorTypes();
@@ -175,7 +175,7 @@ void like_matrix(Fixture &f) {
         rows.push_back({"a",esc+"a"});
         rows.push_back({"a%b","a"+esc+"%b"});
         rows.push_back({"a"+esc+"b","a"+esc+esc+"b"});
-        auto expression=cspark::bind_native_like(f.connection,planning_node<c::Like>(a,b,escape));
+        auto expression=lemo::bind_native_like(f.connection,planning_node<c::Like>(a,b,escape));
         std::string values="(VALUES ";
         for(size_t i=0;i<rows.size();++i){if(i)values+=",";values+="(";
             for(size_t j=0;j<2;++j){if(j)values+=",";values+=rows[i][j].IsNull()?"NULL::VARCHAR":sql_text(rows[i][j].GetValue<std::string>());}values+=")";}
@@ -196,7 +196,7 @@ void multi_matrix(Fixture &f) {
     const Rows rows{{"foo"},{"bar"},{""},{"三重的"},{d::Value(d::LogicalType::VARCHAR)}};
     const std::vector<Patterns> patterns{{},{std::nullopt},{"%foo%","%oo"},{"%foo%","%bar%"},{std::nullopt,"%foo%"},{"%foo%",std::nullopt},{"%foo%","%foo%"},{"_重_","%"},{""},{"%yoo%",std::nullopt}};
     for(int kind=0;kind<4;++kind)for(const auto &ps:patterns){
-        auto expression=cspark::bind_native_multi_like(f.connection,multi(kind,a,ps));
+        auto expression=lemo::bind_native_multi_like(f.connection,multi(kind,a,ps));
         check(expression->node_name()==multi(kind,a,ps)->node_name(),"native qualification retains concrete source class");
         std::string body=kind<2?"true":"false";
         for(const auto &p:ps){std::string term=p?"like_escape(a,"+sql_text(*p)+",chr(92))":"NULL::BOOLEAN";if(kind%2)term="NOT ("+term+")";body="("+body+(kind<2?" AND ":" OR ")+term+")";}
@@ -206,7 +206,7 @@ void multi_matrix(Fixture &f) {
     }
     // Spark 4.0.1 RegexpExpressionsSuite explicit cases: NOT applies to each pattern.
     const std::vector<std::string> expected{"false","false","true","true"};
-    for(int kind=0;kind<4;++kind){auto expression=cspark::bind_native_multi_like(f.connection,multi(kind,a,{"%oo%","%yoo%"}));check(execute_branch(f,project(expression,leaf),leaf,Rows{{"foo"}})==std::vector<std::string>{expected[kind]},"Spark literal source examples");}
+    for(int kind=0;kind<4;++kind){auto expression=lemo::bind_native_multi_like(f.connection,multi(kind,a,{"%oo%","%yoo%"}));check(execute_branch(f,project(expression,leaf),leaf,Rows{{"foo"}})==std::vector<std::string>{expected[kind]},"Spark literal source examples");}
 }
 // Matching public facts do not authorize a foreign definition provider.
 template<class Definition> class ForeignFacts : public Definition {
@@ -256,58 +256,58 @@ void binding_contracts(Fixture &f) {
     c::Origin origin;origin.line=23;
     auto descriptor=c::CurrentOrigin::with_origin(origin,[&]{return planning_node<c::Like>(a,b);});
     const c::TreeNodeTag<std::string> tag{"like-native-origin"};descriptor->set_tag_value(tag,std::string("kept"));
-    auto like=cspark::bind_native_like(f.connection,descriptor);
+    auto like=lemo::bind_native_like(f.connection,descriptor);
     check(like->origin().line==23&&like->get_tag_value(tag)==std::optional<std::string>{"kept"},"native Like preserves Origin and tags");
     check(like->binding_matches_input()&&like->clone()->fast_equals(*like),"Like definition survives copying");
     auto foreign=like->with_native_definition(planning_node<ForeignLike>(like->function()));
     check(foreign->binding_matches_input(),"foreign Like advertises matching input facts");
-    rejects([&]{cspark::restore_native_like(f.connection,*foreign);},"valid native definition provider");
+    rejects([&]{lemo::restore_native_like(f.connection,*foreign);},"valid native definition provider");
     auto wrong=planning_node<c::Like>(a,b,u'#',like->function());check(!wrong->binding_matches_input(),"Like escape is frozen");
-    rejects([&]{cspark::restore_native_like(f.connection,*wrong);},"");
+    rejects([&]{lemo::restore_native_like(f.connection,*wrong);},"");
     auto stale=planning_cast<const c::Like>(like->with_new_children({number(1),b}));check(!stale->binding_matches_input(),"Like type change invalidates binding");
-    rejects([&]{cspark::restore_native_like(f.connection,*stale);},"");
-    rejects([&]{cspark::bind_native_like(f.connection,planning_node<c::Like>(a,b,u'€'));},"");
+    rejects([&]{lemo::restore_native_like(f.connection,*stale);},"");
+    rejects([&]{lemo::bind_native_like(f.connection,planning_node<c::Like>(a,b,u'€'));},"");
     auto collated=attr("c",true,d::LogicalType::VARCHAR_COLLATION("nocase"));
-    rejects([&]{cspark::bind_native_like(f.connection,planning_node<c::Like>(collated,b));},"");
+    rejects([&]{lemo::bind_native_like(f.connection,planning_node<c::Like>(collated,b));},"");
     rejects([&]{f.compiler.compile(planning_node<c::Like>(literal(d::Value("x")),literal(d::Value("%"))));},"");
     for(int kind=0;kind<4;++kind){
-        auto bound=cspark::bind_native_multi_like(f.connection,multi(kind,a,{"a",std::nullopt,"a"}));
+        auto bound=lemo::bind_native_multi_like(f.connection,multi(kind,a,{"a",std::nullopt,"a"}));
         check(bound->binding_matches_input()&&bound->clone()->fast_equals(*bound),"MultiLike definition survives copying");
         auto foreign_multi=bound->with_native_definition(planning_node<ForeignMulti>(bound->function()));
         check(foreign_multi->binding_matches_input(),"foreign MultiLike advertises matching facts");
-        rejects([&]{cspark::restore_native_multi_like(f.connection,*foreign_multi);},"valid native definition provider");
+        rejects([&]{lemo::restore_native_multi_like(f.connection,*foreign_multi);},"valid native definition provider");
         auto changed=bound->with_new_patterns({std::nullopt,"a","a"});check(!changed->binding_matches_input(),"pattern order participates in frozen definition");
-        rejects([&]{cspark::restore_native_multi_like(f.connection,*changed);},"");
+        rejects([&]{lemo::restore_native_multi_like(f.connection,*changed);},"");
         auto other=multi((kind+1)%4,a,bound->patterns())->with_native_definition(bound->function());check(!other->binding_matches_input(),"quantifier and per-pattern negation participate in definition");
-        rejects([&]{cspark::restore_native_multi_like(f.connection,*other);},"");
+        rejects([&]{lemo::restore_native_multi_like(f.connection,*other);},"");
         auto changed_type=planning_cast<const c::MultiLikeBase>(bound->with_new_children({number(1)}));check(!changed_type->binding_matches_input(),"MultiLike input type frozen");
-        rejects([&]{cspark::restore_native_multi_like(f.connection,*changed_type);},"");
+        rejects([&]{lemo::restore_native_multi_like(f.connection,*changed_type);},"");
         rejects([&]{f.compiler.compile(multi(kind,literal(d::Value("x")),{"%"}));},"");
-        rejects([&]{cspark::bind_native_multi_like(f.connection,multi(kind,collated,{"%"}));},"");
+        rejects([&]{lemo::bind_native_multi_like(f.connection,multi(kind,collated,{"%"}));},"");
     }
 }
 void restoration() {
     Expr frozen_like;std::vector<e::PlanningBorrow<const c::MultiLikeBase>> frozen_multi;
     auto a=attr("a",true,d::LogicalType::VARCHAR);Plan leaf=planning_node<c::LocalRelation>(Attrs{a});
-    {Fixture producer;frozen_like=cspark::bind_native_like(producer.connection,planning_node<c::Like>(a,literal(d::Value("%oo%"))));for(int k=0;k<4;++k)frozen_multi.push_back(cspark::bind_native_multi_like(producer.connection,multi(k,a,{"%oo%",std::nullopt})));}
+    {Fixture producer;frozen_like=lemo::bind_native_like(producer.connection,planning_node<c::Like>(a,literal(d::Value("%oo%"))));for(int k=0;k<4;++k)frozen_multi.push_back(lemo::bind_native_multi_like(producer.connection,multi(k,a,{"%oo%",std::nullopt})));}
     Fixture consumer;
     check(execute_branch(consumer,project(frozen_like,leaf),leaf,Rows{{"foo"}})==std::vector<std::string>{"true"},"Like cross-instance frozen Task restore");
     for(const auto &m:frozen_multi){auto first=execute_branch(consumer,project(m,leaf),leaf,Rows{{"foo"},{d::Value(d::LogicalType::VARCHAR)}});auto second=execute_branch(consumer,project(m,leaf),leaf,Rows{{"foo"},{d::Value(d::LogicalType::VARCHAR)}});check(first==second,"MultiLike repeated cross-instance native rebind stable");}
     check(!consumer.connection.Query("SET default_collation='nocase'")->HasError(),"change default collation fixture");
-    rejects([&]{cspark::restore_native_like(consumer.connection,*planning_cast<const c::Like>(frozen_like));},"");
-    for(const auto &m:frozen_multi)rejects([&]{cspark::restore_native_multi_like(consumer.connection,*m);},"");
+    rejects([&]{lemo::restore_native_like(consumer.connection,*planning_cast<const c::Like>(frozen_like));},"");
+    for(const auto &m:frozen_multi)rejects([&]{lemo::restore_native_multi_like(consumer.connection,*m);},"");
     check(!consumer.connection.Query("SET default_collation='' ")->HasError(),"reset default collation fixture");
     check(!consumer.connection.Query("SET dialect_compatibility_mode='spark'")->HasError(),"change dialect fixture");
-    rejects([&]{cspark::restore_native_like(consumer.connection,*planning_cast<const c::Like>(frozen_like));},"");
-    for(const auto &m:frozen_multi)rejects([&]{cspark::restore_native_multi_like(consumer.connection,*m);},"");
+    rejects([&]{lemo::restore_native_like(consumer.connection,*planning_cast<const c::Like>(frozen_like));},"");
+    for(const auto &m:frozen_multi)rejects([&]{lemo::restore_native_multi_like(consumer.connection,*m);},"");
 }
 void evaluate_once(Fixture &f) {
     // Same test-worker native volatile probe as project_test.cpp. Replace the
     // input slot, never the lambda's bound parameter; DuckDB executes all work.
     auto a=attr("a",true,d::LogicalType::VARCHAR);
     for(int kind=0;kind<4;++kind)for(const Patterns &patterns:std::vector<Patterns>{{},{"%","f%","%o"}}){
-        auto bound=cspark::bind_native_multi_like(f.connection,multi(kind,a,patterns));
-        auto native=cspark::restore_native_multi_like(f.connection,*bound);int64_t calls=0;size_t replaced=0;
+        auto bound=lemo::bind_native_multi_like(f.connection,multi(kind,a,patterns));
+        auto native=lemo::restore_native_multi_like(f.connection,*bound);int64_t calls=0;size_t replaced=0;
         d::ScalarFunction probe("like_once_probe",d::vector<d::LogicalType>{},d::LogicalType::VARCHAR,[&](d::DataChunk &input,d::ExpressionState &,d::Vector &out){for(d::idx_t i=0;i<input.size();++i){++calls;out.SetValue(i,calls%2?d::Value("foo"):d::Value(d::LogicalType::VARCHAR));}});probe.SetVolatile();
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(native,[&](d::BoundReferenceExpression &reference,d::unique_ptr<d::Expression> &node){
             if(reference.Index()!=0 || reference.GetReturnType()!=d::LogicalType::VARCHAR)return;

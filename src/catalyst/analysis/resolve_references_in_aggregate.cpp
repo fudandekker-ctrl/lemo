@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_references_in_aggregate.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/object.hpp"
+#include "lemo/catalyst/analysis/resolve_references_in_aggregate.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/object.hpp"
 #include <limits>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 PlanningBorrow<const Aggregate> ResolveReferencesInAggregate::apply(const PlanningBorrow<const Aggregate> &a) const {
     if (!a) throw std::invalid_argument("null ResolveReferencesInAggregate input");
     const auto plan = dynamic_cast<const AppendColumns *>([&] { const auto planning_checked_borrow = a->child(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) ? a->child() : a;
@@ -101,4 +101,4 @@ void ResolveReferencesInAggregate::check_unresolved_group_by_all(const LogicalPl
         is_group_by_all(a->grouping_expressions()) && !expand_group_by_all(a->aggregate_expressions()))
         throw AnalysisException("UNRESOLVED_ALL_IN_GROUP_BY", "42803", {}, a->origin(), "Cannot infer GROUP BY ALL grouping columns");
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

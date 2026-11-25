@@ -1,21 +1,21 @@
-#include "cspark/spark_task/aggregate.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
-#include "cspark/common/native_engine_identity.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/expand_exec.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/execution/exchange/exchange.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/spark_task/aggregate.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/common/native_engine_identity.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/exchange/exchange.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include <duckdb/planner/operator/logical_aggregate.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
-namespace cspark {
+namespace lemo {
 namespace {
 namespace c = catalyst; namespace d = duckdb;
 void require(bool condition,const char *message) { if (!condition) throw std::invalid_argument(message); }
@@ -198,4 +198,4 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_aggregate_phase(d::Co
         require(root->types[i].EqualsIncludingCollation(request.result_expressions[i]->data_type()),"Native aggregate phase output type differs from planned results");
     return root;
 }
-} // namespace cspark
+} // namespace lemo

@@ -1,6 +1,6 @@
-#include "cspark/cli/metadata_read_scope.hpp"
-#include "cspark/common/log_record.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/cli/metadata_read_scope.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/common/wire_text.hpp"
 #include "../common/durable_metadata.hpp"
 #include <condition_variable>
 #include <fstream>
@@ -14,7 +14,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
-namespace cspark {
+namespace lemo {
 namespace fs=std::filesystem;
 namespace {
 void require(bool ok,const char *message) {if(!ok)throw std::runtime_error(message);}
@@ -34,7 +34,7 @@ struct ReadState {
     std::map<std::string,Participant> workers;
 };
 std::string encode(const ReadState &s) {
-    std::ostringstream out;out<<"CSPARK_READ_SCOPE 4 "<<std::quoted(s.id)<<' '<<std::quoted(s.endpoint)<<' '
+    std::ostringstream out;out<<"LEMO_READ_SCOPE 4 "<<std::quoted(s.id)<<' '<<std::quoted(s.endpoint)<<' '
         <<std::quoted(s.query)<<' '<<s.desired<<' '<<s.local_drained<<' '<<s.reads.size()<<'\n';
     for(const auto &r:s.reads) {metadata_table(out,r.table);out<<std::quoted(r.id)<<' '<<r.revision<<' '<<std::quoted(r.table_id)<<'\n';}
     out<<s.workers.size()<<'\n';
@@ -47,7 +47,7 @@ std::string encode(const ReadState &s) {
 ReadState decode(const std::string &bytes) {
     std::istringstream in(bytes);ReadState s;std::string tag;int version=0;size_t count=0;
     require(bool(in>>tag>>version>>std::quoted(s.id)>>std::quoted(s.endpoint)>>std::quoted(s.query)
-        >>s.desired>>s.local_drained>>count) && tag=="CSPARK_READ_SCOPE" && (version>=1 && version<=4) &&
+        >>s.desired>>s.local_drained>>count) && tag=="LEMO_READ_SCOPE" && (version>=1 && version<=4) &&
         s.id.size()==32 && s.id.find_first_not_of("0123456789abcdef")==s.id.npos &&
         s.desired>=-1 && s.desired<=1 && count<=65536,"invalid read scope journal");
     for(size_t i=0;i<count;++i) {ReadEntry r;r.table=metadata_table(in);

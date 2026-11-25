@@ -86,11 +86,11 @@ def execute_nightly(root, experiment, client, query, reads_drained, reads, locat
     history, baseline = experiment['history'], experiment['baseline']
     for q in range(1, 100):
         shutil.copyfile(baseline / 'oracle' / f'q{q}.json', oracle / f'q{q}.json')
-    query("SET statement_timeout='300s'; SET timezone='UTC'; SET cspark.partitions=16")
+    query("SET statement_timeout='300s'; SET timezone='UTC'; SET lemo.query_partitions=16")
     query('CREATE SCHEMA bench')
     query('CREATE SCHEMA IF NOT EXISTS business')
     for name in experiment['sources']:
-        ddl = query("SELECT pg_catalog.cspark_source_ddl('business'," + literal(name) + ',' + literal(name) + ')')[0][0]
+        ddl = query("SELECT pg_catalog.lemo_source_ddl('business'," + literal(name) + ',' + literal(name) + ')')[0][0]
         query(ddl)
     fields = experiment['sales']['fields']
     columns = ', '.join(f"{f['name']} {f['type']}" for f in fields)
@@ -305,18 +305,18 @@ def execute_pruning_suite(root, experiment, client, query, reads_drained, reads,
     from metadata_master_scan_cases import trace_events
 
     mode, previous = experiment['mode'], experiment['previous']
-    query("SET statement_timeout='300s'; SET timezone='UTC'; SET cspark.partitions=16")
+    query("SET statement_timeout='300s'; SET timezone='UTC'; SET lemo.query_partitions=16")
     query('CREATE SCHEMA bench')
     query('CREATE SCHEMA IF NOT EXISTS business')
     for name in experiment['sources']:
-        sql, = query(f"SELECT pg_catalog.cspark_source_ddl('business',{literal(name)},{literal(name)})")[0]
+        sql, = query(f"SELECT pg_catalog.lemo_source_ddl('business',{literal(name)},{literal(name)})")[0]
         query(sql)
     layouts = {}
     for name, key in PRUNING_FACTS.items():
         table = experiment['schemas'][name]
         if previous:
             source = f'managed:bench:{name}'
-            sql, = query(f"SELECT pg_catalog.cspark_source_ddl('bench',{literal(name)},{literal(source)})")[0]
+            sql, = query(f"SELECT pg_catalog.lemo_source_ddl('bench',{literal(name)},{literal(source)})")[0]
             query(sql)
         else:
             fields = ', '.join(f"{f['name']} {f['type']}" for f in table['fields'])

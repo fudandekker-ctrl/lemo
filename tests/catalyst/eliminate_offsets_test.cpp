@@ -1,18 +1,18 @@
-#include "cspark/catalyst/optimizer/eliminate_offsets.hpp"
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/eliminate_offsets.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 #include <limits>
 
 // Fixed Spark 4.0.1 / 29434ea: Optimizer.scala2157-2167 and
 // EliminateOffsetsSuite.scala33-99; native evaluation replaces Scala eval.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using LP = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
@@ -42,7 +42,7 @@ protected:
     size_t parameter_hash()const override{return output().size();}
 private:PlanningFields<Stored>fields_;
 };
-class Counts final:public cspark::execution::PlanningHeapObject {
+class Counts final:public lemo::execution::PlanningHeapObject {
     struct GCArgs{std::tuple<int,int>fields;};friend struct NodeFactory<Counts>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{0,0}};}
 public:
@@ -52,18 +52,18 @@ public:
 private:mutable PlanningFields<int,int>fields_;
 };
 struct Fixture {
-    duckdb::DuckDB database{nullptr};cspark::NativePlanningConnection lease;duckdb::Connection &connection;
-    explicit Fixture(duckdb::DuckDB *retained=nullptr):lease(cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(retained?*retained:database))),connection(*lease.get()){}
+    duckdb::DuckDB database{nullptr};lemo::NativePlanningConnection lease;duckdb::Connection &connection;
+    explicit Fixture(duckdb::DuckDB *retained=nullptr):lease(lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(retained?*retained:database))),connection(*lease.get()){}
     AttributePtr a=make<AttributeReference>("a",duckdb::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler{connection,AttributeSeq({a})};
+    lemo::CatalystExpressionCompiler compiler{connection,AttributeSeq({a})};
     LP unknown=make<Source>(LogicalPlan::Attributes{a});
     PlanningBorrow<const Counts>counts=make<Counts>();
     EliminateOffsetsOptions options(){
         auto access=CurrentAccess::get();EliminateOffsetsOptions o;
-        using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,LogicalPlan::Attributes,PlanningBorrow<const Counts>>;
+        using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,LogicalPlan::Attributes,PlanningBorrow<const Counts>>;
         auto captures=Captures(qualify_native(lease),LogicalPlan::Attributes{a},counts);
-        o.evaluate=ConstantEvaluator::make(access,captures,[](PlanningOwnerAccess &,const Captures &values,const Expr &e){++std::get<2>(values)->evaluations();return cspark::CatalystExpressionCompiler(*std::get<0>(values).get().get(),AttributeSeq(std::get<1>(values))).evaluate_for_folding(e);});
-        o.bind_add=EliminateOffsetsOptions::AddBinder::make(access,captures,[](PlanningOwnerAccess &access,const Captures &values,const PlanningBorrow<const Add> &e)->PlanningBorrow<const Add>{++std::get<2>(values)->bindings();return access.cast<const Add>(cspark::bind_native_binary_arithmetic(*std::get<0>(values).get().get(),e));});
+        o.evaluate=ConstantEvaluator::make(access,captures,[](PlanningOwnerAccess &,const Captures &values,const Expr &e){++std::get<2>(values)->evaluations();return lemo::CatalystExpressionCompiler(*std::get<0>(values).get().get(),AttributeSeq(std::get<1>(values))).evaluate_for_folding(e);});
+        o.bind_add=EliminateOffsetsOptions::AddBinder::make(access,captures,[](PlanningOwnerAccess &access,const Captures &values,const PlanningBorrow<const Add> &e)->PlanningBorrow<const Add>{++std::get<2>(values)->bindings();return access.cast<const Add>(lemo::bind_native_binary_arithmetic(*std::get<0>(values).get().get(),e));});
         return o;
     }
 };
@@ -171,4 +171,4 @@ void failures(){
     rejects([&]{rule->apply({});},"null plan");
 }
 }
-int main(){try{duckdb::DuckDB database(nullptr);cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){auto executor=source_contracts(database);failures();return executor;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto source=make<Source>(LogicalPlan::Attributes{});auto nested=make<Offset>(literal(3),make<Offset>(literal(2),source));auto result=as<Offset>(access.borrow(root)->execute(nested));check(result->child()==source && IntegerLiteral::unapply(*result->offset_expr())==5,"Root retains actual offset options, native closures and counters across frames");});std::cout<<"EliminateOffsets contracts passed"<<std::endl;return 0;}catch(const std::exception&e){std::cerr<<e.what()<<std::endl;return 1;}}
+int main(){try{duckdb::DuckDB database(nullptr);lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([&](PlanningOwnerAccess &){auto executor=source_contracts(database);failures();return executor;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto source=make<Source>(LogicalPlan::Attributes{});auto nested=make<Offset>(literal(3),make<Offset>(literal(2),source));auto result=as<Offset>(access.borrow(root)->execute(nested));check(result->child()==source && IntegerLiteral::unapply(*result->offset_expr())==5,"Root retains actual offset options, native closures and counters across frames");});std::cout<<"EliminateOffsets contracts passed"<<std::endl;return 0;}catch(const std::exception&e){std::cerr<<e.what()<<std::endl;return 1;}}

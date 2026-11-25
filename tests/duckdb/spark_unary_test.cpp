@@ -1,30 +1,30 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/execution/query_execution.hpp"
-#include "cspark/execution/remove_redundant_projects.hpp"
-#include "cspark/execution/remove_redundant_sorts.hpp"
-#include "cspark/execution/replace_hash_with_sort_agg.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/unary.hpp"
-#include "cspark/spark_task/region.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/spark_task/aggregate.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/remove_redundant_projects.hpp"
+#include "lemo/execution/remove_redundant_sorts.hpp"
+#include "lemo/execution/replace_hash_with_sort_agg.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/unary.hpp"
+#include "lemo/spark_task/region.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/spark_task/aggregate.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 #include <map>
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *text){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected rejection");}
 class Input final:public e::LeafExecNode{
@@ -70,16 +70,16 @@ public:
     void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
 private:mutable c::PlanningFields<Stored> fields_;
 };
-using Native=c::QualifiedNative<cspark::NativePlanningConnection>;
+using Native=c::QualifiedNative<lemo::NativePlanningConnection>;
 class Backend final:public e::SparkPlannerBackend {
     using Nodes=std::vector<cppgc::Member<const e::aggregate::HashAggregateExec>>;
     struct GCArgs{std::tuple<Native,bool,Nodes> fields;};friend struct c::NodeFactory<Backend>;
-    static GCArgs prepare(e::PlanningOwnerAccess &,cspark::NativePlanningConnection owner,bool hash){return {{c::qualify_native(std::move(owner)),hash,Nodes{}}};}
+    static GCArgs prepare(e::PlanningOwnerAccess &,lemo::NativePlanningConnection owner,bool hash){return {{c::qualify_native(std::move(owner)),hash,Nodes{}}};}
 public:
     Backend(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkPlannerBackend(access),fields_(std::move(args.fields)){}
     e::SparkPlan::Ptr make_aggregate(e::aggregate::AggregateExecRequest request)const override{
         if(!fields_.get<1>())return planning_node<e::aggregate::SortAggregateExec>(request.required_child_distribution_expressions,request.is_streaming,request.num_shuffle_partitions,request.grouping_expressions,request.aggregate_expressions,request.aggregate_attributes,request.initial_input_buffer_offset,request.result_expressions,request.child);
-        auto support=cspark::qualify_native_hash_aggregate(*fields_.get<0>().get().get(),request);
+        auto support=lemo::qualify_native_hash_aggregate(*fields_.get<0>().get().get(),request);
         auto node=planning_node<e::aggregate::HashAggregateExec>(request.required_child_distribution_expressions,request.is_streaming,request.num_shuffle_partitions,request.grouping_expressions,request.aggregate_expressions,request.aggregate_attributes,request.initial_input_buffer_offset,request.result_expressions,request.child,std::move(support));
         fields_.get<2>().push_back(c::CurrentAccess::get().member(node));return node;
     }
@@ -103,7 +103,7 @@ auto input(d::Connection &con,const std::string &sql){
 }
 auto execute(d::Connection &con,d::unique_ptr<d::LogicalOperator> plan){plan->ResolveOperatorTypes();auto result=con.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(plan)));result->Complete();if(result->HasError())result->ThrowError();return result;}
 void run(){
-    d::DuckDB db(nullptr);auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &con=*owner.get();auto k=attribute("k"),v=attribute("v");
+    d::DuckDB db(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &con=*owner.get();auto k=attribute("k"),v=attribute("v");
     auto ordered=planning_node<c::SortOrder>(v,c::SortDirection::ascending());
     auto source=planning_node<Input>(e::SparkPlan::Attributes{k,v},planning_node<c::HashPartitioning>(c::Expression::Children{v},3),c::SortOrder::Ordering{ordered});
     auto renamed=planning_node<c::Alias>(v,"renamed");
@@ -124,7 +124,7 @@ void run(){
     auto tolerant=planning_node<c::Coalesce>(c::Expression::Children{v,planning_node<c::Literal>(d::Value::INTEGER(1))});
     auto tolerant_filter=planning_node<e::FilterExec>(planning_node<c::IsNotNull>(tolerant),source);
     check(tolerant_filter->output()[1]->nullable(),"null-tolerant chain does not make every reference non-NULL");
-    cspark::CatalystExpressionCompiler type_compiler(con,c::AttributeSeq(source->output()));
+    lemo::CatalystExpressionCompiler type_compiler(con,c::AttributeSeq(source->output()));
     auto tolerant_cast=type_compiler.bind_cast(planning_node<c::Cast>(tolerant,d::LogicalType::BIGINT));
     auto nested_tolerant_filter=planning_node<e::FilterExec>(planning_node<c::IsNotNull>(tolerant_cast),source);
     check(nested_tolerant_filter->output()[1]->nullable(),"null-intolerant root above a tolerant child cannot refine its references");
@@ -134,59 +134,59 @@ void run(){
     auto disjunction=planning_node<e::FilterExec>(planning_node<c::Or>(planning_node<c::IsNotNull>(v),c::Literal::true_literal()),source);
     check(disjunction->output()[1]->nullable(),"IsNotNull inside OR is not a guaranteed top-level conjunct");
     auto filter=planning_node<e::FilterExec>(planning_node<c::IsNotNull>(renamed->to_attribute()),project);
-    cspark::CatalystExpressionCompiler compiler(con,c::AttributeSeq(filter->output()));
+    lemo::CatalystExpressionCompiler compiler(con,c::AttributeSeq(filter->output()));
     auto order=compiler.bind_order(planning_node<c::SortOrder>(filter->output()[0],c::SortDirection::descending(),c::NullOrdering::nulls_last()));
     auto sort=planning_node<e::SortExec>(c::SortOrder::Ordering{order},false,filter);
     const std::string rows="SELECT * FROM (VALUES (0::INTEGER,2::INTEGER),(1,NULL),(2,9),(3,3)) t(k,v)";
-    auto tree=cspark::compile_native_project(con,*project,input(con,rows),d::TableIndex(1000));
-    tree=cspark::compile_native_filter(con,*filter,std::move(tree));tree=cspark::compile_native_sort(con,*sort,std::move(tree));
+    auto tree=lemo::compile_native_project(con,*project,input(con,rows),d::TableIndex(1000));
+    tree=lemo::compile_native_filter(con,*filter,std::move(tree));tree=lemo::compile_native_sort(con,*sort,std::move(tree));
     check(tree->type==d::LogicalOperatorType::LOGICAL_ORDER_BY && tree->children[0]->type==d::LogicalOperatorType::LOGICAL_FILTER &&
         tree->children[0]->children[0]->type==d::LogicalOperatorType::LOGICAL_PROJECTION,"ordinary operators form one continuous native tree");
     auto result=execute(con,std::move(tree));check(result->RowCount()==3 && result->Collection().GetValue(0,0).GetValue<int>()==9 &&
         result->Collection().GetValue(0,1).GetValue<int>()==3 && result->Collection().GetValue(0,2).GetValue<int>()==2,
         "DuckDB computes aliases, filters NULL and sorts the complete local pipeline");
     auto null_filter=planning_node<e::FilterExec>(planning_node<c::Literal>(d::Value(d::LogicalType::BOOLEAN)),source);
-    check(execute(con,cspark::compile_native_filter(con,*null_filter,input(con,rows)))->RowCount()==0,"NULL predicate rejects rows in native Filter");
+    check(execute(con,lemo::compile_native_filter(con,*null_filter,input(con,rows)))->RowCount()==0,"NULL predicate rejects rows in native Filter");
     auto global=planning_node<e::SortExec>(c::SortOrder::Ordering{ordered},true,source);
     check(planning_cast<const c::OrderedDistribution>(global->required_child_distribution()[0]) &&
         planning_cast<const c::UnspecifiedDistribution>(sort->required_child_distribution()[0]),"Sort separates global distribution requirement from local ordering");
-    rejects([&]{cspark::compile_native_sort(con,*global,input(con,rows));},"child distribution");
+    rejects([&]{lemo::compile_native_sort(con,*global,input(con,rows));},"child distribution");
     auto single=planning_node<Input>(e::SparkPlan::Attributes{k,v},planning_node<c::SinglePartition>());
-    cspark::CatalystExpressionCompiler key_compiler(con,c::AttributeSeq(single->output()));
+    lemo::CatalystExpressionCompiler key_compiler(con,c::AttributeSeq(single->output()));
     for(bool descending:{false,true})for(bool first:{false,true}){
         auto key=key_compiler.bind_order(planning_node<c::SortOrder>(v,descending?c::SortDirection::descending():c::SortDirection::ascending(),
             first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last()));
         auto sorted=planning_node<e::SortExec>(c::SortOrder::Ordering{key},true,single);
-        auto ordered_rows=execute(con,cspark::compile_native_sort(con,*sorted,input(con,rows)));
+        auto ordered_rows=execute(con,lemo::compile_native_sort(con,*sorted,input(con,rows)));
         check(ordered_rows->RowCount()==4 && ordered_rows->Collection().GetValue(1,first?0:3).IsNull(),
             "native Sort retains explicit NULL placement for both directions");
         check(ordered_rows->Collection().GetValue(1,first?1:0).GetValue<int>()==(descending?9:2),
             "global Sort with already satisfied distribution performs the specified local order");
     }
     auto false_filter=planning_node<e::FilterExec>(c::Literal::false_literal(),source);
-    check(execute(con,cspark::compile_native_filter(con,*false_filter,input(con,rows)))->RowCount()==0,"FALSE predicate rejects rows in native Filter");
+    check(execute(con,lemo::compile_native_filter(con,*false_filter,input(con,rows)))->RowCount()==0,"FALSE predicate rejects rows in native Filter");
     auto forced=planning_node<e::SortExec>(c::SortOrder::Ordering{order},false,filter,1);
-    rejects([&]{auto child=cspark::compile_native_project(con,*project,input(con,rows),d::TableIndex(1000));child=cspark::compile_native_filter(con,*filter,std::move(child));cspark::compile_native_sort(con,*forced,std::move(child));},"forced-spill");
+    rejects([&]{auto child=lemo::compile_native_project(con,*project,input(con,rows),d::TableIndex(1000));child=lemo::compile_native_filter(con,*filter,std::move(child));lemo::compile_native_sort(con,*forced,std::move(child));},"forced-spill");
     auto empty_project=planning_node<e::ProjectExec>(e::ProjectExec::NamedList{},source);
-    auto star=cspark::bind_native_count_star(con)->to_aggregate_expression();
+    auto star=lemo::bind_native_count_star(con)->to_aggregate_expression();
     e::aggregate::AggregateExecRequest count;count.child=empty_project;count.aggregate_expressions={star};count.aggregate_attributes={star->result_attribute()};
     count.result_expressions={star->result_attribute()};
-    auto empty_columns=cspark::compile_native_project(con,*empty_project,input(con,rows),d::TableIndex(1000));
+    auto empty_columns=lemo::compile_native_project(con,*empty_project,input(con,rows),d::TableIndex(1000));
     check(empty_columns->types.empty(),"zero-column Project keeps a zero-column native schema");
-    auto counted=execute(con,cspark::compile_native_aggregate_phase(con,count,std::move(empty_columns),
-        {d::TableIndex(1010),d::TableIndex(1011),d::TableIndex(1012),d::TableIndex(1013)},cspark::NativeAggregateDistinctInput::NoDistinct));
+    auto counted=execute(con,lemo::compile_native_aggregate_phase(con,count,std::move(empty_columns),
+        {d::TableIndex(1010),d::TableIndex(1011),d::TableIndex(1012),d::TableIndex(1013)},lemo::NativeAggregateDistinctInput::NoDistinct));
     check(counted->Collection().GetValue(0,0).GetValue<int64_t>()==4,"zero-column Project preserves row multiplicity for downstream CountStar");
     uint64_t next_index=1000;
-    cspark::NativeTaskRegionOptions region_options;
+    lemo::NativeTaskRegionOptions region_options;
     region_options.allocate_index=[&]{return d::TableIndex(next_index++);};
     int input_calls=0;
-    const cspark::NativeTaskInputBinding binding{source,[&](d::Connection &connection,const cspark::NativeTaskIndexAllocator &){++input_calls;return input(connection,rows+" ORDER BY v ASC NULLS FIRST");}};
-    auto region=cspark::compile_native_task_region(con,sort,{binding},region_options);
+    const lemo::NativeTaskInputBinding binding{source,[&](d::Connection &connection,const lemo::NativeTaskIndexAllocator &){++input_calls;return input(connection,rows+" ORDER BY v ASC NULLS FIRST");}};
+    auto region=lemo::compile_native_task_region(con,sort,{binding},region_options);
     check(input_calls==1 && region->type==d::LogicalOperatorType::LOGICAL_PROJECTION && region->children[0]->type==d::LogicalOperatorType::LOGICAL_ORDER_BY,"Task region compiles continuous physical tree with one explicit input occurrence");
     check(execute(con,std::move(region))->RowCount()==3,"compiled Task region executes the whole local pipeline");
     // A long IN remains a native expression in one Task region; DuckDB may
     // optimize it into its own local MARK join. No framework boundary is added.
-    cspark::CatalystExpressionCompiler in_compiler(con,c::AttributeSeq(source->output()));
+    lemo::CatalystExpressionCompiler in_compiler(con,c::AttributeSeq(source->output()));
     c::Expression::Children candidates{planning_node<c::Literal>(d::Value::INTEGER(2)),
         planning_node<c::Literal>(d::Value::INTEGER(9)),planning_node<c::Literal>(d::Value::INTEGER(2)),
         planning_node<c::Literal>(d::Value(d::LogicalType::INTEGER))};
@@ -196,7 +196,7 @@ void run(){
     auto member_project=planning_node<e::ProjectExec>(e::ProjectExec::NamedList{k,member},source);
     auto member_filter=planning_node<e::FilterExec>(member->to_attribute(),member_project);
     const auto membership_calls_before=input_calls;
-    auto member_tree=cspark::compile_native_task_region(con,member_filter,{binding},region_options);
+    auto member_tree=lemo::compile_native_task_region(con,member_filter,{binding},region_options);
     check(input_calls==membership_calls_before+1 && member_tree->type==d::LogicalOperatorType::LOGICAL_PROJECTION &&
         member_tree->children[0]->type==d::LogicalOperatorType::LOGICAL_FILTER &&
         member_tree->children[0]->children[0]->type==d::LogicalOperatorType::LOGICAL_PROJECTION,
@@ -218,7 +218,7 @@ void run(){
         auto set_project=planning_node<e::ProjectExec>(e::ProjectExec::NamedList{k,set_member},source);
         auto set_filter=planning_node<e::FilterExec>(set_member->to_attribute(),set_project);
         const auto before_input_calls=input_calls;
-        auto set_tree=cspark::compile_native_task_region(con,set_filter,{binding},region_options);
+        auto set_tree=lemo::compile_native_task_region(con,set_filter,{binding},region_options);
         check(input_calls==before_input_calls+1 && set_tree->type==d::LogicalOperatorType::LOGICAL_PROJECTION &&
             set_tree->children[0]->type==d::LogicalOperatorType::LOGICAL_FILTER &&
             set_tree->children[0]->children[0]->type==d::LogicalOperatorType::LOGICAL_PROJECTION,
@@ -234,45 +234,45 @@ void run(){
         check(set_membership->hset().size()==23 && set_membership->hset().hash_code()==raw_hash,
             "Task lowering and local optimization do not replace the raw statistics set");
     }
-    rejects([&]{cspark::compile_native_task_region(con,sort,{},region_options);},"Unsupported physical node");
+    rejects([&]{lemo::compile_native_task_region(con,sort,{},region_options);},"Unsupported physical node");
     auto wrong_binding=binding;wrong_binding.boundary=source->clone();
-    rejects([&]{cspark::compile_native_task_region(con,sort,{wrong_binding},region_options);},"Unsupported physical node");
+    rejects([&]{lemo::compile_native_task_region(con,sort,{wrong_binding},region_options);},"Unsupported physical node");
     const auto calls_before=input_calls;
-    rejects([&]{cspark::compile_native_task_region(con,global,{binding},region_options);},"unmet physical");
+    rejects([&]{lemo::compile_native_task_region(con,global,{binding},region_options);},"unmet physical");
     check(input_calls==calls_before,"unprepared global sort fails before constructing native input");
     auto collision=region_options;collision.allocate_index=[] {return d::TableIndex(0);};
-    rejects([&]{cspark::compile_native_task_region(con,project,{binding},collision);},"colliding index");
-    rejects([&]{cspark::compile_native_task_region(con,sort,{binding,binding},region_options);},"Duplicate physical identity");
-    rejects([&]{cspark::compile_native_task_region(con,sort,{binding,wrong_binding},region_options);},"unused input boundary");
+    rejects([&]{lemo::compile_native_task_region(con,project,{binding},collision);},"colliding index");
+    rejects([&]{lemo::compile_native_task_region(con,sort,{binding,binding},region_options);},"Duplicate physical identity");
+    rejects([&]{lemo::compile_native_task_region(con,sort,{binding,wrong_binding},region_options);},"unused input boundary");
     auto pass_through=planning_node<e::ProjectExec>(e::ProjectExec::NamedList{k,v},source);
     auto allocating_binding=binding;
-    allocating_binding.build=[&](d::Connection &connection,const cspark::NativeTaskIndexAllocator &allocate){
-        return cspark::compile_native_project(connection,*pass_through,input(connection,rows+" ORDER BY v ASC NULLS FIRST"),allocate());
+    allocating_binding.build=[&](d::Connection &connection,const lemo::NativeTaskIndexAllocator &allocate){
+        return lemo::compile_native_project(connection,*pass_through,input(connection,rows+" ORDER BY v ASC NULLS FIRST"),allocate());
     };
-    check(execute(con,cspark::compile_native_task_region(con,sort,{allocating_binding},region_options))->RowCount()==3,
+    check(execute(con,lemo::compile_native_task_region(con,sort,{allocating_binding},region_options))->RowCount()==3,
         "input provider and region share the allocator while preserving native binder index reservations");
     auto deferred=planning_node<e::PlanLater>(planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{k,v}));
-    rejects([&]{cspark::compile_native_task_region(con,deferred,{},region_options);},"PlanLater");
-    rejects([&]{auto unresolved=binding;unresolved.boundary=deferred;cspark::compile_native_task_region(con,deferred,{unresolved},region_options);},"PlanLater");
+    rejects([&]{lemo::compile_native_task_region(con,deferred,{},region_options);},"PlanLater");
+    rejects([&]{auto unresolved=binding;unresolved.boundary=deferred;lemo::compile_native_task_region(con,deferred,{unresolved},region_options);},"PlanLater");
     // A contrived outside producer has unmet requirements. The binding stands
     // for a separately supplied materialized input, never producer replay.
     auto consumer=planning_node<e::ProjectExec>(e::ProjectExec::NamedList{k,v},global);
     check(!e::exchange::ValidateRequirements::validate(*consumer),"outside producer requirement is deliberately unmet in boundary fixture");
     auto materialized=binding;materialized.boundary=global;
-    check(execute(con,cspark::compile_native_task_region(con,consumer,{materialized},region_options))->RowCount()==4,
+    check(execute(con,lemo::compile_native_task_region(con,consumer,{materialized},region_options))->RowCount()==4,
         "Task input boundary stops recursion into outside producer requirements");
     const auto group_order=planning_node<c::SortOrder>(k,c::SortDirection::ascending());
     auto sorted_source=planning_node<Input>(e::SparkPlan::Attributes{k,v},planning_node<c::SinglePartition>(),c::SortOrder::Ordering{group_order});
     const auto logical_source=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{k,v});
-    const auto sum=cspark::bind_native_sum(con,v)->to_aggregate_expression();
+    const auto sum=lemo::bind_native_sum(con,v)->to_aggregate_expression();
     const auto logical_group=planning_node<c::Aggregate>(c::Expression::Children{k},c::Aggregate::AggregateList{k,planning_node<c::Alias>(sum,"total")},logical_source);
     auto planner=planning_node<Planner>();
     auto aggregation=planning_node<e::Aggregation>(planning_node<Backend>(owner,false));
     planner->configure({aggregation,planning_node<InputStrategy>(logical_source,sorted_source)});
     auto physical=planner->plan(logical_group).next();
     const std::string grouped_rows="SELECT * FROM (VALUES (2::INTEGER,2::INTEGER),(0,4),(2,3),(1,9)) t(k,v) ORDER BY k ASC NULLS FIRST";
-    cspark::NativeTaskInputBinding grouped_input{sorted_source,[&](d::Connection &connection,const cspark::NativeTaskIndexAllocator &){return input(connection,grouped_rows);}};
-    auto group_region=cspark::compile_native_task_region(con,physical,{grouped_input},region_options);
+    lemo::NativeTaskInputBinding grouped_input{sorted_source,[&](d::Connection &connection,const lemo::NativeTaskIndexAllocator &){return input(connection,grouped_rows);}};
+    auto group_region=lemo::compile_native_task_region(con,physical,{grouped_input},region_options);
     check(group_region->type==d::LogicalOperatorType::LOGICAL_PROJECTION && group_region->children[0]->type==d::LogicalOperatorType::LOGICAL_ORDER_BY,"SortAggregate declared output order is realized by native order after aggregate");
     auto grouped_result=execute(con,std::move(group_region));
     check(grouped_result->RowCount()==3 && grouped_result->Collection().GetValue(0,0).GetValue<int>()==0 &&
@@ -291,10 +291,10 @@ void run(){
     auto hash_physical=hash_planner->plan(logical_group).next();
     check(hash_backend->nodes().size()==2 && hash_physical->output_ordering().empty() && hash_physical->required_child_ordering()[0].empty(),
         "qualified HashAggregate does not request or promise SortAggregate ordering");
-    cspark::NativeTaskInputBinding hash_input{hash_source,[&](d::Connection &connection,const cspark::NativeTaskIndexAllocator &){
+    lemo::NativeTaskInputBinding hash_input{hash_source,[&](d::Connection &connection,const lemo::NativeTaskIndexAllocator &){
         return input(connection,"SELECT * FROM (VALUES (2::INTEGER,2::INTEGER),(0,4),(2,3),(1,9)) t(k,v)");}};
     check(e::exchange::ValidateRequirements::validate(*hash_physical),"resolved Hash physical tree satisfies source requirements");
-    auto hash_region=cspark::compile_native_task_region(con,hash_physical,{hash_input},region_options);
+    auto hash_region=lemo::compile_native_task_region(con,hash_physical,{hash_input},region_options);
     std::function<bool(const d::LogicalOperator &)> has_order;
     has_order=[&](const d::LogicalOperator &node){if(node.type==d::LogicalOperatorType::LOGICAL_ORDER_BY)return true;for(const auto &child:node.children)if(has_order(*child))return true;return false;};
     check(!has_order(*hash_region),"Hash region adds no input or output Sort");
@@ -316,14 +316,14 @@ void run(){
     const auto fused=planning_cast<const e::aggregate::SortAggregateExec>(enabled);
     check(fused && fused->child()==sorted_source && fused->aggregate_expressions()[0]->mode()==c::AggregateMode::Complete,
         "physical preparations fuse matching ordered native Partial/Final into Complete and remove redundant Project/Sort");
-    const auto filtered_count=planning_node<c::AggregateExpression>(cspark::bind_native_count(con,v),
+    const auto filtered_count=planning_node<c::AggregateExpression>(lemo::bind_native_count(con,v),
         c::AggregateMode::Complete,false,planning_node<c::IsNull>(k));
-    const auto unfiltered_count=cspark::bind_native_count_star(con)->to_aggregate_expression();
+    const auto unfiltered_count=lemo::bind_native_count_star(con)->to_aggregate_expression();
     const auto filtered_logical=planning_node<c::Aggregate>(c::Expression::Children{k},c::Aggregate::AggregateList{
         k,planning_node<c::Alias>(filtered_count,"filtered_count"),planning_node<c::Alias>(unfiltered_count,"all_count")},logical_source);
     const auto filtered_physical=ordered_hash_planner->plan(filtered_logical).next();
     const std::string filtered_rows="SELECT * FROM (VALUES (NULL::INTEGER,5::INTEGER),(1,9),(1,NULL),(2,3),(2,2),(NULL,NULL)) t(k,v)";
-    cspark::NativeTaskInputBinding filtered_input{sorted_source,[&](d::Connection &connection,const cspark::NativeTaskIndexAllocator &){
+    lemo::NativeTaskInputBinding filtered_input{sorted_source,[&](d::Connection &connection,const lemo::NativeTaskIndexAllocator &){
         return input(connection,filtered_rows+" ORDER BY k ASC NULLS FIRST");}};
     const auto bag=[](const auto &result) {
         std::vector<std::vector<std::string>> rows;
@@ -344,15 +344,15 @@ void run(){
             check(complete && complete->child()==sorted_source && complete->aggregate_expressions()[0]->filter().has_value() &&
                 !complete->aggregate_expressions()[1]->filter(),"Complete fusion restores only the actual filtered Partial update predicate");
         }
-        const auto result=execute(con,cspark::compile_native_task_region(con,prepared,{filtered_input},region_options));
+        const auto result=execute(con,lemo::compile_native_task_region(con,prepared,{filtered_input},region_options));
         check(bag(result)==bag(filtered_oracle),"enabled and disabled Complete fusion preserve FILTER, NULLs, duplicates and unfiltered aggregates");
     }
     check(e::exchange::ValidateRequirements::validate(*enabled) && e::exchange::ValidateRequirements::validate(*disabled),
         "enabled and disabled optional preparations retain valid distribution and ordering");
-    cspark::NativeTaskInputBinding ordered_binding{sorted_source,[&](d::Connection &connection,const cspark::NativeTaskIndexAllocator &){
+    lemo::NativeTaskInputBinding ordered_binding{sorted_source,[&](d::Connection &connection,const lemo::NativeTaskIndexAllocator &){
         return input(connection,"SELECT * FROM (VALUES (2::INTEGER,2::INTEGER),(NULL,5),(0,4),(2,3),(1,9)) t(k,v) ORDER BY k NULLS FIRST");}};
-    auto enabled_result=execute(con,cspark::compile_native_task_region(con,enabled,{ordered_binding},region_options));
-    auto disabled_result=execute(con,cspark::compile_native_task_region(con,disabled,{ordered_binding},region_options));
+    auto enabled_result=execute(con,lemo::compile_native_task_region(con,enabled,{ordered_binding},region_options));
+    auto disabled_result=execute(con,lemo::compile_native_task_region(con,disabled,{ordered_binding},region_options));
     check(enabled_result->RowCount()==4 && enabled_result->Collection().GetValue(0,0).IsNull() &&
         enabled_result->Collection().GetValue(1,0).GetValue<int64_t>()==5 &&
         enabled_result->Collection().GetValue(0,1).GetValue<int>()==0 &&
@@ -372,7 +372,7 @@ void run(){
     rejects([&]{make_hash(resolved_hash_request,invalid_support);},"qualified native");
     auto stale_support=hash->native_support();stale_support.engine_build+="-changed";
     auto stale_hash=make_hash(resolved_hash_request,stale_support);
-    rejects([&]{cspark::compile_native_task_region(con,stale_hash,{hash_input},region_options);},"qualification changed");
+    rejects([&]{lemo::compile_native_task_region(con,stale_hash,{hash_input},region_options);},"qualification changed");
     auto cast_key=planning_node<c::AttributeReference>("different_type",d::LogicalType::BIGINT);
     rejects([&]{hash->transform_expressions_down([&](const c::Expression::Ptr &expression)->std::optional<c::Expression::Ptr>{
         if(const auto *attribute=dynamic_cast<const c::Attribute *>(&*expression);attribute && attribute->expr_id()==k->expr_id())return cast_key;
@@ -387,34 +387,34 @@ void run(){
     auto collated_key=planning_node<c::AttributeReference>("s",d::LogicalType::VARCHAR_COLLATION("nocase"));
     auto collated_input=planning_node<Input>(e::SparkPlan::Attributes{collated_key,v},planning_node<c::SinglePartition>());
     e::aggregate::AggregateExecRequest unprepared_group;unprepared_group.grouping_expressions={collated_key};unprepared_group.child=collated_input;
-    rejects([&]{cspark::qualify_native_hash_aggregate(con,unprepared_group);},"prepared grouping keys");
+    rejects([&]{lemo::qualify_native_hash_aggregate(con,unprepared_group);},"prepared grouping keys");
     auto collated_logical_input=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{collated_key,v});
-    auto collated_count=cspark::bind_native_count_star(con)->to_aggregate_expression();
+    auto collated_count=lemo::bind_native_count_star(con)->to_aggregate_expression();
     auto collated_aggregate=planning_node<c::Aggregate>(c::Expression::Children{collated_key},c::Aggregate::AggregateList{
         collated_key,planning_node<c::Alias>(collated_count,"n")},collated_logical_input);
-    auto prepared_collation=cspark::prepare_native_aggregate_grouping(con,collated_aggregate);
+    auto prepared_collation=lemo::prepare_native_aggregate_grouping(con,collated_aggregate);
     auto collated_planner=planning_node<Planner>();collated_planner->configure({hash_strategy,
         planning_node<InputStrategy>(collated_logical_input,collated_input)});
     auto collated_physical=collated_planner->plan(prepared_collation).next();
     auto settings=con.Query("SET threads=1");check(!settings->HasError(),"representative ordering fixture fixes native threads");
-    cspark::NativeTaskInputBinding collated_binding{collated_input,[&](d::Connection &connection,const cspark::NativeTaskIndexAllocator &){
+    lemo::NativeTaskInputBinding collated_binding{collated_input,[&](d::Connection &connection,const lemo::NativeTaskIndexAllocator &){
         return input(connection,"SELECT s COLLATE nocase AS s,0::INTEGER AS v FROM (VALUES ('Z'::VARCHAR),('z')) t(s)");
     }};
-    auto collated_result=execute(con,cspark::compile_native_task_region(con,collated_physical,{collated_binding},region_options));
+    auto collated_result=execute(con,lemo::compile_native_task_region(con,collated_physical,{collated_binding},region_options));
     check(collated_result->RowCount()==1 && collated_result->Collection().GetValue(0,0).GetValue<std::string>()=="Z" &&
         collated_result->Collection().GetValue(1,0).GetValue<int64_t>()==2,
         "prepared collation keys and representative outputs execute through Hash LP, planner and native region");
     auto empty_hash_input=hash_input;
-    empty_hash_input.build=[](d::Connection &connection,const cspark::NativeTaskIndexAllocator &){return input(connection,"SELECT NULL::INTEGER k,NULL::INTEGER v WHERE false");};
-    check(execute(con,cspark::compile_native_task_region(con,hash_physical,{empty_hash_input},region_options))->RowCount()==0,
+    empty_hash_input.build=[](d::Connection &connection,const lemo::NativeTaskIndexAllocator &){return input(connection,"SELECT NULL::INTEGER k,NULL::INTEGER v WHERE false");};
+    check(execute(con,lemo::compile_native_task_region(con,hash_physical,{empty_hash_input},region_options))->RowCount()==0,
         "Hash grouped empty input emits no rows through the complete native region");
     auto global_count_logical=planning_node<c::Aggregate>(c::Expression::Children{},c::Aggregate::AggregateList{
         planning_node<c::Alias>(collated_count,"count")},logical_source);
     auto global_count_physical=hash_planner->plan(global_count_logical).next();
-    auto global_count_result=execute(con,cspark::compile_native_task_region(con,global_count_physical,{empty_hash_input},region_options));
+    auto global_count_result=execute(con,lemo::compile_native_task_region(con,global_count_physical,{empty_hash_input},region_options));
     check(global_count_result->RowCount()==1 && global_count_result->Collection().GetValue(0,0).GetValue<int64_t>()==0,
         "Hash global empty input uses native aggregate initialization and finalization");
     check(project->clone()->fast_equals(*project) && sort->clone()->fast_equals(*sort) && filter->clone()->fast_equals(*filter),"physical copies retain all constructor fields");
 }
 }
-int main(){try{cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{run();});std::cout<<"Native unary physical operators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();});std::cout<<"Native unary physical operators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

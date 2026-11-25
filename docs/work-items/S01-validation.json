@@ -256,23 +256,23 @@
         "sha256": "04bfdf8607d99b019cfdba0c4b87fdb04664428b7ee22df311b41ad7bbb74b89"
       },
       {
-        "path": "include/cspark/master/dag_scheduler.hpp",
+        "path": "include/lemo/master/dag_scheduler.hpp",
         "sha256": "8728dd83d1ee30a4375294a66e64c07867e4bdafa961512f7ecc43e3e6574dcb"
       },
       {
-        "path": "include/cspark/master/network_scheduler.hpp",
+        "path": "include/lemo/master/network_scheduler.hpp",
         "sha256": "9288e02bc0c51124b0e9d351c37ce88eed0d9858d425c9a431f38cde7a5d8b32"
       },
       {
-        "path": "include/cspark/master/scheduler_backend.hpp",
+        "path": "include/lemo/master/scheduler_backend.hpp",
         "sha256": "d1ab233b73cc9a0cf5e63d153d20c55d34cb1db678502d573428853c00def544"
       },
       {
-        "path": "include/cspark/master/task_scheduler.hpp",
+        "path": "include/lemo/master/task_scheduler.hpp",
         "sha256": "def44aacf8cf5f42d7c549ab61c09c2004606a2afea01f39c36deff110c1d5f7"
       },
       {
-        "path": "include/cspark/master/task_set_manager.hpp",
+        "path": "include/lemo/master/task_set_manager.hpp",
         "sha256": "dbea9b3414374600b18e626ed8ab6a82dbf1163ae03c4d8b5fd4aa39ec521124"
       },
       {

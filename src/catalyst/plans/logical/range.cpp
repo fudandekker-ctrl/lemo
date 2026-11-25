@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/range.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
 #include <limits>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 BigInt num_elements(int64_t start, int64_t end, int64_t step) {
     if (step == 0) throw std::invalid_argument("Range step cannot be 0");
@@ -134,4 +134,4 @@ size_t Range::parameter_hash() const {
     add(is_streaming()); for (const auto &attribute : this->output()) add(attribute->hash_code());
     return hash;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

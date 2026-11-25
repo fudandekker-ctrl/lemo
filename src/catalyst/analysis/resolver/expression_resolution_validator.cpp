@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/expression_resolution_validator.hpp"
-#include "cspark/catalyst/analysis/resolver/resolution_validator.hpp"
-#include "cspark/catalyst/expressions/predicates.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/time_zone_aware_expression.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolver/expression_resolution_validator.hpp"
+#include "lemo/catalyst/analysis/resolver/resolution_validator.hpp"
+#include "lemo/catalyst/expressions/predicates.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/time_zone_aware_expression.hpp"
+namespace lemo::catalyst {
 void ExpressionResolutionValidator::Trace(cppgc::Visitor *v)const{PlanningHeapObject::Trace(v);fields_.Trace(v);}
 PlanningBorrow<const AttributeScopeStack> ExpressionResolutionValidator::scope()const{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
 void ExpressionResolutionValidator::validate_attribute_reference(const AttributeReference &attribute) const {
@@ -62,4 +62,4 @@ void ExpressionResolutionValidator::validate_project_list(const std::vector<Plan
         else throw std::logic_error("Unsupported expression kind in project list");
     }
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

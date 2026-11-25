@@ -1,19 +1,19 @@
-#include "cspark/catalyst/analysis/type_coercion_rule.hpp"
-#include "cspark/catalyst/analysis/collation_type_casts.hpp"
-#include "cspark/catalyst/analysis/resolve_aliases.hpp"
-#include "cspark/catalyst/analysis/alias_resolution.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/type_coercion_rule.hpp"
+#include "lemo/catalyst/analysis/collation_type_casts.hpp"
+#include "lemo/catalyst/analysis/resolve_aliases.hpp"
+#include "lemo/catalyst/analysis/alias_resolution.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <atomic>
 #include <iostream>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class F> auto closure(const Captures &captures,F fn) {auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -82,7 +82,7 @@ Body replacement(Expression::Ptr before,Expression::Ptr after) {
 }
 auto replacing(Expression::Ptr before,Expression::Ptr after) {return make<TransformRule>(replacement(before,after));}
 Body noop() {return closure<Body>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expression::Ptr &)->std::optional<Expression::Ptr>{return {};});}
-class Probe final : public cspark::execution::PlanningHeapObject {
+class Probe final : public lemo::execution::PlanningHeapObject {
     struct GCArgs {std::tuple<size_t,std::vector<int>,std::vector<cppgc::Member<const Expression>>> fields;};friend struct NodeFactory<Probe>;
     static GCArgs prepare(PlanningOwnerAccess &) {return {{0,{},{}}};}
 public:
@@ -210,7 +210,7 @@ void run() {
     auto alias_result = make<ResolveAliases>(runner)->apply(alias_input);
     check(alias_result->output()[0]->name() == "native-name", "concrete CollationTypeCasts prepass runs before actual alias naming");
 }
-void retained_owner_lifecycle(cspark::execution::PlanningHeapHost &heap) {
+void retained_owner_lifecycle(lemo::execution::PlanningHeapHost &heap) {
     const auto baseline=TransformRule::finalized.load();
     auto one=heap.export_root([](PlanningOwnerAccess &){return make<Literal>(d::Value(1));});
     auto two=heap.export_root([](PlanningOwnerAccess &){return make<Literal>(d::Value(2));});
@@ -228,6 +228,6 @@ void retained_owner_lifecycle(cspark::execution::PlanningHeapHost &heap) {
 }
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){run();});retained_owner_lifecycle(heap); std::cout << "Type coercion traversal contracts passed\n"; return 0; }
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){run();});retained_owner_lifecycle(heap); std::cout << "Type coercion traversal contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

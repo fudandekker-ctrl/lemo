@@ -1,6 +1,6 @@
-#include "cspark/native_planning/planning_native_snapshot.hpp"
-#include "cspark/native_planning/catalyst_like.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_like.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include <functional>
 #include <stdexcept>
 #include <duckdb/catalog/catalog.hpp>
@@ -22,7 +22,7 @@
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace c = catalyst;
 namespace d = duckdb;
 namespace {
@@ -347,4 +347,4 @@ Native restore_native_multi_like(d::Connection &connection, const c::MultiLikeBa
     if (!definition) throw std::invalid_argument("MultiLike requires a valid native definition provider");
     return definition->restore(connection);
 }
-} // namespace cspark
+} // namespace lemo

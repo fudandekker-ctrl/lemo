@@ -1,14 +1,14 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/limit_push_down_through_window.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/optimizer/collapse_project.hpp"
-#include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
-#include "cspark/catalyst/optimizer/eliminate_limits.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_least.hpp"
+#include "lemo/catalyst/optimizer/limit_push_down_through_window.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/collapse_project.hpp"
+#include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
+#include "lemo/catalyst/optimizer/eliminate_limits.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_least.hpp"
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
@@ -20,13 +20,13 @@
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <algorithm>
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst; namespace d=duckdb;
+namespace c=lemo::catalyst; namespace d=duckdb;
 template<class T,class... Args>auto make(Args&&... args){auto access=c::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-template<class T,class U>auto cast(const cspark::execution::PlanningBorrow<U> &value){auto access=c::CurrentAccess::get();return access.template cast<T>(value);}
+template<class T,class U>auto cast(const lemo::execution::PlanningBorrow<U> &value){auto access=c::CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=c::CurrentAccess::get();return Callback::make(access,captures,fn);}
 using LP=c::LogicalPlan::Ptr; using Expr=c::Expression::Ptr;
 void check(bool value,const char *message) { if(!value) throw std::runtime_error(message); }
@@ -34,9 +34,9 @@ auto number(int32_t value) { return make<c::Literal>(d::Value::INTEGER(value)); 
 class UnknownRows final:public c::LeafNode {
     using StoredOutput=std::vector<cppgc::Member<const c::Attribute>>;
     struct GCArgs{PreparedOrigin origin;c::LeafLike<c::LogicalPlan>::PreparedChildren children;std::tuple<StoredOutput>fields;};friend struct c::NodeFactory<UnknownRows>;
-    static GCArgs prepare(cspark::execution::PlanningOwnerAccess &access,Attributes output){StoredOutput stored;for(const auto &a:output)stored.push_back(access.member(a));return {capture_origin(),prepare_children(access,{}),{std::move(stored)}};}
+    static GCArgs prepare(lemo::execution::PlanningOwnerAccess &access,Attributes output){StoredOutput stored;for(const auto &a:output)stored.push_back(access.member(a));return {capture_origin(),prepare_children(access,{}),{std::move(stored)}};}
 public:
-    UnknownRows(cspark::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    UnknownRows(lemo::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{LeafNode::Trace(v);fields_.Trace(v);}
     Attributes output()const override{auto access=c::CurrentAccess::get();Attributes output;for(const auto &a:fields_.get<0>())output.push_back(access.local(a));return output;}
     std::string node_name()const override{return "UnknownRowsStatisticsFixture";}
@@ -55,33 +55,33 @@ private:c::PlanningFields<StoredOutput>fields_;
 // callable. A source RowNumberLike subtype is not necessarily RowNumber.
 class OtherRowNumberLike final:public c::LeafLike<c::RowNumberLike> {
     struct GCArgs{PreparedOrigin origin;c::LeafLike<c::RowNumberLike>::PreparedChildren children;PreparedDefinition definition;};friend struct c::NodeFactory<OtherRowNumberLike>;
-    static GCArgs prepare(cspark::execution::PlanningOwnerAccess &access,c::RankingWindowFunction::Definition definition){return {capture_origin(),prepare_children(access,{}),prepare_definition(access,std::move(definition))};}
+    static GCArgs prepare(lemo::execution::PlanningOwnerAccess &access,c::RankingWindowFunction::Definition definition){return {capture_origin(),prepare_children(access,{}),prepare_definition(access,std::move(definition))};}
 public:
-    OtherRowNumberLike(cspark::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafLike(access,std::move(args.children),std::move(args.origin),std::move(args.definition)){}
+    OtherRowNumberLike(lemo::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafLike(access,std::move(args.children),std::move(args.origin),std::move(args.definition)){}
     c::RankingWindowKind kind()const override{return c::RankingWindowKind::RowNumber;}
     std::string node_name()const override{return "OtherRowNumberLikeFixture";}
 protected:
     Ptr copy_with_children(Children)const override{return make<OtherRowNumberLike>(definition());}
 };
 struct Fixture {
-    d::DuckDB database{nullptr};cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));std::shared_ptr<d::Connection>connection=lease.get();
+    d::DuckDB database{nullptr};lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));std::shared_ptr<d::Connection>connection=lease.get();
     c::AttributePtr a=make<c::AttributeReference>("a",d::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler{*connection,c::AttributeSeq({a})};
+    lemo::CatalystExpressionCompiler compiler{*connection,c::AttributeSeq({a})};
     const std::string source="SELECT * FROM (VALUES (1::INTEGER),(1),(3),(5),(NULL),(9)) t(a)";
-    cspark::execution::PlanningBorrow<const c::LocalRelation> leaf;
+    lemo::execution::PlanningBorrow<const c::LocalRelation> leaf;
     int next_alias=0;
     Fixture() {
         auto result=connection->Query(source);if(result->HasError()) result->ThrowError();auto chunk=result->Fetch();
-        auto data=std::make_shared<cspark::NativeLocalRelationData>(lease,result->GetTypes(),std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
-        leaf=make<c::LocalRelation>(c::LogicalPlan::Attributes{a},cspark::catalyst_local_relation_data(data));
+        auto data=std::make_shared<lemo::NativeLocalRelationData>(lease,result->GetTypes(),std::vector<std::reference_wrapper<d::DataChunk>>{*chunk});
+        leaf=make<c::LocalRelation>(c::LogicalPlan::Attributes{a},lemo::catalyst_local_relation_data(data));
         check(leaf->max_rows()==6,"real native LocalRelation six-row bound");
     }
-    cspark::execution::PlanningBorrow<const c::Window> window(c::RankingWindowKind kind=c::RankingWindowKind::RowNumber,LP child={},bool partitioned=false,bool descending=false) {
-        cspark::execution::PlanningBorrow<const c::RankingWindowFunction> raw;
+    lemo::execution::PlanningBorrow<const c::Window> window(c::RankingWindowKind kind=c::RankingWindowKind::RowNumber,LP child={},bool partitioned=false,bool descending=false) {
+        lemo::execution::PlanningBorrow<const c::RankingWindowFunction> raw;
         if(kind==c::RankingWindowKind::RowNumber) raw=make<c::RowNumber>();
         else if(kind==c::RankingWindowKind::Rank) raw=make<c::Rank>(c::Expression::Children{a});
         else raw=make<c::DenseRank>(c::Expression::Children{a});
-        auto function=cspark::bind_native_ranking_window(*connection,raw);
+        auto function=lemo::bind_native_ranking_window(*connection,raw);
         auto order=compiler.bind_order(make<c::SortOrder>(a,descending?c::SortDirection::descending():c::SortDirection::ascending(),c::NullOrdering::nulls_last()));
         auto partitions=partitioned?c::Expression::Children{a}:c::Expression::Children{};
         auto frame=cast<const c::WindowFunction>(function)->frame();
@@ -93,16 +93,16 @@ struct Fixture {
 class SourceBatch final:public c::Optimizer {
     using EvalStored=typename c::FieldCodec<c::ConstantEvaluator>::Stored;
     struct GCArgs{BaseGCArgs base;std::tuple<EvalStored,c::EliminateLimitsOptionsStored,int32_t>fields;};friend struct c::NodeFactory<SourceBatch>;
-    static GCArgs prepare(cspark::execution::PlanningOwnerAccess &access,cspark::NativePlanningConnection lease,c::AttributePtr attribute,int32_t threshold=100,c::OptimizerSettings settings={}){
+    static GCArgs prepare(lemo::execution::PlanningOwnerAccess &access,lemo::NativePlanningConnection lease,c::AttributePtr attribute,int32_t threshold=100,c::OptimizerSettings settings={}){
         auto base=prepare_base(access,{},std::move(settings));
-        using Captures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>,c::AttributePtr>;
+        using Captures=std::tuple<c::QualifiedNative<lemo::NativePlanningConnection>,c::AttributePtr>;
         Captures captures{c::qualify_native(lease),attribute};
-        auto eval=closure<c::ConstantEvaluator>(captures,[](cspark::execution::PlanningOwnerAccess &,const Captures &captures,const Expr &e){return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),c::AttributeSeq({std::get<1>(captures)})).evaluate_for_folding(e);});
-        auto least=closure<c::EliminateLimitsOptions::LeastBinder>(captures,[](cspark::execution::PlanningOwnerAccess &,const Captures &captures,const cspark::execution::PlanningBorrow<const c::Least> &e){return cspark::bind_native_least(*std::get<0>(captures).get().get(),e);});
+        auto eval=closure<c::ConstantEvaluator>(captures,[](lemo::execution::PlanningOwnerAccess &,const Captures &captures,const Expr &e){return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),c::AttributeSeq({std::get<1>(captures)})).evaluate_for_folding(e);});
+        auto least=closure<c::EliminateLimitsOptions::LeastBinder>(captures,[](lemo::execution::PlanningOwnerAccess &,const Captures &captures,const lemo::execution::PlanningBorrow<const c::Least> &e){return lemo::bind_native_least(*std::get<0>(captures).get().get(),e);});
         return {std::move(base),{c::FieldCodec<c::ConstantEvaluator>::store(access,eval),c::FieldCodec<c::EliminateLimitsOptions>::store(access,{eval,least}),threshold}};
     }
 public:
-    SourceBatch(cspark::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)),fields_(std::move(args.fields)){}
+    SourceBatch(lemo::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:Optimizer(access,std::move(args.base)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{Optimizer::Trace(v);fields_.Trace(v);}
     std::vector<Batch>default_batches()const override{
         auto access=c::CurrentAccess::get();const auto eval=c::FieldRead<EvalStored>::read(access,fields_.get<0>());const auto limits=c::FieldRead<c::EliminateLimitsOptionsStored>::read(access,fields_.get<1>());
@@ -155,7 +155,7 @@ void structure() {
     const auto second_expressions=second->window_expressions();multiple.insert(multiple.end(),second_expressions.begin(),second_expressions.end());
     auto combined=make<c::Window>(multiple,c::Expression::Children{},window->order_spec(),f.leaf);
     check(cast<const c::Window>(rule->apply(make<c::LocalLimit>(count,combined)))!=nullptr,"multiple approved functions are all qualified");
-    auto count_function=cspark::bind_native_count(*f.connection,f.a)->to_aggregate_expression();
+    auto count_function=lemo::bind_native_count(*f.connection,f.a)->to_aggregate_expression();
     auto aggregate_window=make<c::Window>(c::Window::WindowExpressions{make<c::Alias>(make<c::WindowExpression>(count_function,spec),"count")},c::Expression::Children{},window->order_spec(),f.leaf);
     auto aggregate_limit=make<c::LocalLimit>(count,aggregate_window);check(rule->apply(aggregate_limit)==aggregate_limit,"real native Count does not acquire ranking eligibility");
     multiple.push_back(aggregate_window->window_expressions()[0]);
@@ -173,7 +173,7 @@ d::unique_ptr<d::LogicalOperator> lower(Fixture &f,const LP &plan,uint64_t &next
     }
     check(plan->children().size()==1,"native fixture unary domain");
     auto child=lower(f,plan->children()[0],next_table);child->ResolveOperatorTypes();auto bindings=child->GetColumnBindings();
-    cspark::CatalystExpressionCompiler compiler(*f.connection,c::AttributeSeq(plan->children()[0]->output()));
+    lemo::CatalystExpressionCompiler compiler(*f.connection,c::AttributeSeq(plan->children()[0]->output()));
     auto rebase=[&](d::unique_ptr<d::Expression> expression) {
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(expression,[&](auto &ref,auto &node){node=d::make_uniq<d::BoundColumnRefExpression>(ref.GetReturnType(),bindings.at(ref.Index()));});return expression;
     };
@@ -182,7 +182,7 @@ d::unique_ptr<d::LogicalOperator> lower(Fixture &f,const LP &plan,uint64_t &next
         auto native=d::make_uniq<d::LogicalWindow>(d::TableIndex(next_table++));
         for(const auto &named:w->window_expressions()) {
             auto alias=cast<const c::Alias>(named);auto expression=cast<const c::WindowExpression>(alias->child());
-            auto compiled=rebase(cspark::compile_native_ranking_window_expression(*f.connection,*expression,c::AttributeSeq(w->child()->output())));
+            auto compiled=rebase(lemo::compile_native_ranking_window_expression(*f.connection,*expression,c::AttributeSeq(w->child()->output())));
             compiled->SetAlias(d::Identifier(alias->name()));native->expressions.push_back(std::move(compiled));
         }result=std::move(native);
     } else if(auto s=cast<const c::Sort>(plan)) {
@@ -229,12 +229,12 @@ void combinations() {
     auto disabled_by_threshold=c::Limit::apply(number(2),f.window());
     check(!make<SourceBatch>(f.lease,f.a,threshold,testing)->execute(disabled_by_threshold)->exists([](const LP &p){return dynamic_cast<const c::Sort *>(&*p)!=nullptr;}),"different query threshold is consumed by the original rule sequence");
     {
-        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        auto exclusion_conf = lemo::sql::internal::SQLConf::get()->clone();
         exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.LimitPushDownThroughWindow");
-        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+        lemo::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
             auto without=c::Limit::apply(number(2),f.window());check(make<SourceBatch>(f.lease,f.a,100,testing)->execute(without)->fast_equals(*without),"optional rule exclusion preserves legal unoptimized plan");
         });
     }
 }
 }
-int main(){ cspark::test::initialize_planner_conf();try{cspark::execution::PlanningHeapHost heap;heap.invoke([&](cspark::execution::PlanningOwnerAccess &){structure();combinations();});return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){ lemo::test::initialize_planner_conf();try{lemo::execution::PlanningHeapHost heap;heap.invoke([&](lemo::execution::PlanningOwnerAccess &){structure();combinations();});return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

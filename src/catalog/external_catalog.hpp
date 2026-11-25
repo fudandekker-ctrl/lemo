@@ -1,7 +1,7 @@
 #pragma once
-#include "cspark/catalog/provider.hpp"
+#include "lemo/catalog/provider.hpp"
 #include <filesystem>
-namespace cspark::metadata {
+namespace lemo::metadata {
 // Routes object access without copying external Schema or table heads into SQLite.
 class CatalogRouter final : public CatalogProvider {
   public:
@@ -32,4 +32,4 @@ class CatalogRouter final : public CatalogProvider {
     bool marker(const Mount &, const std::filesystem::path &) const;
     MetadataTableDescription load(const Mount &, const MetadataTable &) const;
 };
-} // namespace cspark::metadata
+} // namespace lemo::metadata

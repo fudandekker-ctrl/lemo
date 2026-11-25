@@ -1,11 +1,11 @@
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include "../planning_fixture.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
@@ -14,10 +14,10 @@
 #include <type_traits>
 #include <iostream>
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const char *text) {
     try { action(); } catch (const std::exception &error) {
@@ -95,7 +95,7 @@ void set_identity(d::Connection &connection) {
 }
 void contracts(d::Connection &connection) {
     auto attribute = planning_node<c::AttributeReference>("a", d::LogicalType::INTEGER, false);
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({attribute}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({attribute}));
     auto raw = planning_node<c::InSet>(attribute, c::LiteralValueSet({d::Value::INTEGER(2), d::Value::INTEGER(1), d::Value::INTEGER(2)}));
     check(raw->children().size() == 1 && raw->child() == attribute && raw->hset().size() == 2 && raw->references().size() == 1,
         "source InSet is unary; hset is a constructor parameter, not expression children");
@@ -133,7 +133,7 @@ void contracts(d::Connection &connection) {
     check(replacement->sql() == "(1 IN (1, 2))" && replacement->to_json().find("hset") != std::string::npos, "source SQL diagnostics sort set values and JSON keeps hset separate");
 }
 void native_execution(d::Connection &connection) {
-    cspark::CatalystExpressionCompiler constants(connection, c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler constants(connection, c::AttributeSeq({}));
     auto evaluate = [&](d::Value value, std::vector<d::Value> set, bool legacy = false) {
         auto expression = constants.bind_in_set(planning_node<c::InSet>(planning_node<c::Literal>(std::move(value)), c::LiteralValueSet(std::move(set)), legacy));
         check(expression->foldable(), "constant InSet uses native folding capability");
@@ -175,7 +175,7 @@ void native_execution(d::Connection &connection) {
     const auto upper = d::Value("A").WithType(type), lower = d::Value("a").WithType(type);
     auto set = constants.bind_in_set(planning_node<c::InSet>(attribute, c::LiteralValueSet({upper, lower, d::Value(type)})));
     const auto before = set->hset().hash_code();
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({attribute}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({attribute}));
     auto native = compiler.compile(set);
     check(native->GetExpressionType() == d::ExpressionType::COMPARE_IN, "runtime membership belongs to DuckDB native IN");
     d::DataChunk input; input.Initialize(d::Allocator::DefaultAllocator(), {type}); input.SetChildCardinality(3);
@@ -189,7 +189,7 @@ void native_execution(d::Connection &connection) {
     check(!wrong_collation->resolved(), "child collation changes invalidate native facts");
 }
 void errors_and_volatility(d::Connection &connection) {
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
     auto bad = compiler.bind_cast(planning_node<c::Cast>(planning_node<c::Literal>(d::Value("not-an-integer")), d::LogicalType::INTEGER));
     auto nonempty = compiler.bind_in_set(planning_node<c::InSet>(bad, c::LiteralValueSet({d::Value::INTEGER(1)})));
     check(nonempty->throwable() && compiler.evaluate_for_folding(nonempty).error() != nullptr, "native probe failure reaches the shared folding error boundary");
@@ -197,7 +197,7 @@ void errors_and_volatility(d::Connection &connection) {
     check(!compiler.evaluate_constant(empty).GetValue<bool>(), "current empty set skips throwing probe at runtime");
     auto legacy = compiler.bind_in_set(planning_node<c::InSet>(bad, c::LiteralValueSet{}, true));
     check(compiler.evaluate_for_folding(legacy).error() != nullptr, "legacy empty set evaluates probe to test NULL");
-    auto function = cspark::bind_native_callable(connection, "main", "error", c::AnnotatedType(d::LogicalType::VARCHAR));
+    auto function = lemo::bind_native_callable(connection, "main", "error", c::AnnotatedType(d::LogicalType::VARCHAR));
     auto error = planning_node<c::ApplyFunctionExpression>(function, c::Expression::Children{planning_node<c::Literal>(d::Value("inset-probe-error"))});
     auto cast = compiler.bind_cast(planning_node<c::Cast>(error, d::LogicalType::INTEGER));
     auto volatile_set = compiler.bind_in_set(planning_node<c::InSet>(cast, c::LiteralValueSet({d::Value::INTEGER(1)})));
@@ -212,8 +212,8 @@ void errors_and_volatility(d::Connection &connection) {
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
-        host.invoke([](cspark::execution::PlanningOwnerAccess &) {
+        lemo::execution::PlanningHeapHost host;
+        host.invoke([](lemo::execution::PlanningOwnerAccess &) {
             d::DuckDB database(nullptr);
             d::Connection connection(database);
             set_identity(connection);

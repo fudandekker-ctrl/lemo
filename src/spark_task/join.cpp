@@ -1,8 +1,8 @@
-#include "cspark/spark_task/join.hpp"
-#include "cspark/execution/joins/sort_merge_join_exec.hpp"
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/spark_task/join.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_cross_product.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
@@ -17,7 +17,7 @@
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/main/settings.hpp>
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d = duckdb;
 namespace c = catalyst;
@@ -198,4 +198,4 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_broadcast_hash_join(
         std::optional<NativeJoinIndexes> indexes) {
     return compile_native_join_impl(connection, join, std::move(left), std::move(right), indexes, true, join.is_null_aware_anti_join());
 }
-} // namespace cspark
+} // namespace lemo

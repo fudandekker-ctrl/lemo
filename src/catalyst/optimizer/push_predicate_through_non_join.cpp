@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/push_predicate_through_non_join.hpp"
-#include "cspark/catalyst/plans/logical/object.hpp"
-#include "cspark/catalyst/plans/logical/pivot.hpp"
-#include "cspark/catalyst/plans/logical/script_transformation.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
+#include "lemo/catalyst/plans/logical/object.hpp"
+#include "lemo/catalyst/plans/logical/pivot.hpp"
+#include "lemo/catalyst/plans/logical/script_transformation.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+namespace lemo::catalyst {
 namespace {
 Expression::Children appended(Expression::Children first, const Expression::Children &second) {
     first.insert(first.end(), second.begin(), second.end()); return first;
@@ -138,4 +138,4 @@ LogicalPlan::Ptr PushPredicateThroughNonJoin::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null PushPredicateThroughNonJoin plan");
     return plan->transform([&](const Ptr &node) { return apply_locally(node); });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,19 +15,19 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/rewrite_predicate_subquery.hpp"
-#include "cspark/catalyst/optimizer/pullup_correlated_predicates.hpp"
-#include "cspark/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_set_operations.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/optimizer/rewrite_predicate_subquery.hpp"
+#include "lemo/catalyst/optimizer/pullup_correlated_predicates.hpp"
+#include "lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_set_operations.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class F> auto closure(const Captures &captures,F fn) {auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}using Plan=LogicalPlan::Ptr;using Expr=Expression::Ptr;using Names=Project::ProjectList;
@@ -41,18 +41,18 @@ std::vector<PlanningBorrow<const Join>> joins(const Plan&p){return p->collect<Pl
 struct Fixture {
  std::shared_ptr<duckdb::Connection> connection;
  PredicateSubqueryRewriteOptions options;DecorrelateInnerQueryServices services;
- explicit Fixture(cspark::NativePlanningConnection lease):connection(lease.get()){
-  auto backend=make<cspark::NativeSetOperationBackend>(lease);
-  using Backend=PlanningBorrow<const cspark::NativeSetOperationBackend>;
+ explicit Fixture(lemo::NativePlanningConnection lease):connection(lease.get()){
+  auto backend=make<lemo::NativeSetOperationBackend>(lease);
+  using Backend=PlanningBorrow<const lemo::NativeSetOperationBackend>;
   options.domain.bind_comparison=closure<CorrelationComparisonBinder>(backend,[](PlanningOwnerAccess &,const Backend &b,PlanningBorrow<const BinaryComparison> e){return b->comparison(e);});
   options.first=closure<decltype(options.first)>(backend,[](PlanningOwnerAccess &,const Backend &b,Expr e){return b->first(e);});services.domain=options.domain;
-  auto evaluator=closure<ConstantEvaluator>(qualify_native(lease),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &c,const Expr &e){return cspark::CatalystExpressionCompiler(*c.get().get(),AttributeSeq({})).evaluate_for_folding(e);});
+  auto evaluator=closure<ConstantEvaluator>(qualify_native(lease),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &c,const Expr &e){return lemo::CatalystExpressionCompiler(*c.get().get(),AttributeSeq({})).evaluate_for_folding(e);});
   services.eval_aggregate_on_zero_tuples=closure<decltype(services.eval_aggregate_on_zero_tuples)>(evaluator,[](PlanningOwnerAccess &,const ConstantEvaluator &eval,const Aggregate &a){return RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(a,eval);});
  }
  Expr eq(Expr a,Expr b)const{return options.domain.bind_comparison(make<EqualTo>(a,b));}
  auto in(Expr value,Plan sub,Expression::Children conditions={})const{
   auto query=make<ListQuery>(sub,Expression::Children{},ExprId::new_expr_id(),1,conditions);
-  return cspark::CatalystExpressionCompiler(*connection,AttributeSeq({})).bind_in_subquery(make<InSubquery>(Expression::Children{value},query));
+  return lemo::CatalystExpressionCompiler(*connection,AttributeSeq({})).bind_in_subquery(make<InSubquery>(Expression::Children{value},query));
  }
  Plan rewrite(Plan p)const{return make<RewritePredicateSubquery>(options)->apply(p);}
 };
@@ -66,7 +66,7 @@ void filters(Fixture&f){
    auto nullaware=as<Or>(both->left());auto equality=as<EqualTo>(nullaware->left());check(as<IsNull>(nullaware->right())->child()==equality,"same native equality reused by IsNull");
    for(auto values:std::vector<std::pair<duckdb::Value,duckdb::Value>>{{duckdb::Value(duckdb::LogicalType::INTEGER),duckdb::Value::INTEGER(1)},{duckdb::Value::INTEGER(1),duckdb::Value(duckdb::LogicalType::INTEGER)},{duckdb::Value::INTEGER(1),duckdb::Value::INTEGER(2)}}){
     auto constants=nullaware->transform([&](const Expr&e)->std::optional<Expr>{if(e->fast_equals(*x))return make<Literal>(values.first);if(e->fast_equals(*a))return make<Literal>(values.second);return {};});
-    const auto actual=cspark::CatalystExpressionCompiler(*f.connection,AttributeSeq({})).evaluate_constant(constants);check(actual==duckdb::Value::BOOLEAN(values.first.IsNull()||values.second.IsNull()),"native evaluation of actual generated NULL-aware condition");
+    const auto actual=lemo::CatalystExpressionCompiler(*f.connection,AttributeSeq({})).evaluate_constant(constants);check(actual==duckdb::Value::BOOLEAN(values.first.IsNull()||values.second.IsNull()),"native evaluation of actual generated NULL-aware condition");
    }
   }
  }
@@ -100,7 +100,7 @@ void joins_and_aggregates(Fixture&f){
  auto aggregate=make<Aggregate>(Expression::Children{x},Names{make<Alias>(exists,"has")},left);auto wrapped=as<Aggregate>(f.rewrite(aggregate));
  check(bool(cast<const AggregateExpression>(as<Alias>(wrapped->aggregate_expressions()[0])->child())),"exists outside aggregate function wrapped in real native First");
  auto no_first=f.options;no_first.first={};rejects([&]{make<RewritePredicateSubquery>(no_first)->apply(aggregate);},"missing First service rejects required aggregate wrap");
- auto count=cspark::bind_native_count_star(*f.connection)->to_aggregate_expression();auto big=attr("big",false,duckdb::LogicalType::BIGINT);auto count_in=f.in(count,relation({big}));
+ auto count=lemo::bind_native_count_star(*f.connection)->to_aggregate_expression();auto big=attr("big",false,duckdb::LogicalType::BIGINT);auto count_in=f.in(count,relation({big}));
  auto physical=make<Aggregate>(Expression::Children{},Names{make<Alias>(count_in,"has_count")},left);
  check(RewritePredicateSubquery::expr_contains_aggregate_in_subquery(*count_in),"source aggregate-in-IN detector");
  auto lowered=f.rewrite(physical);check(joins(lowered).size()==1,"PhysicalAggregation pre-transform lowers full aggregate IN");
@@ -108,4 +108,4 @@ void joins_and_aggregates(Fixture&f){
  rejects([&]{f.rewrite(nullptr);},"null plan rejected");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){duckdb::DuckDB db(nullptr);Fixture f(cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db)));filters(f);value_contexts(f);joins_and_aggregates(f);});std::cout<<"Predicate subquery source mechanisms and native qualification passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){duckdb::DuckDB db(nullptr);Fixture f(lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(db)));filters(f);value_contexts(f);joins_and_aggregates(f);});std::cout<<"Predicate subquery source mechanisms and native qualification passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

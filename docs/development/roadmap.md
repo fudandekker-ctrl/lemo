@@ -4,6 +4,8 @@
 
 本轮按用户要求停止扩展并准备发布到 `develop-spark`：Result action 同链/远端寿命与 controller ID 的限定证据仍以原 AQE owner 为准；新增 [AQE 空关系传播](../reference/spark-aqe.md#aqe-propagate-empty-relation)源码和夹具已收尾、尚未构建验证。默认 Result factory 提案未确认、未实现；完整 AQE 重规划/回链、原三个注册失败及最终集成验收仍未关闭。发布不代表迁移完成或最终整合制品回归通过。
 
+发布整合：`develop-spark` 合并已更新 `origin/main` 的 `d078f17a6` 与本迁移提交（含 `40e26cf2a`）。保留 main 的 Lemo 命名/配置、运行时过滤、类型化分区等改动，同时迁移新增头文件/命名空间/构建目标；protobuf `cspark.wire`、native 私有标识/计算 ABI 和独立 cppgc 包目标维持各自原合同。冲突中保留原迁移修正的调度旧 Attempt/容量阈值等断言及 main 的新增独立测试，不以选一侧覆盖实现。正式 [模块边界检查](../../runs/test-runner/20261125-develop-spark-integration-boundaries/report.json)通过，Python 入口静态语法核对通过；**未构建最终 C++ 整合版、未跑完整回归、未作新增独立审查**。此前 collector 报告只证明对应历史制品，不能推导命名整合后通过。默认 factory 仍为待确认提案，接续从原 AQE owner 和本表剩余关闭条件继续。
+
 ## 阶段与依赖
 
 | 阶段/方向 | 状态与范围 | 依赖与验收条件 |

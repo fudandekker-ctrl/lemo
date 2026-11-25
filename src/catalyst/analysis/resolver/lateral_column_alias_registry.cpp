@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/lateral_column_alias_registry_impl.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-#include "cspark/catalyst/util/attribute_name_parser.hpp"
+#include "lemo/catalyst/analysis/resolver/lateral_column_alias_registry_impl.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/util/attribute_name_parser.hpp"
 #include <algorithm>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 void LateralColumnAliasRegistry::throw_lca_resolution_not_enabled() {
     throw CatalystInternalError("Lateral column alias resolution is not enabled.",{});
 }
@@ -69,4 +69,4 @@ void LateralColumnAliasRegistryImpl::add_alias_dependency(const AliasPtr &alias)
     if (fields_.get<3>().size()<=level) fields_.get<3>().emplace_back();
     auto access=CurrentAccess::get();fields_.get<3>().at(level).push_back(access.member(alias));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

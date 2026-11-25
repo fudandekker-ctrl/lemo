@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/decorrelate_inner_query.hpp"
-#include "cspark/catalyst/plans/logical/domain_join.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/decorrelate_inner_query.hpp"
+#include "lemo/catalyst/plans/logical/domain_join.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+namespace lemo::catalyst {
 namespace {
 using Plan = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
@@ -156,4 +156,4 @@ LogicalPlan::Ptr DecorrelateInnerQuery::rewrite_domain_joins(const LogicalPlan::
     }
     return inner->map_children([&](const Plan &child){return rewrite_domain_joins(outer,child,conditions,options);});
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

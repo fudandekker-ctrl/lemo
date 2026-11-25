@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/infer_filters_from_generate.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/expressions/collection_operations.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/infer_filters_from_generate.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+namespace lemo::catalyst {
 bool InferFiltersFromGenerate::can_infer_filters(const Generator &generator) {
     return dynamic_cast<const ExplodeBase *>(&generator) || dynamic_cast<const Inline *>(&generator);
 }
@@ -55,4 +55,4 @@ LogicalPlan::Ptr InferFiltersFromGenerate::apply(const Ptr &plan) const {
         return node->with_new_children({[&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, condition, generate->child(), projection); }()});
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

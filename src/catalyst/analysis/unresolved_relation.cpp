@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+namespace lemo::catalyst {
 namespace {
 std::string quoted(const std::string &part) {
     const auto alpha=[](char c) { return (c>='a' && c<='z') || (c>='A' && c<='Z') || c=='_'; };
@@ -84,4 +84,4 @@ UnresolvedRelation::JsonFields UnresolvedRelation::json_fields() const {
     std::string names="[";for (size_t i=0;i<multipart_identifier().size();++i) { if (i) names+=',';names+=quote_json(multipart_identifier()[i]); }
     return {{"multipartIdentifier",names+']'},{"options",options+'}'},{"isStreaming",is_streaming()?"true":"false"}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

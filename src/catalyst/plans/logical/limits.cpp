@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 GlobalLimit::GCArgs GlobalLimit::prepare(PlanningOwnerAccess &access, Expression::Ptr expression, Ptr child) {
     Children raw_children{std::move(child)};
     auto origin = capture_origin();
@@ -154,4 +154,4 @@ std::optional<std::tuple<int32_t,int32_t,LogicalPlan::Ptr>> LimitAndOffset::unap
     if (!offset || !limit) return {};
     return std::make_tuple(*limit,*offset,matched->second);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

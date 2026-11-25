@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/aggregate/native_aggregate.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
+namespace lemo::catalyst {
 namespace {
 AggregateFunction::BufferAttributes state_attribute(const PlanningBorrow<const NativeAggregateDefinition> &definition) {
     if (!definition || !definition->state_type().IsAggregateState())
@@ -81,4 +81,4 @@ Expression::Ptr NativeAggregateFunction::copy_with_children(Children children) c
     auto access = execution::CurrentAccess::get();
     return NodeFactory<NativeAggregateFunction>::make(access, std::move(children), definition());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

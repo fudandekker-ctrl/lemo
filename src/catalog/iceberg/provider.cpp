@@ -5,7 +5,7 @@
 #include <iceberg/partition_spec.h>
 #include <iceberg/transform.h>
 #include <iceberg/type.h>
-namespace cspark::metadata {
+namespace lemo::metadata {
 namespace {
 template <class T> T take(iceberg::Result<T> value) {
     if (value) return std::move(*value);
@@ -181,4 +181,4 @@ Schema iceberg_public_schema(const iceberg::Schema &schema) {
     validate_schema(result);
     return result;
 }
-} // namespace cspark::metadata
+} // namespace lemo::metadata

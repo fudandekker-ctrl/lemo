@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
-#include "cspark/catalyst/connector/read/supports_report_statistics.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
+namespace lemo::catalyst {
 DataSourceV2ScanRelation::GCArgs DataSourceV2ScanRelation::prepare(PlanningOwnerAccess &access, Relation relation,
         Scan::Ptr scan, Attributes output, std::optional<Expressions> partitioning,
         std::optional<SortOrder::Ordering> ordering) {
@@ -109,4 +109,4 @@ size_t DataSourceV2ScanRelation::parameter_hash() const {
     for (const auto &attribute : this->output()) result = result * 31 + attribute->hash_code();
     return result * 31 + bool(key_grouped_partitioning()) * 2 + bool(ordering());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,5 +1,5 @@
-#include "cspark/native_planning/catalyst_least.hpp"
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/native_planning/catalyst_least.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <core_functions/scalar/generic_functions.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
@@ -8,7 +8,7 @@
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace c = catalyst; namespace d = duckdb;
 namespace {
 std::pair<d::unique_ptr<d::Expression>, c::NativeLeastBinding> prepare(d::Connection &connection, const c::Least &expression) {
@@ -62,4 +62,4 @@ d::unique_ptr<d::Expression> restore_native_least(d::Connection &connection, con
         throw std::invalid_argument("Least native binding environment changed; rebind expression");
     return std::move(prepared.first);
 }
-} // namespace cspark
+} // namespace lemo

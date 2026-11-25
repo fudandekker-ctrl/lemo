@@ -1,11 +1,11 @@
-#include "cspark/plan/physical_types.hpp"
+#include "lemo/plan/physical_types.hpp"
 #include <algorithm>
 #include <set>
 #include <limits>
 #include <numeric>
 #include <cmath>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 bool same_value(const PhysicalColumn &a, const PhysicalColumn &b) {
     return a.value == b.value && a.type.EqualsIncludingCollation(b.type) && a.nullable == b.nullable && a.role == b.role &&
@@ -173,4 +173,4 @@ PhysicalEstimate project_physical_estimate(const PhysicalEstimate &input, const 
     result.bytes_unavailable.clear();
     return result;
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

@@ -44,13 +44,13 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
 
     full_window = global_window(dynamic, two_sources)
     wire = root / 'complete-global-window.bound'
-    wire.write_text(query('SELECT cspark_compile(' + literal(full_window) + ')')[0][0])
+    wire.write_text(query('SELECT lemo_compile(' + literal(full_window) + ')')[0][0])
     options = ['--native-query', wire, '--aqe', 'off', '--partitions']
     explain_native(options + ['1'],
                    expected_error='complete window would gather input rows into one task')
     for label, body, buckets in [('global-window-range', full_window, '2'),
                                  ('global-window-single', global_window(dynamic, single_source), '1')]:
-        wire.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        wire.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
         plan = explain_native(options + [buckets])
         (root / (label + '-plan.txt')).write_text(plan)
         has_range = any(line.startswith('exchange ') and ' kind 3 ' in line for line in plan.splitlines())
@@ -78,11 +78,11 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
                     '(SELECT * FROM r UNION ALL SELECT * FROM r) s) SELECT * FROM w')
     cte_options = options + ['2']
     for body in (closed_split, shared_split):
-        wire.write_text(query('SELECT cspark_compile(' + literal(body + ' LIMIT 1') + ')')[0][0])
+        wire.write_text(query('SELECT lemo_compile(' + literal(body + ' LIMIT 1') + ')')[0][0])
         explain_native(cte_options, expected_error='finite consumption would gather input rows into one task')
     for label, body in [('closed-window-cte-single', closed_single), ('closed-window-cte-reduced', shared_reduced),
                         ('closed-window-cte-shared-twice', shared_twice)]:
-        wire.write_text(query('SELECT cspark_compile(' + literal(body + ' LIMIT 1') + ')')[0][0])
+        wire.write_text(query('SELECT lemo_compile(' + literal(body + ' LIMIT 1') + ')')[0][0])
         plan = explain_native(cte_options)
         (root / (label + '-plan.txt')).write_text(plan)
         output = execute_native(root / label, cte_options)
@@ -94,8 +94,8 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         expected = db.execute(oracle).fetchall()
         assert len(actual) == 1 and actual[0] in expected, (label, actual, expected)
 
-    partitions = query('SHOW cspark.partitions')[0][0]
-    query('RESET cspark.partitions')
+    partitions = query('SHOW lemo.query_partitions')[0][0]
+    query('RESET lemo.query_partitions')
     scan = 'SELECT user_id,amount FROM business.native_values'
     union_probe = f'({scan} UNION ALL {scan})'
     single_probe = 'business.native_values'
@@ -265,7 +265,7 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
     assert not rows and any(overflow_message in error['M'] for error in errors), (rows, errors)
     native_advanced_check(safe_range)
 
-    query('SET cspark.partitions=1')
+    query('SET lemo.query_partitions=1')
     fallible_filter = filter_query.format(hash_input, filter_predicate)
     (root / 'finite-filter-single-hash-plan.txt').write_text(distributed_explain(fallible_filter + ' LIMIT 1'))
     actual = query(fallible_filter + ' LIMIT 1')
@@ -358,7 +358,7 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
     single_hash = join_window(hash_input, fallible_offset)
     (root / 'global-window-single-hash-plan.txt').write_text(distributed_explain(single_hash))
     native_advanced_check(single_hash)
-    query('SET cspark.partitions=' + partitions)
+    query('SET lemo.query_partitions=' + partitions)
 
     query('CREATE ROLE native_window_reader; GRANT USAGE ON SCHEMA business TO native_window_reader')
     # Native window values follow pinned DuckDB evaluation, including
@@ -385,7 +385,7 @@ def run_window_values(*, assert_composition, client, db, distributed_explain, ex
         'SELECT user_id,n,last_value(n) OVER (ORDER BY user_id NULLS LAST,n ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_n FROM (SELECT user_id,count(*) AS n'+native_values_from+' GROUP BY ROLLUP(user_id)) q']
     for native_values_body in native_values_cases:
         native_advanced_check(native_values_body)
-        native_values_wire=query('SELECT cspark_compile('+literal(native_values_body)+')')[0][0]
+        native_values_wire=query('SELECT lemo_compile('+literal(native_values_body)+')')[0][0]
         assert_composition(native_values_wire)
         # Optimizer-eliminated empty windows need no Task 19 feature.
         distributed_explain(native_values_body)

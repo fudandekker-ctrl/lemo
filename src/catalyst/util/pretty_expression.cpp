@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/util/pretty_expression.hpp"
-#include "cspark/catalyst/expressions/named_expression.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/runtime_replaceable.hpp"
+#include "lemo/catalyst/util/pretty_expression.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/runtime_replaceable.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 Expression::Ptr use_pretty_expression(const Expression::Ptr &expression) {
     if (!expression) throw std::invalid_argument("null pretty expression");
     return expression->transform_down([](const Expression::Ptr &e) -> std::optional<Expression::Ptr> {
@@ -51,4 +51,4 @@ Expression::Ptr use_pretty_expression(const Expression::Ptr &expression) {
     });
 }
 std::string to_pretty_sql(const Expression::Ptr &expression) { return use_pretty_expression(expression)->sql(); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -3,19 +3,19 @@
 // 952-974,1118-1134,3130-3225. DAGSchedulerSuite.scala:5220-5233 supplies
 // CompletionEvent payloads; this test does not port that suite's DAG processor.
 #include "context_fixture.hpp"
-#include "cspark/scheduler/dag_scheduler_event.hpp"
-#include "cspark/scheduler/active_job.hpp"
-#include "cspark/scheduler/shuffle_map_stage.hpp"
-#include "cspark/rdd/rdd.hpp"
-#include "cspark/rdd/event_loop.hpp"
-#include "cspark/rdd/accumulator.hpp"
+#include "lemo/scheduler/dag_scheduler_event.hpp"
+#include "lemo/scheduler/active_job.hpp"
+#include "lemo/scheduler/shuffle_map_stage.hpp"
+#include "lemo/rdd/rdd.hpp"
+#include "lemo/rdd/event_loop.hpp"
+#include "lemo/rdd/accumulator.hpp"
 #include <chrono>
 #include <iostream>
 #include <type_traits>
 
 namespace {
-namespace s = cspark::scheduler;
-namespace r = cspark::rdd;
+namespace s = lemo::scheduler;
+namespace r = lemo::rdd;
 using namespace std::chrono_literals;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
@@ -94,7 +94,7 @@ CONST_FIELD(ShufflePushCompleted, shuffle_merge_id)
 CONST_FIELD(ShufflePushCompleted, map_index)
 #undef CONST_FIELD
 
-class Context final : public cspark::test::RDDProvenanceContext {
+class Context final : public lemo::test::RDDProvenanceContext {
 public:
     int32_t new_rdd_id() override { return next_++; }
 private:
@@ -108,7 +108,7 @@ class Input final : public r::RDD<int> {
 public:
     explicit Input(std::shared_ptr<Context> context) : RDD(std::move(context), Dependencies{}) {}
     std::string formatted_class_name() const override { return "Input"; }
-    IteratorPtr compute(const r::Partition &, cspark::TaskContext &) const override {
+    IteratorPtr compute(const r::Partition &, lemo::TaskContext &) const override {
         throw std::logic_error("event metadata fixture must not compute");
     }
 protected:
@@ -122,8 +122,8 @@ public:
     std::shared_ptr<r::RDDNode> shuffle_rdd() const override { return input_; }
     int32_t shuffle_id() const override { return 71; }
     r::Partitioner::Ptr partitioner() const override { throw std::logic_error("unused"); }
-    std::shared_ptr<cspark::shuffle::ShuffleHandle> shuffle_handle() const override { throw std::logic_error("unused"); }
-    std::shared_ptr<cspark::serializer::Serializer> serializer() const override { throw std::logic_error("unused"); }
+    std::shared_ptr<lemo::shuffle::ShuffleHandle> shuffle_handle() const override { throw std::logic_error("unused"); }
+    std::shared_ptr<lemo::serializer::Serializer> serializer() const override { throw std::logic_error("unused"); }
     bool has_key_ordering() const override { throw std::logic_error("unused"); }
     bool has_aggregator() const override { throw std::logic_error("unused"); }
     bool map_side_combine() const override { throw std::logic_error("unused"); }
@@ -131,7 +131,7 @@ public:
     const MergerLocations &get_merger_locs() const override { throw std::logic_error("unused"); }
     void set_merger_locs(MergerLocations) override { throw std::logic_error("unused"); }
     bool shuffle_merge_finalized() const override { throw std::logic_error("unused"); }
-    std::shared_ptr<cspark::shuffle::ShuffleWriteProcessor> shuffle_writer_processor() const override { throw std::logic_error("unused"); }
+    std::shared_ptr<lemo::shuffle::ShuffleWriteProcessor> shuffle_writer_processor() const override { throw std::logic_error("unused"); }
 private:
     std::shared_ptr<r::RDDNode> input_;
 };
@@ -140,10 +140,10 @@ public:
     void task_succeeded(int32_t, const std::any &) override { throw std::logic_error("unused"); }
     void job_failed(std::exception_ptr) override { throw std::logic_error("unused"); }
 };
-class FunctionTaskContext final : public cspark::TaskContextImpl {
+class FunctionTaskContext final : public lemo::TaskContextImpl {
 public:
     using TaskContextImpl::TaskContextImpl;
-    std::vector<std::shared_ptr<cspark::metrics::source::Source>> get_metrics_sources(const std::string &) const override {
+    std::vector<std::shared_ptr<lemo::metrics::source::Source>> get_metrics_sources(const std::string &) const override {
         throw std::logic_error("event callable identity fixture must not query metrics sources");
     }
 };
@@ -152,7 +152,7 @@ struct Fixture {
     std::shared_ptr<Input> input = std::make_shared<Input>(context);
     std::shared_ptr<Dependency> dependency = std::make_shared<Dependency>(input);
     std::shared_ptr<Listener> listener = std::make_shared<Listener>();
-    cspark::util::CallSite site{"event source", "event source details"};
+    lemo::util::CallSite site{"event source", "event source details"};
     std::shared_ptr<s::ResultStage> result = std::make_shared<s::ResultStage>(31, input,
         s::ResultStage::Function{}, std::vector<int32_t>{0}, std::vector<s::Stage::Ptr>{}, 19, site, 0);
     std::shared_ptr<s::ShuffleMapStage> map = std::make_shared<s::ShuffleMapStage>(32, input,
@@ -171,7 +171,7 @@ void submissions(Fixture &f) {
     // Mutable state is owned inside the callable; copying std::function would
     // incorrectly produce two counters returning 1. Source copies keep func.
     auto function = std::make_shared<const s::ResultStage::Function>(
-        [count = 0](cspark::TaskContext &, std::shared_ptr<cspark::IteratorNode>) mutable -> std::any { return ++count; });
+        [count = 0](lemo::TaskContext &, std::shared_ptr<lemo::IteratorNode>) mutable -> std::any { return ++count; });
     auto partitions = std::make_shared<std::vector<int32_t>>(std::initializer_list<int32_t>{4, 1, 4});
     auto properties = f.context->get_local_properties();
     s::JobSubmitted job(19, f.input, function, partitions, f.site, f.listener, nullptr, properties);
@@ -244,8 +244,8 @@ void task_and_shuffle_nodes(Fixture &f) {
     check(!begin.task && !begin.task_info && !getting.task_info && !speculative.task &&
         speculative.task_index == -1 && !indexed.task && indexed.task_index == 8,
         "task events retain source nullable fields and speculative -1 default");
-    auto lease = std::make_shared<cspark::IteratorNode>();
-    auto accumulator = std::make_shared<cspark::util::LongAccumulator>();
+    auto lease = std::make_shared<lemo::IteratorNode>();
+    auto accumulator = std::make_shared<lemo::util::LongAccumulator>();
     accumulator->add(5);
     s::AccumulatorUpdates updates{accumulator, nullptr, accumulator};
     auto peaks = std::make_shared<std::vector<int64_t>>(std::initializer_list<int64_t>{0, 9223372036854775807LL, -3});
@@ -253,7 +253,7 @@ void task_and_shuffle_nodes(Fixture &f) {
     s::CompletionEvent copied(completion);
     updates.clear(); (*peaks)[2] = 42; accumulator->add(2);
     check(!completion.task && !completion.reason && !completion.task_info &&
-        std::any_cast<std::shared_ptr<cspark::IteratorNode>>(completion.result) == lease &&
+        std::any_cast<std::shared_ptr<lemo::IteratorNode>>(completion.result) == lease &&
         copied.accum_updates == s::AccumulatorUpdates({accumulator, nullptr, accumulator}) &&
         copied.accum_updates[0]->value_any().type() == typeid(int64_t) &&
         std::any_cast<int64_t>(copied.accum_updates[2]->value_any()) == 7 &&
@@ -291,7 +291,7 @@ struct RecordingState {
     std::vector<std::exception_ptr> errors;
     std::vector<s::ActiveJob::Ptr> jobs;
 };
-class RecordingLoop final : public cspark::util::EventLoop<s::DAGSchedulerEvent::Ptr> {
+class RecordingLoop final : public lemo::util::EventLoop<s::DAGSchedulerEvent::Ptr> {
 public:
     explicit RecordingLoop(std::shared_ptr<RecordingState> state)
         : EventLoop("dag-event-recording-consumer"), state_(std::move(state)) {}
@@ -323,8 +323,8 @@ void queued_consumer(Fixture &f) {
     auto loop = std::make_shared<RecordingLoop>(state); LoopGuard guard{loop};
     auto promise = std::make_shared<std::promise<std::vector<s::ActiveJob::Ptr>>>();
     auto future = promise->get_future();
-    auto lease = std::make_shared<cspark::IteratorNode>();
-    std::weak_ptr<cspark::IteratorNode> weak_lease = lease;
+    auto lease = std::make_shared<lemo::IteratorNode>();
+    std::weak_ptr<lemo::IteratorNode> weak_lease = lease;
     auto completed = std::make_shared<const s::CompletionEvent>(nullptr, nullptr, lease,
         s::AccumulatorUpdates{}, nullptr, nullptr);
     auto cancelled = std::make_shared<const s::JobTagCancelled>("queued", "cancel", promise);
@@ -342,7 +342,7 @@ void queued_consumer(Fixture &f) {
     check(state->received[0].get() == completion_identity && state->received[1].get() == tag_identity &&
         state->threads[0] == state->threads[1] && state->threads[0] != std::this_thread::get_id(),
         "FIFO queue transfers same node objects to one logic thread");
-    check(!weak_lease.expired() && std::any_cast<std::shared_ptr<cspark::IteratorNode>>(
+    check(!weak_lease.expired() && std::any_cast<std::shared_ptr<lemo::IteratorNode>>(
         std::dynamic_pointer_cast<const s::CompletionEvent>(state->received[0])->result) == weak_lease.lock(),
         "queued and consumed event retain native result lease after producer release");
     check(future.wait_for(0s) == std::future_status::ready && future.get() == std::vector<s::ActiveJob::Ptr>({f.job, f.job}),

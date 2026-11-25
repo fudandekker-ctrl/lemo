@@ -1,18 +1,18 @@
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/optimizer/push_extra_predicate_through_join.hpp"
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/optimizer/push_extra_predicate_through_join.hpp"
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
 #include "planner_conf_fixture.hpp"
 #include <algorithm>
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -50,7 +50,7 @@ void extraction_and_native_probe(){
     auto a=make<AttributeReference>("a",d::LogicalType::INTEGER);
     auto s=make<AttributeReference>("s",d::LogicalType::VARCHAR);
     auto r=make<AttributeReference>("r",d::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({a,s,r}));
+    lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({a,s,r}));
     auto number=[](int value){return make<Literal>(d::Value::INTEGER(value));};
     auto left=compiler.bind_comparison(make<GreaterThan>(a,number(0)));
     auto right=compiler.bind_comparison(make<EqualTo>(r,number(1)));
@@ -138,7 +138,7 @@ void extraction_and_native_probe(){
     check(executed && planning_cast<const Filter>(executed->left()) && planning_cast<const Filter>(executed->right()),"real original fixed-point batch composes both rules");
 
     {
-        using Conf = cspark::sql::internal::SQLConf;
+        using Conf = lemo::sql::internal::SQLConf;
         auto excluded_conf = Conf::get()->clone();
         excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.PushExtraPredicateThroughJoin");
         Conf::with_existing_conf(excluded_conf, [&] {
@@ -172,4 +172,4 @@ void extraction_and_native_probe(){
 
 }
 }
-int main(){try{auto conf = cspark::test::initialize_planner_conf();conf->set_conf_string("spark.sql.optimizer.maxIterations", "10");cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){extraction_and_native_probe();});return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{auto conf = lemo::test::initialize_planner_conf();conf->set_conf_string("spark.sql.optimizer.maxIterations", "10");lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){extraction_and_native_probe();});return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

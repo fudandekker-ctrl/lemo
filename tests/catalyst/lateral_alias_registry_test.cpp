@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/lateral_column_alias_registry_impl.hpp"
-#include "cspark/catalyst/analysis/resolver/lateral_column_alias_prohibited_registry.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/resolver/lateral_column_alias_registry_impl.hpp"
+#include "lemo/catalyst/analysis/resolver/lateral_column_alias_prohibited_registry.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 void check(bool v,const char *m) { if (!v) throw std::runtime_error(m); }
 auto literal_alias(const char *name) { return make_node<Alias>(make_node<Literal>(duckdb::Value(1)),name); }
 template<class Error,class F> void rejects(F f) { try { f(); } catch (const Error &) { return; } throw std::runtime_error("missing error"); }
@@ -80,6 +80,6 @@ void disabled() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](cspark::execution::PlanningOwnerAccess &){chains();ambiguity_and_failures();disabled();});std::cout<<"Lateral alias registry contracts passed\n";return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){chains();ambiguity_and_failures();disabled();});std::cout<<"Lateral alias registry contracts passed\n";return 0; }
     catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
 }

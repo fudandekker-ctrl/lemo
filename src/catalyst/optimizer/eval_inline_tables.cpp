@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/eval_inline_tables.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/eval_inline_tables.hpp"
+namespace lemo::catalyst {
 PlanningBorrow<const LocalRelation> EvalInlineTables::eval(const ResolvedInlineTable &table) const {
     return evaluator()->eval(table);
 }
@@ -29,4 +29,4 @@ LogicalPlan::Ptr EvalInlineTables::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

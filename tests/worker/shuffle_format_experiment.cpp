@@ -1,8 +1,8 @@
-#include "cspark/executor/executor.hpp"
-#include "cspark/executor/output_writer.hpp"
-#include "cspark/worker/block_store.hpp"
-#include "cspark/transport/server.hpp"
-#include "cspark/transport/client.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/executor/output_writer.hpp"
+#include "lemo/worker/block_store.hpp"
+#include "lemo/transport/server.hpp"
+#include "lemo/transport/client.hpp"
 #include <duckdb.hpp>
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/function/table_function.hpp>
@@ -21,7 +21,7 @@
 namespace {
 namespace d=duckdb;
 namespace fs=std::filesystem;
-using namespace cspark;
+using namespace lemo;
 using Clock=std::chrono::steady_clock;
 uint64_t micros(Clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count();
@@ -71,7 +71,7 @@ void register_scan(d::Connection &connection,const std::shared_ptr<Info> &info) 
         output.Reference(state.chunk);
     };
     connection.context->RunFunctionInTransaction([&] {
-        d::TableFunction function(d::Identifier("cspark_native_experiment"),{},scan,bind,init);
+        d::TableFunction function(d::Identifier("lemo_native_experiment"),{},scan,bind,init);
         function.function_info=d::make_shared_ptr<Info>(*info);
         d::CreateTableFunctionInfo definition(std::move(function));
         definition.on_conflict=d::OnCreateConflict::REPLACE_ON_CONFLICT;
@@ -80,7 +80,7 @@ void register_scan(d::Connection &connection,const std::shared_ptr<Info> &info) 
 }
 }
 int main() {
-    const auto root=fs::temp_directory_path()/("cspark-format-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-format-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
         check(std::string(d::DuckDB::LibraryVersion())=="v2.0.0","experiment requires pinned DuckDB");
@@ -126,7 +126,7 @@ int main() {
                 RpcClient(server.endpoint(),30000).download("candidate",payload->size(),downloaded);
                 const auto transfer_us=micros(transfer);const auto read=Clock::now();
                 std::string relation;
-                if(native){info->path=downloaded.string();register_scan(consumer,info);relation="cspark_native_experiment()";}
+                if(native){info->path=downloaded.string();register_scan(consumer,info);relation="lemo_native_experiment()";}
                 else relation="read_parquet("+sql_string(downloaded.string())+")";
                 auto actual=consumer.Query("SELECT count(*),sum(item),sum(quantity),sum(length(text)) FROM "+relation);
                 check(!actual->HasError(),"candidate SQL consumer failed");

@@ -15,16 +15,16 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/like_simplification.hpp"
-#include "cspark/catalyst/optimizer/collapse_project.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/optimizer/like_simplification.hpp"
+#include "lemo/catalyst/optimizer/collapse_project.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <algorithm>
 #include <codecvt>
 #include <limits>
 #include <locale>
 #include <typeinfo>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Expr = Expression::Ptr;
 enum class PatternKind { None, StartsWith, EndsWith, StartsAndEndsWith, Contains, EqualTo };
@@ -223,4 +223,4 @@ LogicalPlan::Ptr LikeSimplification::apply(const LogicalPlan::Ptr &plan) const {
         return bits.contains_pattern(TreePattern::LIKE_FAMLIY);
     }, rule_id(), [&](const Expression::Ptr &expression) { return rewriter.rewrite(expression); });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

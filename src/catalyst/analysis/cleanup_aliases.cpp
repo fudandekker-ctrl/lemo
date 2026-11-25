@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/cleanup_aliases.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/unpivot.hpp"
-#include "cspark/catalyst/plans/logical/object.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/cleanup_aliases.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/unpivot.hpp"
+#include "lemo/catalyst/plans/logical/object.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr CleanupAliases::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null alias cleanup plan");
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
@@ -70,4 +70,4 @@ std::optional<LogicalPlan::Ptr> CleanupAliases::apply_locally(const Ptr &plan) c
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,17 +15,17 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/rdd/rdd_base.hpp"
-#include "cspark/rdd/checkpoint.hpp"
-#include "cspark/rdd/shuffle_dependency.hpp"
-#include "cspark/rdd/resource_profile_manager.hpp"
+#include "lemo/rdd/rdd_base.hpp"
+#include "lemo/rdd/checkpoint.hpp"
+#include "lemo/rdd/shuffle_dependency.hpp"
+#include "lemo/rdd/resource_profile_manager.hpp"
 #include <atomic>
 #include <algorithm>
 #include <functional>
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
-namespace cspark::rdd {
+namespace lemo::rdd {
 namespace {
 int32_t allocate_id(const std::shared_ptr<SparkContext> &context) {
     if (!context) throw std::invalid_argument("RDD lacks SparkContext");
@@ -215,4 +215,4 @@ RDDNode::PartitionSnapshot CheckpointDataState::get_partitions() const {
     std::lock_guard<std::recursive_mutex> lock(checkpoint_lock);
     return checkpoint_rdd_ ? checkpoint_rdd_->partitions() : std::make_shared<const RDDNode::Partitions>();
 }
-} // namespace cspark::rdd
+} // namespace lemo::rdd

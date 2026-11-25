@@ -15,31 +15,31 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_lateral_column_alias_reference.hpp"
-#include "cspark/catalyst/analysis/resolve_references.hpp"
-#include "cspark/catalyst/analysis/unresolved_having.hpp"
-#include "cspark/catalyst/analysis/temp_resolved_column.hpp"
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/analysis/unresolved_function.hpp"
-#include "cspark/catalyst/expressions/lateral_column_alias_reference.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/expressions/nondeterministic.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/resolve_lateral_column_alias_reference.hpp"
+#include "lemo/catalyst/analysis/resolve_references.hpp"
+#include "lemo/catalyst/analysis/unresolved_having.hpp"
+#include "lemo/catalyst/analysis/temp_resolved_column.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/analysis/unresolved_function.hpp"
+#include "lemo/catalyst/expressions/lateral_column_alias_reference.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/nondeterministic.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 namespace d=duckdb;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F> void error(F action,const std::string &condition){try{action();}catch(const AnalysisException &e){check(e.condition==condition,"unexpected analysis error");return;}throw std::runtime_error("missing error");}
 class Session final : public SessionCatalog {
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Session>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access)};}
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Session>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access)};}
 public:
     Session(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SessionCatalog(access,std::move(args.base)){}
     std::string get_current_database()const override{return "default";}
@@ -47,7 +47,7 @@ public:
     void set_current_database_with_name_check(const std::string &s,const std::function<void(const std::string &)> &f)const override{f(s);}
 };
 class Plugin final : public CatalogPlugin {
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Plugin>;static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:
     Plugin(PlanningOwnerAccess &access,GCArgs &&)noexcept:CatalogPlugin(access){}
     void initialize(std::string,CaseInsensitiveStringMap)const override{}
@@ -56,7 +56,7 @@ public:
 ColumnResolutionSettings exact_settings(){auto access=CurrentAccess::get();return {PlanningClosure<bool(const std::string &,const std::string &)>::make(access,std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const std::string &a,const std::string &b)->bool{return a==b;}),true};}
 // Metadata only. There is no C++ RNG, UDF evaluator or partition state.
 class RandomFixture final : public NondeterministicExpression<LeafExpression> {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<int64_t> fields;};friend struct cspark::catalyst::NodeFactory<RandomFixture>;static GCArgs prepare(PlanningOwnerAccess &access,int64_t seed){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{}),{seed}};}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<int64_t> fields;};friend struct lemo::catalyst::NodeFactory<RandomFixture>;static GCArgs prepare(PlanningOwnerAccess &access,int64_t seed){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{}),{seed}};}
 public:
     RandomFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:NondeterministicExpression<LeafExpression>(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{NondeterministicExpression<LeafExpression>::Trace(v);fields_.Trace(v);}
@@ -76,7 +76,7 @@ private:
 // Describes a resolved aggregate only. No kernel or state implementation is supplied.
 // Reference resolution must never request execution state from this fixture.
 class Function final : public AggregateFunction {
-    struct GCArgs{PreparedOrigin origin;std::tuple<std::vector<cppgc::Member<const Expression>>> fields;};friend struct cspark::catalyst::NodeFactory<Function>;
+    struct GCArgs{PreparedOrigin origin;std::tuple<std::vector<cppgc::Member<const Expression>>> fields;};friend struct lemo::catalyst::NodeFactory<Function>;
     static GCArgs prepare(PlanningOwnerAccess &access,Children args){auto origin=capture_origin();return {std::move(origin),{FieldCodec<Children>::store(access,std::move(args))}};}
 public:
     Function(PlanningOwnerAccess &access,GCArgs &&args)noexcept:AggregateFunction(access,std::move(args.origin)),fields_(std::move(args.fields)){}
@@ -110,7 +110,7 @@ struct Fixture {
 };
 // Exact adjacent-rule fixture; not a default Analyzer or full CheckAnalysis.
 class Executor final:public RuleExecutor<LogicalPlan> {
-    struct GCArgs{std::tuple<cppgc::Member<const ResolveReferences>,cppgc::Member<const ResolveLateralColumnAliasReference>> fields;};friend struct cspark::catalyst::NodeFactory<Executor>;static GCArgs prepare(PlanningOwnerAccess &access,Fixture &f){return {{access.member(f.refs),access.member(f.lca)}};}
+    struct GCArgs{std::tuple<cppgc::Member<const ResolveReferences>,cppgc::Member<const ResolveLateralColumnAliasReference>> fields;};friend struct lemo::catalyst::NodeFactory<Executor>;static GCArgs prepare(PlanningOwnerAccess &access,Fixture &f){return {{access.member(f.refs),access.member(f.lca)}};}
 public:Executor(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor<LogicalPlan>(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{RuleExecutor<LogicalPlan>::Trace(v);fields_.Trace(v);}
 protected:
     std::string name()const override{return "LCAResolutionFixture";}
@@ -228,4 +228,4 @@ void aggregate_contracts(){
     check(preserved->aggregate_expressions()[1]->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE) && !preserved->child()->tree_pattern_bits().contains_pattern(TreePattern::LATERAL_COLUMN_ALIAS_REFERENCE),"Having protects only direct Aggregate, children still resolve");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){marker_contracts();project_contracts();aggregate_contracts();});std::cout<<"LCA two-phase contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){marker_contracts();project_contracts();aggregate_contracts();});std::cout<<"LCA two-phase contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

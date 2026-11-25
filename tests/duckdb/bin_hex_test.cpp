@@ -1,23 +1,23 @@
-#include "cspark/native_planning/catalyst_math.hpp"
+#include "lemo/native_planning/catalyst_math.hpp"
 #include <cmath>
 #include <duckdb/function/cast/cast_function_set.hpp>
 #include <limits>
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -32,12 +32,12 @@
 #include <algorithm>
 #include <iostream>
 #include "../planning_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
 using Access=e::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected UpdateFields rejection");}
@@ -47,16 +47,16 @@ auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project:
 Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
     d::DuckDB database{nullptr};
-    cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
-    d::Connection &connection=*lease.get();cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    d::Connection &connection=*lease.get();lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 auto make_folding(Fixture &fixture){
     auto access=e::CurrentAccess::get();
-    using Captures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>>;
+    using Captures=std::tuple<c::QualifiedNative<lemo::NativePlanningConnection>>;
     auto evaluator=c::ConstantEvaluator::make(access,Captures{c::qualify_native(fixture.lease)},
         [](Access &,const Captures &values,const Expr &expression)->c::ConstantEvaluation{
-            cspark::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),c::AttributeSeq({}));
+            lemo::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),c::AttributeSeq({}));
             return compiler.evaluate_for_folding(expression);
         });
     return planning_node<c::ConstantFolding>(evaluator);
@@ -65,7 +65,7 @@ class Input final:public e::LeafExecNode{
     using Stored=typename c::FieldCodec<Attrs>::Stored;
     using Fields=c::PlanningFields<Stored>;
     struct GCArgs{GCBase base;Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Input>;
+    friend struct lemo::catalyst::NodeFactory<Input>;
     static GCArgs prepare(Access &access,Attrs output){
         auto base=prepare_base(access);
         auto fields=c::FieldCodec<Attrs>::store(access,output);
@@ -92,7 +92,7 @@ class Inputs final:public e::SparkStrategy{
     using Stored=typename c::FieldCodec<Bindings>::Stored;
     using Fields=c::PlanningFields<Stored>;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Inputs>;
+    friend struct lemo::catalyst::NodeFactory<Inputs>;
     static GCArgs prepare(Access &access,Bindings bindings){return {Fields(std::make_tuple(c::FieldCodec<Bindings>::store(access,bindings)))};}
 public:
     Inputs(Access &access,GCArgs &&args)noexcept:SparkStrategy(access),fields_(std::move(args.fields)){}
@@ -109,7 +109,7 @@ class Planner final:public e::SparkPlanner{
     using Stored=typename c::FieldCodec<Strategies>::Stored;
     using Fields=c::PlanningFields<Stored>;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Planner>;
+    friend struct lemo::catalyst::NodeFactory<Planner>;
     static GCArgs prepare(Access &access,Strategies strategies){return {Fields(std::make_tuple(c::FieldCodec<Strategies>::store(access,strategies)))};}
 public:
     Planner(Access &access,GCArgs &&args)noexcept:SparkPlanner(access),fields_(std::move(args.fields)){}
@@ -117,7 +117,7 @@ public:
     void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
 private:Fields fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -129,9 +129,9 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(std::vector<std::pair<Plan,e::SparkPlan::Ptr>>{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
-    cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
+    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
+    lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     check(result->GetTypes().size()==1&&result->GetTypes()[0].EqualsIncludingCollation(logical->output()[0]->data_type()),"native scalar Task preserves output type");
     std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
@@ -140,9 +140,9 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
 
 
 
-auto factorial(Fixture &f,Expr child){return cspark::bind_native_factorial(f.connection,planning_node<c::Factorial>(child));}
+auto factorial(Fixture &f,Expr child){return lemo::bind_native_factorial(f.connection,planning_node<c::Factorial>(child));}
 enum class Kind { Bin, Hex };
-Expr encoding(Fixture &f,Kind kind,Expr child){if(kind==Kind::Bin)return cspark::bind_native_bin(f.connection,planning_node<c::Bin>(child));return cspark::bind_native_hex(f.connection,planning_node<c::Hex>(child));}
+Expr encoding(Fixture &f,Kind kind,Expr child){if(kind==Kind::Bin)return lemo::bind_native_bin(f.connection,planning_node<c::Bin>(child));return lemo::bind_native_hex(f.connection,planning_node<c::Hex>(child));}
 const char *name(Kind kind){return kind==Kind::Bin?"bin":"hex";}
 void compare(Fixture &f,Kind kind,const std::string &type,const std::vector<std::string> &inputs){
     std::string values="(VALUES ";for(size_t i=0;i<inputs.size();++i){if(i)values+=',';values+="(CAST("+inputs[i]+" AS "+type+"))";}values+=") t(v)";
@@ -171,7 +171,7 @@ void matrix(Fixture &f){
 class Lookalike final:public c::NativeBinHexDefinition{
     using Fields=c::PlanningFields<cppgc::Member<const c::NativeBinHexDefinition>>;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Lookalike>;
+    friend struct lemo::catalyst::NodeFactory<Lookalike>;
     static GCArgs prepare(Access &access,e::PlanningBorrow<const c::NativeBinHexDefinition> original){return {Fields(std::make_tuple(access.member(original)))};}
     e::PlanningBorrow<const c::NativeBinHexDefinition> original()const{auto access=e::CurrentAccess::get();return access.local(fields_.get<0>());}
 public:
@@ -190,7 +190,7 @@ private:Fields fields_;
 void contracts(Fixture &f){
     c::Origin origin;origin.line=11;auto raw=c::CurrentOrigin::with_origin(origin,[&]{return planning_node<c::Hex>(literal(d::Value("Spark SQL")));});
     const c::TreeNodeTag<std::string> tag{"encoding-test"};raw->set_tag_value(tag,std::string("kept"));check(!raw->resolved(),"raw permanent Hex is unresolved");
-    auto hex=cspark::bind_native_hex(f.connection,raw);check(hex->origin().line==origin.line&&hex->get_tag_value(tag)==std::optional<std::string>{"kept"},"Hex binding retains Origin/tags");
+    auto hex=lemo::bind_native_hex(f.connection,raw);check(hex->origin().line==origin.line&&hex->get_tag_value(tag)==std::optional<std::string>{"kept"},"Hex binding retains Origin/tags");
     check(dynamic_cast<const c::DefaultStringProducingExpression *>(hex.operator->())&&hex->foldable()&&hex->null_intolerant(),"Hex retains source string result trait");
     check(!hex->nullable()&&hex->data_type()==d::LogicalType::VARCHAR,"direct native Hex result preserves non-NULL input");
     check(f.compiler.evaluate_constant(hex)==d::Value("537061726B2053514C"),"source Hex string example exact bytes");
@@ -200,10 +200,10 @@ void contracts(Fixture &f){
     check(f.compiler.evaluate_constant(encoding(f,Kind::Bin,literal(d::Value("13"))))==d::Value("0011000100110011"),"native Bin string input encodes bytes instead of parsing integer");
     check(f.compiler.evaluate_constant(encoding(f,Kind::Bin,literal(d::Value::HUGEINT(-1))))==d::Value(std::string(128,'1')),"native Bin retains 128-bit integer width");
     check(f.compiler.evaluate_constant(encoding(f,Kind::Hex,literal(d::Value::HUGEINT(-1))))==d::Value(std::string(32,'F')),"native Hex retains 128-bit integer width");
-    auto bin=cspark::bind_native_bin(f.connection,planning_node<c::Bin>(literal(d::Value("Spark SQL"))));check(dynamic_cast<const c::DefaultStringProducingExpression *>(bin.operator->()),"Bin source trait identity");
+    auto bin=lemo::bind_native_bin(f.connection,planning_node<c::Bin>(literal(d::Value("Spark SQL"))));check(dynamic_cast<const c::DefaultStringProducingExpression *>(bin.operator->()),"Bin source trait identity");
     check(bin->clone()->fast_equals(*bin)&&hex->clone()->fast_equals(*hex),"encoding clone retains definition");
     auto wrong=hex->with_native_definition(bin->function());check(!wrong->binding_matches_input(),"Bin definition cannot be installed on Hex");
-    auto stale=planning_cast<const c::Hex>(hex->with_new_children({literal(d::Value::BIGINT(13))}));check(!stale->binding_matches_input(),"encoding input type change invalidates signature");rejects([&]{cspark::restore_native_hex(f.connection,*stale);},"valid native definition provider");
+    auto stale=planning_cast<const c::Hex>(hex->with_new_children({literal(d::Value::BIGINT(13))}));check(!stale->binding_matches_input(),"encoding input type change invalidates signature");rejects([&]{lemo::restore_native_hex(f.connection,*stale);},"valid native definition provider");
     auto fake=planning_node<c::Hex>(hex->child(),planning_node<Lookalike>(hex->function()));check(fake->binding_matches_input(),"encoding lookalike metadata");rejects([&]{f.compiler.compile(fake);},"valid native definition provider");
     for(auto kind:{Kind::Bin,Kind::Hex}){
         auto variable=attr("v",true,d::LogicalType::VARCHAR);Plan leaf=planning_node<c::LocalRelation>(Attrs{variable});

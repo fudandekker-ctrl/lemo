@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/rewrite_non_correlated_exists.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/rewrite_non_correlated_exists.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr RewriteNonCorrelatedExists::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null RewriteNonCorrelatedExists plan");
     return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
@@ -38,4 +38,4 @@ LogicalPlan::Ptr RewriteNonCorrelatedExists::apply(const Ptr &plan) const {
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, scalar); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

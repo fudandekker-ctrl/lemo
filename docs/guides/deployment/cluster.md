@@ -1,10 +1,28 @@
 # 常驻集群部署与管理
 
+参数统一查阅[配置与参数参考](../../reference/configuration.md)。规范名称已接入；旧 CLI/环境/实例字段兼容，PG 设置须按迁移表更新。
+
 默认 master 接收自有计划和固定来源，正常业务 SQL 通过[常驻 frontend](frontend.md)。依赖、构建和首次部署见[项目 README](../../../README.md)，Worker 资源配置见[指南](worker.md)。
 
 需要重复部署独立 Linux/Docker 集群时，使用[统一部署脚本](script.md)；版本打包、动态库检查、分发与验收在那里维护。
 
 ## 部署前准备
+
+### 名称与兼容入口
+
+产品名称为 Lemo。正式计算入口使用 `lemo master HOST:PORT ROOT ...`、
+`lemo worker MASTER HOST:PORT ROOT ...`；PG 管理入口使用
+`lemo frontend pg init|start|bootstrap|stop|status|bind ...`，沿用原管理脚本的参数和生命周期。
+独立元信息服务制品为 `lemo-metadata`，PG 模块为 `lemo_pg.so`。
+
+构建同时提供旧文件名 `cspark`、`cspark_pg.so`、`cspark-metadata`，旧命令
+`coordinator-serve`、`join-worker` 继续可用。C++ 运行时环境变量使用 `LEMO_` 前缀，
+兼容对应的 `CSPARK_` 名称；两者同时设置且值不同时拒绝配置。作用域名称已接入；旧名称的兼容与 PG 配置迁移见[完整对照表](../../reference/configuration.md#迁移与兼容边界)。
+
+新 PG 部署使用 `lemo.*` 配置和 `lemo_*` SQL 管理函数。旧 PG 数据目录不自动迁移，
+不可直接替换模块后按旧配置启动；本次支持新建前端接入现有表存储。既有 FDW、
+`cspark_control` 控制表、表/文件格式标记、固定依赖 ABI、RPC 的 `cspark.wire` 包名和
+nightly 历史证据格式保留原标识。源码改名不改变这些持久或线上协议。
 
 首次部署先完成[依赖与构建](../../../README.md#构建与演示)，使用同一套匹配的 master、Worker、PG 和扩展制品。正常入口需要仓库固定且带 Portal 补丁的 PG；系统已有 PostgreSQL 不能直接视为兼容替代。
 
@@ -25,46 +43,46 @@ master 与所有 Worker 启动时使用一致的环境：
 
 | 配置 | 业务输入配置 | SELECT 结果保留 |
 |---|---|---|
-| `CSPARK_STORAGE_MODE=local`（默认） | 本地文件通过 `--shared-table` 登记 | Worker 本地独立结果文件 |
-| `CSPARK_STORAGE_MODE=cluster` | S3/HDFS 精确文件通过 `--object-table` 登记 | Worker 写入 `CSPARK_RESULT_ROOT` 指定的 S3/HDFS 前缀 |
+| `LEMO_STORAGE_RESULT_MODE=local`（默认） | 本地文件通过 `--master-shared-table` 登记 | Worker 本地独立结果文件 |
+| `LEMO_STORAGE_RESULT_MODE=cluster` | S3/HDFS 精确文件通过 `--master-object-table` 登记 | Worker 写入 `LEMO_STORAGE_RESULT_ROOT_URI` 指定的 S3/HDFS 前缀 |
 
-模式选择结果保留位置；来源仍以实际登记的文件为准，不自动搬迁输入或禁止混合来源。cluster 必须配置 `CSPARK_RESULT_ROOT=s3://bucket/query-results` 或 `hdfs://namespace/query-results`；local 不接受该远端结果配置。凭据、S3 endpoint 或 WebHDFS endpoint 仍按各自[存储指南](../storage/s3.md)配置，不进入 SQL 或协议。
+模式选择结果保留位置；来源仍以实际登记的文件为准，不自动搬迁输入或禁止混合来源。cluster 必须配置 `LEMO_STORAGE_RESULT_ROOT_URI=s3://bucket/query-results` 或 `hdfs://namespace/query-results`；local 不接受该远端结果配置。凭据、S3 endpoint 或 WebHDFS endpoint 仍按各自[存储指南](../storage/s3.md)配置，不进入 SQL 或协议。
 
 HDFS 原生结果模式由 DuckDB 在最终结果端口直接生成远端候选，Master 选中后建立结果租约；S3 与 WebHDFS 兼容模式先在本地封存，再上传选中输出。模式及可选构建见 [HDFS 指南](../storage/hdfs.md#select-临时结果直接写出)。远端写入确认后才完成结果保留。PG 消费由 Worker 从远端校验并解码，master 只转发有界批次及维护顺序。兼容模式的本地副本继续受原 8 GiB/4096 条上限约束，HDFS 原生候选与结果保留分别持有其额度；cluster 不代表计算机器零本地磁盘。Shuffle、broadcast、DuckDB spill 和各进程日志仍在本地。
 
 结果前缀必须专用于本部署的临时查询结果，不能与业务表、其他服务或外部写入者共用。HDFS 的 PG/RemotePartitions 成功结果默认保留 8 小时，消费关闭不提前删除；到期后原 reaper 在读者退出后删除。local、S3 与显式 LocalFile 调试交付仍按原消费租约退役；失败保留额度重试，Close 不等待远端删除。S3 上传结果不确定且对象尚不可见时继续保留回收责任，不把一次 404 当作不会再发生写入的证明。
 
-S3 查询结果通过固定 DuckDB/httpfs 文件接口写入，以条件 PUT 或分段完成保证不覆盖，删除仍使用条件 DELETE；单个结果分区保留 5 GiB 上限。自定义服务须实际验证条件删除能力后设置 `CSPARK_S3_CONDITIONAL_DELETE=true`，不支持该语义的服务不能启用当前 cluster 结果路径。Worker 要求显式凭据对。WebHDFS 使用 `CREATE overwrite=false` 和精确非递归删除，只支持既有 simple WebHDFS；HDFS namespace 必须与结果根一致。
+S3 查询结果通过固定 DuckDB/httpfs 文件接口写入，以条件 PUT 或分段完成保证不覆盖，删除仍使用条件 DELETE；单个结果分区保留 5 GiB 上限。自定义服务须实际验证条件删除能力后设置 `LEMO_STORAGE_S3_CONDITIONAL_DELETE_SUPPORTED=true`，不支持该语义的服务不能启用当前 cluster 结果路径。Worker 要求显式凭据对。WebHDFS 使用 `CREATE overwrite=false` 和精确非递归删除，只支持既有 simple WebHDFS；HDFS namespace 必须与结果根一致。
 
-HDFS 成功结果使用 `CSPARK_RESULT_RETENTION_MS` 配置保留时长，默认 `28800000`（8 小时），范围 `100..604800000` 毫秒。master 与 Worker 须保留稳定服务根：master 的 `result-history/` 和 Worker 的 `retained-results/`、`hdfs-candidates/`、`worker.id` 都是必要恢复元数据，不能当临时会话删除。结果 Parquet 仍在 HDFS 的查询子目录，Shuffle、Broadcast、spill 和日志仍在本地，规模不承诺“小”。
+HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时长，默认 `28800000`（8 小时），范围 `100..604800000` 毫秒。master 与 Worker 须保留稳定服务根：master 的 `result-history/` 和 Worker 的 `retained-results/`、`hdfs-candidates/`、`worker.id` 都是必要恢复元数据，不能当临时会话删除。结果 Parquet 仍在 HDFS 的查询子目录，Shuffle、Broadcast、spill 和日志仍在本地，规模不承诺“小”。
 
 重启使用原根、相同 HDFS 前缀及新进程代；Worker 重新注册后可按原 Query ID 重新打开结果，从头读取，不承诺恢复原 PG 连接、旧游标位置或在途 SQL。到期清理在重启后继续；服务停机期间不运行清理，恢复服务后补做。读取受短期租约约束，活跃读者可在到期后排空，但不能再打开新读者。已归档文件继续占用原 8 GiB/4096 项 Worker 结果额度；master 同样保留原 1024 项查询登记上限，容量耗尽拒绝新查询，不提前淘汰未到期结果。
 
 元信息校验失败或结果前缀变化时保守拒绝恢复，不跳过记录后盲删文件。恢复期间未确认的候选阻止新的 HDFS 结果写入，直到已知文件删除；未知 CREATE 记录需要运维核对，不能用一次 404 或重启证明不会再产生写入。S3/local 与旧进程内结果仍不具备同等跨重启保证。恢复不覆盖服务根磁盘丢失、HA、Kerberos 或跨部署接管。
 
-`coordinator-serve --result-retain-concurrency 1..4` 设置每查询结果保留/续租的在途窗口，默认 4；同一 Worker 实例始终最多 1 个。设为 1 可使用串行准入路径，输出顺序与租约/清理语义相同。它不调整计算槽、后台维护周期或上传超时，也不是跨查询的总流量限制。
+`master --query-result-retain-concurrency 1..4` 设置每查询结果保留/续租的在途窗口，默认 4；同一 Worker 实例始终最多 1 个。设为 1 可使用串行准入路径，输出顺序与租约/清理语义相同。它不调整计算槽、后台维护周期或上传超时，也不是跨查询的总流量限制。
 
-`coordinator-serve --task-result-metadata on|off` 控制成功元信息的一次性交接，默认 on；设 off 使用原两步读取，Worker 缺少能力时也保留原路径。大响应有明确回退，不放宽消息、并发、超时或查询结果限制；见[交接合同](../../design/master.md#task-成功元信息一次性交接)。
+`master --task-result-metadata-enabled on|off` 控制成功元信息的一次性交接，默认 on；设 off 使用原两步读取，Worker 缺少能力时也保留原路径。大响应有明确回退，不放宽消息、并发、超时或查询结果限制；见[交接合同](../../design/master.md#task-成功元信息一次性交接)。
 
 各进程使用独立根目录；输入文件须存在，且来源与 frontend 映射匹配：
 
 ```sh
-./build/test-runner/cspark coordinator-serve 127.0.0.1:19090 runs/coordinator --shared-table orders=/absolute/a.parquet --frontend-role "$USER"
-./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
-./build/test-runner/cspark join-worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
+./build/test-runner/lemo master 127.0.0.1:19090 runs/coordinator --master-shared-table orders=/absolute/a.parquet --master-frontend-role "$USER"
+./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19091 runs/worker-a
+./build/test-runner/lemo worker 127.0.0.1:19090 127.0.0.1:19092 runs/worker-b
 ```
 
-内部 gRPC channel 缓存默认保留 128 项。需要调整时，在各进程启动环境设置 `CSPARK_RPC_CHANNEL_CACHE_CAPACITY`（1..131072）；配置及淘汰语义见[通信契约](../../reference/protocols/transport.md#客户端生命周期与超时)。
+内部 gRPC channel 缓存默认保留 128 项。需要调整时，在各进程启动环境设置 `LEMO_RPC_CHANNEL_CACHE_CAPACITY`（1..131072）；配置及淘汰语义见[通信契约](../../reference/protocols/transport.md#客户端生命周期与超时)。
 
-按 frontend 指南 init/start/bind 后使用 psql。AQE 默认开启；master 启动参数 `--aqe on|off` 只影响新查询策略，活跃查询按其已接纳配置和内存修订执行。
+按 frontend 指南 init/start/bind 后使用 psql。AQE 默认开启；master 启动参数 `--query-aqe-enabled on|off` 只影响新查询策略，活跃查询按其已接纳配置和内存修订执行。
 
 ```sh
-./build/test-runner/cspark cluster-members 127.0.0.1:19090
-./build/test-runner/cspark cluster-status 127.0.0.1:19090 REQUEST_ID
-./build/test-runner/cspark cluster-cancel 127.0.0.1:19090 REQUEST_ID
+./build/test-runner/lemo cluster-members 127.0.0.1:19090
+./build/test-runner/lemo cluster-status 127.0.0.1:19090 REQUEST_ID
+./build/test-runner/lemo cluster-cancel 127.0.0.1:19090 REQUEST_ID
 ```
 
-跨机器使用互相可达的真实地址和 `--advertise-host HOST`，并保证查询文件服务可达；回环地址不能跨机器使用。地址接口存在不代表物理多机已验证。
+跨机器使用互相可达的真实地址和 `--master-advertise-host HOST`，并保证查询文件服务可达；回环地址不能跨机器使用。地址接口存在不代表物理多机已验证。
 
 业务 SQL 经 PG 提交；显式已编译输入只接受 NativeQuery 和 principal。
 
@@ -95,33 +113,33 @@ master 重启使用新 session，不自动接管旧查询；保留旧目录并�
 
 ## 显式 NativeQuery 提交
 
-调试保存的 NativeQuery 可用当前计划接口。ROLE 必须由 master 的 `--frontend-role` 授权；服务端仍核对固定来源和查询合同。正常业务 SQL 使用 PG 客户端：
+调试保存的 NativeQuery 可用当前计划接口。ROLE 必须由 master 的 `--master-frontend-role` 授权；服务端仍核对固定来源和查询合同。正常业务 SQL 使用 PG 客户端：
 
 ```sh
-./build/test-runner/cspark cluster-submit 127.0.0.1:19090 --native-query query.native --principal reader
+./build/test-runner/lemo cluster-submit 127.0.0.1:19090 --native-query query.native --principal reader
 # 将输出 accepted query_id= 后面的值设为 QUERY_ID
-./build/test-runner/cspark cluster-status 127.0.0.1:19090 "$QUERY_ID"
-./build/test-runner/cspark cluster-result 127.0.0.1:19090 "$QUERY_ID" runs/result-001.parquet
-./build/test-runner/cspark cluster-release 127.0.0.1:19090 "$QUERY_ID"
+./build/test-runner/lemo cluster-status 127.0.0.1:19090 "$QUERY_ID"
+./build/test-runner/lemo cluster-result 127.0.0.1:19090 "$QUERY_ID" runs/result-001.parquet
+./build/test-runner/lemo cluster-release 127.0.0.1:19090 "$QUERY_ID"
 ```
 
 cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；accepted 不表示完成。每次提交由 master 分配新查询 ID；首次提交回复丢失不自动重发，主动重做属于新查询。查询与结果受消费租约约束，状态查询续租；中断客户端不等于远端取消，应保存 ID 并查证状态。消费完成再 release，清理的是当前查询资料，不提供重启接管。
 
 ## 优化开关使用手册
 
-优化参数配置在 `coordinator-serve`，作用于后续新编译的查询；Worker 不接受 SQL 编译参数。修改配置需要正常重启 master，并先处理在途查询。客户端通过 PostgreSQL 或 master 提交查询，计划说明通过 PostgreSQL `EXPLAIN` 获取。
+优化参数配置在 `master`，作用于后续新编译的查询；Worker 不接受 SQL 编译参数。修改配置需要正常重启 master，并先处理在途查询。客户端通过 PostgreSQL 或 master 提交查询，计划说明通过 PostgreSQL `EXPLAIN` 获取。
 
-- `--state-aggregates on|off`：默认 `on`，为具有合法状态回调及类型的聚合选择 Partial／Merge／Final；不支持拆分的聚合保留原完整分组路径。显式 `off` 关闭可选拆分，必要分布准备及[完整全局聚合准入](../../design/planning/compilation.md#stage-生成前的单任务检查)仍执行。不按压缩率或成本选择，性能自动退避与 CBO 尚未实现。独立于窄链组合，不按查询编号选择。见[聚合阶段](../../design/physical-plan.md)。
+- `--query-state-aggregates-enabled on|off`：默认 `on`，为具有合法状态回调及类型的聚合选择 Partial／Merge／Final；不支持拆分的聚合保留原完整分组路径。显式 `off` 关闭可选拆分，必要分布准备及[完整全局聚合准入](../../design/planning/compilation.md#stage-生成前的单任务检查)仍执行。不按压缩率或成本选择，性能自动退避与 CBO 尚未实现。独立于窄链组合，不按查询编号选择。见[聚合阶段](../../design/physical-plan.md)。
 - 连续计算区域由 Stage 生成必经流程确定，不提供逐算子落盘开关。广播策略、已有分区利用与 Exchange 复用仍分别控制，见[执行区域](../../design/planning/compilation.md#窄依赖与-mapreduce-执行区域)。
-- `--exchange-reuse on|off`：默认 `on`，独立控制当前查询内已有 Hash/Broadcast Exchange 的等价复用。证明完整时共享代表输出并裁剪重复独占生产分支；关闭恢复独立执行，不关闭必要准备或校验。见[候选证明边界](../../reference/optimizer-framework.md#exchange-复用候选证明)。
-- `--reuse-hash-partitioning on|off`：默认 `on`，当已有 Hash 分区满足消费者的完整键与桶域要求时，省略冗余 Shuffle。关闭恢复保守准备，必要 Exchange 和正确性校验继续生效；独立于自动广播。见[分区利用合同](../../reference/optimizer-framework.md#已有单键-hash-分区利用)。
-- `--auto-broadcast on|off`：初始自动广播候选选择，默认 `on`；`--auto-broadcast-threshold-bytes N` 默认 `10485760`（10MiB），负值关闭自动候选。Auto 命中合法小侧时生成实际广播 Join，Hash Join 无合格统计则保留 Hash。纯非等值 Inner/Cross 用输入行数乘估算行宽判断广播资格，同时要求输入行数不超过 `--non-equi-broadcast-max-rows N`（默认 10000，接受非负整数，0 只允许已知零行）。两侧均不合格时按分区配对。显式 `shuffle` / `broadcast-right` 优先，初始自动开关不影响 AQE。见[选择合同](../../reference/optimizer-framework.md#初始自动广播的选择合同)。
-- `--native-optimizer-rule runtime-filter=on|off` 独立控制小广播键域到原始扫描的可选过滤，默认 `on`；关闭不安装准备附件或增加等待，业务 Stage/Task 图保持不变。首期只有同类型有符号整数 Inner 等值键，单跳有限等待100ms、多跳按链深最多1000ms，小输入实际传输上限1MiB；不支持或准备不可用则走原路径。具体准入、资源成本和验证边界见[可选扫描准备](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。
-- `--native-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则及 cspark 分布式候选规则；未知名称或非法值拒绝。`distributed-topn=off` 关闭局部 TopN 候选，后备计划仍须满足[全局 TopN 准入](../../design/planning/operators.md#topn-的局部候选与最终选择)。该开关独立于内核 `top-n` 改写。`window-group-limit=off` 关闭安全排名上界的局部候选裁剪，保留原完整域 Window；准入和边界见[窗口合同](../../reference/optimizer-framework.md#windowgrouplimit-的候选裁剪合同)。`closed-input-pushdown=off` 关闭有限求值域内安全过滤/投影的输入前置，保留原保守闭合域。`distributed-grouping-sets=off` 保留原生级联分组路径；`in-clause=on` 恢复节点内 IN→MARK 改写。两者默认采用分布式适配，合同见[优化器参考](../../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。规则范围见[原生规划设计](../../design/planning.md)。
-- `--planning-engine spark|duckdb` 显式选择 SELECT 的规划链，默认 `duckdb` 保留现有生产路径。`spark` 选择当前限定的 C++ Spark read 链（固定 Scan/Filter/Project），不支持的查询返回 `0A000`，不回退旧规划器。写入、COW、rewrite/maintenance仍走原写链。新链保留原read pin与Worker读取，额外布局/其它算子、完整Session/配置与AQE尚未闭合；此选项是迁移入口，不代表默认切换。当前Debug限定PG验收使用 `CSPARK_PG_RPC_TIMEOUT_MS=5000`（PG进程环境）；同步Explain可能超过产品500ms默认RPC预算。此配置不证明500ms响应目标已满足。源码及当前验证见[固定read入口](../../reference/catalyst-catalog.md#应用级固定-native-read-规划入口)与[迁移路线图](../../development/roadmap.md#spark-framework-migration)。
-- `--join-strategy auto|shuffle|broadcast-right` 指定原生 Join 策略；具体适用条件见[Join 策略工作项](../../work-items/native-join-strategies.md)。
-- <a id="aqe-rule-documentation-drift"></a>`--aqe on|off` 控制运行时 AQE，默认开启；`--aqe-rule coalesce=off`、`--aqe-rule broadcast=off`、`--aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。规则只接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`，值只接受 `on|off`；`avoid-sparse-broadcast` 等其他名称拒绝。
-- `--aqe-rule non-equi-split=on|off` 控制纯非等值配对的运行时拆分，默认开启。可用 `--aqe-rule non-equi-split=off` 单独关闭。`--aqe-non-equi-target-pairs N` 设置正整数候选行对目标，默认 100000000，仅在规则开启时使用。此值尚未做生产校准。
+- `--query-exchange-reuse-enabled on|off`：默认 `on`，独立控制当前查询内已有 Hash/Broadcast Exchange 的等价复用。证明完整时共享代表输出并裁剪重复独占生产分支；关闭恢复独立执行，不关闭必要准备或校验。见[候选证明边界](../../reference/optimizer-framework.md#exchange-复用候选证明)。
+- `--query-hash-partition-reuse-enabled on|off`：默认 `on`，当已有 Hash 分区满足消费者的完整键与桶域要求时，省略冗余 Shuffle。关闭恢复保守准备，必要 Exchange 和正确性校验继续生效；独立于自动广播。见[分区利用合同](../../reference/optimizer-framework.md#已有单键-hash-分区利用)。
+- `--query-auto-broadcast-enabled on|off`：初始自动广播候选选择，默认 `on`；`--query-broadcast-threshold-bytes N` 默认 `10485760`（10MiB），负值关闭自动候选。Auto 命中合法小侧时生成实际广播 Join，Hash Join 无合格统计则保留 Hash。纯非等值 Inner/Cross 用输入行数乘估算行宽判断广播资格，同时要求输入行数不超过 `--query-non-equi-broadcast-max-rows N`（默认 10000，接受非负整数，0 只允许已知零行）。两侧均不合格时按分区配对。显式 `shuffle` / `broadcast-right` 优先，初始自动开关不影响 AQE。见[选择合同](../../reference/optimizer-framework.md#初始自动广播的选择合同)。
+- `--query-optimizer-rule runtime-filter=on|off` 独立控制小广播键域到原始扫描的可选过滤，默认 `on`；关闭不安装准备附件或增加等待，业务 Stage/Task 图保持不变。首期只有同类型有符号整数 Inner 等值键，单跳有限等待100ms、多跳按链深最多1000ms，小输入实际传输上限1MiB；不支持或准备不可用则走原路径。具体准入、资源成本和验证边界见[可选扫描准备](../../design/distributed-execution.md#可选扫描准备与-runtime-filter)。
+- `--query-optimizer-rule NAME=on|off` 控制原生规划使用的 DuckDB 优化规则及 lemo 分布式候选规则；未知名称或非法值拒绝。`distributed-topn=off` 关闭局部 TopN 候选，后备计划仍须满足[全局 TopN 准入](../../design/planning/operators.md#topn-的局部候选与最终选择)。该开关独立于内核 `top-n` 改写。`window-group-limit=off` 关闭安全排名上界的局部候选裁剪，保留原完整域 Window；准入和边界见[窗口合同](../../reference/optimizer-framework.md#windowgrouplimit-的候选裁剪合同)。`closed-input-pushdown=off` 关闭有限求值域内安全过滤/投影的输入前置，保留原保守闭合域。`distributed-grouping-sets=off` 保留原生级联分组路径；`in-clause=on` 恢复节点内 IN→MARK 改写。两者默认采用分布式适配，合同见[优化器参考](../../reference/optimizer-framework.md#分布式-grouping-sets-与-in-表达式)。规则范围见[原生规划设计](../../design/planning.md)。
+- `--query-join-strategy auto|shuffle|broadcast-right` 指定原生 Join 策略；具体适用条件见[Join 策略工作项](../../work-items/native-join-strategies.md)。
+- <a id="aqe-rule-documentation-drift"></a>`--query-aqe-enabled on|off` 控制运行时 AQE，默认开启；`--query-aqe-rule coalesce=off`、`--query-aqe-rule broadcast=off`、`--query-aqe-rule skew=off` 分别关闭合并、动态广播、热点拆分，三者默认开启。规则只接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`，值只接受 `on|off`；`avoid-sparse-broadcast` 等其他名称拒绝。
+- `--query-aqe-rule non-equi-split=on|off` 控制纯非等值配对的运行时拆分，默认开启。可用 `--query-aqe-rule non-equi-split=off` 单独关闭。`--query-aqe-non-equi-target-pairs N` 设置正整数候选行对目标，默认 100000000，仅在规则开启时使用。此值尚未做生产校准。
+- `--planning-engine spark|duckdb` 显式选择 SELECT 的规划链，默认 `duckdb` 保留现有生产路径。`spark` 选择当前限定的 C++ Spark read 链（固定 Scan/Filter/Project），不支持的查询返回 `0A000`，不回退旧规划器。写入、COW、rewrite/maintenance仍走原写链。新链保留原read pin与Worker读取，额外布局/其它算子、完整Session/配置与AQE尚未闭合；此选项是迁移入口，不代表默认切换。当前Debug限定PG验收使用 `LEMO_PG_RPC_TIMEOUT_MS=5000`（PG进程环境）；同步Explain可能超过产品500ms默认RPC预算。此配置不证明500ms响应目标已满足。源码及当前验证见[固定read入口](../../reference/catalyst-catalog.md#应用级固定-native-read-规划入口)与[迁移路线图](../../development/roadmap.md#spark-framework-migration)。
 - 普通 SQL 主链路接通兼容读取组 coalesce，以及有冻结物理/原生证明的 Join 动态广播和热点拆分；显式 Shuffle 仅禁止动态广播。总开关关闭保持合法初始任务域，单条规则关闭仍允许其他规则独立选择。边界见[物理读取修订](../../design/planning/adaptive.md#单输入-shuffle-coalesce-的物理读取修订)。
 
 
@@ -137,8 +155,8 @@ cluster-result 仅在查询成功后取回结果，并核对大小/SHA-256；acc
 master 按查询接纳优先级、查询内 Stage ID 排序已就绪 TaskSet，再让各 TaskSet 的 pending 队列消费共享资源 offers。顺序不再按单个 Task 的全局就绪登记时间确定。同一注册表一轮共享容量快照，预留时仍原子核对当前成员资格和容量；资源变化可以使快照过期，但不能超额预留。仅排队或编译中的前序查询不占槽，不抢占在途任务；无可用资源的 TaskSet 允许后续使用剩余容量。查询状态锁忙时跳过该查询，避免其准备工作阻塞其他查询，此时不保证严格先后。普通重试保留查询优先级；输入失效使原 TaskSet 退役，DAG 在原查询内提交新的缺失任务子集，未知终止仍保留预留。
 
 ```sh
-./build/test-runner/cspark cluster-diagnostics 127.0.0.1:19090
-./build/test-runner/cspark cluster-release 127.0.0.1:19090 "$QUERY_ID"
+./build/test-runner/lemo cluster-diagnostics 127.0.0.1:19090
+./build/test-runner/lemo cluster-release 127.0.0.1:19090 "$QUERY_ID"
 ```
 
 `diagnostics` 返回 FIFO 接纳序号、TaskSet pending 总数、累计派发数和等待状态（`no_ready_tasks` / `waiting_capacity`），随后列出 Worker 容量、活动/预留 Attempt、待确认关闭的查询及查询终态。各部分分别加锁取快照，不承诺跨模块原子快照。服务的 `scheduling.log` 记录有序的全局槽位授予事件及 任务自进入 pending 至预留成功的 `wait_ns`（包含容量等待，不是单次裁决耗时）；它表示预留成功，不保证 Worker 已接收。日志失败在诊断中标注 `diagnostic_failed=1`，不会撤销已经成功的资源预留。
@@ -175,7 +193,7 @@ Stage 状态与轮次由 master 内存维护，当前不生成 `stages.log` 或 
 
 Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程启动的新 incarnation 标识本次执行进程。注册记录另含 registration，租约过期重入及重启均更换，正常注册重发不更换。活跃身份不能被另一地址覆盖；换地址重启需等待旧租约过期。根目录独占锁防止同目录两个 Worker 同时运行，不能把 worker.id 复制给另一个节点。
 
-`join-worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`coordinator-serve` 默认60000ms未完成有效心跳即标记lost，`--member-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task/Remote 能力、Hash 语义及当前生效资源版本/预算。当前 Worker 宣告 Task75/Remote10；Registry 的 Task 能力接纳范围为5–75，Remote 必须为10，具体任务仍按所需能力校验；协议范围见[集群协议](../../reference/protocols/cluster.md)。Worker 使用 `CSPARK_WORKER_THREADS` / `CSPARK_WORKER_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例，仅支持 shared 模式；资源配置及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
+`worker` 默认每10000ms主动上报心跳，正常间隔随机分散在目标的80%–120%；`--heartbeat-ms MS` 可设50..60000ms，注册后还会按 master 返回的租约将目标间隔限制在租约的1/4以内。`master` 默认60000ms未完成有效心跳即标记lost，`--master-worker-lease-ms MS` 可设500..3600000ms。首次注册反向核验Worker，之后新心跳直接携带本地inventory，不逐次反向读取。inventory 核对稳定 ID、incarnation、DuckDB v2.0.0、Task/Remote 能力、Hash 语义及当前生效资源版本/预算。当前 Worker 宣告 Task75/Remote10；Registry 的 Task 能力接纳范围为5–75，Remote 必须为10，具体任务仍按所需能力校验；协议范围见[集群协议](../../reference/protocols/cluster.md)。Worker 使用 `LEMO_WORKER_ENGINE_THREADS` / `LEMO_WORKER_ENGINE_MEMORY_BYTES` 设置；默认两个槽位共享一个常驻实例，仅支持 shared 模式；资源配置及在线调整详见[单机 Worker](worker.md)；资源预留是槽位准入，不是操作系统内存硬限制。
 
 大规模启动与网络恢复时，Worker 初次注册随机分散在最多2秒的窗口；通信失败按随机指数退避重试，最大退避30秒，成功后复位。单次丢确认不清空注册关系，只有master明确返回重新注册才更换本地关系；租约届满仍按正常旧代次围栏处理。Task状态通知有独立的有界随机退避，不因失败重提Task。成员协议、过期与清理界限见[集群协议](../../reference/protocols/cluster.md#大规模成员生命周期)。
 
@@ -184,8 +202,8 @@ Worker 根目录 `worker.id` 是 32 位十六进制稳定身份；每次进程�
 members 每行字段为 ID、incarnation、registration、endpoint、state、slots、threads、memory_bytes、reserved、occupied。occupied 是实际活动和预留 Attempt key 的并集；实际活动包含正在取消但尚未退出的执行器，因此瞬时值可以高于槽位，期间停止新预留。每个任务原子预留后才能提交，多个查询共享同一成员表。
 
 ```sh
-./build/test-runner/cspark cluster-drain 127.0.0.1:19090 WORKER_ID
-./build/test-runner/cspark cluster-resume 127.0.0.1:19090 WORKER_ID
+./build/test-runner/lemo cluster-drain 127.0.0.1:19090 WORKER_ID
+./build/test-runner/lemo cluster-resume 127.0.0.1:19090 WORKER_ID
 ```
 
 draining 节点不接新任务，已接任务可以完成；resume 恢复接任务。排空意图跨节点失联和重入保留，Coordinator 重启后不保留。失联及网络超时不证明旧进程停止：未确认结束的预留保守保留到查询关闭确认或该注册代失效，不会立刻给另一查询复用。新一代 inventory 中的旧活动任务继续占槽。新上报心跳路径将未完成的 query close 交给有界后台核对，只有确认关闭后才回收对应资源；旧心跳接口保留同步核对。
@@ -218,16 +236,16 @@ SQL 支持范围见[能力矩阵](../../development/capabilities.md)；受限 AQ
 
 ### 所有 Worker 均有本地副本
 
-常驻类型化入口可用 `coordinator-serve ... --shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。所有来源由 Worker 直接读存储。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。
+常驻类型化入口可用 `master ... --master-shared-table orders=/absolute/path/data.parquet` 声明所有候选 Worker 都具有相同不可变本地副本。逐文件重复该参数。启用前核对各机摘要并以只读方式挂载；缺失文件会失败，不从 master 补下载。所有来源由 Worker 直接读存储。完整边界见[共享本地文件](../../reference/scan-planning.md#显式共享本地文件)。
 
-调试固定计划也可使用 `cluster-submit ENDPOINT --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。
+调试固定计划也可使用 `cluster-submit ENDPOINT --native-query FILE --principal ROLE`，或 `cluster-sql ENDPOINT NEW_JOB --native-query FILE --principal ROLE`。它们使用已有 SubmitPlan 协议；ROLE 须由 coordinator 的 `--master-frontend-role` 授权，固定来源与计划仍由服务端校验。命令不再接受 SQL 字符串或兼容编译开关。
 
-远端不可变 Parquet 文件可逐文件使用 `--object-table NAME=s3://bucket/key` 或 `--object-table NAME=hdfs://authority/path` 注册；配置、固定列表和限制见[远端文件注册](../../reference/scan-planning.md#精确远端-parquet-文件注册)。构建、Worker 状态、Shuffle、spill 和测试后端数据应配置到专属数据盘目录，不能仅改变命令工作目录就认为所有临时文件已迁移。
+远端不可变 Parquet 文件可逐文件使用 `--master-object-table NAME=s3://bucket/key` 或 `--master-object-table NAME=hdfs://authority/path` 注册；配置、固定列表和限制见[远端文件注册](../../reference/scan-planning.md#精确远端-parquet-文件注册)。构建、Worker 状态、Shuffle、spill 和测试后端数据应配置到专属数据盘目录，不能仅改变命令工作目录就认为所有临时文件已迁移。
 
-`--broadcast-metadata-reuse on|off` 默认 `on`，依赖定义复用及注册节点的独立元信息能力；关闭时仍可复用计算定义，输入描述保持完整。Worker 缓存额度与回退见 [Broadcast 元信息](../../reference/protocols/task.md#broadcast-公共输入元信息复用)。
+`--task-broadcast-metadata-reuse-enabled on|off` 默认 `on`，依赖定义复用及注册节点的独立元信息能力；关闭时仍可复用计算定义，输入描述保持完整。Worker 缓存额度与回退见 [Broadcast 元信息](../../reference/protocols/task.md#broadcast-公共输入元信息复用)。
 
-`--task-definition-reuse on|off` 默认 `on`，仅对注册快照声明定义引用能力的 Worker 使用。关闭或缓存不可用仍完整提交，保留原 Task 并发、FIFO 和能力校验；协议及额度见 [Task 定义复用](../../reference/protocols/task.md#worker-公共计算定义复用)及 [Worker 缓存](../../design/worker.md#worker-definition-cache)。
+`--task-definition-reuse-enabled on|off` 默认 `on`，仅对注册快照声明定义引用能力的 Worker 使用。关闭或缓存不可用仍完整提交，保留原 Task 并发、FIFO 和能力校验；协议及额度见 [Task 定义复用](../../reference/protocols/task.md#worker-公共计算定义复用)及 [Worker 缓存](../../design/worker.md#worker-definition-cache)。
 
 ### 固定 Task 期限的显式关闭
 
-`coordinator-serve --task-timeout-ms 0 --admission-timeout-ms 0` 分别关闭 Task 运行和容量等待的固定期限；正值仍为 1..3600000 ms。RPC、心跳失联、Shuffle 进度检测保持；取消后的核对仍有界，详见 [Master 调度合同](../../design/master.md#task-placement)。SQL 的 `statement_timeout` 与客户端等待独立配置，不能仅关闭一层就宣称查询不限时。默认值不变，不自动修改已有常驻进程；启动参数变更需受控重启生效。
+`master --task-execution-timeout-ms 0 --task-admission-timeout-ms 0` 分别关闭 Task 运行和容量等待的固定期限；正值仍为 1..3600000 ms。RPC、心跳失联、Shuffle 进度检测保持；取消后的核对仍有界，详见 [Master 调度合同](../../design/master.md#task-placement)。SQL 的 `statement_timeout` 与客户端等待独立配置，不能仅关闭一层就宣称查询不限时。默认值不变，不自动修改已有常驻进程；启动参数变更需受控重启生效。

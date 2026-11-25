@@ -1,30 +1,31 @@
+#include "lemo/common/environment.hpp"
 #pragma once
-#include "cspark/master/coordinator.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/master/coordinator.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/common/wire_text.hpp"
 #include <fstream>
 #include <set>
 #include <sstream>
 #include <cstdlib>
 #include <optional>
 
-namespace cspark::test {
+namespace lemo::test {
 // Tests opt into the existing diagnostic sink; result ownership remains live.
 class ScopedRemoteDiagnostics {
 public:
     explicit ScopedRemoteDiagnostics(const std::filesystem::path &root) {
-        if(const auto value=std::getenv("CSPARK_AQE_TELEMETRY_DIR"))previous_=value;
-        if(::setenv("CSPARK_AQE_TELEMETRY_DIR",root.c_str(),1)!=0)throw std::runtime_error("cannot enable result diagnostics");
+        if(const auto value=lemo::get_environment("LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY"))previous_=value;
+        if(::setenv("LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY",root.c_str(),1)!=0)throw std::runtime_error("cannot enable result diagnostics");
     }
     ~ScopedRemoteDiagnostics() {
-        if(previous_)::setenv("CSPARK_AQE_TELEMETRY_DIR",previous_->c_str(),1);
-        else ::unsetenv("CSPARK_AQE_TELEMETRY_DIR");
+        if(previous_)::setenv("LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY",previous_->c_str(),1);
+        else ::unsetenv("LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY");
     }
 private:
     std::optional<std::string> previous_;
 };
 inline std::filesystem::path remote_result_directory(const std::string &id) {
-    const auto sink=std::getenv("CSPARK_AQE_TELEMETRY_DIR");
+    const auto sink=lemo::get_environment("LEMO_MASTER_RESULT_DIAGNOSTICS_DIRECTORY");
     if(!sink || !*sink)throw std::runtime_error("remote result diagnostics not enabled");
     return std::filesystem::path(sink)/id;
 }
@@ -44,7 +45,7 @@ inline std::vector<RemoteResultFile> read_remote_result(const std::filesystem::p
     require(before.bytes==after.bytes && before.sha256==after.sha256 && text.find('\0')==std::string::npos,
         "remote result marker changed");
     std::istringstream in(text);std::string magic,version,count_text;
-    require(bool(in>>magic>>version) && magic=="CSPARK_REMOTE_RESULT" && version=="1" &&
+    require(bool(in>>magic>>version) && magic=="LEMO_REMOTE_RESULT" && version=="1" &&
         wire_text::quoted(in)==query,"invalid remote result marker identity");
     require(bool(in>>count_text),"missing remote result count");
     const auto count=wire_text::integer(count_text,10000);require(count>0,"empty remote result selection");
@@ -65,4 +66,4 @@ inline std::vector<RemoteResultFile> read_remote_result(const std::filesystem::p
     }
     wire_text::finish(in);return files;
 }
-} // namespace cspark::test
+} // namespace lemo::test

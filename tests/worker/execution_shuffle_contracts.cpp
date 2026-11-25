@@ -1,13 +1,14 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "execution_fixture.hpp"
 #include "../../src/worker/shuffle_inputs.hpp"
 #include "../../src/worker/shuffle_input_filesystem.hpp"
 #include "../../src/worker/scan_preparation.hpp"
 
-namespace cspark::test::worker_contracts {
+namespace lemo::test::worker_contracts {
 namespace {
 bool has_download_staging(const std::filesystem::path &directory) {
     for(const auto &entry:std::filesystem::directory_iterator(directory))
-        if(entry.path().filename().string().rfind(".cspark-download-",0)==0)return true;
+        if(entry.path().filename().string().rfind(".lemo-download-",0)==0)return true;
     return false;
 }
 }
@@ -111,8 +112,8 @@ void asynchronous_query_close_contract(DuckDBExecutor &executor,const std::files
     require(!fs::exists(tasks/remote_task_key(task.spec.identity)),"last reader exit did not wake background cleanup");
 }
 
-void normal_shuffle_digest_contract(cspark::DuckDBExecutor &executor,const std::filesystem::path &directory) {
-    using namespace cspark;
+void normal_shuffle_digest_contract(lemo::DuckDBExecutor &executor,const std::filesystem::path &directory) {
+    using namespace lemo;
     const auto selected=directory/"shuffle-selected.parquet",corrupt=directory/"shuffle-same-size.parquet";
     executor.query("COPY (SELECT 1::BIGINT k) TO "+sql_string(selected.string())+" (FORMAT PARQUET,COMPRESSION UNCOMPRESSED)");
     executor.query("COPY (SELECT 2::BIGINT k) TO "+sql_string(corrupt.string())+" (FORMAT PARQUET,COMPRESSION UNCOMPRESSED)");
@@ -676,7 +677,7 @@ void broadcast_object_contract(const std::filesystem::path &directory) {
 }
 
 void reader_contract(const std::filesystem::path &directory) {
-    using namespace cspark;
+    using namespace lemo;
     {
         const auto payload = directory/"retired-sparse-payload";
         { std::ofstream out(payload); out.seekp(512LL*1024*1024-1); out.put('\0'); }
@@ -894,7 +895,7 @@ void reader_contract(const std::filesystem::path &directory) {
                 // Digest now advances with incoming bytes. Cancel while the
                 // private download has data, before publication or success reporting.
                 for(const auto &entry:std::filesystem::directory_iterator(staging))
-                    if(entry.path().filename().string().rfind(".cspark-download-",0)==0 && entry.file_size()>0) {
+                    if(entry.path().filename().string().rfind(".lemo-download-",0)==0 && entry.file_size()>0) {
                         ++validation_checks;throw Cancelled();
                     }
             }, [&](uint32_t, bool success) { success_reported |= success; });
@@ -956,7 +957,7 @@ void managed_scan_input_contract(DuckDBExecutor &executor,const std::filesystem:
 }
 
 void shuffle_contract(const std::filesystem::path &directory) {
-    using namespace cspark;
+    using namespace lemo;
     namespace fs = std::filesystem;
     const auto instance=std::make_shared<DuckDBInstance>((directory / "spill").string(),ExecutorResources{});
     DuckDBExecutor executor(instance);

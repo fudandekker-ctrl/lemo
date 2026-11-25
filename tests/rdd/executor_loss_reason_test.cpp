@@ -2,10 +2,10 @@
 // ExecutorLossReason.scala, ExecutorExitCode.scala and SparkExitCode.scala definitions.
 // Dedicated suite names were searched in the pinned recursive source tree listing;
 // these native assertions derive from the source definitions, not a migrated Scala suite.
-#include "cspark/scheduler/executor_loss_reason.hpp"
-#include "cspark/scheduler/dag_scheduler_event.hpp"
-#include "cspark/rdd/executor_exit_code.hpp"
-#include "cspark/rdd/spark_exit_code.hpp"
+#include "lemo/scheduler/executor_loss_reason.hpp"
+#include "lemo/scheduler/dag_scheduler_event.hpp"
+#include "lemo/rdd/executor_exit_code.hpp"
+#include "lemo/rdd/spark_exit_code.hpp"
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -14,9 +14,9 @@
 #include <vector>
 
 namespace {
-namespace s = cspark::scheduler;
-using E = cspark::executor::ExecutorExitCode;
-using S = cspark::util::SparkExitCode;
+namespace s = lemo::scheduler;
+using E = lemo::executor::ExecutorExitCode;
+using S = lemo::util::SparkExitCode;
 void check(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
 }

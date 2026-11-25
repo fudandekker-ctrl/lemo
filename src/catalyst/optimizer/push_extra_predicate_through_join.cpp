@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/push_extra_predicate_through_join.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/push_extra_predicate_through_join.hpp"
+namespace lemo::catalyst {
 namespace {
 const TreeNodeTag<Expression::Ptr> processed_join_condition{"processedJoinCondition"};
 }
@@ -86,4 +86,4 @@ LogicalPlan::Ptr PushExtraPredicateThroughJoin::apply(const Ptr &plan) const {
         return replacement;
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

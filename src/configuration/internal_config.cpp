@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of fixed Spark internal/config/package.scala and Python.scala declarations.
-#include "cspark/configuration/internal_config.hpp"
-#include "cspark/configuration/python_config.hpp"
-#include "cspark/configuration/tests_config.hpp"
-#include "cspark/configuration/config_builder.hpp"
+#include "lemo/configuration/internal_config.hpp"
+#include "lemo/configuration/python_config.hpp"
+#include "lemo/configuration/tests_config.hpp"
+#include "lemo/configuration/config_builder.hpp"
 #include <exception>
 #include <memory>
 #include <utility>
-namespace cspark::internal::config {
+namespace lemo::internal::config {
 using network::util::ByteUnit;
 Package::Package()
     : executor_cores(ConfigBuilder::create("spark.executor.cores")->version("1.0.0").int_conf().create_with_default(1)),

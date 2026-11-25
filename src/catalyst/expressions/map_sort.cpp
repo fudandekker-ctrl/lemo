@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/map_sort.hpp"
+#include "lemo/catalyst/expressions/map_sort.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 bool same_definition(const execution::PlanningBorrow<const NativeMapFunctionDefinition> &left,
                      const execution::PlanningBorrow<const NativeMapFunctionDefinition> &right) {
@@ -97,4 +97,4 @@ bool MapFromArrays::throwable() const {
 bool MapFromArrays::same_parameters(const Expression &other) const {
     return same_definition(this->definition(), static_cast<const MapFromArrays &>(other).definition());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

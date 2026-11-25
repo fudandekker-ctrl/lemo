@@ -1,23 +1,23 @@
-#include "cspark/native_planning/catalyst_math.hpp"
+#include "lemo/native_planning/catalyst_math.hpp"
 #include <cmath>
 #include <duckdb/function/cast/cast_function_set.hpp>
 #include <limits>
-#include "cspark/catalyst/optimizer/constant_folding.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/catalyst/optimizer/constant_folding.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/planning/patterns.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -32,12 +32,12 @@
 #include <algorithm>
 #include <iostream>
 #include "../planning_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
 using Access=e::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected UpdateFields rejection");}
@@ -47,16 +47,16 @@ auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project:
 Expr value(Plan plan){return planning_cast<const c::Alias>(planning_cast<const c::Project>(plan)->project_list()[0])->child();}
 struct Fixture {
     d::DuckDB database{nullptr};
-    cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
-    d::Connection &connection=*lease.get();cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    d::Connection &connection=*lease.get();lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 auto make_folding(Fixture &fixture){
     auto access=e::CurrentAccess::get();
-    using Captures=std::tuple<c::QualifiedNative<cspark::NativePlanningConnection>>;
+    using Captures=std::tuple<c::QualifiedNative<lemo::NativePlanningConnection>>;
     auto evaluator=c::ConstantEvaluator::make(access,Captures{c::qualify_native(fixture.lease)},
         [](Access &,const Captures &values,const Expr &expression)->c::ConstantEvaluation{
-            cspark::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),c::AttributeSeq({}));
+            lemo::CatalystExpressionCompiler compiler(*std::get<0>(values).get().get(),c::AttributeSeq({}));
             return compiler.evaluate_for_folding(expression);
         });
     return planning_node<c::ConstantFolding>(evaluator);
@@ -65,7 +65,7 @@ class Input final:public e::LeafExecNode{
     using Stored=typename c::FieldCodec<Attrs>::Stored;
     using Fields=c::PlanningFields<Stored>;
     struct GCArgs{GCBase base;Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Input>;
+    friend struct lemo::catalyst::NodeFactory<Input>;
     static GCArgs prepare(Access &access,Attrs output){
         auto base=prepare_base(access);
         auto fields=c::FieldCodec<Attrs>::store(access,output);
@@ -92,7 +92,7 @@ class Inputs final:public e::SparkStrategy{
     using Stored=typename c::FieldCodec<Bindings>::Stored;
     using Fields=c::PlanningFields<Stored>;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Inputs>;
+    friend struct lemo::catalyst::NodeFactory<Inputs>;
     static GCArgs prepare(Access &access,Bindings bindings){return {Fields(std::make_tuple(c::FieldCodec<Bindings>::store(access,bindings)))};}
 public:
     Inputs(Access &access,GCArgs &&args)noexcept:SparkStrategy(access),fields_(std::move(args.fields)){}
@@ -109,7 +109,7 @@ class Planner final:public e::SparkPlanner{
     using Stored=typename c::FieldCodec<Strategies>::Stored;
     using Fields=c::PlanningFields<Stored>;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Planner>;
+    friend struct lemo::catalyst::NodeFactory<Planner>;
     static GCArgs prepare(Access &access,Strategies strategies){return {Fields(std::make_tuple(c::FieldCodec<Strategies>::store(access,strategies)))};}
 public:
     Planner(Access &access,GCArgs &&args)noexcept:SparkPlanner(access),fields_(std::move(args.fields)){}
@@ -117,7 +117,7 @@ public:
     void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
 private:Fields fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -129,9 +129,9 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(std::vector<std::pair<Plan,e::SparkPlan::Ptr>>{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
-    cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
+    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
+    lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     check(result->GetTypes().size()==1&&result->GetTypes()[0].EqualsIncludingCollation(logical->output()[0]->data_type()),"native scalar Task preserves output type");
     std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
@@ -140,10 +140,10 @@ std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Pla
 
 
 
-auto factorial(Fixture &f,Expr child){return cspark::bind_native_factorial(f.connection,planning_node<c::Factorial>(child));}
+auto factorial(Fixture &f,Expr child){return lemo::bind_native_factorial(f.connection,planning_node<c::Factorial>(child));}
 enum class Kind { Round, BRound };
 auto raw(Kind kind,Expr value,Expr scale,bool ansi=true)->e::PlanningBorrow<const c::RoundBase>{if(kind==Kind::Round)return planning_node<c::Round>(value,scale,ansi);return planning_node<c::BRound>(value,scale,ansi);}
-auto round(Fixture &f,Kind kind,Expr value,Expr scale,bool ansi=true){return cspark::bind_native_round(f.connection,raw(kind,value,scale,ansi));}
+auto round(Fixture &f,Kind kind,Expr value,Expr scale,bool ansi=true){return lemo::bind_native_round(f.connection,raw(kind,value,scale,ansi));}
 const char *name(Kind kind){return kind==Kind::Round?"round":"round_even";}
 void compare_impl(Fixture &f,Kind kind,const std::string &type,int precision,const std::vector<std::string> &inputs){
     std::string values="(VALUES ";for(size_t i=0;i<inputs.size();++i){if(i)values+=',';values+="(CAST("+inputs[i]+" AS "+type+"))";}values+=") t(v)";
@@ -187,7 +187,7 @@ void null_scale(Fixture &f){
 class Lookalike final:public c::NativeRoundDefinition{
     using Fields=c::PlanningFields<cppgc::Member<const c::NativeRoundDefinition>>;
     struct GCArgs{Fields fields;};
-    friend struct cspark::catalyst::NodeFactory<Lookalike>;
+    friend struct lemo::catalyst::NodeFactory<Lookalike>;
     static GCArgs prepare(Access &access,e::PlanningBorrow<const c::NativeRoundDefinition> original){return {Fields(std::make_tuple(access.member(original)))};}
     e::PlanningBorrow<const c::NativeRoundDefinition> original()const{auto access=e::CurrentAccess::get();return access.local(fields_.get<0>());}
 public:
@@ -208,9 +208,9 @@ void contracts(Fixture &f){
         check(f.compiler.evaluate_constant(expression)==d::Value::INTEGER(kind==Kind::Round?30:20),"source integer tie example");
         auto numeric=round(f,kind,literal(d::Value::DOUBLE(2.5)),number(0));check(f.compiler.evaluate_constant(numeric)==d::Value::DOUBLE(kind==Kind::Round?3:2),"source floating tie example");
         check(expression->clone()->fast_equals(*expression),"round clone preserves native definition");
-        auto stale=planning_cast<const c::RoundBase>(expression->with_new_children({expression->child(),number(0)}));check(!stale->binding_matches_input(),"same-type scale value change invalidates native definition");rejects([&]{cspark::restore_native_round(f.connection,*stale);},"valid native definition provider");
-        auto nonfold=attr("precision");auto bad=raw(kind,number(1),nonfold);check(bad->check_input_data_types().message=="NON_FOLDABLE_INPUT","source scale nonfoldable diagnostic");rejects([&]{cspark::bind_native_round(f.connection,bad);},"NON_FOLDABLE_INPUT");
-        auto scale=cspark::bind_native_binary_arithmetic(f.connection,planning_node<c::Add>(number(1),number(1)));
+        auto stale=planning_cast<const c::RoundBase>(expression->with_new_children({expression->child(),number(0)}));check(!stale->binding_matches_input(),"same-type scale value change invalidates native definition");rejects([&]{lemo::restore_native_round(f.connection,*stale);},"valid native definition provider");
+        auto nonfold=attr("precision");auto bad=raw(kind,number(1),nonfold);check(bad->check_input_data_types().message=="NON_FOLDABLE_INPUT","source scale nonfoldable diagnostic");rejects([&]{lemo::bind_native_round(f.connection,bad);},"NON_FOLDABLE_INPUT");
+        auto scale=lemo::bind_native_binary_arithmetic(f.connection,planning_node<c::Add>(number(1),number(1)));
         auto composite=round(f,kind,literal(d::Value::DOUBLE(1.005)),scale);auto normalized=planning_cast<const c::RoundBase>(composite->with_new_children({composite->child(),number(2)}));check(normalized->binding_matches_input(),"folded scale literal retains identical cached native scale");
         check(f.compiler.evaluate_constant(composite)==f.compiler.evaluate_constant(normalized),"normalized scale compiles to same result");
         auto v=attr("v",true,d::LogicalType::DOUBLE);Plan leaf=planning_node<c::LocalRelation>(Attrs{v});auto nested=round(f,kind,planning_node<c::If>(c::Literal::true_literal(),v,literal(d::Value::DOUBLE(0))),number(0));
@@ -235,14 +235,14 @@ void native_precision_state(Fixture &f){
     for(auto name:{"round","round_even","trunc"}){
         d::vector<d::unique_ptr<d::Expression>> args;auto value=f.connection.Query("SELECT 9999::DECIMAL(4,0)")->Collection().GetValue(0,0);
         args.push_back(d::make_uniq<d::BoundConstantExpression>(value));args.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(-1)));
-        auto expression=cspark::bind_native_scalar(f.connection,"main",name,std::move(args));auto expected=cspark::evaluate_native_constant(f.connection,*expression);
-        for(int pass=0;pass<3;++pass){auto snapshot=cspark::snapshot_native_expression(f.connection,*expression);expression=cspark::restore_native_expression(f.connection,snapshot);check(cspark::evaluate_native_constant(f.connection,*expression)==expected,"native Decimal precision state remains stable through repeated round/trunc serialization");}
+        auto expression=lemo::bind_native_scalar(f.connection,"main",name,std::move(args));auto expected=lemo::evaluate_native_constant(f.connection,*expression);
+        for(int pass=0;pass<3;++pass){auto snapshot=lemo::snapshot_native_expression(f.connection,*expression);expression=lemo::restore_native_expression(f.connection,snapshot);check(lemo::evaluate_native_constant(f.connection,*expression)==expected,"native Decimal precision state remains stable through repeated round/trunc serialization");}
     }
 }
 void metadata_and_folding(Fixture &f){
     c::Origin origin;origin.line=11;origin.start_index=0;origin.stop_index=4;origin.sql_text=std::make_shared<const std::u16string>(u"round");
     auto descriptor=c::CurrentOrigin::with_origin(origin,[&]{return planning_node<c::Round>(number(25),number(-1));});
-    const c::TreeNodeTag<std::string> tag{"round-test"};descriptor->set_tag_value(tag,std::string("kept"));auto bound=cspark::bind_native_round(f.connection,descriptor);
+    const c::TreeNodeTag<std::string> tag{"round-test"};descriptor->set_tag_value(tag,std::string("kept"));auto bound=lemo::bind_native_round(f.connection,descriptor);
     check(bound->origin().line==origin.line&&bound->get_tag_value(tag)==std::optional<std::string>{"kept"}&&bound->get_context_or_null()==descriptor->get_context_or_null(),"round binding retains Origin/tags/query context");
     check(bound->get_context_or_null()&&bound->clone()->fast_equals(*bound),"source ANSI context and clone");
     auto legacy=round(f,Kind::Round,number(25),number(-1),false);check(!legacy->get_context_or_null()&&!legacy->fast_equals(*bound),"ANSI captured identity/context independent of native checked arithmetic");
@@ -250,7 +250,7 @@ void metadata_and_folding(Fixture &f){
     auto wrong=planning_node<c::BRound>(bound->child(),bound->scale(),true,bound->function());check(!wrong->binding_matches_input(),"Round definition cannot be installed on BRound");
     auto wrong_ansi=planning_node<c::Round>(bound->child(),bound->scale(),false,bound->function());check(!wrong_ansi->binding_matches_input(),"round definition cannot cross ANSI identity");
     auto variable=attr("v",true,d::LogicalType::DOUBLE);Plan leaf=planning_node<c::LocalRelation>(Attrs{variable});
-    auto scale=cspark::bind_native_binary_arithmetic(f.connection,planning_node<c::Add>(number(1),number(1)));auto expression=round(f,Kind::Round,variable,scale);
+    auto scale=lemo::bind_native_binary_arithmetic(f.connection,planning_node<c::Add>(number(1),number(1)));auto expression=round(f,Kind::Round,variable,scale);
     auto fold=make_folding(f);auto original=project(expression,leaf);auto optimized=fold->apply(original);
     auto after=planning_cast<const c::RoundBase>(value(optimized));check(after&&after->binding_matches_input()&&planning_cast<const c::Literal>(after->scale()),"ConstantFolding keeps cached scale signature after literal replacement");
     check(execute_branch(f,original,leaf,Rows{{d::Value::DOUBLE(1.005)}})==execute_branch(f,optimized,leaf,Rows{{d::Value::DOUBLE(1.005)}}),"scale fold preserves full Task result");

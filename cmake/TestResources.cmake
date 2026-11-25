@@ -1,6 +1,6 @@
 # Preserve per-entry resource costs independently of boundary layers.
-if(COMMAND cspark_label_tests)
-cspark_label_tests(resource_1
+if(COMMAND lemo_label_tests)
+lemo_label_tests(resource_1
   native_materialization_failure
   catalyst_planning_deferred catalyst_managed_rules catalyst_planning_sql_conf planning_failure_record
   planning_collector planning_heap
@@ -392,6 +392,7 @@ cspark_label_tests(resource_1
   catalyst_alias_helper
   catalyst_unresolved_alias
   catalyst_literal
+  lemo_identity
   statistics_contract
   native_region_compile_audit
   scheduler_offers
@@ -410,13 +411,16 @@ cspark_label_tests(resource_1
   result_stream stage_statistics task_protocol transport_artifact_churn transport_artifact_cross_process
   transport_endpoint_reuse transport_rpc transport_lifecycle_burst worker_execution worker_node
 )
-cspark_label_tests(resource_2
+lemo_label_tests(resource_2
   native_rdd_execution
   spark_native_rdd
   pg_iceberg_master_scan
   pg_hdfs_iceberg_master_scan_real
   pg_iceberg_tpcds_partition
   pg_hdfs_iceberg_partition_overwrite_real
+  pg_hdfs_iceberg_partition_overwrite_types_real
+  pg_iceberg_partition_overwrite_types
+  pg_iceberg_rewrite_partition_types
   pg_hdfs_iceberg_rewrite_files_real
   pg_hdfs_iceberg_rewrite_partition_files_real
   pg_hdfs_iceberg_auto_rewrite_real
@@ -463,7 +467,7 @@ cspark_label_tests(resource_2
   pg_window_prefix pg_window_values s3_write scheduler_retry scheduler_scale
   shuffle_materialization typed_execution shared_shuffle worker_resources
 )
-cspark_label_tests(resource_4
+lemo_label_tests(resource_4
   native_gather_rdd_execution native_hash_rdd_execution native_aggregate_rdd_execution native_sort_aggregate_rdd_execution native_aqe_rdd_execution native_local_table_rdd_execution native_range_rdd_execution native_collect_limit_rdd_execution native_take_ordered_rdd_execution native_union_rdd_execution native_window_rdd_execution native_coalesced_rdd_execution native_limit_rdd_execution native_shuffled_join_rdd_execution native_single_sort_rdd_execution native_local_sort_rdd_execution
   pg_iceberg_tpcds_nightly_partition
   topn_offset_cost
@@ -474,6 +478,6 @@ endif()
 # the resource lock below without classifying their private registrations.
 foreach(name IN ITEMS external_catalog)
   if(TEST ${name})
-    set_property(TEST ${name} APPEND PROPERTY RESOURCE_LOCK cspark_hudi_oracle)
+    set_property(TEST ${name} APPEND PROPERTY RESOURCE_LOCK lemo_hudi_oracle)
   endif()
 endforeach()

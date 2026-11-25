@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/rules/rule_id.hpp"
-#include "cspark/catalyst/rules/rule_id_error.hpp"
+#include "lemo/catalyst/rules/rule_id.hpp"
+#include "lemo/catalyst/rules/rule_id_error.hpp"
 #include <array>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 constexpr const char *names[] = {
     "org.apache.spark.sql.catalyst.analysis.Analyzer$AddMetadataColumns",
@@ -186,4 +186,4 @@ RuleId RuleIdCollection::get_rule_id(const std::string &name) const {
     for (size_t index = 0; index < size(); ++index) if (name == names[index]) return RuleId(static_cast<int>(index));
     throw RuleIdNotFoundError(name);
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

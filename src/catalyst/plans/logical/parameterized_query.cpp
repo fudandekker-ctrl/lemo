@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/parameterized_query.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/parameterized_query.hpp"
+namespace lemo::catalyst {
 namespace {
 using Exprs = LogicalPlan::Expressions;
 void validate(const Exprs &args) { if (args.empty()) throw std::invalid_argument("parameter query arguments must be nonempty"); for (const auto &e : args) if (!e) throw std::invalid_argument("null parameter argument"); }
@@ -106,4 +106,4 @@ std::string PosParameterizedQuery::code_arguments() const { return child()->as_c
 LogicalPlan::JsonFields PosParameterizedQuery::json_fields() const { return {{"args",expr_json(args())}}; }
 bool PosParameterizedQuery::same_parameters(const LogicalPlan &p) const { return equal(args(), static_cast<const PosParameterizedQuery &>(p).args()); }
 size_t PosParameterizedQuery::parameter_hash() const { return hash(args()); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

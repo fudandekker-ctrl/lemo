@@ -15,7 +15,7 @@
 #include "utils/lsyscache.h"
 #include "utils/wait_event.h"
 PG_MODULE_MAGIC;
-PG_FUNCTION_INFO_V1(cspark_probe_stats);
+PG_FUNCTION_INFO_V1(lemo_probe_stats);
 void _PG_init(void);
 static planner_hook_type previous_planner;
 static int row_count=130, delay_ms=0, fail_at=-1;
@@ -59,7 +59,7 @@ static void rescan_probe(CustomScanState *state) {
     ereport(ERROR,(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),errmsg("probe cannot resubmit a Portal")));
 }
 static const CustomExecMethods execution={
-    .CustomName="CsparkLifecycleProbe",.BeginCustomScan=begin_probe,.ExecCustomScan=next_probe,
+    .CustomName="LemoLifecycleProbe",.BeginCustomScan=begin_probe,.ExecCustomScan=next_probe,
     .EndCustomScan=end_probe,.ReScanCustomScan=rescan_probe
 };
 static Node *create_state(CustomScan *plan) {
@@ -69,7 +69,7 @@ static Node *create_state(CustomScan *plan) {
     state->scan.methods=&execution;
     return (Node *)state;
 }
-static const CustomScanMethods methods={.CustomName="CsparkLifecycleProbe",.CreateCustomScanState=create_state};
+static const CustomScanMethods methods={.CustomName="LemoLifecycleProbe",.CreateCustomScanState=create_state};
 static PlannedStmt *plan_probe(Query *query,const char *text,int options,ParamListInfo params) {
     ListCell *cell;
     bool business=false;
@@ -79,8 +79,8 @@ static PlannedStmt *plan_probe(Query *query,const char *text,int options,ParamLi
     Var *value;
     foreach(cell,query->rtable) {
         RangeTblEntry *r=lfirst(cell);
-        if (r->rtekind==RTE_RELATION && !strcmp(get_rel_name(r->relid),"cspark_probe") &&
-            !strcmp(get_namespace_name(get_rel_namespace(r->relid)),"cspark_test")) business=true;
+        if (r->rtekind==RTE_RELATION && !strcmp(get_rel_name(r->relid),"lemo_probe") &&
+            !strcmp(get_namespace_name(get_rel_namespace(r->relid)),"lemo_test")) business=true;
     }
     if (!business) return previous_planner?previous_planner(query,text,options,params):standard_planner(query,text,options,params);
     if (query->commandType!=CMD_SELECT || list_length(query->rtable)!=1 || list_length(query->targetList)!=1 ||
@@ -102,13 +102,13 @@ static void transaction_event(XactEvent event,void *arg) {
     (void)arg;
     if (event==XACT_EVENT_ABORT) { active=0; ++aborts; }
 }
-Datum cspark_probe_stats(PG_FUNCTION_ARGS) {
+Datum lemo_probe_stats(PG_FUNCTION_ARGS) {
     PG_RETURN_TEXT_P(cstring_to_text(psprintf("%u %u %u %u",submissions,batches,active,aborts)));
 }
 void _PG_init(void) {
-    DefineCustomIntVariable("cspark_probe.rows","Fixture row count",NULL,&row_count,130,0,100000,PGC_USERSET,0,NULL,NULL,NULL);
-    DefineCustomIntVariable("cspark_probe.delay_ms","Fixture batch wait",NULL,&delay_ms,0,0,1000,PGC_USERSET,0,NULL,NULL,NULL);
-    DefineCustomIntVariable("cspark_probe.fail_at","Fixture failing row",NULL,&fail_at,-1,-1,100000,PGC_USERSET,0,NULL,NULL,NULL);
+    DefineCustomIntVariable("lemo_probe.rows","Fixture row count",NULL,&row_count,130,0,100000,PGC_USERSET,0,NULL,NULL,NULL);
+    DefineCustomIntVariable("lemo_probe.delay_ms","Fixture batch wait",NULL,&delay_ms,0,0,1000,PGC_USERSET,0,NULL,NULL,NULL);
+    DefineCustomIntVariable("lemo_probe.fail_at","Fixture failing row",NULL,&fail_at,-1,-1,100000,PGC_USERSET,0,NULL,NULL,NULL);
     RegisterCustomScanMethods(&methods);RegisterXactCallback(transaction_event,NULL);
     previous_planner=planner_hook;planner_hook=plan_probe;
 }

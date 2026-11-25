@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+namespace lemo::catalyst {
 ApplyFunctionExpression::Prepared ApplyFunctionExpression::prepare(PlanningOwnerAccess &access,
         execution::PlanningBorrow<const NativeScalarFunction> function, Children children) {
     auto origin = capture_origin();
@@ -57,4 +57,4 @@ Expression::Ptr ApplyFunctionExpression::copy_with_children(Children children) c
 bool ApplyFunctionExpression::same_parameters(const Expression &other) const {
     return this->function()->equals(*static_cast<const ApplyFunctionExpression &>(other).function());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

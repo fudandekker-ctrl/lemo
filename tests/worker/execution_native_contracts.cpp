@@ -1,8 +1,8 @@
 #include "execution_fixture.hpp"
 
-namespace cspark::test::worker_contracts {
+namespace lemo::test::worker_contracts {
 void native_execution_contract(const std::filesystem::path &directory) {
-    using namespace cspark;
+    using namespace lemo;
     namespace fs = std::filesystem;
     const auto instance=std::make_shared<DuckDBInstance>((directory / "spill").string(),ExecutorResources{});
     DuckDBExecutor executor(instance);

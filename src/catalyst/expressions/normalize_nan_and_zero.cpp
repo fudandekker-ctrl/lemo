@@ -1,8 +1,8 @@
 // C++ adaptation of Apache Spark 4.0.1, commit
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // optimizer/NormalizeFloatingNumbers.scala:189-235. Native computation only.
-#include "cspark/catalyst/expressions/normalize_nan_and_zero.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/normalize_nan_and_zero.hpp"
+namespace lemo::catalyst {
 execution::PlanningBorrow<const NormalizeNaNAndZero> NormalizeNaNAndZero::with_native_definition(Definition function) const {
     auto access = execution::CurrentAccess::get();
     auto result=CurrentOrigin::with_origin(origin(), [&] {
@@ -43,4 +43,4 @@ bool NormalizeNaNAndZero::same_parameters(const Expression &other) const {
     const auto &that=static_cast<const NormalizeNaNAndZero &>(other);
     return (!this->function() && !that.function()) || (this->function() && that.function() && this->function()->equals(*that.function()));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

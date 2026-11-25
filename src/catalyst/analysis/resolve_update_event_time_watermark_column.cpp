@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_update_event_time_watermark_column.hpp"
-#include "cspark/catalyst/plans/logical/event_time_watermark.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_update_event_time_watermark_column.hpp"
+#include "lemo/catalyst/plans/logical/event_time_watermark.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr ResolveUpdateEventTimeWatermarkColumn::apply(const Ptr &plan) const {
     if(!plan)throw std::invalid_argument("null ResolveUpdateEventTimeWatermarkColumn plan");
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &bits) {
@@ -34,4 +34,4 @@ LogicalPlan::Ptr ResolveUpdateEventTimeWatermarkColumn::apply(const Ptr &plan) c
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<UpdateEventTimeWatermarkColumn>::make(access, update->event_time(),delays.front(),update->child()); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/metadata.hpp"
+#include "lemo/catalyst/expressions/metadata.hpp"
 #include <functional>
 #include <type_traits>
 #include <cmath>
 #include <cstring>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 size_t combine(size_t a, size_t b) { return a ^ (b + (a << 6) + (a >> 2)); }
 template<class T> size_t value_hash(const T &value) { return std::hash<T>{}(value); }
@@ -75,4 +75,4 @@ Metadata Metadata::without(const std::vector<std::string> &keys) const {
     for (const auto &key : keys) changed |= copy.erase(key) != 0;
     return changed ? Metadata(std::move(copy)) : *this;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

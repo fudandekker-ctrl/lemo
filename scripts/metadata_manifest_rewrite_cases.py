@@ -18,9 +18,9 @@ def exercise(binary, metadata, root, schema, source, fixture, env, start, run):
     store = root / 'manifest-rewrite-store'
     table = '"local" "default" "orders"'
     payload = 'CSPARK_REWRITE_MANIFESTS'
-    disabled = dict(env, CSPARK_METADATA_MANIFEST_REWRITE_MIN_COUNT='0')
-    enabled = dict(env, CSPARK_METADATA_MANIFEST_REWRITE_MIN_COUNT='5')
-    recovery = dict(env, CSPARK_METADATA_MANIFEST_REWRITE_MIN_COUNT='2')
+    disabled = dict(env, LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT='0')
+    enabled = dict(env, LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT='5')
+    recovery = dict(env, LEMO_METADATA_MANIFEST_REWRITE_MIN_COUNT='2')
     service, endpoint = start([metadata, '127.0.0.1:0', store], 'metadata', disabled)
 
     def rpc(action, args):

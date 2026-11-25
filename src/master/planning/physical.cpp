@@ -1,10 +1,10 @@
-#include "cspark/plan/physical_plan.hpp"
-#include "cspark/common/startup_trace.hpp"
+#include "lemo/plan/physical_plan.hpp"
+#include "lemo/common/startup_trace.hpp"
 #include <algorithm>
 #include <limits>
 #include <set>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 void require(bool value, const std::string &message) {
     if (!value) throw InvalidPhysicalPlan(message);
@@ -318,4 +318,4 @@ PreparedPhysicalPlan prepare_physical_plan(DraftPhysicalPlan draft, const Physic
     prepared.properties_ = std::move(properties); prepared.evidence_ = std::move(evidence);
     return prepared;
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

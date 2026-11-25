@@ -12,7 +12,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
     multi_count = 'SELECT count(*) AS n' + two_partition_values('amount')
     single_count = 'SELECT count(*) AS n FROM business.native_values'
     count_bound = root / 'complete-count.bound'
-    count_bound.write_text(query('SELECT cspark_compile(' + literal(multi_count) + ')')[0][0])
+    count_bound.write_text(query('SELECT lemo_compile(' + literal(multi_count) + ')')[0][0])
     count_options = ['--native-query', count_bound, '--partitions', '2']
     no_state = ['--state-aggregates', 'off']
     explain_native(count_options + no_state,
@@ -20,7 +20,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
     for name, body, policy in [('count-states', multi_count, []),
                                ('count-single-source', single_count, no_state),
                                ('count-empty-source', 'SELECT count(*) AS n FROM business.native_empty', no_state)]:
-        count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
         options = count_options + policy
         explain_native(options)
         output = execute_native(root / name, options)
@@ -31,7 +31,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
 
     join_count = ('SELECT count(*) AS n FROM business.native_values a '
                   'JOIN business.native_values b ON a.user_id=b.user_id')
-    count_bound.write_text(query('SELECT cspark_compile(' + literal(join_count) + ')')[0][0])
+    count_bound.write_text(query('SELECT lemo_compile(' + literal(join_count) + ')')[0][0])
     join_options = ['--native-query', count_bound, '--join-strategy', 'shuffle', '--aqe', 'off']
     explain_native(join_options + ['--partitions', '2'] + no_state,
                    expected_error='complete global aggregate would gather input rows into one task')
@@ -52,7 +52,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
     final_cast = 'SELECT CAST(total AS BIGINT) FROM ('
     for skip in (1, 0):
         body = final_cast + wide_input + f' LIMIT 100 OFFSET {skip}) AS totals'
-        count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
         options = count_options + no_state
         explain_native(options)
         if skip:
@@ -80,14 +80,14 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
     multi_source = two_partition_values('amount')
     single_source = ' FROM (SELECT amount AS v FROM business.native_values) AS values_by_partition'
     body = count_grouping_sets(multi_source, 1025)
-    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
     for policy in ([], no_state):
         explain_native(count_options + policy,
                        expected_error='closed global aggregate would gather input rows into one task')
     # The residual 1025-set control exercises Single admission. The wide
     # SUM checks above cover execution of a single-partition closed aggregate.
     body = count_grouping_sets(single_source, 1025)
-    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
     (root / 'closed-grouping-single-plan.txt').write_text(explain_native(count_options))
 
     # FULL JOIN keeps the default Auto policy on Hash Join, even for this
@@ -96,7 +96,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
                    ' ON a.user_id=b.user_id')
     join_value = 'COALESCE(a.amount, b.amount)'
     body = count_grouping_sets(join_source, 1025, join_value)
-    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
     explain_native(count_options,
                    expected_error='closed global aggregate would gather input rows into one task')
     (root / 'closed-grouping-join-single-plan.txt').write_text(
@@ -110,28 +110,28 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
     broadcast_build = ' LEFT JOIN business.native_values b ON a.user_id=b.user_id'
     broadcast_source = multi_probe + broadcast_build
     body = count_grouping_sets(broadcast_source, 1025, join_value)
-    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
     explain_native(count_options,
                    expected_error='closed global aggregate would gather input rows into one task')
     body = count_grouping_sets(single_probe + broadcast_build, 1025, join_value)
-    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
     (root / 'closed-grouping-broadcast-single-plan.txt').write_text(explain_native(count_options))
 
     non_equi_build = ' LEFT JOIN business.native_values b ON a.user_id < b.user_id'
     non_equi_source = multi_probe + non_equi_build
     body = count_grouping_sets(non_equi_source, 1025, join_value)
-    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
     explain_native(count_options,
                    expected_error='closed global aggregate would gather input rows into one task')
     body = count_grouping_sets(single_probe + non_equi_build, 1025, join_value)
-    count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+    count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
     (root / 'closed-grouping-non-equi-single-plan.txt').write_text(explain_native(count_options))
 
     for name, body in [('expanded-grouping-states', count_grouping_sets(multi_source, 2)),
                        ('expanded-grouping-join-states', count_grouping_sets(join_source, 2, join_value)),
                        ('expanded-grouping-broadcast-states', count_grouping_sets(broadcast_source, 2, join_value)),
                        ('expanded-grouping-non-equi-states', count_grouping_sets(non_equi_source, 2, join_value))]:
-        count_bound.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        count_bound.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
         (root / (name + '-plan.txt')).write_text(explain_native(count_options))
         output = execute_native(root / name, count_options)
         result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
@@ -167,7 +167,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         if line.startswith(('stage ', 'task_count ', 'input_summary ', 'exchange ')):
             print(line)
     bound = root / 'mixed-global-sum.bound'
-    bound.write_text(query('SELECT cspark_compile(' + literal(mixed_body) + ')')[0][0])
+    bound.write_text(query('SELECT lemo_compile(' + literal(mixed_body) + ')')[0][0])
     explain_native(['--native-query', bound, '--partitions', '5', '--state-aggregates', 'off'],
                    expected_error='closed evaluation would execute GROUP BY in a single task')
     native_advanced_check(mixed + two_partition_values('amount') + ' WHERE false')
@@ -213,7 +213,7 @@ def run_aggregates(*, assert_composition, client, db, distributed_explain, execu
         ('SELECT user_id,count(DISTINCT amount) AS n'+native_advanced_from+' GROUP BY user_id ORDER BY n DESC,user_id NULLS LAST LIMIT 3',True)]
     for native_advanced_body,native_advanced_sensitive in native_advanced_cases:
         native_advanced_check(native_advanced_body)
-        native_advanced_wire=query('SELECT cspark_compile('+literal(native_advanced_body)+')')[0][0]
+        native_advanced_wire=query('SELECT lemo_compile('+literal(native_advanced_body)+')')[0][0]
         assert_composition(native_advanced_wire)
         distributed_explain(native_advanced_body)
         # A complete deduplication/filtered relational rewrite may feed

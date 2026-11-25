@@ -1,33 +1,33 @@
 #include <cstdlib>
 #include <unistd.h>
-#include "cspark/rdd/native_spark_context.hpp"
-#include "cspark/cli/native_read_planning.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
+#include "lemo/cli/native_read_planning.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/execution/query_execution.hpp"
-#include "cspark/cli/native_rdd_execution.hpp"
-#include "cspark/master/execution_regions.hpp"
-#include "cspark/worker/task_execution.hpp"
-#include "cspark/plan/source_inputs.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/execution/sql_execution_rdd.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/spark_optimizer.hpp"
-#include "cspark/execution/experimental_methods.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/native_planning/catalyst_analyzer_settings.hpp"
-#include "cspark/native_planning/catalyst_optimizer_settings.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/function_resolution.hpp"
-#include "cspark/catalyst/analysis/function_registry.hpp"
-#include "cspark/catalyst/catalog/catalog_manager.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/bound_attribute.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/table/parquet.hpp"
-#include "cspark/storage/storage.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/execution/query_execution.hpp"
+#include "lemo/cli/native_rdd_execution.hpp"
+#include "lemo/master/execution_regions.hpp"
+#include "lemo/worker/task_execution.hpp"
+#include "lemo/plan/source_inputs.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/spark_optimizer.hpp"
+#include "lemo/execution/experimental_methods.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/native_planning/catalyst_analyzer_settings.hpp"
+#include "lemo/native_planning/catalyst_optimizer_settings.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/function_resolution.hpp"
+#include "lemo/catalyst/analysis/function_registry.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/bound_attribute.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/table/parquet.hpp"
+#include "lemo/storage/storage.hpp"
+#include "lemo/executor/executor.hpp"
 #include <duckdb/common/identifier.hpp>
 #include <algorithm>
 #include <atomic>
@@ -35,7 +35,7 @@
 #include <mutex>
 #include <type_traits>
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c = catalyst;
 namespace e = execution;
 namespace d = duckdb;
@@ -153,12 +153,12 @@ private:
     std::weak_ptr<Services> owner_;
 };
 } // namespace
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<::Services>> {
     static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value) { validate(value); return value; }
     static void validate(const std::shared_ptr<::Services> &value) { ::Services::validate(value); }
 };
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst
 namespace {
 class Hints final : public c::HintErrorHandler {
     friend struct c::NodeFactory<Hints>;

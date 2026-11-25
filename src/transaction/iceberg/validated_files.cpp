@@ -1,6 +1,7 @@
+#include "lemo/common/environment.hpp"
 #include "validated_files.hpp"
 #include "../../common/durable_metadata.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include <iceberg/arrow/arrow_io_internal.h>
 #include <iceberg/inheritable_metadata.h>
 #include <iceberg/manifest/manifest_reader.h>
@@ -11,7 +12,7 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
-namespace cspark::metadata {
+namespace lemo::metadata {
 namespace fs = std::filesystem;
 namespace ice = iceberg;
 namespace {
@@ -27,7 +28,7 @@ void take(ice::Status result) {
 }
 }
 bool ValidatedFiles::enabled() const {
-    const auto flag=std::getenv("CSPARK_METADATA_VALIDATION_REUSE");
+    const auto flag=lemo::get_environment("LEMO_METADATA_VALIDATION_REUSE_ENABLED");
     return warehouse_->remote() && (!flag || std::string_view(flag)!="0");
 }
 std::string ValidatedFiles::key(const MetadataWrite &write,const std::vector<MetadataFile> &files) const {
@@ -45,7 +46,7 @@ std::optional<ValidatedFileSet> ValidatedFiles::load(const MetadataWrite &write,
             "invalid validation record");
     std::ifstream in(record);std::string tag,request,name,sha;int version=0;uint64_t bytes=0,count=0;
     require(bool(in>>tag>>version>>std::quoted(request)>>std::quoted(name)>>bytes>>std::quoted(sha)>>count) &&
-        tag=="CSPARK_VALIDATED_FILES" && version==1 && request==digest && count==selected.size() && bytes>0,
+        tag=="LEMO_VALIDATED_FILES" && version==1 && request==digest && count==selected.size() && bytes>0,
         "validation record does not match operation/selection");
     require(fs::path(name).filename()==name && name.rfind(digest+"-",0)==0 && fs::path(name).extension()==".avro",
             "validation manifest outside private namespace");
@@ -132,7 +133,7 @@ void ValidatedFiles::save(const MetadataWrite &write,const std::vector<MetadataF
     publish_local_file(temporary,manifest);fs::remove(temporary);
     const auto receipt=fingerprint_local_file(manifest);
     std::ostringstream out;
-    out<<"CSPARK_VALIDATED_FILES 1 "<<std::quoted(digest)<<' '<<std::quoted(name)<<' '<<receipt.bytes<<' '
+    out<<"LEMO_VALIDATED_FILES 1 "<<std::quoted(digest)<<' '<<std::quoted(name)<<' '<<receipt.bytes<<' '
        <<std::quoted(receipt.sha256)<<' '<<selected.size()<<'\n';
     for(size_t i=0;i<selected.size();++i)out<<std::quoted(selected[i].path)<<' '<<std::quoted(validated.identities[i])<<'\n';
     // Artifact and identity binding are durable before the original ready transition.

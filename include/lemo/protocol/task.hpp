@@ -1,0 +1,177 @@
+#pragma once
+
+#include "lemo/common/schema.hpp"
+#include "lemo/protocol/native_fragment.hpp"
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+#include <optional>
+#include <memory>
+#include <utility>
+
+namespace lemo {
+
+inline constexpr uint32_t current_task_protocol = 82;
+
+struct TaskIdentity {
+    std::string query_id;
+    uint32_t stage_id = 0;
+    uint32_t task_id = 0;
+    uint32_t attempt_id = 0;
+};
+
+bool operator==(const TaskIdentity &left, const TaskIdentity &right);
+std::string task_name(const TaskIdentity &identity);
+
+
+struct ParquetReadRange {
+    uint64_t begin = 0, end = 0; // Half-open file row numbers; row-group aligned.
+};
+inline bool operator==(const ParquetReadRange &a, const ParquetReadRange &b) {
+    return a.begin == b.begin && a.end == b.end;
+}
+struct TaskInput {
+    std::filesystem::path path;
+    uint64_t bytes = 0;
+    std::string uri = {}; // Exact immutable S3/HDFS/shared-local file; path empty and bytes zero.
+    bool empty = false;
+    std::optional<ParquetReadRange> range = {};
+    Schema parquet_read_schema = {}; // Empty retains strict physical matching.
+};
+struct TaskInputPort {
+    uint32_t port = 0;
+    std::vector<uint32_t> inputs;
+};
+enum class OutputLayout { Single, Hash, Range };
+inline bool partitioned_output(OutputLayout layout) { return layout==OutputLayout::Hash || layout==OutputLayout::Range; }
+struct TaskOutputPort {
+    uint32_t port = 0;
+    OutputLayout layout = OutputLayout::Single;
+    uint32_t buckets = 1;
+    uint32_t partition = 0;
+    std::vector<uint32_t> key_fields = {};
+    TaskOutputPort() = default;
+    TaskOutputPort(uint32_t port, OutputLayout layout, uint32_t buckets, uint32_t partition, uint32_t key,
+        std::vector<uint32_t> keys = {}) : port(port), layout(layout), buckets(buckets), partition(partition),
+        key_fields(keys.empty() && key ? std::vector<uint32_t>{key} : std::move(keys)) {}
+    uint32_t single_key() const { return key_fields.size()==1 ? key_fields.front() : 0; }
+    const std::vector<uint32_t> &hash_fields() const { return key_fields; }
+};
+
+// Output intent is independent of computation. Absence means ordinary data,
+// used by an Exchange or by the plan's explicitly selected query result port.
+struct TableOutput {
+    uint32_t port = 0;
+    Schema schema;
+    std::string destination; // Managed operation directory; empty only for legacy output.
+    uint32_t identity_partition_source = 0;
+    std::string upload_registry;
+    bool count_matched_rows = false;
+};
+// Immutable Stage computation version. Only the checked factory can create a
+// base; Task-local inputs, output layout and Attempt identity remain separate.
+class TaskComputationBase {
+public:
+    const NativeTaskFragment &fragment() const { return fragment_; }
+    const std::string &encoded_fragment() const { return encoded_fragment_; }
+    uint32_t required_protocol() const { return required_protocol_; }
+    const std::shared_ptr<const NativeTaskRegion> &region() const { return region_; }
+    const std::vector<std::shared_ptr<const TaskComputationBase>> &children() const { return children_; }
+private:
+    TaskComputationBase(const TaskComputationBase &) = delete;
+    TaskComputationBase &operator=(const TaskComputationBase &) = delete;
+    TaskComputationBase(NativeTaskFragment fragment, std::string encoded, uint32_t protocol, std::shared_ptr<const NativeTaskRegion> region,
+        std::vector<std::shared_ptr<const TaskComputationBase>> children = {})
+        : fragment_(std::move(fragment)), encoded_fragment_(std::move(encoded)), required_protocol_(protocol), region_(std::move(region)), children_(std::move(children)) {}
+    NativeTaskFragment fragment_;
+    std::string encoded_fragment_;
+    uint32_t required_protocol_;
+    std::shared_ptr<const NativeTaskRegion> region_;
+    std::vector<std::shared_ptr<const TaskComputationBase>> children_;
+    friend std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &);
+    friend std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion,
+        std::vector<NativeTaskSource>, std::vector<std::shared_ptr<const TaskComputationBase>>);
+};
+std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &fragment);
+std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion,
+    std::vector<NativeTaskSource>, std::vector<std::shared_ptr<const TaskComputationBase>> = {});
+struct TaskSpec {
+    TaskIdentity identity;
+    std::vector<TaskInput> inputs;
+    std::filesystem::path output_directory;
+    std::vector<TaskInputPort> input_ports = {};
+    std::vector<TaskOutputPort> output_ports = {};
+    std::optional<TableOutput> table_output = {};
+    std::optional<NativeTaskFragment> native_fragment = {};
+    std::shared_ptr<const TaskComputationBase> computation_base = {};
+    bool sparse_shuffle = false; // Task57: explicit empty Shuffle blocks and mixed empty inputs.
+    std::optional<uint32_t> result_port = {}; // Explicit query-result intent; never inferred from layout.
+};
+// Exactly one of a standalone fragment and an immutable base may be present.
+const NativeTaskFragment *task_native_fragment(const TaskSpec &spec);
+TaskSpec make_task_spec_snapshot(const TaskSpec &spec);
+
+enum class ShuffleFormat { Parquet, DuckDB };
+
+struct OutputFile {
+    uint32_t partition = 0;
+    std::filesystem::path path;
+    uint64_t rows = 0;
+    uint64_t bytes = 0;
+    uint32_t port = 0;
+    std::string uri, sha256; // Closed immutable table candidate; never a filesystem::path URI.
+    // A packed Shuffle payload contains complete Parquet files in this order.
+    // Empty retains the ordinary single-file representation.
+    std::vector<uint64_t> parquet_parts;
+    ShuffleFormat format = ShuffleFormat::Parquet;
+    std::optional<uint64_t> matched_rows;
+};
+
+void validate_parquet_parts(const std::vector<uint64_t> &parts, uint64_t bytes);
+
+struct ResultManifest {
+    TaskIdentity identity;
+    std::vector<OutputFile> outputs;
+    bool table_output = false;
+};
+inline bool is_table_output(const TaskSpec &task) {
+    return task.table_output.has_value();
+}
+inline bool is_table_output(const ResultManifest &result) {
+    return result.table_output;
+}
+// Layout validation is shared by local acceptance, network mirroring and recovery.
+void validate_result_layout(const TaskSpec &spec, const ResultManifest &manifest);
+std::string table_candidate_uri(const TableOutput &, const TaskIdentity &, uint32_t file_index = 0);
+std::string output_suffix(uint32_t port, uint32_t partition);
+std::string output_file_name(uint32_t port, uint32_t partition);
+
+// Versioned, named-field text protocol. Strings use std::quoted; readers reject
+// unsupported versions, missing fields and trailing data. This is a trusted local protocol.
+uint32_t required_task_protocol(const TaskSpec &spec);
+// Native Tasks require the advertised protocol to cover their fragment features.
+bool task_protocol_compatible(const TaskSpec &spec, uint32_t advertised_protocol);
+std::string encode_task_spec(const TaskSpec &spec);
+TaskSpec decode_task_spec(const std::string &text);
+std::string encode_result_manifest(const ResultManifest &manifest);
+ResultManifest decode_result_manifest(const std::string &text);
+
+void write_task_spec(const std::filesystem::path &path, const TaskSpec &spec);
+void validate_task_spec(const TaskSpec &spec);
+// A bounded, call-local validator. Only an exactly matching owned fragment can
+// reuse a prior successful check; every Task binding/layout is always checked.
+class TaskSpecValidator {
+public:
+    void validate(const TaskSpec &spec);
+private:
+    std::optional<NativeTaskFragment> fragment_;
+};
+void write_result_manifest(const std::filesystem::path &path, const ResultManifest &manifest);
+ResultManifest read_result_manifest(const std::filesystem::path &path);
+
+// Match the exact dispatched attempt and require complete, uniquely partitioned files.
+bool empty_shuffle_output(const TaskSpec &spec,const OutputFile &output);
+ResultManifest accept_result(const TaskSpec &spec);
+
+} // namespace lemo

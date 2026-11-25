@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/detail/distinct_key_helpers.hpp"
+#include "lemo/catalyst/plans/logical/detail/distinct_key_helpers.hpp"
 #include <atomic>
 #include <iostream>
 #include <mutex>
 #include <thread>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 class KeyPlan final : public execution::PlanningHeapObject, public LogicalPlanDistinctKeys<KeyPlan> {
     using Local=std::vector<ExpressionSet>;using Stored=typename FieldCodec<Local>::Stored;
     struct GCArgs{std::tuple<Stored,int,bool>fields;};friend struct NodeFactory<KeyPlan>;
@@ -43,8 +43,8 @@ public:
 };
 }
 namespace {
-using namespace cspark::catalyst;
-using namespace cspark::catalyst::detail;
+using namespace lemo::catalyst;
+using namespace lemo::catalyst::detail;
 using Expr = Expression::Ptr;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class T,class... Args>auto make(Args &&...args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
@@ -133,8 +133,8 @@ void lazy_configuration_and_retry() {
     check(failing->distinct_keys(disabled).empty() && failing->calls() == 1, "failed lazy initialization retries with current config");
 
 }
-void concurrent_owner_readers(cspark::execution::PlanningHeapHost &host){
-    cspark::execution::PlanningRoot<const AttributeReference> attribute;
+void concurrent_owner_readers(lemo::execution::PlanningHeapHost &host){
+    lemo::execution::PlanningRoot<const AttributeReference> attribute;
     auto root=host.export_root([&](PlanningOwnerAccess &access){
         auto a=make<AttributeReference>("concurrent",duckdb::LogicalType::INTEGER);attribute=access.export_root(a);
         return make<KeyPlan>(DistinctKeys{ExpressionSet({a})});
@@ -155,6 +155,6 @@ void concurrent_owner_readers(cspark::execution::PlanningHeapHost &host){
 
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){minimal_key_sets(); projection_and_aliases(); lazy_configuration_and_retry();});concurrent_owner_readers(host); std::cout << "Distinct-key foundation contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){minimal_key_sets(); projection_and_aliases(); lazy_configuration_and_retry();});concurrent_owner_readers(host); std::cout << "Distinct-key foundation contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

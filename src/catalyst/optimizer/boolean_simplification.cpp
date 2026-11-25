@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+namespace lemo::catalyst {
 namespace {
 using Expr = Expression::Ptr;
 std::optional<bool> boolean_literal(const Expr &e) {
@@ -133,4 +133,4 @@ LogicalPlan::Ptr BooleanSimplification::apply(const Ptr &plan) const {
         return node->transform_expressions_up_with_pruning(relevant, rule_id(), [&](const Expr &expression) { return simplify(expression); });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,10 +1,10 @@
-#include "cspark/native_planning/aggregate_state_binding.hpp"
-#include "cspark/native_planning/state.hpp"
+#include "lemo/native_planning/aggregate_state_binding.hpp"
+#include "lemo/native_planning/state.hpp"
 #include <duckdb/main/database.hpp>
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include <stdexcept>
 #include <utility>
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d=duckdb;namespace c=catalyst;
 bool same_native_facts(const NativeAggregateProperties &a,const NativeAggregateProperties &b) {
@@ -66,4 +66,4 @@ void NativeAggregateStateBinding::revalidate(d::Connection &connection,const c::
     const auto actual=qualify_native_aggregate_state(connection,function);
     if(!equals(*actual))throw std::invalid_argument("Native aggregate state binding differs from its actual definition");
 }
-} // namespace cspark
+} // namespace lemo

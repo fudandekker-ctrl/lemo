@@ -1,12 +1,12 @@
 #pragma once
 
-#include "cspark/protocol/task.hpp"
+#include "lemo/protocol/task.hpp"
 #include <filesystem>
 
 #include <optional>
 #include <vector>
 
-namespace cspark::test {
+namespace lemo::test {
 
 // Reported task errors (SQL, input, protocol, etc.) are terminal. Signals and
 // unexpected process exits are handled separately by this test harness.
@@ -43,4 +43,4 @@ private:
     std::vector<TaskReport> reports_;
 };
 
-} // namespace cspark::test
+} // namespace lemo::test

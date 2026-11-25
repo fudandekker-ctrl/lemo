@@ -1,6 +1,6 @@
 #pragma once
-#include "cspark/protocol/remote_task.hpp"
-#include "cspark/rdd/task_context.hpp"
+#include "lemo/protocol/remote_task.hpp"
+#include "lemo/rdd/task_context.hpp"
 #include <condition_variable>
 #include <filesystem>
 #include <utility>
@@ -9,7 +9,7 @@
 #include <chrono>
 #include <stdexcept>
 
-namespace cspark::test::native_job_cancel {
+namespace lemo::test::native_job_cancel {
 // Test-host boundary only: suspend after a real final output batch was appended,
 // outside the Worker state mutex. Production libraries contain no gate.
 class BatchGate : public std::enable_shared_from_this<BatchGate> {

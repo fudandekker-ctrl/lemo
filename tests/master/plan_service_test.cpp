@@ -1,22 +1,23 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "../log_gate_fixture.hpp"
 #include "../remote_result_fixture.hpp"
 #include "../schema_fixture.hpp"
 #include "../rpc_fixture.hpp"
-#include "cspark/worker/client.hpp"
-#include "cspark/master/query_service.hpp"
-#include "cspark/cli/sql_execution.hpp"
-#include "cspark/cli/query_planning.hpp"
-#include "cspark/master/planning.hpp"
+#include "lemo/worker/client.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/query_planning.hpp"
+#include "lemo/master/planning.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/master/adaptive_plan_state.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/registration.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/transport/client.hpp"
-#include "cspark/protocol/result_batch.hpp"
-#include "cspark/protocol/query_status.hpp"
-#include "cspark/protocol/read_context.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/registration.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/protocol/result_batch.hpp"
+#include "lemo/protocol/query_status.hpp"
+#include "lemo/protocol/read_context.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <atomic>
 #include <grpcpp/grpcpp.h>
 #include <chrono>
@@ -28,8 +29,8 @@
 #include <sstream>
 #include <thread>
 #include <unistd.h>
-using namespace cspark;
-using cspark::test::read_remote_result;
+using namespace lemo;
+using lemo::test::read_remote_result;
 namespace fs=std::filesystem;
 namespace {
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -426,11 +427,11 @@ int main() {
     struct TraceCapture {
         std::ostringstream text;
         std::streambuf *previous=std::cerr.rdbuf(text.rdbuf());
-        TraceCapture() { setenv("CSPARK_QUERY_TRACE","1",1); }
+        TraceCapture() { setenv("LEMO_QUERY_TRACE_ENABLED","1",1); }
         void finish() { if(previous) {drain_logging();std::cerr.rdbuf(previous);previous=nullptr;} }
-        ~TraceCapture() { finish();unsetenv("CSPARK_QUERY_TRACE"); }
+        ~TraceCapture() { finish();unsetenv("LEMO_QUERY_TRACE_ENABLED"); }
     } trace;
-    const auto root=fs::temp_directory_path()/("cspark-plan-service-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-plan-service-"+std::to_string(getpid()));
     try {
         fs::create_directories(root);
         test::ScopedRemoteDiagnostics diagnostics(root/"remote-diagnostics");DuckDBExecutor db((root/"fixture").string());const auto source=root/"source.parquet";
@@ -471,7 +472,7 @@ int main() {
 
         const auto wire=encode_native_query(plan);std::atomic<unsigned> resolutions{0};
         ClusterQueryService service({"127.0.0.1",0},"127.0.0.1",root/"master",{},5000,
-            [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal,const cspark::PlanningCheck &) {
+            [&](const NativeQuery &bound,uint32_t partitions,const std::string &principal,const lemo::PlanningCheck &) {
                 ++resolutions;
                 if(principal=="unsupported")throw std::invalid_argument("fixture unsupported planning expression");
                 if(principal=="reject")throw std::runtime_error("fixture planning failure \"quoted\"\nsecond line");
@@ -491,8 +492,8 @@ int main() {
         auto call=[&](const std::string &request) { return client.service(cluster_request(request)); };
         const auto dispatch_diagnostics=call("diagnostics");
         check(dispatch_diagnostics.find("CSPARK_DISPATCH 1")!=std::string::npos &&
-            dispatch_diagnostics.find("CSPARK_SCHEDULING 1")!=std::string::npos &&
-            dispatch_diagnostics.find("CSPARK_QUERIES 1")!=std::string::npos,
+            dispatch_diagnostics.find("LEMO_SCHEDULING 1")!=std::string::npos &&
+            dispatch_diagnostics.find("LEMO_QUERIES 1")!=std::string::npos,
             "diagnostic RPC omitted pipeline state or replaced an existing section");
         const auto context=decode_read_context(call("read_context 1 \"reader\" 1 \"orders\""));
         const auto binding=decode_source_binding(context.at(0));
@@ -502,10 +503,10 @@ int main() {
         rejects([&]{decode_read_context(encode_read_context(context)+" trailing");});
         // A client from the old submission protocol must fail before admission.
         ClusterClient typed(service.endpoint(),1000);
-        cspark::wire::SubmitPlanRequest obsolete;
+        lemo::wire::SubmitPlanRequest obsolete;
         obsolete.set_partitions(3);obsolete.set_principal("reader");
         *obsolete.mutable_plan()=protobuf::to_wire(plan);
-        rejects([&]{typed.call<cspark::wire::QuerySubmission>(obsolete,&cspark::wire::Cluster::Stub::SubmitPlan);});
+        rejects([&]{typed.call<lemo::wire::QuerySubmission>(obsolete,&lemo::wire::Cluster::Stub::SubmitPlan);});
         for(unsigned i=0;i<32;++i)rejects([&]{typed.cancel_query("unknown-"+std::to_string(i));});
         check(resolutions==0,"invalid control requests admitted a query");
         const auto request="submit_plan 1 \"query\" 3 \"reader\" "+quote(wire);
@@ -518,7 +519,7 @@ int main() {
         do {
             std::istringstream status(call("status \"query\""));std::string magic,version;
             status>>magic>>version>>state>>std::quoted(detail)>>std::quoted(key)>>bytes>>std::quoted(sha);
-            check(magic=="CSPARK_QUERY" && version=="1","invalid status");
+            check(magic=="LEMO_QUERY" && version=="1","invalid status");
             check(state!="failed" && state!="cancelled",detail.c_str());
             if(state=="succeeded")break;
             check(std::chrono::steady_clock::now()<deadline,"plan service deadline");
@@ -579,7 +580,7 @@ int main() {
         check(!session.empty(),"missing Coordinator session namespace");
         const auto remote_refs_for=[&](const std::string &id) {
             std::ifstream marker(test::remote_result_directory(client.query_id(id))/"result-remote.txt");std::string magic,query;unsigned version=0;
-            check(bool(marker>>magic>>version>>std::quoted(query)) && magic=="CSPARK_REMOTE_RESULT" && version==1,"remote result marker header");
+            check(bool(marker>>magic>>version>>std::quoted(query)) && magic=="LEMO_REMOTE_RESULT" && version==1,"remote result marker header");
             return read_remote_result(test::remote_result_directory(client.query_id(id)),query);
         };
         check(remote_refs_for("partitioned").size()==2,"partitioned fixture did not retain both remote outputs");
@@ -750,7 +751,7 @@ int main() {
         fs::path expired_record;
         {
             ClusterQueryService expiring({"127.0.0.1",0},"127.0.0.1",root/"expiring-master",{},5000,
-                [](const NativeQuery &,uint32_t,const std::string &,const cspark::PlanningCheck &)->ExecutionPlan {throw std::runtime_error("expired failure fixture");},
+                [](const NativeQuery &,uint32_t,const std::string &,const lemo::PlanningCheck &)->ExecutionPlan {throw std::runtime_error("expired failure fixture");},
                 QueryConsumptionOptions{100,10});
             FixtureClient expiring_client(expiring.endpoint(),1000);
             expiring_client.service(cluster_request("submit_plan 1 \"expired-failure\" 3 \"reader\" "+quote(wire)));

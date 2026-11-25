@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 CollectMetrics::GCArgs CollectMetrics::prepare(PlanningOwnerAccess &access,std::string name,Metrics metrics,Ptr child,int64_t dataframe_id) {
     Children raw{std::move(child)};auto origin=capture_origin();auto children=UnaryLike<LogicalPlan>::prepare_children(access,std::move(raw));
     StoredMetrics stored;stored.reserve(metrics.size());
@@ -134,4 +134,4 @@ std::string LateralJoin::arg_string(size_t fields) const {
 LateralJoin::JsonFields LateralJoin::json_fields() const {
     return {{"joinType", quote_json(join_type()->to_string())}, {"hasCondition", condition() ? "true" : "false"}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

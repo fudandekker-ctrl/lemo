@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/execution/spark_plan_rdd_backend.hpp"
-namespace cspark::execution {
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
+namespace lemo::execution {
 SortExec::Prepared SortExec::prepare(PlanningOwnerAccess &access,
         catalyst::SortOrder::Ordering order, bool global, Ptr child, int32_t frequency) {
     StoredOrder stored;
@@ -81,4 +81,4 @@ PlanningRDD::Ptr SortExec::do_execute() const {
     if (!result) throw std::logic_error("Sort RDD backend returned null");
     return result;
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

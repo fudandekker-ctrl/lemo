@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/table.hpp"
-#include "cspark/catalyst/plans/query_plan.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/catalog/table.hpp"
+#include "lemo/catalyst/plans/query_plan.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+namespace lemo::catalyst {
 Column::Ptr Column::create(PlanningOwnerAccess &access, std::string name, AnnotatedType type, bool nullable) {
     return create(access, std::move(name), std::move(type), nullable, std::nullopt, std::nullopt);
 }
@@ -50,4 +50,4 @@ std::vector<Column::Ptr> Table::columns() const {
     if (schema().fields.empty()) return {};
     throw UnsupportedAnalysisPath("CatalogV2Util.structTypeToV2Columns");
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

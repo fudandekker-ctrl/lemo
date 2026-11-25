@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/time_travel_spec.hpp"
-#include "cspark/catalyst/util/case_insensitive_string_map.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/time_travel_spec.hpp"
+#include "lemo/catalyst/util/case_insensitive_string_map.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+namespace lemo::catalyst {
 std::optional<TimeTravelSpec> time_travel_spec_from_options(const CaseInsensitiveStringMap &options,
         const std::string &timestamp_key, const std::string &version_key, const std::string &) {
     const auto timestamp = options.get(timestamp_key), version = options.get(version_key);
@@ -28,4 +28,4 @@ std::optional<TimeTravelSpec> time_travel_spec_from_options(const CaseInsensitiv
     if (version) return TimeTravelSpec{AsOfVersion{*version}};
     return {};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

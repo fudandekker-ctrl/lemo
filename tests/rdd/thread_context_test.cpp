@@ -1,7 +1,7 @@
-#include "cspark/rdd/dynamic_variable.hpp"
-#include "cspark/rdd/native_daemon_thread.hpp"
-#include "cspark/rdd/thread_interruption.hpp"
-#include "cspark/rdd/live_listener_bus.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
+#include "lemo/rdd/native_daemon_thread.hpp"
+#include "lemo/rdd/thread_interruption.hpp"
+#include "lemo/rdd/live_listener_bus.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 namespace {
-namespace u=cspark::util;
+namespace u=lemo::util;
 using namespace std::chrono_literals;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action,const std::string &text) {
@@ -38,7 +38,7 @@ void unbound_contract() {
     check(!u::ThreadContext::is_bound(),"foreign main entry starts explicitly unbound");u::DynamicVariable<bool> flag(false);
     rejects([&] { flag.value(); },"not bound");rejects([&] { u::ThreadContext::capture(); },"not bound");
     rejects([&] { u::NativeDaemonThread unknown("unknown",[] {}); },"not bound");
-    rejects([] { cspark::scheduler::LiveListenerBus::within_listener_thread().value(); },"not bound");
+    rejects([] { lemo::scheduler::LiveListenerBus::within_listener_thread().value(); },"not bound");
     check(!u::ThreadContext::is_bound(),"rejected variable access does not silently bootstrap false");
 }
 void captured_binding_contracts() {
@@ -134,7 +134,7 @@ void inheritance_contracts() {
 }
 // LiveListenerBus.scala:101,250-252: withValue and inherited listener-thread marker.
 void listener_marker_contracts() {
-    auto &marker=cspark::scheduler::LiveListenerBus::within_listener_thread();check(!marker.value(),"bound root listener marker defaults false");
+    auto &marker=lemo::scheduler::LiveListenerBus::within_listener_thread();check(!marker.value(),"bound root listener marker defaults false");
     bool inherited=false,grandchild=false;std::unique_ptr<u::NativeDaemonThread> child;
     marker.with_value(true,[&] {
         child=std::make_unique<u::NativeDaemonThread>("listener-child",[&] {

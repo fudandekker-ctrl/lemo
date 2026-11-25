@@ -1,38 +1,38 @@
-#include "cspark/rdd/task_metrics.hpp"
-#include "cspark/rdd/task_context.hpp"
-#include "cspark/rdd/shuffle_services.hpp"
+#include "lemo/rdd/task_metrics.hpp"
+#include "lemo/rdd/task_context.hpp"
+#include "lemo/rdd/shuffle_services.hpp"
 #include <condition_variable>
 #include <future>
 #include <iostream>
 #include <thread>
 namespace {
-namespace e=cspark::executor;
-namespace u=cspark::util;
+namespace e=lemo::executor;
+namespace u=lemo::util;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void fails(F f,const std::string &text) {
     try { f(); } catch (const std::exception &ex) { if (std::string(ex.what()).find(text)!=std::string::npos) return;throw; }
     throw std::runtime_error("expected metrics failure");
 }
-class Cleaner final : public cspark::ContextCleaner {
+class Cleaner final : public lemo::ContextCleaner {
 public:
     std::vector<int64_t> ids;
     int fail_at=-1;
-    void register_shuffle_for_cleanup(const std::shared_ptr<const cspark::rdd::ShuffleDependencyNode> &) override { throw std::logic_error("no shuffle registration"); }
+    void register_shuffle_for_cleanup(const std::shared_ptr<const lemo::rdd::ShuffleDependencyNode> &) override { throw std::logic_error("no shuffle registration"); }
     void register_accumulator_for_cleanup(const u::AccumulatorV2Node::Ptr &value) override {
         check(u::AccumulatorContext::get(value->id())==value,"global original precedes cleaner");ids.push_back(value->id());
         if (int(ids.size())==fail_at) throw std::runtime_error("cleaner failure");
     }
 };
-class Context final : public cspark::SparkContext {
+class Context final : public lemo::SparkContext {
 public:
     std::shared_ptr<Cleaner> cleanup;
     int32_t new_rdd_id() override { throw std::logic_error("no RDD allocator"); }
-    std::shared_ptr<cspark::ContextCleaner> cleaner() const override { return cleanup; }
+    std::shared_ptr<lemo::ContextCleaner> cleaner() const override { return cleanup; }
 };
-class Task final : public cspark::TaskContextImpl {
+class Task final : public lemo::TaskContextImpl {
 public:
     explicit Task(std::shared_ptr<e::TaskMetrics> metrics) : TaskContextImpl(1,0,0,0,0,1,{},std::make_shared<LocalProperties>(),{},std::move(metrics),1) {}
-    std::vector<std::shared_ptr<cspark::metrics::source::Source>> get_metrics_sources(const std::string &) const override { throw std::logic_error("metrics system provider absent"); }
+    std::vector<std::shared_ptr<lemo::metrics::source::Source>> get_metrics_sources(const std::string &) const override { throw std::logic_error("metrics system provider absent"); }
 };
 void structure_registration() {
     u::AccumulatorContext::clear();e::TaskMetrics plain;
@@ -115,7 +115,7 @@ void temporary_metrics() {
     e::TaskMetrics literal;auto a=literal.create_temp_shuffle_read_metrics(),b=literal.create_temp_shuffle_read_metrics(),c=literal.create_temp_shuffle_read_metrics();a->inc_records_read(10);b->inc_records_read(10);a->inc_fetch_wait_time(1);b->inc_fetch_wait_time(2);c->inc_fetch_wait_time(3);literal.merge_shuffle_read_metrics();check(literal.shuffle_read_metrics->records_read()==20 && literal.shuffle_read_metrics->fetch_wait_time()==6,"TaskMetricsSuite 177-190 oracle");
 }
 void rebuild_and_task_delegation() {
-    using Info=cspark::scheduler::AccumulableInfo;Context context;
+    using Info=lemo::scheduler::AccumulableInfo;Context context;
     const std::string run="internal.metrics.executorRunTime";
     std::vector<Info> infos{
         {1,run,std::any(int64_t(3)),std::any(int64_t(999)),true,true},
@@ -132,8 +132,8 @@ void rebuild_and_task_delegation() {
     auto blocks=std::make_shared<u::CollectionAccumulator<e::TaskMetrics::UpdatedBlockStatus>>();blocks->register_accumulator(context,"internal.metrics.updatedBlockStatuses",true);blocks->add({{}, {}});
     check(e::TaskMetrics::from_accumulators({blocks})->updated_block_statuses().size()==1,"collection metric uses real typed merge");
     auto wrong=std::make_shared<u::CollectionAccumulator<int>>();wrong->register_accumulator(context,run,true);fails([&] { e::TaskMetrics::from_accumulators({wrong}); },"different input/output types");
-    auto tm=e::TaskMetrics::empty();Task task(tm);cspark::TaskContext::set_task_context(&task);
-    struct Unset { ~Unset() { cspark::TaskContext::unset(); } } unset;
+    auto tm=e::TaskMetrics::empty();Task task(tm);lemo::TaskContext::set_task_context(&task);
+    struct Unset { ~Unset() { lemo::TaskContext::unset(); } } unset;
     auto sent=external->write_replace();sent->read_object();check(tm->accumulators().back()==sent && tm->accumulators().size()==38,"actual TaskContextImpl delegates exact restored object to its TaskMetrics");
     Task unavailable({});fails([&] { unavailable.register_accumulator(external); },"TaskMetrics");
     u::AccumulatorContext::clear();

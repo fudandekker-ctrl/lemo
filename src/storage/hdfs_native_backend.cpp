@@ -1,8 +1,9 @@
+#include "lemo/common/environment.hpp"
 #include "hdfs_native_backend.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <cstdlib>
 
-#ifdef CSPARK_WITH_HDFSPP
+#ifdef LEMO_WITH_HDFSPP
 #include <hdfspp/hdfspp.h>
 #include <arpa/inet.h>
 #include <chrono>
@@ -13,8 +14,8 @@
 #include <vector>
 #endif
 
-namespace cspark {
-#ifdef CSPARK_WITH_HDFSPP
+namespace lemo {
+#ifdef LEMO_WITH_HDFSPP
 namespace {
 // SDK Stop() only signals the context. Join before FileSystem destroys its
 // NameNode/RpcEngine members, which can still be referenced by running callbacks.
@@ -239,7 +240,7 @@ public:
 #endif
 
 bool hdfs_backend_uses_webhdfs() {
-    const auto *value = std::getenv("CSPARK_HDFS_READ_BACKEND");
+    const auto *value = lemo::get_environment("LEMO_STORAGE_HDFS_READ_BACKEND");
     const std::string backend = value ? value : "";
     if (backend == "webhdfs") return true;
     if (backend.empty() || backend == "libhdfspp") return false;
@@ -248,7 +249,7 @@ bool hdfs_backend_uses_webhdfs() {
 
 std::unique_ptr<HdfsNativeBackend> native_hdfs_backend(
     std::string endpoint, std::string authority, const std::string &user, HdfsNativeScope scope) {
-#ifdef CSPARK_WITH_HDFSPP
+#ifdef LEMO_WITH_HDFSPP
     return std::make_unique<NativeBackend>(std::move(endpoint), std::move(authority), user, scope);
 #else
     (void)endpoint;

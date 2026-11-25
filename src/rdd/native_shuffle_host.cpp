@@ -1,9 +1,9 @@
 // Native declaration adaptation of Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/rdd/native_shuffle_host.hpp"
-#include "cspark/rdd/native_spark_context.hpp"
-#include "cspark/rdd/shuffle_dependency.hpp"
+#include "lemo/rdd/native_shuffle_host.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
+#include "lemo/rdd/shuffle_dependency.hpp"
 #include <stdexcept>
-namespace cspark {
+namespace lemo {
 ExternalShuffleDriver::ExternalShuffleDriver(std::shared_ptr<shuffle::api::ShuffleDriverComponents> value)
     : driver(std::move(value)) {
     if (!driver) throw std::invalid_argument("ExternalShuffleDriver requires actual driver components");
@@ -25,4 +25,4 @@ void NativeShuffleHandle::validate(const std::shared_ptr<const rdd::ShuffleDepen
     if (!context || context->shuffle_identity_!=identity_)
         throw std::invalid_argument("Native Shuffle handle belongs to another Context");
 }
-} // namespace cspark
+} // namespace lemo

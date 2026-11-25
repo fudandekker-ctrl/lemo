@@ -9,13 +9,13 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
     sort_order = ' ORDER BY amount ASC NULLS LAST,user_id DESC NULLS FIRST'
     two_inputs = f'SELECT user_id,amount FROM ({scan} UNION ALL {scan}) AS source_rows' + sort_order
     one_input = scan + sort_order
-    cli_wire.write_text(query('SELECT cspark_compile(' + literal(two_inputs) + ')')[0][0])
+    cli_wire.write_text(query('SELECT lemo_compile(' + literal(two_inputs) + ')')[0][0])
     sort_options = ['--native-query', cli_wire, '--partitions']
     explain_native(sort_options + ['1'],
                    expected_error='ORDER BY has no safe distributed plan: global sort would gather input rows')
 
     for name, body, buckets in [('range-sort', two_inputs, '2'), ('single-input-sort', one_input, '1')]:
-        cli_wire.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        cli_wire.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
         options = sort_options + [buckets]
         physical = explain_native(options)
         assert_native_explain(physical)
@@ -33,13 +33,13 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
     topn_order = ' ORDER BY amount NULLS LAST LIMIT 4'
     two_input_topn = amount_inputs + topn_order
     single_input_topn = 'SELECT amount FROM business.native_values' + topn_order
-    cli_wire.write_text(query('SELECT cspark_compile(' + literal(two_input_topn) + ')')[0][0])
+    cli_wire.write_text(query('SELECT lemo_compile(' + literal(two_input_topn) + ')')[0][0])
     topn_options = sort_options + ['2', '--native-optimizer-rule']
     explain_native(topn_options + ['distributed-topn=off'],
                    expected_error='global TopN would gather input rows into one task')
     for name, body, mode in [('topn-local-candidates', two_input_topn, 'on'),
                              ('topn-single-source', single_input_topn, 'off')]:
-        cli_wire.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        cli_wire.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
         options = topn_options + [f'distributed-topn={mode}']
         output = execute_native(root / name, options)
         result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
@@ -58,10 +58,10 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
     single_cte_topn = split_cte_topn.replace('window_cte_split', 'items')
     reduced_cte_topn = split_cte_topn.replace('SELECT id,amount FROM business.',
                                              'SELECT count(*) AS id,count(amount) AS amount FROM business.')
-    cli_wire.write_text(query('SELECT cspark_compile(' + literal(split_cte_topn) + ')')[0][0])
+    cli_wire.write_text(query('SELECT lemo_compile(' + literal(split_cte_topn) + ')')[0][0])
     explain_native(topn_options + ['distributed-topn=off'],
                    expected_error='global TopN would gather input rows into one task')
-    cli_wire.write_text(query('SELECT cspark_compile(' + literal(two_producer_cte) + ')')[0][0])
+    cli_wire.write_text(query('SELECT lemo_compile(' + literal(two_producer_cte) + ')')[0][0])
     explain_native(sort_options + ['1'],
                    expected_error='global sort would gather input rows into one task')
     cte_oracle = 'read_parquet(' + literal(cte_source_file) + ')'
@@ -72,7 +72,7 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
         ('cte-packed-sort', split_cte, sort_options + ['1']),
         ('cte-range-sort', two_producer_cte, sort_options + ['2']),
     ]:
-        cli_wire.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        cli_wire.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
         output = execute_native(root / name, options)
         result = next(shlex.split(line.split('=', 1)[1])[0] for line in output.splitlines()
                       if line.startswith('result='))
@@ -81,7 +81,7 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
         assert rows == db.execute(oracle).fetchall(), (name, rows)
 
     for body in (amount_inputs, split_cte):
-        cli_wire.write_text(query('SELECT cspark_compile(' +
+        cli_wire.write_text(query('SELECT lemo_compile(' +
                                   literal(body + ' LIMIT 9223372036854775807 OFFSET 1') + ')')[0][0])
         explain_native(sort_options + ['2'], expected_error='LIMIT + OFFSET exceeds INT64_MAX')
     # Both values are valid BIGINTs and their sum is exactly INT64_MAX.
@@ -104,7 +104,7 @@ def run_ordering(*, assert_composition, db, distributed_explain, execute_native,
         assert [tuple(None if value is None else Decimal(value) for value in row) for row in actual]==native_ordered_expected(body),(body,actual)
     assert len(query('SELECT user_id FROM business.native_values LIMIT 3 OFFSET 2'))==3
     assert len(query('SELECT user_id FROM business.native_values OFFSET 4'))==2
-    order_wire=query('SELECT cspark_compile('+literal(order_cases[2])+')')[0][0]
+    order_wire=query('SELECT lemo_compile('+literal(order_cases[2])+')')[0][0]
     order_shape=assert_composition(order_wire)
     assert any(line.startswith('orders ') and int(line.split()[1])>0 for line in order_shape) and any(line.startswith('slice 1 ') for line in order_shape),order_shape
     distributed_explain(order_cases[2])

@@ -1,21 +1,21 @@
-#include "cspark/catalyst/analysis/resolve_expressions_with_name_placeholders.hpp"
-#include "cspark/catalyst/analysis/resolve_aliases.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/unresolved_extract_value.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/analysis/resolve_expressions_with_name_placeholders.hpp"
+#include "lemo/catalyst/analysis/resolve_aliases.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/unresolved_extract_value.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb.hpp>
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 using E = Expression::Ptr;
@@ -107,7 +107,7 @@ void rule_and_composition() {
     check(name(structure->children()[0]) == "7" && structure->val_exprs()[0]->resolved(), "real ResolveAliases then next fixed-point name resolution");
     // A paired name is metadata for native binding, not a framework-evaluated value.
     duckdb::DuckDB database(nullptr); duckdb::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
     auto bound = compiler.bind_named_struct(structure);
     check(bound->resolved(), "resolved field names allow native struct binding");
     check(value(rule->apply(project(bound))) == bound, "already resolved native structure is not reconstructed or stripped of binding");
@@ -122,6 +122,6 @@ void rule_and_composition() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){factories();rule_and_composition();}); std::cout << "name placeholder contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){factories();rule_and_composition();}); std::cout << "name placeholder contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

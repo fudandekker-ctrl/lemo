@@ -1,11 +1,11 @@
 // Oracle: Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // scheduler/Task.scala fields/kill/collectAccumulatorUpdates and
 // TaskContextSuite.scala:430-478. No Task.run or task-local computation is installed.
-#include "cspark/scheduler/task.hpp"
-#include "cspark/scheduler/task_set.hpp"
-#include "cspark/scheduler/dag_scheduler_event.hpp"
-#include "cspark/rdd/task_metrics.hpp"
-#include "cspark/rdd/accumulator.hpp"
+#include "lemo/scheduler/task.hpp"
+#include "lemo/scheduler/task_set.hpp"
+#include "lemo/scheduler/dag_scheduler_event.hpp"
+#include "lemo/rdd/task_metrics.hpp"
+#include "lemo/rdd/accumulator.hpp"
 #include <atomic>
 #include <chrono>
 #include <future>
@@ -13,7 +13,7 @@
 #include <thread>
 #include <type_traits>
 
-namespace cspark::scheduler {
+namespace lemo::scheduler {
 class TaskTestProbe {
 public:
     static Task::MetricBytes bytes(const Task &task) { return task.serialized_task_metrics_; }
@@ -24,12 +24,12 @@ public:
 };
 }
 namespace {
-namespace s = cspark::scheduler;
-namespace e = cspark::executor;
-namespace u = cspark::util;
-using Context = cspark::TaskContextImpl;
+namespace s = lemo::scheduler;
+namespace e = lemo::executor;
+namespace u = lemo::util;
+using Context = lemo::TaskContextImpl;
 using Probe = s::TaskTestProbe;
-using Signal = cspark::TaskContext::InterruptSignal;
+using Signal = lemo::TaskContext::InterruptSignal;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class Error, class F> void rejects(F action) {
     try { action(); } catch (const Error &) { return; }
@@ -40,7 +40,7 @@ struct FixtureTask final : s::Task {
     int body_calls = 0;
     mutable std::vector<int64_t> logged_ids;
     std::function<void()> on_log;
-    TaskResult run_task(cspark::TaskContext &) override {
+    TaskResult run_task(lemo::TaskContext &) override {
         ++body_calls;
         throw std::logic_error("task execution is outside this fixture");
     }
@@ -55,11 +55,11 @@ struct FixtureTask final : s::Task {
 };
 std::shared_ptr<FixtureTask> task(int32_t partition = 5) {
     return std::make_shared<FixtureTask>(17, 2, partition, 31, nullptr,
-        std::make_shared<cspark::LocalProperties>(), std::make_shared<std::vector<uint8_t>>());
+        std::make_shared<lemo::LocalProperties>(), std::make_shared<std::vector<uint8_t>>());
 }
 std::shared_ptr<Context> context(std::shared_ptr<e::TaskMetrics> metrics = e::TaskMetrics::empty()) {
     return std::make_shared<Context>(17, 2, 5, 1234, 3, 31, nullptr,
-        std::make_shared<cspark::LocalProperties>(), nullptr, std::move(metrics), 1);
+        std::make_shared<lemo::LocalProperties>(), nullptr, std::move(metrics), 1);
 }
 struct ObservingContext final : Context {
     using Context::Context;
@@ -76,7 +76,7 @@ struct ObservingContext final : Context {
 };
 std::shared_ptr<ObservingContext> observing(std::shared_ptr<e::TaskMetrics> metrics = e::TaskMetrics::empty()) {
     return std::make_shared<ObservingContext>(17, 2, 5, 1234, 3, 31, nullptr,
-        std::make_shared<cspark::LocalProperties>(), nullptr, std::move(metrics), 1);
+        std::make_shared<lemo::LocalProperties>(), nullptr, std::move(metrics), 1);
 }
 struct Resource { int &closes; void close() { ++closes; } };
 void construction_and_refusals() {
@@ -86,7 +86,7 @@ void construction_and_refusals() {
     CONST_FIELD(num_partitions) CONST_FIELD(artifacts) CONST_FIELD(job_id)
     CONST_FIELD(app_id) CONST_FIELD(app_attempt_id) CONST_FIELD(is_barrier)
 #undef CONST_FIELD
-    auto properties = std::make_shared<cspark::LocalProperties>();
+    auto properties = std::make_shared<lemo::LocalProperties>();
     auto bytes = std::make_shared<std::vector<uint8_t>>(std::initializer_list<uint8_t>{0, 128, 255});
     FixtureTask value(17, 2, 19, 31, {}, properties, bytes, 9, std::string(""), std::string("attempt"), true);
     check(value.stage_id == 17 && value.stage_attempt_id == 2 && value.partition_id == 19 &&
@@ -109,12 +109,12 @@ void construction_and_refusals() {
         !defaults.local_properties && !Probe::bytes(defaults), "None and source nullable references remain distinct from empty");
     rejects<std::invalid_argument>([&] { value.run(1, 0, {}, 0, {}); });
     rejects<s::UnsupportedTaskPath>([&] { value.run(1, 0, {}, 1, {}); });
-    std::optional<std::shared_ptr<cspark::internal::plugin::PluginContainer>> some_null{
-        std::shared_ptr<cspark::internal::plugin::PluginContainer>{}};
+    std::optional<std::shared_ptr<lemo::internal::plugin::PluginContainer>> some_null{
+        std::shared_ptr<lemo::internal::plugin::PluginContainer>{}};
     rejects<s::UnsupportedTaskPath>([&] { value.run(1, 0, {}, 1, {}, some_null); });
     rejects<s::UnsupportedTaskPath>([&] { value.metrics(); });
     rejects<s::UnsupportedTaskPath>([&] { value.metrics(); });
-    check(value.body_calls == 0 && !value.context() && !cspark::TaskContext::get() &&
+    check(value.body_calls == 0 && !value.context() && !lemo::TaskContext::get() &&
         Probe::bytes(value) == bytes, "unported run/metrics never execute body or fabricate a context/metrics payload");
 }
 void immediate_kill_and_monitor() {
@@ -137,7 +137,7 @@ void immediate_kill_and_monitor() {
     bool published = false, untouched_while_locked = false;
     std::thread killer;
     {
-        std::lock_guard<std::recursive_mutex> guard(cspark::TaskContext::interruption_mutex());
+        std::lock_guard<std::recursive_mutex> guard(lemo::TaskContext::interruption_mutex());
         killer = std::thread([&] { monitored->kill(false, "monitored"); });
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (!(published = monitored->reason_if_killed().has_value()) && std::chrono::steady_clock::now() < until)
@@ -153,7 +153,7 @@ void pending_interrupt_and_signal_publication() {
     int closes = 0; std::vector<int> calls;
     auto signal = std::make_shared<const Signal>([n = 0, &calls]() mutable { calls.push_back(++n); });
     Probe::install_signal(*value, signal);
-    rejects<cspark::TaskKilledException>([&] {
+    rejects<lemo::TaskKilledException>([&] {
         current->create_resource_uninterruptibly([&] {
             value->kill(true, "pending");
             check(!current->is_interrupted() && calls.empty() && value->reason_if_killed() == "pending" &&
@@ -168,7 +168,7 @@ void pending_interrupt_and_signal_publication() {
 
     auto overwritten = task(); auto deferred = context(); overwritten->set_context(deferred); int unwanted = 0;
     Probe::install_signal(*overwritten, std::make_shared<const Signal>([&] { ++unwanted; }));
-    rejects<cspark::TaskKilledException>([&] {
+    rejects<lemo::TaskKilledException>([&] {
         deferred->create_resource_uninterruptibly([&] {
             overwritten->kill(true, "old"); overwritten->kill(false, "latest");
             return std::make_shared<Resource>(Resource{closes});
@@ -184,7 +184,7 @@ void pending_interrupt_and_signal_publication() {
     check(late_signals == 1, "interruptible branch reads source taskThread after markInterrupted");
     auto logged = task(); auto in_resource = context(); logged->set_context(in_resource);
     logged->on_log = [&] { Probe::install_signal(*logged, std::make_shared<const Signal>([&] { ++late_signals; })); };
-    rejects<cspark::TaskKilledException>([&] {
+    rejects<lemo::TaskKilledException>([&] {
         in_resource->create_resource_uninterruptibly([&] {
             logged->kill(true, "log-published"); return std::make_shared<Resource>(Resource{closes});
         });

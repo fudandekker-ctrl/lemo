@@ -15,36 +15,36 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/native_preparations.hpp"
-#include "cspark/execution/range_exec.hpp"
-#include "cspark/execution/query_execution.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/spark_strategies.hpp"
-#include "cspark/execution/expand_exec.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/execution/limit.hpp"
-#include "cspark/execution/stream_source_aware_spark_plan.hpp"
-#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/execution/joins/broadcast_hash_join_exec.hpp"
-#include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
-#include "cspark/execution/joins/cartesian_product_exec.hpp"
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
-#include "cspark/execution/joins/sort_merge_join_exec.hpp"
-#include "cspark/execution/window/window_exec.hpp"
-#include "cspark/execution/window/window_group_limit_exec.hpp"
-#include "cspark/execution/exchange/broadcast_exchange_exec.hpp"
-#include "cspark/execution/adaptive/query_stage_exec.hpp"
-#include "cspark/execution/remove_redundant_projects.hpp"
-#include "cspark/execution/insert_sort_for_limit_and_offset.hpp"
-#include "cspark/execution/replace_hash_with_sort_agg.hpp"
-#include "cspark/execution/remove_redundant_sorts.hpp"
-#include "cspark/execution/remove_redundant_window_group_limits.hpp"
-#include "cspark/catalyst/expressions/plan_expression.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/stream_source_aware_spark_plan.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/window/window_exec.hpp"
+#include "lemo/execution/window/window_group_limit_exec.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
+#include "lemo/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/remove_redundant_projects.hpp"
+#include "lemo/execution/insert_sort_for_limit_and_offset.hpp"
+#include "lemo/execution/replace_hash_with_sort_agg.hpp"
+#include "lemo/execution/remove_redundant_sorts.hpp"
+#include "lemo/execution/remove_redundant_window_group_limits.hpp"
+#include "lemo/catalyst/expressions/plan_expression.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
 #include <unordered_set>
 
-namespace cspark::execution {
+namespace lemo::execution {
 namespace {
 namespace c = catalyst;
 void validate_options(const NativeBatchPreparationOptions &options) {
@@ -184,4 +184,4 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     validate_native_batch_preparation_output(result, options);
     return result;
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

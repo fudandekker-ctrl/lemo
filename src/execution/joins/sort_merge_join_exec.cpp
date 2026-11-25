@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/joins/sort_merge_join_exec.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
 #include <algorithm>
-namespace cspark::execution::joins {
+namespace lemo::execution::joins {
 namespace c = catalyst;
 SortMergeJoinExec::Prepared SortMergeJoinExec::prepare(PlanningOwnerAccess &access, Expressions left_keys, Expressions right_keys, c::JoinType::Ptr type, std::optional<c::Expression::Ptr> condition, Ptr left, Ptr right, bool skew, bool all) {
     if (!type || (condition && !*condition)) throw std::invalid_argument("SortMergeJoinExec requires non-null fields");
@@ -134,4 +134,4 @@ c::SortOrder::Ordering SortMergeJoinExec::output_ordering() const {
     if (c::CurrentAccess::get().cast<const c::FullOuter>(join_type())) return {};
     throw std::invalid_argument("SortMergeJoinExec should not take " + join_type()->to_string() + " as the JoinType");
 }
-} // namespace cspark::execution::joins
+} // namespace lemo::execution::joins

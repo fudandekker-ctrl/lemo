@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 Expression::Children aggregate_children(const PlanningBorrow<const AggregateFunction> &function,const std::optional<Expression::Ptr> &filter) {
     if (!function || (filter && !*filter)) throw std::invalid_argument("null aggregate function/filter");
@@ -119,4 +119,4 @@ std::string AggregateExpression::code_arguments() const { return aggregate_funct
 AnyTreeNode::JsonFields AggregateExpression::json_fields() const {
     return {{"aggregateFunction",aggregate_function()->to_json()},{"mode",quote_json(mode_name(mode()))},{"isDistinct",is_distinct()?"true":"false"},{"filter",filter()?(*filter())->to_json():"null"},{"resultId",std::to_string(result_id().id)}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

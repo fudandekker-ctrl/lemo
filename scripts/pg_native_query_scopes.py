@@ -7,7 +7,7 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
     # A later scope can hit the same source through a different PG mapping.
     # Reuse must retain occurrence-specific Schema checks, even for an unused
     # mapped column, and an error must not retain preparation-local state.
-    ddl=query("SELECT pg_catalog.cspark_source_ddl('business','orders_type_alias','orders')")[0][0]
+    ddl=query("SELECT pg_catalog.lemo_source_ddl('business','orders_type_alias','orders')")[0][0]
     query(ddl)
     try:
         query('ALTER FOREIGN TABLE business.orders_type_alias ALTER COLUMN user_id TYPE TEXT')
@@ -49,7 +49,7 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
     for body in composition_cases:
         actual=query(body);expected_composition=native_expected(body)
         assert numeric_bag(actual)==numeric_bag(expected_composition.elements()),(body,actual,expected_composition)
-        composition_wire=query('SELECT cspark_compile('+literal(body)+')')[0][0]
+        composition_wire=query('SELECT lemo_compile('+literal(body)+')')[0][0]
         assert_composition(composition_wire)
     composition_ordered=[
         'SELECT DISTINCT user_id,amount FROM business.native_values ORDER BY user_id NULLS LAST,amount NULLS FIRST LIMIT 6 OFFSET 1',
@@ -103,8 +103,8 @@ def run_scopes(*, assert_composition, client, distributed_explain, failed, liter
     assert distributed_explain('EXECUTE native_composition(6,3,1)')==composition_cache
     assert query('EXECUTE native_composition(6,3,1)')==[['1'],['2'],['3']]
     query('SET plan_cache_mode=auto')
-    query('CREATE ROLE cspark_reader LOGIN; GRANT USAGE ON SCHEMA business TO cspark_reader; GRANT SELECT ON business.orders TO cspark_reader')
-    query('RESET ROLE; REVOKE SELECT ON business.orders FROM cspark_reader; SET ROLE cspark_reader')
+    query('CREATE ROLE lemo_reader LOGIN; GRANT USAGE ON SCHEMA business TO lemo_reader; GRANT SELECT ON business.orders TO lemo_reader')
+    query('RESET ROLE; REVOKE SELECT ON business.orders FROM lemo_reader; SET ROLE lemo_reader')
     failed('EXECUTE native_composition(6,3,1)','42501')
     failed('EXPLAIN EXECUTE native_composition(6,3,1)','42501')
-    query('RESET ROLE; GRANT SELECT ON business.orders TO cspark_reader')
+    query('RESET ROLE; GRANT SELECT ON business.orders TO lemo_reader')

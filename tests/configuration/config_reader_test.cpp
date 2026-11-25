@@ -1,10 +1,10 @@
-#include "cspark/configuration/spark_conf.hpp"
+#include "lemo/configuration/spark_conf.hpp"
 #include <atomic>
 #include <cstdlib>
 #include <iostream>
 #include <thread>
 namespace {
-namespace c = cspark::internal::config;
+namespace c = lemo::internal::config;
 using Values = c::MapProvider::Values;
 using Entry = c::ConfigEntry<std::string>;
 void check(bool value, const char *text) { if (!value) throw std::runtime_error(text); }
@@ -111,7 +111,7 @@ void read_order_and_registration() {
     for (auto &thread : threads) thread.join();
     check(!failed && winners == 1 && duplicates == 3, "registry putIfAbsent publishes one fully constructed original");
 }
-class Conf final : public cspark::SparkConf {
+class Conf final : public lemo::SparkConf {
 public:
     Conf() : SparkConf(false) {}
 protected:
@@ -127,7 +127,7 @@ void spark_conf_consumer() {
     check(conf.get_with_substitution("spark.output") == "${foreign}", "SparkConfigProvider filters non-spark expansion keys");
     auto optional = c::ConfigEntryNode::create<c::OptionalConfigEntry<std::string>>("spark.reader.typed",
         std::optional<std::string>{}, std::string(" "), std::vector<std::string>{}, identity, stringify, "fixture", true, "4.0.1");
-    const cspark::ReadOnlySparkConf &readonly = conf;
+    const lemo::ReadOnlySparkConf &readonly = conf;
     check(!readonly.get(*optional), "ReadOnly generic native bridge uses same real reader");
     conf.set(*optional, "typed-value");conf.set_if_missing(*optional, "ignored");
     check(readonly.get(*optional) == "typed-value", "optional raw typed set and read share original settings");

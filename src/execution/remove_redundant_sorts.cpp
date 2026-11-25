@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/remove_redundant_sorts.hpp"
-#include "cspark/execution/sort_exec.hpp"
-namespace cspark::execution {
+#include "lemo/execution/remove_redundant_sorts.hpp"
+#include "lemo/execution/sort_exec.hpp"
+namespace lemo::execution {
 RemoveRedundantSorts::Ptr RemoveRedundantSorts::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null RemoveRedundantSorts plan");
     if (!enabled()) return plan;
@@ -28,4 +28,4 @@ RemoveRedundantSorts::Ptr RemoveRedundantSorts::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

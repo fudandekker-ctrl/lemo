@@ -1,14 +1,14 @@
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/logical_plan_integrity.hpp"
-#include "cspark/catalyst/plans/logical/command.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan_integrity.hpp"
+#include "lemo/catalyst/plans/logical/command.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Ptr = LogicalPlan::Ptr;
 namespace d = duckdb;
 void check(bool v, const char *m) { if (!v) throw std::runtime_error(m); }
@@ -282,6 +282,6 @@ void schema_and_reference_contracts() {
 
 } // namespace
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){auto scalar=scalar_contracts();integrity_contracts();schema_and_reference_contracts();return scalar;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto scalar=access.borrow(root);check(scalar->data_type()==d::LogicalType::BOOLEAN && scalar->may_have_count_bug()==true && scalar->need_single_join()==false && scalar->hint() && *scalar->hint()==HintInfo{BROADCAST} && scalar->clone()->fast_equals(*scalar),"Root retains scalar plan, flags, hint and exact clone identity across frames");}); std::cout << "Scalar subquery and ExprId integrity contracts passed\n"; return 0; }
+    try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){auto scalar=scalar_contracts();integrity_contracts();schema_and_reference_contracts();return scalar;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto scalar=access.borrow(root);check(scalar->data_type()==d::LogicalType::BOOLEAN && scalar->may_have_count_bug()==true && scalar->need_single_join()==false && scalar->hint() && *scalar->hint()==HintInfo{BROADCAST} && scalar->clone()->fast_equals(*scalar),"Root retains scalar plan, flags, hint and exact clone identity across frames");}); std::cout << "Scalar subquery and ExprId integrity contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

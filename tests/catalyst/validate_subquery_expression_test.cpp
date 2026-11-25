@@ -15,28 +15,28 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/validate_subquery_expression.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/sql_function_node.hpp"
-#include "cspark/catalyst/optimizer/decorrelate_inner_query.hpp"
-#include "cspark/catalyst/expressions/aggregate/interfaces.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/expressions/nondeterministic.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/analysis/validate_subquery_expression.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/sql_function_node.hpp"
+#include "lemo/catalyst/optimizer/decorrelate_inner_query.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/nondeterministic.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb.hpp>
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 using Plan=LogicalPlan::Ptr;
 using Expr=Expression::Ptr;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
@@ -48,8 +48,8 @@ template<class F>void error(F action,const std::string &condition,const std::str
     }
     throw std::runtime_error("expected validation error: "+condition);
 }
-class Counter final:public cspark::execution::PlanningHeapObject {
-    struct GCArgs{std::tuple<int> fields;};friend struct cspark::catalyst::NodeFactory<Counter>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
+class Counter final:public lemo::execution::PlanningHeapObject {
+    struct GCArgs{std::tuple<int> fields;};friend struct lemo::catalyst::NodeFactory<Counter>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
 public:Counter(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}void increment()const{++fields_.get<0>();}int value()const{return fields_.get<0>();}
 private:mutable PlanningFields<int> fields_;
 };
@@ -58,7 +58,7 @@ auto literal(int value){return make_node<Literal>(duckdb::Value::INTEGER(value))
 auto alias(Expr expression,const std::string &name="result"){return make_node<Alias>(std::move(expression),name);}
 // Metadata leaf: unknown cardinality is deliberate. No rows or scans are supplied.
 class Source final:public LeafNode {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<std::vector<cppgc::Member<const Attribute>>,std::optional<int64_t>,bool> fields;};friend struct cspark::catalyst::NodeFactory<Source>;
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<std::vector<cppgc::Member<const Attribute>>,std::optional<int64_t>,bool> fields;};friend struct lemo::catalyst::NodeFactory<Source>;
     static GCArgs prepare(PlanningOwnerAccess &access,Attributes output,std::optional<int64_t> rows={},bool streaming=false){auto origin=capture_origin();auto children=prepare_children(access,Children{});return {std::move(origin),std::move(children),{FieldCodec<Attributes>::store(access,std::move(output)),rows,streaming}};}
 public:
     Source(PlanningOwnerAccess &access,GCArgs &&args)noexcept:LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
@@ -79,7 +79,7 @@ protected:
 private:PlanningFields<std::vector<cppgc::Member<const Attribute>>,std::optional<int64_t>,bool> fields_;
 };
 class Function final:public AggregateFunction {
-    struct GCArgs{PreparedOrigin origin;std::tuple<std::vector<cppgc::Member<const Expression>>> fields;};friend struct cspark::catalyst::NodeFactory<Function>;
+    struct GCArgs{PreparedOrigin origin;std::tuple<std::vector<cppgc::Member<const Expression>>> fields;};friend struct lemo::catalyst::NodeFactory<Function>;
     static GCArgs prepare(PlanningOwnerAccess &access,Children children){auto origin=capture_origin();return {std::move(origin),{FieldCodec<Children>::store(access,std::move(children))}};}
 public:
     Function(PlanningOwnerAccess &access,GCArgs &&args)noexcept:AggregateFunction(access,std::move(args.origin)),fields_(std::move(args.fields)){}
@@ -101,7 +101,7 @@ protected:
 private:PlanningFields<std::vector<cppgc::Member<const Expression>>> fields_;
 };
 class Random final:public NondeterministicExpression<LeafExpression> {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct cspark::catalyst::NodeFactory<Random>;static GCArgs prepare(PlanningOwnerAccess &access){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{})};}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;};friend struct lemo::catalyst::NodeFactory<Random>;static GCArgs prepare(PlanningOwnerAccess &access){auto origin=capture_origin();return {std::move(origin),prepare_children(access,Children{})};}
 public:
     Random(PlanningOwnerAccess &access,GCArgs &&args)noexcept:NondeterministicExpression<LeafExpression>(access,std::move(args.origin),std::move(args.children)){}
     duckdb::LogicalType data_type()const override{return duckdb::LogicalType::BOOLEAN;}
@@ -238,8 +238,8 @@ void outer_and_lateral() {
     error([&]{make_node<ValidateSubqueryExpression>()->apply(bad,deterministic);},category+"LATERAL_JOIN_CONDITION_NON_DETERMINISTIC");
     bool invalid_host=false;try{make_node<ValidateSubqueryExpression>()->apply(f.host(sub),sub);}catch(const std::logic_error &){invalid_host=true;}check(invalid_host,"lateral requires its source LateralJoin host");
 }
-class Checking final:public cspark::execution::PlanningHeapObject,public CheckAnalysis {
-    struct GCArgs{GCBase base;std::tuple<int,bool> fields;};friend struct cspark::catalyst::NodeFactory<Checking>;static GCArgs prepare(PlanningOwnerAccess &access,SubqueryValidationSettings settings={}){return {prepare_base(access,std::move(settings),CheckAnalysisSettings{}),{0,false}};}
+class Checking final:public lemo::execution::PlanningHeapObject,public CheckAnalysis {
+    struct GCArgs{GCBase base;std::tuple<int,bool> fields;};friend struct lemo::catalyst::NodeFactory<Checking>;static GCArgs prepare(PlanningOwnerAccess &access,SubqueryValidationSettings settings={}){return {prepare_base(access,std::move(settings),CheckAnalysisSettings{}),{0,false}};}
 public:
     Checking(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),CheckAnalysis(access,std::move(args.base)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);CheckAnalysis::Trace(v);fields_.Trace(v);}
@@ -286,7 +286,7 @@ void native_cast_and_pullup() {
     check(!DecorrelateInnerQuery::can_pull_up_over_agg(make_node<EqualTo>(make_node<IsNotNull>(f.b),f.reference())),"computed inner key does not imply one-to-one mapping");
     check(DecorrelateInnerQuery::can_pull_up_over_agg(make_node<IsNotNull>(f.reference())),"outer-only predicate has no inner attribute");
     duckdb::DuckDB database(nullptr);duckdb::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({f.b}));
+    lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({f.b}));
     auto cast=compiler.bind_cast(make_node<Cast>(f.b,duckdb::LogicalType::BIGINT));
     check(cast->native_binding() && cast->native_binding()->safe_numeric_widening,"native default integral cast proves invertibility");
     auto outer_long=make_node<OuterReference>(make_node<AttributeReference>("outer_long",duckdb::LogicalType::BIGINT));
@@ -300,4 +300,4 @@ void native_cast_and_pullup() {
     rejected=false;try{DecorrelateInnerQuery::can_pull_up_over_agg(make_node<EqualTo>(unbound,outer_long));}catch(const UnsupportedAnalysisPath &){rejected=true;}check(rejected,"unbound cast proof is explicitly refused");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){scalar_contracts();correlation_paths();outer_and_lateral();check_analysis_entry_order();native_cast_and_pullup();});std::cout<<"subquery validation contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){scalar_contracts();correlation_paths();outer_and_lateral();check_analysis_entry_order();native_cast_and_pullup();});std::cout<<"subquery validation contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

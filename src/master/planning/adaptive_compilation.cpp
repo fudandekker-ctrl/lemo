@@ -1,8 +1,8 @@
 #include <algorithm>
-#include "cspark/master/adaptive_compilation.hpp"
+#include "lemo/master/adaptive_compilation.hpp"
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 void validate_adaptive_shuffle_read_policy(const ExecutionPlan &plan,
         const AdaptiveShuffleReadPolicy &policy) {
     const auto require = [](bool value, const char *message) {
@@ -111,4 +111,4 @@ std::shared_ptr<const AdaptivePhysicalPlan> prepare_adaptive_physical_plan(
     }
     return context;
 }
-} // namespace cspark
+} // namespace lemo

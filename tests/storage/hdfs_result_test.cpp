@@ -1,19 +1,21 @@
+#include "lemo/common/environment.hpp"
+#include "lemo/common/wire_namespace.hpp"
 #include <spawn.h>
-#include "cspark/worker/hdfs_results.hpp"
-#include "cspark/executor/output_writer.hpp"
-#include "cspark/common/fingerprint.hpp"
-#include "cspark/common/async_log.hpp"
-#include "cspark/worker/worker.hpp"
-#include "cspark/worker/shuffle_io.hpp"
+#include "lemo/worker/hdfs_results.hpp"
+#include "lemo/executor/output_writer.hpp"
+#include "lemo/common/fingerprint.hpp"
+#include "lemo/common/async_log.hpp"
+#include "lemo/worker/worker.hpp"
+#include "lemo/worker/shuffle_io.hpp"
 #include "../native_task_fragment_fixture.hpp"
 #include "../native_query_fixture.hpp"
 #include "../native_resource_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
-#include "cspark/cli/query_planning.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/registration.hpp"
-#include "cspark/master/query_service.hpp"
-#include "cspark/client/cluster.hpp"
+#include "lemo/cli/query_planning.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/registration.hpp"
+#include "lemo/master/query_service.hpp"
+#include "lemo/client/cluster.hpp"
 #include "../../src/common/durable_metadata.hpp"
 #include "../../src/protocol/result_wire.hpp"
 #include "../../src/protocol/worker_wire.hpp"
@@ -56,8 +58,8 @@ extern "C" int fsync(int fd) {
         if(named && commit_sync_directory==path) {
             for(const auto &entry:fs::directory_iterator(commit_sync_directory)) {
                 if(entry.path().extension()!=".pb")continue;
-                cspark::wire::StoredQueryResult record;
-                if(record.ParseFromString(cspark::durable_metadata::read(entry.path())) && record.committed() && fail_commit_sync.exchange(false)) {
+                lemo::wire::StoredQueryResult record;
+                if(record.ParseFromString(lemo::durable_metadata::read(entry.path())) && record.committed() && fail_commit_sync.exchange(false)) {
                     commit_sync_failed=true;errno=EIO;return -1;
                 }
             }
@@ -65,7 +67,7 @@ extern "C" int fsync(int fd) {
     }
     return real_sync(fd);
 }
-struct CsparkWriter {
+struct LemoWriter {
     std::mutex mutex;
     std::condition_variable changed;
     fs::path file;
@@ -76,11 +78,11 @@ struct CsparkWriter {
     std::string error;
 };
 std::mutex registry_mutex;
-std::vector<CsparkWriter *> writers;
+std::vector<LemoWriter *> writers;
 extern "C" {
-CsparkWriter *cspark_hdfs_new(const char *,const char *,const char *,const char *path) {
-    auto *result=new CsparkWriter;
-    result->file=fs::path(std::getenv("CSPARK_TEST_HDFS_ROOT"))/fs::path(path).relative_path();
+LemoWriter *lemo_hdfs_new(const char *,const char *,const char *,const char *path) {
+    auto *result=new LemoWriter;
+    result->file=fs::path(lemo::get_environment("LEMO_TEST_HDFS_ROOT"))/fs::path(path).relative_path();
     result->stall=result->file.string().find("stall")!=std::string::npos;
     result->write_stall=result->file.string().find("writepause")!=std::string::npos;
     result->close_stall=result->file.string().find("closepause")!=std::string::npos;
@@ -93,19 +95,19 @@ CsparkWriter *cspark_hdfs_new(const char *,const char *,const char *,const char 
     }
     std::lock_guard<std::mutex> lock(registry_mutex);writers.push_back(result);return result;
 }
-int cspark_hdfs_ready(CsparkWriter *writer) {
+int lemo_hdfs_ready(LemoWriter *writer) {
     std::unique_lock<std::mutex> lock(writer->mutex);
     while(writer->stall && !writer->cancelled)writer->changed.wait(lock);
     if(writer->cancelled){writer->error="cancelled";return -1;}
     return writer->error.empty()?0:-1;
 }
-int cspark_hdfs_write(CsparkWriter *writer,const unsigned char *data,size_t bytes) {
+int lemo_hdfs_write(LemoWriter *writer,const unsigned char *data,size_t bytes) {
     std::unique_lock<std::mutex> lock(writer->mutex);
     while(writer->write_stall && !writer->cancelled)writer->changed.wait(lock);
     if(writer->cancelled){writer->error="cancelled write";return -1;}
     writer->output.write(reinterpret_cast<const char *>(data),bytes);return writer->output?0:-1;
 }
-int cspark_hdfs_close(CsparkWriter *writer) {
+int lemo_hdfs_close(LemoWriter *writer) {
     std::unique_lock<std::mutex> lock(writer->mutex);writer->close_entered=true;
     while(writer->close_stall && !writer->cancelled)writer->changed.wait(lock);
     if(writer->cancelled){writer->error="cancelled close; native completion pending";return -1;}
@@ -113,16 +115,16 @@ int cspark_hdfs_close(CsparkWriter *writer) {
     if(writer->close_failure){writer->error="Failed to complete file in time";return -1;}
     return 0;
 }
-void cspark_hdfs_cancel(CsparkWriter *writer) {
+void lemo_hdfs_cancel(LemoWriter *writer) {
     std::lock_guard<std::mutex> lock(writer->mutex);writer->cancelled=true;writer->changed.notify_all();
     if(!writer->stall && !writer->write_stall && !writer->close_stall){writer->output.close();writer->drained=true;}
 }
-const char *cspark_hdfs_error(const CsparkWriter *writer){return writer->error.c_str();}
-bool cspark_hdfs_drained(const CsparkWriter *writer){return writer->drained;}
-uint64_t cspark_hdfs_file_id(const CsparkWriter *writer){return writer->owned ? 16385 : 0;}
-bool cspark_hdfs_owned(const CsparkWriter *writer){return writer->owned;}
-bool cspark_hdfs_uncertain(const CsparkWriter *writer){return writer->uncertain;}
-void cspark_hdfs_free(CsparkWriter *writer){
+const char *lemo_hdfs_error(const LemoWriter *writer){return writer->error.c_str();}
+bool lemo_hdfs_drained(const LemoWriter *writer){return writer->drained;}
+uint64_t lemo_hdfs_file_id(const LemoWriter *writer){return writer->owned ? 16385 : 0;}
+bool lemo_hdfs_owned(const LemoWriter *writer){return writer->owned;}
+bool lemo_hdfs_uncertain(const LemoWriter *writer){return writer->uncertain;}
+void lemo_hdfs_free(LemoWriter *writer){
     std::lock_guard<std::mutex> lock(registry_mutex);
     writers.erase(std::remove(writers.begin(),writers.end(),writer),writers.end());delete writer;
 }
@@ -132,18 +134,18 @@ void drain_stalled() {
     std::lock_guard<std::mutex> lock(registry_mutex);
     for(auto *writer:writers)if(writer->stall || writer->write_stall || writer->close_stall) {std::lock_guard<std::mutex> guard(writer->mutex);writer->output.close();writer->drained=true;}
 }
-cspark::QueryStatus retained_status(const cspark::Endpoint &endpoint,const std::string &id) {
+lemo::QueryStatus retained_status(const lemo::Endpoint &endpoint,const std::string &id) {
     // QueryStatus deliberately rejects registry contention as WorkerBusy.
     // Retry that idempotent observation within its original 3-second RPC budget.
     const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
     for(;;) {
-        try{return cspark::ClusterClient(endpoint,3000).query_status(id);}
-        catch(const cspark::WorkerBusy &){if(std::chrono::steady_clock::now()>=until)throw;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        try{return lemo::ClusterClient(endpoint,3000).query_status(id);}
+        catch(const lemo::WorkerBusy &){if(std::chrono::steady_clock::now()>=until)throw;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     }
 }
 void retained_query_restart(const fs::path &root) {
-    using namespace cspark;
-    setenv("CSPARK_RESULT_RETENTION_MS","5000",1);
+    using namespace lemo;
+    setenv("LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS","5000",1);
     auto worker=std::make_unique<WorkerServer>(Endpoint{"127.0.0.1",0},"127.0.0.1",root/"worker");worker->start();
     const auto query=test::resource_query_fixture(4,true);
     auto master_start=[&] {
@@ -180,7 +182,7 @@ void retained_query_restart(const fs::path &root) {
     check(record.files_size()==1,"retained SELECT changed partition count");
     const auto key=record.files(0).key();wire::ArchivedResultRecord held;
     check(held.ParseFromString(durable_metadata::read(root/"worker/retained-results"/(key+".pb"))),"missing durable Worker ownership");
-    const auto file=fs::path(std::getenv("CSPARK_TEST_HDFS_ROOT"))/fs::path(held.uri().substr(held.uri().find('/',7))).relative_path();
+    const auto file=fs::path(lemo::get_environment("LEMO_TEST_HDFS_ROOT"))/fs::path(held.uri().substr(held.uri().find('/',7))).relative_path();
     auto read=[&](const char *cursor) {
         ClusterClient client(master->endpoint(),3000);client.open_result(id,cursor,{2,1024});
         std::vector<ResultRow> rows;
@@ -236,7 +238,7 @@ void retained_query_restart(const fs::path &root) {
     check(active.fetch_batch(id,"held-reader",0).has_batch(),"active retained reader did not start");
     // Expiry failures retain both metadata and data. Rebooting the Master with
     // an expired record must continue the same cleanup rather than forget it.
-    const auto fault=fs::path(std::getenv("CSPARK_TEST_HDFS_ROOT")).parent_path()/"delete-fail";
+    const auto fault=fs::path(lemo::get_environment("LEMO_TEST_HDFS_ROOT")).parent_path()/"delete-fail";
     std::ofstream(fault)<<"fail";
     const auto expire=std::chrono::steady_clock::now()+std::chrono::seconds(7);
     while(durable_metadata::now_ms()<record.expires_at_ms()+100) {
@@ -254,10 +256,10 @@ void retained_query_restart(const fs::path &root) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     check(!fs::exists(root/"worker/retained-results"/(key+".pb")),"deleted payload retained a durable quota owner");
-    registration.reset();master.reset();worker.reset();unsetenv("CSPARK_RESULT_RETENTION_MS");
+    registration.reset();master.reset();worker.reset();unsetenv("LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS");
 }
 void candidate_recovery_quota(const fs::path &root) {
-    using namespace cspark;
+    using namespace lemo;
     const auto journal=root/"hdfs-candidates";
     {
         HdfsResultStore store("hdfs://contract/results","crashed",3,journal);
@@ -268,7 +270,7 @@ void candidate_recovery_quota(const fs::path &root) {
     }
     HdfsResultStore recovered("hdfs://contract/results","restarted",3,journal);
     check(recovered.charged_bytes()==3,"unsealed recovery refunded its unknown byte charge");
-    const auto fault=fs::path(std::getenv("CSPARK_TEST_HDFS_ROOT")).parent_path()/"delete-fail";
+    const auto fault=fs::path(lemo::get_environment("LEMO_TEST_HDFS_ROOT")).parent_path()/"delete-fail";
     std::ofstream(fault)<<"fail";try{recovered.reap();}catch(const std::exception &){}
     check(recovered.charged_bytes()==3 && recovered.pending_candidates()==1,"failed recovered deletion refunded capacity");
     bool rejected=false;try {auto f=recovered.scoped("peer","peer",0,[]{});auto sink=f->create("port-0-part-0.parquet");}catch(const std::exception &){rejected=true;}
@@ -276,7 +278,7 @@ void candidate_recovery_quota(const fs::path &root) {
     fs::remove(fault);recovered.reap();check(recovered.charged_bytes()==0,"recovered candidate deletion did not return capacity");
 }
 void archived_candidate_quota(const fs::path &root) {
-    using namespace cspark;const auto journal=root/"hdfs-candidates",record_path=root/"retained-results/held.pb";
+    using namespace lemo;const auto journal=root/"hdfs-candidates",record_path=root/"retained-results/held.pb";
     std::string uri;
     {
         HdfsResultStore store("hdfs://contract/results","archive-before-restart",3,journal);
@@ -288,13 +290,13 @@ void archived_candidate_quota(const fs::path &root) {
     }
     HdfsResultStore recovered("hdfs://contract/results","archive-after-restart",3,journal);
     recovered.reap();check(recovered.charged_bytes()==3 && recovered.pending_candidates()==1,"restart refunded an archived candidate's byte charge");
-    const auto file=fs::path(std::getenv("CSPARK_TEST_HDFS_ROOT"))/fs::path(uri.substr(uri.find('/',7))).relative_path();
+    const auto file=fs::path(lemo::get_environment("LEMO_TEST_HDFS_ROOT"))/fs::path(uri.substr(uri.find('/',7))).relative_path();
     check(fs::exists(file),"candidate recovery deleted a live archive");
     fs::remove(file);durable_metadata::erase(record_path);recovered.reap();
     check(recovered.charged_bytes()==0 && recovered.pending_candidates()==0,"archived candidate charge outlived confirmed physical deletion");
 }
 void pending_archive_recovery(const fs::path &root) {
-    using namespace cspark;
+    using namespace lemo;
     auto worker=std::make_unique<WorkerServer>(Endpoint{"127.0.0.1",0},"127.0.0.1",root/"worker");worker->start();
     unsigned compilations=0;
     auto start=[&] {return std::make_unique<ClusterQueryService>(Endpoint{"127.0.0.1",0},"127.0.0.1",root/"master",NetworkOptions{},1000,
@@ -312,7 +314,7 @@ void pending_archive_recovery(const fs::path &root) {
         "default retention is not eight hours");
     wire::ArchivedResultRecord held;const auto key=record.files(0).key();
     check(held.ParseFromString(durable_metadata::read(root/"worker/retained-results"/(key+".pb"))),"pending fixture has no Worker receipt");
-    const auto file=fs::path(std::getenv("CSPARK_TEST_HDFS_ROOT"))/fs::path(held.uri().substr(held.uri().find('/',7))).relative_path();
+    const auto file=fs::path(lemo::get_environment("LEMO_TEST_HDFS_ROOT"))/fs::path(held.uri().substr(held.uri().find('/',7))).relative_path();
     registration.reset();master.reset();
     // This is the valid on-disk state after all Worker acknowledgements but
     // before the Master's final commit. The fixture changes metadata only while
@@ -346,8 +348,8 @@ namespace {
 std::string test_executable;
 class OwnedResultProcess {
 public:
-    pid_t pid=-1;int output=-1;cspark::Endpoint endpoint;
-    OwnedResultProcess(std::string role,const fs::path &root,const cspark::Endpoint &address) {
+    pid_t pid=-1;int output=-1;lemo::Endpoint endpoint;
+    OwnedResultProcess(std::string role,const fs::path &root,const lemo::Endpoint &address) {
         int pipefd[2];check(pipe(pipefd)==0,"cannot create test child pipe");
         posix_spawn_file_actions_t actions;posix_spawn_file_actions_init(&actions);
         posix_spawn_file_actions_adddup2(&actions,pipefd[1],STDOUT_FILENO);
@@ -363,7 +365,7 @@ public:
                 check(std::chrono::steady_clock::now()<until,"owned result process startup timed out");
                 pollfd ready{output,POLLIN,0};if(poll(&ready,1,100)<=0)continue;
                 char ch;check(read(output,&ch,1)==1,"owned result process exited before ready");
-                if(ch=='\n') {if(line.rfind("ENDPOINT ",0)==0){endpoint=cspark::Endpoint::parse(line.substr(9));break;}line.clear();}
+                if(ch=='\n') {if(line.rfind("ENDPOINT ",0)==0){endpoint=lemo::Endpoint::parse(line.substr(9));break;}line.clear();}
                 else {check(line.size()<4096,"invalid owned process startup output");line+=ch;}
             }
         } catch(...) {stop();throw;}
@@ -376,7 +378,7 @@ public:
 };
 }
 void process_restart_retention(const fs::path &root) {
-    using namespace cspark;setenv("CSPARK_RESULT_RETENTION_MS","5000",1);
+    using namespace lemo;setenv("LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS","5000",1);
     auto master=std::make_unique<OwnedResultProcess>("--retention-master",root/"master",Endpoint{"127.0.0.1",0});
     const auto address=master->endpoint;
     auto worker=std::make_unique<OwnedResultProcess>("--retention-worker",root/"worker",address);
@@ -398,7 +400,7 @@ void process_restart_retention(const fs::path &root) {
     const auto history=root/"master/result-history"/(id+".pb");wire::StoredQueryResult record;
     check(record.ParseFromString(durable_metadata::read(history)),"process query has no durable history");
     wire::ArchivedResultRecord held;check(held.ParseFromString(durable_metadata::read(root/"worker/retained-results"/(record.files(0).key()+".pb"))),"process result has no Worker receipt");
-    const auto file=fs::path(std::getenv("CSPARK_TEST_HDFS_ROOT"))/fs::path(held.uri().substr(held.uri().find('/',7))).relative_path();
+    const auto file=fs::path(lemo::get_environment("LEMO_TEST_HDFS_ROOT"))/fs::path(held.uri().substr(held.uri().find('/',7))).relative_path();
     const auto read_back=[&](const char *cursor) {
         ClusterClient client(address,3000);client.open_result(id,cursor,{2,1024});const auto reply=client.fetch_batch(id,cursor,0);
         check(reply.has_batch() && protobuf::from_wire(reply.batch(),{2,1024}).rows==std::vector<ResultRow>{{"42"}},"process restart changed SELECT result");
@@ -417,40 +419,40 @@ void process_restart_retention(const fs::path &root) {
         check(std::chrono::steady_clock::now()<cleaned,"process restart did not resume expired result cleanup");
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    worker.reset();master.reset();unsetenv("CSPARK_RESULT_RETENTION_MS");
+    worker.reset();master.reset();unsetenv("LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS");
 }
 int main(int argc,char **argv) {
     try {
         if(argc==4 && std::string(argv[1])=="--retention-master") {
-            cspark::ClusterQueryService master(std::string(argv[3])=="127.0.0.1:0"?cspark::Endpoint{"127.0.0.1",0}:cspark::Endpoint::parse(argv[3]),"127.0.0.1",argv[2],{},1000,
-                [](const cspark::NativeQuery &query,uint32_t n,const std::string &,const cspark::PlanningCheck &){return cspark::compile_native_query(query,{},n);});
+            lemo::ClusterQueryService master(std::string(argv[3])=="127.0.0.1:0"?lemo::Endpoint{"127.0.0.1",0}:lemo::Endpoint::parse(argv[3]),"127.0.0.1",argv[2],{},1000,
+                [](const lemo::NativeQuery &query,uint32_t n,const std::string &,const lemo::PlanningCheck &){return lemo::compile_native_query(query,{},n);});
             std::cout<<"ENDPOINT "<<master.endpoint().str()<<std::endl;for(;;)pause();
         }
         if(argc==4 && std::string(argv[1])=="--retention-worker") {
-            cspark::WorkerServer worker({"127.0.0.1",0},"127.0.0.1",argv[2]);worker.start();
-            cspark::WorkerRegistration registration(cspark::Endpoint::parse(argv[3]),worker,50);
+            lemo::WorkerServer worker({"127.0.0.1",0},"127.0.0.1",argv[2]);worker.start();
+            lemo::WorkerRegistration registration(lemo::Endpoint::parse(argv[3]),worker,50);
             std::cout<<"ENDPOINT "<<worker.endpoint().str()<<std::endl;worker.wait();return 0;
         }
         test_executable=fs::absolute(argv[0]).string();
         check(argc==3,"expected root and endpoint");const fs::path root=argv[1];
-        setenv("CSPARK_TEST_HDFS_ROOT",(root/"remote").c_str(),1);
-        setenv("CSPARK_HDFS_ENDPOINT",argv[2],1);setenv("CSPARK_HDFS_AUTHORITY","contract",1);
-        cspark::HdfsResultStore store("hdfs://contract/results","session",1024*1024);
+        setenv("LEMO_TEST_HDFS_ROOT",(root/"remote").c_str(),1);
+        setenv("LEMO_STORAGE_HDFS_WEB_ENDPOINT",argv[2],1);setenv("LEMO_STORAGE_HDFS_AUTHORITY","contract",1);
+        lemo::HdfsResultStore store("hdfs://contract/results","session",1024*1024);
         auto factory=store.scoped("q","healthy",7,[]{});
         auto sink=factory->create("port-7-part-0.parquet");sink->append("abc",3);
         auto payload=sink->seal();sink.reset();store.reap();
         check(store.charged_bytes()==3 && !store.query_drained("q"),"held candidate lost charge or query drain fence");
         char data[3]{};payload->read(0,data,3);check(std::string(data,3)=="abc","candidate positional read changed bytes");
-        auto native=std::dynamic_pointer_cast<const cspark::HdfsResultBuffer>(payload);
-        auto entry=native->entry();cspark::promote_hdfs_result(*entry);
+        auto native=std::dynamic_pointer_cast<const lemo::HdfsResultBuffer>(payload);
+        auto entry=native->entry();lemo::promote_hdfs_result(*entry);
         check(store.query_drained("q"),"delivered independent lease blocked Query close");
         auto reader=payload;payload.reset();native.reset();store.reap();
-        check(store.charged_bytes()==3 && !cspark::hdfs_result_deleted(*entry),"reader did not pin candidate");
+        check(store.charged_bytes()==3 && !lemo::hdfs_result_deleted(*entry),"reader did not pin candidate");
         std::ofstream(root/"delete-fail")<<"fail";
         reader.reset();bool delete_failed=false;try{store.reap();}catch(const std::exception &){delete_failed=true;}
         check(delete_failed && store.charged_bytes()==3,"failed delete returned quota or lost failure");
         fs::remove(root/"delete-fail");store.reap();
-        check(store.charged_bytes()==0 && cspark::hdfs_result_deleted(*entry),"delete retry did not return quota");
+        check(store.charged_bytes()==0 && lemo::hdfs_result_deleted(*entry),"delete retry did not return quota");
         // Task query identities are arbitrary 1..80 bytes, not URI components.
         for(const auto &query:std::vector<std::string>{"a?b","..","a/b","中文"}) {
             auto special=store.scoped(query,"encoded-identity",0,[]{});
@@ -518,65 +520,65 @@ int main(int argc,char **argv) {
         check(store.charged_bytes()==3 && !store.query_drained("close-failure"),"failed completion lost charge before deletion");
         fs::remove(root/"delete-fail");store.reap();
         check(store.charged_bytes()==0 && store.query_drained("close-failure"),"failed completion cleanup did not return charge");
-        const auto preexisting=root/("remote/results/query-"+cspark::fingerprint_bytes("conflict").sha256+"/session/candidate-conflict-port-0-part-0.parquet");
+        const auto preexisting=root/("remote/results/query-"+lemo::fingerprint_bytes("conflict").sha256+"/session/candidate-conflict-port-0-part-0.parquet");
         {fs::create_directories(preexisting.parent_path());std::ofstream out(preexisting);out<<"keep";}
         auto conflict=store.scoped("conflict","conflict",0,[]{});bool rejected=false;
         try{auto output=conflict->create("port-0-part-0.parquet");}catch(const std::exception &){rejected=true;}
         store.reap();check(rejected && fs::file_size(preexisting)==4,"preexisting result was overwritten or deleted");
-        cspark::HdfsResultStore quota("hdfs://contract/results","quota",3);
+        lemo::HdfsResultStore quota("hdfs://contract/results","quota",3);
         auto limited=quota.scoped("quota","quota",0,[]{});auto limited_sink=limited->create("port-0-part-0.parquet");
         limited_sink->append("abc",3);rejected=false;
         try{limited_sink->append("d",1);}catch(const std::exception &){rejected=true;}
         limited_sink.reset();check(rejected && quota.charged_bytes()==3,"candidate quota was bypassed or returned before deletion");
         quota.reap();check(quota.charged_bytes()==0,"deleted quota candidate retained charge");
-        cspark::HdfsResultStore unknown("hdfs://contract/results","unknown",3);
+        lemo::HdfsResultStore unknown("hdfs://contract/results","unknown",3);
         auto uncertain=unknown.scoped("unknown","unknown-create",0,[]{});rejected=false;
         try{auto output=uncertain->create("port-0-part-0.parquet");}catch(const std::exception &){rejected=true;}
         bool cleanup_unknown=false;try{unknown.reap();}catch(const std::exception &){cleanup_unknown=true;}
         check(rejected && cleanup_unknown && unknown.pending_candidates()==1 && !unknown.query_drained("unknown"),"unknown CREATE lost its ownership record");
         // Drive the real DuckDB Parquet callbacks into the candidate sink.
-        cspark::DuckDBExecutor executor((root/"spill").string());
+        lemo::DuckDBExecutor executor((root/"spill").string());
         auto output_store=store.scoped("sql","sql",0,[&]{executor.check_stopped();});
-        setenv("CSPARK_STORAGE_MODE","cluster",1);setenv("CSPARK_RESULT_ROOT","hdfs://contract/results",1);
-        setenv("CSPARK_HDFS_RESULT_WRITE","native",1);
-        setenv("CSPARK_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1);
-        cspark::WorkerNode node(root/"node",cspark::ExecutorResources{1,128ULL*1024*1024});
-        cspark::TaskSpec spec;spec.identity={"select-result",1,0,0};spec.output_directory=root/"output";
-        spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};spec.result_port=0;
-        spec.native_fragment=cspark::test::fixed_task_fragment(cspark::test::resource_query_fixture(),{});
-        auto task_executor=node.open_task();std::vector<std::string> hashes;std::vector<cspark::MaterializedShuffleBlock> blocks;
-        node.execute(spec,*task_executor,cspark::PartitionWriteMode::Immediate,&hashes,{}, {},false,&blocks);
+        setenv("LEMO_STORAGE_RESULT_MODE","cluster",1);setenv("LEMO_STORAGE_RESULT_ROOT_URI","hdfs://contract/results",1);
+        setenv("LEMO_STORAGE_HDFS_RESULT_WRITE_BACKEND","native",1);
+        setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1);
+        lemo::WorkerNode node(root/"node",lemo::ExecutorResources{1,128ULL*1024*1024});
+        lemo::TaskSpec spec;spec.identity={"select-result",1,0,0};spec.output_directory=root/"output";
+        spec.output_ports={{0,lemo::OutputLayout::Single,1,0,0}};spec.result_port=0;
+        spec.native_fragment=lemo::test::fixed_task_fragment(lemo::test::resource_query_fixture(),{});
+        auto task_executor=node.open_task();std::vector<std::string> hashes;std::vector<lemo::MaterializedShuffleBlock> blocks;
+        node.execute(spec,*task_executor,lemo::PartitionWriteMode::Immediate,&hashes,{}, {},false,&blocks);
         check(blocks.size()==1 && blocks[0].buffer && blocks[0].file.empty(),"SELECT result was materialized locally");
-        check(!fs::exists(spec.output_directory/cspark::output_file_name(0,0)),"SELECT result has a local Parquet copy");
-        auto result=std::dynamic_pointer_cast<const cspark::HdfsResultBuffer>(blocks[0].buffer);
+        check(!fs::exists(spec.output_directory/lemo::output_file_name(0,0)),"SELECT result has a local Parquet copy");
+        auto result=std::dynamic_pointer_cast<const lemo::HdfsResultBuffer>(blocks[0].buffer);
         check(bool(result),"SELECT result did not use HDFS candidate writer");
-        const auto uri=cspark::hdfs_result_uri(*result->entry());
+        const auto uri=lemo::hdfs_result_uri(*result->entry());
         const auto remote=root/"remote"/fs::path(uri.substr(uri.find('/',7))).relative_path();
-        const auto fingerprint=cspark::fingerprint_local_file(remote);
+        const auto fingerprint=lemo::fingerprint_local_file(remote);
         check(fingerprint.bytes==blocks[0].bytes && fingerprint.sha256==hashes[0],"streamed SELECT receipt differs");
         int64_t value=0;
-        executor.query("SELECT value::BIGINT FROM read_parquet("+cspark::sql_string(remote.string())+")",[&](duckdb_data_chunk chunk){
+        executor.query("SELECT value::BIGINT FROM read_parquet("+lemo::sql_string(remote.string())+")",[&](duckdb_data_chunk chunk){
             value=*static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk,0)));return true;
         });
         check(value==42,"DuckDB SELECT Parquet result changed");
         result.reset();blocks.clear();node.reap_remote_results();
         check(!fs::exists(remote),"unselected SELECT candidate was not reclaimed");
         auto intermediate=spec;intermediate.result_port.reset();intermediate.identity.query_id="shuffle-local";intermediate.output_directory=root/"shuffle-local";
-        node.execute(intermediate,*task_executor,cspark::PartitionWriteMode::Immediate,&hashes,{}, {},false,&blocks);
+        node.execute(intermediate,*task_executor,lemo::PartitionWriteMode::Immediate,&hashes,{}, {},false,&blocks);
         check(blocks.size()==1 && !blocks[0].buffer && fs::is_regular_file(blocks[0].file),"ordinary Shuffle was routed to HDFS or requires the optional memory store");
         blocks.clear();
         // Cross the real Master selection -> Worker independent lease boundary.
-        cspark::WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"rpc-worker");worker.start();
-        const auto query=cspark::test::resource_query_fixture();
-        const auto plan=cspark::compile_native_query(query,{},1);
-        cspark::NetworkOptions options;options.task_timeout_ms=10000;
-        cspark::test::RegisteredCoordinator coordinator(root/"master",{worker.endpoint()},options);
-        const auto delivered=coordinator.execute_result(plan,cspark::QueryResultDelivery::RemotePartitions);
+        lemo::WorkerServer worker({"127.0.0.1",0},"127.0.0.1",root/"rpc-worker");worker.start();
+        const auto query=lemo::test::resource_query_fixture();
+        const auto plan=lemo::compile_native_query(query,{},1);
+        lemo::NetworkOptions options;options.task_timeout_ms=10000;
+        lemo::test::RegisteredCoordinator coordinator(root/"master",{worker.endpoint()},options);
+        const auto delivered=coordinator.execute_result(plan,lemo::QueryResultDelivery::RemotePartitions);
         check(delivered.artifact.empty() && delivered.remote_files.size()==1,"Master materialized the SELECT result locally");
-        const auto &file=delivered.remote_files.front();cspark::NetworkClient client(file.owner,5000);
-        cspark::ResultDescriptor descriptor{file.key,query.native_blocks.front().output_schema,{2,1024}};
-        const auto batch=cspark::protobuf::from_wire(*client.read_result(file.incarnation,file.key,"reader",0,descriptor),descriptor.limits);
-        check(batch.rows==std::vector<cspark::ResultRow>{{"42"}},"selected HDFS SELECT result changed");
+        const auto &file=delivered.remote_files.front();lemo::NetworkClient client(file.owner,5000);
+        lemo::ResultDescriptor descriptor{file.key,query.native_blocks.front().output_schema,{2,1024}};
+        const auto batch=lemo::protobuf::from_wire(*client.read_result(file.incarnation,file.key,"reader",0,descriptor),descriptor.limits);
+        check(batch.rows==std::vector<lemo::ResultRow>{{"42"}},"selected HDFS SELECT result changed");
         client.close_result(file.incarnation,file.key,"reader");
         const auto release_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
         while(!client.release_result(file.incarnation,file.key)) {

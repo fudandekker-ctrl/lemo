@@ -16,10 +16,10 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 // Source: core/src/main/scala/org/apache/spark/SparkConf.scala.
-#include "cspark/configuration/spark_conf.hpp"
+#include "lemo/configuration/spark_conf.hpp"
 #include <mutex>
 #include <stdexcept>
-namespace cspark {
+namespace lemo {
 namespace {
 struct AlternateConfig {
     const char *key;

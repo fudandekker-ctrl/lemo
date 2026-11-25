@@ -2,15 +2,15 @@
 #include <duckdb/function/function_binder.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/function/aggregate/distributive_function_utils.hpp>
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/planning_native_snapshot.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
 #include <type_traits>
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d = duckdb; namespace c = catalyst;
 bool same_facts(const NativeAggregateProperties &a, const NativeAggregateProperties &b) {
@@ -346,4 +346,4 @@ duckdb::Value evaluate_native_aggregate_empty_result(duckdb::Connection &connect
     for (const auto &argument : function.children()) argument_types.push_back(argument->data_type());
     return evaluate_native_empty_aggregate(connection, *bound, argument_types);
 }
-} // namespace cspark
+} // namespace lemo

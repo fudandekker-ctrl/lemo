@@ -1,22 +1,22 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/eliminate_limits.hpp"
-#include "cspark/catalyst/optimizer/limit_push_down.hpp"
-#include "cspark/catalyst/optimizer/push_projection_through_limit.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/native_planning/catalyst_least.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/optimizer/eliminate_limits.hpp"
+#include "lemo/catalyst/optimizer/limit_push_down.hpp"
+#include "lemo/catalyst/optimizer/push_projection_through_limit.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/native_planning/catalyst_least.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 #include <limits>
 
 // Spark 4.0.1 / 29434ea: Optimizer.scala2123-2146, CombiningLimitsSuite,
 // OptimizeLimitZeroSuite, PushProjectionThroughLimitSuite, LimitPushdownSuite.
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -54,7 +54,7 @@ protected:
     size_t parameter_hash()const override{return fields_.get<0>().size();}
 private:PlanningFields<StoredOutput,std::optional<int64_t>,std::optional<int64_t>>fields_;
 };
-class Probe final:public cspark::execution::PlanningHeapObject {
+class Probe final:public lemo::execution::PlanningHeapObject {
     struct GCArgs{std::tuple<int,int,cppgc::Member<const Expression>,cppgc::Member<const Expression>>fields;};friend struct NodeFactory<Probe>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{0,0,nullptr,nullptr}};}
 public:
@@ -69,17 +69,17 @@ private:mutable PlanningFields<int,int,cppgc::Member<const Expression>,cppgc::Me
 };
 struct Fixture {
     duckdb::DuckDB database{nullptr};
-    cspark::NativePlanningConnection lease=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    lemo::NativePlanningConnection lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
     std::shared_ptr<duckdb::Connection> connection=lease.get();
     AttributePtr a=make<AttributeReference>("a",duckdb::LogicalType::INTEGER);
-    cspark::CatalystExpressionCompiler compiler{*connection,AttributeSeq({a})};
+    lemo::CatalystExpressionCompiler compiler{*connection,AttributeSeq({a})};
     LP unknown=make<Source>(LogicalPlan::Attributes{a});
     PlanningBorrow<const Probe> state=make<Probe>();
     EliminateLimitsOptions options(){
-        using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,PlanningBorrow<const Probe>,AttributePtr>;
+        using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,PlanningBorrow<const Probe>,AttributePtr>;
         Captures captures{qualify_native(lease),state,a};EliminateLimitsOptions o;
-        o.evaluate=closure<ConstantEvaluator>(captures,[](PlanningOwnerAccess &,const Captures &captures,const Expr &e){std::get<1>(captures)->evaluate();return cspark::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<2>(captures)})).evaluate_for_folding(e);});
-        o.bind_least=closure<EliminateLimitsOptions::LeastBinder>(captures,[](PlanningOwnerAccess &,const Captures &captures,const PlanningBorrow<const Least> &e){std::get<1>(captures)->bind(e->children()[0],e->children()[1]);return cspark::bind_native_least(*std::get<0>(captures).get().get(),e);});
+        o.evaluate=closure<ConstantEvaluator>(captures,[](PlanningOwnerAccess &,const Captures &captures,const Expr &e){std::get<1>(captures)->evaluate();return lemo::CatalystExpressionCompiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<2>(captures)})).evaluate_for_folding(e);});
+        o.bind_least=closure<EliminateLimitsOptions::LeastBinder>(captures,[](PlanningOwnerAccess &,const Captures &captures,const PlanningBorrow<const Least> &e){std::get<1>(captures)->bind(e->children()[0],e->children()[1]);return lemo::bind_native_least(*std::get<0>(captures).get().get(),e);});
         return o;
     }
 };
@@ -133,11 +133,11 @@ void bounds_and_zero() {
         auto result=as<LocalRelation>(rule->apply(input));
         check(result->output()==input->output() && result->max_rows()==0 && result->is_streaming()==(kind==2),"empty replacement schema/identity/streaming");
     }
-    auto native_zero=cast<const Add>(cspark::bind_native_binary_arithmetic(*f.connection,make<Add>(literal(0),literal(0))));
+    auto native_zero=cast<const Add>(lemo::bind_native_binary_arithmetic(*f.connection,make<Add>(literal(0),literal(0))));
     auto nonliteral_zero=make<LocalLimit>(native_zero,f.unknown);
     check(rule->apply(nonliteral_zero)==nonliteral_zero,"zero case is IntegerLiteral only, no invented folding");
     auto known=make<Source>(LogicalPlan::Attributes{f.a},2);
-    auto two=cast<const Add>(cspark::bind_native_binary_arithmetic(*f.connection,make<Add>(literal(1),literal(1))));
+    auto two=cast<const Add>(lemo::bind_native_binary_arithmetic(*f.connection,make<Add>(literal(1),literal(1))));
     check(rule->apply(Limit::apply(two,known))==known,"foldable nonliteral count uses native evaluator when maxRows known");
     auto malformed=make<GlobalLimit>(literal(2),make<LocalLimit>(two,known));
     check(rule->apply(malformed)==malformed,"structurally unequal equal-value expressions do not form Limit pair");
@@ -197,13 +197,13 @@ void failures() {
         options=f.options();options.evaluate=closure<ConstantEvaluator>(std::tuple{qualify_native(value)},[](PlanningOwnerAccess &,const std::tuple<QualifiedNative<duckdb::Value>> &captures,const Expr &){return ConstantEvaluation::evaluated(std::get<0>(captures).get());});
         rejects([&]{make<EliminateLimits>(options)->apply(pair);},"non-NULL native INTEGER");
     }
-    options=f.options();options.bind_least=closure<EliminateLimitsOptions::LeastBinder>(std::tuple{qualify_native(f.lease)},[](PlanningOwnerAccess &,const std::tuple<QualifiedNative<cspark::NativePlanningConnection>> &captures,const PlanningBorrow<const Least> &e){return cspark::bind_native_least(*std::get<0>(captures).get().get(),make<Least>(Expression::Children{e->children()[1],e->children()[0]}));});
+    options=f.options();options.bind_least=closure<EliminateLimitsOptions::LeastBinder>(std::tuple{qualify_native(f.lease)},[](PlanningOwnerAccess &,const std::tuple<QualifiedNative<lemo::NativePlanningConnection>> &captures,const PlanningBorrow<const Least> &e){return lemo::bind_native_least(*std::get<0>(captures).get().get(),make<Least>(Expression::Children{e->children()[1],e->children()[0]}));});
     rejects([&]{make<EliminateLimits>(options)->apply(merge);},"original INTEGER Least");
     check(make<EliminateLimits>()->apply(f.unknown)==f.unknown,"missing services do not execute on irrelevant tree");
     rejects([&]{make<EliminateLimits>()->apply({});},"null plan");
     OptimizerSettings settings;
     {
-        using Conf = cspark::sql::internal::SQLConf;
+        using Conf = lemo::sql::internal::SQLConf;
         auto excluded_conf = Conf::get()->clone();
         excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.EliminateLimits");
         Conf::with_existing_conf(excluded_conf, [&] {
@@ -214,7 +214,7 @@ void failures() {
 
 }
 }
-int main() { cspark::test::initialize_planner_conf();
-    try { cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){bounds_and_zero();combinations();failures();});std::cout<<"EliminateLimits contracts passed"<<std::endl;return 0; }
+int main() { lemo::test::initialize_planner_conf();
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){bounds_and_zero();combinations();failures();});std::cout<<"EliminateLimits contracts passed"<<std::endl;return 0; }
     catch(const std::exception&e){std::cerr<<e.what()<<std::endl;return 1;}
 }

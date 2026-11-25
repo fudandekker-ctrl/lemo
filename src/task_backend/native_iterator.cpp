@@ -1,8 +1,8 @@
-#include "cspark/task_backend/native_iterator.hpp"
+#include "lemo/task_backend/native_iterator.hpp"
 #include <exception>
 #include <utility>
 
-namespace cspark::task_backend {
+namespace lemo::task_backend {
 // Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // DataSourceRDD.PartitionIterator prepared-value protocol, InterruptibleIterator
 // hasNext cancellation, TaskContextImpl.createResourceUninterruptibly cleanup.
@@ -77,4 +77,4 @@ bool NativeTaskIterator::has_next() {
 std::shared_ptr<duckdb::DataChunk> NativeTaskIterator::next() { return state_->next(); }
 void NativeTaskIterator::close() { state_->close(); }
 QueryStats NativeTaskIterator::stats() const { return state_->stats(); }
-} // namespace cspark::task_backend
+} // namespace lemo::task_backend

@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/update_fields.hpp"
+#include "lemo/catalyst/optimizer/update_fields.hpp"
 #include <unordered_map>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 PlanningBorrow<const UpdateFields> OptimizeUpdateFields::prepare(const UpdateFields &original,
     Expression::Ptr input, UpdateFields::Operations ops) const {
     auto result = [&] { auto access = CurrentAccess::get(); return NodeFactory<UpdateFields>::make(access, std::move(input), std::move(ops)); }();
@@ -78,4 +78,4 @@ LogicalPlan::Ptr ReplaceUpdateFieldsExpression::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

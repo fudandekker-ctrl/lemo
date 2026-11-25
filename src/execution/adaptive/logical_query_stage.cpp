@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/adaptive/logical_query_stage.hpp"
-#include "cspark/execution/adaptive/query_stage_exec.hpp"
-#include "cspark/execution/aggregate/base_aggregate_exec.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::execution::adaptive {
+#include "lemo/execution/adaptive/logical_query_stage.hpp"
+#include "lemo/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/aggregate/base_aggregate_exec.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::execution::adaptive {
 namespace {
 using Stats = catalyst::Statistics;
 using PP = SparkPlan::Ptr;
@@ -92,4 +92,4 @@ bool LogicalQueryStage::same_parameters(const catalyst::LogicalPlan &plan) const
     return logical_plan()->fast_equals(*other.logical_plan()) && physical_spark_plan()->fast_equals(*other.physical_spark_plan());
 }
 size_t LogicalQueryStage::parameter_hash() const { return logical_plan()->hash_code() * 31U + physical_spark_plan()->hash_code(); }
-} // namespace cspark::execution::adaptive
+} // namespace lemo::execution::adaptive

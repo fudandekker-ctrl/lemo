@@ -130,7 +130,7 @@ LogicalPlan → 分布式 PhysicalPlan → Stage/Task → 执行的分层、物�
 - Spark 的 [Dataset API](https://spark.apache.org/docs/4.0.1/api/scala/org/apache/spark/sql/Dataset.html) 内部代表逻辑计划，不是本文 Dataset 物理描述职责的同名直接对应。[RDD](https://spark.apache.org/docs/4.0.1/api/java/org/apache/spark/rdd/RDD.html) 本身也能携带 Partitioner，因此分层不等于禁止底层保存分区事实。
 - Calcite 的 [RelTraitSet](https://calcite.apache.org/javadocAggregate/org/apache/calcite/plan/RelTraitSet.html) 表达分布和排序等属性，[RelMetadataQuery](https://calcite.apache.org/javadocAggregate/org/apache/calcite/rel/metadata/RelMetadataQuery.html) 提供关系统计等信息。[Trino](https://trino.io/docs/current/overview/concepts.html) 使用 Stage、Task、Split 和 Driver 等执行抽象，说明 RDD 不是行业统一命名。
 
-这些实现支持的是关系语义、物理属性和分区执行的职责分离，不是对 Table、Dataset、RDD 三个名字的统一规定。cspark 在现有 C++ Master 规划链路内落实该原则。
+这些实现支持的是关系语义、物理属性和分区执行的职责分离，不是对 Table、Dataset、RDD 三个名字的统一规定。lemo 在现有 C++ Master 规划链路内落实该原则。
 
 ### 编译规则与复合 Hash 沿用
 
@@ -152,7 +152,7 @@ AQE 继续读取已选中有效输出的实际 rows/bytes；未来全局 Shuffle
 
 ### 关系规则与统计
 
-正常查询的关系规则和成本选择由固定 DuckDB 内核负责，cspark 负责现有分布要求、Stage/Task 与运行时修订。分布式层不另建通用关系优化图。
+正常查询的关系规则和成本选择由固定 DuckDB 内核负责，lemo 负责现有分布要求、Stage/Task 与运行时修订。分布式层不另建通用关系优化图。
 
 ### 初始成本选择
 
@@ -165,7 +165,7 @@ AQE 继续读取已选中有效输出的实际 rows/bytes；未来全局 Shuffle
 <a id="estimation-and-join-order"></a>
 ## NULL 安全、范围、外连接与 Join 顺序
 
-Join 顺序默认由固定 DuckDB 关系优化器决定。多分区计划同时出现纯内连接的有键和无键形态时，cspark 比较保持原 SQL 关联的候选。对含非等值比较、由直接列等值键连通的 Inner Join 查询块，还可以构造一个优先沿等值键连接的候选。输入标识和单表过滤保留，两个输入均可用时把两者之间的列比较交给同一个 Join。候选经同一原生 Binder 和物理规划验证，按估计配对数及 Shuffle 数据量代理比较。统计估计不能代替 NULL、范围或外连接的语义证明。NULL、范围和外连接的有效业务语义仍由[类型设计](types.md)、[SQL 语义参考](../reference/sql-semantics.md)与当前原生规划实现维护。
+Join 顺序默认由固定 DuckDB 关系优化器决定。多分区计划同时出现纯内连接的有键和无键形态时，lemo 比较保持原 SQL 关联的候选。对含非等值比较、由直接列等值键连通的 Inner Join 查询块，还可以构造一个优先沿等值键连接的候选。输入标识和单表过滤保留，两个输入均可用时把两者之间的列比较交给同一个 Join。候选经同一原生 Binder 和物理规划验证，按估计配对数及 Shuffle 数据量代理比较。统计估计不能代替 NULL、范围或外连接的语义证明。NULL、范围和外连接的有效业务语义仍由[类型设计](types.md)、[SQL 语义参考](../reference/sql-semantics.md)与当前原生规划实现维护。
 
 ## 执行实体与分布式计算模型
 

@@ -20,7 +20,7 @@ def calibrate(binary, root, cases, tables, query, db, run, literal):
                     for row in db.execute(oracle).fetchall()]
         actual = query(sql)
         assert Counter(map(tuple, actual)) == Counter(map(tuple, expected)), name
-        bound = query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')[0][0]
+        bound = query('SELECT pg_catalog.lemo_compile(' + literal(sql) + ')')[0][0]
         (root / (name + '.bound')).write_text(bound)
         outputs = re.findall(r'output 0 (\d+) 1', bound)
         assert len(outputs) == 1, (name, outputs)

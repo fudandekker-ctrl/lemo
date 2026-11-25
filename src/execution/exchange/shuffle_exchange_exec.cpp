@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include <typeinfo>
-#include "cspark/execution/spark_plan_rdd_backend.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 
-namespace cspark::execution::exchange {
+namespace lemo::execution::exchange {
 namespace c = catalyst;
 const char *shuffle_origin_name(ShuffleOrigin origin) {
     switch (origin) {
@@ -115,4 +115,4 @@ PlanningRDD::Ptr ShuffleExchangeExec::do_execute() const {
     if (!result) throw std::logic_error("ShuffleExchange RDD backend returned null");
     return result;
 }
-} // namespace cspark::execution::exchange
+} // namespace lemo::execution::exchange

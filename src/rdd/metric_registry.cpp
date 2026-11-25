@@ -4,10 +4,10 @@
  * Licensed under the Apache License, Version 2.0.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-#include "cspark/rdd/metric_registry.hpp"
-#include "cspark/rdd/exponentially_decaying_reservoir.hpp"
+#include "lemo/rdd/metric_registry.hpp"
+#include "lemo/rdd/exponentially_decaying_reservoir.hpp"
 #include <unordered_set>
-namespace cspark::metrics {
+namespace lemo::metrics {
 namespace {
 class FunctionFilter final : public MetricFilter {
 public:

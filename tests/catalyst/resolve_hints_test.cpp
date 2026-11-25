@@ -16,17 +16,17 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/analysis/analyzer.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
+#include "lemo/catalyst/analysis/analyzer.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
 #include <iostream>
 #include <utility>
-#include "cspark/catalyst/plans/logical/planning_native_hints.hpp"
+#include "lemo/catalyst/plans/logical/planning_native_hints.hpp"
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 using Expressions = Expression::Children;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -40,7 +40,7 @@ auto hint(std::string name, Expressions parameters = {}, Plan child = leaf()) {
 }
 class Handler final:public HintErrorHandler {
     using StoredHints=std::vector<QualifiedNative<HintInfo>>;
-    struct GCArgs{std::tuple<int,std::vector<std::vector<std::string>>,std::vector<std::string>,StoredHints> fields;};friend struct cspark::catalyst::NodeFactory<Handler>;static GCArgs prepare(PlanningOwnerAccess &){return {{0,std::vector<std::vector<std::string>>{},std::vector<std::string>{},StoredHints{}}};}
+    struct GCArgs{std::tuple<int,std::vector<std::vector<std::string>>,std::vector<std::string>,StoredHints> fields;};friend struct lemo::catalyst::NodeFactory<Handler>;static GCArgs prepare(PlanningOwnerAccess &){return {{0,std::vector<std::vector<std::string>>{},std::vector<std::string>{},StoredHints{}}};}
 public:
     Handler(PlanningOwnerAccess &access,GCArgs &&args)noexcept:HintErrorHandler(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{HintErrorHandler::Trace(v);fields_.Trace(v);}
     int unmatched_calls()const{return fields_.get<0>();}std::set<std::vector<std::string>> unmatched()const{return {fields_.get<1>().begin(),fields_.get<1>().end()};}const std::vector<std::string> &unrecognized()const{return fields_.get<2>();}void clear_unrecognized()const{fields_.get<2>().clear();}
@@ -52,8 +52,8 @@ public:
     void hint_overridden(const HintInfo &info)const override{fields_.get<3>().push_back(qualify_native(info));}
 private:mutable PlanningFields<int,std::vector<std::vector<std::string>>,std::vector<std::string>,StoredHints> fields_;
 };
-class Calls final:public cspark::execution::PlanningHeapObject {
-    struct GCArgs{std::tuple<int> fields;};friend struct cspark::catalyst::NodeFactory<Calls>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
+class Calls final:public lemo::execution::PlanningHeapObject {
+    struct GCArgs{std::tuple<int> fields;};friend struct lemo::catalyst::NodeFactory<Calls>;static GCArgs prepare(PlanningOwnerAccess &){return {{0}};}
 public:Calls(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}void increment()const{++fields_.get<0>();}int value()const{return fields_.get<0>();}
 private:mutable PlanningFields<int> fields_;
 };
@@ -172,7 +172,7 @@ void partition_contract() {
     check(calls->value() == 1 && parsed_attr->name_parts() == std::vector<std::string>({"a", "b.c"}), "owned SQL parser boundary result retained without ad hoc split");
 }
 class Extension final : public Rule<LogicalPlan> {
-    struct GCArgs{std::string name;};friend struct cspark::catalyst::NodeFactory<Extension>;static GCArgs prepare(PlanningOwnerAccess &){return {"test.HintExtension"};}
+    struct GCArgs{std::string name;};friend struct lemo::catalyst::NodeFactory<Extension>;static GCArgs prepare(PlanningOwnerAccess &){return {"test.HintExtension"};}
 public:Extension(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Rule(access,std::move(args.name)){}
     Ptr apply(const Ptr &p) const override {
         return p->resolve_operators_up([](const Ptr &n) -> std::optional<Ptr> {
@@ -183,7 +183,7 @@ public:Extension(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Rule(access,
     }
 };
 class Host final : public Analyzer {
-    struct GCArgs{BaseGCArgs base;};friend struct cspark::catalyst::NodeFactory<Host>;static GCArgs prepare(PlanningOwnerAccess &access,AnalyzerSettings settings){return {prepare_base(access,{},std::move(settings))};}
+    struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Host>;static GCArgs prepare(PlanningOwnerAccess &access,AnalyzerSettings settings){return {prepare_base(access,{},std::move(settings))};}
 public:Host(PlanningOwnerAccess &access,GCArgs &&args)noexcept:Analyzer(access,std::move(args.base)){}
     std::vector<Batch> actual_batches() const { return batches(); }
     void check_analysis0(const Ptr &) const override { throw UnsupportedAnalysisPath("hint batch fixture has no complete checks"); }
@@ -219,7 +219,7 @@ void batch_and_cleanup_contract() {
     catch (const UnsupportedAnalysisPath &) {}
 }
 } // namespace
-int main() { cspark::test::initialize_planner_conf();
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){join_contract(); partition_contract(); batch_and_cleanup_contract();}); std::cout << "ResolveHints contracts passed\n"; return 0; }
+int main() { lemo::test::initialize_planner_conf();
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){join_contract(); partition_contract(); batch_and_cleanup_contract();}); std::cout << "ResolveHints contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -1,12 +1,12 @@
 // Fixed Spark 4.0.1 commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // constraintExpressions.scala:24-30,66-69. These tests cover the permanent
 // transparent marker, not NormalizeNaNAndZero or NormalizeFloatingNumbers.
-#include "cspark/catalyst/expressions/constraint_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/constraint_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_transaction.hpp>
 #include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
@@ -17,12 +17,12 @@
 #include "../planning_fixture.hpp"
 
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
 using Expr = c::Expression::Ptr;
-using Access=cspark::execution::PlanningOwnerAccess;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using Access=lemo::execution::PlanningOwnerAccess;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
 }
@@ -39,7 +39,7 @@ auto marked(Expr child) { return planning_node<c::KnownFloatingPointNormalized>(
 // Metadata-only unsupported child. No C++ value evaluator is supplied.
 class UnknownChild final : public c::LeafExpression {
     struct GCArgs{PreparedOrigin origin;c::LeafLike<c::Expression>::PreparedChildren children;};
-    friend struct cspark::catalyst::NodeFactory<UnknownChild>;
+    friend struct lemo::catalyst::NodeFactory<UnknownChild>;
     static GCArgs prepare(Access &access){
         auto origin=capture_origin();auto children=c::LeafLike<c::Expression>::prepare_children(access,Children{});
         return {std::move(origin),std::move(children)};
@@ -103,7 +103,7 @@ void native_transparency() {
     bool throw_now = false;
     d::DuckDB database(nullptr);
     d::Connection connection(database);
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
     for (const auto &value : std::vector<d::Value>{d::Value::INTEGER(37), d::Value(d::LogicalType::INTEGER),
             d::Value::DOUBLE(-0.0), d::Value::DOUBLE(1.25)}) {
         auto child = planning_node<c::Literal>(value);
@@ -137,7 +137,7 @@ void native_transparency() {
         auto transaction = d::CatalogTransaction::GetSystemTransaction(instance);
         catalog.CreateFunction(transaction, info);
     });
-    auto definition = cspark::bind_native_scalar_function(connection, "main", "constraint_tag_transparency_probe", {});
+    auto definition = lemo::bind_native_scalar_function(connection, "main", "constraint_tag_transparency_probe", {});
     auto child = planning_node<c::ApplyFunctionExpression>(definition, c::Expression::Children{});
     auto marker = marked(child);
     check(!marker->deterministic() && marker->throwable(), "real native probe traits survive marking");
@@ -168,7 +168,7 @@ void native_transparency() {
 
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;host.invoke([](Access &) {
+        lemo::execution::PlanningHeapHost host;host.invoke([](Access &) {
             permanent_contract();
             native_transparency();
         });host.close();

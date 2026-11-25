@@ -14,7 +14,7 @@
 
 extern char **environ;
 
-namespace cspark::test {
+namespace lemo::test {
 namespace fs = std::filesystem;
 namespace {
 struct Child {
@@ -196,4 +196,4 @@ std::vector<ResultManifest> ProcessSchedulerFixture::run(const std::vector<TaskS
     for (const auto &task : reports_) selected.push_back(*task.selected);
     return selected;
 }
-} // namespace cspark::test
+} // namespace lemo::test

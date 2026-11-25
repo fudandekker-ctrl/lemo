@@ -1,11 +1,11 @@
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/analysis/unresolved_alias.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/analysis/unresolved_alias.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F f) {
@@ -138,6 +138,6 @@ auto lateral_contracts() {
 }
 } // namespace
 int main() {
-    try { cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){metrics_contracts();return lateral_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto join=access.borrow(root);check(join->resolved() && join->right()->hint() && *join->right()->hint()==HintInfo{BROADCAST} && join->subqueries().size()==1 && join->clone()->fast_equals(*join),"Root retains lateral held plan, hint and ordinary child across frames");}); std::cout << "CollectMetrics and lateral planning contracts passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){metrics_contracts();return lateral_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto join=access.borrow(root);check(join->resolved() && join->right()->hint() && *join->right()->hint()==HintInfo{BROADCAST} && join->subqueries().size()==1 && join->clone()->fast_equals(*join),"Root retains lateral held plan, hint and ordinary child across frames");}); std::cout << "CollectMetrics and lateral planning contracts passed\n"; return 0; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

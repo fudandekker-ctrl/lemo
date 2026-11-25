@@ -1,12 +1,12 @@
-#include "cspark/cli/planning_request_context.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
-#include "cspark/execution/planning_owner_executor.hpp"
+#include "lemo/cli/planning_request_context.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
+#include "lemo/execution/planning_owner_executor.hpp"
 #include <atomic>
 #include <future>
 #include <iostream>
 #include <stdexcept>
 namespace {
-using namespace cspark;
+using namespace lemo;
 using sql::internal::SQLConf;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 class Runtime final : public sql::internal::SQLConfRuntime {

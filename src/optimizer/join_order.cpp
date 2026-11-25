@@ -1,7 +1,7 @@
-#include "cspark/optimizer/physical.hpp"
+#include "lemo/optimizer/physical.hpp"
 #include <algorithm>
 
-namespace cspark::physical {
+namespace lemo::physical {
 namespace {
 void join_conjuncts(const Expression &expression, std::vector<Expression> &terms) {
     if (!expression) return;
@@ -127,4 +127,4 @@ std::optional<NativeQuery> equality_join_order_candidate(const NativeQuery &quer
     if (!reordered) return {};
     return candidate;
 }
-} // namespace cspark::physical
+} // namespace lemo::physical

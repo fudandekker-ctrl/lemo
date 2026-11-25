@@ -1,6 +1,7 @@
+#include "lemo/common/wire_namespace.hpp"
 #include "query_wire.hpp"
 #include <stdexcept>
-namespace cspark::protobuf {
+namespace lemo::protobuf {
 wire::SourceSnapshot to_wire(const SourceSnapshot &value) {
     wire::SourceSnapshot result;
     result.set_table_id(value.table_id);
@@ -41,4 +42,4 @@ SourceBinding from_wire(const wire::SourceBinding &value) {
     validate_source_binding(result);
     return result;
 }
-} // namespace cspark::protobuf
+} // namespace lemo::protobuf

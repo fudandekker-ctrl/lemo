@@ -1,8 +1,9 @@
+#include "lemo/common/wire_namespace.hpp"
 #pragma once
 #include "../transport/value_wire.hpp"
-#include "cspark/protocol/remote_task.hpp"
+#include "lemo/protocol/remote_task.hpp"
 #include <functional>
-namespace cspark::protobuf {
+namespace lemo::protobuf {
 wire::TaskIdentity to_wire(const TaskIdentity &value);
 TaskIdentity from_wire(const wire::TaskIdentity &value);
 wire::ParquetReadRange to_wire(const ParquetReadRange &value);
@@ -97,4 +98,4 @@ wire::WorkerInventory to_wire(const WorkerInventory &value);
 WorkerInventory from_wire(const wire::WorkerInventory &value);
 wire::TaskStatusUpdate to_wire(const TaskStatusUpdate &value);
 TaskStatusUpdate from_wire(const wire::TaskStatusUpdate &value);
-} // namespace cspark::protobuf
+} // namespace lemo::protobuf

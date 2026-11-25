@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/named_expression.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 size_t combine(size_t a, size_t b) { return a ^ (b + (a << 6) + (a >> 2)); }
 size_t strings_hash(const std::vector<std::string> &parts) {
@@ -245,4 +245,4 @@ NamedExpressionPtr OuterReference::new_instance() const {
     auto access = execution::CurrentAccess::get();
     return access.cast<const NamedExpression>(NodeFactory<OuterReference>::make(access, expression()->new_instance()));
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

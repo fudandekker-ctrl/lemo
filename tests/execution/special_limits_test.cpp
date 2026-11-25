@@ -1,15 +1,15 @@
-#include "cspark/execution/limit.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/query_execution.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/remove_redundant_sorts.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/return_answer.hpp"
-#include "cspark/catalyst/expressions/arithmetic.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/spark_task/region.hpp"
-#include "cspark/execution/sort_exec.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/remove_redundant_sorts.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/return_answer.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/spark_task/region.hpp"
+#include "lemo/execution/sort_exec.hpp"
 #include <iostream>
 #include "managed_physical_fixture.hpp"
 #include <limits>
@@ -20,11 +20,11 @@
 // ByteArrayUtils.MAX_ROUNDED_ARRAY_LENGTH. These are planning/explicit rejection
 // tests, not a replacement for unimplemented distributed collection execution.
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 namespace d = duckdb;
-using cspark::test::physical::make;
-using cspark::test::physical::cast;
+using lemo::test::physical::make;
+using lemo::test::physical::cast;
 using PP = e::SparkPlan::Ptr;
 using LP = c::LogicalPlan::Ptr;
 using Attributes = e::SparkPlan::Attributes;
@@ -247,11 +247,11 @@ void node_contracts() {
         rejects([&] { node->execute(); }, cast<e::CollectTailExec>(node) ?
             "requires distributed native" : "native RDD backend unavailable");
         int input_builds = 0;
-        cspark::NativeTaskRegionOptions region; region.allocate_index = [] { return d::TableIndex(1000); };
-        cspark::NativeTaskInputBinding binding{source, [&](d::Connection &, const cspark::NativeTaskIndexAllocator &) -> d::unique_ptr<d::LogicalOperator> {
+        lemo::NativeTaskRegionOptions region; region.allocate_index = [] { return d::TableIndex(1000); };
+        lemo::NativeTaskInputBinding binding{source, [&](d::Connection &, const lemo::NativeTaskIndexAllocator &) -> d::unique_ptr<d::LogicalOperator> {
             ++input_builds; throw std::logic_error("unsupported root must not build native input");
         }};
-        rejects([&] { cspark::compile_native_task_region(connection, node, {binding}, region); }, "Unsupported physical node");
+        rejects([&] { lemo::compile_native_task_region(connection, node, {binding}, region); }, "Unsupported physical node");
         check(input_builds == 0 && executions->value() == 0, "unsupported special execution fails before input construction/computation");
     }
 }
@@ -284,6 +284,6 @@ void recursive_planning() {
 }
 } // namespace
 int main() {
-    try { cspark::test::physical::owner_run([] { strategy_shapes(); node_contracts(); recursive_planning(); }); std::cout << "Special Limit planning/rejection contracts passed\n"; return 0; }
+    try { lemo::test::physical::owner_run([] { strategy_shapes(); node_contracts(); recursive_planning(); }); std::cout << "Special Limit planning/rejection contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

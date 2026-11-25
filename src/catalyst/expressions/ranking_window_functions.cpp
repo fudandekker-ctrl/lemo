@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/ranking_window_functions.hpp"
+#include "lemo/catalyst/expressions/ranking_window_functions.hpp"
 #include <cctype>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 [[noreturn]] void reject_buffer() {
     throw std::logic_error("Ranking window functions require native window state, not aggregate buffer/merge state");
@@ -93,4 +93,4 @@ DenseRank::Prepared DenseRank::prepare(PlanningOwnerAccess &access, Children ord
 }
 PlanningBorrow<const RankLike> DenseRank::with_order(const Children &order) const { auto access = execution::CurrentAccess::get(); return NodeFactory<DenseRank>::make(access, order, definition()); }
 Expression::Ptr DenseRank::copy_with_children(Children order) const { auto access = execution::CurrentAccess::get(); return NodeFactory<DenseRank>::make(access, std::move(order), definition()); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

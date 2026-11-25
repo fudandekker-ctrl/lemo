@@ -54,7 +54,7 @@ def validate(plan):
             raise ValueError('unknown expression node')
         return t
     exact(plan, ['format','version','catalog','semantics','relation'])
-    require(plan['format']=='cspark-p01' and type(plan['version']) is int and plan['version']==1, 'unknown format/version')
+    require(plan['format']=='lemo-p01' and type(plan['version']) is int and plan['version']==1, 'unknown format/version')
     require(plan['catalog']=={'table_id':'orders-fixture','revision':7}, 'catalog mismatch')
     require(plan['semantics']=={'null_logic':'sql_three_valued','nullable_policy':'conservative','numeric':'postgres_exact_unbounded'}, 'unknown semantics')
     r=plan['relation']; exact(r, ['kind','outputs','input'])

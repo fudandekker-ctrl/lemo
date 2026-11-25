@@ -1,23 +1,23 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
-#include "cspark/catalyst/analysis/widen_set_operation_types.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/pivot.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
+#include "lemo/catalyst/analysis/widen_set_operation_types.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/pivot.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 using Finder=WidenSetOperationTypes::FindWiderType;
 void check(bool condition, const char *message) { if (!condition) throw std::runtime_error(message); }
 template<class Function> void rejects(Function function) {
@@ -33,7 +33,7 @@ PlanningBorrow<const LocalRelation> relation(std::vector<d::LogicalType> types) 
 // Matches upstream's unresolved ReferenceAllColumns regression fixture.
 class AllColumnsFixture final : public ReferenceAllColumns<UnaryNode> {
     struct GCArgs{PreparedOrigin origin;UnaryLike<LogicalPlan>::PreparedChildren children;};
-    friend struct cspark::catalyst::NodeFactory<AllColumnsFixture>;
+    friend struct lemo::catalyst::NodeFactory<AllColumnsFixture>;
     static GCArgs prepare(PlanningOwnerAccess &access,Ptr child){auto origin=capture_origin();return {std::move(origin),UnaryLike<LogicalPlan>::prepare_children(access,Children{std::move(child)})};}
 public:
     AllColumnsFixture(PlanningOwnerAccess &access,GCArgs &&args)noexcept:ReferenceAllColumns(access,std::move(args.origin),std::move(args.children)){}
@@ -58,7 +58,7 @@ protected:
 };
 class Resolution final : public RuleExecutor<LogicalPlan> {
     struct GCArgs{std::tuple<cppgc::Member<const WidenSetOperationTypes>> fields;};
-    friend struct cspark::catalyst::NodeFactory<Resolution>;
+    friend struct lemo::catalyst::NodeFactory<Resolution>;
     static GCArgs prepare(PlanningOwnerAccess &access,PlanningBorrow<const WidenSetOperationTypes> rule){return {{access.member(rule)}};}
 public:
     Resolution(PlanningOwnerAccess &access,GCArgs &&args)noexcept:RuleExecutor(access),fields_(std::move(args.fields)){}
@@ -68,16 +68,16 @@ protected:
     std::vector<Batch>batches()const override{auto access=CurrentAccess::get();return {{"WideningFixture",fixed_point(10,true),{access.local(fields_.get<0>())}}};}
 private:PlanningFields<cppgc::Member<const WidenSetOperationTypes>> fields_;
 };
-class Counts final:public cspark::execution::PlanningHeapObject{
-    struct GCArgs{};friend struct cspark::catalyst::NodeFactory<Counts>;
+class Counts final:public lemo::execution::PlanningHeapObject{
+    struct GCArgs{};friend struct lemo::catalyst::NodeFactory<Counts>;
     static GCArgs prepare(PlanningOwnerAccess &){return {};}
 public:Counts(PlanningOwnerAccess &access,GCArgs &&)noexcept:PlanningHeapObject(access){}mutable size_t queries=0,casts=0;
 };
 void run() {
-    d::DuckDB database(nullptr); auto owner=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
-    auto finder=Finder::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &captured,const std::vector<AnnotatedType> &inputs)->std::optional<AnnotatedType>{cspark::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.find_set_operation_type(inputs);});
-    auto caster=CastSupport::CastFactory::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<cspark::NativePlanningConnection> &captured,Expression::Ptr value,d::LogicalType type)->PlanningBorrow<const Cast>{cspark::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(std::move(value),std::move(type)));});
+    d::DuckDB database(nullptr); auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto &connection=*owner.get();auto access=CurrentAccess::get();
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({}));
+    auto finder=Finder::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &captured,const std::vector<AnnotatedType> &inputs)->std::optional<AnnotatedType>{lemo::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.find_set_operation_type(inputs);});
+    auto caster=CastSupport::CastFactory::make(access,qualify_native(owner),[](PlanningOwnerAccess &,const QualifiedNative<lemo::NativePlanningConnection> &captured,Expression::Ptr value,d::LogicalType type)->PlanningBorrow<const Cast>{lemo::CatalystExpressionCompiler compiler(*captured.get().get(),AttributeSeq({}));return compiler.bind_cast(planning_node<Cast>(std::move(value),std::move(type)));});
     auto rule=planning_node<WidenSetOperationTypes>(finder,caster);
     auto small = relation({d::LogicalType::SMALLINT});
     auto big = relation({d::LogicalType::BIGINT});
@@ -95,7 +95,7 @@ void run() {
     check(result->output()[0]->expr_id() == alias->expr_id() && result->missing_input().empty() && result->output()[0]->data_type() == d::LogicalType::BIGINT,
         "new output mapping updates parent references");
     check(rule->apply(result) == result, "already resolved input is a fixed point");
-    cspark::CatalystExpressionCompiler local(connection, AttributeSeq(small->output()));
+    lemo::CatalystExpressionCompiler local(connection, AttributeSeq(small->output()));
     auto native = local.compile(cast);
     d::DataChunk input; input.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::SMALLINT}); input.SetChildCardinality(3);
     input.data[0].SetValue(0, d::Value::SMALLINT(-5)); input.data[0].SetValue(1, d::Value(d::LogicalType::SMALLINT)); input.data[0].SetValue(2, d::Value::SMALLINT(8));
@@ -146,14 +146,14 @@ void run() {
         const auto expected = query.find("SMALLINT") != std::string::npos ? finder({{d::LogicalType::SMALLINT}, {d::LogicalType::BIGINT}}) : mixed;
         check(oracle->GetTypes()[0].EqualsIncludingCollation(expected->native_type), "type-only service agrees with native SQL binder");
     }
-    check(cspark::find_native_set_operation_type(connection, {d::LogicalType::SQLNULL, d::LogicalType::SQLNULL}) == d::LogicalType::INTEGER,
+    check(lemo::find_native_set_operation_type(connection, {d::LogicalType::SQLNULL, d::LogicalType::SQLNULL}) == d::LogicalType::INTEGER,
         "top-level NULL type becomes native INTEGER");
-    check(cspark::find_native_set_operation_type(connection, {d::LogicalType::SQLNULL}, true) == d::LogicalType::SQLNULL,
+    check(lemo::find_native_set_operation_type(connection, {d::LogicalType::SQLNULL}, true) == d::LogicalType::SQLNULL,
         "query scope may explicitly retain SQLNULL");
-    check(cspark::find_native_set_operation_type(connection, {d::LogicalType::LIST(d::LogicalType::SQLNULL)}) == d::LogicalType::LIST(d::LogicalType::INTEGER),
+    check(lemo::find_native_set_operation_type(connection, {d::LogicalType::LIST(d::LogicalType::SQLNULL)}) == d::LogicalType::LIST(d::LogicalType::INTEGER),
         "native NULL type exchange recurses through collections");
-    rejects([&] { cspark::find_native_set_operation_type(connection, {}); });
-    rejects([&] { cspark::find_native_set_operation_type(connection, {d::LogicalType(d::LogicalTypeId::ANY)}); });
+    rejects([&] { lemo::find_native_set_operation_type(connection, {}); });
+    rejects([&] { lemo::find_native_set_operation_type(connection, {d::LogicalType(d::LogicalTypeId::ANY)}); });
     auto missing=planning_node<WidenSetOperationTypes>();
     check(missing->apply(result) == result, "already resolved plans need no backend callbacks");
     rejects([&] { missing->apply(raw); });
@@ -186,6 +186,6 @@ void run() {
 }
 }
 int main() {
-    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{run();}); std::cout << "Set-operation widening contracts passed\n"; return 0; }
+    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();}); std::cout << "Set-operation widening contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

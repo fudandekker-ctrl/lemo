@@ -1,0 +1,38 @@
+#pragma once
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+
+namespace lemo {
+// Names and arity only: native Binder owns argument and result typing.
+inline void native_aggregate_contract(const std::string &name, size_t arguments, bool distinct) {
+    if(name=="count_star") {
+        if(arguments || distinct)throw std::invalid_argument("native count_star arguments/distinct");
+        return;
+    }
+    const bool pair=name=="covar_samp" || name=="covar_pop" || name=="corr" || name=="regr_avgx" || name=="regr_avgy";
+    const bool single=name=="count" || name=="sum" || name=="avg" || name=="min" || name=="max" ||
+        name=="stddev_samp" || name=="stddev_pop" || name=="var_samp" || name=="var_pop" ||
+        name=="bool_and" || name=="bool_or";
+    if((pair && arguments==2) || (single && arguments==1))return;
+    throw std::invalid_argument("unsupported native aggregate name/arity");
+}
+// Metadata compatibility only; actual DuckDB aggregate/window contracts stay unchanged.
+inline bool native_count_compat(const std::string &name, size_t arguments) {
+    return (name=="count" && arguments>=2 && arguments<=100) || (name=="regr_count" && arguments==2);
+}
+inline bool native_value_window(const std::string &name) {
+    return name=="lag" || name=="lead" || name=="first_value" || name=="last_value" || name=="nth_value" || name=="ntile";
+}
+inline bool native_extended_window(const std::string &name, bool filter) {
+    return filter || native_value_window(name) || (name!="row_number" && name!="rank" && name!="dense_rank" && name!="percent_rank" && name!="cume_dist" && name!="count_star" && name!="count" && name!="sum" && name!="min" && name!="max" && name!="avg");
+}
+inline void native_window_contract(const std::string &name, size_t arguments, bool filter) {
+    const bool ranking=name=="row_number" || name=="rank" || name=="dense_rank" || name=="percent_rank" || name=="cume_dist";
+    if(ranking || native_value_window(name)) {
+        if(filter)throw std::invalid_argument("FILTER requires aggregate window");
+        const bool valid=ranking?arguments==0:(name=="lag" || name=="lead")?arguments>=1 && arguments<=3:name=="nth_value"?arguments==2:arguments==1;
+        if(!valid)throw std::invalid_argument("native window argument count");
+    } else native_aggregate_contract(name,arguments,false);
+}
+} // namespace lemo

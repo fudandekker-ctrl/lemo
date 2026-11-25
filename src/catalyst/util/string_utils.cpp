@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/util/string_utils.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
-#include "cspark/catalyst/util/attribute_name_parser.hpp"
+#include "lemo/catalyst/util/string_utils.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/util/attribute_name_parser.hpp"
 #include <algorithm>
 #include <codecvt>
 #include <locale>
 #include <set>
 #include <numeric>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Parts=std::vector<std::string>;
 std::u16string utf16(const std::string &s) { return std::wstring_convert<std::codecvt_utf8_utf16<char16_t>,char16_t>{}.from_bytes(s); }
@@ -51,4 +51,4 @@ std::vector<std::string> StringUtils::order_suggested_identifiers_by_similarity(
     std::stable_sort(ranked.begin(),ranked.end(),[](const auto &a,const auto &b) { return a.second<b.second; });
     std::vector<std::string> result;for (const auto &entry:ranked) result.push_back(entry.first);return result;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -1,13 +1,13 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/generate_optimization.hpp"
-#include "cspark/catalyst/optimizer/column_pruning.hpp"
-#include "cspark/catalyst/optimizer/collapse_project.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/duckdb/semantic.hpp"
+#include "lemo/catalyst/optimizer/generate_optimization.hpp"
+#include "lemo/catalyst/optimizer/column_pruning.hpp"
+#include "lemo/catalyst/optimizer/collapse_project.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <duckdb/planner/operator/logical_unnest.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
@@ -17,7 +17,7 @@
 #include <iostream>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 namespace d = duckdb;
 using LP = LogicalPlan::Ptr;
 using Expr = Expression::Ptr;
@@ -142,9 +142,9 @@ void rule_contracts() {
     rejects([&] { rule->apply(project(invalid)); }, "arity differs");
     auto p = project(generate(input));
     {
-        auto exclusion_conf = cspark::sql::internal::SQLConf::get()->clone();
+        auto exclusion_conf = lemo::sql::internal::SQLConf::get()->clone();
         exclusion_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.GenerateOptimization");
-        cspark::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
+        lemo::sql::internal::SQLConf::with_existing_conf(exclusion_conf, [&] {
             check(make<Configured>()->execute(p) == p, "real optimizer exclusion");
         });
     }
@@ -156,7 +156,7 @@ auto source_combination() {
     d::DuckDB db(nullptr); d::Connection connection(db);
     auto input = array_attribute(true, true); auto generated = generate(input);
     auto selected = make<Project>(Project::ProjectList{generated->generator_output()[0]}, generated);
-    auto count = make<Alias>(cspark::bind_native_count(connection, one())->to_aggregate_expression(), "count");
+    auto count = make<Alias>(lemo::bind_native_count(connection, one())->to_aggregate_expression(), "count");
     auto aggregate = make<Aggregate>(LogicalPlan::Expressions{}, Aggregate::AggregateList{count}, selected);
     auto result = cast<const Aggregate>(make<SourceBatch>()->execute(aggregate));
     check(result && result->aggregate_expressions() == aggregate->aggregate_expressions(), "source count-only aggregate retained");
@@ -165,7 +165,7 @@ auto source_combination() {
     auto g = cast<const Generate>(found);
     check(g->generator_output()[0]->data_type() == d::LogicalType::INTEGER && dynamic_cast<const Project *>(g->child().operator->()),
         "ColumnPruning and CollapseProject expose count-only prune and project extractor below Generate");
-    auto first = make<Alias>(cspark::bind_native_first(connection, generated->generator_output()[0], false)->to_aggregate_expression(), "needed");
+    auto first = make<Alias>(lemo::bind_native_first(connection, generated->generator_output()[0], false)->to_aggregate_expression(), "needed");
     auto needs_struct = make<Aggregate>(LogicalPlan::Expressions{}, Aggregate::AggregateList{count, first}, selected);
     auto kept = make<SourceBatch>()->execute(needs_struct)->find([](const LP &p) { return dynamic_cast<const Generate *>(p.operator->()) != nullptr; });
     check(kept && cast<const Generate>(kept)->generator_output()[0]->data_type() == d::ListType::GetChildType(input->data_type()),
@@ -173,12 +173,12 @@ auto source_combination() {
     return result;
 }
 uint64_t native_unnest_rows(d::Connection &connection, const Expr &input) {
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq(std::vector<AttributePtr>{}));
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq(std::vector<AttributePtr>{}));
     auto native = compiler.compile(input);
     auto element = input->data_type().id() == d::LogicalTypeId::LIST ? d::ListType::GetChildType(input->data_type()) : d::ArrayType::GetChildType(input->data_type());
     // Fixed native SelectBinder inserts ARRAY -> LIST before LogicalUnnest.
     if (input->data_type().id() == d::LogicalTypeId::ARRAY)
-        native = cspark::bind_native_cast(connection, std::move(native), d::LogicalType::LIST(element));
+        native = lemo::bind_native_cast(connection, std::move(native), d::LogicalType::LIST(element));
     auto unnest = d::make_uniq<d::LogicalUnnest>(d::TableIndex(100));
     auto expression = d::make_uniq<d::BoundUnnestExpression>(element); expression->ChildMutable() = std::move(native);
     unnest->expressions.push_back(std::move(expression)); unnest->children.push_back(d::make_uniq<d::LogicalDummyScan>(d::TableIndex(101)));
@@ -207,7 +207,7 @@ void native_cardinality() {
     }
 }
 }
-int main() { cspark::test::initialize_planner_conf();
-    try { cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){rule_contracts();auto result=source_combination();native_cardinality();return result;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto aggregate=access.borrow(root);check(aggregate->resolved() && aggregate->max_rows()==1 && aggregate->aggregate_expressions().size()==1 && aggregate->clone()->fast_equals(*aggregate),"Root retains native count aggregate and generated subtree across frames");}); std::cout << "GenerateOptimization contracts passed\n"; return 0; }
+int main() { lemo::test::initialize_planner_conf();
+    try { lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){rule_contracts();auto result=source_combination();native_cardinality();return result;});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto aggregate=access.borrow(root);check(aggregate->resolved() && aggregate->max_rows()==1 && aggregate->aggregate_expressions().size()==1 && aggregate->clone()->fast_equals(*aggregate),"Root retains native count aggregate and generated subtree across frames");}); std::cout << "GenerateOptimization contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

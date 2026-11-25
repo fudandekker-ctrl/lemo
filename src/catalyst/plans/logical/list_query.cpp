@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/list_query.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/list_query.hpp"
+namespace lemo::catalyst {
 
 LogicalPlan::Attributes ListQuery::child_outputs() const {
     auto output = plan()->output();
@@ -101,4 +101,4 @@ std::string ListQuery::arg_string(size_t fields) const {
     return text + "] joinConditions=" + std::to_string(join_cond().size());
 }
 ListQuery::JsonFields ListQuery::json_fields() const { return {{"exprId", std::to_string(expr_id().id)}, {"numCols", std::to_string(num_cols())}}; }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

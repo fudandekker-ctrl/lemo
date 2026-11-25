@@ -15,20 +15,20 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/replace_operators.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/aggregate/native_aggregate.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/replicate_rows.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/native_planning/catalyst_set_operations.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/optimizer/replace_operators.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/replicate_rows.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/native_planning/catalyst_set_operations.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U> auto cast(const U &value) {auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class F> auto closure(const Captures &captures,F fn) {auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -103,7 +103,7 @@ void deduplicate_rule(const Backend &backend, d::Connection &connection) {
     auto result = as<Aggregate>(rule->apply(make<Deduplicate>(LogicalPlan::Attributes{a}, input)));
     check(result->child() == input && result->grouping_expressions().size() == 1 && same(result->grouping_expressions()[0], a), "dedup grouping key and input retained");
     check(same(result->aggregate_expressions()[0], a), "dedup key remains direct output");
-    native_call(result->aggregate_expressions()[1], cspark::bind_native_first(connection, b, false), b);
+    native_call(result->aggregate_expressions()[1], lemo::bind_native_first(connection, b, false), b);
     check(result->output()[1]->name() == b->name(), "First preserves output name");
     auto empty = as<Aggregate>(rule->apply(make<Deduplicate>(LogicalPlan::Attributes{}, relation({}))));
     check(empty->grouping_expressions().size() == 1 && as<Literal>(empty->grouping_expressions()[0])->value() == d::Value::INTEGER(1), "empty grouping becomes literal one, not global aggregate");
@@ -163,15 +163,15 @@ void all_rules(const Backend &backend, d::Connection &connection) {
         if (intersect) {
             check(marker(lp, 0)->value() == d::Value::BOOLEAN(true) && marker(lp, 1)->value().IsNull() && marker(rp, 0)->value().IsNull() && marker(rp, 1)->value() == d::Value::BOOLEAN(true), "true/null boolean markers discriminate sources");
             check(marker(lp, 1)->data_type() == d::LogicalType::BOOLEAN && marker(rp, 0)->data_type() == d::LogicalType::BOOLEAN, "NULL markers retain native BOOLEAN type");
-            native_call(aggregate->aggregate_expressions()[0], cspark::bind_native_count(connection, united->output()[0]), united->output()[0]);
-            native_call(aggregate->aggregate_expressions()[1], cspark::bind_native_count(connection, united->output()[1]), united->output()[1]);
+            native_call(aggregate->aggregate_expressions()[0], lemo::bind_native_count(connection, united->output()[0]), united->output()[0]);
+            native_call(aggregate->aggregate_expressions()[1], lemo::bind_native_count(connection, united->output()[1]), united->output()[1]);
             check(same(aggregate->aggregate_expressions()[2], a) && same(aggregate->aggregate_expressions()[3], b), "count aggregate outputs precede original columns");
         } else {
             check(marker(lp, 0)->value() == d::Value::BIGINT(1) && marker(rp, 0)->value() == d::Value::BIGINT(-1), "signed BIGINT EXCEPT markers");
-            native_call(aggregate->aggregate_expressions().back(), cspark::bind_native_sum(connection, united->output()[0]), united->output()[0]);
+            native_call(aggregate->aggregate_expressions().back(), lemo::bind_native_sum(connection, united->output()[0]), united->output()[0]);
             check(same(aggregate->aggregate_expressions()[0], a) && same(aggregate->aggregate_expressions()[1], b), "EXCEPT aggregate preserves original output order before SUM");
         }
-        rejects([&] { cspark::CatalystExpressionCompiler(connection, AttributeSeq(generate->child()->output())).compile(rows); }, "ordinary expression compiler must reject unimplemented row generator execution");
+        rejects([&] { lemo::CatalystExpressionCompiler(connection, AttributeSeq(generate->child()->output())).compile(rows); }, "ordinary expression compiler must reject unimplemented row generator execution");
     }
     auto distinct_e = make<Except>(l, r, false);
     auto distinct_i = make<Intersect>(l, r, false);
@@ -202,7 +202,7 @@ void generator_contract(d::Connection &connection) {
     check(!make<ReplicateRows>(Expression::Children{attr("n", d::LogicalType::VARCHAR)})->resolved(), "nonintegral multiplier is unresolved");
     rejects([&] { make<ReplicateRows>(Expression::Children{}); }, "empty generator children rejected");
     rejects([&] { make<ReplicateRows>(Expression::Children{huge, nullptr}); }, "null generator child rejected");
-    rejects([&] { cspark::CatalystExpressionCompiler(connection, AttributeSeq({huge, value, z})).compile(rows); }, "Generator descriptor cannot execute as scalar expression");
+    rejects([&] { lemo::CatalystExpressionCompiler(connection, AttributeSeq({huge, value, z})).compile(rows); }, "Generator descriptor cannot execute as scalar expression");
 }
 // Native SQL formula oracle only: this does not execute the rewritten LP or a
 // ReplicateRows Task. DuckDB performs all counting, NULL grouping and replication.
@@ -232,7 +232,7 @@ void invalid_inputs(const Backend &backend) {
     rejects([] { make<ReplaceExceptWithAntiJoin>(Backend{}); }, "missing anti backend rejected");
     rejects([] { make<RewriteExceptAll>(Backend{}); }, "missing ALL EXCEPT backend rejected");
     rejects([] { make<RewriteIntersectAll>(Backend{}); }, "missing ALL INTERSECT backend rejected");
-    rejects([] { make<cspark::NativeSetOperationBackend>(cspark::NativePlanningConnection{}); }, "missing native connection rejected");
+    rejects([] { make<lemo::NativeSetOperationBackend>(lemo::NativePlanningConnection{}); }, "missing native connection rejected");
     rejects([&] { make<ReplaceDeduplicateWithAggregate>(backend)->apply(nullptr); }, "null dedup plan rejected");
     rejects([&] { make<ReplaceIntersectWithSemiJoin>(backend)->apply(nullptr); }, "null semi plan rejected");
     rejects([&] { make<ReplaceExceptWithAntiJoin>(backend)->apply(nullptr); }, "null anti plan rejected");
@@ -241,9 +241,9 @@ void invalid_inputs(const Backend &backend) {
 }
 } // namespace
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
-        d::DuckDB database(nullptr);auto lease=cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto connection=lease.get();
-        auto backend=make<cspark::NativeSetOperationBackend>(lease);
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){
+        d::DuckDB database(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));auto connection=lease.get();
+        auto backend=make<lemo::NativeSetOperationBackend>(lease);
         distinct_rules(backend); deduplicate_rule(backend, *connection); all_rules(backend, *connection);
         generator_contract(*connection); native_formula_oracle(*connection); invalid_inputs(backend);
         });std::cout << "ReplaceOperators source structure and native formula contracts passed\n"; return 0;

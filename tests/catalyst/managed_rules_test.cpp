@@ -1,7 +1,7 @@
-#include "cspark/catalyst/rules/planning_rules_settings.hpp"
+#include "lemo/catalyst/rules/planning_rules_settings.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 class Node : public TreeNode<Node> {
 protected:
     Node(PlanningOwnerAccess &access, PreparedOrigin &&origin) noexcept : TreeNode(access, std::move(origin)) {}
@@ -12,7 +12,7 @@ template<class T,class... Args> auto make_node(Args &&...args) {
     auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);
 }
 class Number final : public LeafLike<Node> {
-    friend struct cspark::catalyst::NodeFactory<Number>;
+    friend struct lemo::catalyst::NodeFactory<Number>;
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<int> fields; };
     struct Prepared { GCArgs args; };
     static Prepared prepare(PlanningOwnerAccess &access, int value) {
@@ -57,7 +57,7 @@ public:
 private:
     cppgc::Member<const Executor> back_;
 };
-class SettingsObserver final : public cspark::execution::PlanningHeapObject {
+class SettingsObserver final : public lemo::execution::PlanningHeapObject {
 public:
     explicit SettingsObserver(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
     ~SettingsObserver() noexcept override {++destroyed;last_provider_calls=provider_calls;last_log_calls=log_calls;}
@@ -89,16 +89,16 @@ protected:
 private:
     Fields fields_;
 };
-class ProducerRuntime final : public cspark::sql::internal::SQLConfRuntime {
+class ProducerRuntime final : public lemo::sql::internal::SQLConfRuntime {
 public:
     bool is_scheduler_event_loop_thread() const override {return false;}
     bool is_testing() const override {return false;}
 };
 void sql_conf_producer_contracts() {
-    using SQLConf=cspark::sql::internal::SQLConf;
+    using SQLConf=lemo::sql::internal::SQLConf;
     SQLConf::set_runtime(std::make_shared<ProducerRuntime>());
-    cspark::execution::PlanningHeapHost host;
-    cspark::execution::PlanningRoot<ManagedExecutor> root;
+    lemo::execution::PlanningHeapHost host;
+    lemo::execution::PlanningRoot<ManagedExecutor> root;
     std::weak_ptr<SQLConf> weak;
     {
         auto lease=NativeSQLConfLease::create();weak=lease.get();
@@ -137,7 +137,7 @@ void sql_conf_producer_contracts() {
 }
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
+        lemo::execution::PlanningHeapHost host;
         auto root=host.export_root([](PlanningOwnerAccess &access) {
             auto rule=access.make_local<Decrement>(std::string("Decrement"));
             Executor::Batch batch{"converge",Executor::fixed_point(8),{rule}};

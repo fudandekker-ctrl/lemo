@@ -1,8 +1,8 @@
 #pragma once
 
-#include "cspark/master/execution_regions.hpp"
+#include "lemo/master/execution_regions.hpp"
 
-namespace cspark::physical::compilation {
+namespace lemo::physical::compilation {
 class CompiledExecutionPlan;
 // Selected independently of encoding. No callbacks or DuckDB objects are held.
 class ExecutionRegionPlan {
@@ -68,4 +68,4 @@ ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan, const Prepar
 ExecutionRegionPlan plan_execution_regions(PhysicalComputationPlan, const ExecutionRegionProofs &);
 CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan, const NativeFragmentFactory &);
 LoweringResult expand_execution_tasks(CompiledExecutionPlan);
-} // namespace cspark::physical::compilation
+} // namespace lemo::physical::compilation

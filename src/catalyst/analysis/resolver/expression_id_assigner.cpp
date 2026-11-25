@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolver/expression_id_assigner.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/analysis/resolver/expression_id_assigner.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <unordered_set>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 void ExpressionIdAssigner::create_mapping(const LogicalPlan::Attributes &output,std::optional<LogicalPlan::Attributes> old) const {
     auto &entry=fields_.get<0>().back();
     if (std::get<0>(entry)) throw CatalystInternalError("Attempt to overwrite existing mapping",{});
@@ -61,4 +61,4 @@ void ExpressionIdAssigner::assert_outputs_have_no_conflicting_expression_ids(con
         for (const auto &id:branch) if (!seen.insert(id).second) throw CatalystInternalError("Conflicting expression IDs in child outputs",{});
     }
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

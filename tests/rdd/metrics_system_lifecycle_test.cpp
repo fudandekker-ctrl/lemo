@@ -2,15 +2,15 @@
 // MetricsSystem.scala:97-120,181-242; MetricsSystemSuite's source-count and
 // SPARK-37078 constructor assertions; StaticSources.scala's definitions.
 // This is a native lifecycle contract fixture, not a servlet or JVM reporter.
-#include "cspark/rdd/metrics_system.hpp"
-#include "cspark/rdd/static_metrics_sources.hpp"
-#include "cspark/rdd/histogram.hpp"
+#include "lemo/rdd/metrics_system.hpp"
+#include "lemo/rdd/static_metrics_sources.hpp"
+#include "lemo/rdd/histogram.hpp"
 #include <algorithm>
 #include <functional>
 #include <iostream>
 #include <type_traits>
 
-namespace cspark::metrics {
+namespace lemo::metrics {
 // Equivalent to the upstream suite's private-state inspection. No runtime
 // installation API is added just to bypass the not-yet-ported servlet branch.
 class MetricsSystemTestProbe {
@@ -25,7 +25,7 @@ public:
 };
 }
 namespace {
-namespace m = cspark::metrics;
+namespace m = lemo::metrics;
 using Probe = m::MetricsSystemTestProbe;
 void check(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(message);
@@ -54,7 +54,7 @@ struct RecorderSink final : m::sink::Sink {
 struct Loader final : m::MetricsClassLoader {
     struct Construction {
         std::string name;
-        std::shared_ptr<cspark::LocalProperties> properties;
+        std::shared_ptr<lemo::LocalProperties> properties;
         std::shared_ptr<m::MetricRegistry> registry;
     };
     std::vector<std::string> events;
@@ -75,7 +75,7 @@ struct Loader final : m::MetricsClassLoader {
         return source;
     }
     std::shared_ptr<m::sink::Sink> create_sink(const std::string &name,
-        std::shared_ptr<cspark::LocalProperties> properties,
+        std::shared_ptr<lemo::LocalProperties> properties,
         std::shared_ptr<m::MetricRegistry> registry) override {
         events.push_back("construct:" + name);
         two_argument_calls.push_back({name, properties, registry});
@@ -84,7 +84,7 @@ struct Loader final : m::MetricsClassLoader {
         return make_sink(name);
     }
     std::shared_ptr<m::sink::Sink> create_legacy_sink(const std::string &name,
-        std::shared_ptr<cspark::LocalProperties> properties,
+        std::shared_ptr<lemo::LocalProperties> properties,
         std::shared_ptr<m::MetricRegistry> registry, std::nullptr_t security_manager) override {
         check(security_manager == nullptr, "source legacy constructor receives null SecurityManager");
         events.push_back("legacy:" + name);
@@ -112,10 +112,10 @@ struct System final : m::MetricsSystem {
     void log_sink_error(const std::string &name) const override { sink_errors.push_back(name); }
     void log_not_running() const override { ++not_running_warnings; }
 };
-std::shared_ptr<cspark::SparkConf> configuration() {
-    return std::make_shared<cspark::SparkConf>(false);
+std::shared_ptr<lemo::SparkConf> configuration() {
+    return std::make_shared<lemo::SparkConf>(false);
 }
-void add_sink(const std::shared_ptr<cspark::SparkConf> &conf, const std::string &key,
+void add_sink(const std::shared_ptr<lemo::SparkConf> &conf, const std::string &key,
     const std::string &class_name) {
     conf->set("spark.metrics.conf.*.sink." + key + ".class", class_name);
 }

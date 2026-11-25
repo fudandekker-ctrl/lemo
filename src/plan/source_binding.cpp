@@ -1,11 +1,11 @@
-#include "cspark/plan/source_binding.hpp"
-#include "cspark/common/wire_text.hpp"
+#include "lemo/plan/source_binding.hpp"
+#include "lemo/common/wire_text.hpp"
 #include "source_binding_validation.hpp"
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 void validate_source_binding(const SourceBinding &binding) {
     bound_validation_detail::validate_source_descriptor(binding.source_name, binding.source_schema, binding.snapshot);
 }
@@ -17,7 +17,7 @@ SourceBinding source_binding(const std::string &name, const TableDefinition &tab
 std::string encode_source_binding(const SourceBinding &binding) {
     validate_source_binding(binding);
     std::ostringstream out;
-    out << "CSPARK_SOURCE_BINDING 1 " << std::quoted(binding.source_name) << ' ' << binding.source_schema.size() << '\n';
+    out << "LEMO_SOURCE_BINDING 1 " << std::quoted(binding.source_name) << ' ' << binding.source_schema.size() << '\n';
     for (const auto &field : binding.source_schema)
         out << field.id << ' ' << std::quoted(field.name) << ' ' << unsigned(field.type.kind) << ' '
             << field.type.precision << ' ' << field.type.scale << ' ' << field.nullable << '\n';
@@ -39,7 +39,7 @@ SourceBinding decode_source_binding(const std::string &wire) {
     std::istringstream in(wire);
     const auto token = [&] { std::string s; wire_text::require(bool(in >> s), "truncated source binding"); return s; };
     const auto number = [&](uint64_t limit) { return wire_text::integer(token(), limit); };
-    wire_text::require(token() == "CSPARK_SOURCE_BINDING" && number(1) == 1, "source binding version");
+    wire_text::require(token() == "LEMO_SOURCE_BINDING" && number(1) == 1, "source binding version");
     SourceBinding result;
     result.source_name = wire_text::quoted(in);
     const auto count = number(10000);
@@ -66,4 +66,4 @@ SourceBinding decode_source_binding(const std::string &wire) {
     validate_source_binding(result);
     return result;
 }
-} // namespace cspark
+} // namespace lemo

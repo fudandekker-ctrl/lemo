@@ -1,18 +1,18 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/expression/bound_conjunction_expression.hpp>
 #include <iostream>
 
 namespace {
-namespace c=cspark::catalyst; namespace d=duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+namespace c=lemo::catalyst; namespace d=duckdb;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr; using Ptr=c::LogicalPlan::Ptr;
 void check(bool v,const char *m) { if(!v)throw std::runtime_error(m); }
 template<class F>void rejects(F f,const std::string &text) {
@@ -100,9 +100,9 @@ void canonical_contracts() {
 
 }
 void canonical_lifetime() {
-    cspark::execution::PlanningHeapHost host;
-    cspark::execution::PlanningRoot<const c::MultiCommutativeOp> canonical;
-    cspark::execution::PlanningObjectIdentity original;
+    lemo::execution::PlanningHeapHost host;
+    lemo::execution::PlanningRoot<const c::MultiCommutativeOp> canonical;
+    lemo::execution::PlanningObjectIdentity original;
     host.invoke([&](c::PlanningOwnerAccess &access){
         auto a=planning_node<c::AttributeReference>("a",d::LogicalType::BOOLEAN);
         auto b=planning_node<c::AttributeReference>("b",d::LogicalType::BOOLEAN);
@@ -163,7 +163,7 @@ void filter_contracts() {
     check(cbo->stats({})==c::Statistics(90,10),"successful CBO estimate retains the source lazy statistics snapshot");
 }
 void native_boolean() {
-    d::DuckDB database(nullptr);d::Connection connection(database);cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+    d::DuckDB database(nullptr);d::Connection connection(database);lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
     const std::vector<d::Value> values{d::Value::BOOLEAN(true),d::Value::BOOLEAN(false),d::Value(d::LogicalType::BOOLEAN)};
     const int and_expected[3][3]={{1,0,-1},{0,0,0},{-1,0,-1}};
     const int or_expected[3][3]={{1,1,1},{1,0,-1},{1,-1,-1}};
@@ -177,7 +177,7 @@ void native_boolean() {
     }
     auto a=planning_node<c::AttributeReference>("a",d::LogicalType::BOOLEAN);
     auto b=planning_node<c::AttributeReference>("b",d::LogicalType::BOOLEAN);
-    cspark::CatalystExpressionCompiler slots(connection,c::AttributeSeq({a,b}));
+    lemo::CatalystExpressionCompiler slots(connection,c::AttributeSeq({a,b}));
     d::DataChunk batch;batch.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN,d::LogicalType::BOOLEAN});batch.SetChildCardinality(9);
     for(size_t i=0;i<3;++i)for(size_t j=0;j<3;++j) { batch.SetValue(0,i*3+j,values[i]);batch.SetValue(1,i*3+j,values[j]); }
     for(bool conjunction : {false,true}) {
@@ -196,4 +196,4 @@ void native_boolean() {
     rejects([&]{compiler.compile(canonical);},"Unsupported Catalyst");
 }
 }
-int main() { try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{canonical_contracts();filter_contracts();native_boolean();});canonical_lifetime();std::cout<<"Filter and boolean contracts passed\n";return 0; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } }
+int main() { try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{canonical_contracts();filter_contracts();native_boolean();});canonical_lifetime();std::cout<<"Filter and boolean contracts passed\n";return 0; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } }

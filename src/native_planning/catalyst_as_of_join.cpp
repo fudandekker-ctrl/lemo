@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/native_planning/catalyst_as_of_join.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-namespace cspark {
+#include "lemo/native_planning/catalyst_as_of_join.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+namespace lemo {
 namespace c=catalyst;
 c::Expression::Ptr NativeAsOfJoinBackend::add(c::Expression::Ptr l,c::Expression::Ptr r) const {
     auto access = execution::CurrentAccess::get();
@@ -48,9 +48,9 @@ c::Expression::Ptr NativeAsOfJoinBackend::create_struct(const c::LogicalPlan::At
 execution::PlanningBorrow<const c::AggregateFunction> NativeAsOfJoinBackend::min_by(c::Expression::Ptr value,c::Expression::Ptr order) const {
     return bind_native_min_by(*owner(),std::move(value),std::move(order));
 }
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 execution::PlanningBorrow<const catalyst::AsOfJoin> NativeAsOfJoinBackend::bind(const execution::PlanningBorrow<const catalyst::AsOfJoin> &plan) const {
     auto access = execution::CurrentAccess::get();
     if(!plan)throw std::invalid_argument("null AsOfJoin binding input");
@@ -70,4 +70,4 @@ execution::PlanningBorrow<const catalyst::AsOfJoin> NativeAsOfJoinBackend::bind(
         return e==*assertion ? catalyst::Expression::Ptr(folded) : e;
     }));
 }
-} // namespace cspark
+} // namespace lemo

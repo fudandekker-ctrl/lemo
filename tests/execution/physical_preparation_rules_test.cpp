@@ -15,23 +15,23 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/remove_redundant_projects.hpp"
-#include "cspark/execution/remove_redundant_sorts.hpp"
-#include "cspark/execution/replace_hash_with_sort_agg.hpp"
-#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/spark_task/aggregate.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/execution/remove_redundant_projects.hpp"
+#include "lemo/execution/remove_redundant_sorts.hpp"
+#include "lemo/execution/replace_hash_with_sort_agg.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/spark_task/aggregate.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <iostream>
 #include "managed_physical_fixture.hpp"
 namespace {
-namespace c = cspark::catalyst; namespace e = cspark::execution; namespace a = e::aggregate; namespace d = duckdb;
+namespace c = lemo::catalyst; namespace e = lemo::execution; namespace a = e::aggregate; namespace d = duckdb;
 using PP = e::SparkPlan::Ptr;
-using cspark::test::physical::make;
-using cspark::test::physical::cast;
+using lemo::test::physical::make;
+using lemo::test::physical::cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 class Input final : public e::LeafExecNode {
     using StoredAttributes = c::FieldCodec<Attributes>::Stored;
@@ -123,7 +123,7 @@ void sorts() {
 void aggregates() {
     d::DuckDB database(nullptr); d::Connection connection(database);
     auto k = attr("k"), v = attr("v"); auto ordered = source({k, v}, make<c::SinglePartition>(), {order(k)});
-    auto unordered = source({k, v}); auto function = cspark::bind_native_count_star(connection);
+    auto unordered = source({k, v}); auto function = lemo::bind_native_count_star(connection);
     auto partial = make<c::AggregateExpression>(function, c::AggregateMode::Partial, false);
     auto final = make<c::AggregateExpression>(function, c::AggregateMode::Final, false, std::nullopt, partial->result_id());
     auto make_aggregate = [&](PP child, e::PlanningBorrow<const c::AggregateExpression> expression, bool keys = true) {
@@ -134,7 +134,7 @@ void aggregates() {
         if (keys) request.result_expressions.insert(request.result_expressions.begin(), k);
         return make<a::HashAggregateExec>(request.required_child_distribution_expressions, false, std::nullopt,
             request.grouping_expressions, request.aggregate_expressions, request.aggregate_attributes, 0,
-            request.result_expressions, child, cspark::qualify_native_hash_aggregate(connection, request));
+            request.result_expressions, child, lemo::qualify_native_hash_aggregate(connection, request));
     };
     auto hash = make_aggregate(ordered, partial);
     check(make<e::ReplaceHashWithSortAgg>()->apply(hash) == hash, "hash replacement defaults off as SQLConf");
@@ -175,7 +175,7 @@ void aggregates() {
         }
         return make<a::HashAggregateExec>(request.required_child_distribution_expressions, false, std::nullopt,
             request.grouping_expressions, request.aggregate_expressions, request.aggregate_attributes, 0,
-            request.result_expressions, child, cspark::qualify_native_hash_aggregate(connection, request));
+            request.result_expressions, child, lemo::qualify_native_hash_aggregate(connection, request));
     };
     const auto no_complete = [&](AggregateList updates, AggregateList merges) {
         auto producer = many(ordered, std::move(updates));
@@ -200,7 +200,7 @@ void aggregates() {
     };
     const auto foreign_id = make<c::AggregateExpression>(function, c::AggregateMode::Final, false);
     no_complete({filtered_partial}, {foreign_id});
-    const auto other_function = cspark::bind_native_count(connection, v);
+    const auto other_function = lemo::bind_native_count(connection, v);
     no_complete({filtered_partial}, {make<c::AggregateExpression>(other_function,
         c::AggregateMode::Final, false, std::nullopt, final->result_id())});
     no_complete({filtered_partial}, {make<c::AggregateExpression>(function,
@@ -222,4 +222,4 @@ void aggregates() {
     }
 }
 }
-int main() { try { cspark::test::physical::owner_run([] { projects(); sorts(); aggregates(); }); } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
+int main() { try { lemo::test::physical::owner_run([] { projects(); sorts(); aggregates(); }); } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }

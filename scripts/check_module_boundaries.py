@@ -46,12 +46,12 @@ def includes(text):
     # Quoted includes are project-local. Angle includes are checked when they
     # name our public namespace; external SDK/system headers remain external.
     for quoted, angled in INCLUDE.findall(text):
-        if quoted or angled.startswith("cspark/"):
+        if quoted or angled.startswith("lemo/"):
             yield quoted or angled
 
 
 def include_target(source, name):
-    return ((ROOT / "include" / name) if name.startswith("cspark/") else source.parent / name).resolve()
+    return ((ROOT / "include" / name) if name.startswith("lemo/") else source.parent / name).resolve()
 
 
 def owner(path):
@@ -61,7 +61,7 @@ def owner(path):
     for module, basename in (("planning_owner", "planning_owner_executor"),
                              ("planning_heap", "planning_heap"),
                              ("planning_heap", "planning_member_view")):
-        if relative.as_posix() in ("include/cspark/execution/" + basename + ".hpp",
+        if relative.as_posix() in ("include/lemo/execution/" + basename + ".hpp",
                                    "src/execution/" + basename + ".cpp"):
             return module
     if relative.parts[0] == "include":
@@ -72,7 +72,7 @@ def owner(path):
 def main():
     errors = []
     count = 0
-    for base in (ROOT / "src", ROOT / "include" / "cspark"):
+    for base in (ROOT / "src", ROOT / "include" / "lemo"):
         for source in sorted(base.rglob("*")):
             if source.suffix not in SOURCE_SUFFIXES:
                 continue
@@ -82,7 +82,7 @@ def main():
                 errors.append(f"{source.relative_to(ROOT)}: unknown module {source_owner}")
                 continue
             text = source.read_text()
-            cancelled_leaf = ROOT / "include/cspark/common/cancelled.hpp"
+            cancelled_leaf = ROOT / "include/lemo/common/cancelled.hpp"
             if source == cancelled_leaf and any(quoted or angled != "stdexcept" for quoted, angled in INCLUDE.findall(text)):
                 errors.append(f"{source.relative_to(ROOT)}: Cancelled exception identity must be standard-library-only")
             for name in includes(text):
@@ -96,30 +96,30 @@ def main():
                     errors.append(f"{source.relative_to(ROOT)}: include escapes source tree: {name}")
                     continue
                 # The master uses the remote Worker client, never the Worker implementation.
-                client_api = source_owner == "master" and target == ROOT / "include/cspark/worker/client.hpp"
-                fingerprint_api = source_owner == "executor" and target == ROOT / "include/cspark/storage/immutable_file.hpp"
+                client_api = source_owner == "master" and target == ROOT / "include/lemo/worker/client.hpp"
+                fingerprint_api = source_owner == "executor" and target == ROOT / "include/lemo/storage/immutable_file.hpp"
                 # Native NonFatal classification needs only the existing exception
                 # identity, never cancellation state/callbacks or a runtime library.
-                cancelled_leaf = ROOT / "include/cspark/common/cancelled.hpp"
+                cancelled_leaf = ROOT / "include/lemo/common/cancelled.hpp"
                 cancelled_identity = source_owner in {"catalyst", "execution"} and target == cancelled_leaf
                 if source_owner != "cli" and target_owner not in ALLOWED[source_owner] and not client_api and not fingerprint_api and not cancelled_identity:
                     errors.append(f"{source.relative_to(ROOT)}: {source_owner} must not include {name}")
     # The production frontend's public plan closure cannot pull Stage/Task or
     # physical storage APIs back in through an indirect include.
-    pending = [ROOT / "include/cspark/plan/native_query.hpp",
-               ROOT / "include/cspark/plan/source_binding.hpp",
-               *[p for base in (ROOT / "src/frontend", ROOT / "include/cspark/frontend")
+    pending = [ROOT / "include/lemo/plan/native_query.hpp",
+               ROOT / "include/lemo/plan/source_binding.hpp",
+               *[p for base in (ROOT / "src/frontend", ROOT / "include/lemo/frontend")
                  for p in base.rglob("*") if p.suffix in SOURCE_SUFFIXES]]
     seen = set()
-    forbidden = {"cspark/plan/plan.hpp", "cspark/plan/rdd.hpp", "cspark/protocol/task.hpp",
-                 "cspark/protocol/remote_task.hpp"}
+    forbidden = {"lemo/plan/plan.hpp", "lemo/plan/rdd.hpp", "lemo/protocol/task.hpp",
+                 "lemo/protocol/remote_task.hpp"}
     while pending:
         source = pending.pop()
         if source in seen:
             continue
         seen.add(source)
         text = source.read_text()
-        if re.search(r'#\s*include\s*[<"](?:duckdb|cspark/duckdb/)', text):
+        if re.search(r'#\s*include\s*[<"](?:duckdb|lemo/duckdb/)', text):
             errors.append(f"frontend query contract reaches DuckDB types: {source.relative_to(ROOT)}")
         for name in includes(text):
             if name in forbidden:
@@ -128,12 +128,12 @@ def main():
             if target.is_relative_to(ROOT) and target.is_file():
                 pending.append(target)
     for source in (ROOT / "src/frontend/pg").glob("*.c"):
-        if "CSPARK_CLUSTER" in source.read_text():
+        if "LEMO_CLUSTER" in source.read_text():
             errors.append(f"{source.relative_to(ROOT)}: PG integration must use the typed gateway")
     # The materialized Shuffle core and row routing must not acquire an engine
     # dependency through either a direct or a transitive public include.
-    pending = [ROOT / "include/cspark/worker/shuffle_io.hpp", ROOT / "src/worker/shuffle_io.cpp",
-               ROOT / "include/cspark/common/partition_rows.hpp", ROOT / "src/common/partition_rows.cpp"]
+    pending = [ROOT / "include/lemo/worker/shuffle_io.hpp", ROOT / "src/worker/shuffle_io.cpp",
+               ROOT / "include/lemo/common/partition_rows.hpp", ROOT / "src/common/partition_rows.cpp"]
     seen = set()
     while pending:
         source = pending.pop()
@@ -141,7 +141,7 @@ def main():
             continue
         seen.add(source)
         text = source.read_text()
-        if re.search(r'#\s*include\s*[<"](?:duckdb|cspark/executor)', text):
+        if re.search(r'#\s*include\s*[<"](?:duckdb|lemo/executor)', text):
             errors.append(f"Shuffle core reaches engine dependency: {source.relative_to(ROOT)}")
         for name in includes(text):
             target = include_target(source, name)
@@ -149,7 +149,7 @@ def main():
                 pending.append(target)
     # Statistical facts must remain usable without formats, plans or an engine,
     # including indirect includes through other common headers.
-    pending = [ROOT / "include/cspark/common/statistics.hpp", ROOT / "src/common/statistics.cpp"]
+    pending = [ROOT / "include/lemo/common/statistics.hpp", ROOT / "src/common/statistics.cpp"]
     seen = set()
     while pending:
         source = pending.pop()
@@ -157,7 +157,7 @@ def main():
             continue
         seen.add(source)
         text = source.read_text()
-        if re.search(r'#\s*include\s*[<"](?:duckdb|cspark/(?:plan|table|storage|executor|optimizer))', text):
+        if re.search(r'#\s*include\s*[<"](?:duckdb|lemo/(?:plan|table|storage|executor|optimizer))', text):
             errors.append(f"Statistics facts reach a format/plan/engine dependency: {source.relative_to(ROOT)}")
         for name in includes(text):
             target = include_target(source, name)
@@ -177,8 +177,8 @@ def main():
     # public wire readers remain available to explicit local artifact execution.
     pg_adapter = ROOT / "src/frontend/pg/plan_adapter.c"
     pg_text = pg_adapter.read_text()
-    retired = re.findall(r"\b(?:cspark_pg_convert_query|convert_scope|normalize_numeric|GraphBuild|graph_plan|cspark_pg_adapt_graph)\b", pg_text)
-    if retired or re.search(r"CSPARK_NATIVE_QUERY_[23]\b", pg_text):
+    retired = re.findall(r"\b(?:lemo_pg_convert_query|convert_scope|normalize_numeric|GraphBuild|graph_plan|lemo_pg_adapt_graph)\b", pg_text)
+    if retired or re.search(r"LEMO_NATIVE_QUERY_[23]\b", pg_text):
         errors.append("src/frontend/pg/plan_adapter.c: retired PG business-plan generator/cache shell returned")
     # The CLI composes the compiler; it must not inspect or reconstruct native
     # programs. Eligibility and port/envelope adaptation belong to the bridge.
@@ -198,7 +198,7 @@ def main():
     for source in sorted(sources | set(references)):
         occurrences = references.count(source)
         isolated_foundations = {
-            "src/common/schema.cpp", "src/common/async_log.cpp", "src/catalog/metadata_client.cpp",
+            "src/common/query_trace.cpp", "src/common/schema.cpp", "src/common/async_log.cpp", "src/catalog/metadata_client.cpp",
             "src/catalog/metadata_rpc_client.cpp", "src/catalog/metadata_wire.cpp", "src/transport/value_wire.cpp",
             "src/storage/fingerprint.cpp", "src/storage/immutable_file.cpp", "src/storage/hdfs.cpp",
             "src/storage/hdfs_native_backend.cpp", "src/storage/hdfs_writer.cpp",

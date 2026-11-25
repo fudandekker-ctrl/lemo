@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/push_down_predicates.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/push_down_predicates.hpp"
+namespace lemo::catalyst {
 LogicalPlan::Ptr PushDownPredicates::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null PushDownPredicates plan");
     return plan->transform_with_pruning([](const TreePatternBits &bits) {
@@ -27,4 +27,4 @@ LogicalPlan::Ptr PushDownPredicates::apply(const Ptr &plan) const {
         return join()->apply_locally(node);
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

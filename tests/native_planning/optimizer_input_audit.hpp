@@ -1,6 +1,6 @@
 #pragma once
 #include "../../src/native_planning/query_internal.hpp"
-#include "cspark/native_planning/optimizer.hpp"
+#include "lemo/native_planning/optimizer.hpp"
 #include <duckdb/main/config.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
@@ -13,7 +13,7 @@
 #include <functional>
 #include <cstdlib>
 
-namespace cspark::test {
+namespace lemo::test {
 inline void audit_native_optimizer_inputs(const std::filesystem::path &manifest) {
     namespace d = duckdb;
     std::ifstream input(manifest);
@@ -112,4 +112,4 @@ inline void audit_native_optimizer_inputs(const std::filesystem::path &manifest)
         std::cout<<"PASS optimizer input diagnostic "<<path<<std::endl;
     }
 }
-} // namespace cspark::test
+} // namespace lemo::test

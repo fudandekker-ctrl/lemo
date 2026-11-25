@@ -6,7 +6,7 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
-namespace cspark::metrics::detail {
+namespace lemo::metrics::detail {
 inline int64_t signed_long(uint64_t bits) {
     return bits <= uint64_t(INT64_MAX) ? static_cast<int64_t>(bits)
         : -1 - static_cast<int64_t>(UINT64_MAX - bits);

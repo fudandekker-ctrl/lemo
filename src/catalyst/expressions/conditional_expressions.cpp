@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 bool same_types(const std::vector<duckdb::LogicalType> &types) {
     return types.empty() || std::all_of(types.begin(), types.end(), [&](const auto &type) { return type.EqualsIncludingCollation(types[0]); });
@@ -175,4 +175,4 @@ execution::PlanningBorrow<const CaseWhen> CaseKeyWhen::apply(const Expression::P
     }
     return NodeFactory<CaseWhen>::make(access, std::move(cases), branches.size() % 2 ? branches.back() : Expression::Ptr{});
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

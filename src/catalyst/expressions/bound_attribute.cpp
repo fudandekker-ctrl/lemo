@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/bound_attribute.hpp"
+#include "lemo/catalyst/expressions/bound_attribute.hpp"
 #include <limits>
-#include "cspark/catalyst/expressions/metadata_attribute.hpp"
+#include "lemo/catalyst/expressions/metadata_attribute.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 FrameLocal<AttributeSeqStored> AttributeSeq::prepare_local(std::vector<AttributePtr> attributes) {
     auto access = execution::CurrentAccess::get();
     if (attributes.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
@@ -105,4 +105,4 @@ std::vector<Expression::Ptr> BindReferences::bind_references(const std::vector<E
     for (const auto &expression : expressions) result.push_back(bind_reference(expression, input));
     return result;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

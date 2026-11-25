@@ -1,5 +1,5 @@
-#include "cspark/rdd/listener_bus.hpp"
-#include "cspark/rdd/spark_listener_bus.hpp"
+#include "lemo/rdd/listener_bus.hpp"
+#include "lemo/rdd/spark_listener_bus.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -9,8 +9,8 @@
 #include <type_traits>
 
 namespace {
-using cspark::util::ThreadInterruption;
-using cspark::util::EventLoopInterrupted;
+using lemo::util::ThreadInterruption;
+using lemo::util::EventLoopInterrupted;
 using namespace std::chrono_literals;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
@@ -39,12 +39,12 @@ struct EqualListener : Listener {
     }
     int key;
 };
-class Timer : public cspark::metrics::Timer {
+class Timer : public lemo::metrics::Timer {
 public:
     int starts = 0, stops = 0;
     int64_t elapsed = 0;
     bool fail_start = false, fail_stop = false, null_context = false;
-    class Context final : public cspark::metrics::Timer::Context {
+    class Context final : public lemo::metrics::Timer::Context {
     public:
         explicit Context(Timer &timer) : timer_(timer) {}
         int64_t stop() override {
@@ -55,28 +55,28 @@ public:
     private:
         Timer &timer_;
     };
-    std::unique_ptr<cspark::metrics::Timer::Context> time() override {
+    std::unique_ptr<lemo::metrics::Timer::Context> time() override {
         ++starts;
         if (fail_start) throw std::runtime_error("timer start failed");
         if (null_context) return {};
         return std::make_unique<Context>(*this);
     }
 };
-class Bus final : public cspark::util::ListenerBus<Listener, int> {
+class Bus final : public lemo::util::ListenerBus<Listener, int> {
 public:
     int timer_lookups = 0, removals_on_error = 0;
     mutable int errors = 0, interrupts = 0, slow_events = 0;
     bool ignorable = false, fail_lookup = false, fail_remove = false;
     mutable bool fail_log = false, fail_slow_log = false;
     std::shared_ptr<Timer> timer;
-    std::function<std::shared_ptr<cspark::metrics::Timer>(const ListenerPtr &)> timer_for;
+    std::function<std::shared_ptr<lemo::metrics::Timer>(const ListenerPtr &)> timer_for;
     void remove_listener_on_error(const ListenerPtr &listener) override {
         ++removals_on_error;
         if (fail_remove) throw std::runtime_error("remove failed");
         ListenerBus::remove_listener_on_error(listener);
     }
 protected:
-    std::shared_ptr<cspark::metrics::Timer> get_timer(const ListenerPtr &listener) override {
+    std::shared_ptr<lemo::metrics::Timer> get_timer(const ListenerPtr &listener) override {
         ++timer_lookups;
         if (fail_lookup) throw std::runtime_error("timer lookup failed");
         return timer_for ? timer_for(listener) : timer;
@@ -92,21 +92,21 @@ protected:
         if (fail_slow_log) throw std::runtime_error("slow log failed");
     }
 };
-class Env final : public cspark::SparkEnv {
+class Env final : public lemo::SparkEnv {
 public:
-    cspark::SparkConf settings{false};
+    lemo::SparkConf settings{false};
     mutable int conf_calls = 0;
-    const cspark::SparkConf &conf() const override { ++conf_calls;return settings; }
-    std::shared_ptr<cspark::serializer::Serializer> serializer() const override { return {}; }
-    std::shared_ptr<cspark::shuffle::ShuffleManager> shuffle_manager() const override { return {}; }
-    std::shared_ptr<cspark::shuffle::ShuffleWriteProcessor> new_shuffle_write_processor() const override { return {}; }
+    const lemo::SparkConf &conf() const override { ++conf_calls;return settings; }
+    std::shared_ptr<lemo::serializer::Serializer> serializer() const override { return {}; }
+    std::shared_ptr<lemo::shuffle::ShuffleManager> shuffle_manager() const override { return {}; }
+    std::shared_ptr<lemo::shuffle::ShuffleWriteProcessor> new_shuffle_write_processor() const override { return {}; }
 };
 class ScopedEnv {
 public:
-    explicit ScopedEnv(std::shared_ptr<cspark::SparkEnv> env) : old_(cspark::SparkEnv::get()) { cspark::SparkEnv::set(std::move(env)); }
-    ~ScopedEnv() { cspark::SparkEnv::set(std::move(old_)); }
+    explicit ScopedEnv(std::shared_ptr<lemo::SparkEnv> env) : old_(lemo::SparkEnv::get()) { lemo::SparkEnv::set(std::move(env)); }
+    ~ScopedEnv() { lemo::SparkEnv::set(std::move(old_)); }
 private:
-    std::shared_ptr<cspark::SparkEnv> old_;
+    std::shared_ptr<lemo::SparkEnv> old_;
 };
 
 // ListenerBus.scala:67-85,153-155: duplicate registration, tuple removal and exact class.
@@ -310,28 +310,28 @@ void slow_configuration() {
     check(logging.timer->stops == 1 && logging.slow_events == 1, "slow-log failure propagates only after the timer has stopped");
     {
         ScopedEnv missing({});Bus cached_missing;cached_missing.timer = std::make_shared<Timer>();cached_missing.add_listener(listener);
-        cached_missing.post_to_all(1);const int before = env->conf_calls;cspark::SparkEnv::set(env);cached_missing.post_to_all(2);
+        cached_missing.post_to_all(1);const int before = env->conf_calls;lemo::SparkEnv::set(env);cached_missing.post_to_all(2);
         check(env->conf_calls == before && cached_missing.slow_events == 0,
             "a null lazy environment remains cached even after a process environment is installed");
     }
 }
 
-class RecordedListener final : public cspark::scheduler::SparkListener {
+class RecordedListener final : public lemo::scheduler::SparkListener {
 public:
-    cspark::resource::ResourceProfile::Ptr profile;
-    const cspark::scheduler::SparkListenerEvent *other = nullptr;
-    void on_resource_profile_added(const cspark::scheduler::SparkListenerResourceProfileAdded &event) override { profile = event.resource_profile; }
-    void on_other_event(const cspark::scheduler::SparkListenerEvent &event) override { other = &event; }
+    lemo::resource::ResourceProfile::Ptr profile;
+    const lemo::scheduler::SparkListenerEvent *other = nullptr;
+    void on_resource_profile_added(const lemo::scheduler::SparkListenerResourceProfileAdded &event) override { profile = event.resource_profile; }
+    void on_other_event(const lemo::scheduler::SparkListenerEvent &event) override { other = &event; }
 };
-class DefaultListener final : public cspark::scheduler::SparkListener {};
-class CustomEvent final : public cspark::scheduler::SparkListenerEvent {};
+class DefaultListener final : public lemo::scheduler::SparkListener {};
+class CustomEvent final : public lemo::scheduler::SparkListenerEvent {};
 void typed_dispatch() {
-    static_assert(std::is_abstract_v<cspark::scheduler::SparkListenerInterface>);
-    static_assert(std::is_abstract_v<cspark::scheduler::SparkListener>);
-    cspark::scheduler::SparkListenerBus bus;
+    static_assert(std::is_abstract_v<lemo::scheduler::SparkListenerInterface>);
+    static_assert(std::is_abstract_v<lemo::scheduler::SparkListener>);
+    lemo::scheduler::SparkListenerBus bus;
     auto listener = std::make_shared<RecordedListener>();bus.add_listener(listener);bus.add_listener(std::make_shared<DefaultListener>());
-    auto profile = std::make_shared<cspark::resource::TaskResourceProfile>(cspark::resource::ResourceProfile::TaskRequests{});
-    auto added = std::make_shared<cspark::scheduler::SparkListenerResourceProfileAdded>(profile);
+    auto profile = std::make_shared<lemo::resource::TaskResourceProfile>(lemo::resource::ResourceProfile::TaskRequests{});
+    auto added = std::make_shared<lemo::scheduler::SparkListenerResourceProfileAdded>(profile);
     bus.post_to_all(added);
     check(listener->profile == profile && !listener->other, "typed ResourceProfileAdded preserves original resource profile and bypasses Other");
     auto custom = std::make_shared<CustomEvent>();bus.post_to_all(custom);

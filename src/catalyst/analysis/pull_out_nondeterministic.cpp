@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/pull_out_nondeterministic.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/pull_out_nondeterministic.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 PullOutNondeterministic::Mapping PullOutNondeterministic::get_nondeter_to_attr(const LogicalPlan::Expressions &expressions) {
     Mapping result;
     for (const auto &root : expressions) if (!root->deterministic()) {
@@ -75,4 +75,4 @@ std::optional<LogicalPlan::Ptr> PullOutNondeterministic::apply_locally(const Ptr
     auto child = project_child(unary->child(), mapping);
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(output.begin(), output.end()), transformed->with_new_children({std::move(child)})); }();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

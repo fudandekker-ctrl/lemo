@@ -16,12 +16,12 @@
  */
 // C++ adaptation of Apache Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // Source: Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e, core/src/main/scala/org/apache/spark/scheduler/StageInfo.scala
-#include "cspark/scheduler/stage_info.hpp"
-#include "cspark/scheduler/stage.hpp"
-#include "cspark/scheduler/shuffle_map_stage.hpp"
+#include "lemo/scheduler/stage_info.hpp"
+#include "lemo/scheduler/stage.hpp"
+#include "lemo/scheduler/shuffle_map_stage.hpp"
 #include <chrono>
 #include <stdexcept>
-namespace cspark::scheduler {
+namespace lemo::scheduler {
 StageInfo::StageInfo(int32_t stage_id,int32_t attempt_id,std::string name,int32_t num_tasks,
     std::vector<storage::RDDInfo::Ptr> rdd_infos,std::vector<int32_t> parent_ids,std::string details,
     std::shared_ptr<executor::TaskMetrics> task_metrics,LocalityPreferences task_locality_preferences,

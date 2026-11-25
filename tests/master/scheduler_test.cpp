@@ -8,11 +8,11 @@
 #include "../native_resource_fixture.hpp"
 #include <limits>
 #include <sstream>
-#include "cspark/worker/task_execution.hpp"
+#include "lemo/worker/task_execution.hpp"
 #include "process_scheduler_fixture.hpp"
-#include "cspark/master/task_scheduler.hpp"
-#include "cspark/master/registry.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/master/task_scheduler.hpp"
+#include "lemo/master/registry.hpp"
+#include "lemo/executor/executor.hpp"
 
 #include <chrono>
 #include <cerrno>
@@ -25,8 +25,8 @@
 #include <unistd.h>
 
 namespace fs = std::filesystem;
-using cspark::test::TaskState;
-using cspark::test::FailureKind;
+using lemo::test::TaskState;
+using lemo::test::FailureKind;
 namespace {
 void require(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error(message);
@@ -42,12 +42,12 @@ std::string scan(const std::vector<fs::path> &paths) {
     std::string result = "read_parquet([";
     for (size_t i = 0; i < paths.size(); ++i) {
         if (i) result += ",";
-        result += cspark::sql_string(paths[i].string());
+        result += lemo::sql_string(paths[i].string());
     }
     return result + "])";
 }
 
-int64_t scalar(cspark::DuckDBExecutor &executor, const std::string &sql) {
+int64_t scalar(lemo::DuckDBExecutor &executor, const std::string &sql) {
     int64_t value = -1;
     executor.query(sql, [&](duckdb_data_chunk chunk) {
         value = *static_cast<int64_t *>(duckdb_vector_get_data(duckdb_data_chunk_get_vector(chunk, 0)));
@@ -60,7 +60,7 @@ int64_t scalar(cspark::DuckDBExecutor &executor, const std::string &sql) {
 // production: all successful/failed task execution still uses the real DuckDB path.
 int worker(const fs::path &file) {
     try {
-        auto spec = cspark::test::read_task_spec(file);
+        auto spec = lemo::test::read_task_spec(file);
         const auto &query = spec.identity.query_id;
         if (query == "exit-once" && spec.identity.attempt_id == 0) return 1;
         const bool kill_attempt = spec.identity.task_id == 0 && spec.identity.stage_id == 0 &&
@@ -71,7 +71,7 @@ int worker(const fs::path &file) {
             std::ofstream(temporary/"abandoned.parquet") << "incomplete output from a killed worker";
             kill(getpid(),SIGKILL);
         }
-        cspark::execute_task(spec);
+        lemo::execute_task(spec);
         if (query == "invalid-result") {
             std::ofstream(spec.output_directory / "manifest.txt") << "broken manifest\n";
         }
@@ -79,12 +79,12 @@ int worker(const fs::path &file) {
         return 0;
     } catch (const std::exception &error) {
         std::cerr << "test worker: " << error.what() << '\n';
-        return cspark::test::worker_task_error_exit_code;
+        return lemo::test::worker_task_error_exit_code;
     }
 }
 
-cspark::NativeTaskFragment aggregate_fragment(bool final = false, bool expensive = false, bool fail = false) {
-    using namespace cspark;
+lemo::NativeTaskFragment aggregate_fragment(bool final = false, bool expensive = false, bool fail = false) {
+    using namespace lemo;
     const auto schema=final?partial_sum_schema():raw_schema();
     const TableDefinition source({"/fixture/input.parquet"},schema);
     auto query=test::grouped_sum_query_fixture("task_input",source,final);
@@ -98,58 +98,58 @@ cspark::NativeTaskFragment aggregate_fragment(bool final = false, bool expensive
     return test::fixed_task_fragment(query,{{"task_input",source}});
 }
 
-cspark::TaskSpec map_task(const fs::path &root, const std::string &query, uint32_t task,
+lemo::TaskSpec map_task(const fs::path &root, const std::string &query, uint32_t task,
                          const fs::path &input, bool expensive = false, bool fail = false) {
     const auto job = root / query;
     fs::create_directories(job);
-    cspark::TaskSpec spec;
+    lemo::TaskSpec spec;
     spec.identity = {query, 0, task, 0};
     spec.inputs = {{input, fs::file_size(input)}};
-    spec.output_directory = job / cspark::task_name(spec.identity);
+    spec.output_directory = job / lemo::task_name(spec.identity);
     spec.native_fragment=aggregate_fragment(false,expensive,fail);
-    spec.input_ports={{spec.native_fragment->sources.at(0).port,{0}}};spec.output_ports={{0,cspark::OutputLayout::Hash,2,0,1}};
+    spec.input_ports={{spec.native_fragment->sources.at(0).port,{0}}};spec.output_ports={{0,lemo::OutputLayout::Hash,2,0,1}};
     return spec;
 }
 
 constexpr int partitions=2;
-cspark::TaskSpec make_task(const fs::path &job, bool final, uint32_t task,
-                          const std::vector<cspark::TaskInput> &inputs, uint32_t attempt = 0) {
-    cspark::TaskSpec spec;
+lemo::TaskSpec make_task(const fs::path &job, bool final, uint32_t task,
+                          const std::vector<lemo::TaskInput> &inputs, uint32_t attempt = 0) {
+    lemo::TaskSpec spec;
     const bool partial = !final;
     spec.identity = {job.filename().string(), partial ? 0U : 1U, task, attempt};
     spec.inputs = inputs;
     spec.native_fragment=aggregate_fragment(final);
-    cspark::TaskInputPort port;port.port=spec.native_fragment->sources.at(0).port;for(uint32_t i=0;i<inputs.size();++i)port.inputs.push_back(i);
-    spec.input_ports={port};spec.output_ports={{0,partial?cspark::OutputLayout::Hash:cspark::OutputLayout::Single,
+    lemo::TaskInputPort port;port.port=spec.native_fragment->sources.at(0).port;for(uint32_t i=0;i<inputs.size();++i)port.inputs.push_back(i);
+    spec.input_ports={port};spec.output_ports={{0,partial?lemo::OutputLayout::Hash:lemo::OutputLayout::Single,
         partial?static_cast<uint32_t>(partitions):1u,0,partial?1u:0u}};
-    spec.output_directory = job / cspark::task_name(spec.identity);
+    spec.output_directory = job / lemo::task_name(spec.identity);
     return spec;
 }
 
-std::vector<cspark::ResultManifest> run_stage(const fs::path &executable,
-                                             const std::vector<cspark::TaskSpec> &specs) {
-    cspark::test::ProcessSchedulerFixture scheduler(executable);
+std::vector<lemo::ResultManifest> run_stage(const fs::path &executable,
+                                             const std::vector<lemo::TaskSpec> &specs) {
+    lemo::test::ProcessSchedulerFixture scheduler(executable);
     return scheduler.run(specs);
 }
 
-void test_selected_outputs(const fs::path &executable,const fs::path &root,cspark::DuckDBExecutor &fixture) {
+void test_selected_outputs(const fs::path &executable,const fs::path &root,lemo::DuckDBExecutor &fixture) {
     const auto job = root / "attempt-selection";
     fs::create_directory(job);
     const auto first = root / "selection-a.parquet";
     const auto second = root / "selection-b.parquet";
-    fixture.query("COPY (SELECT (i%3)::BIGINT user_id,1::BIGINT amount FROM range(100000) t(i)) TO " + cspark::sql_string(first.string()) + " (FORMAT PARQUET)");
-    fixture.query("COPY (SELECT (i%3)::BIGINT user_id,2::BIGINT amount FROM range(100000) t(i)) TO " + cspark::sql_string(second.string()) + " (FORMAT PARQUET)");
+    fixture.query("COPY (SELECT (i%3)::BIGINT user_id,1::BIGINT amount FROM range(100000) t(i)) TO " + lemo::sql_string(first.string()) + " (FORMAT PARQUET)");
+    fixture.query("COPY (SELECT (i%3)::BIGINT user_id,2::BIGINT amount FROM range(100000) t(i)) TO " + lemo::sql_string(second.string()) + " (FORMAT PARQUET)");
     const auto stale = make_task(job, false, 0, {{second, fs::file_size(second)}});
     run_stage(executable, {stale});
     const auto current = make_task(job, false, 0, {{first, fs::file_size(first)}}, 1);
     const auto other = make_task(job, false, 1, {{second, fs::file_size(second)}});
     const auto selected = run_stage(executable, {current, other});
     fixture.query("COPY (SELECT 0::BIGINT AS user_id,999999::DECIMAL(38,0) AS partial_sum) TO " +
-        cspark::sql_string((current.output_directory / "unlisted.parquet").string()) + " (FORMAT PARQUET)");
-    std::vector<cspark::TaskSpec> reducers;
+        lemo::sql_string((current.output_directory / "unlisted.parquet").string()) + " (FORMAT PARQUET)");
+    std::vector<lemo::TaskSpec> reducers;
     for (int partition = 0; partition < partitions; ++partition) {
         reducers.push_back(make_task(job, true, partition,
-                                    cspark::test::selected_partition(selected, partition)));
+                                    lemo::test::selected_partition(selected, partition)));
     }
     const auto reduced = run_stage(executable, reducers);
     std::vector<fs::path> files;
@@ -157,7 +157,7 @@ void test_selected_outputs(const fs::path &executable,const fs::path &root,cspar
         for (const auto &file : manifest.outputs) files.push_back(file.path);
     }
     const auto combined = job / "selected-result.parquet";
-    fixture.query("COPY (SELECT * FROM " + scan(files) + ") TO " + cspark::sql_string(combined.string()) + " (FORMAT PARQUET)");
+    fixture.query("COPY (SELECT * FROM " + scan(files) + ") TO " + lemo::sql_string(combined.string()) + " (FORMAT PARQUET)");
     const auto expected="SELECT user_id,CAST(SUM(amount) AS DECIMAL(38,0)) AS total FROM "+scan({first,second})+" GROUP BY user_id";
     const auto actual="SELECT * FROM "+scan({combined});
     require(scalar(fixture,"SELECT COUNT(*)::BIGINT FROM (("+expected+" EXCEPT ALL "+actual+") UNION ALL ("+actual+" EXCEPT ALL "+expected+")) differences")==0,
@@ -166,10 +166,10 @@ void test_selected_outputs(const fs::path &executable,const fs::path &root,cspar
 }
 
 void test_recovery(const fs::path &self, const fs::path &production, const fs::path &root,
-                   cspark::DuckDBExecutor &fixture, const fs::path &a, const fs::path &b) {
+                   lemo::DuckDBExecutor &fixture, const fs::path &a, const fs::path &b) {
     auto first = map_task(root, "kill-once", 0, a, true);
     auto second = map_task(root, "kill-once", 1, b, true);
-    cspark::test::ProcessSchedulerFixture scheduler(self);
+    lemo::test::ProcessSchedulerFixture scheduler(self);
     const auto maps = scheduler.run({first, second});
     const auto &reports = scheduler.reports();
     require(reports[0].state == TaskState::Succeeded && reports[0].attempts.size() == 2 &&
@@ -182,19 +182,19 @@ void test_recovery(const fs::path &self, const fs::path &production, const fs::p
     const fs::path abandoned = first.output_directory.string() + ".tmp";
     require(fs::exists(abandoned / "abandoned.parquet") && !fs::exists(abandoned / "manifest.txt") &&
             !fs::exists(first.output_directory), "killed attempt did not leave isolated incomplete output");
-    std::vector<cspark::TaskSpec> reducers;
+    std::vector<lemo::TaskSpec> reducers;
     for (uint32_t partition = 0; partition < 2; ++partition) {
-        cspark::TaskSpec spec;
+        lemo::TaskSpec spec;
         spec.identity = {"kill-once", 1, partition, 0};
 
-        spec.inputs = cspark::test::selected_partition(maps, partition);
-        spec.output_directory = first.output_directory.parent_path() / cspark::task_name(spec.identity);
+        spec.inputs = lemo::test::selected_partition(maps, partition);
+        spec.output_directory = first.output_directory.parent_path() / lemo::task_name(spec.identity);
         spec.native_fragment=aggregate_fragment(true);
-        cspark::TaskInputPort port;port.port=spec.native_fragment->sources.at(0).port;for(uint32_t i=0;i<spec.inputs.size();++i)port.inputs.push_back(i);
-        spec.input_ports={port};spec.output_ports={{0,cspark::OutputLayout::Single,1,0,0}};
+        lemo::TaskInputPort port;port.port=spec.native_fragment->sources.at(0).port;for(uint32_t i=0;i<spec.inputs.size();++i)port.inputs.push_back(i);
+        spec.input_ports={port};spec.output_ports={{0,lemo::OutputLayout::Single,1,0,0}};
         reducers.push_back(spec);
     }
-    cspark::test::ProcessSchedulerFixture reduce(production);
+    lemo::test::ProcessSchedulerFixture reduce(production);
     const auto reduced = reduce.run(reducers);
     std::vector<fs::path> outputs;
     for (const auto &manifest : reduced) for (const auto &file : manifest.outputs) outputs.push_back(file.path);
@@ -208,8 +208,8 @@ void test_recovery(const fs::path &self, const fs::path &production, const fs::p
 }
 
 void test_failures(const fs::path &self, const fs::path &production, const fs::path &root,
-                   cspark::DuckDBExecutor &fixture, const fs::path &input) {
-    cspark::test::ProcessSchedulerFixture scheduler(self, 3);
+                   lemo::DuckDBExecutor &fixture, const fs::path &input) {
+    lemo::test::ProcessSchedulerFixture scheduler(self, 3);
     auto killed = map_task(root, "always-kill", 0, input, true);
     rejects([&] { scheduler.run({killed}); }, "permanently killed worker");
     require(scheduler.reports()[0].state == TaskState::Failed && scheduler.reports()[0].attempts.size() == 3 &&
@@ -227,21 +227,21 @@ void test_failures(const fs::path &self, const fs::path &production, const fs::p
     require(scheduler.reports()[0].attempts.size() == 1 && scheduler.reports()[0].state == TaskState::Failed &&
             scheduler.reports()[1].attempts.size() == 1 && scheduler.reports()[1].state == TaskState::Failed,
             "stage continued retrying after a terminal peer error");
-    cspark::test::ProcessSchedulerFixture no_retry(self, 1);
+    lemo::test::ProcessSchedulerFixture no_retry(self, 1);
     auto once = map_task(root, "always-kill-single", 0, input);
     // Use the abnormal-exit harness while explicitly disabling retries.
     once.identity.query_id = "exit-once";
     rejects([&] { no_retry.run({once}); }, "abnormal exit with retry disabled");
     require(no_retry.reports()[0].attempts.size() == 1, "max_attempts=1 was ignored");
 
-    cspark::test::ProcessSchedulerFixture actual(production);
+    lemo::test::ProcessSchedulerFixture actual(production);
     auto bad_sql = map_task(root, "bad-sql", 0, input, false, true);
     rejects([&] { actual.run({bad_sql}); }, "typed execution error");
     require(actual.reports()[0].attempts.size() == 1 &&
             actual.reports()[0].attempts[0].failure == FailureKind::TaskError, "computation error was retried");
     const auto invalid_input = root / "invalid-schema.parquet";
     fixture.query("COPY (SELECT 1.5::DOUBLE AS user_id, 1::BIGINT AS amount) TO " +
-                  cspark::sql_string(invalid_input.string()) + " (FORMAT PARQUET)");
+                  lemo::sql_string(invalid_input.string()) + " (FORMAT PARQUET)");
     auto bad_schema = map_task(root, "bad-schema", 0, invalid_input);
     rejects([&] { actual.run({bad_schema}); }, "invalid input schema");
     require(actual.reports()[0].attempts.size() == 1 && !actual.reports()[0].selected,
@@ -259,12 +259,12 @@ void test_failures(const fs::path &self, const fs::path &production, const fs::p
     require(fs::exists(post_commit.output_directory / "manifest.txt") && selected[0].identity.attempt_id == 1,
             "dead worker's committed attempt was selected");
     auto missing = map_task(root, "missing-executable", 0, input);
-    cspark::test::ProcessSchedulerFixture unavailable(root / "no-such-worker");
+    lemo::test::ProcessSchedulerFixture unavailable(root / "no-such-worker");
     rejects([&] { unavailable.run({missing}); }, "missing executable");
     require(unavailable.reports()[0].attempts.size() == 1 &&
             unavailable.reports()[0].attempts[0].failure == FailureKind::LaunchError,
             "nontransient launch error was retried");
-    rejects([&] { cspark::test::ProcessSchedulerFixture invalid(self, 0); }, "zero attempt limit");
+    rejects([&] { lemo::test::ProcessSchedulerFixture invalid(self, 0); }, "zero attempt limit");
     auto overflow = map_task(root, "overflow", 0, input);
     overflow.identity.attempt_id = UINT32_MAX;
     rejects([&] { scheduler.run({overflow}); }, "attempt overflow");
@@ -276,7 +276,7 @@ void test_failures(const fs::path &self, const fs::path &production, const fs::p
 } // namespace
 
 void test_scheduling_boundary() {
-    using namespace cspark;
+    using namespace lemo;
     validate_task_set({});
     validate_task_set({{"query", 3, 7, 0}, {"query", 3, 9, 2}});
     rejects([] { validate_task_set({{"q", 1, 0, 0}, {"other", 1, 1, 0}}); }, "mixed queries");
@@ -304,7 +304,7 @@ void test_scheduling_boundary() {
 }
 
 void test_task_scheduler_query_boundary() {
-    using namespace cspark;
+    using namespace lemo;
     std::vector<RemoteAttempt> events;
     std::atomic<bool> cancelled{false};
     NetworkSchedulingCallbacks callbacks;
@@ -318,26 +318,26 @@ void test_task_scheduler_query_boundary() {
     };
     callbacks.event = [&](const RemoteAttempt &attempt) { events.push_back(attempt); };
     rejects([] { TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, {}, {}); auto &scheduler = *scheduler_context; }, "missing scheduler callbacks");
-    auto missing_preparation = cspark::test::with_dispatch(callbacks);
+    auto missing_preparation = lemo::test::with_dispatch(callbacks);
     missing_preparation.prepare_task = {};
     rejects([&] { TaskSchedulerImpl owner; owner.create_query("missing-preparation", {}, {}, missing_preparation); },
         "missing independent preparation callback");
     SchedulingHooks incomplete;
     incomplete.discover = [] { return std::vector<SchedulingWorker>{}; };
-    rejects([&] { TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, incomplete,cspark::test::with_dispatch(callbacks)); auto &scheduler = *scheduler_context; }, "partial resource hooks");
+    rejects([&] { TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, incomplete,lemo::test::with_dispatch(callbacks)); auto &scheduler = *scheduler_context; }, "partial resource hooks");
     ClusterRegistry registry;
-    TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, registry.scheduling(),cspark::test::with_dispatch(callbacks)); auto &scheduler = *scheduler_context;
+    TaskSchedulerImpl scheduler_owner; auto scheduler_context = scheduler_owner.create_query("q", {}, registry.scheduling(),lemo::test::with_dispatch(callbacks)); auto &scheduler = *scheduler_context;
     rejects([&] { scheduler.submit_tasks({0, 1}, {}); }, "dispatch before initialization");
     scheduler.initialize();
     rejects([&] { scheduler.initialize(); }, "repeated initialization");
     require(scheduler.attempts().empty(), "new query inherited attempt history");
     const auto empty_set = scheduler.submit_tasks({0, 1}, {});
-    const auto completed = cspark::test::observe_scheduler(scheduler);
+    const auto completed = lemo::test::observe_scheduler(scheduler);
     require(completed.size() == 1 && completed[0].task_set == empty_set &&
             completed[0].execution.stage_id == 0 && completed[0].execution.round == 1 &&
             completed[0].kind == TaskSetEventKind::Completed && completed[0].results.empty(),
             "empty task set completion identity or results changed");
-    require(cspark::test::observe_scheduler(scheduler).empty(), "empty task set completion repeated");
+    require(lemo::test::observe_scheduler(scheduler).empty(), "empty task set completion repeated");
     RemoteTask foreign;
     foreign.spec.identity = {"other", 1, 0, 0};
     rejects([&] { scheduler.submit_tasks({1, 1}, {foreign}); }, "dispatch foreign query");
@@ -354,19 +354,19 @@ void test_task_scheduler_query_boundary() {
 
 int main(int argc, char **argv) {
     if (argc == 3 && std::string(argv[1]) == "worker") return worker(argv[2]);
-    const auto root = fs::temp_directory_path() / ("cspark retry 'quoted'-" + std::to_string(getpid()));
+    const auto root = fs::temp_directory_path() / ("lemo retry 'quoted'-" + std::to_string(getpid()));
     try {
         test_scheduling_boundary();
         test_task_scheduler_query_boundary();
         require(argc == 1, "unexpected scheduler fixture arguments");
         require(fs::create_directory(root), "test root already exists");
-        cspark::DuckDBExecutor fixture((root / "fixture-spill").string());
+        lemo::DuckDBExecutor fixture((root / "fixture-spill").string());
         const auto a = root / "a.parquet";
         const auto b = root / "b.parquet";
         fixture.query("COPY (SELECT * FROM (VALUES (0::BIGINT,10::BIGINT),(1,20),(NULL,30)) t(user_id,amount)) TO " +
-                      cspark::sql_string(a.string()) + " (FORMAT PARQUET)");
+                      lemo::sql_string(a.string()) + " (FORMAT PARQUET)");
         fixture.query("COPY (SELECT * FROM (VALUES (0::BIGINT,40::BIGINT),(1,50),(NULL,60)) t(user_id,amount)) TO " +
-                      cspark::sql_string(b.string()) + " (FORMAT PARQUET)");
+                      lemo::sql_string(b.string()) + " (FORMAT PARQUET)");
         const auto self = fs::canonical(argv[0]);
         const auto production = self; // Same production executor; faults are selected by query identity.
         test_recovery(self, production, root, fixture, a, b);

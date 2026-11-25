@@ -1,46 +1,46 @@
 #include "../rdd/context_fixture.hpp"
-#include "cspark/execution/exchange/exchange.hpp"
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/execution/exchange/exchange.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <atomic>
 #include <iostream>
 #include <thread>
 #include "managed_physical_fixture.hpp"
 
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
-namespace x = cspark::execution::exchange;
-using cspark::test::physical::make;
-using cspark::test::physical::cast;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
+namespace x = lemo::execution::exchange;
+using lemo::test::physical::make;
+using lemo::test::physical::cast;
 using Attributes = e::SparkPlan::Attributes;
 void check(bool b, const char *m) { if (!b) throw std::runtime_error(m); }
 template<class F> void rejects(F f) { try { f(); } catch (const std::exception &) { return; } throw std::runtime_error("expected rejection"); }
 auto attr(const std::string &name) { return make<c::AttributeReference>(name, duckdb::LogicalType::INTEGER); }
 auto ascending(c::Expression::Ptr a) { return make<c::SortOrder>(a, c::SortDirection::ascending()); }
-class Context final : public cspark::test::RDDProvenanceContext {
+class Context final : public lemo::test::RDDProvenanceContext {
 public: int32_t new_rdd_id() override { return next++; }
 private: int32_t next = 0;
 };
-class Slice final : public cspark::rdd::Partition {
+class Slice final : public lemo::rdd::Partition {
 public: explicit Slice(int32_t i) : i_(i) {} int32_t index() const override { return i_; }
 private: int32_t i_;
 };
 // Real RDD metadata for execution handoff; explicitly no data compute provider.
-class MetadataRDD final : public cspark::rdd::RDD<duckdb::DataChunk> {
+class MetadataRDD final : public lemo::rdd::RDD<duckdb::DataChunk> {
     MetadataRDD() : RDD(std::make_shared<Context>(), {}) {}
     std::weak_ptr<MetadataRDD> owner_;
 public:
     static std::shared_ptr<MetadataRDD> create() { auto value = std::shared_ptr<MetadataRDD>(new MetadataRDD()); value->owner_ = value; return value; }
     static bool is_source(const std::shared_ptr<MetadataRDD> &value) { if (!value) return false; auto owner = value->owner_.lock(); return owner && owner.get() == value.get() && !owner.owner_before(value) && !value.owner_before(owner); }
-    IteratorPtr compute(const cspark::rdd::Partition &, cspark::TaskContext &) const override { throw std::logic_error("data backend not installed"); }
+    IteratorPtr compute(const lemo::rdd::Partition &, lemo::TaskContext &) const override { throw std::logic_error("data backend not installed"); }
 protected:
     Partitions get_partitions() const override { return {std::make_shared<Slice>(0), std::make_shared<Slice>(1), std::make_shared<Slice>(2)}; }
 };
 } // namespace
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<::MetadataRDD>> {
     static std::shared_ptr<::MetadataRDD> prepare(std::shared_ptr<::MetadataRDD> value){validate(value);return value;}
     static void validate(const std::shared_ptr<::MetadataRDD> &value) { if (!::MetadataRDD::is_source(value)) throw std::invalid_argument("metadata RDD requires its actual native source owner"); }
@@ -129,7 +129,7 @@ protected:
     void do_prepare()const override{++counts()->prepare();}
     e::PlanningRDD::Ptr do_execute()const override{++counts()->row();if(counts()->fail_row())throw std::runtime_error("exchange body error");return counts()->rdd();}
     e::PlanningRDD::Ptr do_execute_columnar()const override{++counts()->columnar();if(counts()->fail_columnar())throw std::runtime_error("columnar marker");return counts()->rdd();}
-    std::any do_execute_broadcast()const override{++counts()->broadcast();return std::shared_ptr<cspark::broadcast::Broadcast<int>>{};}
+    std::any do_execute_broadcast()const override{++counts()->broadcast();return std::shared_ptr<lemo::broadcast::Broadcast<int>>{};}
 private:c::PlanningFields<cppgc::Member<const c::Partitioning>,StoredOrders,cppgc::Member<const Counts>> fields_;
 };
 void identity_and_remapping() {
@@ -270,4 +270,4 @@ void concurrent_mapping() {
 }
 
 }
-int main() { try { cspark::test::physical::owner_run([]{identity_and_remapping(); shuffle_plan_contracts(); execution_delegation();}); concurrent_mapping(); std::cout << "Exchange and reuse contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }
+int main() { try { lemo::test::physical::owner_run([]{identity_and_remapping(); shuffle_plan_contracts(); execution_delegation();}); concurrent_mapping(); std::cout << "Exchange and reuse contracts passed\n"; } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

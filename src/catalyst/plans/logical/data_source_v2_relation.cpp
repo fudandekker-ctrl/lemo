@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/data_source_v2_relation.hpp"
-#include "cspark/catalyst/catalog/catalog_v2_util.hpp"
-#include "cspark/catalyst/catalog/supports_metadata_columns.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/data_source_v2_relation.hpp"
+#include "lemo/catalyst/catalog/catalog_v2_util.hpp"
+#include "lemo/catalyst/catalog/supports_metadata_columns.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+namespace lemo::catalyst {
 namespace {
 std::string quote_if_needed(const std::string &part) {
     auto letter = [](unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; };
@@ -150,4 +150,4 @@ LogicalPlan::Ptr DataSourceV2Relation::copy_with_children(Children children) con
     if (!children.empty()) throw std::invalid_argument("DataSourceV2Relation is a leaf");
     return NodeFactory<DataSourceV2Relation>::make(access, table(), this->output(), catalog(), identifier(), options());
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

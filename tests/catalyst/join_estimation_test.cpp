@@ -1,14 +1,14 @@
-#include "cspark/catalyst/plans/logical/stats_estimation/join_estimation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/join_estimation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 #include <limits>
 #include <cmath>
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;
+namespace c=lemo::catalyst;namespace d=duckdb;
 using c::PlanningOwnerAccess;using c::CurrentAccess;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -16,7 +16,7 @@ template<class Callback,class Captures,class Fn>Callback closure(const Captures 
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Entries=c::AttributeMap<c::ColumnStat>::Entries;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *text){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected Join statistics error");}
-class EventState final:public cspark::execution::PlanningHeapObject {
+class EventState final:public lemo::execution::PlanningHeapObject {
     struct GCArgs{std::tuple<std::vector<std::string>>fields;};friend struct c::NodeFactory<EventState>;
     static GCArgs prepare(PlanningOwnerAccess &){return {{std::vector<std::string>{}}};}
 public:
@@ -67,7 +67,7 @@ auto source(c::BigInt rows,Entries entries,c::DistinctKeys keys={}){c::LogicalPl
 c::StatisticsOptions cbo(){c::StatisticsOptions options;options.cbo_enabled=true;options.distinct_keys.default_literal=closure<c::DefaultLiteralFactory>(std::tuple<>{},[](PlanningOwnerAccess &,const std::tuple<> &,const Expr &){return make<c::Literal>(d::Value::INTEGER(0));});return options;}
 auto join(Plan left,Plan right,c::JoinType::Ptr type,std::optional<Expr> condition={}){return make<c::Join>(std::move(left),std::move(right),std::move(type),std::move(condition));}
 struct Fixture {
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};d::Connection connection{database};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
     Expr eq(Expr left,Expr right,bool safe=false){return compiler.bind_equality(safe?c::PlanningBorrow<const c::BinaryComparison>(make<c::EqualNullSafe>(left,right)):c::PlanningBorrow<const c::BinaryComparison>(make<c::EqualTo>(left,right)));}
     c::Statistics estimate(const c::PlanningBorrow<const c::Join> &plan){auto direct=c::JoinEstimation::estimate(*plan,cbo());check(direct && plan->stats(cbo())==*direct,"Join direct estimate and BasicStats visitor agree");check(!direct->is_runtime,"Join creates nonruntime Statistics");return *direct;}
 };
@@ -209,4 +209,4 @@ void arithmetic(){
     check(nulls.distinct_count==0 && nulls.null_count==7 && nulls.avg_len==24 && nulls.max_len==24 && !nulls.min && !nulls.histogram,"null column default width comes from native tuple layout");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){Fixture fixture;source_fixtures(fixture);histogram_fixtures(fixture);source_edges(fixture);typed_single_rows(fixture);arithmetic();});std::cout<<"JoinEstimation source branches, cardinality and column statistics passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){Fixture fixture;source_fixtures(fixture);histogram_fixtures(fixture);source_edges(fixture);typed_single_rows(fixture);arithmetic();});std::cout<<"JoinEstimation source branches, cardinality and column statistics passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

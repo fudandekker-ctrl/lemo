@@ -9,7 +9,7 @@
 #include <duckdb/planner/operator/logical_comparison_join.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 
-namespace cspark::test {
+namespace lemo::test {
 inline void verify_full_join_binding_overlap() {
     namespace d=duckdb;
     const auto check=[](bool value,const char *message) {if(!value)throw std::runtime_error(message);};

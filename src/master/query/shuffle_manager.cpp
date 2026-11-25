@@ -1,7 +1,7 @@
-#include "cspark/master/shuffle_manager.hpp"
+#include "lemo/master/shuffle_manager.hpp"
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool value, const char *message) {
     if (!value) throw std::invalid_argument(std::string("shuffle: ") + message);
@@ -51,4 +51,4 @@ std::optional<TrackedOutputBlock> ShuffleBlockResolver::block(const ProducerPart
     }
     return outputs_.block(ref);
 }
-} // namespace cspark
+} // namespace lemo

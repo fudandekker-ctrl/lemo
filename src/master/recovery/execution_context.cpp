@@ -1,9 +1,9 @@
-#include "cspark/master/adaptive_plan_state.hpp"
-#include "cspark/master/planning.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
+#include "lemo/master/planning.hpp"
 #include <iomanip>
 #include <sstream>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool value, const char *message) {
     if (!value) throw std::runtime_error(std::string("adaptive state: ") + message);
@@ -27,7 +27,7 @@ std::string materialization_evidence(const Materialization &source) {
     return out.str();
 }
 template<class Writer> void revision_header(Writer &out, const AdaptiveResultPlan &decision) {
-    out << "CSPARK_ADAPTIVE_REVISION " << (decision.secondary_source ? 3 : 2) << '\n' << wire_quoted(decision.query_id) << ' '
+    out << "LEMO_ADAPTIVE_REVISION " << (decision.secondary_source ? 3 : 2) << '\n' << wire_quoted(decision.query_id) << ' '
         << wire_quoted(decision.original_plan_sha256) << ' ';
     out << decision.consumer_stage << ' ' << decision.producer_stage << ' '
         << decision.producer_generation << ' ' << decision.target_bytes << ' ' << decision.selected.size() << '\n';
@@ -111,4 +111,4 @@ void AdaptivePlanState::commit_revision(PreparedRevision prepared,
     ++revisions_;
 }
 
-} // namespace cspark
+} // namespace lemo

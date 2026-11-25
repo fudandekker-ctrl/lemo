@@ -1,7 +1,7 @@
-#include "cspark/native_planning/logical.hpp"
-#include "cspark/cli/query_planning.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/native_planning/logical.hpp"
+#include "lemo/cli/query_planning.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/executor/executor.hpp"
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
 #include "../../src/native_planning/query_internal.hpp"
@@ -12,7 +12,7 @@
 #include <unistd.h>
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace d = duckdb;
 namespace fs = std::filesystem;
 void check(bool ok, const std::string &message) { if (!ok) throw std::runtime_error(message); }

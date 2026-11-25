@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <limits>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 Deduplicate::GCArgs Deduplicate::prepare(PlanningOwnerAccess &access, Attributes keys, Ptr child) {
     Children raw_children{std::move(child)};
     auto origin = capture_origin();
@@ -64,4 +64,4 @@ AnyTreeNode::JsonFields Deduplicate::json_fields() const {
     for (const auto &key:this->keys()) {if (keys.size()>1) keys+=',';keys+=key->to_json();}
     return {{"keys",keys+']'},{"child",child()->to_json()}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

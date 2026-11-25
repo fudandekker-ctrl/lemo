@@ -1,19 +1,19 @@
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/expressions/collection_operations.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <iostream>
 #include "../planning_fixture.hpp"
 
 namespace {
-namespace c = cspark::catalyst;
+namespace c = lemo::catalyst;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Expr = c::Expression::Ptr;
 using Children = c::Expression::Children;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -30,7 +30,7 @@ auto array(Children children, bool string_empty = false) { return planning_node<
 auto map(Children children, bool string_empty = false) { return planning_node<c::CreateMap>(std::move(children), string_empty); }
 void map_parts() {
     d::DuckDB database(nullptr);d::Connection connection(database);
-    cspark::CatalystExpressionCompiler constants(connection,c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler constants(connection,c::AttributeSeq({}));
     auto scalar=[&](const std::string &sql){auto result=connection.Query("SELECT "+sql);if(result->HasError())result->ThrowError();auto batch=result->Fetch();check(batch&&batch->size()==1,"map oracle scalar");return batch->GetValue(0,0);};
     for(const auto &sql:std::vector<std::string>{"map(['a','b'],['1','2'])","map([]::VARCHAR[],[]::VARCHAR[])","NULL::MAP(VARCHAR,VARCHAR)","map(['a','b'],[NULL,'2'])","map([2,1],[{x:42,y:'a'},{x:NULL,y:NULL}])","map()"}) {
         auto input=lit(scalar(sql));
@@ -67,7 +67,7 @@ void map_parts() {
     auto remapped=keys->with_new_children({changed});check(remapped->references().contains(*changed)&&remapped->data_type()==d::LogicalType::LIST(d::LogicalType::INTEGER),"child replacement recomputes native result type and references");
     const auto batch_type=d::LogicalType::MAP(d::LogicalType::VARCHAR,d::LogicalType::INTEGER);
     auto column=planning_node<c::AttributeReference>("maps",batch_type);
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({column}));
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({column}));
     const std::vector<std::string> inputs{"map(['z','a'],[7,NULL])","NULL::MAP(VARCHAR,INTEGER)","map([]::VARCHAR[],[]::INTEGER[])","map(['x'],[9])"};
     std::vector<d::Value> input_values;for(const auto &sql:inputs)input_values.push_back(scalar(sql));
     auto execute=[&](bool keys,bool dictionary) {
@@ -92,7 +92,7 @@ void map_parts() {
 void run() {
     d::DuckDB database(nullptr);
     d::Connection connection(database);
-    cspark::CatalystExpressionCompiler constants(connection, c::AttributeSeq({}));
+    lemo::CatalystExpressionCompiler constants(connection, c::AttributeSeq({}));
     auto compare = [&](const Expr &expression, const std::string &sql) {
         auto expected = connection.Query("SELECT " + sql);
         if (expected->HasError()) throw std::runtime_error(expected->GetError());
@@ -183,7 +183,7 @@ void run() {
     auto a = planning_node<c::AttributeReference>("a", d::LogicalType::INTEGER);
     auto built = array({a, number(4)});
     auto built_map = map({number(1), a, number(2), number(4)});
-    cspark::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({a}));
+    lemo::CatalystExpressionCompiler compiler(connection, c::AttributeSeq({a}));
     d::DataChunk input;
     input.Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::INTEGER});
     input.SetChildCardinality(3);
@@ -226,6 +226,6 @@ void run() {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost host; host.invoke([](c::PlanningOwnerAccess &) { run(); map_parts(); }); host.close(); std::cout << "Native CreateArray/CreateMap/Size contracts passed\n"; }
+    try { lemo::execution::PlanningHeapHost host; host.invoke([](c::PlanningOwnerAccess &) { run(); map_parts(); }); host.close(); std::cout << "Native CreateArray/CreateMap/Size contracts passed\n"; }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

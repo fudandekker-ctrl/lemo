@@ -1,13 +1,13 @@
-#include "cspark/cli/query_planning.hpp"
-#include "cspark/sql/internal/sql_conf.hpp"
-#include "cspark/master/task_scheduler.hpp"
+#include "lemo/cli/query_planning.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+#include "lemo/master/task_scheduler.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <optional>
 #include <string>
 namespace {
-using cspark::sql::internal::SQLConf;
-namespace config=cspark::internal::config;
+using lemo::sql::internal::SQLConf;
+namespace config=lemo::internal::config;
 void check(bool value,const char *message) { if(!value)throw std::runtime_error(message); }
 template<class F> void rejects(F action,const std::string &fragment) {
     try { action(); }
@@ -27,7 +27,7 @@ private:
     std::optional<std::string> before_;
 };
 void install_environment_runtime() {
-    cspark::install_native_planning_sql_conf_runtime(config::SystemProvider([](const std::string &key) {
+    lemo::install_native_planning_sql_conf_runtime(config::SystemProvider([](const std::string &key) {
         if(key!="spark.testing")throw std::runtime_error("unexpected native property key");
         return config::EnvProvider{}.get(key);
     }));
@@ -36,8 +36,8 @@ void runtime_contracts() {
     RestoreEnvironment restore_env("SPARK_TESTING"),restore_property("spark.testing");
     ::unsetenv("SPARK_TESTING");::unsetenv("spark.testing");
     check(!SQLConf::testing_mode(),"process has no invented SQLConf runtime before bootstrap");
-    rejects([] { cspark::install_native_planning_sql_conf_runtime(config::SystemProvider{}); },"Native JVM-system-property equivalent is not connected");
-    rejects([] { cspark::install_native_planning_sql_conf_runtime(config::SystemProvider([](const std::string &) -> std::optional<std::string> {
+    rejects([] { lemo::install_native_planning_sql_conf_runtime(config::SystemProvider{}); },"Native JVM-system-property equivalent is not connected");
+    rejects([] { lemo::install_native_planning_sql_conf_runtime(config::SystemProvider([](const std::string &) -> std::optional<std::string> {
         throw std::runtime_error("actual process property failure");
     })); },"actual process property failure");
     check(!SQLConf::testing_mode(),"failed required property binding does not publish a false runtime");
@@ -46,7 +46,7 @@ void runtime_contracts() {
     // Installation precedes the first companion access and supplies its real
     // testing observation, without constructing an active/default Session.
     const auto fallback=SQLConf::get();
-    check(fallback==SQLConf::get_fallback_conf() && !cspark::TaskSchedulerImpl::is_current_scheduler_thread(),
+    check(fallback==SQLConf::get_fallback_conf() && !lemo::TaskSchedulerImpl::is_current_scheduler_thread(),
         "ordinary native caller retains the real fallback path and thread observation");
     ::setenv("spark.testing","false",1);
     check(SQLConf::testing_mode()==true,"source spark.testing is presence-based even when its text is false");
@@ -61,7 +61,7 @@ void runtime_contracts() {
             "ownable activation selects the actual query configuration under the production runtime");
     }
     check(SQLConf::get()==fallback,"query activation exit restores fallback without installing identity session getter");
-    rejects([] { cspark::install_native_planning_sql_conf_runtime(config::SystemProvider([](const std::string &) -> std::optional<std::string> {
+    rejects([] { lemo::install_native_planning_sql_conf_runtime(config::SystemProvider([](const std::string &) -> std::optional<std::string> {
         throw std::runtime_error("replacement property failure");
     })); },"replacement property failure");
     check(SQLConf::testing_mode()==false && SQLConf::get()==fallback,"failed runtime replacement preserves the installed actual source");

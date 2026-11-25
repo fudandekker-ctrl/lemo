@@ -1,33 +1,33 @@
-#include "cspark/native_planning/catalyst_like.hpp"
-#include "cspark/native_planning/catalyst_normalize_floating.hpp"
-#include "cspark/native_planning/catalyst_map.hpp"
-#include "cspark/native_planning/catalyst_collation.hpp"
-#include "cspark/native_planning/catalyst_string_predicate.hpp"
-#include "cspark/native_planning/catalyst_string_unary.hpp"
-#include "cspark/native_planning/catalyst_math.hpp"
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
-#include "cspark/catalyst/expressions/datetime_expressions.hpp"
-#include "cspark/catalyst/expressions/in_subquery.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/native_planning/catalyst_case_conversion.hpp"
-#include "cspark/native_planning/catalyst_concat.hpp"
-#include "cspark/native_planning/catalyst_least.hpp"
-#include "cspark/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/native_planning/catalyst_like.hpp"
+#include "lemo/native_planning/catalyst_normalize_floating.hpp"
+#include "lemo/native_planning/catalyst_map.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
+#include "lemo/native_planning/catalyst_string_predicate.hpp"
+#include "lemo/native_planning/catalyst_string_unary.hpp"
+#include "lemo/native_planning/catalyst_math.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/native_planning/catalyst_case_conversion.hpp"
+#include "lemo/native_planning/catalyst_concat.hpp"
+#include "lemo/native_planning/catalyst_least.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include <duckdb/planner/expression_iterator.hpp>
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/collection_operations.hpp"
-#include "cspark/catalyst/expressions/constraint_expressions.hpp"
-#include "cspark/catalyst/expressions/higher_order_functions.hpp"
-#include "cspark/catalyst/expressions/string_expressions.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/constraint_expressions.hpp"
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
+#include "lemo/catalyst/expressions/string_expressions.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include <duckdb/planner/expression/bound_conjunction_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_case_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
@@ -41,7 +41,7 @@
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/function/cast/cast_function_set.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace c = catalyst;
 namespace d = duckdb;
 namespace {
@@ -914,4 +914,4 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
     if (!expression->data_type().EqualsIncludingCollation(result->GetReturnType())) throw std::invalid_argument("Catalyst expression type differs from native result");
     return result;
 }
-} // namespace cspark
+} // namespace lemo

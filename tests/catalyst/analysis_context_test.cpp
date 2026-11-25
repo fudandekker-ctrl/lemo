@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/analysis_context.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/analysis_context.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 #include <thread>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Context = AnalysisContext;
 using Plan = LogicalPlan::Ptr;
 template<class T,class... Args> auto make(Args&&... args) { auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...); }
@@ -170,7 +170,7 @@ void tracked_dispatch() {
               "failure uses overridden entry and restores both scopes");
     });
 }
-void thread_isolation(cspark::execution::PlanningHeapHost &heap) {
+void thread_isolation(lemo::execution::PlanningHeapHost &heap) {
     // Native callers dispatch to the same owner. Each native caller gets an
     // independent invocation frame; no borrowed graph handle crosses threads.
     auto parent=heap.export_root([](PlanningOwnerAccess &) {
@@ -199,6 +199,6 @@ void thread_isolation(cspark::execution::PlanningHeapHost &heap) {
 }
 }
 int main() {
-    try { cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ nested_contexts(); cache_keys(); tracked_dispatch(); }); thread_isolation(heap); std::cout << "AnalysisContext passed\n"; }
+    try { lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){ nested_contexts(); cache_keys(); tracked_dispatch(); }); thread_isolation(heap); std::cout << "AnalysisContext passed\n"; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

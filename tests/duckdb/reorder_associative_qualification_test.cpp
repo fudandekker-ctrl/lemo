@@ -6,17 +6,17 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <duckdb/execution/expression_executor.hpp>
-#include "cspark/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -25,8 +25,8 @@
 #include <iostream>
 #include <stdexcept>
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 using Expr=c::Expression::Ptr;using Plan=c::LogicalPlan::Ptr;using Attrs=c::LogicalPlan::Attributes;using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected ReorderAssociativeOperator qualification rejection");}
@@ -34,7 +34,7 @@ auto attr(const char *name,bool nullable=true,d::LogicalType type=d::LogicalType
 Expr literal(d::Value value){return planning_node<c::Literal>(std::move(value));}Expr number(int value){return literal(d::Value::INTEGER(value));}
 auto project(Expr value,Plan child){return planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(value,"result")},child);}
 struct Fixture {
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};d::Connection connection{database};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
 
 };
 class Input final:public e::LeafExecNode {
@@ -79,7 +79,7 @@ public:
     void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
 private:c::PlanningFields<Stored> fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -91,9 +91,9 @@ d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &
 std::vector<std::string> execute_branch(Fixture &f,const Plan &logical,const Plan &leaf,const Rows &rows) {
     auto input_plan=planning_node<Input>(leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{leaf,input_plan}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
-    cspark::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
+    uint64_t next=1000;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};int builds=0;
+    lemo::NativeTaskInputBinding binding{input_plan,[&](d::Connection &,const auto &allocate){++builds;return native_values(leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{binding},options);native->ResolveOperatorTypes();check(builds==1,"one native branch Task builds source once");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     check(result->GetTypes().size()==1&&result->GetTypes()[0].EqualsIncludingCollation(logical->output()[0]->data_type()),"native scalar Task preserves output type");
     std::vector<std::string> values;for(size_t i=0;i<result->RowCount();++i)values.push_back(result->Collection().GetValue(0,i).ToString());return values;
@@ -106,7 +106,7 @@ Arithmetic binary(Fixture &f, Kind kind, Expr left, Expr right, c::EvalMode mode
     if(kind==Kind::Add) requested=planning_node<c::Add>(left,right,mode);
     else if(kind==Kind::Multiply) requested=planning_node<c::Multiply>(left,right,mode);
     else throw std::logic_error("witness only covers source Add and Multiply");
-    return cspark::bind_native_binary_arithmetic(f.connection,requested);
+    return lemo::bind_native_binary_arithmetic(f.connection,requested);
 }
 void same_native_domain(const Arithmetic &original, const Arithmetic &candidate) {
     check(original->resolved() && candidate->resolved() && original->binding_matches_input() && candidate->binding_matches_input(),
@@ -120,7 +120,7 @@ void same_native_domain(const Arithmetic &original, const Arithmetic &candidate)
         "existing native provider correctly withholds blanket checked-integer associativity");
 }
 d::Value direct(Fixture &f, const Expr &expression, const Attrs &attributes, const std::vector<d::Value> &row) {
-    cspark::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq(attributes));
+    lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq(attributes));
     auto native=compiler.compile(expression);
     d::vector<d::LogicalType> types;for(const auto &a:attributes)types.push_back(a->data_type());
     d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),types);input.SetChildCardinality(1);
@@ -197,7 +197,7 @@ void source_add_repartition_counterexample(Fixture &f) {
         "subsequent source zero identity has the same successful/NULL results");
     auto stale=planning_cast<const c::BinaryArithmetic>(original->with_new_children({x,literal_sum}));
     check(!stale->binding_matches_input(),"rebuilding cannot reuse the original literal-sensitive native definition");
-    rejects([&]{cspark::restore_native_binary_arithmetic(f.connection,*stale);},"valid native definition provider");
+    rejects([&]{lemo::restore_native_binary_arithmetic(f.connection,*stale);},"valid native definition provider");
 }
 void source_multiply_repartition_counterexample(Fixture &f) {
     auto x=attr("x",true,d::LogicalType::INTEGER);Plan leaf=planning_node<c::LocalRelation>(Attrs{x});
@@ -287,7 +287,7 @@ void throwing_zero_boundary(Fixture &f) {
 } // namespace
 int main() {
     try {
-        cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{
+        lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{
             Fixture fixture;
             source_add_repartition_counterexample(fixture);
             source_multiply_repartition_counterexample(fixture);

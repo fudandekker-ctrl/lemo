@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/table_catalog.hpp"
-#include "cspark/catalyst/catalog/catalog_v2_util.hpp"
-#include "cspark/catalyst/catalog/catalog_errors.hpp"
-#include "cspark/catalyst/plans/query_plan.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/catalog/table_catalog.hpp"
+#include "lemo/catalyst/catalog/catalog_v2_util.hpp"
+#include "lemo/catalyst/catalog/catalog_errors.hpp"
+#include "lemo/catalyst/plans/query_plan.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+namespace lemo::catalyst {
 NoSuchTableException::NoSuchTableException(const Identifier &id)
     : NoSuchTableException([&] { auto parts = id.name_space(); parts.push_back(id.name()); return parts; }()) {}
 TableCatalog::TablePtr TableCatalog::load_table(const Identifier &id, const std::string &) const {
@@ -52,4 +52,4 @@ PlanningBorrow<const TableCatalog> as_table_catalog(const PlanningBorrow<const C
     if (!catalog) throw QueryCompilationErrors::missing_catalog_ability_error(plugin->name(), "tables");
     return catalog;
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

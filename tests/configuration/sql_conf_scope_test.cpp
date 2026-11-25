@@ -1,7 +1,7 @@
-#include "cspark/sql/internal/read_only_sql_conf.hpp"
-#include "cspark/catalyst/sql_conf_helper.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/sql/internal/sql_conf_module.hpp"
+#include "lemo/sql/internal/read_only_sql_conf.hpp"
+#include "lemo/catalyst/sql_conf_helper.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/sql/internal/sql_conf_module.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -9,8 +9,8 @@
 #include <thread>
 #include <type_traits>
 namespace {
-using namespace cspark::sql::internal;
-namespace c = cspark::internal::config;
+using namespace lemo::sql::internal;
+namespace c = lemo::internal::config;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F &&action, const char *message) {
     try { action(); } catch (const std::exception &error) {
@@ -19,9 +19,9 @@ template<class F> void rejects(F &&action, const char *message) {
     }
     throw std::runtime_error(std::string("missing rejection: ") + message);
 }
-class Context final : public cspark::TaskContextImpl {
+class Context final : public lemo::TaskContextImpl {
 public:
-    explicit Context(std::shared_ptr<cspark::LocalProperties> properties)
+    explicit Context(std::shared_ptr<lemo::LocalProperties> properties)
         : TaskContextImpl(1, 0, 2, 3, 0, 4, {}, std::move(properties), {}, {}, 1) {}
     std::optional<std::string> get_local_property(const std::string &key) const override {
         ++lookups;
@@ -37,7 +37,7 @@ public:
     bool scheduler = false, testing = true;
     mutable int probes = 0, testing_probes = 0;
 };
-class Helper final : public cspark::catalyst::SQLConfHelper {
+class Helper final : public lemo::catalyst::SQLConfHelper {
 public:
     using SQLConfHelper::with_sql_conf;
 };
@@ -49,10 +49,10 @@ void task_contracts() {
     auto unhosted = std::make_shared<SQLConf>();
     const auto &fields = SQLConfModule::get();
     rejects([&] { unhosted->get_conf(*fields.plan_change_validation); }, "testing host at SQLConf module initialization");
-    rejects([&] { cspark::catalyst::rule_executor_settings_from_sql_conf(unhosted); }, "observation host unavailable");
+    rejects([&] { lemo::catalyst::rule_executor_settings_from_sql_conf(unhosted); }, "observation host unavailable");
     unhosted->set_conf(*fields.plan_change_validation, true);
     check(unhosted->get_conf(*fields.plan_change_validation), "explicit full value works without inventing a captured default");
-    rejects([&] { cspark::catalyst::rule_executor_settings_from_sql_conf(unhosted); }, "observation host unavailable");
+    rejects([&] { lemo::catalyst::rule_executor_settings_from_sql_conf(unhosted); }, "observation host unavailable");
     unhosted->unset_conf(*fields.plan_change_validation);
     rejects([&] { unhosted->get_conf(*fields.plan_change_validation); }, "testing host at SQLConf module initialization");
     check(unhosted->get_conf(*fields.plan_change_log_level) == "TRACE" &&
@@ -62,12 +62,12 @@ void task_contracts() {
         !unhosted->char_varchar_as_string() && unhosted->dataframe_query_context_enabled(),
         "unknown full default does not poison existing supported SQL API settings");
     auto entry = SQLConf::build_conf("spark.sql.scope.number")->int_conf().create_with_default(13);
-    auto properties = std::make_shared<cspark::LocalProperties>();
+    auto properties = std::make_shared<lemo::LocalProperties>();
     properties->set_property(entry->key, "7");
     properties->set_property("empty", "");
     auto context = std::make_shared<Context>(properties);
     std::weak_ptr<Context> weak = context;
-    cspark::TaskContext::set_task_context(context.get());
+    lemo::TaskContext::set_task_context(context.get());
     auto first = SQLConf::get(), second = SQLConf::get();
     check(first != second && dynamic_cast<ReadOnlySQLConf *>(first.get()), "each unscoped Task get creates a ReadOnlySQLConf");
     check(first->get_conf_string(entry->key) == "7" && context->lookups == 0, "raw settings read observes captured property object directly");
@@ -91,48 +91,48 @@ void task_contracts() {
         SQLConf::with_existing_conf(nullptr, [&] { check(dynamic_cast<ReadOnlySQLConf *>(SQLConf::get().get()), "null existing scope clears override"); });
         check(SQLConf::get() == scoped, "nested null scope restores outer identity");
     });
-    cspark::TaskContext::unset();
+    lemo::TaskContext::unset();
     context.reset(); second.reset();
     check(!weak.expired() && first->get_conf(*entry) == 11, "retained provider keeps original TaskContext alive after TLS exits");
     first.reset();
     check(weak.expired(), "last wrapper releases TaskContext without cycle");
     Context unowned(properties);
-    cspark::TaskContext::set_task_context(&unowned);
+    lemo::TaskContext::set_task_context(&unowned);
     rejects([] { SQLConf::get(); }, "shared ownership");
     SQLConf::with_existing_conf(scoped, [&] { check(SQLConf::get() == scoped, "existing scope does not demand Task ownership when no wrapper is needed"); });
-    cspark::TaskContext::unset();
+    lemo::TaskContext::unset();
 }
 void native_task_tls_contracts() {
-    auto properties = std::make_shared<cspark::LocalProperties>();
+    auto properties = std::make_shared<lemo::LocalProperties>();
     properties->set_property("spark.sql.native.source", "original");
     auto source = std::make_shared<Context>(properties);
-    cspark::TaskContextScope source_scope(source);
+    lemo::TaskContextScope source_scope(source);
     auto source_conf = SQLConf::get();
     check(source_conf->get_conf_string("spark.sql.native.source") == "original", "source Task SQLConf keeps real properties");
-    auto native = std::make_shared<cspark::TaskContextImpl>(
-        cspark::NativeExecutionIdentity{"native-sql-conf", 7, 23, 4},
-        cspark::NativeCancellationView{[] { return false; }, [] {}});
-    cspark::TaskExecutionErrors errors;
+    auto native = std::make_shared<lemo::TaskContextImpl>(
+        lemo::NativeExecutionIdentity{"native-sql-conf", 7, 23, 4},
+        lemo::NativeCancellationView{[] { return false; }, [] {}});
+    lemo::TaskExecutionErrors errors;
     bool completed = false;
-    native->add_task_completion_listener([&](cspark::TaskContext &) { completed = true; });
+    native->add_task_completion_listener([&](lemo::TaskContext &) { completed = true; });
     {
-        cspark::TaskContextScope native_scope(native);
+        lemo::TaskContextScope native_scope(native);
         try {
             native->run_task_with_listeners([] { SQLConf::get(); }, errors);
             throw std::runtime_error("native Task SQLConf unexpectedly fabricated properties");
-        } catch (const cspark::UnsupportedTaskContextPath &) {
+        } catch (const lemo::UnsupportedTaskContextPath &) {
             check(bool(errors.primary), "automatic SQLConf refusal remains primary Task error");
             try { std::rethrow_exception(errors.primary); }
-            catch (const cspark::UnsupportedTaskContextPath &) {}
+            catch (const lemo::UnsupportedTaskContextPath &) {}
         }
         check(completed && native->is_failed() && native->is_completed(), "automatic SQLConf refusal still drains actual Task completion");
         auto explicit_conf = std::make_shared<SQLConf>();
         SQLConf::with_existing_conf(explicit_conf, [&] {
             check(SQLConf::get() == explicit_conf, "existing SQLConf scope remains authoritative under native TLS");
         });
-        check(cspark::TaskContext::get() == native.get(), "SQLConf refusal does not replace native TLS");
+        check(lemo::TaskContext::get() == native.get(), "SQLConf refusal does not replace native TLS");
     }
-    check(cspark::TaskContext::get() == source.get() && SQLConf::get()->get_conf_string("spark.sql.native.source") == "original",
+    check(lemo::TaskContext::get() == source.get() && SQLConf::get()->get_conf_string("spark.sql.native.source") == "original",
         "native scope restores the same source Context and its real property consumer");
 }
 void readonly_batch_monitor() {
@@ -143,7 +143,7 @@ void readonly_batch_monitor() {
         std::string observed;
     };
     auto probe = std::make_shared<Probe>();
-    auto properties = std::make_shared<cspark::LocalProperties>();
+    auto properties = std::make_shared<lemo::LocalProperties>();
     properties->set_property("held", "before");
     auto entry = SQLConf::build_conf("spark.sql.scope.batch-monitor")->int_conf().transform([properties, probe](int32_t value) {
         probe->observed = properties->get_property("held").value(); // Same-thread monitor reentry.
@@ -180,10 +180,10 @@ void scope_and_host_contracts(const std::shared_ptr<Runtime> &runtime) {
     const auto &fields = SQLConfModule::get();
     check(SQLConf::testing_mode() == true, "late host supplies a current testing observation");
     rejects([&] { fallback->get_conf(*fields.plan_change_validation); }, "testing host at SQLConf module initialization");
-    rejects([&] { cspark::catalyst::rule_executor_settings_from_sql_conf(fallback); }, "testing host at SQLConf module initialization");
+    rejects([&] { lemo::catalyst::rule_executor_settings_from_sql_conf(fallback); }, "testing host at SQLConf module initialization");
     for (bool explicit_value : {false, true}) {
         fallback->set_conf(*fields.plan_change_validation, explicit_value);
-        const auto settings = cspark::catalyst::rule_executor_settings_from_sql_conf(fallback);
+        const auto settings = lemo::catalyst::rule_executor_settings_from_sql_conf(fallback);
         check(settings.testing && settings.full_validation == explicit_value,
             "late host allows explicit full settings without recapturing an unknown default");
     }
@@ -237,7 +237,7 @@ void scope_and_host_contracts(const std::shared_ptr<Runtime> &runtime) {
     SQLConf::set_sql_conf_getter([] { return SQLConf::get_fallback_conf(); });
     check(SQLConf::get() == fallback, "old getter capture destruction can reenter publication without deadlock");
 }
-class OverrideHelper final : public cspark::catalyst::SQLConfHelper {
+class OverrideHelper final : public lemo::catalyst::SQLConfHelper {
 public:
     using SQLConfHelper::with_sql_conf;
     SQLConf::Ptr alternate = std::make_shared<SQLConf>();
@@ -310,7 +310,7 @@ void helper_contracts() {
         check(conf->get_conf_string("old") == "before", "helper restores after body exception");
         bool called = false;
         try { helper.with_sql_conf({{"old", "retained"}, {stat->key, "bad"}}, [&] { called = true; }); }
-        catch (const cspark::catalyst::AnalysisException &error) {
+        catch (const lemo::catalyst::AnalysisException &error) {
             check(error.condition == "_LEGACY_ERROR_TEMP_3050" && error.parameters.at("k") == stat->key, "static helper error retains source condition and key");
         }
         check(!called && conf->get_conf_string("old") == "retained" && !conf->contains(stat->key), "source setup failure is outside finally; earlier writes remain");
@@ -327,6 +327,6 @@ void helper_contracts() {
 }
 int main() {
     try { task_contracts(); native_task_tls_contracts(); readonly_batch_monitor(); scope_and_host_contracts(std::make_shared<Runtime>()); ownable_existing_scopes(); helper_contracts(); }
-    catch (const std::exception &error) { cspark::TaskContext::unset(); std::cerr << error.what() << '\n'; return 1; }
+    catch (const std::exception &error) { lemo::TaskContext::unset(); std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

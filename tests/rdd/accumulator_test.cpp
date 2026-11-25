@@ -1,42 +1,42 @@
-#include "cspark/rdd/accumulator.hpp"
-#include "cspark/rdd/rdd_base.hpp"
-#include "cspark/rdd/shuffle_services.hpp"
-#include "cspark/rdd/task_context.hpp"
+#include "lemo/rdd/accumulator.hpp"
+#include "lemo/rdd/rdd_base.hpp"
+#include "lemo/rdd/shuffle_services.hpp"
+#include "lemo/rdd/task_context.hpp"
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <thread>
 #include <unordered_set>
 namespace {
-namespace u=cspark::util;
+namespace u=lemo::util;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void fails(F f,const std::string &text) {
     try { f(); } catch (const std::exception &e) { if (std::string(e.what()).find(text)!=std::string::npos) return;throw; }
     throw std::runtime_error("expected accumulator failure");
 }
-class Cleaner final : public cspark::ContextCleaner {
+class Cleaner final : public lemo::ContextCleaner {
 public:
     bool fail=false;
     std::vector<int64_t> ids;
-    void register_shuffle_for_cleanup(const std::shared_ptr<const cspark::rdd::ShuffleDependencyNode> &) override { throw std::logic_error("not shuffle fixture"); }
+    void register_shuffle_for_cleanup(const std::shared_ptr<const lemo::rdd::ShuffleDependencyNode> &) override { throw std::logic_error("not shuffle fixture"); }
     void register_accumulator_for_cleanup(const u::AccumulatorV2Node::Ptr &value) override {
         check(u::AccumulatorContext::get(value->id())==value,"weak original registered before cleaner");
         ids.push_back(value->id());if (fail) throw std::runtime_error("cleaner failure");
     }
 };
-class Context final : public cspark::SparkContext {
+class Context final : public lemo::SparkContext {
 public:
     std::shared_ptr<Cleaner> cleanup;
     bool fail=false;
     int32_t new_rdd_id() override { throw std::logic_error("not RDD fixture"); }
-    std::shared_ptr<cspark::ContextCleaner> cleaner() const override { if (fail) throw std::runtime_error("context failure");return cleanup; }
+    std::shared_ptr<lemo::ContextCleaner> cleaner() const override { if (fail) throw std::runtime_error("context failure");return cleanup; }
 };
-class Task final : public cspark::TaskContextImpl {
+class Task final : public lemo::TaskContextImpl {
 public:
     Task() : TaskContextImpl(1,0,0,0,0,1,{},std::make_shared<LocalProperties>(),{},{},1) {}
     std::vector<u::AccumulatorV2Node::Ptr> observed;
     bool fail=false;
-    std::vector<std::shared_ptr<cspark::metrics::source::Source>> get_metrics_sources(const std::string &) const override { throw std::logic_error("metrics not installed"); }
+    std::vector<std::shared_ptr<lemo::metrics::source::Source>> get_metrics_sources(const std::string &) const override { throw std::logic_error("metrics not installed"); }
     void register_accumulator(u::AccumulatorV2Node::Ptr acc) override { observed.push_back(std::move(acc));if (fail) throw std::runtime_error("task registration failure"); }
 };
 class Other final : public u::AccumulatorV2<int64_t,int64_t> {
@@ -92,11 +92,11 @@ void registration() {
 }
 void lifecycle_hooks() {
     Context context;Task task;
-    struct Unset { ~Unset() { cspark::TaskContext::unset(); } } unset;
+    struct Unset { ~Unset() { lemo::TaskContext::unset(); } } unset;
     for (bool internal:{false,true}) {
         auto driver=std::make_shared<u::LongAccumulator>();driver->register_accumulator(context,internal?"internal.metrics.example":"user",true);driver->add(9);
         auto sent=driver->write_replace();check(sent!=driver && sent->is_zero() && sent->id()==driver->id() && sent->is_at_driver_side(),"driver hook resets separate value and preserves source identity");
-        cspark::TaskContext::set_task_context(&task);sent->read_object();
+        lemo::TaskContext::set_task_context(&task);sent->read_object();
         check(!sent->is_at_driver_side() && task.observed.back()==sent && sent->name()==(internal?std::optional<std::string>{}:std::optional<std::string>{"user"}),"executor hook registers exact object and internal metric name is omitted");
         check(sent->count_failed_values() && driver->sum()==9,"metadata and original value preserved");
         auto task_value=std::dynamic_pointer_cast<u::LongAccumulator>(sent);check(bool(task_value),"source Long copy type retained");task_value->add(4);
@@ -104,39 +104,39 @@ void lifecycle_hooks() {
         const auto size=task.observed.size();sent->read_object();check(sent->is_at_driver_side() && sent->name()==driver->name() && task.observed.size()==size && task_value->sum()==4 && task_value->count()==1 && driver->sum()==9,"return hook preserves executor value and recovers driver name without task registration or original mutation");
         // These calls exercise object lifecycle hooks, not a transport round trip.
     }
-    cspark::TaskContext::unset();auto no_task=std::make_shared<u::LongAccumulator>();no_task->read_object();check(!no_task->is_at_driver_side(),"deserialization without TaskContext still changes side");
-    cspark::TaskContext::set_task_context(&task);task.fail=true;auto failing=std::make_shared<u::LongAccumulator>();
+    lemo::TaskContext::unset();auto no_task=std::make_shared<u::LongAccumulator>();no_task->read_object();check(!no_task->is_at_driver_side(),"deserialization without TaskContext still changes side");
+    lemo::TaskContext::set_task_context(&task);task.fail=true;auto failing=std::make_shared<u::LongAccumulator>();
     fails([&] { failing->read_object(); },"task registration failure");check(!failing->is_at_driver_side(),"registration failure preserves source side transition");
     auto broken=std::make_shared<BrokenReset>();broken->register_accumulator(context);fails([&] { broken->write_replace(); },"zero value copy");
     u::AccumulatorContext::clear();
 }
 void native_task_registration_contracts() {
     auto source = std::make_shared<Task>();
-    cspark::TaskContextScope source_scope(source);
-    auto native = std::make_shared<cspark::TaskContextImpl>(
-        cspark::NativeExecutionIdentity{"native-accumulator", 9, 18, 2},
-        cspark::NativeCancellationView{[] { return false; }, [] {}});
+    lemo::TaskContextScope source_scope(source);
+    auto native = std::make_shared<lemo::TaskContextImpl>(
+        lemo::NativeExecutionIdentity{"native-accumulator", 9, 18, 2},
+        lemo::NativeCancellationView{[] { return false; }, [] {}});
     auto value = std::make_shared<u::LongAccumulator>();
     const auto original_count = u::AccumulatorContext::num_accums();
-    cspark::TaskExecutionErrors errors;
+    lemo::TaskExecutionErrors errors;
     bool completed = false;
-    native->add_task_completion_listener([&](cspark::TaskContext &) { completed = true; });
+    native->add_task_completion_listener([&](lemo::TaskContext &) { completed = true; });
     {
-        cspark::TaskContextScope native_scope(native);
+        lemo::TaskContextScope native_scope(native);
         try {
             native->run_task_with_listeners([&] { value->read_object(); }, errors);
             throw std::runtime_error("native Task accumulator unexpectedly installed fake metrics");
-        } catch (const cspark::UnsupportedTaskContextPath &) {
+        } catch (const lemo::UnsupportedTaskContextPath &) {
             check(bool(errors.primary), "automatic accumulator registration refusal is owned by Task error sidecar");
             try { std::rethrow_exception(errors.primary); }
-            catch (const cspark::UnsupportedTaskContextPath &) {}
+            catch (const lemo::UnsupportedTaskContextPath &) {}
         }
         check(completed && native->is_failed() && native->is_completed(), "accumulator registration refusal preserves failure/completion lifecycle");
         check(!value->is_at_driver_side(), "failed readObject preserves the source pre-registration transition");
         check(u::AccumulatorContext::num_accums() == original_count && source->observed.empty(),
             "native refusal does not register a fake driver metric or fall through to prior source Context");
     }
-    check(cspark::TaskContext::get() == source.get(), "native accumulator scope restores prior source Context");
+    check(lemo::TaskContext::get() == source.get(), "native accumulator scope restores prior source Context");
     auto original = std::make_shared<u::LongAccumulator>();
     original->read_object();
     check(source->observed.size() == 1 && source->observed.front() == original,

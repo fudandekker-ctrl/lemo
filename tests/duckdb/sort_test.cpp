@@ -1,15 +1,15 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/common/exception.hpp>
 #include <iostream>
 
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;
-using cspark::test::planning_node;using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace d=duckdb;
+using lemo::test::planning_node;using lemo::test::planning_cast;
 using Ptr=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
 void check(bool v,const char*m){if(!v)throw std::runtime_error(m);}
 template<class F>void rejects(F f,const std::string&s){try{f();}catch(const std::exception&e){if(std::string(e.what()).find(s)!=std::string::npos)return;throw;}throw std::runtime_error("expected error: "+s);}
@@ -47,7 +47,7 @@ class Hint final:public c::SortHint {
 public:Hint(c::PlanningOwnerAccess &access,GCArgs &&)noexcept:SortHint(access){}
 };
 void native_binding(){
-    d::DuckDB database(nullptr);d::Connection connection(database);cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+    d::DuckDB database(nullptr);d::Connection connection(database);lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
     const std::vector<d::LogicalType> types{
         d::LogicalType::BOOLEAN,d::LogicalType::INTEGER,d::LogicalType::HUGEINT,d::LogicalType::DECIMAL(38,8),d::LogicalType::DOUBLE,d::LogicalType::INTERVAL,
         d::LogicalType::VARCHAR_COLLATION("nocase"),d::LogicalType::BLOB,d::LogicalType::LIST(d::LogicalType::INTEGER),
@@ -79,7 +79,7 @@ void native_binding(){
 void logical_sort(){
     d::DuckDB database(nullptr);d::Connection connection(database);
     auto a=planning_node<c::AttributeReference>("a",d::LogicalType::BOOLEAN);auto source=planning_node<Source>(Attrs{a});
-    cspark::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({a}));
+    lemo::CatalystExpressionCompiler compiler(connection,c::AttributeSeq({a}));
     auto order=compiler.bind_order(planning_node<c::SortOrder>(a,c::SortDirection::descending(),c::NullOrdering::nulls_first()));
     auto hint=planning_node<Hint>();auto global=planning_node<c::Sort>(c::SortOrder::Ordering{order},true,source,hint);
     auto local=planning_node<c::Sort>(c::SortOrder::Ordering{order},false,source);
@@ -98,4 +98,4 @@ void logical_sort(){
     rejects([&]{global->transform_expressions([](const Expr&e)->std::optional<Expr>{if(dynamic_cast<const c::SortOrder*>(&*e))return c::Literal::true_literal();return {};});},"Sort requires SortOrder");
 }
 }
-int main(){try{cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{native_binding();logical_sort();});std::cout<<"Sort native and logical contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{native_binding();logical_sort();});std::cout<<"Sort native and logical contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

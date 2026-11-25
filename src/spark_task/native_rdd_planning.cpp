@@ -1,16 +1,16 @@
-#include "cspark/spark_task/native_rdd_planning.hpp"
-#include "cspark/spark_task/native_rdd_core.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
+#include "lemo/spark_task/native_rdd_planning.hpp"
+#include "lemo/spark_task/native_rdd_core.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
 #include <duckdb/common/vector_operations/vector_operations.hpp>
 #include <numeric>
 #include <climits>
-#include "cspark/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
 #include <limits>
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace e = execution;
 namespace c = catalyst;
@@ -83,9 +83,9 @@ std::vector<std::string> NativeBatchPlanningRDD::preferred_locations(const rdd::
     return native_core()->preferred_locations(partition);
 }
 std::shared_ptr<const rdd::Partitioner> NativeBatchPlanningRDD::partitioner() const { return native_core()->partitioner(); }
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 execution::SparkPlan::Ptr NativeBatchPlanningRDD::input_boundary() const {
     const auto &stored = base_fields_.get<3>();
     if (stored.size() != 1) throw std::logic_error("multi-input native region has no singular input boundary");
@@ -96,9 +96,9 @@ execution::PlanningBorrow<const execution::datasources::v2::BatchScanExec> Nativ
     if (!scan) throw std::logic_error("Shuffle boundary has no Scan boundary");
     return scan;
 }
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 namespace {
 namespace d = duckdb;
 std::shared_ptr<const NativeLocalRelationData> qualified_local_data(execution::PlanningBorrow<const e::LocalTableScanExec> scan) {
@@ -182,9 +182,9 @@ int32_t NativeLocalTablePlanningRDD::leaf_node_default_parallelism() const { ret
 execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeLocalTablePlanningRDD::source_rdd() const {
     throw std::logic_error("native LocalTableScan owns an inline collection, not a fixed file source");
 }
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 namespace {
 NativeBatchPlanningRDD::Ptr actual_parent(const NativeBatchPlanningRDD &view) {
     const auto children = view.inputs();
@@ -285,9 +285,9 @@ execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeTakeOrderedPl
     throw std::logic_error("TakeOrdered phase consumes actual computed output, not a source scan");
 }
 std::vector<NativeRDDTaskInput> NativeTakeOrderedPlanningRDD::task_inputs() const { return {{region()->children()[0], parent()}}; }
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 namespace {
 void validate_window_core(execution::PlanningBorrow<const execution::window::WindowExec> node,
         NativeBatchPlanningRDD::Ptr parent, NativeWindowBinding::Ptr binding, const std::shared_ptr<NativeWindowRDD> &core) {
@@ -329,9 +329,9 @@ std::vector<NativeRDDTaskInput> NativeWindowPlanningRDD::task_inputs() const {
     }
     return {{region()->children()[0], parent()}};
 }
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 NativeDataSourcePlanningRDD::GCArgs NativeDataSourcePlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const execution::datasources::v2::BatchScanExec> scan, NativePlanningServicesAttachment services) {
     require(bool(scan), "native RDD backend requires its physical Scan");
@@ -374,9 +374,9 @@ execution::PlanningBorrow<const NativeFixedInput> NativeDataSourcePlanningRDD::i
 catalyst::PlanningChildrenView<const NativeFixedInputPartition> NativeDataSourcePlanningRDD::source_partitions() const {
     return member_view(fields_.get<1>());
 }
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 namespace {
 void validate_shuffle(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr region,
         NativeBatchPlanningRDD::Ptr parent, NativeHashShuffleBinding::Ptr hash_binding,
@@ -451,9 +451,9 @@ const std::vector<std::shared_ptr<const execution::ShufflePartitionSpec>> &Nativ
 execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeShuffledPlanningRDD::source_rdd() const {
     throw std::logic_error("Shuffle boundary has no fixed source RDD");
 }
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 namespace {
 void qualify_coalesce_input(const e::CoalesceExec &node,const execution::PlanningBorrow<const NativeBatchPlanningRDD> &parent,
         const std::shared_ptr<const NativeRDDPlanningServices> &services,const std::shared_ptr<SparkContext> &context) {
@@ -684,11 +684,11 @@ NativeBatchPlanningRDD::Ptr NativeUnionPlanningRDD::boundary_rdd() const {
 execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeUnionPlanningRDD::source_rdd() const {
     throw std::logic_error("native Union has multiple actual fixed-source occurrences");
 }
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 void NativeCoalescedPlanningRDD::validate_input(const execution::CoalesceExec &node, Ptr parent,
         const std::shared_ptr<const NativeRDDPlanningServices> &services, const std::shared_ptr<SparkContext> &context) {
     qualify_coalesce_input(node, parent, services, context);
 }
-} // namespace cspark
+} // namespace lemo

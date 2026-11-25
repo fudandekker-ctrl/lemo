@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/sql_function_expression.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/sql_function_expression.hpp"
+namespace lemo::catalyst {
 namespace {
 template<class A, class B> bool same_inputs(const A &a,const B &b) {
     if(a.size()!=b.size())return false;
@@ -90,4 +90,4 @@ bool SQLScalarFunction::same_parameters(const Expression &e) const {
 size_t SQLScalarFunction::parameter_hash() const { return inputs_hash(function()->hash_code(),this->inputs()); }
 std::string SQLScalarFunction::arg_string(size_t) const { return display(function()->name().to_string(),this->inputs(),false); }
 std::string SQLScalarFunction::sql() const { return display(function()->name().to_string(),this->inputs(),true); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

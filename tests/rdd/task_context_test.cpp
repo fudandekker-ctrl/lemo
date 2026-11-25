@@ -1,4 +1,4 @@
-#include "cspark/rdd/iterator.hpp"
+#include "lemo/rdd/iterator.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <iostream>
@@ -6,7 +6,7 @@
 #include <type_traits>
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 void check(bool b, const char *message) { if (!b) throw std::runtime_error(message); }
 template<class E, class F> E intercept(F f) {
     try { f(); } catch (const E &e) { return e; }

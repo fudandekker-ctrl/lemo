@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/hint_nodes.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/plans/logical/hint_nodes.hpp"
+namespace lemo::catalyst {
 UnresolvedHint::GCArgs UnresolvedHint::prepare(PlanningOwnerAccess &access, std::string name, Expressions parameters, Ptr child) {
     Children raw_children{std::move(child)};
     auto origin = capture_origin();
@@ -59,4 +59,4 @@ AnyTreeNode::JsonFields UnresolvedHint::json_fields() const {
     for (size_t i=0; i<expressions.size(); ++i) { if (i) text+=','; text+=expressions[i]->to_json(); }
     return {{"name",quote_json(name())},{"parameters",text+']'},{"child",child()->to_json()}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

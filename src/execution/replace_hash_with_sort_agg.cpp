@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/replace_hash_with_sort_agg.hpp"
-#include "cspark/catalyst/plans/logical/logical_plan.hpp"
-#include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-namespace cspark::execution {
+#include "lemo/execution/replace_hash_with_sort_agg.hpp"
+#include "lemo/catalyst/plans/logical/logical_plan.hpp"
+#include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+namespace lemo::execution {
 namespace {
 using Hash = aggregate::HashAggregateExec;
 bool all_mode(const Hash &node, catalyst::AggregateMode mode) {
@@ -77,4 +77,4 @@ ReplaceHashWithSortAgg::Ptr ReplaceHashWithSortAgg::apply(const Ptr &plan) const
         return {};
     });
 }
-} // namespace cspark::execution
+} // namespace lemo::execution

@@ -1,20 +1,20 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/push_predicate_through_join.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/catalyst/optimizer/combine_filters.hpp"
-#include "cspark/catalyst/optimizer/reorder_join.hpp"
-#include "cspark/catalyst/optimizer/cost_based_join_reorder.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/optimizer/push_predicate_through_join.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/optimizer/combine_filters.hpp"
+#include "lemo/catalyst/optimizer/reorder_join.hpp"
+#include "lemo/catalyst/optimizer/cost_based_join_reorder.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -22,10 +22,10 @@
 #include <algorithm>
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
 using Plan=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Rows=std::vector<std::vector<d::Value>>;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *message){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(message)!=std::string::npos)return;throw;}throw std::runtime_error("expected predicate-pushdown failure");}
@@ -33,7 +33,7 @@ Expr all(const c::Expression::Children &conditions){check(!conditions.empty(),"f
 auto filter(Expr condition,Plan child){return planning_node<c::Filter>(std::move(condition),std::move(child));}
 auto join(Plan left,Plan right,c::JoinType::Ptr type,std::optional<Expr> condition={},c::JoinHint hint=c::JoinHint::NONE){return planning_node<c::Join>(std::move(left),std::move(right),std::move(type),std::move(condition),std::move(hint));}
 struct Fixture{
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};d::Connection connection{database};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
     e::PlanningBorrow<const c::AttributeReference> a=planning_node<c::AttributeReference>("left_key",d::LogicalType::INTEGER),
         lv=planning_node<c::AttributeReference>("left_value",d::LogicalType::INTEGER),
         b=planning_node<c::AttributeReference>("right_key",d::LogicalType::INTEGER),
@@ -214,7 +214,7 @@ public:
     void Trace(cppgc::Visitor *visitor)const override{SparkPlannerBackend::Trace(visitor);fields_.Trace(visitor);}
 private:c::PlanningFields<cppgc::Member<const c::HintErrorHandler>> fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -230,10 +230,10 @@ std::vector<std::string> execute_task(Fixture &f,const Plan &logical,const Plan 
     auto physical=planner->plan(logical).next();
     auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(physical);
     uint64_t next=1000;int left_builds=0,right_builds=0;
-    cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
-    cspark::NativeTaskInputBinding l{pl,[&](d::Connection &,const auto &allocate){++left_builds;return native_values(left->output(),lrows,allocate);}};
-    cspark::NativeTaskInputBinding r{pr,[&](d::Connection &,const auto &allocate){++right_builds;return native_values(right->output(),rrows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{l,r},options);native->ResolveOperatorTypes();
+    lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
+    lemo::NativeTaskInputBinding l{pl,[&](d::Connection &,const auto &allocate){++left_builds;return native_values(left->output(),lrows,allocate);}};
+    lemo::NativeTaskInputBinding r{pr,[&](d::Connection &,const auto &allocate){++right_builds;return native_values(right->output(),rrows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{l,r},options);native->ResolveOperatorTypes();
     check(left_builds==1&&right_builds==1,"one closed Task tree builds each source once, without intermediate materialization");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     std::vector<std::string> bag;
@@ -340,4 +340,4 @@ void batch_handoff(Fixture &f){
 }
 
 }
-int main(){cspark::test::initialize_planner_conf();try{cspark::test::physical::owner_run([]{Fixture f;direction_matrix(f);facts_and_subqueries(f);native_equivalence(f);batch_handoff(f);});std::cout<<"PushPredicateThroughJoin source matrix, metadata/failure gates and complete native Task equivalence passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;direction_matrix(f);facts_and_subqueries(f);native_equivalence(f);batch_handoff(f);});std::cout<<"PushPredicateThroughJoin source matrix, metadata/failure gates and complete native Task equivalence passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

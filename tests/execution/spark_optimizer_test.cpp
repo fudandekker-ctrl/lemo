@@ -1,19 +1,19 @@
-#include "cspark/execution/spark_optimizer.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
-#include "cspark/catalyst/optimizer/remove_noop_operators.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/execution/spark_optimizer.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
 #include <atomic>
 #include <iostream>
 #include <thread>
 #include "managed_physical_fixture.hpp"
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
-namespace s = cspark::sql;
-using cspark::test::physical::make;
-using cspark::test::physical::cast;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
+namespace s = lemo::sql;
+using lemo::test::physical::make;
+using lemo::test::physical::cast;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const char *text) {
     try { action(); } catch (const c::UnsupportedOptimizerPath &error) {
@@ -75,7 +75,7 @@ void clone_and_live_consumer() {
     check(fork->extra_strategies() == s::ExperimentalMethods::Strategies{second}, "original later updates do not mutate fork");
     auto one = make<c::OneRowRelation>();
     auto project = make<c::Project>(c::Project::ProjectList{}, one);
-    cspark::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "7");
+    lemo::sql::internal::SQLConf::get()->set_conf_string("spark.sql.optimizer.maxIterations", "7");
     c::OptimizerSettings settings;
     settings.rule_executor.testing = true;
     auto optimizer = make<Host>(methods, settings, Host::Selection::User);
@@ -89,7 +89,7 @@ void clone_and_live_consumer() {
     fork->set_extra_optimizations({rule});
     auto forked = make<Host>(fork, settings, Host::Selection::User);
     check(forked->execute(project) == one && optimizer->execute(project) == project, "cloned optimizer state remains independent");
-    const auto configuration = cspark::sql::internal::SQLConf::get();
+    const auto configuration = lemo::sql::internal::SQLConf::get();
     configuration->set_conf_string("spark.sql.optimizer.excludedRules", rule->rule_name());
     check(forked->execute(project) == project, "inherited real rule exclusion applies to experimental batch");
     configuration->set_conf_string("spark.sql.optimizer.excludedRules", "missing.rule");
@@ -129,7 +129,7 @@ void original_pushdown_and_guards() {
     auto cte_batch = full->replace_cte_with_repartition_batch();
     check(cte_batch.name == "Replace CTE with Repartition" && cte_batch.rules.size() == 1 && cte_batch.strategy.kind == Host::Strategy::Kind::Once, "source final CTE batch is fully assembled");
     auto protected_rules = full->non_excludable_rules();
-    auto base_rules = full->cspark::catalyst::Optimizer::non_excludable_rules();
+    auto base_rules = full->lemo::catalyst::Optimizer::non_excludable_rules();
     check(protected_rules.size() == base_rules.size() + 9 &&
         std::equal(base_rules.begin(), base_rules.end(), protected_rules.begin()) &&
         protected_rules[base_rules.size()] == "org.apache.spark.sql.catalyst.optimizer.ExtractPythonUDFFromJoinCondition" &&
@@ -165,10 +165,10 @@ void publication() {
 }
 int main() {
     try {
-        cspark::test::initialize_planner_conf();
-        using Conf = cspark::sql::internal::SQLConf;
+        lemo::test::initialize_planner_conf();
+        using Conf = lemo::sql::internal::SQLConf;
         for (const auto scenario : {clone_and_live_consumer, original_pushdown_and_guards}) {
-            cspark::test::physical::owner_run([&] { Conf::with_existing_conf(Conf::create_native_safe(), scenario); });
+            lemo::test::physical::owner_run([&] { Conf::with_existing_conf(Conf::create_native_safe(), scenario); });
         }
         publication();
     }

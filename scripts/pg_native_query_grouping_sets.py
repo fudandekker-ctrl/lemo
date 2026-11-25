@@ -8,7 +8,7 @@ from test_pg_custom_scan import packet
 def run_grouping_sets(*, assert_composition, client, db, execute_native, explain_native, literal, native_advanced_check, query, root):
     # Explicit night-audit mutation probe: exercise the real comparison helper
     # with deliberately different exact results and an equivalent unordered bag.
-    if os.environ.get('CSPARK_AUDIT_ORACLE_MUTATIONS') == '1':
+    if os.environ.get('LEMO_AUDIT_ORACLE_MUTATIONS') == '1':
         mutations = [
             ('bigint_unit', 'SELECT 1000000000000::BIGINT', [['1000000000001']], False),
             ('bigint_rounding', 'SELECT 9007199254740993::BIGINT', [['9007199254740992']], False),
@@ -51,7 +51,7 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
         'SELECT user_id,GROUPING(user_id) AS mask,count(*) AS n,row_number() OVER (ORDER BY GROUPING(user_id),user_id NULLS LAST) AS pos'+native_grouping_from+' GROUP BY ROLLUP(user_id)']
     for native_grouping_body in native_grouping_cases:
         native_advanced_check(native_grouping_body)
-        native_grouping_wire=query('SELECT cspark_compile('+literal(native_grouping_body)+')')[0][0]
+        native_grouping_wire=query('SELECT lemo_compile('+literal(native_grouping_body)+')')[0][0]
         assert_composition(native_grouping_wire)
     oversized_sets = ' GROUP BY GROUPING SETS (' + ','.join(['()'] * 1025) + ')'
 
@@ -66,8 +66,8 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
 
     scalar_source = 'SELECT amount AS v FROM business.native_values'
     scalar_union = scalar_source + ' UNION ALL ' + scalar_source
-    partitions = query('SHOW cspark.partitions')[0][0]
-    query('RESET cspark.partitions')
+    partitions = query('SHOW lemo.query_partitions')[0][0]
+    query('RESET lemo.query_partitions')
     # The residual sets keep one arm from splitting into local states. A
     # single source partition still meets the complete input requirement.
     body = shared_scalar_aggregates(scalar_union, oversized_sets)
@@ -86,7 +86,7 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
     (root / 'state-shared-scalar-explain.json').write_text(state_explain)
     print('PASS shared CTE scalar aggregates: raw Gather rejection, single input, DuckDB state result '
           + json.dumps(state_rows), flush=True)
-    query('SET cspark.partitions=' + partitions)
+    query('SET lemo.query_partitions=' + partitions)
 
     single_input = 'SELECT count(*) FROM business.native_values'
     native_advanced_check(single_input + oversized_sets)
@@ -97,9 +97,9 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
     grouping_wire = root / 'oversized_grouping.wire'
     rule_off = ['--native-query', grouping_wire, '--partitions', '5',
                 '--native-optimizer-rule', 'distributed-grouping-sets=off']
-    grouping_wire.write_text(query('SELECT cspark_compile('+literal(single_input + oversized_sets)+')')[0][0])
+    grouping_wire.write_text(query('SELECT lemo_compile('+literal(single_input + oversized_sets)+')')[0][0])
     explain_native(rule_off)
-    grouping_wire.write_text(query('SELECT cspark_compile('+literal(multiple_inputs + oversized_sets)+')')[0][0])
+    grouping_wire.write_text(query('SELECT lemo_compile('+literal(multiple_inputs + oversized_sets)+')')[0][0])
     explain_native(rule_off, expected_error='GROUPING SETS has no safe distributed plan')
     union_source = ('(SELECT user_id,amount FROM business.native_values UNION ALL '
                     'SELECT user_id,amount FROM business.native_values) s')
@@ -138,7 +138,7 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
                            '--native-optimizer-rule', 'grouping-sets=off'])]:
         options = upstream_options + policy
         body = grouped_counts(top_n(union_source), sets)
-        grouping_wire.write_text(query('SELECT cspark_compile(' + literal(body) + ')')[0][0])
+        grouping_wire.write_text(query('SELECT lemo_compile(' + literal(body) + ')')[0][0])
         explain_native(options + top_n_off,
                        expected_error='upstream operator would gather input rows into one task')
         explain_native(options)
@@ -151,17 +151,17 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
             check_upstream_result('grouping-upstream-topn', body, options)
 
         gathered_state = grouped_counts('SELECT count(amount) FROM ' + union_source, sets)
-        grouping_wire.write_text(query('SELECT cspark_compile(' + literal(gathered_state) + ')')[0][0])
+        grouping_wire.write_text(query('SELECT lemo_compile(' + literal(gathered_state) + ')')[0][0])
         explain_native(options + top_n_off)
         if policy:
             check_upstream_result('grouping-upstream-count', gathered_state, options + top_n_off)
 
         bounded_limit = grouped_counts('SELECT amount FROM ' + union_source + ' LIMIT 4', sets)
-        grouping_wire.write_text(query('SELECT cspark_compile(' + literal(bounded_limit) + ')')[0][0])
+        grouping_wire.write_text(query('SELECT lemo_compile(' + literal(bounded_limit) + ')')[0][0])
         explain_native(options + top_n_off)
 
         single_partition = grouped_counts(top_n('business.native_values'), sets)
-        grouping_wire.write_text(query('SELECT cspark_compile(' + literal(single_partition) + ')')[0][0])
+        grouping_wire.write_text(query('SELECT lemo_compile(' + literal(single_partition) + ')')[0][0])
         explain_native(options + top_n_off)
 
     for key in ('user_id', 'amount'):
@@ -176,7 +176,7 @@ def run_grouping_sets(*, assert_composition, client, db, execute_native, explain
     # type, subtotal NULL and duplicate occurrences can be checked at execution.
     keyed_fallback = ('SELECT user_id,GROUPING(user_id) AS mask,count(*) FROM business.native_values '
                       'GROUP BY GROUPING SETS ((user_id),(),(user_id))')
-    grouping_wire.write_text(query('SELECT cspark_compile('+literal(keyed_fallback)+')')[0][0])
+    grouping_wire.write_text(query('SELECT lemo_compile('+literal(keyed_fallback)+')')[0][0])
     native_fallback = rule_off + ['--native-optimizer-rule', 'grouping-sets=off']
     output = execute_native(root / 'keyed-native-fallback', native_fallback)
     result = next(shlex.split(line.split('=',1)[1])[0] for line in output.splitlines() if line.startswith('result='))

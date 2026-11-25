@@ -1,19 +1,19 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/nested_column_aliasing.hpp"
-#include "cspark/catalyst/expressions/generators.hpp"
-#include "cspark/catalyst/expressions/collection_operations.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/lambda_function.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/ensure_requirements.hpp"
-#include "cspark/spark_task/region.hpp"
+#include "lemo/catalyst/optimizer/nested_column_aliasing.hpp"
+#include "lemo/catalyst/expressions/generators.hpp"
+#include "lemo/catalyst/expressions/collection_operations.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/lambda_function.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/ensure_requirements.hpp"
+#include "lemo/spark_task/region.hpp"
 #include <duckdb/planner/operator/logical_expression_get.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -21,9 +21,9 @@
 #include <algorithm>
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace d=duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 using Plan=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
 using Rows=std::vector<std::vector<d::Value>>;
 void check(bool v,const char *message){if(!v)throw std::runtime_error(message);}
@@ -33,7 +33,7 @@ auto field(Expr child,int index,std::optional<std::string> name={}){return plann
 auto named(Expr expression,const char *name="out"){return planning_node<c::Alias>(std::move(expression),name);}
 auto project(c::Project::ProjectList list,Plan child){return planning_node<c::Project>(std::move(list),std::move(child));}
 struct Fixture {
-    d::DuckDB database{nullptr};d::Connection connection{database};cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    d::DuckDB database{nullptr};d::Connection connection{database};lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
     d::LogicalType inner=d::LogicalType::STRUCT({{"a",d::LogicalType::INTEGER},{"b",d::LogicalType::INTEGER}});
     d::LogicalType type=d::LogicalType::STRUCT({{"MixedCase",d::LogicalType::INTEGER},{"unused",d::LogicalType::INTEGER},{"nested",inner}});
     e::PlanningBorrow<const c::AttributeReference> s=planning_node<c::AttributeReference>("s",type),v=planning_node<c::AttributeReference>("v",d::LogicalType::INTEGER);
@@ -58,7 +58,7 @@ void root_and_path_identity(Fixture &f) {
     auto lambda=planning_node<c::NamedLambdaVariable>("lambda",f.type,true);
     check(N::get_attribute_to_extract_values({field(lambda,0)},{}).empty(),"lambda variable cannot be aliased as an attribute root");
     auto arrays=planning_node<c::AttributeReference>("arrays",d::LogicalType::LIST(f.type));
-    auto aggregate=cspark::bind_native_first(f.connection,arrays,false)->to_aggregate_expression();
+    auto aggregate=lemo::bind_native_first(f.connection,arrays,false)->to_aggregate_expression();
     auto aggregate_field=field(planning_node<c::GetArrayItem>(aggregate,planning_node<c::Literal>(d::Value::INTEGER(0))),0);
     check(N::get_attribute_to_extract_values({aggregate_field},{}).empty(),"actual AggregateFunction inside extraction cannot move into Project");
     auto map_type=d::LogicalType::MAP(d::LogicalType::VARCHAR,f.type);auto map=planning_node<c::AttributeReference>("m",map_type);
@@ -193,7 +193,7 @@ public:
     void Trace(cppgc::Visitor *visitor)const override{SparkPlanner::Trace(visitor);fields_.Trace(visitor);}
 private:c::PlanningFields<Stored> fields_;
 };
-d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const cspark::NativeTaskIndexAllocator &allocate){
+d::unique_ptr<d::LogicalOperator> native_values(const Attrs &output,const Rows &rows,const lemo::NativeTaskIndexAllocator &allocate){
     d::vector<d::LogicalType> types;for(const auto &a:output)types.push_back(a->data_type());
     d::vector<d::vector<d::unique_ptr<d::Expression>>> expressions;
     for(const auto &row:rows){check(row.size()==output.size(),"native fixture row arity");d::vector<d::unique_ptr<d::Expression>> values;
@@ -206,9 +206,9 @@ std::vector<std::string> execute_task(Fixture &f,const Plan &logical,const Rows 
     auto physical_input=planning_node<Input>(f.leaf->output());auto inputs=planning_node<Inputs>(Inputs::Bindings{{f.leaf,physical_input}});
     auto planner=planning_node<Planner>(std::vector<Planner::StrategyPtr>{inputs,planning_node<e::BasicOperators>()});
     auto prepared=planning_node<e::exchange::EnsureRequirements>()->apply(planner->plan(logical).next());
-    uint64_t next=1000;int builds=0;cspark::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
-    cspark::NativeTaskInputBinding input{physical_input,[&](d::Connection &,const auto &allocate){++builds;return native_values(f.leaf->output(),rows,allocate);}};
-    auto native=cspark::compile_native_task_region(f.connection,prepared,{input},options);native->ResolveOperatorTypes();
+    uint64_t next=1000;int builds=0;lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
+    lemo::NativeTaskInputBinding input{physical_input,[&](d::Connection &,const auto &allocate){++builds;return native_values(f.leaf->output(),rows,allocate);}};
+    auto native=lemo::compile_native_task_region(f.connection,prepared,{input},options);native->ResolveOperatorTypes();
     check(builds==1,"complete native Task builds input exactly once without ordinary-operator materialization");
     auto result=f.connection.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(native)));result->Complete();if(result->HasError())result->ThrowError();
     std::vector<std::string> bag;for(size_t row=0;row<result->RowCount();++row){std::string value;for(size_t col=0;col<result->ColumnCount();++col){if(col)value+='|';auto v=result->Collection().GetValue(col,row);value+=v.IsNull()?"NULL":v.ToString();}bag.push_back(std::move(value));}
@@ -222,4 +222,4 @@ void native_equivalence(Fixture &f) {
     check(execute_task(f,original_nested,rows,true)==execute_task(f,optimized_nested,rows,true),"native complete Task preserves nested path semantics");
 }
 } // namespace
-int main(){cspark::test::initialize_planner_conf();try{cspark::test::physical::owner_run([]{Fixture f;root_and_path_identity(f);ordinary_rewrites(f);generator_rewrites(f);native_equivalence(f);});std::cout<<"Nested alias identity, config, generator schema and native Task contracts passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;root_and_path_identity(f);ordinary_rewrites(f);generator_rewrites(f);native_equivalence(f);});std::cout<<"Nested alias identity, config, generator schema and native Task contracts passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

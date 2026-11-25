@@ -1,12 +1,12 @@
-#include "cspark/master/output_tracker.hpp"
-#include "cspark/common/fingerprint.hpp"
+#include "lemo/master/output_tracker.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 void OutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages, const ValidatedAdaptivePlan *validated) {
     if (!materializations_.plan_) throw std::invalid_argument("output tracker: query outputs released");
     for (auto id : stages) {
@@ -247,4 +247,4 @@ void OutputTracker::release() {
     materializations_.plan_.reset();
     query_.clear();
 }
-} // namespace cspark
+} // namespace lemo

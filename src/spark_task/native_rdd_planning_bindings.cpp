@@ -1,20 +1,20 @@
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
-#include "cspark/spark_task/native_rdd_planning_bindings.hpp"
-#include "cspark/spark_task/native_rdd_planning.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/spark_task/unary.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
-#include "cspark/duckdb/types.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/native_planning/distribution.hpp"
-#include "cspark/rdd/coalesced_partitioner.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/spark_task/native_rdd_planning_bindings.hpp"
+#include "lemo/spark_task/native_rdd_planning.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/spark_task/unary.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/duckdb/types.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/native_planning/distribution.hpp"
+#include "lemo/rdd/coalesced_partitioner.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/logical_operator.hpp>
 #include <algorithm>
-namespace cspark {
+namespace lemo {
 namespace {
 namespace c = catalyst;
 namespace e = execution;
@@ -1019,9 +1019,9 @@ void NativeWindowBinding::revalidate_prepared(d::Connection &connection, const e
         (void)compile_native_ranking_window_expression(connection, *expression, input);
     }
 }
-} // namespace cspark
+} // namespace lemo
 
-namespace cspark {
+namespace lemo {
 void NativeCollectLimitBinding::validate_source(const execution::CollectLimitExec &node, const NativeBatchPlanningRDD &parent) {
     require(node.offset() >= 0 && ((node.limit() > 0 && node.offset() <= node.limit()) ||
         (node.limit() == -1 && node.offset() > 0)), "native Collect bounds are outside this increment");
@@ -1037,4 +1037,4 @@ void NativeTakeOrderedBinding::validate_source(const execution::TakeOrderedAndPr
 void NativeWindowBinding::validate_source(const execution::window::WindowExec &node, const NativeBatchPlanningRDD &parent) {
     (void)window_parent_scope(node, parent);
 }
-} // namespace cspark
+} // namespace lemo

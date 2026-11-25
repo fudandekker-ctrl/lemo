@@ -1,14 +1,14 @@
-#include "cspark/configuration/internal_config.hpp"
-#include "cspark/configuration/python_config.hpp"
-#include "cspark/configuration/tests_config.hpp"
-#include "cspark/configuration/tests_config.hpp"
-#include "cspark/configuration/config_builder.hpp"
-#include "cspark/configuration/spark_conf.hpp"
+#include "lemo/configuration/internal_config.hpp"
+#include "lemo/configuration/python_config.hpp"
+#include "lemo/configuration/tests_config.hpp"
+#include "lemo/configuration/tests_config.hpp"
+#include "lemo/configuration/config_builder.hpp"
+#include "lemo/configuration/spark_conf.hpp"
 #include <exception>
 #include <iostream>
 #include <thread>
 #include <vector>
-namespace c = cspark::internal::config;
+namespace c = lemo::internal::config;
 void check(bool value, const char *text) { if (!value) throw std::runtime_error(text); }
 void normal() {
     std::vector<const c::Package *> values(16);
@@ -20,7 +20,7 @@ void normal() {
     for (const auto &entry : std::vector<c::ConfigEntryNode::Ptr>{config.executor_cores, config.executor_memory,
         config.executor_memory_overhead, config.memory_offheap_enabled, config.memory_offheap_size, config.cpus_per_task, config.dyn_allocation_enabled, config.dyn_allocation_testing, config.listener_bus_event_queue_capacity, config.listener_bus_exit_timeout, config.listener_bus_event_queue_capacity, config.listener_bus_exit_timeout, config.listener_bus_metrics_max_listener_classes_timed, config.listener_bus_log_slow_event_enabled, config.listener_bus_log_slow_event_time_threshold})
         check(c::ConfigEntryNode::find_entry(entry->key) == entry, "whole declared slice is registered with original identity");
-    cspark::SparkConf conf(false);
+    lemo::SparkConf conf(false);
     check(conf.get(*config.listener_bus_event_queue_capacity)==10000 &&
         config.listener_bus_event_queue_capacity->version=="2.3.0" && config.listener_bus_event_queue_capacity->is_public &&
         conf.get(*config.listener_bus_exit_timeout)==0 && config.listener_bus_exit_timeout->version=="4.0.0" &&

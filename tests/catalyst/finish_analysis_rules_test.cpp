@@ -15,27 +15,27 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/rewrite_non_correlated_exists.hpp"
-#include "cspark/catalyst/optimizer/pull_out_grouping_expressions.hpp"
-#include "cspark/catalyst/optimizer/null_propagation.hpp"
-#include "cspark/catalyst/optimizer/boolean_simplification.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/expressions/expr_utils.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/optimizer/rewrite_non_correlated_exists.hpp"
+#include "lemo/catalyst/optimizer/pull_out_grouping_expressions.hpp"
+#include "lemo/catalyst/optimizer/null_propagation.hpp"
+#include "lemo/catalyst/optimizer/boolean_simplification.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/expressions/expr_utils.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
-#include "cspark/execution/planning_heap.hpp"
-#include "cspark/native_planning/planning_connection.hpp"
+#include "lemo/execution/planning_heap.hpp"
+#include "lemo/native_planning/planning_connection.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto planning_cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 template<class Callback,class Captures,class Fn>Callback closure(const Captures &captures,Fn fn){auto access=CurrentAccess::get();return Callback::make(access,captures,fn);}
@@ -108,14 +108,14 @@ public:
     void Trace(cppgc::Visitor *v) const override { AggregateHint::Trace(v);fields_.Trace(v); }
 private: PlanningFields<> fields_;
 };
-void grouping_structure(const cspark::NativePlanningConnection &lease) {
+void grouping_structure(const lemo::NativePlanningConnection &lease) {
     auto &connection=*lease.get();
     auto pull=make<PullOutGroupingExpressions>();
     auto a = attr(), b = attr("b");
     auto input = make<LocalRelation>(LogicalPlan::Attributes{a, b});
     auto key = make<IsNull>(a), duplicate = make<IsNull>(a);
     auto other = make<IsNull>(b);
-    auto maximum = cspark::bind_native_max(connection, key)->to_aggregate_expression();
+    auto maximum = lemo::bind_native_max(connection, key)->to_aggregate_expression();
     auto first = alias(make<Not>(duplicate), "not_null"), second = alias(maximum, "maximum");
     auto hint = make<AggregateHintFixture>();
     auto aggregate = make<Aggregate>(Expression::Children{key, duplicate, other, integer(7)},
@@ -136,11 +136,11 @@ void grouping_structure(const cspark::NativePlanningConnection &lease) {
     check(output->expr_id() == first->expr_id() && not_expr && not_expr->child()->fast_equals(*key_attr), "replace complete canonical expression recursively without changing output identity");
     check(planning_cast<const Alias>(result->aggregate_expressions()[1])->child() == maximum &&
         maximum->aggregate_function()->children()[0] == key, "AggregateExpression is a recursion barrier including its original arguments");
-    cspark::CatalystExpressionCompiler compiler(connection, AttributeSeq({a, b}));
-    using Captures=std::tuple<QualifiedNative<cspark::NativePlanningConnection>,AttributePtr,AttributePtr>;
+    lemo::CatalystExpressionCompiler compiler(connection, AttributeSeq({a, b}));
+    using Captures=std::tuple<QualifiedNative<lemo::NativePlanningConnection>,AttributePtr,AttributePtr>;
     auto grouping_check=closure<ExprUtils::GroupingTypeCheck>(Captures{qualify_native(lease),a,b},
         [](PlanningOwnerAccess &,const Captures &captures,const duckdb::LogicalType &type) {
-            cspark::CatalystExpressionCompiler compiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures),std::get<2>(captures)}));
+            lemo::CatalystExpressionCompiler compiler(*std::get<0>(captures).get().get(),AttributeSeq({std::get<1>(captures),std::get<2>(captures)}));
             return compiler.check_grouping_type(type);
         });
     ExprUtils::assert_valid_aggregation(*result,grouping_check);
@@ -163,7 +163,7 @@ void grouping_structure(const cspark::NativePlanningConnection &lease) {
     input_chunk.CheckCardinality(2);
     duckdb::Vector grouped(duckdb::LogicalType::BOOLEAN);
     connection.context->RunFunctionInTransaction([&] { duckdb::ExpressionExecutor executor(*connection.context, *native_key); executor.ExecuteExpression(input_chunk, grouped); });
-    cspark::CatalystExpressionCompiler output_compiler(connection, AttributeSeq({key_attr}));
+    lemo::CatalystExpressionCompiler output_compiler(connection, AttributeSeq({key_attr}));
     check(grouped.size() == 2 && grouped.GetValue(0).GetValue<bool>() && !grouped.GetValue(1).GetValue<bool>(), "DuckDB computes extracted NULL-test key");
     auto native_output = output_compiler.compile(output->child());
     duckdb::DataChunk group_chunk; group_chunk.Initialize(*connection.context, {duckdb::LogicalType::BOOLEAN}); group_chunk.data[0].Append(grouped.GetValue(0));
@@ -176,8 +176,8 @@ void grouping_structure(const cspark::NativePlanningConnection &lease) {
 }
 int main() {
     try { duckdb::DuckDB database(nullptr);
-        auto lease=cspark::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
-        cspark::execution::PlanningHeapHost heap;
+        auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+        lemo::execution::PlanningHeapHost heap;
         heap.invoke([&](PlanningOwnerAccess &) { exists_structure(*lease.get()); grouping_structure(lease); });
     }
     catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

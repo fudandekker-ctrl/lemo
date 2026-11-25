@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/rules/query_execution_metering.hpp"
+#include "lemo/catalyst/rules/query_execution_metering.hpp"
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
 #include <vector>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 QueryExecutionMetering &QueryExecutionMetering::global() { static QueryExecutionMetering meter; return meter; }
 void QueryExecutionMetering::reset_metrics() { std::lock_guard<std::mutex> lock(mutex_); rules_.clear(); }
 QueryExecutionMetrics QueryExecutionMetering::get_metrics() const {
@@ -79,4 +79,4 @@ std::string QueryExecutionMetering::dump_time_spent() const {
     }
     return out.str();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

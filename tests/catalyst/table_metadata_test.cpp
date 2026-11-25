@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/catalog/table.hpp"
-#include "cspark/catalyst/plans/query_plan.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/catalog/table.hpp"
+#include "lemo/catalyst/plans/query_plan.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 template<class T,class... Args> auto make(Args&&... args) {auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 class SchemaTable : public Table {
@@ -52,8 +52,8 @@ private:PlanningFields<cppgc::Member<const Column>> fields_;
 };
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &access){
-        using namespace cspark::catalyst;
+    try {lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &access){
+        using namespace lemo::catalyst;
         auto basic = Column::create(access,"MiXeD", AnnotatedType(duckdb::LogicalType::INTEGER));
         check(basic->name() == "MiXeD" && basic->nullable(), "basic defaults and spelling");
         check(!basic->comment() && !basic->metadata_in_json() && !basic->default_value() &&

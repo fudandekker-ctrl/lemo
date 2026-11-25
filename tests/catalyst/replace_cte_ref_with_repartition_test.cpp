@@ -1,19 +1,19 @@
 #include "planner_conf_fixture.hpp"
-#include "cspark/catalyst/optimizer/replace_cte_ref_with_repartition.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/subquery.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/optimizer/optimizer_services.hpp"
-#include "cspark/execution/spark_optimizer.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
-#include "cspark/execution/reuse/reuse_exchange_and_subquery.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/optimizer/replace_cte_ref_with_repartition.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/optimizer/optimizer_services.hpp"
+#include "lemo/execution/spark_optimizer.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 using LP = c::LogicalPlan::Ptr;
 template<class T,class... Args>auto make(Args&&... args){auto access=c::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto cast(const e::PlanningBorrow<U> &value){auto access=c::CurrentAccess::get();return access.template cast<T>(value);}
@@ -28,7 +28,7 @@ class Optimizer final : public e::SparkOptimizer {
     static GCArgs prepare(e::PlanningOwnerAccess &access,int32_t partitions,bool include_inline=false,c::OptimizerSettings settings={}){
         c::OptimizerServices::Arguments services;services.partition_expression_options.num_shuffle_partitions=partitions;
         settings.services=make<c::OptimizerServices>(std::move(services));
-        return {prepare_optimizer(access,{},{},make<cspark::sql::ExperimentalMethods>(),std::move(settings)),{include_inline}};
+        return {prepare_optimizer(access,{},{},make<lemo::sql::ExperimentalMethods>(),std::move(settings)),{include_inline}};
     }
 public:
     Optimizer(e::PlanningOwnerAccess &access,GCArgs &&args)noexcept:SparkOptimizer(access,std::move(args.base)),fields_(std::move(args.fields)){}
@@ -90,7 +90,7 @@ void original_batch_and_real_planning() {
     auto original=with(make<c::Union>(c::LogicalPlan::Children{r1,r2}),{d});c::OptimizerSettings settings;settings.rule_executor.testing=true;
 
     {
-        using Conf = cspark::sql::internal::SQLConf;
+        using Conf = lemo::sql::internal::SQLConf;
         auto excluded_conf = Conf::get()->clone();
         excluded_conf->set_conf_string("spark.sql.optimizer.excludedRules", "org.apache.spark.sql.catalyst.optimizer.InlineCTE,org.apache.spark.sql.catalyst.optimizer.ReplaceCTERefWithRepartition");
         Conf::with_existing_conf(excluded_conf, [&] {
@@ -108,4 +108,4 @@ void original_batch_and_real_planning() {
     auto enabled=make<Optimizer>(8,true);auto inlined=enabled->execute(original);check(!inlined->tree_pattern_bits().contains_pattern(c::TreePattern::CTE) && !inlined->tree_pattern_bits().contains_pattern(c::TreePattern::REPARTITION_OPERATION),"deterministic inline path remains legal with no forced shared shuffle");
 }
 }
-int main(){ cspark::test::initialize_planner_conf();try{e::PlanningHeapHost heap;heap.invoke([&](e::PlanningOwnerAccess &){lowering_and_scope();skip_existing_and_restore_identity();original_batch_and_real_planning();});}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+int main(){ lemo::test::initialize_planner_conf();try{e::PlanningHeapHost heap;heap.invoke([&](e::PlanningOwnerAccess &){lowering_and_scope();skip_existing_and_restore_identity();original_batch_and_real_planning();});}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}return 0;}

@@ -15,22 +15,22 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/eliminate_view.hpp"
-#include "cspark/catalyst/analysis/add_metadata_columns.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/resolve_hints.hpp"
-#include "cspark/catalyst/analysis/resolve_relations.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/cast.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/metadata_attribute.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/view.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/analysis/eliminate_view.hpp"
+#include "lemo/catalyst/analysis/add_metadata_columns.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/resolve_hints.hpp"
+#include "lemo/catalyst/analysis/resolve_relations.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/metadata_attribute.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/view.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Plan = LogicalPlan::Ptr;
 namespace d = duckdb;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
@@ -134,7 +134,7 @@ void view_and_canonical_contracts() {
     check(!make<View>(marked,false,unresolved)->is_temp_view_storing_analyzed_plan(), "permanent view does not inherit temporary analyzed-plan mode");
     check(make<View>(marked,true,relation)->is_temp_view_storing_analyzed_plan(), "resolved temporary view accepts present marker");
     d::DuckDB db(nullptr); d::Connection connection(db);
-    cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({x,y}));
+    lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({x,y}));
     auto cast_x = compiler.bind_cast(make<Cast>(x,d::LogicalType::INTEGER));
     auto cast_y = compiler.bind_cast(make<Cast>(y,d::LogicalType::INTEGER));
     auto identity = make<Project>(Project::ProjectList{alias(cast_x,"x"),alias(cast_y,"y")},relation);
@@ -264,7 +264,7 @@ auto consumer_contracts() {
 }
 }
 int main() {
-    try {cspark::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){metadata_contracts();view_and_canonical_contracts();elimination_contracts();return consumer_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto view=access.borrow(root);check(view->metadata_output().empty() && view->desc()==descriptor() && !cast<const MetadataSource>(view->child())->exposed() && make<EliminateView>()->apply(view)==view->child(),"Root retains complete view metadata and scope barrier across frames");});}
+    try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](PlanningOwnerAccess &){metadata_contracts();view_and_canonical_contracts();elimination_contracts();return consumer_contracts();});heap.collect();heap.invoke([&](PlanningOwnerAccess &access){auto view=access.borrow(root);check(view->metadata_output().empty() && view->desc()==descriptor() && !cast<const MetadataSource>(view->child())->exposed() && make<EliminateView>()->apply(view)==view->child(),"Root retains complete view metadata and scope barrier across frames");});}
     catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

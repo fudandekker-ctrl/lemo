@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/exists.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/exists.hpp"
+namespace lemo::catalyst {
 
 execution::PlanningBorrow<const PlanExpression<LogicalPlan>> Exists::with_new_plan(PlanPtr next) const {
     auto access = execution::CurrentAccess::get();
@@ -65,4 +65,4 @@ std::string Exists::arg_string(size_t fields) const {
     return text + "] joinConditions=" + std::to_string(join_cond().size());
 }
 Exists::JsonFields Exists::json_fields() const { return {{"exprId", std::to_string(expr_id().id)}}; }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

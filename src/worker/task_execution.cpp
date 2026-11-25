@@ -1,37 +1,38 @@
-#include "cspark/common/async_log.hpp"
-#include "cspark/common/query_trace.h"
+#include "lemo/common/environment.hpp"
+#include "lemo/common/async_log.hpp"
+#include "lemo/common/query_trace.h"
 #include <chrono>
-#include "cspark/common/log_record.hpp"
-#include "cspark/protocol/log_context.hpp"
-#include "cspark/worker/task_execution.hpp"
+#include "lemo/common/log_record.hpp"
+#include "lemo/protocol/log_context.hpp"
+#include "lemo/worker/task_execution.hpp"
 #include "task_computation.hpp"
 #include "table_write.hpp"
 #include "shuffle_inputs.hpp"
-#include "cspark/worker/shuffle_io.hpp"
+#include "lemo/worker/shuffle_io.hpp"
 #include "staging_cleanup.hpp"
 #include <algorithm>
-#include "cspark/protocol/task.hpp"
-#include "cspark/storage/storage.hpp"
+#include "lemo/protocol/task.hpp"
+#include "lemo/storage/storage.hpp"
 #include <cstdlib>
-#include "cspark/storage/hdfs.hpp"
-#include "cspark/storage/hdfs_writer.hpp"
+#include "lemo/storage/hdfs.hpp"
+#include "lemo/storage/hdfs_writer.hpp"
 #include <array>
 #include <fstream>
-#include "cspark/transport/client.hpp"
-#include "cspark/storage/immutable_file.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/common/schema.hpp"
+#include "lemo/transport/client.hpp"
+#include "lemo/storage/immutable_file.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/common/schema.hpp"
 
 #include <iostream>
 #include <memory>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, PartitionWriteMode mode, std::vector<std::string> *hashes,
     std::shared_ptr<worker_detail::ShuffleTaskInputs> runtime_inputs, const LogContext &provided_context,bool consolidated,std::vector<MaterializedShuffleBlock> *blocks,std::shared_ptr<BlockSinkFactory> output_store,std::shared_ptr<BlockSinkFactory> result_store,const UploadIntent &upload_intent) {
     if((output_store || result_store) && !blocks)throw std::invalid_argument("managed output requires a receipt consumer");
-    const bool trace = cspark_query_trace_enabled();
+    const bool trace = lemo_query_trace_enabled();
     using Clock = std::chrono::steady_clock;
     const auto task_begin = trace ? Clock::now() : Clock::time_point{};
     auto log_context=provided_context;
@@ -178,7 +179,7 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
         const auto source=temporary/file.path.filename();
         const auto check=[&]{if(provided_executor)provided_executor->check_stopped();};
         if(file.uri.rfind("hdfs://",0)==0) {
-            const auto env=[](const char *key){const auto v=std::getenv(key);return v?std::string(v):std::string();};
+            const auto env=[](const char *key){const auto v=lemo::get_environment(key);return v?std::string(v):std::string();};
             struct UploadStop {
                 DuckDBExecutor *executor;
                 ~UploadStop(){if(executor)executor->set_stop_handler({});}
@@ -187,12 +188,12 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                 if (native_table_write) {
                     validate_hdfs_uri(file.uri);
                     const auto slash=file.uri.find('/',7);
-                    const auto rpc=env("CSPARK_HDFS_RPC_ENDPOINT");
+                    const auto rpc=env("LEMO_STORAGE_HDFS_RPC_ENDPOINT");
                     const auto url=rpc.empty()?file.uri.substr(0,slash):"hdfs://"+rpc;
                     std::ifstream input(source,std::ios::binary);
                     if(!input)throw std::runtime_error("cannot open table upload source");
                     auto writer=std::make_shared<NativeHdfsWriter>(url,env("HADOOP_CONF_DIR"),
-                                                                  env("CSPARK_HDFS_USER"),file.uri.substr(slash));
+                                                                  env("LEMO_STORAGE_HDFS_USER"),file.uri.substr(slash));
                     if(provided_executor)provided_executor->set_stop_handler([writer]{writer->request_stop();});
                     writer->ready();
                     const auto file_id=writer->file_id();
@@ -206,8 +207,8 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
                     if(input.bad() || !input.eof())throw std::runtime_error("cannot read table upload source");
                     writer->close();
                 } else {
-                    auto writer=std::make_shared<WebHdfsReader>(env("CSPARK_HDFS_ENDPOINT"),
-                                                               env("CSPARK_HDFS_AUTHORITY"),env("CSPARK_HDFS_USER"));
+                    auto writer=std::make_shared<WebHdfsReader>(env("LEMO_STORAGE_HDFS_WEB_ENDPOINT"),
+                                                               env("LEMO_STORAGE_HDFS_AUTHORITY"),env("LEMO_STORAGE_HDFS_USER"));
                     if(provided_executor)provided_executor->set_stop_handler([writer]{writer->request_stop();});
                     writer->create_result(file.uri,source);
                 }
@@ -248,4 +249,4 @@ void execute_task(const TaskSpec &spec, DuckDBExecutor *provided_executor, Parti
         log_task_field(record,spec.identity);emit_log(std::cout,std::move(record));
     });
 }
-} // namespace cspark
+} // namespace lemo

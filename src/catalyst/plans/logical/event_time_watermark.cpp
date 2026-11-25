@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/event_time_watermark.hpp"
+#include "lemo/catalyst/plans/logical/event_time_watermark.hpp"
 #include <sstream>
 #include <iomanip>
 #include <stdexcept>
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 int64_t checked_multiply(int64_t a,int64_t b) {
     int64_t result;
@@ -114,4 +114,4 @@ LogicalPlan::Ptr UpdateEventTimeWatermarkColumn::copy_with_expressions(Expressio
 LogicalPlan::Ptr UpdateEventTimeWatermarkColumn::copy_with_children(Children children) const { auto access = CurrentAccess::get();return NodeFactory<UpdateEventTimeWatermarkColumn>::make(access, event_time(),delay(),children.at(0)); }
 bool UpdateEventTimeWatermarkColumn::same_parameters(const LogicalPlan &other) const { const auto &node=static_cast<const UpdateEventTimeWatermarkColumn &>(other);return event_time()->fast_equals(*node.event_time())&&bool(delay())==bool(node.delay())&&(!delay()||same_interval(*delay(),*node.delay())); }
 size_t UpdateEventTimeWatermarkColumn::parameter_hash() const { return event_time()->hash_code()^(delay()?interval_hash(*delay())^1:0); }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

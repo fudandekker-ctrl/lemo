@@ -1,8 +1,8 @@
-#include "cspark/execution/adaptive/logical_query_stage_strategy.hpp"
-#include "cspark/execution/adaptive/logical_query_stage.hpp"
-#include "cspark/execution/adaptive/broadcast_query_stage_exec.hpp"
-#include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
-namespace cspark::execution::adaptive {
+#include "lemo/execution/adaptive/logical_query_stage_strategy.hpp"
+#include "lemo/execution/adaptive/logical_query_stage.hpp"
+#include "lemo/execution/adaptive/broadcast_query_stage_exec.hpp"
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+namespace lemo::execution::adaptive {
 namespace c = catalyst;
 namespace {
 bool is_broadcast_stage(c::LogicalPlan::Ptr plan) {
@@ -33,4 +33,4 @@ LogicalQueryStageStrategy::Candidates LogicalQueryStageStrategy::apply(const c::
     if (const auto stage = access.cast<const LogicalQueryStage>(plan)) return {stage->physical_spark_plan()};
     return {};
 }
-} // namespace cspark::execution::adaptive
+} // namespace lemo::execution::adaptive

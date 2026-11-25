@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/execution/joins/shuffled_join.hpp"
+#include "lemo/execution/joins/shuffled_join.hpp"
 
-namespace cspark::execution::joins {
+namespace lemo::execution::joins {
 namespace c = catalyst;
 namespace {
 void append(SparkPlan::Attributes &output, SparkPlan::Attributes values, bool nullable = false) {
@@ -57,4 +57,4 @@ SparkPlan::Attributes ShuffledJoin::output() const {
     else throw std::invalid_argument(class_name() + " not take " + type->to_string() + " as the JoinType");
     return result;
 }
-} // namespace cspark::execution::joins
+} // namespace lemo::execution::joins

@@ -1,13 +1,13 @@
-#include "cspark/spark_task/native_rdd_compute.hpp"
-#include "cspark/spark_task/native_rdd_services.hpp"
-#include "cspark/rdd/task_context.hpp"
-#include "cspark/native_planning/fixed_input.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/task_backend/native_iterator.hpp"
-#include "cspark/executor/executor.hpp"
+#include "lemo/spark_task/native_rdd_compute.hpp"
+#include "lemo/spark_task/native_rdd_services.hpp"
+#include "lemo/rdd/task_context.hpp"
+#include "lemo/native_planning/fixed_input.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/task_backend/native_iterator.hpp"
+#include "lemo/executor/executor.hpp"
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::invalid_argument(message);
@@ -91,4 +91,4 @@ std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(Tas
     auto inner = task_backend::NativeTaskIterator::open(std::move(executor), native, std::move(context));
     return std::make_shared<NativeIterator>(std::move(lifetime), std::move(inner));
 }
-} // namespace cspark
+} // namespace lemo

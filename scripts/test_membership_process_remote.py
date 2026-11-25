@@ -14,16 +14,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ProcessMembership(unittest.TestCase):
     def test_1000_real_workers(self):
-        self.assertEqual(os.environ.get('CSPARK_MEMBERSHIP_PROCESS_REMOTE'), '1', 'explicit remote opt-in required')
+        self.assertEqual(os.environ.get('LEMO_MEMBERSHIP_PROCESS_REMOTE'), '1', 'explicit remote opt-in required')
         site = site_config()
         remote = Remote(site)
-        tag = 'cspark-membership-process-'+time.strftime('%Y%m%dT%H%M%S', time.gmtime())+'-'+uuid.uuid4().hex[:6]
+        tag = 'lemo-membership-process-'+time.strftime('%Y%m%dT%H%M%S', time.gmtime())+'-'+uuid.uuid4().hex[:6]
         out = ROOT/'runs'/tag
         out.mkdir(parents=True)
-        base = os.environ.get('CSPARK_MEMBERSHIP_PROCESS_RESUME', '/mnt/disk1/'+tag)
-        self.assertRegex(base, r'^/mnt/disk1/cspark-membership-process-[A-Za-z0-9-]+$')
+        base = os.environ.get('LEMO_MEMBERSHIP_PROCESS_RESUME', '/mnt/disk1/'+tag)
+        self.assertRegex(base, r'^/mnt/disk1/lemo-membership-process-[A-Za-z0-9-]+$')
         name = tag
-        suffix=os.environ.get('CSPARK_MEMBERSHIP_STATE_SUFFIX', 'state')
+        suffix=os.environ.get('LEMO_MEMBERSHIP_STATE_SUFFIX', 'state')
         self.assertRegex(suffix, r'^[a-z0-9-]+$')
         state_path = base + '/' + suffix
         started = False
@@ -39,7 +39,7 @@ class ProcessMembership(unittest.TestCase):
             with tarfile.open(archive,'w:gz') as tar:
                 for path in manifest:
                     tar.add(ROOT/path, arcname=path, recursive=False)
-            if 'CSPARK_MEMBERSHIP_PROCESS_RESUME' not in os.environ:
+            if 'LEMO_MEMBERSHIP_PROCESS_RESUME' not in os.environ:
                 remote.run(['mkdir','-m','700',base])
                 remote.run(['mkdir',base+'/source',base+'/state'])
             else:
@@ -49,18 +49,18 @@ class ProcessMembership(unittest.TestCase):
                 remote.run(['mkdir', state_path])
             remote.upload(archive, base+'/source.tar.gz')
             remote.run(['tar','-xzf',base+'/source.tar.gz','-C',base+'/source'])
-            docker(['run','-d','--name',name,'--label','cspark.membership-process='+tag,
-                    '--network','host','--cpus','8','--memory','16g','--memory-swap','16g','--pids-limit',os.environ.get('CSPARK_MEMBERSHIP_PIDS_LIMIT','60000'),
+            docker(['run','-d','--name',name,'--label','lemo.membership-process='+tag,
+                    '--network','host','--cpus','8','--memory','16g','--memory-swap','16g','--pids-limit',os.environ.get('LEMO_MEMBERSHIP_PIDS_LIMIT','60000'),
                     '--ulimit','nofile=65536:65536',
                     '--mount','type=bind,src='+base+'/source,dst=/work',
                     '--mount','type=bind,src='+state_path+',dst=/state',
                     '--mount','type=bind,src='+site['dependencies']+',dst=/deps,readonly',
                     '--mount','type=bind,src='+site['grpc_archives']+',dst=/grpc-cache,readonly',
-                    '-e','CSPARK_WORKER_THREADS=1','-e','CSPARK_WORKER_SLOTS=1','-e','CSPARK_WORKER_MEMORY_BYTES=16000000',
+                    '-e','LEMO_WORKER_ENGINE_THREADS=1','-e','LEMO_WORKER_SLOTS=1','-e','LEMO_WORKER_ENGINE_MEMORY_BYTES=16000000',
                     '-w','/work',site['images']['build'],'sleep','infinity'])
             started = True
             command = ['python3','scripts/run_tests.py','--tests','cluster_registry',
-                       '--prepare-target','cspark','--prepare-target','cluster_membership_server_fixture',
+                       '--prepare-target','lemo','--prepare-target','cluster_membership_server_fixture',
                        '--duckdb-root','/deps/duckdb','--pg-deps','/deps/pg',
                        '--cache-from','/grpc-cache','--build-jobs','8','--jobs','1','--prepare-timeout','3600']
             for label, mode in [('list','--list'),('prepare','--prepare-only')]:

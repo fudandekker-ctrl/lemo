@@ -43,12 +43,23 @@ void verify_pipeline_boundaries(const TableCatalog &tables) {
     reject_public_result_tampering(tables);
     reject_state_codec_tampering(aggregate_query(tables.at("l"),true),tables);
     reject_grouping_sets_tampering(aggregate_query(tables.at("l"),true),tables);
-    const auto integer_sum = compile_native_query(aggregate_query(tables.at("l"), true, true), tables, 3);
-    const auto result = std::find_if(integer_sum.stages.begin(), integer_sum.stages.end(),
-        [&](const auto &stage) { return stage.id == integer_sum.result_stage; });
-    check(result != integer_sum.stages.end(), "SUM(BIGINT) has no result Stage");
-    const auto schema = stage_output_schema(*result, integer_sum.result_port);
-    check(schema.size() == 2 && schema.back().type == DataType{TypeKind::Decimal, 38, 0},
-        "SUM(BIGINT) changed its public DECIMAL(38,0) result");
-    verify_task_boundary_codecs(integer_sum);
+    // Internal wide integers retain their native type and fixed-width carrier;
+    // the query's explicit public result remains DECIMAL(38,0).
+    const auto wide_query=aggregate_query(tables.at("l"),true,true);
+    auto wide=build_native_physical_query(wide_query,tables);
+    bool native_integer=false;
+    for(const auto &entry:wide.plan.plan().nodes())for(const auto &output:entry.second->outputs())
+        for(const auto &column:output.columns)if(column.comparison.decoded_type &&
+                column.comparison.decoded_type->id()==duckdb::LogicalTypeId::HUGEINT) {
+            check(column.role==physical::ValueRole::NativeValue &&
+                column.type.id()==duckdb::LogicalTypeId::UUID,
+                "SUM(BIGINT) lost its private full-width carrier");
+            native_integer=true;
+        }
+    check(native_integer,"SUM(BIGINT) omitted its native wide intermediate");
+    const auto execution=compile_native_query(wide_query,tables,3);
+    verify_task_boundary_codecs(execution);
+    const auto result=std::find_if(execution.stages.begin(),execution.stages.end(),[&](const auto &stage){return stage.id==execution.result_stage;});
+    check(result!=execution.stages.end() && stage_output_schema(*result).back().type==DataType{TypeKind::Decimal,38,0},
+        "private wide integer changed the declared public type");
 }

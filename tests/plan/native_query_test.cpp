@@ -1,13 +1,13 @@
 #include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/plan/native_analysis.hpp"
-#include "cspark/plan/statement.hpp"
-#include "cspark/common/integer_series.hpp"
+#include "lemo/plan/native_analysis.hpp"
+#include "lemo/plan/statement.hpp"
+#include "lemo/common/integer_series.hpp"
 #include <functional>
 #include <iostream>
 #include <iomanip>
 #include <sstream>
-using namespace cspark;
+using namespace lemo;
 namespace {
 void checked(bool ok,int line){if(!ok)throw std::runtime_error("native query contract assertion at line "+std::to_string(line));}
 #define check(...) checked((__VA_ARGS__),__LINE__)
@@ -73,7 +73,7 @@ int main(){
             }
             const auto unchecked_insert=[](const NativeQuery &query,const SourceBinding &binding) {
                 std::ostringstream out;
-                out<<"CSPARK_STATEMENT 2 INSERT "<<std::quoted(encode_native_query(query))<<' '<<std::quoted(encode_source_binding(binding));
+                out<<"LEMO_STATEMENT 2 INSERT "<<std::quoted(encode_native_query(query))<<' '<<std::quoted(encode_source_binding(binding));
                 return out.str();
             };
             auto wrong_type=target;wrong_type.source_schema[1].type={TypeKind::Boolean};
@@ -85,7 +85,7 @@ int main(){
             auto invalid=insert;invalid.query.native_root=0;rejects([&]{validate_statement(invalid);});
             auto duplicate=encode_statement(overwrite);const auto tail=duplicate.rfind(" 2 1 2");check(tail!=std::string::npos);duplicate.replace(tail,6," 2 1 1");
             rejects([&]{decode_statement(duplicate);});
-            auto wrong_command=encode_statement(deleted);wrong_command.replace(0,std::string("CSPARK_STATEMENT 4 DELETE").size(),"CSPARK_STATEMENT 4 UPDATE");
+            auto wrong_command=encode_statement(deleted);wrong_command.replace(0,std::string("LEMO_STATEMENT 4 DELETE").size(),"LEMO_STATEMENT 4 UPDATE");
             rejects([&]{decode_statement(wrong_command);});
         }
 
@@ -109,19 +109,19 @@ int main(){
                 auto query = extended;
                 query.native_query_version = versions.first;
                 const auto composition = encode_native_composition(query);
-                check(composition.rfind("CSPARK_NATIVE_COMPOSITION " + std::to_string(versions.second) + "\n", 0) == 0);
+                check(composition.rfind("LEMO_NATIVE_COMPOSITION " + std::to_string(versions.second) + "\n", 0) == 0);
                 check(decode_native_composition(composition).native_query_version == versions.first);
             }
             for (const auto version : {0u, 16u}) {
                 auto malformed = encode_native_composition(extended);
-                const std::string prefix = "CSPARK_NATIVE_COMPOSITION ";
+                const std::string prefix = "LEMO_NATIVE_COMPOSITION ";
                 malformed.replace(prefix.size(), malformed.find('\n') - prefix.size(), std::to_string(version));
                 rejects([&] { decode_native_composition(malformed); });
             }
             auto unsupported=extended;unsupported.native_query_version=24;
             rejects([&]{encode_native_query(unsupported);});
-            rejects([&]{decode_native_query("CSPARK_NATIVE_QUERY 24 \"retired\"");});
-            auto mismatched=wire;const std::string prefix="CSPARK_NATIVE_QUERY ";
+            rejects([&]{decode_native_query("LEMO_NATIVE_QUERY 24 \"retired\"");});
+            auto mismatched=wire;const std::string prefix="LEMO_NATIVE_QUERY ";
             mismatched.replace(prefix.size(),mismatched.find(' ',prefix.size())-prefix.size(),"9");
             rejects([&]{decode_native_query(mismatched);});
             rejects([&]{encode_native_analysis({extended});});
@@ -133,7 +133,7 @@ int main(){
             for(unsigned version=1;version<=8;++version) {
                 auto old=extended;old.native_query_version=version;
                 rejects([&]{encode_native_query(old);});
-                rejects([&]{decode_native_query("CSPARK_NATIVE_QUERY "+std::to_string(version)+" \"retired\"");});
+                rejects([&]{decode_native_query("LEMO_NATIVE_QUERY "+std::to_string(version)+" \"retired\"");});
             }
             auto expression=arithmetic_expression(ExpressionKind::Add,left,integer_expression(1));
             auto computed=extended;test::query_outputs(computed,{{"k",expression}});
@@ -184,13 +184,13 @@ int main(){
                 derived.projections={{"__pg_col_1",bind_column(1,"s1",leaf.output_schema,"__pg_col_1")}};derived.distinct=true;
                 NativeQueryBlock set;set.kind=NativeQueryKind::UnionDistinct;set.left=1;set.right=2;set.output_schema=leaf.output_schema;
                 composed.native_blocks={leaf,derived,set};composed.native_root=3;
-                const auto wire=encode_native_query(composed);check(wire.rfind("CSPARK_NATIVE_QUERY 9",0)==0 && encode_native_query(decode_native_query(wire))==wire);
+                const auto wire=encode_native_query(composed);check(wire.rfind("LEMO_NATIVE_QUERY 9",0)==0 && encode_native_query(decode_native_query(wire))==wire);
                 // New frontend literal/parameter mappings use the existing v9
                 // CAST(VARCHAR) representation, not a new wire expression kind.
                 for(const auto kind:{NativeQueryKind::IntersectDistinct,NativeQueryKind::IntersectAll,NativeQueryKind::ExceptDistinct,NativeQueryKind::ExceptAll}) {
                     auto sets=composed;sets.native_query_version=12;sets.native_blocks.back().kind=kind;
                     const auto set_wire=encode_native_query(sets);
-                    check(set_wire.rfind("CSPARK_NATIVE_QUERY 12",0)==0 && set_wire.find("CSPARK_NATIVE_COMPOSITION 4")!=std::string::npos &&
+                    check(set_wire.rfind("LEMO_NATIVE_QUERY 12",0)==0 && set_wire.find("LEMO_NATIVE_COMPOSITION 4")!=std::string::npos &&
                         encode_native_query(decode_native_query(set_wire))==set_wire);
                     for(const auto version:{9u,10u,11u}) {auto old=sets;old.native_query_version=version;rejects([&]{encode_native_query(old);});}
                 }
@@ -205,7 +205,7 @@ int main(){
                     call.filter=comparison_expression(">",left,integer_expression(0));block.aggregates={call};
 
                     const auto aggregate_wire=encode_native_query(aggregated);
-                    check(aggregate_wire.rfind("CSPARK_NATIVE_QUERY 13",0)==0 && aggregate_wire.find("CSPARK_NATIVE_COMPOSITION 5")!=std::string::npos &&
+                    check(aggregate_wire.rfind("LEMO_NATIVE_QUERY 13",0)==0 && aggregate_wire.find("LEMO_NATIVE_COMPOSITION 5")!=std::string::npos &&
                         encode_native_query(decode_native_query(aggregate_wire))==aggregate_wire);
                     for(const auto version:{9u,10u,11u,12u}){auto old=aggregated;old.native_query_version=version;rejects([&]{encode_native_query(old);});}
                     auto misplaced=aggregated;misplaced.native_blocks[0].filter=block.projections[0].expression;rejects([&]{encode_native_query(misplaced);});
@@ -219,7 +219,7 @@ int main(){
                     auto difference=set;difference.kind=NativeQueryKind::ExceptAll;difference.output_schema=block.output_schema;mixed.native_blocks.push_back(difference);mixed.native_root=3;
                     check(encode_native_query(decode_native_query(encode_native_query(mixed)))==encode_native_query(mixed));
                     auto grouping=aggregated;grouping.native_query_version=14;auto &gb=grouping.native_blocks[0];gb.groups={left};gb.grouping_sets={{0},{},{0}};
-                    const auto grouping_wire=encode_native_query(grouping);check(grouping_wire.find("CSPARK_NATIVE_COMPOSITION 6")!=std::string::npos && encode_native_query(decode_native_query(grouping_wire))==grouping_wire);
+                    const auto grouping_wire=encode_native_query(grouping);check(grouping_wire.find("LEMO_NATIVE_COMPOSITION 6")!=std::string::npos && encode_native_query(decode_native_query(grouping_wire))==grouping_wire);
                     auto old_grouping=grouping;old_grouping.native_query_version=13;rejects([&]{encode_native_query(old_grouping);});
                     auto invalid_group=grouping;invalid_group.native_blocks[0].grouping_sets={{1}};rejects([&]{encode_native_query(invalid_group);});
                     invalid_group=grouping;invalid_group.native_blocks[0].grouping_sets={{0,0}};rejects([&]{encode_native_query(invalid_group);});
@@ -230,7 +230,7 @@ int main(){
                     misplaced_group=grouping;misplaced_group.native_blocks[0].groups={gb.projections[0].expression};rejects([&]{encode_native_query(misplaced_group);});
                     for(const auto &name:{"count","regr_count"}){
                         auto compatible=aggregated;compatible.native_query_version=16;auto &call=compatible.native_blocks[0].aggregates[0];call.function=name;call.arguments={left,left};
-                        const auto wire=encode_native_query(compatible);check(wire.find("CSPARK_NATIVE_COMPOSITION 8")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
+                        const auto wire=encode_native_query(compatible);check(wire.find("LEMO_NATIVE_COMPOSITION 8")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
                         auto old=compatible;old.native_query_version=15;rejects([&]{encode_native_query(old);});
                         if(call.function=="count"){call.arguments.assign(100,left);check(encode_native_query(decode_native_query(encode_native_query(compatible)))==encode_native_query(compatible));call.arguments.push_back(left);rejects([&]{encode_native_query(compatible);});}
                         else {call.arguments.pop_back();rejects([&]{encode_native_query(compatible);});}
@@ -261,7 +261,7 @@ int main(){
                 }
 
                 const auto typed_wire=encode_native_query(typed);const auto restored_typed=decode_native_query(typed_wire);
-                check(typed_wire.rfind("CSPARK_NATIVE_QUERY 9",0)==0 && encode_native_query(restored_typed)==typed_wire &&
+                check(typed_wire.rfind("LEMO_NATIVE_QUERY 9",0)==0 && encode_native_query(restored_typed)==typed_wire &&
                     restored_typed.native_blocks[0].output_schema==typed_block.output_schema);
                 auto bad=composed;bad.native_blocks[1].inputs[0].query=2;rejects([&]{encode_native_query(bad);});
                 bad=composed;bad.native_blocks[2].left=3;rejects([&]{encode_native_query(bad);});
@@ -274,14 +274,14 @@ int main(){
                 NativeQueryWindow rank;rank.function="row_number";rank.type={TypeKind::BigInt};rank.partitions={left};rank.order={{left,false,true}};
                 block.windows.push_back(rank);BoundExpression reference{ExpressionKind::Scalar,{TypeKind::BigInt},false};reference.name="__cspark_native_window";reference.integer=1;
                 auto ref=std::make_shared<const BoundExpression>(reference);block.projections.push_back({"rn",ref});block.output_schema.push_back({2,"rn",{TypeKind::BigInt},false});
-                const auto window_wire=encode_native_query(windowed);check(window_wire.rfind("CSPARK_NATIVE_QUERY 10",0)==0 && encode_native_query(decode_native_query(window_wire))==window_wire);
+                const auto window_wire=encode_native_query(windowed);check(window_wire.rfind("LEMO_NATIVE_QUERY 10",0)==0 && encode_native_query(decode_native_query(window_wire))==window_wire);
                 {
                     for(const auto &name:{"lag","lead","first_value","last_value","nth_value","ntile","stddev_samp","var_pop","covar_pop","corr","regr_avgx","regr_avgy","bool_and","bool_or"}){
                         auto newer=windowed;newer.native_query_version=15;auto &w=newer.native_blocks[0].windows[0];w.function=name;w.arguments={left};
                         if(w.function=="nth_value" || w.function=="covar_pop" || w.function=="corr" || w.function=="regr_avgx" || w.function=="regr_avgy")w.arguments.push_back(integer_expression(2));
                         if(w.function=="ntile")w.type={TypeKind::Integer};else if(w.function=="bool_and" || w.function=="bool_or")w.type={TypeKind::Boolean};
                         auto r=reference;r.type=w.type;newer.native_blocks[0].projections.back().expression=std::make_shared<const BoundExpression>(r);newer.native_blocks[0].output_schema.back().type=w.type;
-                        const auto wire=encode_native_query(newer);check(wire.find("CSPARK_NATIVE_COMPOSITION 7")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
+                        const auto wire=encode_native_query(newer);check(wire.find("LEMO_NATIVE_COMPOSITION 7")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
                         auto old=newer;old.native_query_version=14;rejects([&]{encode_native_query(old);});
                         w.arguments.clear();rejects([&]{encode_native_query(newer);});
                     }
@@ -299,7 +299,7 @@ int main(){
                 }
                 {
                     auto ranged=windowed;ranged.native_query_version=17;auto &w=ranged.native_blocks[0].windows[0];w.function="count_star";w.frame_unit=NativeWindowFrameUnit::Range;w.start=NativeWindowBoundary::Preceding;w.start_expression=integer_expression(2);
-                    const auto wire=encode_native_query(ranged);check(wire.find("CSPARK_NATIVE_COMPOSITION 9")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
+                    const auto wire=encode_native_query(ranged);check(wire.find("LEMO_NATIVE_COMPOSITION 9")!=std::string::npos && encode_native_query(decode_native_query(wire))==wire);
                     auto old=ranged;old.native_query_version=16;rejects([&]{encode_native_query(old);});
                     auto bad=ranged;bad.native_blocks[0].windows[0].start_offset=1;rejects([&]{encode_native_query(bad);});
                     bad=ranged;bad.native_blocks[0].windows[0].start_expression=left;rejects([&]{encode_native_query(bad);});
@@ -322,7 +322,7 @@ int main(){
                     BoundExpression numeric{ExpressionKind::Scalar,{TypeKind::Decimal,38,0},true};numeric.name="__cspark_native_analysis_numeric";numeric.children={std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::TextLiteral,{TypeKind::Varchar},false,0,0,{},"1.250",0,{}})};input.rows={{std::make_shared<const BoundExpression>(numeric)}};
                     NativeQueryBlock b;b.inputs={input};b.joins={{1,0,0,NativeJoinKind::Inner,{}}};b.join_root=1;b.output_schema={{1,"v",{TypeKind::Decimal,38,0},true}};
                     auto c=bind_column(1,"v",input.schema,"v");BoundExpression observer{ExpressionKind::Scalar,c->type,true};observer.name="__cspark_native_analysis_expression";observer.integer=1;observer.children={c};auto observed=std::make_shared<const BoundExpression>(observer);b.projections={{"v",observed}};b.aggregation=true;b.groups={observed};q.native_blocks={b};
-                    const auto wire=encode_native_analysis(request);check(encode_native_analysis(decode_native_analysis(wire))==wire && wire.find("CSPARK_NATIVE_COMPOSITION 10")!=std::string::npos);
+                    const auto wire=encode_native_analysis(request);check(encode_native_analysis(decode_native_analysis(wire))==wire && wire.find("LEMO_NATIVE_COMPOSITION 10")!=std::string::npos);
                     rejects([&]{encode_native_query(q);});rejects([&]{validate_statement({q,{}});});rejects([&]{decode_native_query(wire);});rejects([&]{decode_statement(wire);});rejects([&]{decode_native_analysis(wire+" trailing");});
                     auto invalid_structure = request;
                     invalid_structure.query.native_root = 0;
@@ -348,7 +348,7 @@ int main(){
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].start=NativeWindowBoundary::Following;rejects([&]{encode_native_query(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].start_offset=1;rejects([&]{encode_native_query(invalid_window);});
                 invalid_window=windowed;invalid_window.native_blocks[0].windows[0].type={TypeKind::Double};rejects([&]{encode_native_query(invalid_window);});
-                auto downgraded_window=window_wire;downgraded_window.replace(0,std::string("CSPARK_NATIVE_QUERY 10").size(),"CSPARK_NATIVE_QUERY 9");rejects([&]{decode_native_query(downgraded_window);});
+                auto downgraded_window=window_wire;downgraded_window.replace(0,std::string("LEMO_NATIVE_QUERY 10").size(),"LEMO_NATIVE_QUERY 9");rejects([&]{decode_native_query(downgraded_window);});
                 auto framed=windowed;auto &aggregate_window=framed.native_blocks[0].windows[0];aggregate_window.function="count";aggregate_window.arguments={left};aggregate_window.start=NativeWindowBoundary::Preceding;aggregate_window.end=NativeWindowBoundary::Following;aggregate_window.start_offset=3;aggregate_window.end_offset=2;
                 const auto framed_wire=encode_native_query(framed);check(encode_native_query(decode_native_query(framed_wire))==framed_wire);
                 invalid_window=framed;invalid_window.native_blocks[0].windows[0].end_offset=UINT64_MAX;rejects([&]{encode_native_query(invalid_window);});
@@ -368,7 +368,7 @@ int main(){
                 auto extended=framed;extended.native_query_version=11;
                 auto &extended_window=extended.native_blocks[0].windows[0];
                 extended_window.frame_unit=NativeWindowFrameUnit::Groups;extended_window.exclusion=NativeWindowExclusion::Ties;
-                const auto groups_wire=encode_native_query(extended);check(groups_wire.rfind("CSPARK_NATIVE_QUERY 11",0)==0 && encode_native_query(decode_native_query(groups_wire))==groups_wire);
+                const auto groups_wire=encode_native_query(extended);check(groups_wire.rfind("LEMO_NATIVE_QUERY 11",0)==0 && encode_native_query(decode_native_query(groups_wire))==groups_wire);
                 invalid_window=extended;invalid_window.native_query_version=10;rejects([&]{encode_native_query(invalid_window);});
                 invalid_window=extended;invalid_window.native_blocks[0].windows[0].order.clear();rejects([&]{encode_native_query(invalid_window);});
                 invalid_window=extended;invalid_window.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Range;rejects([&]{encode_native_query(invalid_window);});

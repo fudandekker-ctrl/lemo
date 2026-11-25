@@ -17,14 +17,14 @@
 // Native Java integer operations used by the pinned resource slot calculations.
 #pragma once
 #include <cstdint>
-#include "cspark/configuration/java_number_parsing.hpp"
+#include "lemo/configuration/java_number_parsing.hpp"
 #include <cmath>
 #include <iomanip>
 #include <limits>
 #include <locale>
 #include <sstream>
 #include <stdexcept>
-namespace cspark::resource::detail {
+namespace lemo::resource::detail {
 inline std::string diagnostic_double(double value) {
     if (std::isnan(value)) return "NaN";
     if (std::isinf(value)) return value < 0 ? "-Infinity" : "Infinity";

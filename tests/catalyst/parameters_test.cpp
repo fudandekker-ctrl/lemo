@@ -1,22 +1,22 @@
-#include "cspark/catalyst/analysis/parameters.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/analysis/cte_substitution.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/cte_operators.hpp"
-#include "cspark/catalyst/plans/logical/command.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/analysis/parameters.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/analysis/cte_substitution.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/cte_operators.hpp"
+#include "lemo/catalyst/plans/logical/command.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb.hpp>
 #include <iostream>
 #include <utility>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-using namespace cspark::catalyst;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+using namespace lemo::catalyst;
 namespace d=duckdb;
 using E=Expression::Ptr;using P=LogicalPlan::Ptr;
 void check(bool ok,const char *s) {if(!ok)throw std::runtime_error(s);}
@@ -26,12 +26,12 @@ E named(std::string n){return make_node<NamedParameter>(std::move(n));}
 P leaf(){return make_node<LocalRelation>(LogicalPlan::Attributes{});}
 PlanningBorrow<const Project> project(Expression::Children es){Project::ProjectList list;for(size_t i=0;i<es.size();++i)list.push_back(make_node<Alias>(es[i],"c"+std::to_string(i)));return make_node<Project>(std::move(list),leaf());}
 E value(const P &p,size_t i=0){return dynamic_cast<const Alias &>(*dynamic_cast<const Project &>(*p).project_list()[i]).child();}
-class Checker final:public cspark::execution::PlanningHeapObject,public CheckAnalysis {
-    struct GCArgs{GCBase base;};friend struct cspark::catalyst::NodeFactory<Checker>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access,SubqueryValidationSettings{},CheckAnalysisSettings{})};}
+class Checker final:public lemo::execution::PlanningHeapObject,public CheckAnalysis {
+    struct GCArgs{GCBase base;};friend struct lemo::catalyst::NodeFactory<Checker>;static GCArgs prepare(PlanningOwnerAccess &access){return {prepare_base(access,SubqueryValidationSettings{},CheckAnalysisSettings{})};}
 public:Checker(PlanningOwnerAccess &access,GCArgs &&args)noexcept:PlanningHeapObject(access),CheckAnalysis(access,std::move(args.base)){}void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);CheckAnalysis::Trace(v);}
 protected:bool is_view(const std::vector<std::string> &)const override{throw UnsupportedAnalysisPath("parameter fixture has no view catalog");}};
 class Supervisor final:public SupervisingCommand {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<cppgc::Member<const LogicalPlan>> fields;};friend struct cspark::catalyst::NodeFactory<Supervisor>;static GCArgs prepare(PlanningOwnerAccess &access,P plan){auto origin=capture_origin();auto children=prepare_children(access,Children{});return {std::move(origin),std::move(children),{access.member(plan)}};}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<cppgc::Member<const LogicalPlan>> fields;};friend struct lemo::catalyst::NodeFactory<Supervisor>;static GCArgs prepare(PlanningOwnerAccess &access,P plan){auto origin=capture_origin();auto children=prepare_children(access,Children{});return {std::move(origin),std::move(children),{access.member(plan)}};}
 public:Supervisor(PlanningOwnerAccess &access,GCArgs &&args)noexcept:SupervisingCommand(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}void Trace(cppgc::Visitor *v)const override{SupervisingCommand::Trace(v);fields_.Trace(v);}
     P supervised()const{auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
     Ptr with_transformed_supervised_plan(const std::function<Ptr(const Ptr&)> &f)const override{return make_node<Supervisor>(f(supervised()));}
@@ -117,7 +117,7 @@ void arguments_and_errors(){
     try{checker->check_analysis(partial);throw std::runtime_error("unbound parameter accepted");}catch(const AnalysisException&e){check(e.condition=="UNBOUND_SQL_PARAMETER"&&e.sql_state=="42P02"&&e.parameters.at("name")=="_10"&&e.origin.line==origin.line&&!partial->analyzed(),"source unbound identity, raw offset name, Origin and no analysis success flag");}
     auto mixed=bind->apply(make_node<NameParameterizedQuery>(project({named("p"),make_node<PosParameter>(16)}),std::vector<std::string>{"p"},LogicalPlan::Expressions{a}));
     check(value(mixed)==a&&CurrentAccess::get().cast<const PosParameter>(value(mixed,1)),"marker families are not cross-bound");
-    d::DuckDB database(nullptr);d::Connection connection(database);cspark::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
+    d::DuckDB database(nullptr);d::Connection connection(database);lemo::CatalystExpressionCompiler compiler(connection,AttributeSeq({}));
     auto array=make_node<CreateArray>(Expression::Children{lit(1),lit(2)});
     auto bound=bind->apply(make_node<NameParameterizedQuery>(q,std::vector<std::string>{"p"},LogicalPlan::Expressions{array}));
     auto native=compiler.evaluate_constant(value(bound));auto expected=connection.Query("SELECT [1,2]")->Fetch();
@@ -125,4 +125,4 @@ void arguments_and_errors(){
     rejects<std::invalid_argument>([&]{(void)compiler.compile(named("unbound"));},"resolved expression");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){descriptors_and_basic_binding();scopes_and_supervision();arguments_and_errors();});std::cout<<"parameter contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](PlanningOwnerAccess &){descriptors_and_basic_binding();scopes_and_supervision();arguments_and_errors();});std::cout<<"parameter contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

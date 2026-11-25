@@ -1,5 +1,5 @@
-#include "cspark/spark_task/expand.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/spark_task/expand.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <duckdb/planner/operator/logical_unnest.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/expression/bound_unnest_expression.hpp>
@@ -7,7 +7,7 @@
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
-namespace cspark {
+namespace lemo {
 namespace {namespace d=duckdb;namespace c=catalyst;
 void require(bool condition,const char *message){if(!condition)throw std::invalid_argument(message);}
 }
@@ -56,4 +56,4 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_expand(d::Connection 
     }
     auto result=d::make_uniq<d::LogicalProjection>(projection_index,std::move(projections));result->children.push_back(std::move(expanded));result->ResolveOperatorTypes();return result;
 }
-} // namespace cspark
+} // namespace lemo

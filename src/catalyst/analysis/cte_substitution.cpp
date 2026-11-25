@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/cte_substitution.hpp"
-#include "cspark/catalyst/analysis/unresolved_relation.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
+#include "lemo/catalyst/analysis/cte_substitution.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include <algorithm>
 #include <tuple>
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
-#include "cspark/catalyst/plans/logical/command.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+#include "lemo/catalyst/plans/logical/command.hpp"
+namespace lemo::catalyst {
 namespace {
 void collect_commands(const LogicalPlan::Ptr &plan, LogicalPlan::Children &commands) {
     if (dynamic_cast<const Command *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) { commands.push_back(plan); return; }
@@ -182,4 +182,4 @@ LogicalPlan::Ptr CTESubstitution::with_cte_defs(const Ptr &plan, const Definitio
     if (const auto *children = dynamic_cast<const CTEInChildrenMarker *>([&] { const auto planning_checked_borrow = plan; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return children->with_cte_defs(defs);
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<WithCTE>::make(access, plan, defs); }();
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

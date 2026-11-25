@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Spark 4.0.1 ResourceUtils.scala configuration and requirements.
-#include "cspark/rdd/resource_utils.hpp"
-#include "cspark/configuration/java_number_parsing.hpp"
-#include "cspark/configuration/internal_config.hpp"
-#include "cspark/configuration/spark_exception.hpp"
-#include "cspark/rdd/resource_profile.hpp"
-#include "cspark/configuration/tests_config.hpp"
+#include "lemo/rdd/resource_utils.hpp"
+#include "lemo/configuration/java_number_parsing.hpp"
+#include "lemo/configuration/internal_config.hpp"
+#include "lemo/configuration/spark_exception.hpp"
+#include "lemo/rdd/resource_profile.hpp"
+#include "lemo/configuration/tests_config.hpp"
 #include "resource_arithmetic.hpp"
 #include <cmath>
 #include <iomanip>
@@ -30,7 +30,7 @@
 #include <functional>
 #include <set>
 #include <typeinfo>
-namespace cspark::resource {
+namespace lemo::resource {
 namespace {
 void combine(size_t &seed, size_t value) { seed ^= value + size_t(0x9e3779b9) + (seed << 6) + (seed >> 2); }
 int32_t double_to_int(double value) {

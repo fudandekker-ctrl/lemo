@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/substitute_unresolved_ordinals.hpp"
-#include "cspark/catalyst/analysis/unresolved_ordinal.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/grouping.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/substitute_unresolved_ordinals.hpp"
+#include "lemo/catalyst/analysis/unresolved_ordinal.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/grouping.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst {
 namespace {
 bool contains_int_literal(const Expression::Ptr &expression) {
     const auto literal = CurrentAccess::get().cast<const Literal>(expression);
@@ -72,4 +72,4 @@ LogicalPlan::Ptr SubstituteUnresolvedOrdinals::apply(const Ptr &plan) const {
         return {};
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

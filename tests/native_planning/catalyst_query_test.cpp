@@ -1,12 +1,12 @@
-#include "cspark/native_planning/catalyst_query.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/catalyst_optimizer_read.hpp"
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
-#include "cspark/native_planning/fixed_scan.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/analysis/check_analysis.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_optimizer_read.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <limits>
 #include <algorithm>
 #include <atomic>
@@ -15,8 +15,8 @@
 #include <duckdb.hpp>
 #include <iostream>
 namespace {
-using namespace cspark;
-namespace c=cspark::catalyst;
+using namespace lemo;
+namespace c=lemo::catalyst;
 namespace d=duckdb;
 using Access=execution::PlanningOwnerAccess;
 using test::planning_node;
@@ -29,7 +29,7 @@ template<class F> void rejects(F f,const std::string &fragment) {
 class SplitCounter final : public execution::PlanningHeapObject {
     using Fields=c::PlanningFields<size_t>;
     struct GCArgs { Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<SplitCounter>;
+    friend struct lemo::catalyst::NodeFactory<SplitCounter>;
     static GCArgs prepare(Access &) { return {Fields(std::make_tuple(size_t{0}))}; }
 public:
     SplitCounter(Access &access,GCArgs &&args) noexcept : PlanningHeapObject(access),fields_(std::move(args.fields)) {}
@@ -344,7 +344,7 @@ class ReadTrace final : public execution::PlanningHeapObject {
     using Options=std::vector<std::vector<std::pair<std::string,std::string>>>;
     using Fields=c::PlanningFields<Relations,Options,size_t>;
     struct GCArgs { Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<ReadTrace>;
+    friend struct lemo::catalyst::NodeFactory<ReadTrace>;
     static GCArgs prepare(Access &) { return {Fields(std::make_tuple(Relations{},Options{},size_t{0}))}; }
 public:
     ReadTrace(Access &access,GCArgs &&args) noexcept : PlanningHeapObject(access),fields_(std::move(args.fields)) {}
@@ -371,7 +371,7 @@ private:
 class FixedReadScan final : public c::Scan {
     using Fields=c::PlanningFields<c::QualifiedNative<BoundRelation>>;
     struct GCArgs { Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<FixedReadScan>;
+    friend struct lemo::catalyst::NodeFactory<FixedReadScan>;
     static GCArgs prepare(Access &,BoundRelation relation) {
         return {Fields(std::make_tuple(c::qualify_native(std::move(relation))))};
     }
@@ -386,7 +386,7 @@ private:
 class FixedReadBuilder final : public c::ScanBuilder {
     using Fields=c::PlanningFields<c::QualifiedNative<BoundRelation>,cppgc::Member<const ReadTrace>>;
     struct GCArgs { Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<FixedReadBuilder>;
+    friend struct lemo::catalyst::NodeFactory<FixedReadBuilder>;
     static GCArgs prepare(Access &access,BoundRelation relation,execution::PlanningBorrow<const ReadTrace> trace) {
         auto stored_trace=access.member(trace);
         return {Fields(std::make_tuple(c::qualify_native(std::move(relation)),stored_trace))};

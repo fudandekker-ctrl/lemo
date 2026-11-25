@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_window_frame.hpp"
-#include "cspark/catalyst/expressions/window_functions.hpp"
-#include "cspark/catalyst/errors/query_compilation_errors.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/analysis/resolve_window_frame.hpp"
+#include "lemo/catalyst/expressions/window_functions.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
+namespace lemo::catalyst {
 namespace {
 bool same_required_frame(const PlanningBorrow<const WindowFrame> &left, const PlanningBorrow<const WindowFrame> &right) {
     const auto a = CurrentAccess::get().cast<const SpecifiedWindowFrame>(left);
@@ -68,4 +68,4 @@ LogicalPlan::Ptr ResolveWindowFrame::apply(const Ptr &plan) const {
             return {};
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

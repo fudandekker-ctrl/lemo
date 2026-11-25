@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 Sort::GCArgs Sort::prepare(PlanningOwnerAccess &access,SortOrder::Ordering order,bool global,Ptr child,PlanningBorrow<const SortHint> hint) {
     Children raw_children{std::move(child)};auto origin=capture_origin();
     auto children=UnaryLike<LogicalPlan>::prepare_children(access,std::move(raw_children));
@@ -60,4 +60,4 @@ AnyTreeNode::JsonFields Sort::json_fields() const {
     for(size_t i=0;i<values.size();++i){if(i)order_text+=',';order_text+=values[i]->to_json();}
     return {{"order",order_text+']'},{"global",global()?"true":"false"},{"child",child()->to_json()},{"hint",hint()?quote_json("SortHint"):"null"}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

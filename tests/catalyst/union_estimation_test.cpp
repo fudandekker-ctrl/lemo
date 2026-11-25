@@ -1,28 +1,28 @@
 #include <utility>
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/plans/logical/stats_estimation/union_estimation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/union_estimation.hpp"
 #include <cmath>
 #include <iostream>
 #include <limits>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-namespace c=cspark::catalyst;namespace d=duckdb;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+namespace c=lemo::catalyst;namespace d=duckdb;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F f,const char *text){try{f();}catch(const std::exception &e){if(std::string(e.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected Union statistics error");}
 class Source final:public c::LeafNode {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<std::vector<cppgc::Member<const c::Attribute>>,c::StatisticsStored,int,std::vector<bool>,bool> fields;};friend struct cspark::catalyst::NodeFactory<Source>;
-    static GCArgs prepare(cspark::execution::PlanningOwnerAccess &access,Attributes output,c::Statistics statistics){auto origin=capture_origin();auto children=prepare_children(access,Children{});return {std::move(origin),std::move(children),{c::FieldCodec<Attributes>::store(access,std::move(output)),c::FieldCodec<c::Statistics>::store(access,std::move(statistics)),0,std::vector<bool>{},false}};}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<std::vector<cppgc::Member<const c::Attribute>>,c::StatisticsStored,int,std::vector<bool>,bool> fields;};friend struct lemo::catalyst::NodeFactory<Source>;
+    static GCArgs prepare(lemo::execution::PlanningOwnerAccess &access,Attributes output,c::Statistics statistics){auto origin=capture_origin();auto children=prepare_children(access,Children{});return {std::move(origin),std::move(children),{c::FieldCodec<Attributes>::store(access,std::move(output)),c::FieldCodec<c::Statistics>::store(access,std::move(statistics)),0,std::vector<bool>{},false}};}
 public:
-    Source(cspark::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:c::LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    Source(lemo::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:c::LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{c::LeafNode::Trace(v);fields_.Trace(v);}
-    Attributes output()const override{auto access=cspark::execution::CurrentAccess::get();return c::FieldRead<std::vector<cppgc::Member<const c::Attribute>>>::read(access,fields_.get<0>());}
-    c::Statistics stats(const c::StatisticsOptions &options)const override{++fields_.get<2>();fields_.get<3>().push_back(options.cbo_enabled);if(fields_.get<4>())throw std::runtime_error("child stats failed");auto access=cspark::execution::CurrentAccess::get();return c::FieldRead<c::StatisticsStored>::read(access,fields_.get<1>());}
+    Attributes output()const override{auto access=lemo::execution::CurrentAccess::get();return c::FieldRead<std::vector<cppgc::Member<const c::Attribute>>>::read(access,fields_.get<0>());}
+    c::Statistics stats(const c::StatisticsOptions &options)const override{++fields_.get<2>();fields_.get<3>().push_back(options.cbo_enabled);if(fields_.get<4>())throw std::runtime_error("child stats failed");auto access=lemo::execution::CurrentAccess::get();return c::FieldRead<c::StatisticsStored>::read(access,fields_.get<1>());}
     std::string node_name()const override{return "UnionStatisticalSource";}
     std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     int reads()const{return fields_.get<2>();}const std::vector<bool> &flags()const{return fields_.get<3>();}void fail(bool value)const{fields_.get<4>()=value;}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children children)const override{check(children.empty(),"leaf");auto access=cspark::execution::CurrentAccess::get();return make_node<Source>(output(),c::FieldRead<c::StatisticsStored>::read(access,fields_.get<1>()));}
+    Ptr copy_with_children(Children children)const override{check(children.empty(),"leaf");auto access=lemo::execution::CurrentAccess::get();return make_node<Source>(output(),c::FieldRead<c::StatisticsStored>::read(access,fields_.get<1>()));}
     Ptr copy_with_expressions(Expressions expressions)const override{check(expressions.empty(),"leaf");return copy_with_children({});}
     bool same_parameters(const c::LogicalPlan &other)const override{return this==&other;}size_t parameter_hash()const override{return 0;}
 private:mutable c::PlanningFields<std::vector<cppgc::Member<const c::Attribute>>,c::StatisticsStored,int,std::vector<bool>,bool> fields_;
@@ -124,4 +124,4 @@ void bigints_empty_and_errors(){
     rejects([&]{make_node<c::Union>(missing,repeated)->stats(cbo());},"child stats failed");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](cspark::execution::PlanningOwnerAccess &){source_positions_and_independence();native_type_domain();native_floating_order();bigints_empty_and_errors();});std::cout<<"UnionEstimation source phases and native bound ordering passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){source_positions_and_independence();native_type_domain();native_floating_order();bigints_empty_and_errors();});std::cout<<"UnionEstimation source phases and native bound ordering passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

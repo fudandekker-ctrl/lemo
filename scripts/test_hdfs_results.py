@@ -11,7 +11,7 @@ import threading
 import urllib.parse
 
 def main():
-    with tempfile.TemporaryDirectory(prefix='cspark-hdfs-results-') as directory:
+    with tempfile.TemporaryDirectory(prefix='lemo-hdfs-results-') as directory:
         root=Path(directory).resolve();(root/'remote').mkdir()
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self,*args):pass
@@ -43,7 +43,7 @@ def main():
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         try:
             process=subprocess.Popen([sys.argv[1],str(root),f'http://127.0.0.1:{server.server_port}'],
-                start_new_session=True,env=dict(os.environ,CSPARK_HDFS_READ_BACKEND='webhdfs'))
+                start_new_session=True,env=dict(os.environ,LEMO_STORAGE_HDFS_READ_BACKEND='webhdfs'))
             try:
                 code=process.wait(timeout=40)
                 if code:

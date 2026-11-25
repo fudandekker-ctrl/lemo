@@ -15,23 +15,23 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/finish_analysis.hpp"
-#include "cspark/catalyst/optimizer/eliminate_resolved_hint.hpp"
-#include "cspark/catalyst/analysis/eliminate_subquery_aliases.hpp"
-#include "cspark/catalyst/expressions/pipe_operators.hpp"
-#include "cspark/catalyst/analysis/eliminate_view.hpp"
-#include "cspark/catalyst/optimizer/eliminate_sql_function_node.hpp"
-#include "cspark/catalyst/optimizer/replace_expressions.hpp"
-#include "cspark/catalyst/optimizer/rewrite_non_correlated_exists.hpp"
-#include "cspark/catalyst/optimizer/pull_out_grouping_expressions.hpp"
-#include "cspark/catalyst/optimizer/insert_map_sort_expression.hpp"
-#include "cspark/catalyst/optimizer/replace_current_like.hpp"
-#include "cspark/catalyst/optimizer/rewrite_as_of_join.hpp"
-#include "cspark/catalyst/optimizer/eval_inline_tables.hpp"
-#include "cspark/catalyst/optimizer/replace_transpose.hpp"
-#include "cspark/catalyst/analysis/rewrite_collation_join.hpp"
-#include "cspark/catalyst/plans/logical/subquery.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/finish_analysis.hpp"
+#include "lemo/catalyst/optimizer/eliminate_resolved_hint.hpp"
+#include "lemo/catalyst/analysis/eliminate_subquery_aliases.hpp"
+#include "lemo/catalyst/expressions/pipe_operators.hpp"
+#include "lemo/catalyst/analysis/eliminate_view.hpp"
+#include "lemo/catalyst/optimizer/eliminate_sql_function_node.hpp"
+#include "lemo/catalyst/optimizer/replace_expressions.hpp"
+#include "lemo/catalyst/optimizer/rewrite_non_correlated_exists.hpp"
+#include "lemo/catalyst/optimizer/pull_out_grouping_expressions.hpp"
+#include "lemo/catalyst/optimizer/insert_map_sort_expression.hpp"
+#include "lemo/catalyst/optimizer/replace_current_like.hpp"
+#include "lemo/catalyst/optimizer/rewrite_as_of_join.hpp"
+#include "lemo/catalyst/optimizer/eval_inline_tables.hpp"
+#include "lemo/catalyst/optimizer/replace_transpose.hpp"
+#include "lemo/catalyst/analysis/rewrite_collation_join.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
+namespace lemo::catalyst {
 Optimizer::FinishAnalysis::GCArgs Optimizer::FinishAnalysis::prepare(PlanningOwnerAccess &access,
     const Optimizer &owner, FinishAnalysisServices services) {
     auto name = std::string("org.apache.spark.sql.catalyst.optimizer.Optimizer$FinishAnalysis");
@@ -79,4 +79,4 @@ LogicalPlan::Ptr Optimizer::FinishAnalysis::apply(const Ptr &plan) const {
         return subquery->with_new_plan(rewritten->child());
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

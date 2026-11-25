@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/remove_noop_union.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/optimizer/remove_noop_union.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <unordered_set>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 namespace {
 using Ptr=LogicalPlan::Ptr;
 Ptr remove_alias_only_project(const Ptr &plan) {
@@ -64,4 +64,4 @@ LogicalPlan::Ptr RemoveNoopUnion::apply(const Ptr &plan) const {
         return node->with_new_children({simplify_union(*u)});
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

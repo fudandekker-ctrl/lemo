@@ -30,14 +30,14 @@ python3 scripts/demo_external_catalog.py
 ## 管理接口
 
 ```sh
-./build/test-runner/cspark metadata-catalog HOST:PORT attach lake iceberg-hadoop-local /warehouse/iceberg attach-lake-1
-./build/test-runner/cspark metadata-catalog HOST:PORT attach logs hudi-cow-local /warehouse/hudi attach-logs-1
-./build/test-runner/cspark metadata-catalog HOST:PORT describe-v2 lake
-./build/test-runner/cspark metadata-namespace HOST:PORT list lake
-./build/test-runner/cspark metadata-tables HOST:PORT lake analytics
-./build/test-runner/cspark metadata-describe-v2 HOST:PORT lake.analytics.orders
-./build/test-runner/cspark metadata-catalog HOST:PORT refresh lake
-./build/test-runner/cspark metadata-catalog HOST:PORT detach lake detach-lake-1
+./build/test-runner/lemo metadata-catalog HOST:PORT attach lake iceberg-hadoop-local /warehouse/iceberg attach-lake-1
+./build/test-runner/lemo metadata-catalog HOST:PORT attach logs hudi-cow-local /warehouse/hudi attach-logs-1
+./build/test-runner/lemo metadata-catalog HOST:PORT describe-v2 lake
+./build/test-runner/lemo metadata-namespace HOST:PORT list lake
+./build/test-runner/lemo metadata-tables HOST:PORT lake analytics
+./build/test-runner/lemo metadata-describe-v2 HOST:PORT lake.analytics.orders
+./build/test-runner/lemo metadata-catalog HOST:PORT refresh lake
+./build/test-runner/lemo metadata-catalog HOST:PORT detach lake detach-lake-1
 ```
 
 v2 新命令：`catalog-attach OPERATION NAME CONNECTOR WAREHOUSE`、`catalog-detach OPERATION NAME`、`catalog-refresh NAME`，字符串使用现有 quoted 编码；成功返回 ok。v2 另接受 catalogs/namespaces/namespace-describe/tables/table-exists，集合编码与 v1 相同。既有 v1 发现也能观察新挂接，但不改变原编码。v1 外部执行请求仍限制在原 1—5 错误范围；不支持类请求映射为 Validation，v2 使用 Unsupported。

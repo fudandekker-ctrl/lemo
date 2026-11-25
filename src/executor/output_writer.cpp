@@ -1,8 +1,9 @@
-#include "cspark/executor/output_writer.hpp"
-#include "cspark/common/partition_rows.hpp"
+#include "lemo/common/environment.hpp"
+#include "lemo/executor/output_writer.hpp"
+#include "lemo/common/partition_rows.hpp"
 #include "output_fingerprint.hpp"
-#include "cspark/common/async_log.hpp"
-#include "cspark/common/log_record.hpp"
+#include "lemo/common/async_log.hpp"
+#include "lemo/common/log_record.hpp"
 #include <iostream>
 #include <type_traits>
 #include <deque>
@@ -17,7 +18,7 @@
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/parallel/thread_context.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 struct ParquetOutputWriter::Impl {
     DuckDBExecutor &owner;
@@ -105,15 +106,15 @@ struct ParquetOutputWriter::Impl {
             if (type != d::LogicalTypeId::VARCHAR && type != d::LogicalTypeId::BLOB &&
                 type != d::LogicalTypeId::FLOAT && type != d::LogicalTypeId::DOUBLE)
                 throw std::invalid_argument("exact partition statistics require a byte or floating-point column");
-            info.options["cspark_exact_string_statistics_column"] = {d::Value::UBIGINT(*exact_partition_statistics_column)};
+            info.options["lemo_exact_string_statistics_column"] = {d::Value::UBIGINT(*exact_partition_statistics_column)};
         }
         if(shuffle_output) {
-            const auto value=std::getenv("CSPARK_SHUFFLE_PARQUET_EXPERIMENT");
+            const auto value=lemo::get_environment("LEMO_WORKER_SHUFFLE_PARQUET_EXPERIMENT");
             if(value)experiment=value;
             if(experiment!="baseline" && !clock.enabled)throw std::invalid_argument("Shuffle Parquet experiment requires query trace");
             if(experiment=="no-bloom")info.options["write_bloom_filter"]={d::Value::BOOLEAN(false)};
             else if(experiment=="no-dictionary")info.options["dictionary_size_limit"]={d::Value::INTEGER(0)};
-            else if(experiment=="no-statistics")info.options["cspark_write_statistics"]={d::Value::BOOLEAN(false)};
+            else if(experiment=="no-statistics")info.options["lemo_write_statistics"]={d::Value::BOOLEAN(false)};
             else if(experiment!="baseline")throw std::invalid_argument("unknown Shuffle Parquet experiment");
         }
         if (field_ids) {
@@ -348,4 +349,4 @@ void ParquetOutputWriter::set_file_metadata(const std::map<std::string, std::str
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }
 std::vector<WrittenPartition> ParquetOutputWriter::finish() { return impl_->finish(); }
 void ParquetOutputWriter::request_stop() { impl_->sink.request_stop(); }
-} // namespace cspark
+} // namespace lemo

@@ -1,26 +1,26 @@
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "native_rdd_fixture.hpp"
-#include "cspark/spark_task/native_window_rdd.hpp"
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
-#include "cspark/native_planning/fixed_input.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/limit.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/random_expressions.hpp"
-#include "cspark/execution/datasources/v2/batch_scan_exec.hpp"
-#include "cspark/execution/datasources/v2/v2_scan_relation_push_down.hpp"
-#include "cspark/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/named_expression.hpp"
-#include "cspark/rdd/native_spark_context.hpp"
-#include "cspark/rdd/dependency.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/executor/native_plan.hpp"
-#include "cspark/executor/output_writer.hpp"
-#include "cspark/table/parquet.hpp"
+#include "lemo/spark_task/native_window_rdd.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/native_planning/fixed_input.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/random_expressions.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
+#include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
+#include "lemo/rdd/dependency.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/executor/native_plan.hpp"
+#include "lemo/executor/output_writer.hpp"
+#include "lemo/table/parquet.hpp"
 #include <duckdb/planner/operator/logical_window.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <unistd.h>
@@ -29,7 +29,7 @@
 #include <iostream>
 
 namespace {
-using namespace cspark;
+using namespace lemo;
 namespace c=catalyst;
 namespace e=execution;
 namespace d=duckdb;
@@ -82,7 +82,7 @@ public:
     }
 };
 } // namespace
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 template<> struct NativeQualification<std::shared_ptr<::Services>> {
     static std::shared_ptr<::Services> prepare(std::shared_ptr<::Services> value){validate(value);return value;}
     static void validate(const std::shared_ptr<::Services> &value){::Services::validate(value);}
@@ -568,7 +568,7 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
             check(rdd->partitions()->size()==1 && rdd->partitions()->front()==parent->partitions()->front() &&
                 rdd->dependencies()->size()==1 && !rdd->partitioner() && built.splits.value()==1,
                 "Window replaced its complete actual Single partition or rediscovered input");
-            const auto dependency=std::dynamic_pointer_cast<cspark::rdd::OneToOneDependency<d::DataChunk>>(rdd->dependencies()->front());
+            const auto dependency=std::dynamic_pointer_cast<lemo::rdd::OneToOneDependency<d::DataChunk>>(rdd->dependencies()->front());
             check(dependency && dependency->rdd()==parent->core() && dependency->get_parents(0)==std::vector<int32_t>{0},
                 "Window lost the original OneToOne dependency");
             rdd->validate();rdd->window_binding()->validate(*built.plan,*parent);

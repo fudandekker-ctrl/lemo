@@ -1,9 +1,9 @@
 // Oracle: Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e,
 // scheduler/TaskInfo.scala, scheduler/TaskLocality.scala and TaskState.scala.
 // These assertions derive from those definitions, not a migrated Scala suite.
-#include "cspark/scheduler/task_info.hpp"
-#include "cspark/scheduler/dag_scheduler_event.hpp"
-#include "cspark/rdd/accumulable_info.hpp"
+#include "lemo/scheduler/task_info.hpp"
+#include "lemo/scheduler/dag_scheduler_event.hpp"
+#include "lemo/rdd/accumulable_info.hpp"
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -11,8 +11,8 @@
 #include <type_traits>
 
 namespace {
-namespace s = cspark::scheduler;
-using State = cspark::TaskState;
+namespace s = lemo::scheduler;
+using State = lemo::TaskState;
 using Locality = s::TaskLocality;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);

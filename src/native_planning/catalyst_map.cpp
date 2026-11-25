@@ -1,4 +1,4 @@
-#include "cspark/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,10 +16,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/native_planning/catalyst_map.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/catalyst/expressions/complex_type_creator.hpp"
-#include "cspark/duckdb/expression_definition.hpp"
+#include "lemo/native_planning/catalyst_map.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/duckdb/expression_definition.hpp"
 #include <duckdb/catalog/catalog.hpp>
 #include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include <duckdb/function/function_binder.hpp>
@@ -27,7 +27,7 @@
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 namespace c = catalyst;
 namespace {
@@ -177,4 +177,4 @@ c::Expression::Ptr NativeMapSortBackend::create_struct(c::Expression::Children p
     auto access = execution::CurrentAccess::get();
     return CatalystExpressionCompiler(*owner(), c::AttributeSeq({})).bind_named_struct(c::NodeFactory<c::CreateNamedStruct>::make(access, std::move(pairs)));
 }
-} // namespace cspark
+} // namespace lemo

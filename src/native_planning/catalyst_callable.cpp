@@ -1,7 +1,7 @@
-#include "cspark/native_planning/catalyst_callable.hpp"
-#include "cspark/native_planning/planning_native_snapshot.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/native_planning/planning_native_snapshot.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
-namespace cspark {
+namespace lemo {
 namespace {
 class NativeExpressionFunction final : public catalyst::NativeScalarFunction {
     using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string, catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>, catalyst::QualifiedNative<catalyst::AnnotatedType>, catalyst::QualifiedNative<NativeExpressionSnapshot>>;
@@ -123,4 +123,4 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_callable(duckdb::Connectio
     if (!native) throw std::invalid_argument("unported native callable definition provider");
     return restore_native_scalar_function(connection,callable);
 }
-} // namespace cspark
+} // namespace lemo

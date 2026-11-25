@@ -1,7 +1,7 @@
-#include "cspark/rdd/native_spark_context.hpp"
-#include "cspark/rdd/task_metrics.hpp"
-#include "cspark/rdd/dynamic_variable.hpp"
-#include "cspark/rdd/native_daemon_thread.hpp"
+#include "lemo/rdd/native_spark_context.hpp"
+#include "lemo/rdd/task_metrics.hpp"
+#include "lemo/rdd/dynamic_variable.hpp"
+#include "lemo/rdd/native_daemon_thread.hpp"
 #include <algorithm>
 #include <atomic>
 #include <future>
@@ -39,8 +39,8 @@ void operator delete(void *value, std::size_t) noexcept { std::free(value); }
 void operator delete[](void *value, std::size_t) noexcept { std::free(value); }
 
 namespace {
-using namespace cspark;
-namespace u = cspark::util;
+using namespace lemo;
+namespace u = lemo::util;
 void check(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }

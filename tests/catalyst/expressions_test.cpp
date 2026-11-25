@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/attribute_map.hpp"
-#include "cspark/catalyst/expressions/attribute_set.hpp"
-#include "cspark/catalyst/expressions/expression_set.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/attribute_map.hpp"
+#include "lemo/catalyst/expressions/attribute_set.hpp"
+#include "lemo/catalyst/expressions/expression_set.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include "../planning_fixture.hpp"
 #include <atomic>
 #include <type_traits>
@@ -30,10 +30,10 @@
 #include <limits>
 
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 using Ptr = Expression::Ptr;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool value, const std::string &message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action, const std::string &message) {
     try { action(); }
@@ -44,7 +44,7 @@ template<class F> void rejects(F action, const std::string &message) {
 class PropertyLeaf final : public LeafExpression {
     using Fields = PlanningFields<bool, bool, bool>;
     struct GCArgs { PreparedOrigin origin; LeafLike<Expression>::PreparedChildren children; Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<PropertyLeaf>;
+    friend struct lemo::catalyst::NodeFactory<PropertyLeaf>;
     static GCArgs prepare(PlanningOwnerAccess &access, bool deterministic = true, bool stateful = false, bool throwable = false) {
         auto origin = capture_origin();
         auto children = LeafLike<Expression>::prepare_children(access, Children{});
@@ -79,7 +79,7 @@ private:
 };
 class Pair final : public BinaryExpression {
     struct GCArgs { PreparedOrigin origin; BinaryLike<Expression>::PreparedChildren children; PlanningFields<bool> fields; };
-    friend struct cspark::catalyst::NodeFactory<Pair>;
+    friend struct lemo::catalyst::NodeFactory<Pair>;
     static GCArgs prepare(PlanningOwnerAccess &access, Ptr a, Ptr b, bool valid = true) {
         Children raw{std::move(a), std::move(b)};
         auto origin = capture_origin();
@@ -107,7 +107,7 @@ auto attribute(std::string name, int64_t id) { return planning_node<AttributeRef
 class TestGenerator final : public Generator {
     using StoredChildren = std::vector<cppgc::Member<const Expression>>;
     struct GCArgs { PreparedOrigin origin; };
-    friend struct cspark::catalyst::NodeFactory<TestGenerator>;
+    friend struct lemo::catalyst::NodeFactory<TestGenerator>;
     static GCArgs prepare(PlanningOwnerAccess &) { return {capture_origin()}; }
 public:
     TestGenerator(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Generator(access, std::move(args.origin)) {}
@@ -367,11 +367,11 @@ void metadata_and_expression_set() {
     check(ExpressionSet({upper}).flat_map([&](const Ptr &) { return std::vector<Ptr>{b, b}; }).size() == 1, "ExpressionSet flatMap dedup");
 }
 // A real managed field owner exercises each production container codec/Trace.
-class StoredCollections final : public cspark::execution::PlanningHeapObject {
+class StoredCollections final : public lemo::execution::PlanningHeapObject {
     using Map = AttributeMap<AttributePtr>;
     using Fields = PlanningFields<AttributeSetStored, ExpressionSetStored, AttributeMapStored<AttributePtr>>;
     struct GCArgs { Fields fields; };
-    friend struct cspark::catalyst::NodeFactory<StoredCollections>;
+    friend struct lemo::catalyst::NodeFactory<StoredCollections>;
     static GCArgs prepare(PlanningOwnerAccess &access, const AttributeSet &attributes,
                           const ExpressionSet &expressions, const Map &map) {
         return {Fields(std::make_tuple(FieldCodec<AttributeSet>::store(access, attributes),
@@ -381,15 +381,15 @@ public:
     StoredCollections(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
-    AttributeSet attributes() const { auto access = cspark::execution::CurrentAccess::get(); return FieldRead<AttributeSetStored>::read(access, fields_.get<0>()); }
-    ExpressionSet expressions() const { auto access = cspark::execution::CurrentAccess::get(); return FieldRead<ExpressionSetStored>::read(access, fields_.get<1>()); }
-    Map map() const { auto access = cspark::execution::CurrentAccess::get(); return FieldRead<AttributeMapStored<AttributePtr>>::read(access, fields_.get<2>()); }
+    AttributeSet attributes() const { auto access = lemo::execution::CurrentAccess::get(); return FieldRead<AttributeSetStored>::read(access, fields_.get<0>()); }
+    ExpressionSet expressions() const { auto access = lemo::execution::CurrentAccess::get(); return FieldRead<ExpressionSetStored>::read(access, fields_.get<1>()); }
+    Map map() const { auto access = lemo::execution::CurrentAccess::get(); return FieldRead<AttributeMapStored<AttributePtr>>::read(access, fields_.get<2>()); }
 private:
     const Fields fields_;
 };
 void stored_collection_fields_survive_collection() {
-    cspark::execution::PlanningHeapHost host;
-    cspark::execution::PlanningRoot<const StoredCollections> root;
+    lemo::execution::PlanningHeapHost host;
+    lemo::execution::PlanningRoot<const StoredCollections> root;
     const auto destroyed_before = PropertyLeaf::destroyed();
     host.invoke([&](PlanningOwnerAccess &access) {
         auto key = attribute("key", 9901), value = attribute("value", 9902);
@@ -417,9 +417,9 @@ void stored_collection_fields_survive_collection() {
     host.close();
 }
 void real_heap_lifetime_and_frame_boundaries() {
-    cspark::execution::PlanningHeapHost host;
-    cspark::execution::PlanningRoot<const Alias> retained;
-    cspark::execution::PlanningBorrow<const Alias> expired;
+    lemo::execution::PlanningHeapHost host;
+    lemo::execution::PlanningRoot<const Alias> retained;
+    lemo::execution::PlanningBorrow<const Alias> expired;
     std::optional<AttributeSet> expired_set;
     const auto destroyed_before = PropertyLeaf::destroyed();
     host.invoke([&](PlanningOwnerAccess &access) {
@@ -453,7 +453,7 @@ void real_heap_lifetime_and_frame_boundaries() {
 } // namespace
 int main() {
     try {
-        cspark::execution::PlanningHeapHost host;
+        lemo::execution::PlanningHeapHost host;
         host.invoke([](PlanningOwnerAccess &) {
             identity_and_names(); attribute_containers(); properties_and_fresh_copy();
             prepared_named_real_entry(); prepared_and_real_entry(); metadata_and_expression_set();

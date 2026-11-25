@@ -1,10 +1,10 @@
-#include "cspark/execution/alias_aware_output_expression.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
+#include "lemo/execution/alias_aware_output_expression.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst; namespace e=cspark::execution;
+namespace c=lemo::catalyst; namespace e=lemo::execution;
 using Exprs=c::Expression::Children; using Named=e::PlanningBorrow<const c::NamedExpression>; using NamedList=std::vector<Named>;
 using Combined=e::PartitioningPreservingUnaryExecNode<e::OrderPreservingUnaryExecNode>;
 void check(bool b,const char *m) {if (!b) throw std::runtime_error(m);}
@@ -17,7 +17,7 @@ c::SortOrder::Ordering ascending(c::Expression::Ptr expression) {return {make_no
 class Input final : public e::LeafExecNode {
     using StoredOrder = std::vector<cppgc::Member<const c::SortOrder>>;
     struct GCArgs { GCBase base; std::tuple<cppgc::Member<const c::Partitioning>, StoredOrder, int> fields; };
-    friend struct cspark::catalyst::NodeFactory<Input>;
+    friend struct lemo::catalyst::NodeFactory<Input>;
     static GCArgs prepare(e::PlanningOwnerAccess &access, c::PartitioningPtr partitioning, c::SortOrder::Ordering ordering = {}) {
         auto stored = c::FieldCodec<c::SortOrder::Ordering>::store(access, ordering);
         return {prepare_base(access), {access.member(partitioning), std::move(stored), 0}};
@@ -48,7 +48,7 @@ private:
 template<class Base = Combined> class Projection final : public Base {
     using StoredOutput = std::vector<cppgc::Member<const c::NamedExpression>>;
     struct GCArgs { typename Base::GCBase base; std::tuple<StoredOutput> fields; };
-    friend struct cspark::catalyst::NodeFactory<Projection>;
+    friend struct lemo::catalyst::NodeFactory<Projection>;
     static GCArgs prepare(e::PlanningOwnerAccess &access, NamedList output, typename Base::Ptr child,
             c::AliasProjectionOptions options = {}) {
         auto stored = c::FieldCodec<NamedList>::store(access, output);

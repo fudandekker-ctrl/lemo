@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/eliminate_aggregate_filter.hpp"
-#include "cspark/catalyst/optimizer/optimizer.hpp"
+#include "lemo/catalyst/optimizer/eliminate_aggregate_filter.hpp"
+#include "lemo/catalyst/optimizer/optimizer.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 LogicalPlan::Ptr EliminateAggregateFilter::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("EliminateAggregateFilter: null plan");
     return plan->transform_all_expressions_with_pruning([](const TreePatternBits &bits) {
@@ -54,4 +54,4 @@ LogicalPlan::Ptr EliminateAggregateFilter::apply(const Ptr &plan) const {
         return [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, std::move(value), function->type_annotations()); }();
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

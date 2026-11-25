@@ -1,12 +1,12 @@
-#include "cspark/duckdb/local_relation_data.hpp"
-#include "cspark/duckdb/planning_connection.hpp"
+#include "lemo/duckdb/local_relation_data.hpp"
+#include "lemo/duckdb/planning_connection.hpp"
 #include <duckdb/common/types/column/column_data_collection.hpp>
 #include <future>
 #include <iostream>
 
 namespace {
 namespace d = duckdb;
-using Data = cspark::NativeLocalRelationData;
+using Data = lemo::NativeLocalRelationData;
 void check(bool v, const char *message) { if (!v) throw std::runtime_error(message); }
 std::shared_ptr<const Data> snapshot(const std::shared_ptr<d::Connection> &connection, const std::string &sql) {
     auto result = connection->Query(sql);
@@ -116,7 +116,7 @@ void rejects_bad_inputs() {
 }
 void controlled_native_owner() {
     d::DuckDB database(nullptr);
-    auto lease = cspark::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
+    auto lease = lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
     auto connection = lease.get();
     std::weak_ptr<d::Connection> lifetime = connection;
     d::DataChunk chunk;

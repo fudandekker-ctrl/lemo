@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/pushdown_predicates_and_prune_columns_for_cte_def.hpp"
-#include "cspark/catalyst/plans/logical/subquery.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/pushdown_predicates_and_prune_columns_for_cte_def.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+namespace lemo::catalyst {
 namespace {
 using Expr = Expression::Ptr;
 using Mapping = std::vector<std::pair<AttributePtr, AttributePtr>>;
@@ -160,4 +160,4 @@ LogicalPlan::Ptr CleanUpTempCTEInfo::apply(const Ptr &plan) const {
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<CTERelationDef>::make(access, definition->child(), definition->id(), std::nullopt, definition->under_subquery()); }();
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -7,11 +7,11 @@
 #include <tcop/portal_engine.h>
 #include <utils/builtins.h>
 PG_MODULE_MAGIC;
-PG_FUNCTION_INFO_V1(cspark_portal_probe);
+PG_FUNCTION_INFO_V1(lemo_portal_probe);
 static bool custom(Plan *plan) {
     return plan && (IsA(plan,CustomScan) || custom(outerPlan(plan)) || custom(innerPlan(plan)));
 }
-Datum cspark_portal_probe(PG_FUNCTION_ARGS) {
+Datum lemo_portal_probe(PG_FUNCTION_ARGS) {
     char *sql=text_to_cstring(PG_GETARG_TEXT_PP(0));
     bool enter=PG_GETARG_BOOL(1);
     List *raw=pg_parse_query(sql);
@@ -37,14 +37,14 @@ Datum cspark_portal_probe(PG_FUNCTION_ARGS) {
 #include <tcop/pquery.h>
 #include <utils/portal.h>
 #include <catalog/pg_type_d.h>
-PG_FUNCTION_INFO_V1(cspark_parameter_probe);
+PG_FUNCTION_INFO_V1(lemo_parameter_probe);
 static bool internal_parameter(Node *node,void *context) {
     (void)context;
     if(!node)return false;
     if(IsA(node,Param)){((Param *)node)->paramkind=PARAM_EXEC;return false;}
     return expression_tree_walker(node,internal_parameter,NULL);
 }
-Datum cspark_parameter_probe(PG_FUNCTION_ARGS) {
+Datum lemo_parameter_probe(PG_FUNCTION_ARGS) {
     int mode=PG_GETARG_INT32(0);
     char *sql="SELECT user_id FROM business.orders WHERE user_id>$1";
     Oid type=INT8OID;

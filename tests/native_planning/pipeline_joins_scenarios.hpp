@@ -3,7 +3,7 @@
 // The expected side follows Spark 4.0.1 JoinSelection/getSmallerSide;
 // the LP's original left/right bindings must survive distribution selection.
 void verify_nested_loop_side_selection(const TableCatalog &tables, const NativeQuery &query) {
-    namespace p=cspark::physical;
+    namespace p=lemo::physical;
     using Size=std::optional<uint64_t>;
     struct Choice { Size left,right; int side; };
     const std::vector<Choice> choices{{10,1000,0},{1000,10,1},{10,20,0},{20,10,1},
@@ -141,8 +141,8 @@ void verify_nested_loop_side_execution(TableCatalog tables,const fs::path &root,
 // Scenario construction and its coupled physical proofs share one behavior owner.
 std::vector<Scenario> make_pipeline_joins_scenarios(TableCatalog &tables, const fs::path &root, DuckDBExecutor &db,
     const std::string &left, const std::string &right) {
-    namespace p=cspark::physical;
-    cspark::test::verify_full_join_binding_overlap();
+    namespace p=lemo::physical;
+    lemo::test::verify_full_join_binding_overlap();
     std::vector<Scenario> scenarios;
     const Schema schema{{1, "k", {}, true}, {2, "v", {}, true}};
     const auto nonnull_file = root / "nonnull.parquet";

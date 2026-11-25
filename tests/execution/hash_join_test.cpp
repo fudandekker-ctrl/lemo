@@ -1,13 +1,13 @@
-#include "cspark/execution/joins/hash_join.hpp"
-#include "cspark/execution/joins/shuffled_join.hpp"
-#include "cspark/catalyst/plans/expression_fields.hpp"
+#include "lemo/execution/joins/hash_join.hpp"
+#include "lemo/execution/joins/shuffled_join.hpp"
+#include "lemo/catalyst/plans/expression_fields.hpp"
 #include <atomic>
 #include <iostream>
 #include <thread>
 #include "managed_physical_fixture.hpp"
 namespace {
-namespace c=cspark::catalyst;namespace e=cspark::execution;namespace j=e::joins;
-using cspark::test::physical::make;using cspark::test::physical::cast;
+namespace c=lemo::catalyst;namespace e=lemo::execution;namespace j=e::joins;
+using lemo::test::physical::make;using lemo::test::physical::cast;
 using Exprs=e::SparkPlan::Expressions;using Attrs=e::SparkPlan::Attributes;
 void check(bool b,const char*m){if(!b)throw std::runtime_error(m);}
 template<class F>void rejects(F f){try{f();}catch(const std::exception&){return;}throw std::runtime_error("expected invalid hash join");}
@@ -202,4 +202,4 @@ void concurrent_mapping() {
 }
 
 }
-int main(){try{cspark::test::physical::owner_run([]{sides_and_properties();mixin_selection();lazy_types_and_failures();});concurrent_mapping();std::cout<<"HashJoin planning contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::test::physical::owner_run([]{sides_and_properties();mixin_selection();lazy_types_and_failures();});concurrent_mapping();std::cout<<"HashJoin planning contracts passed\n";}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

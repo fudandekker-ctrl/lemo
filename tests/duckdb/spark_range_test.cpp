@@ -1,11 +1,11 @@
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
-#include "cspark/spark_task/range.hpp"
-#include "cspark/spark_task/region.hpp"
-#include "cspark/execution/spark_planner.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
+#include "lemo/spark_task/range.hpp"
+#include "lemo/spark_task/region.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <iostream>
 #include <limits>
@@ -15,11 +15,11 @@
 // sparse partitions and extreme endpoints. DuckDB 2.0.0 range.cpp supplies
 // all actual rows. This fixture selects Tasks explicitly, not a scheduler.
 namespace {
-namespace c = cspark::catalyst;
-namespace e = cspark::execution;
+namespace c = lemo::catalyst;
+namespace e = lemo::execution;
 namespace d = duckdb;
-using cspark::test::planning_node;
-using cspark::test::planning_cast;
+using lemo::test::planning_node;
+using lemo::test::planning_cast;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F action,const char *text) {
     try { action(); } catch (const std::exception &error) {
@@ -36,7 +36,7 @@ void setting(d::Connection &connection,const char *sql) {
     auto result = connection.Query(sql); result->Complete(); if (result->HasError()) result->ThrowError();
 }
 auto compile(d::Connection &connection,const e::PlanningBorrow<const e::RangeExec> &range,int32_t partition) {
-    return cspark::compile_native_range(connection,*range,partition,{d::TableIndex(10),d::TableIndex(11),d::TableIndex(12)});
+    return lemo::compile_native_range(connection,*range,partition,{d::TableIndex(10),d::TableIndex(11),d::TableIndex(12)});
 }
 void rows(d::QueryResult &actual,const std::vector<int64_t> &expected) {
     check(actual.ColumnCount()==1 && actual.GetTypes()[0]==d::LogicalType::BIGINT && actual.RowCount()==expected.size(),"native Range row count/schema");
@@ -105,15 +105,15 @@ void region_and_refusals() {
     e::PlanningBorrow<const e::RangeExec> boundary;
     physical->foreach([&](const e::SparkPlan::Ptr &node) { if (auto found=planning_cast<const e::RangeExec>(node)) boundary=found; });
     check(bool(boundary) && boundary->num_slices()==3,"planner preserves explicitly selected distributed Range");
-    uint64_t next=100;cspark::NativeTaskRegionOptions options;options.allocate_index=[&] { return d::TableIndex(next++); };
-    cspark::NativeTaskInputBinding binding{boundary,[&](d::Connection &target,const cspark::NativeTaskIndexAllocator &allocate) {
+    uint64_t next=100;lemo::NativeTaskRegionOptions options;options.allocate_index=[&] { return d::TableIndex(next++); };
+    lemo::NativeTaskInputBinding binding{boundary,[&](d::Connection &target,const lemo::NativeTaskIndexAllocator &allocate) {
         const auto seed=allocate(),parameters=allocate(),output=allocate();
-        return cspark::compile_native_range(target,*boundary,1,{seed,parameters,output});
+        return lemo::compile_native_range(target,*boundary,1,{seed,parameters,output});
     }};
-    rows(*execute(connection,cspark::compile_native_task_region(connection,physical,{binding},options)),{6,8});
+    rows(*execute(connection,lemo::compile_native_task_region(connection,physical,{binding},options)),{6,8});
     options.allocate_index=[] { return d::TableIndex(100); };
-    rejects([&] { cspark::compile_native_task_region(connection,physical,{binding},options); },"colliding index");
-    rejects([&] { cspark::compile_native_range(connection,*boundary,0,{d::TableIndex(1),d::TableIndex(1),d::TableIndex(2)}); },"distinct");
+    rejects([&] { lemo::compile_native_task_region(connection,physical,{binding},options); },"colliding index");
+    rejects([&] { lemo::compile_native_range(connection,*boundary,0,{d::TableIndex(1),d::TableIndex(1),d::TableIndex(2)}); },"distinct");
     rejects([&] { compile(connection,boundary,3); },"index");
     auto empty=planning_node<e::RangeExec>(planning_node<c::Range>(4,0,1,3));rejects([&] { compile(connection,empty,0); },"Empty Range");
     auto streaming=planning_node<e::RangeExec>(planning_node<c::Range>(0,10,1,1,c::Range::get_output_attrs(),true));
@@ -128,6 +128,6 @@ void region_and_refusals() {
 }
 } // namespace
 int main() {
-    try { cspark::test::initialize_planner_conf();cspark::test::physical::owner_run([]{native_partitions();region_and_refusals();});std::cout<<"Native Range Task input contracts passed\n";return 0; }
+    try { lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{native_partitions();region_and_refusals();});std::cout<<"Native Range Task input contracts passed\n";return 0; }
     catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

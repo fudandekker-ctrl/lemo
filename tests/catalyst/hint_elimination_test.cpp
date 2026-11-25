@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/eliminate_resolved_hint.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/subquery_expression.hpp"
-#include "cspark/catalyst/analysis/unresolved_attribute.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
+#include "lemo/catalyst/optimizer/eliminate_resolved_hint.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+#include "lemo/catalyst/analysis/unresolved_attribute.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
 #include <iostream>
 namespace {
-namespace c=cspark::catalyst;namespace d=duckdb;using Ptr=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
+namespace c=lemo::catalyst;namespace d=duckdb;using Ptr=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
 void check(bool v,const char*m){if(!v)throw std::runtime_error(m);}
 template<class F>void rejects(F f,const std::string&s){try{f();}catch(const std::exception&e){if(std::string(e.what()).find(s)!=std::string::npos)return;throw;}throw std::runtime_error("expected: "+s);}
 template<class T,class... Args>auto make(Args &&...args){auto access=c::CurrentAccess::get();return c::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
@@ -171,7 +171,7 @@ void subquery_policy(){
     auto existing=enabled->apply(make<c::Filter>(prehinted,source));auto q=cast<const Query>(existing->expressions()[0]);
     check(q->hint()->strategy==c::SHUFFLE_MERGE&&dynamic_cast<const c::ResolvedHint*>(&*q->plan()),"existing subquery hint is preserved without unrequested recursive elimination");
 }
-void retained_handler(cspark::execution::PlanningHeapHost &host){
+void retained_handler(lemo::execution::PlanningHeapHost &host){
     auto root=host.export_root([](c::PlanningOwnerAccess &){
         auto handler=make<Handler>();handler->reject()=true;return make<c::EliminateResolvedHint>(handler);
     });
@@ -186,4 +186,4 @@ void retained_handler(cspark::execution::PlanningHeapHost &host){
 }
 
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){hint_nodes_and_rule();set_operations();subquery_policy();});retained_handler(host);std::cout<<"Hint elimination and set-operation contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](c::PlanningOwnerAccess &){hint_nodes_and_rule();set_operations();subquery_policy();});retained_handler(host);std::cout<<"Hint elimination and set-operation contracts passed\n";return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

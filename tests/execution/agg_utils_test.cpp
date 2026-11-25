@@ -1,14 +1,14 @@
-#include "cspark/execution/aggregate/agg_utils.hpp"
-#include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
-#include "cspark/execution/spark_strategies.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/execution/aggregate/agg_utils.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <iostream>
 #include "managed_physical_fixture.hpp"
 namespace {
-namespace c = cspark::catalyst; namespace e = cspark::execution; namespace a = e::aggregate; namespace d = duckdb;
-using cspark::test::physical::make;using cspark::test::physical::cast;
+namespace c = lemo::catalyst; namespace e = lemo::execution; namespace a = e::aggregate; namespace d = duckdb;
+using lemo::test::physical::make;using lemo::test::physical::cast;
 using Expr = c::Expression::Ptr; using Names = a::AggUtils::NamedList; using Aggregates = a::AggUtils::AggregateList;
 void check(bool b, const char *m) { if (!b) throw std::runtime_error(m); }
 template<class F> void rejects(F f, const char *text) {
@@ -244,5 +244,5 @@ void run() {
     rejects([&] { null_factory.plan_aggregate_without_distinct({key},{normal},results,input); }, "no physical plan");
 }
 }
-int main() { try { cspark::test::physical::owner_run(run); std::cout << "AggUtils batch planning contracts passed\n"; return 0; }
+int main() { try { lemo::test::physical::owner_run(run); std::cout << "AggUtils batch planning contracts passed\n"; return 0; }
 catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

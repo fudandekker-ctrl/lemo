@@ -4,13 +4,13 @@
  * Licensed under the Apache License, Version 2.0.
  * https://www.apache.org/licenses/LICENSE-2.0
  */
-#include "cspark/rdd/counter.hpp"
-#include "cspark/rdd/meter.hpp"
+#include "lemo/rdd/counter.hpp"
+#include "lemo/rdd/meter.hpp"
 #include <chrono>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
-namespace cspark::metrics {
+namespace lemo::metrics {
 namespace {
 // Preserve Java long wrap explicitly without C++ signed overflow or out-of-range casts.
 int64_t signed_long(uint64_t bits) {

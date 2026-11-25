@@ -15,13 +15,13 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/bound_attribute.hpp"
-#include "cspark/catalyst/expressions/metadata_attribute.hpp"
-#include "cspark/catalyst/expressions/complex_type_extractors.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/analysis/name_resolution_error.hpp"
+#include "lemo/catalyst/expressions/bound_attribute.hpp"
+#include "lemo/catalyst/expressions/metadata_attribute.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/analysis/name_resolution_error.hpp"
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 size_t detail::AttributeNameKeyHash::operator()(const detail::AttributeNameKey &key) const {
     size_t hash = 0;
     for (const auto &part : key) hash ^= static_cast<size_t>(part.Hash()) + 0x9e3779b9 + (hash << 6) + (hash >> 2);
@@ -158,4 +158,4 @@ NamedExpressionPtr AttributeSeq::resolve(const std::vector<std::string> &parts, 
     for (size_t i = 0; i < names.size(); ++i) { if (i) references += ", "; references += names[i]; }
     throw NameResolutionError("AMBIGUOUS_REFERENCE", "42704", {{"name", quote_resolution_name(parts)}, {"referenceNames", references + ']'}});
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

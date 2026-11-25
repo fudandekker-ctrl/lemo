@@ -1,9 +1,9 @@
-#include "cspark/transaction/internal.hpp"
-#include "cspark/table/table.hpp"
-#include "cspark/common/log_record.hpp"
+#include "lemo/transaction/internal.hpp"
+#include "lemo/table/table.hpp"
+#include "lemo/common/log_record.hpp"
 #include <condition_variable>
 #include <mutex>
-#include "cspark/executor/executor.hpp"
+#include "lemo/executor/executor.hpp"
 #include <algorithm>
 #include <charconv>
 #include <fstream>
@@ -18,7 +18,7 @@
 #include <sys/file.h>
 #include <unistd.h>
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 namespace {
 void require(bool ok, const char *why) {
@@ -89,7 +89,7 @@ struct Journal {
 };
 std::string encode(const Journal &j) {
     std::ostringstream out;
-    out << "CSPARK_INTERNAL_WRITE 1 " << static_cast<int>(j.mode) << ' ' << std::quoted(j.query) << '\n'
+    out << "LEMO_INTERNAL_WRITE 1 " << static_cast<int>(j.mode) << ' ' << std::quoted(j.query) << '\n'
         << std::quoted(encode_internal_snapshot(j.candidate)) << '\n' << j.selected.size() << '\n';
     for (const auto &f : j.selected)
         out << f.identity.stage_id << ' ' << f.identity.task_id << ' ' << f.identity.attempt_id << ' '
@@ -135,7 +135,7 @@ Journal load(const fs::path &dir) {
     Journal j;
     size_t count = 0;
     require(bool(in >> magic >> version >> mode >> std::quoted(j.query) >> std::quoted(candidate) >> count) &&
-            magic == "CSPARK_INTERNAL_WRITE" && version == 1 && mode >= 0 && mode <= 2 && count <= 10000,
+            magic == "LEMO_INTERNAL_WRITE" && version == 1 && mode >= 0 && mode <= 2 && count <= 10000,
             "invalid operation journal");
     j.mode = static_cast<InternalWriteMode>(mode);
     j.candidate = decode_internal_snapshot(candidate);
@@ -370,7 +370,7 @@ void InternalTransaction::prepare_impl(const InternalWrite &w, bool abandon_fail
         }
     } catch (...) {
         if (abandon_failure) {
-            try { immutable_text(dir / "abandon.txt", "CSPARK_ABANDON 1\n"); }
+            try { immutable_text(dir / "abandon.txt", "LEMO_ABANDON 1\n"); }
             catch (...) { log_stderr("master", "transaction", "WARN", "abandon_request_unconfirmed", w.operation); }
         }
         throw;
@@ -383,7 +383,7 @@ void InternalTransaction::prepare_for_commit(const InternalWrite &w) {
         try {
             const auto dir = operation_path(warehouse_, w.operation);
             Lock lock(dir);
-            immutable_text(dir / "abandon.txt", "CSPARK_ABANDON 1\n");
+            immutable_text(dir / "abandon.txt", "LEMO_ABANDON 1\n");
         } catch (...) { log_stderr("master", "transaction", "WARN", "abandon_request_unconfirmed", w.operation); }
         throw;
     }
@@ -478,7 +478,7 @@ struct InternalTransactionCleanup::Impl {
             if (!fs::exists(marker)) continue;
             try {
                 fingerprint_local_file(marker);
-                require(LocalFileIO{}.read_metadata(marker.string()) == "CSPARK_ABANDON 1\n", "invalid abandonment request");
+                require(LocalFileIO{}.read_metadata(marker.string()) == "LEMO_ABANDON 1\n", "invalid abandonment request");
                 const auto operation = entry.path().filename().string();
                 // Catalog remains the authority. A concurrent commit/unknown reply
                 // cannot become permission to reclaim a committed operation.
@@ -519,4 +519,4 @@ void InternalTransactionCleanup::wake() {
     { std::lock_guard<std::mutex> lock(impl_->mutex); impl_->notified = true; }
     impl_->changed.notify_all();
 }
-} // namespace cspark
+} // namespace lemo

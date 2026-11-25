@@ -1,6 +1,6 @@
-# cspark nightly、单轮 TPC-DS 与选定 SQL trace
+# lemo nightly、单轮 TPC-DS 与选定 SQL trace
 
-在当前 cspark checkout 工作。先读仓库 [AGENTS.md](../../../AGENTS.md) 和 [nightly owner](../../../docs/testing/runner.md#nightly-测试与显式归档)，涉及证据复用或产物清理时读[测试规则](../../../docs/testing/README.md)。命令模式、站点、规模、轮次、认证、报告口径和清理合同由 owner 与配置维护；不复制站点信息或凭据，不另写驱动。
+在当前 lemo checkout 工作。先读仓库 [AGENTS.md](../../../AGENTS.md) 和 [nightly owner](../../../docs/testing/runner.md#nightly-测试与显式归档)，涉及证据复用或产物清理时读[测试规则](../../../docs/testing/README.md)。命令模式、站点、规模、轮次、认证、报告口径和清理合同由 owner 与配置维护；不复制站点信息或凭据，不另写驱动。
 
 ## 判断本次操作
 
@@ -8,7 +8,7 @@
 |---|---|
 | 讨论流程、设计 skill、解释历史报告 | 只读；不因加载 skill 而预检远端或启动任务 |
 | 检查能否运行 | 预览选择并按授权预检；远端预检会连接远端。用户要求离线时只检查本地资料，明确远端未核验 |
-| 只跑 cspark 99 SQL 一次、无预热，用历史 Spark 比较 | 选择单轮专项；不启动 Spark，不把单轮结果归入完整 nightly 趋势 |
+| 只跑 lemo 99 SQL 一次、无预热，用历史 Spark 比较 | 选择单轮专项；不启动 Spark，不把单轮结果归入完整 nightly 趋势 |
 | 采集选定 TPC-DS SQL 的 RPC trace | 走 [runner 的 trace 专项](../../../docs/testing/runner.md#选定-sql-的-rpc-trace-诊断)，只运行选定 SQL 及同文件 DuckDB oracle |
 | 运行 nightly | 先核验匹配制品；按当前 owner 完成必要准备与构建后完整执行；归档另行授权 |
 | 准备／构建 nightly | 显式准备制品；仅准备请求不自动启动 SQL |
@@ -31,23 +31,23 @@
 保留两种独立模式，不用“快一点”自动改写用户要求的完整 nightly：
 
 - **完整 nightly**：当前双引擎，SF10、99 SQL、R0 预热及 R1–R3，适合重新建立同期比较证据。
-- **cspark 单轮**：SF10、全部 99 SQL 各执行一次，无独立预热；仍做同文件 DuckDB oracle，Spark 只复用历史原始结果。适合快速查看当前功能与相对历史基线的耗时，不是完整 nightly 或稳定性能验收。一次只测 cspark 不等于跳过 oracle 或删减 SQL。
+- **lemo 单轮**：SF10、全部 99 SQL 各执行一次，无独立预热；仍做同文件 DuckDB oracle，Spark 只复用历史原始结果。适合快速查看当前功能与相对历史基线的耗时，不是完整 nightly 或稳定性能验收。一次只测 lemo 不等于跳过 oracle 或删减 SQL。
 
-单轮的唯一流程 owner 是[cspark 单轮专项](../../../docs/testing/runner.md#cspark-单轮专项)。先找用户指定或已有归档的 Spark 基线，说明所选时间、版本和来源；有多个不可替代的候选时再澄清。必须有完整原始证据目录，不能只传归档索引、HTML 或汇总 JSON；仓库中的归档页面不保证包含驱动所需全部原始文件。缺少或不兼容时报告缺项，不重新启动 Spark、不编造比较成绩。
+单轮的唯一流程 owner 是[lemo 单轮专项](../../../docs/testing/runner.md#lemo-单轮专项)。先找用户指定或已有归档的 Spark 基线，说明所选时间、版本和来源；有多个不可替代的候选时再澄清。必须有完整原始证据目录，不能只传归档索引、HTML 或汇总 JSON；仓库中的归档页面不保证包含驱动所需全部原始文件。缺少或不兼容时报告缺项，不重新启动 Spark、不编造比较成绩。
 
 命令示例（`/absolute/previous-nightly-directory` 替换为已核对的完整原始证据目录）：
 
 ```bash
-python3 scripts/run_tests.py --tpcds-cspark-once --list
-python3 scripts/run_tests.py --tpcds-cspark-once --spark-baseline /absolute/previous-nightly-directory --check-only
-python3 scripts/run_tests.py --tpcds-cspark-once --spark-baseline /absolute/previous-nightly-directory
+python3 scripts/run_tests.py --tpcds-lemo-once --list
+python3 scripts/run_tests.py --tpcds-lemo-once --spark-baseline /absolute/previous-nightly-directory --check-only
+python3 scripts/run_tests.py --tpcds-lemo-once --spark-baseline /absolute/previous-nightly-directory
 ```
 
 单轮执行消费当前输入匹配的已登记制品，也可用 `--nightly-prepared` 显式指定；不在单轮命令里隐式构建，不能和 `--nightly`、准备/构建或外部驱动混用。制品缺失先说明需要独立准备；用户限定只测试、不构建时停止并报告，不擅自补建。`--list` 不连接远端，`--check-only` 会连接远端；离线验证 skill 时只读本地实现和情景，不运行远端预检。
 
-基线需要通过数据、资源、SQL 清单及环境兼容检查，并复制所需原始证据与摘要；当前实现的核验阶段见 runner 和报告实现，不能声称只读预检已经验证所有基线比较条件。报告重新比较本轮 cspark、历史 Spark 与 oracle，不沿用旧通过标记。历史 Spark R1–R3 与本轮无独立预热的一次采样存在时间、版本和冷热差异，耗时比值只作历史参考，不能声称同期加速或稳定性能提升。
+基线需要通过数据、资源、SQL 清单及环境兼容检查，并复制所需原始证据与摘要；当前实现的核验阶段见 runner 和报告实现，不能声称只读预检已经验证所有基线比较条件。报告重新比较本轮 lemo、历史 Spark 与 oracle，不沿用旧通过标记。历史 Spark R1–R3 与本轮无独立预热的一次采样存在时间、版本和冷热差异，耗时比值只作历史参考，不能声称同期加速或稳定性能提升。
 
-只重新展示已存在的单轮结果时用 owner 的 `--render-cspark-once ... --spark-baseline ...`，不重新执行 SQL。输出保留本次 `nightly.html`、单轮原始记录和基线来源；单轮不走 `--retain-nightly`，不混入完整观测趋势。完整 nightly 仍按原独立授权归档。
+只重新展示已存在的单轮结果时用 owner 的 `--render-lemo-once ... --spark-baseline ...`，不重新执行 SQL。输出保留本次 `nightly.html`、单轮原始记录和基线来源；单轮不走 `--retain-nightly`，不混入完整观测趋势。完整 nightly 仍按原独立授权归档。
 
 ## 执行与跟进
 

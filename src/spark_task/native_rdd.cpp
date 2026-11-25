@@ -1,10 +1,10 @@
-#include "cspark/spark_task/native_rdd.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
-#include "cspark/execution/exchange/shuffle_exchange_exec.hpp"
-#include "cspark/rdd/dependency.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/rdd/dependency.hpp"
 #include <climits>
-namespace cspark {
+namespace lemo {
 namespace e = execution;
 namespace c = catalyst;
 namespace {
@@ -206,4 +206,4 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::window(e::Plan
     auto binding = c::NodeFactory<NativeWindowBinding>::make(access, session->connection(), node, parent);
     return c::NodeFactory<NativeWindowPlanningRDD>::make(access, node, parent, services_attachment(), binding);
 }
-} // namespace cspark
+} // namespace lemo

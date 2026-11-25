@@ -15,10 +15,10 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/inline_cte.hpp"
-#include "cspark/catalyst/analysis/deduplicate_relations.hpp"
-#include "cspark/catalyst/plans/logical/subquery.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/inline_cte.hpp"
+#include "lemo/catalyst/analysis/deduplicate_relations.hpp"
+#include "lemo/catalyst/plans/logical/subquery.hpp"
+namespace lemo::catalyst {
 namespace {
 bool has_cte(const LogicalPlan::Ptr &plan) { return plan->tree_pattern_bits().contains_pattern(TreePattern::CTE); }
 bool has_subquery_cte(const TreePatternBits &bits) {
@@ -119,4 +119,4 @@ LogicalPlan::Ptr InlineCTE::inline_cte(const Ptr &plan, CTEMap &map) const {
             return {};
         });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

@@ -15,8 +15,8 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/expressions/objects/assert_not_null.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/expressions/objects/assert_not_null.hpp"
+namespace lemo::catalyst {
 std::string AssertNotNull::error_message() const {
     std::string result = "\n";
     for (size_t i = 0; i < walked_type_path().size(); ++i) { if (i) result += '\n'; result += walked_type_path()[i]; }
@@ -39,4 +39,4 @@ AnyTreeNode::JsonFields AssertNotNull::json_fields() const {
     std::string path = "["; for (size_t i = 0; i < walked_type_path().size(); ++i) { if (i) path += ','; path += quote_json(walked_type_path()[i]); }
     return {{"walkedTypePath", path + ']'}};
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

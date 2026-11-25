@@ -15,15 +15,15 @@
  * limitations under the License.
  */
 // C++ adaptation of Spark 4.0.1 JavaUtils.java:220-291,293-374.
-#include "cspark/configuration/java_utils.hpp"
-#include "cspark/configuration/number_format_error.hpp"
-#include "cspark/configuration/java_number_parsing.hpp"
+#include "lemo/configuration/java_utils.hpp"
+#include "lemo/configuration/number_format_error.hpp"
+#include "lemo/configuration/java_number_parsing.hpp"
 #include <charconv>
 #include <locale>
 #include <map>
 #include <regex>
-namespace cspark::network::util {
-using cspark::internal::config::NumberFormatError;
+namespace lemo::network::util {
+using lemo::internal::config::NumberFormatError;
 int64_t JavaUtils::byte_string_as(const std::string &value, ByteUnit unit) {
     auto lower = value;
     for (char &ch : lower) {
@@ -64,7 +64,7 @@ int64_t JavaUtils::byte_string_as(const std::string &value, ByteUnit unit) {
             + "gibibytes (g), tebibytes (t), or pebibytes(p). E.g. 50b, 100k, or 250m.\n" + error.what());
     }
 }
-int64_t JavaUtils::time_string_as(const std::string &input, cspark::util::TimeUnit unit) {
+int64_t JavaUtils::time_string_as(const std::string &input, lemo::util::TimeUnit unit) {
     auto lower = input;
     for (char &ch : lower) {
         if (static_cast<unsigned char>(ch) >= 0x80) throw std::logic_error("Native Unicode time suffix case folding is not connected");
@@ -83,9 +83,9 @@ int64_t JavaUtils::time_string_as(const std::string &input, cspark::util::TimeUn
         if (!valid) throw NumberFormatError("Failed to parse time string: " + input);
         const auto value = internal::config::JavaNumberParsing::integer<int64_t>(lower.substr(0, end));
         if (end == lower.size()) return unit.convert(value, unit);
-        static const std::map<std::string, cspark::util::TimeUnit> suffixes = {
-            {"us", cspark::util::TimeUnit::MICROSECONDS}, {"ms", cspark::util::TimeUnit::MILLISECONDS}, {"s", cspark::util::TimeUnit::SECONDS},
-            {"m", cspark::util::TimeUnit::MINUTES}, {"min", cspark::util::TimeUnit::MINUTES}, {"h", cspark::util::TimeUnit::HOURS}, {"d", cspark::util::TimeUnit::DAYS}};
+        static const std::map<std::string, lemo::util::TimeUnit> suffixes = {
+            {"us", lemo::util::TimeUnit::MICROSECONDS}, {"ms", lemo::util::TimeUnit::MILLISECONDS}, {"s", lemo::util::TimeUnit::SECONDS},
+            {"m", lemo::util::TimeUnit::MINUTES}, {"min", lemo::util::TimeUnit::MINUTES}, {"h", lemo::util::TimeUnit::HOURS}, {"d", lemo::util::TimeUnit::DAYS}};
         const auto suffix = lower.substr(end);
         const auto found = suffixes.find(suffix);
         if (found == suffixes.end()) throw NumberFormatError("Invalid suffix: \"" + suffix + "\"");

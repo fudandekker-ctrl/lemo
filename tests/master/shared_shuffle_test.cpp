@@ -1,15 +1,16 @@
-#include "cspark/executor/executor.hpp"
-#include "cspark/cli/query_planning.hpp"
-#include "cspark/storage/immutable_file.hpp"
+#include "lemo/common/wire_namespace.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/cli/query_planning.hpp"
+#include "lemo/storage/immutable_file.hpp"
 #include "../schema_fixture.hpp"
 #include "../native_task_plan_fixture.hpp"
 #include "../registered_cluster_fixture.hpp"
-#include "cspark/master/shuffle_metadata.hpp"
-#include "cspark/master/planning.hpp"
-#include "cspark/master/stage_outputs.hpp"
-#include "cspark/plan/capacity.hpp"
-#include "cspark/worker/server.hpp"
-#include "cspark/worker/client.hpp"
+#include "lemo/master/shuffle_metadata.hpp"
+#include "lemo/master/planning.hpp"
+#include "lemo/master/stage_outputs.hpp"
+#include "lemo/plan/capacity.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/worker/client.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include <atomic>
@@ -18,7 +19,7 @@
 #include <thread>
 #include <unistd.h>
 
-using namespace cspark;
+using namespace lemo;
 namespace fs=std::filesystem;
 namespace {
 void check(bool value,const char *message) {if(!value)throw std::runtime_error(message);}
@@ -45,7 +46,7 @@ ExecutionPlan shape_plan(uint32_t maps,uint32_t buckets) {
 void shape_contracts() {
     for(const auto dimensions:{std::pair<uint32_t,uint32_t>{1280,256},{4096,256},{10001,1}}) {
         const auto plan=shape_plan(dimensions.first,dimensions.second);validate_plan(plan);
-        const auto wire=encode_plan(plan,"shared-shape");check(wire.rfind("CSPARK_EXECUTION_PLAN 25\n",0)==0,"shared plan lost codec capability");
+        const auto wire=encode_plan(plan,"shared-shape");check(wire.rfind("LEMO_EXECUTION_PLAN 25\n",0)==0,"shared plan lost codec capability");
         check(encode_plan(decode_plan(wire,"shared-shape"),"shared-shape")==wire,"shared plan codec changed domain");
         size_t records=0;for(const auto &stage:plan.stages)for(const auto &task:stage.tasks)records+=task.inputs.size();
         check(records==uint64_t(dimensions.first)+dimensions.second,"plan contains a Cartesian dependency expansion");
@@ -97,7 +98,7 @@ void description_contracts() {
     check(encode_plan(snapshot->plan(),"description-contract")==wire,"display changed executable plan encoding");
     for(size_t budget:{size_t(256),size_t(1024),size_t(32768)}) {
         const auto clipped=describe_plan(*snapshot,budget);
-        check(clipped.size()<=budget && clipped.rfind("CSPARK_PLAN 1\n",0)==0,"bounded description broke header/budget");
+        check(clipped.size()<=budget && clipped.rfind("LEMO_PLAN 1\n",0)==0,"bounded description broke header/budget");
         if(budget==256)check(clipped.find("description_truncated")!=std::string::npos,"byte truncation was silent");
     }
     rejects([&]{describe_plan(*snapshot,255);});
@@ -286,7 +287,7 @@ void worker_contracts(const fs::path &root,DuckDBExecutor &db) {
     request.spec.input_ports={{request.spec.native_fragment->sources.front().port,{0}}};request.spec.output_ports={{0,OutputLayout::Single,1,0,0}};
     request.shuffle_reads={{0,peer.transport.endpoint(),first->token,3,0,5,0,maps,0,1}};
     const auto encoded=encode_remote_task(request);
-    check(encoded.rfind("CSPARK_REMOTE 12\n",0)==0 && encode_remote_task(decode_remote_task(encoded))==encoded,"shared Remote codec changed selection");
+    check(encoded.rfind("LEMO_REMOTE 12\n",0)==0 && encode_remote_task(decode_remote_task(encoded))==encoded,"shared Remote codec changed selection");
     check(encode_remote_task(protobuf::from_wire(protobuf::to_wire(request)))==encoded,"shared read lost on typed wire");
     client.submit(worker.incarnation(),request);const auto failed=wait(client,worker.incarnation(),request.spec.identity);
     check(failed.state=="fetch_failed" && failed.failure && failed.failure->input==0 && failed.failure->shuffle &&
@@ -341,7 +342,7 @@ void worker_contracts(const fs::path &root,DuckDBExecutor &db) {
 }
 }
 int main() {
-    char name[]="/tmp/cspark-shared-shuffle-XXXXXX";const auto *directory=mkdtemp(name);if(!directory)return 1;const fs::path root=directory;
+    char name[]="/tmp/lemo-shared-shuffle-XXXXXX";const auto *directory=mkdtemp(name);if(!directory)return 1;const fs::path root=directory;
     try {shape_contracts();description_contracts();recovery_contracts(root/"recovery");compact_empty_contracts(root/"compact");DuckDBExecutor db((root/"spill").string());worker_contracts(root,db);fs::remove_all(root);std::cout<<"PASS shared Shuffle shape, bounded Worker metadata, selected Attempt failure/retry, NULL/duplicate bag and AQE on/off\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<"\nretained "<<root<<'\n';return 1;}
 }

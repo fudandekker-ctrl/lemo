@@ -15,18 +15,18 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/optimizer/null_propagation.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/binary_comparison.hpp"
-#include "cspark/catalyst/expressions/coalesce.hpp"
-#include "cspark/catalyst/expressions/conditional_expressions.hpp"
-#include "cspark/catalyst/expressions/in.hpp"
-#include "cspark/catalyst/expressions/in_subquery.hpp"
-#include "cspark/catalyst/expressions/exists.hpp"
-#include "cspark/catalyst/expressions/objects/assert_not_null.hpp"
-#include "cspark/catalyst/expressions/window_expressions.hpp"
-namespace cspark::catalyst {
+#include "lemo/catalyst/optimizer/null_propagation.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/objects/assert_not_null.hpp"
+#include "lemo/catalyst/expressions/window_expressions.hpp"
+namespace lemo::catalyst {
 namespace {
 using Expr = Expression::Ptr;
 bool null_literal(const Expr &expression) { const auto *literal = dynamic_cast<const Literal *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()); return literal && literal->value().IsNull(); }
@@ -101,4 +101,4 @@ LogicalPlan::Ptr NullPropagation::apply(const Ptr &plan) const {
         return node->transform_expressions_up_with_pruning(relevant, rule_id(), [&](const Expr &e) { return propagate(e); });
     });
 }
-} // namespace cspark::catalyst
+} // namespace lemo::catalyst

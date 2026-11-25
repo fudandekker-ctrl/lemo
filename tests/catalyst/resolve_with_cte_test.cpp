@@ -15,19 +15,19 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/catalyst/analysis/resolve_with_cte.hpp"
-#include "cspark/catalyst/analysis/deduplicate_relations.hpp"
-#include "cspark/catalyst/analysis/resolve_subquery_column_aliases.hpp"
-#include "cspark/catalyst/analysis/unresolved_subquery_column_aliases.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
-#include "cspark/catalyst/expressions/scalar_subquery.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/catalyst/plans/logical/local_relation.hpp"
-#include "cspark/catalyst/rules/rule_executor.hpp"
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/catalyst/analysis/resolve_with_cte.hpp"
+#include "lemo/catalyst/analysis/deduplicate_relations.hpp"
+#include "lemo/catalyst/analysis/resolve_subquery_column_aliases.hpp"
+#include "lemo/catalyst/analysis/unresolved_subquery_column_aliases.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/rules/rule_executor.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <iostream>
 namespace {
-using namespace cspark::catalyst;
+using namespace lemo::catalyst;
 template<class T,class... Args>auto make(Args&&... args){auto access=CurrentAccess::get();return NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 template<class T,class U>auto cast(const PlanningBorrow<U> &value){auto access=CurrentAccess::get();return access.template cast<T>(value);}
 using Plan=LogicalPlan::Ptr;
@@ -132,4 +132,4 @@ void positions() {
     error([&]{ResolveWithCTE::check_if_self_reference_is_placed_correctly(recursive,55,false);},"INVALID_RECURSIVE_REFERENCE.PLACE");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){regular_references();recursive_shapes();rejects_and_waits();positions();});std::cout<<"CTE resolution contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){regular_references();recursive_shapes();rejects_and_waits();positions();});std::cout<<"CTE resolution contracts passed\n";return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

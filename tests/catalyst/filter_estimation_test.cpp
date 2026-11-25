@@ -1,33 +1,33 @@
 #include <utility>
-#include "cspark/catalyst/plans/logical/stats_estimation/filter_estimation.hpp"
-#include "cspark/catalyst/plans/logical/basic_logical_operators.hpp"
-#include "cspark/catalyst/expressions/boolean_expressions.hpp"
-#include "cspark/catalyst/expressions/null_expressions.hpp"
-#include "cspark/catalyst/expressions/literal.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/plans/logical/stats_estimation/filter_estimation.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
 #include <iostream>
 #include <cmath>
 #include <limits>
 namespace {
-template<class T,class... Args> auto make_node(Args &&...args){auto access=cspark::execution::CurrentAccess::get();return cspark::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
-namespace c=cspark::catalyst; namespace d=duckdb;
+template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
+namespace c=lemo::catalyst; namespace d=duckdb;
 using Expr=c::Expression::Ptr; using Entries=c::AttributeMap<c::ColumnStat>::Entries;
 void check(bool value,const char *message){if(!value)throw std::runtime_error(message);}
 template<class F>void rejects(F action,const char *text){try{action();}catch(const std::exception &error){if(std::string(error.what()).find(text)!=std::string::npos)return;throw;}throw std::runtime_error("expected statistics error");}
 class Source final:public c::LeafNode {
-    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<std::vector<cppgc::Member<const c::Attribute>>,c::StatisticsStored,int> fields;};friend struct cspark::catalyst::NodeFactory<Source>;
-    static GCArgs prepare(cspark::execution::PlanningOwnerAccess &access,Attributes output,c::Statistics statistics){auto origin=capture_origin();auto children=prepare_children(access,Children{});return {std::move(origin),std::move(children),{c::FieldCodec<Attributes>::store(access,std::move(output)),c::FieldCodec<c::Statistics>::store(access,std::move(statistics)),0}};}
+    struct GCArgs{PreparedOrigin origin;PreparedChildren children;std::tuple<std::vector<cppgc::Member<const c::Attribute>>,c::StatisticsStored,int> fields;};friend struct lemo::catalyst::NodeFactory<Source>;
+    static GCArgs prepare(lemo::execution::PlanningOwnerAccess &access,Attributes output,c::Statistics statistics){auto origin=capture_origin();auto children=prepare_children(access,Children{});return {std::move(origin),std::move(children),{c::FieldCodec<Attributes>::store(access,std::move(output)),c::FieldCodec<c::Statistics>::store(access,std::move(statistics)),0}};}
 public:
-    Source(cspark::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:c::LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
+    Source(lemo::execution::PlanningOwnerAccess &access,GCArgs &&args)noexcept:c::LeafNode(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)){}
     void Trace(cppgc::Visitor *v)const override{c::LeafNode::Trace(v);fields_.Trace(v);}
-    Attributes output()const override{auto access=cspark::execution::CurrentAccess::get();return c::FieldRead<std::vector<cppgc::Member<const c::Attribute>>>::read(access,fields_.get<0>());}
-    c::Statistics stats(const c::StatisticsOptions &options)const override{++fields_.get<2>();auto access=cspark::execution::CurrentAccess::get();return c::FieldRead<c::StatisticsStored>::read(access,fields_.get<1>());}
+    Attributes output()const override{auto access=lemo::execution::CurrentAccess::get();return c::FieldRead<std::vector<cppgc::Member<const c::Attribute>>>::read(access,fields_.get<0>());}
+    c::Statistics stats(const c::StatisticsOptions &options)const override{++fields_.get<2>();auto access=lemo::execution::CurrentAccess::get();return c::FieldRead<c::StatisticsStored>::read(access,fields_.get<1>());}
     std::string node_name()const override{return "FilterStatsSource";}
     std::string arg_string(size_t)const override{return {};}std::string code_arguments()const override{return {};}JsonFields json_fields()const override{return {};}
     int reads()const{return fields_.get<2>();}
 protected:
     Expressions expression_arguments()const override{return {};}
-    Ptr copy_with_children(Children children)const override{auto access=cspark::execution::CurrentAccess::get();return make_node<Source>(output(),c::FieldRead<c::StatisticsStored>::read(access,fields_.get<1>()));}
+    Ptr copy_with_children(Children children)const override{auto access=lemo::execution::CurrentAccess::get();return make_node<Source>(output(),c::FieldRead<c::StatisticsStored>::read(access,fields_.get<1>()));}
     Ptr copy_with_expressions(Expressions expressions)const override{return copy_with_children({});}
     bool same_parameters(const c::LogicalPlan &other)const override{return this==&other;}size_t parameter_hash()const override{return 0;}
 private:mutable c::PlanningFields<std::vector<cppgc::Member<const c::Attribute>>,c::StatisticsStored,int> fields_;
@@ -42,9 +42,9 @@ c::ColumnStat column(int ndv=10,int lo=1,int hi=10,int nulls=0){c::ColumnStat st
 c::StatisticsOptions cbo(){c::StatisticsOptions options;options.cbo_enabled=true;return options;}
 struct Fixture {
     d::DuckDB database{nullptr};d::Connection connection{database};
-    cspark::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
+    lemo::CatalystExpressionCompiler compiler{connection,c::AttributeSeq({})};
     Expr cmp(int op,Expr left,Expr right){
-        cspark::execution::PlanningBorrow<const c::BinaryComparison> expression;
+        lemo::execution::PlanningBorrow<const c::BinaryComparison> expression;
         switch(op){case 0:expression=make_node<c::EqualTo>(left,right);break;case 1:expression=make_node<c::LessThan>(left,right);break;
         case 2:expression=make_node<c::LessThanOrEqual>(left,right);break;case 3:expression=make_node<c::GreaterThan>(left,right);break;
         case 4:expression=make_node<c::GreaterThanOrEqual>(left,right);break;default:expression=make_node<c::EqualNullSafe>(left,right);break;}
@@ -202,4 +202,4 @@ void native_typed_statistics(Fixture &f){
     check(timestamp_result.row_count==4 && timestamp_result.attribute_stats.get(*timestamp)->max==millis,"native timestamp precision uses its own epoch units");
 }
 }
-int main(){try{cspark::execution::PlanningHeapHost host;host.invoke([](cspark::execution::PlanningOwnerAccess &){Fixture fixture;source_single_and_boolean(fixture);in_and_missing(fixture);nulls_and_two_columns(fixture);histograms_and_counts(fixture);native_typed_statistics(fixture);});std::cout<<"FilterEstimation source mechanisms and statistics integration passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost host;host.invoke([](lemo::execution::PlanningOwnerAccess &){Fixture fixture;source_single_and_boolean(fixture);in_and_missing(fixture);nulls_and_two_columns(fixture);histograms_and_counts(fixture);native_typed_statistics(fixture);});std::cout<<"FilterEstimation source mechanisms and statistics integration passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

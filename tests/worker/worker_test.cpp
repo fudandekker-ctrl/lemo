@@ -1,10 +1,10 @@
 #include "../schema_fixture.hpp"
 #include "../expression_builders.hpp"
 #include "../native_query_fixture.hpp"
-#include "cspark/cli/query_planning.hpp"
+#include "lemo/cli/query_planning.hpp"
 #include <limits>
-#include "cspark/worker/worker.hpp"
-#include "cspark/executor/native_plan.hpp"
+#include "lemo/worker/worker.hpp"
+#include "lemo/executor/native_plan.hpp"
 #include <duckdb/storage/buffer_manager.hpp>
 #include <duckdb/main/config.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -15,8 +15,8 @@
 #include <thread>
 #include <unistd.h>
 
-namespace cspark::test {void artifact_lifecycle_contracts(const std::filesystem::path &);void task_runtime_contracts();void resource_configuration_contracts(const std::filesystem::path &);}
-using namespace cspark;
+namespace lemo::test {void artifact_lifecycle_contracts(const std::filesystem::path &);void task_runtime_contracts();void resource_configuration_contracts(const std::filesystem::path &);}
+using namespace lemo;
 namespace fs=std::filesystem;
 using namespace std::chrono_literals;
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -27,7 +27,7 @@ int64_t scalar(DuckDBExecutor &db,const std::string &sql) {
     }); return result;
 }
 int main() {
-    const auto root=fs::temp_directory_path()/("cspark-worker-"+std::to_string(getpid()));
+    const auto root=fs::temp_directory_path()/("lemo-worker-"+std::to_string(getpid()));
     try {
         WorkerNode node(root,{2,64000000});
         auto first=node.open_task(),second=node.open_task();
@@ -231,9 +231,9 @@ int main() {
             }
             check(scalar(*task,"SELECT 42::BIGINT")==42,"spill update failure damaged the task connection");
         }
-        cspark::test::resource_configuration_contracts(root/"resource-controller");
-        cspark::test::task_runtime_contracts();
-        cspark::test::artifact_lifecycle_contracts(root/"artifact-lifecycle");
+        lemo::test::resource_configuration_contracts(root/"resource-controller");
+        lemo::test::task_runtime_contracts();
+        lemo::test::artifact_lifecycle_contracts(root/"artifact-lifecycle");
         std::cout<<"PASS shared catalog, task temporary isolation, concurrent execution, connection cancellation, disconnect cleanup and OOM reuse\n";
     } catch (const std::exception &e) { std::cerr<<e.what()<<" root="<<root<<'\n'; return 1; }
     fs::remove_all(root); return 0;

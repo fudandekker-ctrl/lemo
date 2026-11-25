@@ -15,17 +15,17 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
-#include "cspark/spark_task/input.hpp"
-#include "cspark/native_planning/task.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/duckdb/types.hpp"
+#include "lemo/spark_task/input.hpp"
+#include "lemo/native_planning/task.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/duckdb/types.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/relation/table_function_relation.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <numeric>
 #include <algorithm>
-namespace cspark {
+namespace lemo {
 namespace d = duckdb;
 d::unique_ptr<d::LogicalOperator> compile_native_boundary_input(d::Connection &connection,
     const execution::SparkPlan::Attributes &output, const NativeTaskSource &source,
@@ -102,4 +102,4 @@ d::unique_ptr<d::LogicalOperator> compile_native_boundary_input(d::Connection &c
     });
     return result;
 }
-} // namespace cspark
+} // namespace lemo

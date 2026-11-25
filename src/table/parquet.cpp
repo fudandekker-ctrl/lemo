@@ -1,15 +1,15 @@
-#include "cspark/table/parquet.hpp"
-#include "cspark/common/startup_trace.hpp"
-#include "cspark/table/scan.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/storage/uri.hpp"
+#include "lemo/table/parquet.hpp"
+#include "lemo/common/startup_trace.hpp"
+#include "lemo/table/scan.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/storage/uri.hpp"
 #include <charconv>
 #include <unistd.h>
 #include <set>
 #include <map>
 #include <stdexcept>
 
-namespace cspark {
+namespace lemo {
 namespace fs = std::filesystem;
 namespace {
 std::string text_at(duckdb_vector vector, idx_t row) {
@@ -74,7 +74,7 @@ DataType parse_type(const std::string &text) {
 struct Temporary {
     fs::path path;
     Temporary() {
-        auto pattern = (fs::temp_directory_path() / "cspark-schema-XXXXXX").string();
+        auto pattern = (fs::temp_directory_path() / "lemo-schema-XXXXXX").string();
         if (!mkdtemp(pattern.data())) throw std::runtime_error("cannot create schema inspection directory");
         path = pattern;
     }
@@ -486,4 +486,4 @@ TableDefinition discover_object_parquet_table(const std::vector<std::string> &ur
     log_footer_collection(source_name,identities.size(),result.file_statistics.size(),budget_skipped_files,max_entries,remaining_entries);
     return result;
 }
-} // namespace cspark
+} // namespace lemo

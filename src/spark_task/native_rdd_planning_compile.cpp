@@ -1,28 +1,28 @@
-#include "cspark/execution/joins/shuffled_hash_join_exec.hpp"
-#include "cspark/spark_task/native_rdd_planning.hpp"
-#include "cspark/common/cancelled.hpp"
-#include "cspark/spark_task/native_rdd.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/spark_task/native_rdd_planning.hpp"
+#include "lemo/common/cancelled.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
 
-#include "cspark/spark_task/scan.hpp"
-#include "cspark/spark_task/range.hpp"
-#include "cspark/spark_task/local_table_scan.hpp"
-#include "cspark/native_planning/catalyst_local_relation.hpp"
-#include "cspark/spark_task/input.hpp"
-#include "cspark/native_planning/state.hpp"
-#include "cspark/native_planning/catalyst_aggregate.hpp"
-#include "cspark/native_planning/distribution.hpp"
-#include "cspark/duckdb/semantic.hpp"
-#include "cspark/rdd/coalesced_partitioner.hpp"
-#include "cspark/spark_task/region.hpp"
-#include "cspark/native_planning/catalyst_expression.hpp"
-#include "cspark/native_planning/fixed_input.hpp"
-#include "cspark/native_planning/fragment.hpp"
-#include "cspark/execution/basic_physical_operators.hpp"
-#include "cspark/execution/sort_exec.hpp"
-#include "cspark/task_backend/native_iterator.hpp"
-#include "cspark/executor/executor.hpp"
-#include "cspark/rdd/dependency.hpp"
-#include "cspark/execution/exchange/validate_requirements.hpp"
+#include "lemo/spark_task/scan.hpp"
+#include "lemo/spark_task/range.hpp"
+#include "lemo/spark_task/local_table_scan.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/spark_task/input.hpp"
+#include "lemo/native_planning/state.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/distribution.hpp"
+#include "lemo/duckdb/semantic.hpp"
+#include "lemo/rdd/coalesced_partitioner.hpp"
+#include "lemo/spark_task/region.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/fixed_input.hpp"
+#include "lemo/native_planning/fragment.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/task_backend/native_iterator.hpp"
+#include "lemo/executor/executor.hpp"
+#include "lemo/rdd/dependency.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
 #include <unordered_set>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>
@@ -30,18 +30,18 @@
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
-#include "cspark/native_planning/hash_contract.hpp"
-#include "cspark/duckdb/types.hpp"
-#include "cspark/catalyst/expressions/bound_attribute.hpp"
-#include "cspark/catalyst/expressions/struct_field.hpp"
+#include "lemo/native_planning/hash_contract.hpp"
+#include "lemo/duckdb/types.hpp"
+#include "lemo/catalyst/expressions/bound_attribute.hpp"
+#include "lemo/catalyst/expressions/struct_field.hpp"
 #include <limits>
 #include <numeric>
 
-#include "cspark/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include <duckdb/planner/operator/logical_window.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 
-namespace cspark {
+namespace lemo {
 namespace e=execution; namespace c=catalyst; namespace d=duckdb;
 namespace {
 void require(bool value,const char *message) {if(!value)throw std::invalid_argument(message);}
@@ -1130,7 +1130,7 @@ void NativeBatchPlanningRDD::seal_for_execution() const {
         seal_state_ = SealState::Sealed;
     } catch (const std::bad_alloc &) {
         seal_state_ = SealState::Uninitialized; throw;
-    } catch (const cspark::Cancelled &) {
+    } catch (const lemo::Cancelled &) {
         seal_state_ = SealState::Uninitialized; throw;
     } catch (...) {
         const auto original = std::current_exception();
@@ -1140,7 +1140,7 @@ void NativeBatchPlanningRDD::seal_for_execution() const {
             failure = c::PlanningFailure::capture(access, original);
             seal_failure_ = access.member(failure);
         } catch (const std::bad_alloc &) { throw; }
-        catch (const cspark::Cancelled &) { throw; }
+        catch (const lemo::Cancelled &) { throw; }
         catch (...) { std::rethrow_exception(original); }
         seal_state_ = SealState::Failed;
         c::PlanningFailure::rethrow(access, failure);
@@ -1201,4 +1201,4 @@ e::PlanningBorrow<const NativeWindowPlanningRDD> native_window_input(const Nativ
     if (!found) return {};
     auto access = e::CurrentAccess::get(); return access.cast<const NativeWindowPlanningRDD>(found->self());
 }
-} // namespace cspark
+} // namespace lemo

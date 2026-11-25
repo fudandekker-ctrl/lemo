@@ -1,6 +1,6 @@
 // Standalone cppgc 12.4.254.21 / 8ab91836885699b9ef686c3a30df4778501ef7d1.
 // Real Heap/Persistent/Member semantics; no legacy shared ownership graph bridge.
-#include "cspark/execution/planning_heap.hpp"
+#include "lemo/execution/planning_heap.hpp"
 #include <cppgc/default-platform.h>
 #include <cppgc/heap.h>
 #include <cppgc/heap-state.h>
@@ -16,7 +16,7 @@
 #include <unordered_map>
 
 
-namespace cspark::execution::heap_detail {
+namespace lemo::execution::heap_detail {
 // Native-only marker: deliberately no payload or back-reference.
 struct IdentityCell {};
 namespace {
@@ -630,10 +630,10 @@ void object_destroyed(void *opaque, PlanningHeapObject *object) noexcept {
     --state.live_objects;
     delete record;
 }
-} // namespace cspark::execution::heap_detail
+} // namespace lemo::execution::heap_detail
 
-namespace cspark::execution {
+namespace lemo::execution {
 PlanningHeapObject::PlanningHeapObject(PlanningOwnerAccess &access) noexcept : heap_record_(heap_detail::object_created(access.frame_, this)) {}
 PlanningHeapObject::~PlanningHeapObject() noexcept { heap_detail::object_destroyed(heap_record_, this); }
 PlanningHeapHost::PlanningHeapHost() : control_(heap_detail::create_control()) {}
-} // namespace cspark::execution
+} // namespace lemo::execution

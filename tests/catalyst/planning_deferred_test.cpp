@@ -1,10 +1,10 @@
-#include "cspark/catalyst/util/iterator.hpp"
-#include "cspark/catalyst/trees/lazy_sequence.hpp"
-#include "cspark/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/util/iterator.hpp"
+#include "lemo/catalyst/trees/lazy_sequence.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include <iostream>
 #include <stdexcept>
 
-namespace cspark::catalyst {
+namespace lemo::catalyst {
 struct TestPublicationValue { int value; };
 struct TestPublicationStored { int value; };
 inline bool fail_test_publication = false;
@@ -26,8 +26,8 @@ template<> struct FieldRead<TestPublicationStored> {
 };
 }
 namespace {
-using namespace cspark::catalyst;
-using namespace cspark::execution;
+using namespace lemo::catalyst;
+using namespace lemo::execution;
 void check(bool value,const char *message) { if(!value)throw std::runtime_error(message); }
 class Value final : public PlanningHeapObject {
 public:

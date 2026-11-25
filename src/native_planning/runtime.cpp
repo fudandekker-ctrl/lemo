@@ -1,7 +1,7 @@
-#include "cspark/native_planning/runtime.hpp"
+#include "lemo/native_planning/runtime.hpp"
 #include "query_internal.hpp"
-#include "cspark/duckdb/builtin_identity.hpp"
-#include "cspark/native_planning/optimizer.hpp"
+#include "lemo/duckdb/builtin_identity.hpp"
+#include "lemo/native_planning/optimizer.hpp"
 #include <duckdb.hpp>
 #include <duckdb/main/config.hpp>
 #include <duckdb/main/valid_checker.hpp>
@@ -9,7 +9,7 @@
 #include <map>
 #include <mutex>
 
-namespace cspark {
+namespace lemo {
 namespace {
 struct RuntimeOwners {
     std::mutex mutex;

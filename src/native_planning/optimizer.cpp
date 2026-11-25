@@ -1,10 +1,10 @@
-#include "cspark/native_planning/optimizer.hpp"
+#include "lemo/native_planning/optimizer.hpp"
 #include <duckdb/main/config.hpp>
 #include <duckdb/common/enums/optimizer_type.hpp>
 #include <stdexcept>
 #include <utility>
 
-namespace cspark {
+namespace lemo {
 namespace {
 struct Rule { NativeOptimizerRule rule; const char *name; duckdb::OptimizerType kernel; };
 const Rule rules[] = {
@@ -49,4 +49,4 @@ void apply_native_optimizer_options(duckdb::DBConfig &config,const NativeOptimiz
     config.SetDisabledOptimizers(std::move(disabled));
 }
 
-} // namespace cspark
+} // namespace lemo

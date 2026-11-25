@@ -1,14 +1,14 @@
 #include "../scheduler_backend_fixture.hpp"
 #pragma once
-#include "cspark/master/dag_scheduler.hpp"
-#include "cspark/common/cancellation.hpp"
+#include "lemo/master/dag_scheduler.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <atomic>
 #include <mutex>
 
-namespace cspark::test {
+namespace lemo::test {
 // Test Worker at the SchedulerBackend boundary: use the production compiled
 // graph and output tracker, but control fault ordering without sleeps or disk races.
-class ExchangeRecoveryWorker final : public cspark::test::SchedulerBackendFixture {
+class ExchangeRecoveryWorker final : public lemo::test::SchedulerBackendFixture {
 public:
     enum class Fault { Fetch, CancelBeforeRepair, CancelRunningRepair };
     std::vector<SchedulingNode> nodes{{{"127.0.0.1", 1}, "reuse-test-worker", true, 64,
@@ -119,7 +119,7 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
         };
         callbacks.event = [](const auto &) {};
         TaskSchedulerImpl scheduler_owner;
-        auto scheduler_context = scheduler_owner.create_query("reuse-recovery", {}, {},cspark::test::with_dispatch(callbacks), std::move(backend));
+        auto scheduler_context = scheduler_owner.create_query("reuse-recovery", {}, {},lemo::test::with_dispatch(callbacks), std::move(backend));
         auto &scheduler = *scheduler_context;
         scheduler.initialize();
         unsigned invalidations = 0, turns = 0;
@@ -195,4 +195,4 @@ inline void verify_exchange_reuse_recovery(const ExecutionPlan &plan, const std:
         if (encode_plan(plan,"reuse-recovery") != frozen) throw std::runtime_error("recovery rewrote frozen plan");
     }
 }
-} // namespace cspark::test
+} // namespace lemo::test

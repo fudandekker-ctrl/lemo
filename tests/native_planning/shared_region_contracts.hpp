@@ -1,11 +1,11 @@
 #pragma once
 #include "validation_view_contracts.hpp"
 #include <duckdb/planner/operator/logical_limit.hpp>
-#include "cspark/worker/task_execution.hpp"
+#include "lemo/worker/task_execution.hpp"
 // Exercise the Task region adapter, including nested owners and native demand.
 inline void verify_shared_region_execution(const std::filesystem::path &directory) {
     namespace d = duckdb;
-    namespace codec = cspark::test::state_codec_contracts;
+    namespace codec = lemo::test::state_codec_contracts;
     d::DuckDB database(nullptr); d::Connection compiler(database);
     const Schema schema{{1,"k",{},false},{2,"v",{TypeKind::Double},true}};
     const auto file = directory/"shared-region.parquet";
@@ -25,11 +25,54 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
         }
         return native_task_fragment(serialize_native_fragment(compiler,plan),std::move(inputs),schema);
     };
-    const auto producer = fragment("SELECT k,random() v FROM cspark_fragment_input_1()",{{1,"shared-region",schema}});
-    const auto identity = fragment("SELECT k,v FROM cspark_fragment_input_1()",{{1,"shared-region",schema}});
+    const auto producer = fragment("SELECT k,random() v FROM lemo_fragment_input_1()",{{1,"shared-region",schema}});
+    const auto identity = fragment("SELECT k,v FROM lemo_fragment_input_1()",{{1,"shared-region",schema}});
+    {
+        auto empty_plan=plan_native_query(compiler,codec::parse(compiler,
+            "SELECT DISTINCT k,v FROM lemo_fragment_input_1() WHERE false"));
+        auto empty=native_task_fragment(serialize_native_fragment(compiler,empty_plan),{},schema);
+        auto empty_region=make_native_region_base({{{1,empty,{}},{2,identity,{{1,1,0,{}}}}},{{0,2}}},{})->fragment();
+        d::Connection task(database);size_t count=0;
+        auto root=restore_native_task(task,empty_region,{},[&](uint32_t,const d::vector<d::LogicalType> &) {
+            return NativeTaskOutputSink{[&](d::DataChunk &chunk){count+=chunk.size();}};
+        });
+        auto result=task.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));codec::collect(*result);
+        check(count==0,"empty region manufactured output rows");
+    }
+    for (bool reversed : {false,true}) {
+        const Schema selected_schema=reversed ? Schema{{1,"a",{TypeKind::Double},true},{2,"b",{},false},{3,"c",{TypeKind::Double},true}} :
+            Schema{{1,"a",{},false},{2,"b",{TypeKind::Double},true},{3,"c",{},false}};
+        auto selected=plan_native_query(compiler,codec::parse(compiler,
+            std::string("SELECT ")+(reversed?"v AS a,k AS b,v AS c":"k AS a,v AS b,k AS c")+" FROM lemo_fragment_input_1()"));
+        auto selected_fragment=native_task_fragment(serialize_native_fragment(compiler,selected),
+            {{1,"shared-region",schema}},selected_schema);
+        auto selected_region=make_native_region_base({{{1,identity,{{1,0,1,{}}},true},
+            {2,selected_fragment,{{1,1,0,{}}}}},{{0,2},{1,1}}},{{1,"shared-region",schema}})->fragment();
+        d::Connection task(database);std::vector<codec::Rows> outputs(2);
+        auto root=restore_native_task(task,selected_region,{{1,{file.string()},false,{}}},
+            [&](uint32_t port,const d::vector<d::LogicalType> &) {
+                check(port<2,"selected region changed its output port");
+                return NativeTaskOutputSink{[&,port](d::DataChunk &chunk) {
+                    check(chunk.ColumnCount()==(port==0?3u:2u),"Shuffle sink lost its selected payload width");
+                    for(size_t r=0;r<chunk.size();++r) {
+                        std::vector<std::string> row;
+                        for(size_t c=0;c<chunk.ColumnCount();++c)row.push_back(chunk.GetValue(c,r).ToString());
+                        outputs[port].push_back(std::move(row));
+                    }
+                }};
+            });
+        auto result=task.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(root)));codec::collect(*result);
+        for(uint32_t port=0;port<2;++port) {
+            auto expected_result=compiler.Query(std::string("SELECT ")+
+                (port==1?"k,v":reversed?"v,k,v":"k,v,k")+" FROM read_parquet("+sql_string(file.string())+")");
+            auto expected=codec::collect(*expected_result);
+            std::sort(expected.begin(),expected.end());std::sort(outputs[port].begin(),outputs[port].end());
+            check(outputs[port]==expected,"Shuffle sink changed selected payload values or multiplicity");
+        }
+    }
     const auto combine = [&](const std::string &suffix) {
-        return fragment("SELECT * FROM (SELECT k,v FROM cspark_fragment_input_1() UNION ALL "
-            "SELECT k,v FROM cspark_fragment_input_2()) u" + suffix,
+        return fragment("SELECT * FROM (SELECT k,v FROM lemo_fragment_input_1() UNION ALL "
+            "SELECT k,v FROM lemo_fragment_input_2()) u" + suffix,
             {{1,"shared-region",schema},{2,"shared-region",schema}});
     };
     const auto make = [&](const NativeTaskFragment &input, const std::string &suffix) {
@@ -74,7 +117,7 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     check(by_key.size()==4097 && values.size()==8194,"shared region changed bag multiplicity");
     for (const auto &entry : by_key) check(entry.second.size()==2 && entry.second[0]==entry.second[1],
         "shared producer evaluated random() twice");
-    const auto throwing = fragment("SELECT k,CAST(CAST(v AS VARCHAR)||'bad' AS DOUBLE) v FROM cspark_fragment_input_1()",
+    const auto throwing = fragment("SELECT k,CAST(CAST(v AS VARCHAR)||'bad' AS DOUBLE) v FROM lemo_fragment_input_1()",
         {{1,"shared-region",schema}});
     check(run(make(throwing," LIMIT 0")).empty(),"unconsumed shared producer was evaluated");
     codec::fails([&]{(void)run(make(throwing,""));},"Conversion");
@@ -83,7 +126,7 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     // Two actual Shuffle outputs with different schemas and bucket domains.
     const Schema text_schema{{1,"k",{},false},{2,"s",{TypeKind::Varchar},true}};
     auto text_plan=plan_native_query(compiler,codec::parse(compiler,
-        "SELECT k,CAST(v AS VARCHAR) s FROM cspark_fragment_input_1()"));
+        "SELECT k,CAST(v AS VARCHAR) s FROM lemo_fragment_input_1()"));
     const auto text=native_task_fragment(serialize_native_fragment(compiler,text_plan),
         {{1,"shared-region",schema}},text_schema);
     auto multi=make_native_region_base({{{1,producer,{{1,0,1,{}}},true},
@@ -116,7 +159,7 @@ inline void verify_shared_region_execution(const std::filesystem::path &director
     shared_task.input_ports={{1,{0},PartitionReadKind::Source,0}};
     shared_task.output_ports={{0,OutputLayout::Single,1,0,0},{1,OutputLayout::Single,1,0,0}};shared.tasks={shared_task};
     const auto join_consumer=[&](const std::string &suffix) {
-        return fragment("SELECT a.k,a.v FROM cspark_fragment_input_1() a JOIN cspark_fragment_input_2() b ON a.k=b.k"+suffix,
+        return fragment("SELECT a.k,a.v FROM lemo_fragment_input_1() a JOIN lemo_fragment_input_2() b ON a.k=b.k"+suffix,
             {{1,"shared-region",schema},{2,"shared-region",schema}});
     };
     PlanStage consumer;consumer.id=2;consumer.native_fragment=join_consumer("");

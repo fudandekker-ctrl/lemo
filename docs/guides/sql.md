@@ -5,7 +5,7 @@
 ## PG 客户端
 
 ```sh
-psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM business.orders GROUP BY user_id HAVING COUNT(*) > 0'
+psql 'host=/tmp/lemo-frontend port=55432 dbname=postgres' -c 'SELECT user_id, COUNT(*) AS n, SUM(amount) AS total FROM business.orders GROUP BY user_id HAVING COUNT(*) > 0'
 ```
 
 可使用 Simple Query、Extended Query 和 SQL PREPARE/EXECUTE。参数、只读事务、Schema 刷新和升级要求见[frontend 指南](deployment/frontend.md)。没有全局 ORDER BY 时不承诺结果顺序；有并列排序键时也不自动保证唯一顺序。
@@ -14,7 +14,7 @@ psql 'host=/tmp/cspark-frontend port=55432 dbname=postgres' -c 'SELECT user_id, 
 
 业务 SQL 通过 PG frontend 提交到常驻 master；用 SQL `EXPLAIN` 取得 master 规划结果。已编译的 NativeQuery 也可通过 `cluster-submit MASTER --native-query FILE --principal ROLE` 提交。参数内容必须是原生查询，旧 `--bound-plan` 参数和历史 BoundPlan 均不再受支持。
 
-已移除本地 `sql`、`explain`、`insert`、`run-aggregate`、`run-join`、`aggregate`、`self-test`、`cluster`/`cluster-join` 和直接指定 Worker 的表查询命令。Worker 使用 `join-worker MASTER BIND ROOT` 注册；客户端不能直派任务。表目录与提交状态的管理命令不代表 SQL 执行入口。
+已移除本地 `sql`、`explain`、`insert`、`run-aggregate`、`run-join`、`aggregate`、`self-test`、`cluster`/`cluster-join` 和直接指定 Worker 的表查询命令。Worker 使用 `worker MASTER BIND ROOT` 注册；客户端不能直派任务。表目录与提交状态的管理命令不代表 SQL 执行入口。
 
 ### 原生路径的选择与诊断
 
@@ -71,4 +71,4 @@ SELECT user_id, total FROM totals ORDER BY total DESC LIMIT 10;
 
 PG 绑定、常量折叠和 DuckDB 局部计算有显式兼容差异，见[差异清单](../reference/type-semantics-differences.md)。不支持的能力明确拒绝，不回落到旧 parser、PG 本地业务执行或逐查询私有 PG。
 
-优化参数在 `coordinator-serve` 配置，作用于之后新编译的查询。原生规则使用 `--native-optimizer-rule NAME=on|off`，初始广播使用独立的 `--auto-broadcast`；规则、默认值和 AQE 边界统一见[优化开关使用手册](deployment/cluster.md#优化开关使用手册)。
+优化参数在 `master` 配置，作用于之后新编译的查询。原生规则使用 `--native-optimizer-rule NAME=on|off`，初始广播使用独立的 `--auto-broadcast`；规则、默认值和 AQE 边界统一见[优化开关使用手册](deployment/cluster.md#优化开关使用手册)。
