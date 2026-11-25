@@ -298,25 +298,23 @@ private:
                 "Catalyst ingress Aggregate grouping key requires INTEGER or BIGINT");
             groups.push_back(attribute);outputs.push_back(attribute);
         }
-        const bool two_distinct = block.groups.size() <= 1 && block.grouping_sets.empty() && block.aggregates.size() == 2 &&
-            std::all_of(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
-                return call.distinct && call.function == "count" && !call.filter && call.arguments.size() == 1;
-            });
-        const bool mixed_two_distinct = block.groups.size() <= 1 && block.grouping_sets.empty() && block.aggregates.size() == 3 &&
-            std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
-                return call.distinct && call.function == "count" && !call.filter && call.arguments.size() == 1;
-            }) == 2 && std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
-                return !call.distinct && !call.filter && ((call.function == "count_star" && call.arguments.empty()) ||
-                    (call.function == "count" && call.arguments.size() == 1));
-            }) == 1;
-        if (mixed_two_distinct) {
+        const auto distincts = std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
+            return call.distinct && call.function == "count" && !call.filter && call.arguments.size() == 1;
+        });
+        const auto regulars = std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
+            return !call.distinct && !call.filter && ((call.function == "count_star" && call.arguments.empty()) ||
+                (call.function == "count" && call.arguments.size() == 1));
+        });
+        const bool multi_distinct = block.groups.size() <= 1 && block.grouping_sets.empty() && distincts >= 2 &&
+            size_t(distincts + regulars) == block.aggregates.size();
+        if (multi_distinct) {
             std::vector<c::Expression::Ptr> arguments;
-            for (const auto &call : block.aggregates) if (call.distinct) arguments.push_back(scalar(call.arguments[0],input));
-            require(!arguments[0]->semantic_equals(*arguments[1]), "two DISTINCT counts require different actual columns");
-        }
-        if (two_distinct) {
-            const auto first = scalar(block.aggregates[0].arguments[0],input), second = scalar(block.aggregates[1].arguments[0],input);
-            require(!first->semantic_equals(*second), "two DISTINCT counts require different actual columns");
+            for (const auto &call : block.aggregates) if (call.distinct) {
+                const auto argument = scalar(call.arguments[0],input);
+                for (const auto &previous : arguments)
+                    require(!previous->semantic_equals(*argument), "multiple DISTINCT counts require different actual columns");
+                arguments.push_back(argument);
+            }
         }
         // PG has already admitted the function OID/namespace. The wire carries
         // canonical builtin instructions, not an independently verifiable OID.
@@ -324,7 +322,7 @@ private:
         for (const auto &call:block.aggregates) {
             require(!call.filter, "Catalyst ingress aggregate FILTER is not yet supported");
             if (call.distinct) require(call.function == "count" && block.groups.size() <= 1 && block.grouping_sets.empty() &&
-                (two_distinct || mixed_two_distinct || std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &value){return value.distinct;}) == 1),
+                (multi_distinct || std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &value){return value.distinct;}) == 1),
                 "native DISTINCT requires one DISTINCT COUNT with ordinary COUNTs and at most one grouping key");
             execution::PlanningBorrow<const c::NativeAggregateFunction> function;
             if (call.function=="count") {
@@ -332,7 +330,7 @@ private:
                     call.arguments[0]->children.empty(),"Catalyst ingress COUNT requires one actual attribute argument");
                 auto argument=access.cast<const c::AttributeReference>(scalar(call.arguments[0],input));
                 require(bool(argument),"Catalyst ingress COUNT requires an actual attribute argument");
-                if (call.distinct || mixed_two_distinct) require(!argument->data_type().HasAlias() && !argument->type_annotations() &&
+                if (call.distinct || multi_distinct) require(!argument->data_type().HasAlias() && !argument->type_annotations() &&
                     (argument->data_type() == d::LogicalType::INTEGER || argument->data_type() == d::LogicalType::BIGINT),
                     "native COUNT DISTINCT requires an unannotated INTEGER/BIGINT column");
                 function=bind_native_count(connection_,argument);

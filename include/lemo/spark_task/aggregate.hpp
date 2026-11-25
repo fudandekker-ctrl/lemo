@@ -14,8 +14,8 @@ enum class NativeAggregateDistinctInput { NoDistinct, PreparedByPlanner };
 // This does not select an implementation or relax distribution requirements.
 execution::aggregate::HashAggregateSupport qualify_native_hash_aggregate(
     duckdb::Connection &,const execution::aggregate::AggregateExecRequest &);
-// Certify the singleton gid=0 First in the exact mixed two-DISTINCT physical tree.
-bool native_mixed_two_count_distinct_phase(duckdb::Connection &,
+// Certify the singleton gid=0 First in the exact mixed multi-DISTINCT physical tree.
+bool native_mixed_multi_count_distinct_phase(duckdb::Connection &,
     const execution::aggregate::AggregateExecRequest &);
 // Compile one already-planned batch phase, never plan distribution or execute.
 // DISTINCT markers require explicit upstream deduplication; this is not a

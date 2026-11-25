@@ -163,9 +163,9 @@ public:
         if (request.is_streaming) throw e::UnsupportedQueryExecutionPath("native read aggregation requires batch phases");
         const bool keys_only = request.aggregate_expressions.empty();
         if (keys_only) {
-            if (request.grouping_expressions.empty() || request.grouping_expressions.size() > 4 ||
+            if (request.grouping_expressions.empty() ||
                 request.result_expressions.size() != request.grouping_expressions.size() || !request.aggregate_attributes.empty())
-                throw e::UnsupportedQueryExecutionPath("native DISTINCT key phase requires one to four key outputs");
+                throw e::UnsupportedQueryExecutionPath("native DISTINCT key phase requires a nonempty qualified key tuple");
             for (size_t i = 0; i < request.grouping_expressions.size(); ++i) {
                 const auto key = access.cast<const c::AttributeReference>(request.grouping_expressions[i]);
                 if (!key || !request.result_expressions[i]->to_attribute()->fast_equals(*key) || key->type_annotations() ||
@@ -182,7 +182,7 @@ public:
                 return call && call->mode() == c::AggregateMode::PartialMerge && !call->is_distinct();
             });
         const auto mode = keys_only ? c::AggregateMode::Partial : request.aggregate_expressions.front()->mode();
-        const bool mixed_two_distinct = native_mixed_two_count_distinct_phase(*connection,request);
+        const bool mixed_two_distinct = native_mixed_multi_count_distinct_phase(*connection,request);
         for (const auto &call:request.aggregate_expressions) {
             const auto function=call?access.cast<const c::NativeAggregateFunction>(call->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>();
             if (!call || (!mixed && call->mode()!=mode) || !function || (function->order_dependent() && !mixed_two_distinct) ||

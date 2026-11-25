@@ -386,10 +386,10 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
     std::unordered_set<const c::LogicalPlan *> two_distinct_keys, mixed_distinct_outers;
     plan->foreach_up([&](const LP &node) {
         const auto outer = c::CurrentAccess::get().cast<const c::Aggregate>(node);
-        if (outer && native_mixed_two_count_distinct_rewrite(connection,*outer)) {
+        if (outer && native_mixed_multi_count_distinct_rewrite(connection,*outer)) {
             mixed_distinct_outers.insert(&*outer);
         }
-        if (outer && native_two_count_distinct_rewrite(*outer)) {
+        if (outer && native_multi_count_distinct_rewrite(*outer)) {
             const auto inner = c::CurrentAccess::get().cast<const c::Aggregate>(outer->child());
             two_distinct_keys.insert(&*inner);
         }
@@ -524,7 +524,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                     ++calls; if (call->is_distinct()) ++distinct_calls;
                 }
             });
-            if (distinct_calls) require(native_two_count_distinct_input(*aggregate) || native_mixed_two_count_distinct_input(*aggregate) ||
+            if (distinct_calls) require(native_multi_count_distinct_input(*aggregate) || native_mixed_multi_count_distinct_input(*aggregate) ||
                 (aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && calls >= 1 &&
                  aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + calls),
                 "native DISTINCT requires one DISTINCT COUNT with ordinary COUNTs and at most one grouping key");
