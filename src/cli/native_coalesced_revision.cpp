@@ -12,8 +12,8 @@ void require(bool value, const char *message) { if (!value) throw std::logic_err
 class CoalescedRevisionDriver final : public NativeAdaptiveRevisionDriver {
 public:
     CoalescedRevisionDriver(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
-            std::shared_ptr<const ExecutionPlanSnapshot> base)
-        : original_(access.export_root(controller->input_plan())), initial_(base), admitted_(std::move(base)) {}
+            std::shared_ptr<const ExecutionPlanSnapshot> base,bool allow_coalescing=true)
+        : original_(access.export_root(controller->input_plan())), initial_(base), admitted_(std::move(base)), allow_coalescing_(allow_coalescing) {}
     bool needs_result_admission() const override { return true; }
     void set_replanning_enabled(bool value) override { enabled_ = value; }
     void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
@@ -46,15 +46,27 @@ public:
             if (auto s = access.cast<const a::ShuffleQueryStageExec>(node)) stages.push_back(s);
         });
         auto fallback = original->transform_down([&](const e::SparkPlan::Ptr &node) -> e::SparkPlan::Ptr {
-            if (!access.cast<const e::exchange::ShuffleExchangeLike>(node)) return node;
-            auto found = std::find_if(stages.begin(),stages.end(),[&](const auto &s) { return s->plan() == node; });
+            auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(node);
+            if (!exchange) return node;
+            const auto expected = controller->registry()->binding_for(exchange);
+            auto found = std::find_if(stages.begin(),stages.end(),[&](const auto &s) {
+                // Source may have rebuilt the outer Exchange around an inner
+                // Stage. Only the registry's exact original domain connects
+                // those issued identities; equality cannot choose a producer.
+                return controller->registry()->binding_for(s->shuffle()).exchange == expected.exchange;
+            });
             require(found != stages.end() && (*found)->is_materialized(),"conservative Result lost its exact source Shuffle Stage");
-            (void)controller->registry()->binding_for(access.cast<const e::exchange::ShuffleExchangeLike>(node));
+            auto lineage = access.cast<const NativeShuffledPlanningRDD>((*found)->read_source());
+            require(bool(lineage),"conservative Result lacks its original lowered reader");
+            validate_native_aqe_shuffle_reader(expected.exchange,lineage,expected.shuffle_id,
+                int32_t(lineage->parent()->get_num_partitions()),int32_t(expected.buckets));
+            require(native_adaptive_task_plan(access,(*found)->plan())->fast_equals(*native_adaptive_task_plan(access,node)),
+                "conservative Result Stage changed its original lowered computation");
             return *found;
         });
         fallback_ = access.export_root(fallback);
         auto reject = [&]() -> std::unique_ptr<SourceAdaptiveRevision> { installed_ = false; receipt_ = false; return {}; };
-        if (!enabled_ || !native_adaptive_task_plan(access,before)->fast_equals(*original) ||
+        if (!allow_coalescing_ || !enabled_ || !native_adaptive_task_plan(access,before)->fast_equals(*original) ||
                 !native_adaptive_task_plan(access,provisional)->fast_equals(*original)) return reject();
         std::vector<e::PlanningBorrow<const a::AQEShuffleReadExec>> reads;
         provisional->foreach([&](const auto &node) {
@@ -83,7 +95,7 @@ public:
         if (boundaries.size() < 2 || boundaries.back() != binding.buckets) return reject();
         auto lineage = access.cast<const NativeShuffledPlanningRDD>(source_stage->read_source());
         require(bool(lineage),"source coalescing lacks its actual original reader");
-        validate_native_aqe_shuffle_reader(exchange,lineage,binding.shuffle_id,
+        validate_native_aqe_shuffle_reader(binding.exchange,lineage,binding.shuffle_id,
             int32_t(lineage->parent()->get_num_partitions()),int32_t(binding.buckets));
         auto planned_read = access.cast<const NativeAQEShuffleReadPlanningRDD>(read->execute());
         require(planned_read && planned_read->read_core()->original() == lineage->typed_core() &&
@@ -117,6 +129,8 @@ public:
         require(!closed_ && !pending_ && !receipt_,"source Result precedes its native admission receipt");
         if (installed_) require(candidate_ && plan == access.borrow(candidate_),"source Result differs from its installed coalesced PP");
         else {
+            if (!allow_coalescing_) require(fallback_ && plan == access.borrow(fallback_),
+                "conservative source Result differs from its authenticated fallback");
             bool has_read = false;
             plan->foreach([&](const auto &node) { has_read |= bool(access.cast<const a::AQEShuffleReadExec>(node)); });
             require(!has_read && native_adaptive_task_plan(access,plan)->fast_equals(*access.borrow(original_)),
@@ -130,7 +144,7 @@ public:
         validate_result_plan(access,record->stage()->plan());
         result_submitted_ = true;
         sources_.clear(); // Native OutputTracker owns replacement materializations.
-        return true;
+        return allow_coalescing_; // Multi-Shuffle Result recovery is a separate capability.
     }
     void close(std::exception_ptr) override {
         closed_ = true; pending_.reset(); sources_.clear(); candidate_ = {}; fallback_ = {}; original_ = {};
@@ -141,12 +155,18 @@ private:
     std::shared_ptr<const ExecutionPlanSnapshot> admitted_, pending_;
     std::map<uint32_t,std::shared_ptr<const Materialization>> sources_;
     std::optional<bool> receipt_;
+    const bool allow_coalescing_;
     bool enabled_ = true, installed_ = false, closed_ = false, result_submitted_ = false;
 };
 }
 NativeAdaptiveRevisionDriverFactory make_native_coalesced_revision_driver_factory() {
     return [](auto &access, auto controller, auto base) -> std::unique_ptr<NativeAdaptiveRevisionDriver> {
         return std::make_unique<CoalescedRevisionDriver>(access,controller,std::move(base));
+    };
+}
+NativeAdaptiveRevisionDriverFactory make_native_conservative_revision_driver_factory() {
+    return [](auto &access, auto controller, auto base) -> std::unique_ptr<NativeAdaptiveRevisionDriver> {
+        return std::make_unique<CoalescedRevisionDriver>(access,controller,std::move(base),false);
     };
 }
 } // namespace lemo

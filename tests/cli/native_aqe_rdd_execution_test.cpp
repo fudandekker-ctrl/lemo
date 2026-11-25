@@ -840,11 +840,22 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
         }
     });
     check(reads==1,"chained fixture must exercise the actual final source read adapter");
+    auto gate=make_native_conservative_revision_driver_factory()(access,controller,definition);
+    check(gate->needs_result_admission() && !gate->prepare(access,controller,definition,definition->plan().result_stage,1),
+        "chained conservative gate must authenticate a fallback without proposing a revision");
+    rejects([&] { (void)gate->prepare(access,controller,definition,definition->plan().result_stage,1); });
+    auto receipt=gate->take_result_admission();
+    check(receipt && !*receipt && !gate->take_result_admission(),"conservative gate needs exactly one rejected receipt");
+    auto fallback=gate->result_fallback(access);gate->validate_result_plan(access,fallback);
+    rejects([&] { gate->validate_result_plan(access,controller->provisional_result_plan()); });
+    rejects([&] { gate->validate_result_plan(access,fallback->make_copy(fallback->children())); });
+    rejects([&] { gate->finish(access,controller,definition,definition,true); });
+    gate->close({});
     observer->close({});
 }
 
 struct CoalescedDriverFacts {
-    size_t jobs=0, proposals=0, installed=0, results=0, submitted=0;
+    size_t jobs=0, proposals=0, installed=0, results=0, submitted=0, rejected=0, closed=0;
     uint32_t result_stage=0;
     bool final=false;
     std::exception_ptr error;
@@ -855,8 +866,9 @@ struct CoalescedDriverFacts {
 class RecordedCoalescedRevision final : public NativeAdaptiveRevisionDriver {
 public:
     RecordedCoalescedRevision(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
-            std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<CoalescedDriverFacts> facts)
-        : next_(make_native_coalesced_revision_driver_factory()(access,controller,std::move(base))),
+            std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<CoalescedDriverFacts> facts,
+            NativeAdaptiveRevisionDriverFactory revision_factory=make_native_coalesced_revision_driver_factory())
+        : next_(revision_factory(access,controller,std::move(base))),
           controller_(access.export_root(controller)),facts_(std::move(facts)) {}
     bool needs_result_admission() const override { return next_->needs_result_admission(); }
     void set_replanning_enabled(bool enabled) override { next_->set_replanning_enabled(enabled); }
@@ -873,10 +885,12 @@ public:
     bool result_submitted(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
             e::adaptive::StageMaterializationSubmission::Ptr record) override {
         const bool supported=next_->result_submitted(access,controller,record);
-        if(supported) { ++facts_->submitted;facts_->result_identity=access.identity_key(record->stage()); }
+        ++facts_->submitted;facts_->result_identity=access.identity_key(record->stage());
         return supported;
     }
-    std::optional<bool> take_result_admission() override { return next_->take_result_admission(); }
+    std::optional<bool> take_result_admission() override {
+        auto receipt=next_->take_result_admission();if(receipt && !*receipt)++facts_->rejected;return receipt;
+    }
     e::SparkPlan::Ptr result_fallback(e::PlanningOwnerAccess &access) const override { return next_->result_fallback(access); }
     std::unique_ptr<SourceAdaptiveRevision> prepare(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
             std::shared_ptr<const ExecutionPlanSnapshot> base,uint32_t stage,uint32_t parallelism) override {
@@ -904,7 +918,7 @@ public:
         ++facts_->results; next_->validate_result_plan(access,plan);
     }
     void close(std::exception_ptr error) override {
-        facts_->final=e::CurrentAccess::get().borrow(controller_)->is_final_plan();facts_->error=error; next_->close(error);
+        ++facts_->closed;facts_->final=e::CurrentAccess::get().borrow(controller_)->is_final_plan();facts_->error=error; next_->close(error);
     }
 private:
     std::unique_ptr<NativeAdaptiveRevisionDriver> next_;
@@ -1059,6 +1073,84 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
         }
         action.reset();factory={};execution.reset();heap.collect();
         check(runtime_probe.expired(),"source coalescing retained native Runtime after action close");
+    }
+}
+
+void source_chained_result_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
+        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap) {
+    // Independent SQL coalescing/network AQE switches, the real Session API,
+    // and Spark's SQL adaptive-disabled branch all retain original Tasks.
+    for(int mode=0;mode<5;++mode) {
+        auto facts=std::make_shared<CoalescedDriverFacts>();
+        std::optional<NativeRDDExecution> execution;
+        std::shared_ptr<const ResultActionFactory> factory;
+        std::weak_ptr<NativePlanningRuntime> runtime_probe;
+        size_t result_tasks=0;
+        heap.invoke([&](e::PlanningOwnerAccess &access) {
+            auto thread=util::ThreadContext::bind_root();
+            auto runtime=NativePlanningRuntime::create_native_safe();runtime_probe=runtime;
+            auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+            auto services=Services::create(runtime,context);
+            auto connection=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
+            auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+            conf->set_conf_string("spark.sql.shuffle.partitions","4");
+            conf->set_conf_string("spark.sql.adaptive.enabled",mode==4?"false":"true");
+            conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",mode==1?"false":"true");
+            conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst","false");
+            conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
+            NativeReadSessionOptions options;
+            options.planner.join_selection.join_selection.num_shuffle_partitions=4;
+            options.preparations.requirements.num_shuffle_partitions=4;
+            options.preparations.requirements.default_num_shuffle_partitions=4;
+            auto session=NativeReadSession::create(access,connection,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
+                make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),
+                make_native_read_log_diagnostics(access),NativeReadCachePolicy::DisabledRegistration,options);
+            auto query=test::scan_query_fixture("orders",fixed);
+            test::query_outputs(query,{{"key",test::query_column(query,1,"key")},{"value",test::query_column(query,1,"value")}});
+            auto logical=build_catalyst_query(*connection.get(),query,make_native_fixed_read_builder(access,{{"orders",fixed}}));
+            const auto attrs=logical->output();
+            auto repartition=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{attrs[1]},logical,std::optional<int32_t>(4));
+            logical=make<c::Aggregate>(c::LogicalPlan::Expressions{attrs[0]},c::Aggregate::AggregateList{
+                attrs[0],make<c::Alias>(bind_native_count_star(*connection.get())->to_aggregate_expression(),"row_count")},repartition);
+            auto qe=session->execute_plan(logical);auto view=qe->to_rdd();
+            execution=lower_native_rdd_execution(view,{p::PlanId(370+mode),0},p::SessionId(380+mode),{},access.dispatcher());
+            check(execution->query.stages.size()==3,"chained Result must use its actual two Hash/three Stage lowering");
+            facts->result_stage=execution->query.result_stage;
+            for(const auto &stage:execution->query.stages)if(stage.id==facts->result_stage)result_tasks=stage.tasks.size();
+            auto job=std::make_shared<NativeJobCompilation>(*execution->query.native_job);
+            job->registered=[facts](const auto &) { ++facts->jobs; };execution->query.native_job=std::move(job);
+            auto request=PlanningRequestContext::capture(context,conf);
+            factory=session->make_source_chained_hash_result_action(*execution,qe,request);
+            if(mode<3) {
+                factory=make_native_adaptive_result_action_factory(access,*execution,view,qe,
+                    make_native_row_adaptive_plan_services(access,qe),{},
+                    [facts](auto &local,auto controller,auto base) -> std::unique_ptr<NativeAdaptiveRevisionDriver> {
+                        return std::make_unique<RecordedCoalescedRevision>(local,controller,std::move(base),facts,
+                            make_native_conservative_revision_driver_factory());
+                    },request);
+            }
+            auto foreign=*execution;foreign.result_plan={};
+            rejects([&] { (void)session->make_source_chained_hash_result_action(foreign,qe,request); });
+            auto other=session->execute_plan(logical);
+            rejects([&] { (void)session->make_source_chained_hash_result_action(*execution,other,request); });
+        });
+        NetworkOptions options;options.timeout_ms=60000;options.shuffle_batch_bytes=0;options.aqe_enabled=mode!=2;
+        test::RegisteredCoordinator coordinator(directory.path/("source-chain-result-"+std::to_string(mode)),workers,options);
+        auto definition=execution->query.bind_execution(coordinator.query_id());definition.result_action_factory={};
+        auto action=factory->create();auto result=action->execute(coordinator,std::move(definition),QueryResultDelivery::LocalFile);
+        const auto expected="SELECT key,count(*) FROM "+source+" GROUP BY key";
+        check(oracle.query("SELECT * FROM ((SELECT * FROM read_parquet("+sql_string(result.artifact.string())+") EXCEPT ALL "+expected+") UNION ALL ("+expected+
+            " EXCEPT ALL SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")))").rows==0,"chained conservative Result differs from oracle");
+        size_t selected=0;
+        for(const auto &attempt:coordinator.attempts())selected+=attempt.identity.stage_id==facts->result_stage && attempt.state=="selected";
+        check(facts->jobs==1 && selected==result_tasks && result_tasks>1,
+            "chained conservative Result must retain original consumer Tasks within one native Job");
+        if(mode<3)check(facts->proposals==0 && facts->installed==0 && facts->results==1 && facts->submitted==1 &&
+            facts->rejected==1 && facts->closed==1 && facts->generations.size()==2 && facts->final && !facts->error,
+            "chained source action must consume one rejected receipt, submit one Result and publish actual native completion");
+        rejects([&] { (void)action->execute(coordinator,{},QueryResultDelivery::LocalFile); });
+        action.reset();factory={};execution.reset();heap.collect();
+        check(runtime_probe.expired(),"chained Result action retained its Session Runtime after close");
     }
 }
 
@@ -1218,6 +1310,7 @@ void run(const Directory &directory) {
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     source_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
     source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
+    source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
     source_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
     // Separate real Stage -> handler -> Future -> publication executions.
     // Keep every original sealed-artifact Runtime-release assertion above.
