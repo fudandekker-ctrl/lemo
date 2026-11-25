@@ -2,6 +2,7 @@
 #include <algorithm>
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/adaptive/invalid_aqe_plan_exception.hpp"
+#include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include <set>
@@ -14,9 +15,10 @@ namespace {
 // Bind by actual lowering lineage and child position. A deep-cloned Exchange
 // inside an ancestor region is never resolved by canonical name or hash.
 e::SparkPlan::Ptr bind_source_lineage(e::PlanningOwnerAccess &access, e::PlanningRDD::Ptr source,
-        const NativeRDDExecution &lowered, std::vector<NativeShuffleQueryStageBinding> &bindings) {
+        const NativeRDDExecution &lowered, std::vector<NativeShuffleQueryStageBinding> &bindings,
+        NativeSourceShuffleStageRegistry::Ptr registry = {}) {
     if (auto sql = access.cast<const e::SQLPlanningRDD>(source))
-        return bind_source_lineage(access,sql->sql_rdd(),lowered,bindings);
+        return bind_source_lineage(access,sql->sql_rdd(),lowered,bindings,registry);
     auto native = access.cast<const NativeBatchPlanningRDD>(source);
     if (!native) throw std::invalid_argument("source AQE requires actual native planning lineage");
     auto region = native->region();
@@ -24,15 +26,17 @@ e::SparkPlan::Ptr bind_source_lineage(e::PlanningOwnerAccess &access, e::Plannin
         auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(region);
         if (!exchange || !reader->hash_binding())
             throw std::invalid_argument("source coalescing lineage requires its original Hash Exchange");
-        // This increment binds one terminal Shuffle; nested Shuffle execution
-        // needs its own complete source lowering and is deliberately rejected.
-        if (reader->parent()->region()->exists([&](const auto &node) {
-                return bool(access.cast<const e::exchange::ShuffleExchangeLike>(node)); }))
-            throw std::invalid_argument("nested source Shuffle lineage is not lowered");
-        if (!bindings.empty()) throw std::invalid_argument("source coalescing requires one lowered Hash read domain");
+        if (!exchange->child()->fast_equals(*reader->parent()->region()))
+            throw std::invalid_argument("source Hash child differs from its actual lowered parent");
+        auto child = bind_source_lineage(access,reader->parent(),lowered,bindings,registry);
         auto binding = lowered.result_plan.source_shuffle(access,reader,lowered.query);
         bindings.push_back(binding);
-        return region;
+        const bool nested = child->exists([&](const auto &node) {
+            return bool(access.cast<const e::exchange::ShuffleExchangeLike>(node));
+        });
+        // A producer with no upstream Shuffle needs no source child rewrite.
+        // Keep its original Exchange even if narrow RDD views cloned regions.
+        return registry && nested ? registry->with_source_child(exchange,child) : region;
     }
     const auto inputs = native->inputs();
     const auto children = region->children();
@@ -42,11 +46,14 @@ e::SparkPlan::Ptr bind_source_lineage(e::PlanningOwnerAccess &access, e::Plannin
     for (size_t i = 0; i < children.size(); ++i) {
         if (!children[i]->fast_equals(*inputs[i]->region()))
             throw std::invalid_argument("source lineage physical child differs from actual lowered input");
-        replacements.push_back(bind_source_lineage(access,inputs[i],lowered,bindings));
+        replacements.push_back(bind_source_lineage(access,inputs[i],lowered,bindings,registry));
     }
     // make_copy is intentional: with_new_children may retain equal cloned
     // children, which would discard the exact lowering-issued Exchange edge.
-    return children.empty() ? region : region->make_copy(std::move(replacements));
+    const bool contains_shuffle = region->exists([&](const auto &node) {
+        return bool(access.cast<const e::exchange::ShuffleExchangeLike>(node));
+    });
+    return !registry || !contains_shuffle || children.empty() ? region : region->make_copy(std::move(replacements));
 }
 }
 NativeAdaptiveSparkPlanExec::GCArgs NativeAdaptiveSparkPlanExec::prepare(e::PlanningOwnerAccess &access,
@@ -105,6 +112,22 @@ int32_t NativeAdaptiveSparkPlanExec::runtime_default_parallelism() const {
 }
 NativeAdaptiveSparkPlanExec::PhysicalRules NativeAdaptiveSparkPlanExec::preprocessing_rules() const {
     return services()->preprocessing_rules(context());
+}
+e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::exchange_with_child(
+        e::PlanningBorrow<const e::exchange::Exchange> plan,e::SparkPlan::Ptr child) const {
+    auto shuffle = e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeLike>(plan);
+    if (!shuffle) throw e::UnsupportedQueryExecutionPath("native source child substitution requires a lowered Hash Exchange");
+    return registry()->with_source_child(shuffle,child);
+}
+e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::optimize_query_stage(e::SparkPlan::Ptr plan,bool is_final_stage) const {
+    auto optimized = AdaptiveSparkPlanExec::optimize_query_stage(plan,is_final_stage);
+    // The original producer EP has fixed mapper Tasks. A source read rewrite
+    // below another Exchange requires its own native revision/admission;
+    // preserve the conservative producer while retaining normal final gating.
+    if (!is_final_stage && optimized->exists([](const auto &node) {
+            return bool(e::CurrentAccess::get().cast<const a::AQEShuffleReadExec>(node));
+        })) return plan;
+    return optimized;
 }
 void NativeAdaptiveSparkPlanExec::validate_reoptimized_plan(e::SparkPlan::Ptr candidate) const {
     auto access = e::CurrentAccess::get();
@@ -179,6 +202,13 @@ NativeAdaptiveSparkPlanExec::ActionProgress NativeAdaptiveSparkPlanExec::recover
     stages.erase(std::remove_if(stages.begin(), stages.end(), [&](const auto &stage) { return shuffle_stage_retired(stage); }), stages.end());
     if (stages.empty()) return {};
     if (!source_action_suspended()) throw std::logic_error("native Shuffle recovery requires an active suspended source action");
+    for (auto stage : stages) {
+        if (!executed_plan()->exists([&](const auto &node) {
+                const auto visible = e::CurrentAccess::get().cast<const a::ShuffleQueryStageExec>(node);
+                return visible && visible->outcome() == stage->outcome();
+            }))
+            throw e::UnsupportedQueryExecutionPath("native source recovery of a historical upstream Shuffle is not lowered");
+    }
     retire_shuffle_stages(stages);
     pending_result_.get<0>() = nullptr; pending_result_.get<1>() = nullptr;
     return resume_after_shuffle_invalidation();
@@ -215,7 +245,7 @@ NativeAdaptiveSparkPlanExec::NativePtr make_native_adaptive_spark_plan(e::Planni
     if (source) {
         if (source->region() != input) throw std::invalid_argument("source lineage belongs to another lowered Result plan");
         std::vector<NativeShuffleQueryStageBinding> issued;
-        auto assembled = bind_source_lineage(access,source,execution,issued);
+        (void)bind_source_lineage(access,source,execution,issued);
         if (!bindings.empty()) {
             if (bindings.size() != issued.size()) throw std::invalid_argument("source bindings differ from lowering lineage");
             for (size_t i = 0; i < issued.size(); ++i)
@@ -225,11 +255,15 @@ NativeAdaptiveSparkPlanExec::NativePtr make_native_adaptive_spark_plan(e::Planni
                         (bindings[i].reader && bindings[i].reader != issued[i].reader))
                     throw std::invalid_argument("source bindings are not the actual lowering-issued Exchange mapping");
         }
-        if (!issued.empty()) input = assembled;
         bindings = std::move(issued);
     }
     auto ids = controller.ids(access, *definition);
     auto registry = NativeSourceShuffleStageRegistry::create(access, std::move(definition), std::move(bindings));
+    if (source) {
+        std::vector<NativeShuffleQueryStageBinding> issued;
+        auto assembled = bind_source_lineage(access,source,execution,issued,registry);
+        if (!issued.empty()) input = assembled;
+    }
     return NativeAdaptiveSparkPlanExec::create(access, input, context, ids, registry, services);
 }
 } // namespace lemo

@@ -63,6 +63,7 @@ public:
     execution::SparkPlan::Ptr provisional_result_plan() const;
     execution::SparkPlan::Ptr conservative_result_plan() const;
     ActionProgress resolve_result_admission(bool installed, execution::SparkPlan::Ptr conservative = {}) const;
+    execution::SparkPlan::Ptr optimize_query_stage(execution::SparkPlan::Ptr, bool is_final_stage) const override;
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return input_plan()->as_code(); }
     JsonFields json_fields() const override { return {}; }
@@ -72,6 +73,7 @@ protected:
     bool defer_result_stage(execution::SparkPlan::Ptr, execution::SparkPlan::Ptr) const override;
     PhysicalRules preprocessing_rules() const override;
     void validate_reoptimized_plan(execution::SparkPlan::Ptr) const override;
+    execution::SparkPlan::Ptr exchange_with_child(execution::PlanningBorrow<const execution::exchange::Exchange>, execution::SparkPlan::Ptr) const override;
     execution::SparkPlan::Ptr apply_post_stage_creation_rules(execution::SparkPlan::Ptr, bool) const override;
     ShuffleStageRuntime shuffle_stage_runtime(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const override;
     BroadcastStageRuntime broadcast_stage_runtime(execution::PlanningBorrow<const execution::exchange::BroadcastExchangeLike>) const override;

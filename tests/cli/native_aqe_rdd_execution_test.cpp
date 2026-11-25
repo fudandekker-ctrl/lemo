@@ -743,6 +743,106 @@ void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
     }
 }
 
+// Actual three-Stage lowering and source queue, with metadata-only selected
+// outputs. No Worker payload or multi-Shuffle revision is executed here.
+void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRDDExecution &lowered,
+        e::QueryExecution::Ptr qe,int scenario) {
+    namespace aq=e::adaptive;
+    check(lowered.query.stages.size()==3,"chained Hash fixture needs two actual EP Shuffle cuts");
+    auto definition=lowered.query.bind_execution("source-chain-"+std::to_string(scenario)).plan;
+    auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
+    auto controller=make_native_adaptive_spark_plan(access,lowered,qe->to_rdd()->region(),
+        make<aq::AdaptiveExecutionContext>(qe->session(),qe),definition,*ids,{},
+        make_native_row_adaptive_plan_services(access,qe),qe->to_rdd());
+    controller->enable_result_admission();
+    c::PlanningFailure::Ptr closed;
+    try { throw std::runtime_error("chain Result fixture closed"); } catch(...) { closed=c::PlanningFailure::capture_current(access); }
+    auto outcome=aq::MaterializationOutcome::from_signal(access,aq::NativeMaterializationSignal::create(),closed);
+    auto producer=aq::MaterializationProducerGuard::create(access,outcome);
+    using Capture=std::tuple<aq::MaterializationOutcome::Ptr>;
+    auto handler=aq::ResultQueryStageExec::Handler::make(access,Capture{outcome},
+        +[](e::PlanningOwnerAccess &,const Capture &capture,e::SparkPlan::Ptr) { return aq::MaterializationFuture(std::get<0>(capture)); });
+    auto begun=controller->begin_final_plan_update(handler);
+    check(begun.submissions.size()==1,"source must submit only the innermost Hash before its parent is ready");
+    auto inner=access.cast<const aq::ShuffleQueryStageExec>(begun.submissions[0]->stage());
+    const auto inner_binding=controller->registry()->binding_for(inner->shuffle());
+    rejects([&] { (void)make_native_adaptive_spark_plan(access,lowered,qe->to_rdd()->region(),
+        make<aq::AdaptiveExecutionContext>(qe->session(),qe),definition,*ids,{inner_binding},
+        make_native_row_adaptive_plan_services(access,qe),qe->to_rdd()); });
+    const auto selected=[&](const NativeShuffleQueryStageBinding &binding,uint64_t generation) {
+        auto value=std::make_shared<Materialization>();value->generation=generation;
+        std::vector<ResultManifest> manifests;
+        for(const auto &stage:definition->plan().stages)if(stage.id==binding.producer_stage)for(const auto &task:stage.tasks) {
+            ResultManifest manifest{{definition->query(),stage.id,task.id,task.id==stage.tasks.front().id?uint32_t(generation-1):0},{}};
+            for(uint32_t bucket=0;bucket<binding.buckets;++bucket)
+                manifest.outputs.push_back({bucket,"/tmp/source-chain-metadata-"+std::to_string(stage.id)+"-"+std::to_string(task.id)+"-"+std::to_string(bucket),1,10,binding.output_port});
+            value->blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));manifests.push_back(std::move(manifest));
+        }
+        value->statistics=summarize_stage(definition->plan(),definition->query(),definition->sha256(),binding.producer_stage,manifests);
+        return std::shared_ptr<const Materialization>(std::move(value));
+    };
+    auto factory=make_native_source_shuffle_query_stage_observer(access,controller->registry(),
+        [](auto,auto) { return std::make_unique<RecoveryMetadataOwner>(); });
+    auto observer=factory(definition,{});
+    auto first=selected(inner_binding,1);observer->completed(inner_binding.producer_stage,first);
+    check(!inner->is_materialized(),"native completion may only enqueue the inner Stage publication");
+    if(scenario==0) {
+        observer->invalidated(first->statistics.selected.front(),"visible inner loss");
+        auto renewed=controller->recover_invalidated_shuffles();
+        check(renewed.submissions.size()==1,"visible inner loss must rebuild only its source Stage");
+        inner=access.cast<const aq::ShuffleQueryStageExec>(renewed.submissions[0]->stage());
+        observer->completed(inner_binding.producer_stage,first);
+        check(!inner->outcome()->ready(),"late inner generation must not settle the replacement Future");
+        first=selected(inner_binding,2);observer->completed(inner_binding.producer_stage,first);
+    }
+    auto advanced=controller->advance_final_plan_update();
+    check(inner->is_materialized() && advanced.submissions.size()==1,"source must publish inner before creating outer Hash");
+    auto outer=access.cast<const aq::ShuffleQueryStageExec>(advanced.submissions[0]->stage());
+    const auto outer_binding=controller->registry()->binding_for(outer->shuffle());
+    check(outer_binding.exchange_id!=inner_binding.exchange_id && outer_binding.producer_stage!=inner_binding.producer_stage &&
+        outer->shuffle()!=outer_binding.exchange && outer->plan()->exists([&](const auto &node) { return node==inner; }),
+        "outer source clone must map to its exact lowered Exchange and retain the actual inner Stage");
+    check(!outer->plan()->exists([&](const auto &node) { return bool(access.cast<const aq::AQEShuffleReadExec>(node)); }),
+        "producer read coalescing without native admission must preserve the original Task domain");
+    auto foreign=access.cast<const e::exchange::ShuffleExchangeLike>(outer->shuffle()->make_copy(outer->shuffle()->children()));
+    rejects([&] { (void)controller->registry()->runtime_for(foreign); });
+    if(scenario==1) {
+        observer->invalidated(first->statistics.selected.front(),"historical inner loss");
+        bool refused=false;
+        try { (void)controller->recover_invalidated_shuffles(); } catch(const e::UnsupportedQueryExecutionPath &) { refused=true; }
+        check(refused && controller->executed_plan()->exists([&](const auto &node) { return node==outer; }),
+            "historical upstream recovery must fail explicitly without replacing its downstream Stage");
+        observer->close(std::make_exception_ptr(std::runtime_error("historical source recovery unsupported")));return;
+    }
+    if(scenario==2) {
+        auto failure=std::make_exception_ptr(std::runtime_error("chain materialization failed"));observer->close(failure);
+        bool failed=false;
+        try { (void)controller->advance_final_plan_update(); }
+        catch(const std::runtime_error &error) { failed=std::string(error.what())=="chain materialization failed"; }
+        check(failed && !controller->is_final_plan(),"outer failure must settle the same source queue with its original error");return;
+    }
+    auto second=selected(outer_binding,1);observer->completed(outer_binding.producer_stage,second);
+    observer->invalidated(second->statistics.selected.front(),"visible outer loss");
+    auto renewed=controller->recover_invalidated_shuffles();
+    check(renewed.submissions.size()==1 && inner->is_materialized(),"outer loss must preserve its healthy published inner Stage");
+    outer=access.cast<const aq::ShuffleQueryStageExec>(renewed.submissions[0]->stage());
+    observer->completed(outer_binding.producer_stage,second);
+    check(!outer->outcome()->ready(),"late outer generation must not fill its replacement Future");
+    observer->completed(outer_binding.producer_stage,selected(outer_binding,2));
+    check(controller->advance_final_plan_update().submissions.empty() && controller->provisional_result_plan() &&
+        outer->is_materialized(),"both Hash publications must reach the unique deferred Result boundary");
+    size_t reads=0;
+    controller->provisional_result_plan()->foreach([&](const auto &node) {
+        if(auto read=access.cast<const aq::AQEShuffleReadExec>(node)) {
+            ++reads;
+            check(bool(access.cast<const NativeAQEShuffleReadPlanningRDD>(read->execute())),
+                "derived outer Exchange must authenticate its original native reader");
+        }
+    });
+    check(reads==1,"chained fixture must exercise the actual final source read adapter");
+    observer->close({});
+}
+
 struct CoalescedDriverFacts {
     size_t jobs=0, proposals=0, installed=0, results=0, submitted=0;
     uint32_t result_stage=0;
@@ -855,6 +955,14 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
                 source_recovery_boundaries(access,*execution,qe,false,replan_probe,1);
                 source_recovery_boundaries(access,*execution,qe,false,replan_probe,2);
                 source_recovery_boundaries(access,*execution,qe,false,replan_probe,3);
+                auto input=logical->children().at(0);
+                auto repartition=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{input->output()[1]},input,std::optional<int32_t>(4));
+                auto chained=make<c::Aggregate>(c::LogicalPlan::Expressions{input->output()[0]},c::Aggregate::AggregateList{
+                    input->output()[0],make<c::Alias>(bind_native_count_star(*connection.get())->to_aggregate_expression(),"row_count")},repartition);
+                auto chain_query=session->execute_plan(chained);auto chain_source=chain_query->to_rdd();
+                auto chain_lowered=lower_native_rdd_execution(chain_source,{p::PlanId(270),0},p::SessionId(280),{},access.dispatcher());
+                for(int scenario=0;scenario<3;++scenario)source_chained_hash_boundaries(access,chain_lowered,chain_query,scenario);
+                rejects([&] { (void)session->make_source_coalesced_result_action(chain_lowered,chain_query,PlanningRequestContext::capture(context,conf)); });
             }
             facts->result_stage=execution->query.result_stage;
             auto job=std::make_shared<NativeJobCompilation>(*execution->query.native_job);

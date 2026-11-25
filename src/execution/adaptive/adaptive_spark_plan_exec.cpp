@@ -16,6 +16,7 @@
  */
 
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
+#include <functional>
 #include "lemo/execution/adaptive/aqe_shuffle_read_rule.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/adaptive/logical_query_stage.hpp"
@@ -344,7 +345,7 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_non_resul
                 std::vector<PlanningBorrow<const QueryStageExec>>{stage}};
         }
         auto result = create_non_result_query_stages(exchange_plan->child());
-        const auto new_plan = exchange_plan->with_new_children({result.new_plan});
+        const auto new_plan = exchange_with_child(exchange_plan,result.new_plan);
         if (result.all_child_stages_materialized) {
             auto stage = access.cast<const ExchangeQueryStageExec>(new_query_stage(new_plan));
             if (context()->session()->sql_conf()->exchange_reuse_enabled()) {
@@ -398,6 +399,9 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_non_resul
     }
     return {plan->with_new_children(std::move(children)), ready, std::move(stages)};
 }
+SparkPlan::Ptr AdaptiveSparkPlanExec::exchange_with_child(PlanningBorrow<const exchange::Exchange> plan, SparkPlan::Ptr child) const {
+    return plan->with_new_children({child});
+}
 PlanningBorrow<const QueryStageExec> AdaptiveSparkPlanExec::new_query_stage(SparkPlan::Ptr plan) const {
     auto access = c::CurrentAccess::get();
     if (access.cast<const columnar::InMemoryTableScanLike>(plan)) {
@@ -412,7 +416,7 @@ PlanningBorrow<const QueryStageExec> AdaptiveSparkPlanExec::new_query_stage(Spar
     }
     auto exchange_plan = access.cast<const exchange::Exchange>(plan);
     if (!exchange_plan) throw std::logic_error("AQE newQueryStage requires Exchange or InMemoryTableScanLike");
-    auto optimized = exchange_plan->with_new_children({optimize_query_stage(exchange_plan->child(), false)});
+    auto optimized = exchange_with_child(exchange_plan,optimize_query_stage(exchange_plan->child(), false));
     auto new_plan = apply_post_stage_creation_rules(optimized, plan->supports_columnar());
     PlanningBorrow<const QueryStageExec> stage;
     if (access.cast<const exchange::ShuffleExchangeLike>(exchange_plan)) {
@@ -704,17 +708,24 @@ void AdaptiveSparkPlanExec::retire_shuffle_stages(
     auto restored_reuses = restored_reuse_plans_;
     // QueryStage is a leaf. Do not invalidate a healthy downstream output
     // merely because its historical plan mentions an old upstream Stage.
-    const auto restored = executed_plan()->transform_down([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
+    const std::function<SparkPlan::Ptr(SparkPlan::Ptr)> restore = [&](SparkPlan::Ptr node) -> SparkPlan::Ptr {
         auto stage = access.cast<const ShuffleQueryStageExec>(node);
         if (stage && matches(stage)) {
             if (auto reused = access.cast<const exchange::ReusedExchangeExec>(stage->plan())) {
                 auto stored = access.member(reused);
                 if (std::find(restored_reuses.begin(), restored_reuses.end(), stored) == restored_reuses.end()) restored_reuses.push_back(stored);
             }
-            return stage->plan();
+            node = stage->plan();
         }
-        return {};
-    });
+        SparkPlan::Children children;
+        for (auto child : node->children()) children.push_back(restore(child));
+        // Preserve the same source child-replacement semantics while allowing
+        // native lineage to record the exact reconstructed Exchange object.
+        if (auto exchange = access.cast<const exchange::Exchange>(node))
+            return exchange_with_child(exchange,children.at(0));
+        return node->with_new_children(std::move(children));
+    };
+    const auto restored = restore(executed_plan());
     auto logical = input_plan()->logical_link();
     if (!logical) throw std::logic_error("native Shuffle recovery lost its original logical link");
     auto replacements = fields_.get<6>();
