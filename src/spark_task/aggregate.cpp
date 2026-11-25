@@ -70,7 +70,7 @@ d::unique_ptr<d::Expression> rebase(d::unique_ptr<d::Expression> expression,cons
     return expression;
 }
 }
-bool native_mixed_two_count_distinct_phase(d::Connection &connection,
+bool native_mixed_multi_count_distinct_phase(d::Connection &connection,
         const execution::aggregate::AggregateExecRequest &request) {
     auto access = c::CurrentAccess::get();
     using Hash = execution::aggregate::HashAggregateExec;
@@ -83,7 +83,7 @@ bool native_mixed_two_count_distinct_phase(d::Connection &connection,
     const auto mode = request.aggregate_expressions[0]->mode();
     if (mode == c::AggregateMode::Final) {
         const auto partial = access.cast<const Hash>(unwrap(request.child));
-        if (!partial || !native_mixed_two_count_distinct_phase(connection,
+        if (!partial || !native_mixed_multi_count_distinct_phase(connection,
                 {partial->required_child_distribution_expressions(),partial->is_streaming(),partial->num_shuffle_partitions(),
                  partial->grouping_expressions(),partial->aggregate_expressions(),partial->aggregate_attributes(),
                  partial->initial_input_buffer_offset(),partial->result_expressions(),partial->child()})) return false;
@@ -96,33 +96,37 @@ bool native_mixed_two_count_distinct_phase(d::Connection &connection,
                     !request.aggregate_expressions[i]->aggregate_function()->fast_equals(*partial->aggregate_expressions()[i]->aggregate_function())) return false;
         return true;
     }
+    const auto distincts = std::count_if(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),[](const auto &call) {
+        return call && native_count_role(*call->aggregate_function()) == NativeCountRole::Arguments;
+    });
+    const size_t key_width = groups + size_t(distincts) + 1;
     if (mode != c::AggregateMode::Partial ||
-            !native_mixed_two_count_distinct_filters(connection,request.aggregate_expressions,request.child->output(),groups)) return false;
-    if (request.child->output().size() < groups + 4 ||
+            !native_mixed_multi_count_distinct_filters(connection,request.aggregate_expressions,request.child->output(),groups)) return false;
+    if (request.child->output().size() <= key_width ||
             (groups && !request.grouping_expressions[0]->fast_equals(*request.child->output()[0]))) return false;
     if (const auto later = access.cast<const execution::PlanLater>(request.child)) {
         const auto inner = access.cast<const c::Aggregate>(later->plan());
-        return inner && native_mixed_two_count_distinct_inner(*inner);
+        return inner && inner->grouping_expressions().size() == key_width && native_mixed_multi_count_distinct_inner(*inner);
     }
     const auto global = access.cast<const Hash>(request.child);
     const auto local = global ? access.cast<const Hash>(unwrap(global->child())) : execution::PlanningBorrow<const Hash>{};
     const auto expand = local ? access.cast<const execution::ExpandExec>(local->child()) : execution::PlanningBorrow<const execution::ExpandExec>{};
-    const auto keys = expand ? native_mixed_two_count_distinct_keys(expand->projections(),expand->output(),expand->child()->output()) : std::optional<size_t>{};
-    if (!keys || *keys != groups + 3) return false;
+    const auto keys = expand ? native_mixed_multi_count_distinct_keys(expand->projections(),expand->output(),expand->child()->output()) : std::optional<size_t>{};
+    if (!keys || *keys != key_width) return false;
     for (const auto &phase : {local,global}) {
-        if (phase->grouping_expressions().size() != groups + 3 || phase->aggregate_expressions().empty() ||
-                phase->output().size() != groups + 3 + phase->aggregate_expressions().size()) return false;
-        for (size_t i = 0; i < groups + 3; ++i)
+        if (phase->grouping_expressions().size() != key_width || phase->aggregate_expressions().empty() ||
+                phase->output().size() != key_width + phase->aggregate_expressions().size()) return false;
+        for (size_t i = 0; i < key_width; ++i)
             if (!phase->grouping_expressions()[i]->fast_equals(*expand->output()[i]) ||
                     !phase->output()[i]->fast_equals(*expand->output()[i])) return false;
         for (const auto &call : phase->aggregate_expressions())
             if (!call || call->mode() != (phase == local ? c::AggregateMode::Partial : c::AggregateMode::Final) ||
-                    !native_mixed_two_count_distinct_regular(*call,expand->projections(),expand->output(),expand->child()->output())) return false;
+                    !native_mixed_multi_count_distinct_regular(*call,expand->projections(),expand->output(),expand->child()->output())) return false;
     }
     if (local->aggregate_expressions().size() != global->aggregate_expressions().size()) return false;
     for (size_t i = 0; i < local->aggregate_expressions().size(); ++i)
         if (!local->aggregate_expressions()[i]->aggregate_function()->fast_equals(*global->aggregate_expressions()[i]->aggregate_function())) return false;
-    return global->required_child_distribution_expressions() && global->required_child_distribution_expressions()->size() == groups + 3;
+    return global->required_child_distribution_expressions() && global->required_child_distribution_expressions()->size() == key_width;
 }
 execution::aggregate::HashAggregateSupport qualify_native_hash_aggregate(d::Connection &connection,
     const execution::aggregate::AggregateExecRequest &request) {
