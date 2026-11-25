@@ -24,6 +24,9 @@ public:
     std::optional<bool> qualify_up_cast(const duckdb::LogicalType &source, const duckdb::LogicalType &target) const;
     // Column-domain proof, distinct from failure to represent one constant.
     bool is_lossless_floating_widening(const execution::PlanningBorrow<const catalyst::Cast> &) const;
+    // Native FLOAT order endpoints after a proved FLOAT -> DOUBLE round trip.
+    int floating_comparison_endpoint(const execution::PlanningBorrow<const catalyst::Cast> &,
+        const execution::PlanningBorrow<const catalyst::Literal> &) const;
     // Non-exact finite literal: narrowed value and compare(original, roundtrip).
     std::optional<std::pair<duckdb::Value, int>> rounded_floating_literal(
         const execution::PlanningBorrow<const catalyst::Cast> &,

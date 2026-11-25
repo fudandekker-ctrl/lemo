@@ -111,6 +111,22 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
             else if (rounding < 0) request = reversed ? PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThan>::make(access,left,right)) : PlanningBorrow<const BinaryComparison>(NodeFactory<LessThan>::make(access,left,right));
             else request = reversed ? PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThanOrEqual>::make(access,left,right)) : PlanningBorrow<const BinaryComparison>(NodeFactory<LessThanOrEqual>::make(access,left,right));
         }
+        bool negate_endpoint = false;
+        if (!rounding && source->data_type() == duckdb::LogicalType::FLOAT && conversion->data_type() == duckdb::LogicalType::DOUBLE) {
+            const auto classify = FieldRead<EndpointStored>::read(access, fields_.get<6>());
+            const int endpoint = classify ? classify(conversion, literal) : 0;
+            if (endpoint < -1 || endpoint > 1) throw std::logic_error("invalid floating endpoint proof");
+            const bool greater = reversed ? (lt || le) : (gt || ge);
+            const bool less = reversed ? (gt || ge) : (lt || le);
+            const bool strict_greater = reversed ? lt : gt;
+            const bool strict_less = reversed ? gt : lt;
+            if ((endpoint == 1 && strict_greater) || (endpoint == -1 && strict_less)) return null_preserving(source, false);
+            if ((endpoint == 1 && less && !strict_less) || (endpoint == -1 && greater && !strict_greater)) return null_preserving(source, true);
+            if (endpoint && (greater || less)) {
+                negate_endpoint = (endpoint == 1 && strict_less) || (endpoint == -1 && strict_greater);
+                request = NodeFactory<EqualTo>::make(access, request->left(), request->right());
+            }
+        }
         const auto bind = binder();
         if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native comparison binding");
         const auto result = bind(request);
@@ -118,7 +134,7 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
                 result->left() != request->left() || result->right() != request->right() ||
                 !result->resolved() || !result->deterministic() || result->throwable())
             throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native binding");
-        return result;
+        return negate_endpoint ? Expr(NodeFactory<Not>::make(access, result)) : Expr(result);
     }
     if (!width || target_width <= width || !conversion->data_type().EqualsIncludingCollation(literal->data_type()) ||
             !conversion->native_binding()->safe_numeric_widening) return expression;
