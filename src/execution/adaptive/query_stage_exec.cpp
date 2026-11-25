@@ -95,13 +95,13 @@ void require_shuffle(bool valid, const char *message) {
 }
 }
 ShuffleQueryStageExec::Prepared ShuffleQueryStageExec::prepare(PlanningOwnerAccess &access, int32_t id,
-        Ptr plan, Ptr canonicalized, NativeShuffleRuntime runtime, MaterializationOutcome::Ptr outcome, MaterializationPublication::Ptr publication) {
+        Ptr plan, Ptr canonicalized, NativeShuffleRuntime runtime, MaterializationOutcome::Ptr outcome, MaterializationPublication::Ptr publication, PlanningRDD::Ptr read_source) {
     auto shuffle = access.member(actual_shuffle(plan));
     if (!runtime.get() || !outcome || !runtime.get()->signal().same_source(outcome->signal()))
         throw std::invalid_argument("ShuffleQueryStage requires its runtime source outcome");
     auto native_runtime = catalyst::qualify_native(std::move(runtime));
     return {{prepare_exchange(access, id, plan, canonicalized, "ShuffleQueryStageExec", outcome, publication),
-        {shuffle, std::move(native_runtime)}}};
+        {shuffle, std::move(native_runtime), access.member(read_source)}}};
 }
 ShuffleQueryStageExec::ShuffleQueryStageExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : ExchangeQueryStageExec(access, std::move(args.base)), fields_(std::move(args.fields)) {}
@@ -127,12 +127,12 @@ ShuffleQueryStageExec::MapStatsPtr ShuffleQueryStageExec::map_stats() const {
 PlanningBorrow<const ExchangeQueryStageExec> ShuffleQueryStageExec::new_reuse_instance(int32_t id, Attributes output) const {
     auto access = catalyst::CurrentAccess::get();
     auto reused = catalyst::NodeFactory<exchange::ReusedExchangeExec>::make(access, std::move(output), shuffle());
-    return catalyst::NodeFactory<ShuffleQueryStageExec>::make(access, id, reused, canonicalized_plan(), native_runtime(), outcome(), publication());
+    return catalyst::NodeFactory<ShuffleQueryStageExec>::make(access, id, reused, canonicalized_plan(), native_runtime(), outcome(), publication(), read_source());
 }
 SparkPlan::Ptr ShuffleQueryStageExec::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("ShuffleQueryStage remains a physical leaf");
     auto access = catalyst::CurrentAccess::get();
-    return catalyst::NodeFactory<ShuffleQueryStageExec>::make(access, id(), plan(), canonicalized_plan(), native_runtime(), outcome());
+    return catalyst::NodeFactory<ShuffleQueryStageExec>::make(access, id(), plan(), canonicalized_plan(), native_runtime(), outcome(), MaterializationPublication::Ptr{}, read_source());
 }
 void ShuffleQueryStageCompletion::success(const ShuffleQueryStageExec &stage, NativeMaterializationMapStats stats) {
     require_shuffle(!stage.has_failed(), "failed ShuffleQueryStage cannot publish a late success");

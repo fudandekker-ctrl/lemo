@@ -1,5 +1,11 @@
 #include "lemo/cli/native_source_aqe_observer.hpp"
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
+#include "lemo/cli/native_aqe_shuffle_read.hpp"
+#include "lemo/cli/native_read_planning.hpp"
+#include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
+#include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
@@ -183,7 +189,7 @@ protected:
     e::SparkPlan::Ptr optimize_query_stage(e::SparkPlan::Ptr plan,bool) const override { return plan; }
     e::SparkPlan::Ptr apply_post_stage_creation_rules(e::SparkPlan::Ptr plan,bool) const override { return plan; }
     ShuffleStageRuntime shuffle_stage_runtime(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const override {
-        const auto issued = e::CurrentAccess::get().local(registry_)->runtime_for(exchange); return {issued.runtime,issued.outcome};
+        const auto issued = e::CurrentAccess::get().local(registry_)->runtime_for(exchange); return {issued.runtime,issued.outcome,issued.read_source};
     }
     BroadcastStageRuntime broadcast_stage_runtime(e::PlanningBorrow<const e::exchange::BroadcastExchangeLike>) const override { throw std::logic_error("fixture has no broadcast"); }
     Ptr copy_with_children(Children) const override { throw std::logic_error("fixture controller not copied"); }
@@ -424,6 +430,115 @@ void source_stage_observer_contract(const fs::path &root) {
 }
 // Exercise read-group coalescing and snapshot ownership for both computations
 // and both explicit/shared reads; retired serialized plans must be rejected.
+void source_partition_spec_contract() {
+    using namespace source_stage_fixture;
+    auto conf=test::initialize_planner_conf();
+    e::PlanningHeapHost host;
+    e::PlanningRoot<const NativeSourceShuffleStageRegistry> registry;
+    e::PlanningRoot<const Controller> controller;
+    e::PlanningRoot<const a::ShuffleQueryStageExec> stage;
+    e::PlanningRoot<const e::exchange::ShuffleExchangeLike> exchange;
+    std::shared_ptr<const ExecutionPlanSnapshot> definition;
+    NativeMaterializationObserverFactory factory;
+    std::shared_ptr<NativeAQEShuffleReadRDD> old_read,current_read;
+    auto calls=std::make_shared<Calls>();
+    uint32_t producer_id=0,port=0;std::vector<uint32_t> tasks;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        NativeShuffleQueryStageBinding binding;
+        auto thread=util::ThreadContext::bind_root();
+        auto runtime=NativePlanningRuntime::create_native_safe();
+        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto backend=make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::create_runtime(runtime,context));
+        auto logical=make<c::Range>(0,9,1,3,c::Range::get_output_attrs(),false);
+        auto range=make<e::RangeExec>(logical);range->set_logical_link(logical);
+        auto parent=access.cast<const NativeBatchPlanningRDD>(backend->range(range));
+        auto shuffle=make<e::exchange::ShuffleExchangeExec>(make<c::HashPartitioning>(c::Expression::Children{parent->region()->output()[0]},5),parent->region());
+        shuffle->set_logical_link(logical);
+        auto reader=access.cast<const NativeShuffledPlanningRDD>(backend->shuffle_exchange(shuffle,parent));
+        auto actual=access.cast<const e::exchange::ShuffleExchangeLike>(reader->region());
+        auto compiled=lower_native_rdd_execution(make<e::SQLPlanningRDD>(reader,*conf),{physical::PlanId(990),0},physical::SessionId(991),{},access.dispatcher());
+        definition=std::move(compiled.query).bind_execution("source-partition-spec").plan;
+        size_t found=0;
+        for(const auto &producer:definition->plan().stages)for(const auto &edge:producer.exchanges)if(edge.kind==ExchangeKind::Hash) {
+            ++found;producer_id=producer.id;port=edge.port;
+            for(const auto &task:producer.tasks)tasks.push_back(task.id);
+            binding={actual,reader->handle()->shuffle_id(),edge.id,producer.id,edge.port,edge.buckets,reader};
+        }
+        require(found==1 && tasks.size()==3,"fixture must retain actual three-map Hash Shuffle lowering");
+        registry=access.export_root(NativeSourceShuffleStageRegistry::create(access,definition,{binding}));
+        auto session=make<Session>();auto source_context=make<a::AdaptiveExecutionContext>(session,make<e::QueryExecution>(session,logical));
+        auto source=make<Controller>(actual,source_context,access.borrow(registry),make<a::QueryStageIdGenerator>());
+        auto records=source->start();require(records.size()==1,"actual source controller creates one Shuffle submission");
+        access.borrow(registry)->attach(records[0]);stage=access.export_root(access.cast<const a::ShuffleQueryStageExec>(records[0]->stage()));
+        controller=access.export_root(source);exchange=access.export_root(actual);
+        factory=make_native_source_shuffle_query_stage_observer(access,access.borrow(registry),[calls](auto,auto) { return std::make_unique<Decision>(calls); });
+    });
+    const auto selected=[&](uint64_t generation,uint32_t attempt) {
+        auto source=std::make_shared<Materialization>();source->generation=generation;std::vector<ResultManifest> manifests;
+        for(auto task:tasks) {
+            ResultManifest manifest{{definition->query(),producer_id,task,attempt},{}};
+            for(uint32_t bucket=0;bucket<5;++bucket) {
+                const bool empty=task==tasks.front() && bucket==2;
+                manifest.outputs.push_back({bucket,"/tmp/aqe-spec-"+std::to_string(task)+"-"+std::to_string(bucket),empty?0u:1u,empty?0u:10u,port});
+            }
+            source->blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));manifests.push_back(std::move(manifest));
+        }
+        source->statistics=summarize_stage(definition->plan(),definition->query(),definition->sha256(),producer_id,manifests);
+        std::reverse(source->blocks.producers.begin(),source->blocks.producers.end()); // Storage order is not mapper-slot order.
+        return std::shared_ptr<const Materialization>(std::move(source));
+    };
+    const e::PartitionSpecs specs{std::make_shared<const e::CoalescedPartitionSpec>(1,4),
+        std::make_shared<const e::PartialReducerPartitionSpec>(4,1,3,20),std::make_shared<const e::PartialMapperPartitionSpec>(2,0,2),
+        std::make_shared<const e::CoalescedMapperPartitionSpec>(0,2,5)};
+    auto observer=factory(definition,{});auto first=selected(1,0);
+    observer->completed(producer_id,first);
+    const auto read=[&](e::PlanningOwnerAccess &access,const e::PartitionSpecs &requested) {
+        auto thread=util::ThreadContext::bind_root();
+        try { access.borrow(controller)->consume(); } catch(const std::logic_error &error) {
+            require(std::string(error.what())=="fixture stops after source publication","fixture must stop only after source publication");
+        }
+        auto view=access.cast<const NativeAQEShuffleReadPlanningRDD>(access.borrow(stage)->runtime()->get_shuffle_rdd(access.borrow(exchange),requested,access.borrow(stage)->read_source()));
+        require(bool(view),"actual native runtime must return spec-aware planning RDD");
+        require(view->inputs().size()==1 && view->inputs()[0]->core()==view->read_core()->dependencies()->at(0)->rdd_node(),
+            "planning input must name the actual Shuffle dependency parent, without a fictitious read-RDD edge");
+        return view->read_core();
+    };
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        old_read=read(access,specs);const auto parts=old_read->partitions();
+        require(parts->size()==4 && !old_read->partitioner() && old_read->dependencies()->at(0)==old_read->original()->dependency(),
+            "four source spec kinds retain exact original Shuffle dependency, without a false partitioner");
+        auto a=old_read->selected_inputs(*parts->at(0));auto b=old_read->selected_inputs(*parts->at(1));
+        auto c=old_read->selected_inputs(*parts->at(2));auto d=old_read->selected_inputs(*parts->at(3));
+        require(a.size()==3 && a[0].producer==first->statistics.selected[0] && a[0].payloads.size()==2 &&
+            b.size()==2 && b[0].producer.task_id==tasks[1] && b[0].payloads.size()==1 && b[0].payloads[0].partition==4 &&
+            c.size()==1 && c[0].producer.task_id==tasks[2] && c[0].payloads.size()==2 && d.size()==2,
+            "specs select original mapper slots/reducer intervals and preserve certified empty coordinates compactly");
+        auto coalesced=read(access,{std::make_shared<const e::CoalescedPartitionSpec>(0,2),std::make_shared<const e::CoalescedPartitionSpec>(2,5)});
+        require(bool(coalesced->partitioner()) && coalesced->get_num_partitions()==2,"unique coalesced starts retain source partitioner");
+        auto repeated=read(access,{std::make_shared<const e::CoalescedPartitionSpec>(0,2),std::make_shared<const e::CoalescedPartitionSpec>(0,2)});
+        require(!repeated->partitioner(),"duplicate source starts retain partitions but no partitioner");
+        bool rejected=false;try { (void)read(access,{std::make_shared<const e::PartialMapperPartitionSpec>(3,0,2)}); } catch(const std::invalid_argument &) {rejected=true;}
+        require(rejected,"out-of-domain spec must not fall back to original reducer reads");
+        NativeAQEShuffleReadPartition foreign(0,specs[0],{0,3,1,4});
+        rejected=false;try { (void)old_read->selected_inputs(foreign); } catch(const std::invalid_argument &) {rejected=true;}
+        require(rejected,"numeric partition identity cannot substitute actual RDD partition object");
+    });
+    observer->invalidated(first->statistics.selected.front(),"selected source lost");
+    bool revoked=false;try { (void)old_read->selected_inputs(*old_read->partitions()->at(0)); } catch(const std::logic_error &) {revoked=true;}
+    require(revoked,"exported cached RDD cannot read revoked generation");
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto records=access.borrow(controller)->recover();require(records.size()==1,"controller explicitly rebuilds invalidated Shuffle");
+        access.borrow(registry)->attach(records[0]);stage=access.export_root(access.cast<const a::ShuffleQueryStageExec>(records[0]->stage()));
+    });
+    observer->completed(producer_id,selected(2,1));
+    host.invoke([&](e::PlanningOwnerAccess &access) {current_read=read(access,specs);});
+    require(current_read->generation()==2 && current_read->selected_inputs(*current_read->partitions()->at(0))[0].producer.attempt_id==1,
+        "fresh generation uses actual replacement selected Attempts");
+    observer->close({});observer.reset();factory={};stage={};controller={};registry={};exchange={};
+    host.collect();host.close();
+    revoked=false;try { (void)current_read->selected_inputs(*current_read->partitions()->at(0)); } catch(const std::logic_error &) {revoked=true;}
+    require(revoked,"native RDD survives heap close without planning lease but cannot reuse closed read permit");
+}
 void shuffle_read_contract(const fs::path &root) {
     for (bool row_local : {false,true}) for (bool shared : {false,true}) {
         auto plan = native_fixture({root/"read-left.parquet"},root/"read-right.parquet");
@@ -717,6 +832,7 @@ int main() {
         fs::create_directories(root);
         shuffle_read_contract(root);
         source_stage_observer_contract(root);
+        source_partition_spec_contract();
         // A 1536-map / 256-reducer boundary has 393216 dependency references.
         // Its legal Shuffle coverage must survive snapshot and wire admission.
         {

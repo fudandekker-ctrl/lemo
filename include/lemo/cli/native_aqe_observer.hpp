@@ -6,6 +6,7 @@
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 
 namespace lemo {
+class NativeShuffledPlanningRDD;
 // External controller owner, never a managed field or sealed RDD-core value.
 class NativeAQEControllerContext final : public AdaptiveControllerContext {
     struct Impl;
@@ -25,6 +26,9 @@ struct NativeShuffleQueryStageBinding {
     execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike> exchange;
     int32_t shuffle_id = 0;
     uint32_t exchange_id = 0, producer_stage = 0, output_port = 0, buckets = 0;
+    // Source-only exact lineage; legacy factories deliberately do not retain
+    // this compilation view. Null keeps the missing-reader guard explicit.
+    execution::PlanningBorrow<const NativeShuffledPlanningRDD> reader;
 };
 using NativeMaterializationObserverFactory = std::function<
     std::unique_ptr<AdaptiveMaterializationObserver>(std::shared_ptr<const ExecutionPlanSnapshot>,

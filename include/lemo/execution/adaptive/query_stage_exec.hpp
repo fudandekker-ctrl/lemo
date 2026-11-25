@@ -129,6 +129,13 @@ public:
     virtual PlanningRDD::Ptr get_shuffle_rdd(const ShufflePtr &, const PartitionSpecs &) {
         throw std::logic_error("AQE Shuffle read requires its actual native partition-spec RDD backend");
     }
+    // Lineage is an owner-local call argument supplied by the managed Stage,
+    // never a field of a qualified native runtime. Existing providers retain
+    // their two-argument behavior when no native lineage was supplied.
+    virtual PlanningRDD::Ptr get_shuffle_rdd(const ShufflePtr &shuffle, const PartitionSpecs &specs, PlanningRDD::Ptr source) {
+        if (source) throw std::logic_error("native Shuffle reader lineage provider unavailable");
+        return get_shuffle_rdd(shuffle,specs);
+    }
 };
 class NativeShuffleRuntime final {
 public:
@@ -145,16 +152,17 @@ private:
 class ShuffleQueryStageCompletion;
 class ShuffleQueryStageExec final : public ExchangeQueryStageExec {
     struct GCArgs { GCBase base; std::tuple<cppgc::Member<const exchange::ShuffleExchangeLike>,
-        catalyst::QualifiedNative<NativeShuffleRuntime>> fields; };
+        catalyst::QualifiedNative<NativeShuffleRuntime>, cppgc::Member<const PlanningRDD>> fields; };
     struct Prepared { GCArgs args; };
     friend struct catalyst::NodeFactory<ShuffleQueryStageExec>;
     static Prepared prepare(PlanningOwnerAccess &, int32_t, Ptr, Ptr, NativeShuffleRuntime,
-        MaterializationOutcome::Ptr, MaterializationPublication::Ptr = {});
+        MaterializationOutcome::Ptr, MaterializationPublication::Ptr = {}, PlanningRDD::Ptr = {});
 public:
     using MapStatsPtr = ShuffleExchangeRuntime::MapStatsPtr;
     ShuffleQueryStageExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
     ShuffleExchangeRuntime::ShufflePtr shuffle() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     const std::shared_ptr<ShuffleExchangeRuntime> &runtime() const { return fields_.get<1>().get().get(); }
+    PlanningRDD::Ptr read_source() const { return catalyst::CurrentAccess::get().local(fields_.get<2>()); }
     std::optional<int64_t> advisory_partition_size() const { return shuffle()->advisory_partition_size(); }
     MapStatsPtr map_stats() const;
     catalyst::Statistics get_runtime_statistics() const override;
@@ -169,7 +177,7 @@ private:
     friend class ShuffleQueryStageCompletion;
     const NativeShuffleRuntime &native_runtime() const { return fields_.get<1>().get(); }
     catalyst::PlanningFields<cppgc::Member<const exchange::ShuffleExchangeLike>,
-        catalyst::QualifiedNative<NativeShuffleRuntime>> fields_;
+        catalyst::QualifiedNative<NativeShuffleRuntime>, cppgc::Member<const PlanningRDD>> fields_;
 };
 class ShuffleQueryStageCompletion final {
 public:

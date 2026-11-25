@@ -39,7 +39,7 @@ NativeAdaptiveSparkPlanExec::ShuffleStageRuntime NativeAdaptiveSparkPlanExec::sh
     // Exact lowering identity is required. An optimizer-created Exchange needs
     // new native lowering proof, not a canonical-name alias to old EP output.
     auto runtime = registry()->runtime_for(exchange);
-    return {std::move(runtime.runtime), runtime.outcome};
+    return {std::move(runtime.runtime), runtime.outcome, runtime.read_source};
 }
 NativeAdaptiveSparkPlanExec::BroadcastStageRuntime NativeAdaptiveSparkPlanExec::broadcast_stage_runtime(
         e::PlanningBorrow<const e::exchange::BroadcastExchangeLike> exchange) const {

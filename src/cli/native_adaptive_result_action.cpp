@@ -1,6 +1,7 @@
 #include "lemo/cli/native_adaptive_result_action.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
 #include "lemo/cli/native_result_action.hpp"
+#include "lemo/spark_task/native_rdd_planning.hpp"
 #include <mutex>
 #include <thread>
 
@@ -75,6 +76,7 @@ struct BindingRoot {
     e::PlanningRoot<const e::exchange::ShuffleExchangeLike> exchange;
     int32_t shuffle;
     uint32_t id, producer, port, buckets;
+    e::PlanningRoot<const NativeShuffledPlanningRDD> reader;
 };
 struct Inputs {
     Inputs(e::PlanningOwnerAccess &access, const NativeRDDExecution &value, e::PlanningRDD::Ptr source,
@@ -84,12 +86,17 @@ struct Inputs {
         : owner(access.dispatcher()), execution(value), source(access.export_root(source)), qe(access.export_root(qe)),
           services(access.export_root(services)), revisions(std::move(revisions)), request(std::move(request)),
           ids(NativeAQEControllerContext::create(access, value.query.validation)) {
-        for (const auto &binding : bindings) roots.push_back({access.export_root(binding.exchange), binding.shuffle_id,
-            binding.exchange_id, binding.producer_stage, binding.output_port, binding.buckets});
+        for (const auto &binding : bindings) {
+            e::PlanningRoot<const NativeShuffledPlanningRDD> reader;
+            if (binding.reader) reader = access.export_root(binding.reader);
+            roots.push_back({access.export_root(binding.exchange), binding.shuffle_id,
+                binding.exchange_id, binding.producer_stage, binding.output_port, binding.buckets, std::move(reader)});
+        }
     }
     std::vector<NativeShuffleQueryStageBinding> bindings(e::PlanningOwnerAccess &access) const {
         std::vector<NativeShuffleQueryStageBinding> values;
-        for (const auto &root : roots) values.push_back({access.borrow(root.exchange), root.shuffle, root.id, root.producer, root.port, root.buckets});
+        for (const auto &root : roots) values.push_back({access.borrow(root.exchange), root.shuffle, root.id, root.producer, root.port, root.buckets,
+            root.reader ? access.borrow(root.reader) : e::PlanningBorrow<const NativeShuffledPlanningRDD>{}});
         return values;
     }
     e::PlanningDispatcher owner;
