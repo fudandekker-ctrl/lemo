@@ -252,6 +252,21 @@ void join_and_streaming(Fixture &f){
         auto ar=planning_cast<const c::Aggregate>(planning_node<Executor>()->execute(agg));check((dynamic_cast<const c::AttributeReference *>((&*ar->grouping_expressions()[0]))!=nullptr)==ls,"streaming Aggregate blocks propagation across stateful boundary");
     }
 }
+void error_qualification(Fixture &f) {
+    auto bad = f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")), d::LogicalType::INTEGER));
+    check(bad->foldable() && bad->deterministic() && bad->throwable(), "foldable error fixture is not rejected merely for volatility");
+    auto alias = planning_node<c::Alias>(bad, "bad");
+    auto base = named_project({alias}, f.leaf);
+    for (bool limited : {false, true}) {
+        Plan child = limited ? Plan(planning_node<c::LocalLimit>(number(1), base)) : Plan(base);
+        auto conditional = planning_node<c::If>(c::Literal::false_literal(), alias->to_attribute(), number(7));
+        for (const Expr &consumer : {Expr(alias->to_attribute()), Expr(conditional)}) {
+            auto original = named_project({planning_node<c::Alias>(consumer, "out")}, child);
+            check(planning_node<Executor>()->execute(original)->fast_equals(*original),
+                "throwable foldable alias is not propagated into direct/conditional consumers across Limit");
+        }
+    }
+}
 void native_projection_filter(Fixture &f){
     Rows rows{{d::Value(d::LogicalType::INTEGER),1},{2,3},{2,3},{4,5}};
     for(const auto &constant:c::Expression::Children{number(7),null(),planning_node<c::Coalesce>(c::Expression::Children{null(),number(7)})}){
@@ -277,4 +292,4 @@ void native_join(Fixture &f){
     }
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;source_shapes(f);join_and_streaming(f);native_join(f);union_composition(f);native_projection_filter(f);});std::cout<<"FoldablePropagation source branches and native Join equivalence passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;source_shapes(f);join_and_streaming(f);native_join(f);union_composition(f);native_projection_filter(f);error_qualification(f);});std::cout<<"FoldablePropagation source branches and native Join equivalence passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "../planning_fixture.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/planning_connection.hpp"
@@ -120,6 +121,22 @@ auto run(d::DuckDB &database) {
     check(cast<const c::Project>(rule->apply(independent))->child() == source, "unreferenced nondeterministic producer does not block source-independent collapse");
     auto duplicated = project({make<c::Alias>(make<c::CreateArray>(c::Expression::Children{x, x}), "twice")}, lower);
     check(rule->apply(duplicated) == duplicated && cast<const c::Project>(rule->apply(project(duplicated->project_list().to_vector(), lower), true))->child() == source, "source rule rejects repeated noncheap producer and supports explicit override");
+    auto bad = compiler.bind_cast(make<c::Cast>(make<c::Literal>(d::Value("bad")), d::LogicalType::INTEGER));
+    check(bad->foldable() && bad->deterministic() && bad->throwable(), "native bad CAST isolates error qualification from cost");
+    auto bad_alias = make<c::Alias>(bad, "bad");
+    auto bad_ref = bad_alias->to_attribute();
+    auto bad_lower = project({bad_alias}, source);
+    for (bool force : {false, true}) {
+        auto conditional = make<c::If>(c::Literal::false_literal(), bad_ref, number(7));
+        auto guarded = project({make<c::Alias>(conditional, "guarded")}, bad_lower);
+        check(rule->apply(guarded, force) == guarded, "throwable producer cannot move into an unselected conditional even with alwaysInline");
+        auto case_when = make<c::CaseWhen>(c::CaseWhen::Branches{{c::Literal::false_literal(), bad_ref}}, number(7));
+        auto guarded_case = project({make<c::Alias>(case_when, "guarded_case")}, bad_lower);
+        check(rule->apply(guarded_case, force) == guarded_case,
+            "throwable producer cannot move into unselected CASE branch even with alwaysInline");
+        check(!rule->can_collapse_expressions({bad_ref, bad_ref}, Names{bad_alias}, force),
+            "cheap foldable throwing producer cannot be duplicated even with alwaysInline");
+    }
     auto metadata = c::MetadataBuilder().put("keep", true).build();
     auto annotated_alias = make<c::Alias>(a, "original", c::ExprId::new_expr_id(), std::vector<std::string>{}, metadata);
     auto metadata_lower = project({annotated_alias}, source);
@@ -176,6 +193,16 @@ auto run(d::DuckDB &database) {
         connection.context->RunFunctionInTransaction([&] { d::ExpressionExecutor executor(*connection.context, native); executor.Execute(rows, *output_chunk); });
         return output_chunk;
     };
+    bool original_error = false;
+    try { evaluate(*bad_lower, source->output(), input); }
+    catch (const d::Exception &error) {
+        original_error = std::string(error.what()).find("Could not convert") != std::string::npos;
+    }
+    check(original_error, "original eager lower projection must retain native conversion error");
+    auto unsafe_inline = project({make<c::Alias>(make<c::If>(c::Literal::false_literal(), bad, number(7)), "out")}, source);
+    auto skipped_error = evaluate(*unsafe_inline, source->output(), input);
+    check(skipped_error->size() == input.size() && skipped_error->GetValue(0, 0) == d::Value::INTEGER(7),
+        "independent native witness shows why moving bad producer under false If is unsafe");
     auto intermediate = evaluate(*lower, source->output(), input), before = evaluate(*upper, lower->output(), *intermediate), after = evaluate(*collapsed, source->output(), input);
     check(before->size() == 3 && after->size() == 3, "native projection cardinality retained");
     for (d::idx_t i = 0; i < 3; ++i) for (d::idx_t column = 0; column < 2; ++column)
