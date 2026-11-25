@@ -160,6 +160,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 TableFunctionRegistry/Simple/Empty 三类、克隆与 SessionCatalog builtin/temp table 查找核心已按固定源写入，Scalar/table resolve 复用原 helper 和 AnalysisContext，见[原 owner](../reference/catalyst-catalog.md#table-function-registry)。原生 provider/内置人口与 TVF/多态解析尚未接通，不把元数据基础算作SQL可运行。本轮不编译/测试/review。
+
 2026-11-26 TABLE 参数表达式全文件、稳定分区别名/索引、分区/排序/选列/STRUCT LP blueprint 及 AnalyzeResult 属性合并已按固定源写入并以 `6b432276c` 推送 main，ResolveSubquery 加入原分支，见[原 owner](../reference/catalyst-rules.md#function-table-argument)。不替代 TVF 注册/多态 analyze/完整绑定与 UDTF 原生执行；这些仍未接通。本轮不编译/测试/review。
 
 2026-11-26 qualified scalar Eval 已接原 NativeNarrow RDD/Task 编译并以 `5f8c1470d` 推送 main，保原物理身份及父域/分区合同，参数列→函数链→公开输出均由 DuckDB 投影计算，见[原 owner](../reference/spark-plan.md#native-scalar-eval)。普通表达式编译不放行未提取 UDF；Named 映射/非实际 eager binding 明确拒绝，UDTF 原生执行仍未接。未编译/测试/review，未取得 PG/多 Worker 或 volatile/异常运行证据。

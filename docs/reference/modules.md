@@ -1045,3 +1045,6 @@ NativeFunctionDefinition（身份 equals/hash）、PythonUDTF/NativeTableFunctio
 
 
 PythonUDTFSelectedExpression 只含 Expression/alias，归表达式模块；FunctionTableSubqueryArgumentExpression 与 PythonUDTFAnalyzeResult 含逻辑 plan/重分区/排序改写，虽沿源表达式命名空间/header 路径，实施归 `lemo_catalyst_plans`（源文件明确列入该 target）。ResolveSubquery 是 analysis 的原消费者，单向依赖 plans；可选 STRUCT binder 不导入 DuckDB/执行库反向依赖。字段、缓存及未接边界归[TABLE 参数 owner](catalyst-rules.md#function-table-argument)。
+
+
+`analysis/table_function_registry.hpp` 的 Table/Simple/Empty 三类与原 FunctionRegistry 共同基座归 Catalyst analysis；SessionCatalog 只持有真实 scalar/table 注册表引用并复用源会话/视图查找，不拥有函数计算或另一份 temp 名字权威。Builder 返回 LP 但不反向依赖 execution/native Task；原生种子/provider 填充仍在原边界。来源及未接范围见[表函数注册表 owner](catalyst-catalog.md#table-function-registry)。

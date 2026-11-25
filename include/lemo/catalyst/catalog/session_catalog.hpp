@@ -18,6 +18,7 @@
 #pragma once
 #include "lemo/catalyst/expressions/expression.hpp"
 #include "lemo/catalyst/analysis/function_registry.hpp"
+#include "lemo/catalyst/analysis/table_function_registry.hpp"
 #include "lemo/catalyst/function_identifier.hpp"
 #include "lemo/catalyst/catalog/catalog_table.hpp"
 #include <functional>
@@ -31,17 +32,20 @@ class LogicalPlan;
 class FunctionRegistry;
 class ExpressionInfo;
 class TemporaryViewRelation;
-// Namespace and scalar builtin/temp metadata/building contracts. Expression
-// builders perform native binding; persistent loading and other APIs remain unported.
+// Namespace and scalar/table builtin/temp metadata/building contracts. Builders
+// perform native binding; persistent loading and other APIs remain unported.
 class SessionCatalog : public execution::PlanningHeapObject {
 protected:
-    struct BaseGCArgs { std::tuple<cppgc::Member<const FunctionRegistry>,cppgc::Member<const FunctionRegistry>> fields; };
-    static BaseGCArgs prepare_base(PlanningOwnerAccess &access,PlanningBorrow<const FunctionRegistry> registry={},PlanningBorrow<const FunctionRegistry> builtins={}) {
-        return {{access.member(registry),access.member(builtins)}};
+    struct BaseGCArgs { std::tuple<cppgc::Member<const FunctionRegistry>,cppgc::Member<const FunctionRegistry>,
+        cppgc::Member<const TableFunctionRegistry>,cppgc::Member<const TableFunctionRegistry>> fields; };
+    static BaseGCArgs prepare_base(PlanningOwnerAccess &access,PlanningBorrow<const FunctionRegistry> registry={},PlanningBorrow<const FunctionRegistry> builtins={},
+            PlanningBorrow<const TableFunctionRegistry> tables={},PlanningBorrow<const TableFunctionRegistry> builtin_tables={}) {
+        return {{access.member(registry),access.member(builtins),access.member(tables),access.member(builtin_tables)}};
     }
     SessionCatalog(PlanningOwnerAccess &access,BaseGCArgs &&args) noexcept:PlanningHeapObject(access),fields_(std::move(args.fields)) {}
 public:
     PlanningBorrow<const FunctionRegistry> function_registry() const { auto access=CurrentAccess::get();return access.local(fields_.get<0>()); }
+    PlanningBorrow<const TableFunctionRegistry> table_function_registry() const { auto access=CurrentAccess::get();return access.local(fields_.get<2>()); }
     void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor);fields_.Trace(visitor); }
     virtual Expression::Ptr resolve_builtin_or_temp_function(const std::string &,const Expression::Children &) const;
     virtual Expression::Ptr resolve_persistent_function(const FunctionIdentifier &,const Expression::Children &) const;
@@ -60,6 +64,8 @@ public:
     virtual void set_current_database_with_name_check(const std::string &,const std::function<void(const std::string &)> &) const=0;
 private:
     PlanningBorrow<const FunctionRegistry> builtin_registry() const { auto access=CurrentAccess::get();return access.local(fields_.get<1>()); }
-    PlanningFields<cppgc::Member<const FunctionRegistry>,cppgc::Member<const FunctionRegistry>> fields_;
+    PlanningBorrow<const TableFunctionRegistry> builtin_table_registry() const { auto access=CurrentAccess::get();return access.local(fields_.get<3>()); }
+    PlanningFields<cppgc::Member<const FunctionRegistry>,cppgc::Member<const FunctionRegistry>,
+        cppgc::Member<const TableFunctionRegistry>,cppgc::Member<const TableFunctionRegistry>> fields_;
 };
 } // namespace lemo::catalyst

@@ -1472,7 +1472,7 @@ QueryCompilationErrors补FunctionIdentifier版`unresolvedRoutineError`，实际�
 |---|---|
 | SessionCatalog/FunctionResolution与LookupFunctions / analysis、catalog | builtin/temp metadata、builtinOperators优先级、视图temp权限/记录和internal分支已有[目录合同](catalyst-catalog.md#function-metadata)；生产registry填充仍缺；永久FunctionCatalog及LookupFunctions查询内成功缓存已有[下节](#lookup-functions)；Simple Sanity Check已按下节组合，生产目录/原生绑定仍缺，不以单bool回调替代 |
 | builtin/internal及functionSet人口 / analysis、DuckDB适配 | 源伴生对象的表达式映射/初始化未迁移；由DuckDB目录提供真实资格与原生builder，不复制Spark值计算。ResolverGuard函数分支仍不启用，不能将空注册表冒充默认builtin集合 |
-| 反射/注解、alias/named/lambda及table function支撑 / analysis、表达式适配 | 泛型注册表结构已保留，源107–194与985以后builder工厂和TableFunctionRegistry尚未迁移；用C++显式factory及DuckDB绑定承接，验证错误/参数重排后逐步启用 |
+| 反射/注解、alias/named/lambda及table function支撑 / analysis、表达式适配 | 泛型注册表结构已保留，源107–194与985以后builder工厂尚未迁移；TableFunctionRegistry三类及会话查找核心已按[目录 owner](catalyst-catalog.md#table-function-registry)接续，builtin人口/GeneratorBuilder工厂仍缺；用C++显式factory及DuckDB绑定承接，验证错误/参数重排后逐步启用 |
 | Unicode ROOT函数名与展示元字符 / analysis、metadata | 普通注册/查询的非ASCII名称与说明replacement特殊字符路径明确拒绝。补源折叠和Java展示语义反例后解除限制；不阻塞现有ASCII元信息主干 |
 
 
@@ -4166,3 +4166,6 @@ PythonUDTFAnalyzeResult 保真实带附件 STRUCT schema、single、partition/or
 来源实读[固定 TABLE 参数源码](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/FunctionTableSubqueryArgumentExpression.scala)全文、PythonUDF.scala 中两个元数据类、Analyzer.scala:2403–2448 的子查询分支、2188–2256/2270–2310 的上游消费者，以及 QueryCompilationErrors 对应 condition/参数；未核完整错误目录 SQLSTATE。测试源码实读 PythonUDTFSuite:178–240 的 TABLE 分区/单分区/复合表达式与排序计划形状，仅阅读、未执行。本项目核对 SubqueryExpression/PlanExpression、ResolveSubquery、CreateStruct 原生绑定、Repartition/Sort 和字段寿命合同。
 
 本批未实现 UnresolvedTableValuedFunction/多态 analyze 调用与整个 ResolveFunctions TVF 分支；该规则对 TVF/TABLE 未装配域的拒绝仍保留。TABLE/选列表达式完整绑定、注册、Lateral 消费、UDTF native Task、PG/多 Worker 和 collector 运行均未由此验收。按用户要求未编译、测试、新增 tests 或独立 review；不能把结构/元数据源码翻译算成 TABLE SQL 已可运行。
+
+
+TableFunctionRegistry 三类、克隆与 SessionCatalog 的 builtin/temp table 元数据及 LP 构造查找已按[目录 owner](catalyst-catalog.md#table-function-registry)接续。上层 ResolveFunctions TVF/多态解析域仍明确拒绝，不能把注册表源码接入记作整个解析规则完成。

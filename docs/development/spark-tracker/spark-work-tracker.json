@@ -2641,7 +2641,7 @@
       "published": true,
       "accepted": false,
       "delivery": "6b432276c已推送main；仅源码发布，未编译/测试/review。",
-      "next": "按固定源继续Unresolved TVF/多态analyze及ResolveFunctions完整模块；保原域拒绝直至接通。",
+      "next": "表函数注册表/会话查找核心源码已接续；继续Unresolved TVF/多态analyze及ResolveFunctions完整模块。",
       "note": "无binder仅未绑定STRUCT blueprint；普通children仅outerAttrs。未新增Analyzer、运行状态或计算器。",
       "documents": [
         "docs/reference/catalyst-rules.md#function-table-argument"
@@ -2650,6 +2650,35 @@
       "depends_on": [
         "CORE-PYTHON-UDTF-EXTRACTION"
       ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-TABLE-FUNCTION-REGISTRY",
+      "title": "翻译表函数注册表三类与会话查找核心",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-TABLE-FUNCTION-REGISTRY",
+      "source": "固定Spark4.0.1 FunctionRegistry三类/共用基座、SessionCatalog builtin/temp table与视图上下文helper。",
+      "goal": "保注册表单一authority、clone隔离/共享builder、metadata与LP构造区分及view temp权限/记录。",
+      "acceptance": "三类和真实会话流程替代throw-only入口；native种子/上层TVF及运行另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "继续固定源TVF未解析节点、多态UDTF及ResolveFunctions整规则依赖；实际registry provider/population待接。",
+      "note": "复用既有generic注册表和同一个AnalysisContext；缺provider明确失败，无假builtin/空成功。",
+      "documents": [
+        "docs/reference/catalyst-catalog.md#table-function-registry"
+      ],
+      "related_task_ids": [],
+      "depends_on": [],
       "reports": [],
       "updated": "2026-11-26"
     }

@@ -468,3 +468,18 @@ NativeRDD lowering沿SQLExecutionRDD捕获的真实SQLConf scope读取typed adap
 固定Scan限定统计桥在d0fe6b14经集中记录验证：ScanRelation与真实fixed Scan/CBO测试通过，独立审查未发现可操作问题。此前“未验证”描述为该包交付时状态；当前bytes/列统计和默认生产CBO整体闭合限制保持。
 
 跨 owner 夹具采用 native 调用方协调两个真实 Host 的重叠作用域，不在活跃规划 frame 内同步 invoke 另一 owner；保留 37 个原 check、上下文恢复及并发创建场景。 仅关闭对应原失败触发，未新增独立审查。
+
+<a id="table-function-registry"></a>
+## TableFunctionRegistry 与会话 builtin/temp 查找
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 FunctionRegistry.scala:1042–1066 三类注册表已翻译到 `analysis/table_function_registry.hpp`：TableFunctionRegistry 以 LogicalPlan::Ptr 为构造结果，SimpleTableFunctionRegistry 复用已有 SimpleFunctionRegistryBase 的完整注册/覆盖/警告/查元数据/构造/列举/删除/清空流程，EmptyTableFunctionRegistry 复用源拒绝合同。它不是一个返回空函数表的生产后备；Empty 的操作明确失败，clone 返回同一 owner 的实例。
+
+Simple clone 新建独立 entry map，以 internal_register_function 复制原 key/info/builder，保相同元数据和构造器身份，后续注册/删除/清空各自独立。Builder 的返回值是永久 LP，不是行、Task 或第二套 Analyzer。注册表字段、info、builder 与 traced closure 沿原 Member/Trace/owner 合同，源 synchronized 由已有串行 planning owner 承担，不引入跨线程活动图或全局静态 GC 对象。名字归一化复用固定源共同实现，不另外建立 scalar/table 两套名字策略；现有非 ASCII ROOT 拒绝范围保留。
+
+SessionCatalog 保现有 scalar 两个引用，并增加 session/builtin table registry 两个真实引用；prepare_base 的新增参数可选，原调用方保原行为。FunctionResolution 的单段 table-name 路由已存在，现可调用真实会话实现。Scalar/table 的 resolve 共同调用源 resolveBuiltinOrTempFunctionInternal：先以 session registry.function_exists 检查，未注册返回无结果，已注册才进入 lookupTempFuncWithViewContext 并构造。元数据 lookup 不执行 builder。builtin registry 只作 builtin 身份判定，真正的 info/LP 始终取 session registry，不擅自绕过会话覆盖去 builtin 构造。
+
+共享视图上下文 helper 保原语义：builtin 名直接查；解析 view 时仅可查 referred_temp_function_names 中已保存的原始名字；普通上下文只在查找/构造返回实际结果后记录原始临时函数名字。Scalar/table 继续共享源 AnalysisContext 的 temp 名字集合，不建立另一份状态权威。Builder 抛错沿原异常链传播，不删除条目、不把失败变成未找到。
+
+缺少 session 或 builtin table registry 仍明确报能力未配置；没有构造默认空 builtin、假条目或静默旧全局链。当前 native SessionCatalog 工厂未填充这两个 provider，源 TableFunctionRegistry 伴生对象中的 builtin/函数集合与 generator/named-argument 工厂亦未由本批迁移。它们保持现有注册/原生绑定待办；不以三类核心注册表存在宣称整个 FunctionRegistry.scala 或 TVF SQL 已可运行。ResolveFunctions 的 TVF/多态分支、持久表函数加载及 UDTF Task 仍待完整模块接续。
+
+来源实读[固定 FunctionRegistry.scala](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/FunctionRegistry.scala):184–300、1042–1163，以及固定 SessionCatalog.scala:1838–1926 的 metadata/resolve/view helper；C++ 复用现有共同基座，原两项 throw-only table 入口已由真实流程替换。测试源码实读 LookupFunctionsSuite:32–109 的未定义函数与 registry metadata/持久 exists 调用次数区分；检索 SessionCatalogSuite 未见本次 table helper 的直接案例，不把无匹配当成上游没有覆盖。没有运行上游或本项目测试。本批按用户要求未编译、测试、新增 tests 或独立 review；GC/clone 隔离、实际会话注入、视图回放、完整TVF与PG/多Worker证据均未取得。
