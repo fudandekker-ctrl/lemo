@@ -193,6 +193,22 @@ void exercise(const TableDefinition &fixed) {
             "LeftOuter did not retain the existing HashJoin Task capability");
         for(size_t i=left_plan->output().size();i<outer_rdd->region()->output().size();++i)
             check(outer_rdd->region()->output()[i]->nullable(),"LeftOuter right output must be nullable");
+        auto right_outer=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
+            test::native_rdd::make<c::RightOuter>(),c::BuildLeft,std::nullopt,left_plan,right_plan);
+        auto right_rdd=test::native_rdd::cast<NativeJoinPlanningRDD>(backend->shuffled_hash_join(right_outer,left,right));
+        check(right_rdd && right_rdd->dependencies()->size()==2 && right_rdd->get_num_partitions()==2,
+            "RightOuter lost zip dependency domain");
+        const auto right_fragment=compile_native_rdd_region(*right_rdd);
+        check(right_fragment.computation->fragment().partitioning.scope==NativePartitionScope::HashJoin &&
+            right_fragment.computation->fragment().sources.size()==2,"RightOuter lost HashJoin capability");
+        const auto right_output=right_rdd->region()->output();
+        for(size_t i=0;i<left_plan->output().size();++i)
+            check(right_output[i]->fast_equals(*left_plan->output()[i]->with_nullability(true)),"RightOuter lost left NULL extension");
+        for(size_t i=0;i<right_plan->output().size();++i)
+            check(right_output[left_plan->output().size()+i]->fast_equals(*right_plan->output()[i]),"RightOuter changed right identity");
+        auto unsupported_right=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
+            test::native_rdd::make<c::RightOuter>(),c::BuildRight,std::nullopt,left_plan,right_plan);
+        rejects([&]{backend->shuffled_hash_join(unsupported_right,left,right);},"ordinary supported Join");
         for(const auto type:{c::JoinType::Ptr(test::native_rdd::make<c::LeftSemi>()),c::JoinType::Ptr(test::native_rdd::make<c::LeftAnti>())}) {
             auto existence=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
                 type,c::BuildRight,std::nullopt,left_plan,right_plan);
@@ -203,11 +219,11 @@ void exercise(const TableDefinition &fixed) {
                 fragment.computation->fragment().output_schema.size()==left_plan->output().size(),"existence Join leaked right output");
             auto invalid=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
                 type,c::BuildLeft,std::nullopt,left_plan,right_plan);
-            rejects([&]{backend->shuffled_hash_join(invalid,left,right);},"ordinary Inner/LeftOuter");
+            rejects([&]{backend->shuffled_hash_join(invalid,left,right);},"ordinary supported Join");
         }
         auto full=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
             test::native_rdd::make<c::FullOuter>(),c::BuildRight,std::nullopt,left_plan,right_plan);
-        rejects([&]{backend->shuffled_hash_join(full,left,right);},"ordinary Inner/LeftOuter");
+        rejects([&]{backend->shuffled_hash_join(full,left,right);},"ordinary supported Join");
         const auto probe_scan=physical_scan(fixed,splits),build_scan=physical_scan(fixed,splits);
         auto bhj=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(e::SparkPlan::Expressions{probe_scan->output()[0]},
             e::SparkPlan::Expressions{build_scan->output()[0]},test::native_rdd::make<c::Inner>(),c::BuildRight,
