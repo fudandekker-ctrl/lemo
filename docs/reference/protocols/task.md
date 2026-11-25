@@ -846,6 +846,8 @@ Task84 文本在 `computation_task_protocol` 后编码 `collection_partition`；
 本次未编译或执行测试。分片、调用链、上游依据及原生快照适配差异归 [RDD owner](../rdd-core.md#native-local-table-rdd)。
 
 
+集合载荷的 VALUES 分类只排除由原生集合证明返回的精确 `LOGICAL_CHUNK_GET` 叶子；生成和恢复均先证明叶子及完整按序 column_ids。该叶子由 collection_partitions 自身声明，format68/70/74 继续禁止通用 values 标志混入。其他常量集合/LogicalExpressionGet 保留通用 VALUES 能力和完整 Single 输入域，不能通过删除集合元数据或 values 标志绕过。此修复不更改保存格式、版本或 Task 索引字段；生成端与 Worker 恢复端均须包含该修复，旧恢复实现仍会错误拒绝集合载荷。源码依据与待运行验收状态见 [RDD 集合合同](../rdd-core.md#native-local-table-rdd)。
+
 <a id="ordered-inner-join"></a>
 ### 有序双输入 Inner Join：format65 / Task86
 
