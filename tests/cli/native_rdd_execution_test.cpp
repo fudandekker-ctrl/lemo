@@ -1,4 +1,9 @@
 #include <cstdlib>
+#include "../registered_cluster_fixture.hpp"
+#include "lemo/worker/server.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include <unistd.h>
 #include "lemo/rdd/native_spark_context.hpp"
 #include "lemo/cli/native_read_planning.hpp"
@@ -675,6 +680,89 @@ void cartesian_partition_pairs(const Directory &directory, const TableDefinition
     });
     host.collect();host.close();
 }
+void cartesian_conditions(const Directory &directory) {
+    DuckDBExecutor oracle((directory.path/"cartesian-oracle").string());
+    const auto left_file=directory.path/"cartesian-left.parquet",right_file=directory.path/"cartesian-right.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT),(1,NULL),(2,20),(2,20),(3,30))t(key,value)) TO "+
+        sql_string(left_file.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (1::BIGINT,15::BIGINT),(2,25),(NULL,30))t(key,value)) TO "+
+        sql_string(right_file.string())+" (FORMAT PARQUET)");
+    const auto left_fixed=discover_parquet_table({left_file,left_file});
+    const auto right_fixed=discover_parquet_table({right_file,right_file,right_file});
+    const std::string left_sql="read_parquet(["+sql_string(left_file.string())+","+sql_string(left_file.string())+"])",
+        right_sql="read_parquet(["+sql_string(right_file.string())+","+sql_string(right_file.string())+","+sql_string(right_file.string())+"])";
+    const std::vector<std::string> predicates{
+        "l.value < r.value", "l.key = r.key AND l.value < r.value",
+        "l.value < r.value OR r.key IS NULL", "FALSE", "NULL::BOOLEAN", "TRUE",
+        "l.value < r.value", "l.value < r.value"};
+    std::vector<NativeRDDExecution> plans;
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &) {
+        test::initialize_planner_conf();
+        auto session=make<Session>(directory.path/"cartesian-conditions");
+        auto left_query=make<e::QueryExecution>(session,source_only(session,left_fixed));
+        auto right_query=make<e::QueryExecution>(session,source_only(session,right_fixed));
+        const auto left_wrapper=cast<e::SQLPlanningRDD>(left_query->to_rdd());
+        const auto right_wrapper=cast<e::SQLPlanningRDD>(right_query->to_rdd());
+        auto captured=left_wrapper->sql_core()->captured_execution_conf_scope();
+        const auto left=cast<NativeBatchPlanningRDD>(left_wrapper->sql_rdd());
+        const auto original_right=cast<NativeBatchPlanningRDD>(right_wrapper->sql_rdd());
+        auto attributes=left->region()->output();const auto right_attributes=original_right->region()->output();
+        attributes.insert(attributes.end(),right_attributes.begin(),right_attributes.end());
+        d::DuckDB database(nullptr);d::Connection connection(database);
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq(attributes));
+        const auto less=compiler.bind_comparison(make<c::LessThan>(attributes[1],attributes[3]));
+        const auto equal=compiler.bind_equality(make<c::EqualTo>(attributes[0],attributes[2]));
+        const std::vector<c::Expression::Ptr> conditions{less,make<c::And>(equal,less),
+            make<c::Or>(less,make<c::IsNull>(attributes[2])),make<c::Literal>(d::Value::BOOLEAN(false)),
+            make<c::Literal>(d::Value(d::LogicalType::BOOLEAN)),make<c::Literal>(d::Value::BOOLEAN(true)),less,less};
+        for(size_t index=0;index<conditions.size();++index) {
+            auto right=original_right;
+            if(index==6) {
+                auto empty=make<e::FilterExec>(make<c::Literal>(d::Value::BOOLEAN(false)),right->region());
+                right=cast<NativeBatchPlanningRDD>(session->native_backend()->filter(empty,right));
+            }
+            auto physical=make<e::joins::CartesianProductExec>(left->region(),right->region(),conditions[index]);
+            auto product=cast<NativeCartesianPlanningRDD>(session->native_backend()->cartesian_product(physical,left,right));
+            check(product && product->region()->fast_equals(*physical),"Cartesian lost its complete ON expression");
+            NativeBatchPlanningRDD::Ptr root=product;
+            if(index==7) {
+                auto project=make<e::ProjectExec>(e::ProjectExec::NamedList{attributes[3],attributes[0]},product->region());
+                root=cast<NativeBatchPlanningRDD>(session->native_backend()->project(project,product));
+            }
+            auto wrapper=make<e::SQLPlanningRDD>(root,*session->conf());
+            plans.push_back(lower_native_rdd_execution(wrapper,{p::PlanId(300+index),0},p::SessionId(400+index)));
+            const auto &plan=plans.back().query;
+            check(plan.stages.size()==3 && plan.stages.back().tasks.size()==
+                size_t(left->get_num_partitions()*right->get_num_partitions()),"conditional Cartesian changed its M x N Stage/Task domain");
+            auto missing=plan;missing.stages.back().tasks.pop_back();
+            (void)failure([&] { validate_plan(missing); });
+        }
+        auto invalid=make<e::joins::CartesianProductExec>(left->region(),original_right->region(),make<c::Literal>(d::Value::BIGINT(1)));
+        auto invalid_rdd=session->native_backend()->cartesian_product(invalid,left,original_right);
+        auto invalid_wrapper=make<e::SQLPlanningRDD>(invalid_rdd,*session->conf());
+        rejects([&] { lower_native_rdd_execution(invalid_wrapper,{p::PlanId(500),0},p::SessionId(501)); },
+            "Native join ON condition must be resolved BOOLEAN");
+    });
+    host.collect();host.close();
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"cartesian-worker-a");first.start();
+    WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"cartesian-worker-b");second.start();
+    // Runtime receives only the immutable plans after the planning heap closes.
+    // Replaying one plan also exercises selected Shuffle ownership afresh.
+    for(size_t iteration=0;iteration<=plans.size();++iteration) {
+        const size_t index=iteration==plans.size()?0:iteration;
+        test::RegisteredCoordinator coordinator(directory.path/("cartesian-run-"+std::to_string(iteration)),
+            {first.endpoint(),second.endpoint()});
+        const auto result=coordinator.execute(plans[index].query);
+        const auto select=index==7?"r.value,l.key":"l.key,l.value,r.key,r.value";
+        const auto right=index==6?"(SELECT * FROM "+right_sql+" WHERE FALSE)":right_sql;
+        const auto expected="SELECT "+std::string(select)+" FROM "+left_sql+" l JOIN "+right+" r ON "+predicates[index];
+        const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "conditional Cartesian Worker result differs from independent DuckDB row bag");
+    }
+}
 int main() {
     try {
         auto thread_root=util::ThreadContext::bind_root();
@@ -683,6 +771,6 @@ int main() {
         for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
             " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
         auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
-        actual_ep(directory,fixed);union_cutoff_ordinals(directory,fixed);cartesian_partition_pairs(directory,fixed);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
+        actual_ep(directory,fixed);union_cutoff_ordinals(directory,fixed);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

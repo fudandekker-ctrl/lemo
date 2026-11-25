@@ -350,9 +350,9 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cartesian_prod
         execution::PlanningBorrow<const execution::joins::CartesianProductExec> node, BatchRDDPtr l, BatchRDDPtr r) const {
     auto access = e::CurrentAccess::get();
     const auto left = access.cast<const NativeBatchPlanningRDD>(l), right = access.cast<const NativeBatchPlanningRDD>(r);
-    require(node && !node->condition() && left && right && left->context() == context() && right->context() == context() &&
+    require(node && left && right && left->context() == context() && right->context() == context() &&
         left->services() == services() && right->services() == services(),
-        "Cartesian supports conditionless same-query fixed-source inputs only");
+        "Cartesian requires same-query fixed-source inputs");
     const auto qualify = [&](NativeBatchPlanningRDD::Ptr parent) {
         require(parent->get_num_partitions() > 0 && !parent->region()->output().empty(),
             "Cartesian requires a positive source partition domain and business columns");
