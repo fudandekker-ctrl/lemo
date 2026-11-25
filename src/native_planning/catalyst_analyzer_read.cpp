@@ -308,8 +308,18 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
     visit = [&](const LP &node) {
         require(bool(node), "null native read analysis node");
         if (const auto expand = c::CurrentAccess::get().cast<const c::Expand>(node)) {
-            if (node != plan || expand->output().empty() || expand->projections().empty())
-                unsupported("native read Expand requires its actual nonzero root");
+            if (expand->output().empty() || expand->projections().empty())
+                unsupported("native read Expand requires nonzero generated output");
+            auto consumer = plan;
+            while (consumer != node) {
+                if (!(exact<c::Project>(*consumer) || exact<c::Filter>(*consumer)) || consumer->output().empty())
+                    unsupported("native read Expand supports nonzero Project/Filter consumers only");
+                for (const auto &expression : consumer->expressions())
+                    if (!expression || !expression->deterministic())
+                        unsupported("native read Expand requires deterministic Project/Filter consumers");
+                require(consumer->children().size() == 1, "Expand consumer has invalid unary arity");
+                consumer = consumer->children()[0];
+            }
             auto seed = expand->child();
             while (exact<c::Project>(*seed) || exact<c::Filter>(*seed) || exact<c::SubqueryAlias>(*seed)) {
                 for (const auto &expression : seed->expressions())

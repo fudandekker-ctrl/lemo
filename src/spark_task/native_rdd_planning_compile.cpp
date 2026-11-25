@@ -367,6 +367,31 @@ NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchPlannin
     return {std::move(checked),1,{{0,1}},std::move(layout)};
 }
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &rdd, const std::optional<Schema> &storage_schema) {
+    if (const auto expand = native_expand_input(rdd); expand && expand != rdd.self()) {
+        auto cutoff = rdd.region();
+        auto current = rdd.self();
+        while (current != expand) {
+            const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(current);
+            require(narrow && cutoff->children().size() == 1 && cutoff->fast_equals(*current->region()),
+                "Expand consumer lost its actual cloned cutoff");
+            cutoff = cutoff->children()[0];current = narrow->parent();
+        }
+        auto producer = compile_native_rdd_region(*expand);
+        NativeRDDRegionSelection selected{rdd.self(), {{cutoff, expand, producer.output_layout->storage_schema()}}};
+        auto consumer = compile_native_rdd_region(selected, storage_schema);
+        const auto &input = producer.computation->fragment();
+        const auto &output = consumer.computation->fragment();
+        require(input.format_version == 82 && input.sources.size() == 1 && output.sources.size() == 1 &&
+            output.partitioning.scope == NativePartitionScope::RowLocal,
+            "Expand consumer composition lost its original qualified inputs");
+        NativeTaskRegion region;
+        region.nodes.push_back({1, input, {{input.sources[0].port, 0, input.sources[0].port, {}}}});
+        region.nodes.push_back({2, output, {{output.sources[0].port, 1, 0, {}}}});
+        region.outputs = {{0, 2}};
+        auto computation = make_native_region_base(std::move(region), input.sources,
+            {producer.computation, consumer.computation});
+        return {std::move(computation), producer.source_port, std::move(producer.ports), std::move(consumer.output_layout)};
+    }
     if(find_native_coalesced_input(rdd))
         return compile_native_coalesced_region(rdd,storage_schema);
     if(const auto union_rdd=find_native_union_input(rdd))
@@ -668,6 +693,21 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             *selection.inputs[0].storage_schema==window->window_binding()->input_layout()->storage_schema(),
             "native Window requires its actual complete immediate parent computed cutoff");
     }
+    const auto expand_input = native_expand_input(rdd);
+    const bool upper_expand = expand_input && expand_input != rdd.self();
+    if (upper_expand) {
+        auto cutoff = rdd.region();auto current = rdd.self();
+        while (current != expand_input) {
+            const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(current);
+            require(narrow && cutoff->children().size() == 1, "Expand consumer lost its physical lineage");
+            cutoff = cutoff->children()[0];current = narrow->parent();
+        }
+        require(selection.inputs.size() == 1 && selection.inputs[0].owner == expand_input &&
+            selection.inputs[0].boundary == cutoff && selection.inputs[0].role == NativeRDDRegionInputRole::Boundary &&
+            selection.inputs[0].storage_schema &&
+            *selection.inputs[0].storage_schema == native_rdd_task_output_schema(*expand_input),
+            "Expand consumer requires its exact complete computed cutoff");
+    }
     const auto window_input=find_native_window_input(rdd);
     const bool upper_window=window_input && window_input!=&rdd;
     if(upper_window) {
@@ -809,6 +849,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             require(e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(input.owner) ||
                 e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(input.owner) || broadcast_input || immediate_sort_parent || local_above_sort ||
                 immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit || immediate_local_parent || local_above_topk ||
+                (upper_expand && input.owner == expand_input) ||
                 (union_rdd && (input.owner ? &*input.owner : nullptr)==union_rdd) || (window && window->parent()==input.owner) ||
                 (upper_window && (input.owner ? &*input.owner : nullptr)==window_input),
                 "native computed cutoff is not an actual Join or selected Sort region boundary");
@@ -1309,14 +1350,12 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         NativeSortBinding::Ptr sort_binding, NativeLimitBinding::Ptr limit_binding,
         const std::shared_ptr<const NativeRDDPlanningServices> &services, const std::shared_ptr<SparkContext> &context) {
     auto access = e::CurrentAccess::get();
-    // This increment admits only an actual Expand root over a fixed-source
-    // P/F chain. Narrow refers to partition dependency, not row cardinality.
-    for (auto input = parent; input;) {
-        if (access.cast<const e::ExpandExec>(input->region()))
-            throw std::invalid_argument("Expand consumers require a separate execution qualification");
-        const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input);
-        if (!narrow) break;
-        input = narrow->parent();
+    if (const auto expand = parent ? native_expand_input(*parent) : e::PlanningBorrow<const NativeNarrowPlanningRDD>{}) {
+        require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) &&
+            !node->output().empty() && !sort_binding && !limit_binding,
+            "Expand supports nonzero actual Project/Filter consumers only");
+        for (const auto &expression : node->expressions())
+            require(expression && expression->deterministic(), "Expand requires deterministic Project/Filter consumers");
     }
     if (const auto expand = access.cast<const e::ExpandExec>(node)) {
         require(parent && parent->services() == services && parent->context() == context &&
@@ -1401,6 +1440,55 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         "native narrow backend requires its real same-query parent RDD");
 }
 
+e::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(const NativeBatchPlanningRDD &root) {
+    auto access = e::CurrentAccess::get();
+    auto current = root.self();
+    std::vector<e::PlanningBorrow<const NativeNarrowPlanningRDD>> prefix;
+    e::PlanningBorrow<const NativeNarrowPlanningRDD> expand;
+    while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current)) {
+        if (access.cast<const e::ExpandExec>(narrow->region())) { expand = narrow; break; }
+        prefix.push_back(narrow);
+        current = narrow->parent();
+    }
+    if (!expand) return {};
+    const auto parts = expand->partitions();
+    require(!parts->empty() && parts->size() == size_t(expand->get_num_partitions()),
+        "Expand requires its positive actual partition domain");
+    for (const auto &narrow : prefix) {
+        const auto node = narrow->region();
+        const auto parent = narrow->parent();
+        require((access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) &&
+            !node->output().empty() && !narrow->sort_binding() && !narrow->limit_binding(),
+            "Expand supports nonzero actual Project/Filter consumers only");
+        for (const auto &expression : node->expressions())
+            require(expression && expression->deterministic(), "Expand requires deterministic Project/Filter consumers");
+        require(narrow->context() == expand->context() && narrow->services() == expand->services() &&
+            parent->context() == expand->context() && parent->services() == expand->services() &&
+            node->children().size() == 1 && node->children()[0]->fast_equals(*parent->region()) &&
+            same_attributes(node->children()[0]->output(), parent->region()->output()),
+            "Expand consumer lost its actual same-query physical input");
+        if (const auto filter = access.cast<const e::FilterExec>(node)) {
+            const auto input = filter->child()->output(), output = filter->output();
+            const c::AttributeSeq attributes(input);
+            // Binding selects the first matching ordinal. Equal ExprIds do
+            // not prove equal values across Expand's independently generated slots.
+            for (size_t i = 0; i < input.size(); ++i)
+                if (input[i]->nullable() && !output[i]->nullable())
+                    require(attributes.index_of(input[i]->expr_id()) == int32_t(i),
+                        "Expand Filter cannot prove duplicate-ExprId nullable refinement for this ordinal");
+        }
+        const auto deps = narrow->dependencies();
+        const auto dependency = deps->size() == 1 ?
+            std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()) : nullptr;
+        require(dependency && dependency->rdd() == parent->native_core() &&
+            *narrow->partitions() == *parts && *parent->partitions() == *parts,
+            "Expand consumer changed its actual one-to-one partition domain");
+        for (size_t i = 0; i < parts->size(); ++i)
+            require(dependency->get_parents(int32_t(i)) == std::vector<int32_t>{int32_t(i)},
+                "Expand consumer changed its actual partition index");
+    }
+    return expand;
+}
 e::PlanningBorrow<const NativeCoalescedPlanningRDD> native_coalesced_input(const NativeBatchPlanningRDD &root) {
     const auto *found = find_native_coalesced_input(root);
     if (!found) return {};

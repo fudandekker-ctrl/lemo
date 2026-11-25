@@ -979,4 +979,4 @@ LocalTable/Range 的实际 P/F 窄依赖可接 `SortExec(global=false)`，父 Pa
 <a id="native-expand-rdd"></a>
 ## Expand 的真实窄依赖
 
-首域沿实际 ExpandExec 的 typed backend 复用 NativeNarrowRDD/OneToOneDependency，保留父 Partition 与正分区域；Narrow 不承诺行数或值不变。只准固定 Source 及确定性 P/F 输入，根 Expand 的每个输出位置均为新值，不传播 Hash/排序；其它消费者仍拒绝。RDD→EP 使用实际 Generator 描述与原 Task 编译/生命周期，不增加 Shuffle 或物化。范围、Spark/DuckDB 依据、版本化资格及未执行断言统一见 [Expand owner](spark-plan.md#native-expand-codec-decision)。源码已接入，未编译、未运行验收。
+首域沿实际 ExpandExec 的 typed backend 复用 NativeNarrowRDD/OneToOneDependency，保留父 Partition 与正分区域；Narrow 不承诺行数或值不变。只准固定 Source 及确定性 P/F 输入，Expand 的每个输出位置均为新值，不传播 Hash/排序；上方连续确定性 P/F 的[既有 Region 组合接缝](spark-plan.md#native-expand-consumers)已接源码，其它消费者仍拒绝。RDD→EP 使用实际 Generator 描述与原 Task 编译/生命周期，不增加 Shuffle 或物化。范围、Spark/DuckDB 依据、版本化资格及未执行断言统一见 [Expand owner](spark-plan.md#native-expand-codec-decision)。源码已接入，未编译、未运行验收。

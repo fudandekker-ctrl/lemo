@@ -73,8 +73,18 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     visit = [&](const SparkPlan::Ptr &node) {
         if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
         if (const auto expand = plan_cast<const ExpandExec>(node)) {
-            if (node != root || expand->output().empty() || expand->projections().empty())
-                throw UnsupportedQueryExecutionPath("native Expand requires its actual nonzero root");
+            if (expand->output().empty() || expand->projections().empty())
+                throw UnsupportedQueryExecutionPath("native Expand requires nonzero generated output");
+            auto consumer = root;
+            while (consumer != node) {
+                if (!(plan_cast<const ProjectExec>(consumer) || plan_cast<const FilterExec>(consumer)) ||
+                    consumer->output().empty() || consumer->children().size() != 1)
+                    throw UnsupportedQueryExecutionPath("native Expand supports nonzero Project/Filter consumers only");
+                for (const auto &expression : consumer->expressions())
+                    if (!expression || !expression->deterministic())
+                        throw UnsupportedQueryExecutionPath("native Expand requires deterministic Project/Filter consumers");
+                consumer = consumer->children()[0];
+            }
             auto input = expand->child();
             while (plan_cast<const ProjectExec>(input) || plan_cast<const FilterExec>(input)) {
                 for (const auto &expression : input->expressions())

@@ -113,7 +113,9 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e
     auto access = e::CurrentAccess::get();
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     NativeNarrowPlanningRDD::validate_input(node, parent, sort_binding, limit_binding, services(), context());
-    return c::NodeFactory<NativeNarrowPlanningRDD>::make(access, node, parent, services_attachment(), sort_binding, limit_binding);
+    auto result = c::NodeFactory<NativeNarrowPlanningRDD>::make(access, node, parent, services_attachment(), sort_binding, limit_binding);
+    (void)native_expand_input(*result);
+    return result;
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::expand(e::PlanningBorrow<const e::ExpandExec> node, BatchRDDPtr input) const {
     return narrow(node, input);

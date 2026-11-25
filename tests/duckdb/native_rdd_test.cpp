@@ -1,3 +1,4 @@
+#include "lemo/execution/expand_exec.hpp"
 #include "native_rdd_fixture.hpp"
 #include <cstdlib>
 #include <unistd.h>
@@ -289,6 +290,66 @@ void actual_lineage(const Directory &directory) {
     check(cancelled_lifetime.expired(),"cancelled TaskContext is retained after native completion");
     check(trace->live_leases==0 && !trace->lease_closed_while_active,"cancelled native region released its lease before engine cleanup");
 }
+void expand_consumers(const Directory &directory) {
+    DuckDBExecutor writer((directory.path/"expand-writer").string());
+    const auto file=directory.path/"expand-input.parquet";
+    writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,10::BIGINT),(1,NULL),(2,20),(2,20))t(key,value)) TO "+
+        sql_string(file.string())+" (FORMAT PARQUET)");
+    const auto fixed=discover_parquet_table({file,file,file});
+    auto services=Services::create(directory.path/"expand-tasks");
+    e::PlanningHeapHost heap;
+    std::shared_ptr<NativeNarrowRDD> core;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root=util::ThreadContext::bind_root();
+        auto backend=test::native_rdd::backend(services);
+        const auto build=[&](bool duplicate_id) {
+            const auto seed=planned(fixed,Counter::create());
+            const auto fields=seed->output();
+            auto nil=test::native_rdd::make<c::Literal>(d::Value(d::LogicalType::BIGINT));
+            return test::native_rdd::make<e::ExpandExec>(e::ExpandExec::Projections{
+                {fields[0],nil},{nil,fields[1]}},e::SparkPlan::Attributes{
+                    fields[0]->with_nullability(true),duplicate_id?fields[0]->with_nullability(true):fields[1]->with_nullability(true)},seed);
+        };
+        const auto expand=build(false);
+        const auto fields=expand->output();
+        auto filtered=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(fields[1]),expand);
+        const auto output=filtered->output();
+        auto projected=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+            test::native_rdd::make<c::Alias>(output[1],"duplicate"),
+            test::native_rdd::make<c::Alias>(output[0],"duplicate"),
+            test::native_rdd::make<c::Alias>(output[1],"duplicate")},filtered);
+        projected->bind_rdd_backend(backend);
+        const auto rdd=test::native_rdd::cast<NativeNarrowPlanningRDD>(projected->execute());
+        check(rdd && native_expand_input(*rdd) && rdd->get_num_partitions()==3,
+            "Expand consumer lost its actual native lineage/partition domain");
+        const auto compiled=compile_native_rdd_region(*rdd);
+        check(is_native_region(compiled.computation->fragment()) && compiled.computation->required_protocol()==93,
+            "Expand consumer did not reuse the existing native Region capability");
+        core=test::native_rdd::export_core<NativeNarrowRDD>(rdd);
+        auto unsafe=build(true);
+        auto bad_filter=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(unsafe->output()[0]),unsafe);
+        bad_filter->bind_rdd_backend(backend);
+        rejects([&]{bad_filter->execute();},"duplicate-ExprId nullable refinement");
+        auto zero=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},build(false));
+        zero->bind_rdd_backend(backend);
+        rejects([&]{zero->execute();},"nonzero actual Project/Filter consumers");
+    });
+    heap.collect();heap.close();
+    Rows actual;
+    const auto parts=core->partitions();
+    const auto compiled=services->trace()->compilations.load();
+    for(size_t i=0;i<parts->size();++i) {
+        auto context=std::make_shared<Context>(int32_t(i),3);
+        auto iterator=core->iterator(*parts->at(i),*context);
+        auto rows=drain(iterator);actual.insert(actual.end(),rows.begin(),rows.end());
+        context->mark_task_completed();iterator.reset();
+    }
+    Rows expected;
+    for(unsigned copy=0;copy<3;++copy)for(const auto *row:{"1|NULL|1","2|NULL|2","2|NULL|2"})expected.emplace_back(row);
+    std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+    check(actual==expected && services->trace()->compilations==compiled,
+        "Expand direct consumer changed values/NULLs/duplicates or compiled after owner release");
+}
 void binding_and_empty(const Directory &directory) {
     auto services=Services::create(directory.path/"empty");auto trace=services->trace();
     e::PlanningHeapHost heap;
@@ -357,7 +418,7 @@ void binding_and_empty(const Directory &directory) {
 }
 int main() {
     try {
-        Directory directory;actual_lineage(directory);binding_and_empty(directory);
+        Directory directory;actual_lineage(directory);expand_consumers(directory);binding_and_empty(directory);
         directory.success=true;std::cout<<"native Source/Narrow RDD contracts passed\n";return 0;
     } catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

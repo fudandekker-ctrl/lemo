@@ -1177,10 +1177,10 @@ void run_sort(const Directory &directory,bool global) {
         check(selected==(global?4U:3U),"Sort introduced an extra Task domain");
     }
 }
-Built compile_expand(const TableDefinition &fixed,bool empty=false,bool owner_call=false) {
+Built compile_expand(const TableDefinition &fixed,bool empty=false,bool owner_call=false,unsigned consumer=0) {
     if (!owner_call) {
         e::PlanningHeapHost host;std::optional<Built> result;
-        host.invoke([&](e::PlanningOwnerAccess &) {auto binding=util::ThreadContext::bind_root();result.emplace(compile_expand(fixed,empty,true));});
+        host.invoke([&](e::PlanningOwnerAccess &) {auto binding=util::ThreadContext::bind_root();result.emplace(compile_expand(fixed,empty,true,consumer));});
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
     auto access=e::CurrentAccess::get();
@@ -1208,16 +1208,36 @@ Built compile_expand(const TableDefinition &fixed,bool empty=false,bool owner_ca
     auto nil=make<c::Literal>(d::Value(d::LogicalType::BIGINT));
     logical=make<c::Expand>(c::Expand::Projections{{fields[0],nil},{nil,fields[1]}},
         c::LogicalPlan::Attributes{fields[0]->with_nullability(true),fields[1]->with_nullability(true)},logical);
+    const auto expanded=logical->output();
+    if(consumer==2 || consumer==3)logical=make<c::Filter>(make<c::IsNotNull>(expanded[1]),logical);
+    if(consumer==1 || consumer==3) {
+        logical=make<c::Project>(c::Project::ProjectList{
+            make<c::Alias>(expanded[1],"duplicate"),make<c::Alias>(expanded[0],"duplicate"),
+            make<c::Alias>(expanded[1],"duplicate")},logical);
+        if(consumer==3)logical=make<c::Filter>(make<c::IsNotNull>(logical->output()[0]),logical);
+    }
+    if(consumer==4)logical=make<c::Project>(c::Project::ProjectList{
+        make<c::Alias>(make<c::IsNull>(expanded[0]),"missing"),make<c::Alias>(expanded[1],"key")},logical);
     auto view=session->execute_plan(logical)->to_rdd();
     auto wrapper=e::export_execution_rdd(view);
     check(bool(wrapper),"Expand must use actual QueryExecution/SQLExecutionRDD");
     const auto managed=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
     const auto narrow=cast<NativeNarrowPlanningRDD>(managed);
-    check(narrow && cast<e::ExpandExec>(narrow->region()) && managed->get_num_partitions()==3 &&
+    const auto actual_expand=managed?native_expand_input(*managed):Borrow<NativeNarrowPlanningRDD>{};
+    check(narrow && actual_expand && cast<e::ExpandExec>(actual_expand->region()) && managed->get_num_partitions()==3 &&
         managed->region()->output_partitioning()->num_partitions()==0 && managed->region()->output_ordering().empty() &&
         splits->value==1,"Expand changed its actual source domain or advertised inherited properties");
     const auto dependency=std::dynamic_pointer_cast<rdd::NarrowDependencyNode>(managed->dependencies()->at(0));
     check(dependency && dependency->get_parents(2)==std::vector<int32_t>{2},"Expand lost its one-to-one partition dependency");
+    if(consumer) {
+        const auto direct=compile_native_rdd_region(*managed);
+        check(is_native_region(direct.computation->fragment()) && direct.computation->required_protocol()==93,
+            "Expand consumers must compose the old native Region without a new Task capability");
+        const auto region=decode_native_region(direct.computation->fragment());
+        check(region.nodes.size()==2 && region.nodes[0].fragment.format_version==82 &&
+            region.nodes[1].fragment.partitioning.scope==NativePartitionScope::RowLocal,
+            "Expand consumer changed the strict body codec or acquired a materialized input");
+    }
     auto result=lower_native_rdd_execution(view,{p::PlanId(100),0},p::SessionId(101));
     check(result.query.validation && validate_plan(result.query).size()==1 && result.query.stages.size()==1 &&
         result.query.stages[0].tasks.size()==3 && result.query.stages[0].exchanges.empty(),
@@ -1232,18 +1252,28 @@ void run_expand(const Directory &directory) {
     oracle.query("COPY (SELECT * FROM (VALUES (2::BIGINT,20::BIGINT),(3,30),(NULL,40))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
     const auto fixed=discover_parquet_table({a,b,a});
     const auto built=compile_expand(fixed),empty=compile_expand(fixed,true);
+    std::vector<Built> consumers;
+    for(unsigned mode=1;mode<=4;++mode)consumers.push_back(compile_expand(fixed,false,false,mode));
     check(built.owner_closed && built.runtime.expired() && empty.owner_closed && empty.runtime.expired(),
         "Expand EP retained its original planning owners");
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"expand-worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"expand-worker-b");second.start();
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
-    for(unsigned iteration=0;iteration<3;++iteration) {
+    for(unsigned iteration=0;iteration<11;++iteration) {
         const bool no_rows=iteration==2;
+        const unsigned mode=iteration<3?0:1+(iteration-3)%4; // Replay every consumer EP after owner release.
+        if(mode)check(consumers[mode-1].owner_closed && consumers[mode-1].runtime.expired(),
+            "Expand consumer EP retained its original planning owners");
         test::RegisteredCoordinator coordinator(directory.path/("expand-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
-        const auto output=coordinator.execute(no_rows?empty.execution.query:built.execution.query);
+        const auto &selected=mode?consumers[mode-1]:no_rows?empty:built;
+        const auto output=coordinator.execute(selected.execution.query);
         const auto predicate=std::string(" WHERE key>")+(no_rows?"1000":"0");
-        const auto expected="SELECT value,NULL::BIGINT AS key FROM "+source+predicate+
+        const auto expanded="SELECT value,NULL::BIGINT AS key FROM "+source+predicate+
             " UNION ALL SELECT NULL::BIGINT,key FROM "+source+predicate;
+        const auto expected=mode==1?"SELECT key,value,key FROM ("+expanded+")t":
+            mode==2?"SELECT * FROM ("+expanded+")t WHERE key IS NOT NULL":
+            mode==3?"SELECT key,value,key FROM ("+expanded+")t WHERE key IS NOT NULL":
+            mode==4?"SELECT value IS NULL,key FROM ("+expanded+")t":expanded;
         const auto actual="SELECT * FROM read_parquet("+sql_string(output.string())+")";
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
             "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,

@@ -244,7 +244,7 @@ Epic `EPIC-OPERATORS`：覆盖固定 Spark 4.0.1 算子，默认按固定源码 
 | 稳定编号 | 范围与当前依据 | 下一步 / 完成条件 |
 |---|---|---|
 | OP-INVENTORY | 未建立完整 Spark 算子总账，27项只是主干 | 沿固定源目录补齐全部算子及分支；每项明确直接翻译、DuckDB适配或待核实，给出源码对应与证据，不用缺同名类推定缺能力 |
-| OP-EXPAND | 首域真实 RDD/Task 与版本化资格源码已接入，未编译/未测试；见[执行资格](#native-expand-codec-decision) | 验收根 Expand/固定来源首域，再逐项闭合消费者、零域及完整分组集/Distinct 组合，不据源码接线关闭父项 |
+| OP-EXPAND | 首域真实 RDD/Task 与版本化资格源码已接入，未编译/未测试；见[执行资格](#native-expand-codec-decision) | 验收根 Expand/固定来源首域，限定 P/F 消费者源码见[组合接缝](#native-expand-consumers)，仍需验收，并逐项闭合其它消费者、零域及完整分组集/Distinct 组合，不据源码接线关闭父项 |
 | OP-CARTESIAN | 主体及局部 lowering 已有；缺真实M×N分区链的记录 | 复核分区配对/依赖，完成M×N域及完整条件、空输入/重复行、实际Worker的验收 |
 | OP-WINDOW-GROUP-LIMIT | 主体已有；侧聊记录执行入口拒绝 | 复核partial/final及分布排序消费者，明确完整分组/排名边界并验收 |
 | OP-COLLECT-TAIL | 当前读取的入口仍要求distributed collection/Task lowering | 核源Tail顺序与收集合同、空输入及资源边界，形成接通方案后验收 |
@@ -563,7 +563,7 @@ Partitioning 本身不是 Expression：Hash/Range 按实际 Expression 身份进
 <a id="native-expand-codec-decision"></a>
 ### Expand 的版本化 native 执行资格
 
-**状态：首域源码已接入，未编译、未运行测试，尚未验收。** 本节承接 `OP-EXPAND`；只开放 actual 根 Expand、正实际分区域、非零业务输出、固定 Source/确定性 Project/Filter 输入及确定性 projections。完整 GroupingSets、多 DISTINCT 聚合、Expand 上方消费者、无源/零分区、非确定求值、表输出及 Parquet 字段映射仍未开放，不能据本项接线升级整个算子家族。
+**状态：首域源码已接入，未编译、未运行测试，尚未验收。** 本节承接 `OP-EXPAND`；开放 actual Expand 及下文限定的确定性 Project/Filter 消费者，保持正实际分区域、非零业务输出、固定 Source/确定性 Project/Filter 输入及确定性 projections。完整 GroupingSets、多 DISTINCT 聚合、其它上方消费者、无源/零分区、非确定求值、表输出及 Parquet 字段映射仍未开放，不能据本项接线升级整个算子家族。
 
 执行沿 `ExpandExec::do_execute → SparkPlanRDDBackend::expand → NativeNarrowPlanningRDD → SQLExecutionRDD → native_rdd_execution → Worker/DuckDB`。Narrow 表示真实 OneToOne 分区依赖，保留父 Partition 与 Task 数，不表示逐行保留。Spark 的 `UnknownPartitioning(0)` 和空输出排序不变；每个展开输出 ordinal 都获得 fresh ValueId，即使沿用 seed 的 ExprId 也不能继承原值。Analyzer/Optimizer 仅把 projections 作为输入表达式校验，output 是新槽声明；类型、NULL 性及 annotations 由实际绑定表达式与声明核对。
 
@@ -574,6 +574,21 @@ EP 复用 `GeneratorSpec(function="spark_expand", seed=PerSeedRow, partitioned_s
 本批实际读取固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ExpandExec.scala 及 RewriteDistinctAggregatesSuite.scala 的多域/NULL 投影结构，采用 mapPartitions 与未知分布合同；不迁移 JVM UnsafeProjection、iterator/codegen 或 spill 内核。固定 DuckDB 2.0.0 的 LogicalUnnest/BoundUnnestExpression、plan_unnest.cpp、FunctionBinder、struct_pack/list_value/struct_extract 源码用于原生生成及绑定证明。局部求值/错误行为以 DuckDB 为准，不承诺与 Spark interpreted/codegen 的求值顺序一致；未运行上游 suites。
 
 已补 `spark_native_expand` 的独立引擎恢复、空行输入、投影域与旧 codec/封口篡改拒绝；`protocol` 的 Task93/旧 Worker、Region、缓存定义、文本/Protobuf、结果及 sparse 封套断言；`native_expand_rdd_execution` 的默认 Session→双 Worker、真实 OneToOne、三输入分区/三 Task/单 Stage、NULL/重复/同 ExprId 改值、空结果、编译 owner 释放及同 EP 重放。**上述用例均未编译、未执行**，也未由本批证明取消、恢复、AQE 或性能。后续验收应保留这些真实边界，再决定是否关闭首域；完整 OP-EXPAND 待办继续保留。
+
+<a id="native-expand-consumers"></a>
+### Expand 上方的 Project/Filter
+
+**源码已接入，未编译、未运行测试，尚未验收。** 在原固定 Source/确定性 P/F→Expand、正分区域及非零业务输出基础上，允许上方连续确定性 Project/Filter。Analyzer/Optimizer、QueryExecution ready 与真实 backend 均核对这条祖先链；其它 Sort/Limit/Join/聚合、非确定求值、零业务输出及原来源限制继续拒绝。
+
+`native_expand_input` 定位实际 Expand RDD，逐层核对同查询服务、克隆 PP 孩子及 schema、原 OneToOneDependency、Partition 对象和索引域。普通 Project/Filter 继续通过 Spark 原节点及真实窄 RDD；不建立另一套执行器或数据模型。Expand 每个输出位置的 fresh ValueId 保持，上层按 AttributeSeq 首匹配位置解析引用。EP 按原生生成输出的 ordinal 交接后再投影，不能用 ExprId map 合并不同生成值；别名与重复列名保持业务顺序，Filter 导致合法 NULL 性强化时重新建立准确值合同。对重复 ExprId 跨槽、但 native 仅过滤首匹配位置的非 NULL 强化明确拒绝，不将其余位置误标为非 NULL。
+
+编译与 Worker 沿已有 native Region 组合接缝：Expand body 仍是精确 format82，P/F 片段独立保持 RowLocal，二者原生计划组合为同一 DuckDB 树。direct RDD export 封存相同的两片段 Region；EP 用实际 Generator 与上层 PartitionLocal 两个 computation，既有 narrow selector 在分区一一对应时融合到同一 Task，保原 N 分区/N Tasks，不增加 Shuffle、物化 Stage 或中间行数据编码。编译 cutoff 属于最终根克隆中的实际 Expand occurrence，并核对其 owner、完整输出 schema 和角色，不能借同型来源跳过 Expand。
+
+未增加格式或 Task 版本，未放宽旧 format82 的两层封口 Projection→UNNEST proof。现有 Region26 从叶子携带最低 Task93；Worker93 仍分别恢复并证明原 Expand 与普通 P/F，再用已有 owned 原生计划重绑定组合，不复制行或通过文件中转普通算子。
+
+本批实际读取固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 basicPhysicalOperators.scala 中 ProjectExec/FilterExec 的输出、属性和 NULL 性合同、ExpandExec.scala 的 mapPartitions/UnknownPartitioning，以及 PlannerSuite 的 Expand 结构断言。计算、绑定和局部实现沿 DuckDB 2.0.0；核读 plan_filter.cpp/plan_projection.cpp 与本项目 restore_execution_region 的 owned 计划组合，不迁移 Spark JVM codegen/逐行计算内核。未运行上游 suites，也不据静态对应声明性能或故障恢复收益。
+
+配套源码扩展原 `native_rdd`：直接 iterator 结果的 NULL/重复/顺序位置、三分区、owner 关闭后执行及 compute 不再编译；拒绝重复 ExprId 的不安全 nullable 强化与零列消费者。原 `native_expand_rdd_execution` 增加重排/别名/重复标签 Project、IS NOT NULL Filter、连续 P/F、原生 IS NULL 计算投影，各自同 EP 重放；断言原三 Task/单 Stage、无额外 Exchange、旧 format82 body 与 Task93、独立 DuckDB SQL 行袋 oracle 和 owner 释放。**所有新增/修改用例均未编译、未执行**；原历史证据不覆盖此候选。完整分组集/Distinct 聚合、其它消费者、更多表达式资格及取消/AQE/恢复仍是后续项。
 
 ## EnsureRequirements 普通分布与排序准备
 

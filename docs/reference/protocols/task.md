@@ -909,3 +909,5 @@ format80 为 LocalTable 的 P/F/局部 Limit/Sort pipeline，format81 为对应 
 源码已接入，未编译、未运行测试。format82 是独立的 Spark Expand 原生树资格：恰好一个来源、非零业务输出、RowLocal 且无分布键/输出 lineage，不携聚合状态、Window、Join、其它 Generator、Range 或 TopN 能力。实际 payload 的 builtin、UNNEST、类型/槽及确定性证明由 [Expand owner](../spark-plan.md#native-expand-codec-decision)维护，并在 native 编码与 Worker 恢复两端重证；transport 的元数据校验不替代 native 树证明。
 
 最低 Task93 从 format82 及其 Region/缓存计算定义传播至派发、文本/Protobuf、结果与 sparse 封套；Worker92 不具备该能力。旧格式不能因 Task header 升级而获得 Expand 资格，Task93 与实际计算能力不一致必须拒绝。本首域不接受表输出或 Parquet 字段映射封套，不修改旧 codec 准入、行数据编码或 Attempt/选中输出权威。协议、原生片段与真实 RDD/网络用例仅写入源码，尚无本批运行报告。
+
+Expand 上方确定性 P/F 的[限定组合](../spark-plan.md#native-expand-consumers)沿已有 Region26 包含原 format82 body 与普通 RowLocal 叶子，继续要求 Task93，不新增或放宽 wire 资格。该接缝由编译端核对实际 PP/RDD 及输入 ordinal，Worker 沿既有 Region 原生计划组合；协议源码未因本组合改变。源码已接入，相关 direct/network 断言未运行。

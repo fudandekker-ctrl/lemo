@@ -343,6 +343,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                      e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || e::CurrentAccess::get().cast<const e::ExpandExec>(physical)) &&
                     physical->children()[0]->fast_equals(*narrow->parent()->region()) &&
                     same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
+                if (e::CurrentAccess::get().cast<const e::ExpandExec>(physical) && boundary != current) break;
                 // Only certified ordered P/F needs a one-step property cut.
                 // Ordinary local chains keep their original compilation path.
                 if(e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) && find_native_partition_input(*current)) {
@@ -475,6 +476,13 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 require(region.steps.empty(),"native Union root acquired unrelated local steps");
                 for(const auto &parent:united->parents())region.parents.push_back(visit(parent,next_evaluation_scope++));
             }
+        } else if (e::CurrentAccess::get().cast<const e::ExpandExec>(boundary->region())) {
+            const auto expand = native_expand_input(*current);
+            require(current != boundary && expand == boundary && !region.steps.empty(),
+                "Expand consumer lost its actual generated input");
+            // A compiler cutoff preserves the strict format82 body. Existing
+            // narrow-region fusion composes the P/F subtree in the same Task.
+            gray.erase({scope, &*boundary});path.pop_back();region.parents={scoped_visit(boundary)};
         } else if (const auto source=e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(boundary)) {
             require(source->dependencies()->empty(),"native Source has unexpected dependencies");
         } else if (const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(boundary)) {
@@ -1134,6 +1142,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         const bool window_body=window && region.root==window;
         const auto window_reader=window_body?window_hash_reader(window):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
         const bool window_after_cutoff=window && !window_body;
+        const auto expand_boundary = native_expand_input(*region.root);
+        const bool expand_after_cutoff = expand_boundary && expand_boundary != region.root;
         const auto local_owner=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
         const auto local_mapping=local_owner && !find_native_partition_input(*region.root) && !window_after_cutoff?native_ordered_local_input_mapping(*local_owner):
             std::optional<std::vector<std::optional<uint32_t>>>{};
@@ -1154,7 +1164,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         require(!final_aggregate || aggregate_shuffle || local_final_aggregate,
             "native Final lost its actual Shuffle or certified Single Partial domain");
         const bool complete_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Complete;
-        const bool local_after_cutoff=(broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
+        const bool local_after_cutoff=expand_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
         const bool final=ordinal+1==lineage.size();
         const auto layout=(
             native_rdd_output_layout(region.root,final?storage_output_schema:std::optional<Schema>{}));
@@ -1170,7 +1180,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             require(inserted.second || same_column(inserted.first->second,column),
                 "native input ExprId is ambiguous across actual producer outputs");
         };
-        if(!united_body && !union_after_cutoff)for(const auto parent_index:region.parents) {
+        if(!united_body && !union_after_cutoff && !expand_after_cutoff)for(const auto parent_index:region.parents) {
             const auto &parent=outputs.at(parent_index);const auto &attributes=parent.layout->business_attributes();
             for(size_t i=0;i<attributes.size();++i)
                 inherit(attributes[i]->expr_id(),parent.output.columns.at(parent.layout->business_to_storage().at(i)));
@@ -1218,7 +1228,19 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         } else if(!region.steps.empty()) {
             auto current=local_body?local_owner->parent()->region()->output():
                 source?source->region()->output():region.boundary->region()->output();
-            if(window_after_cutoff) {
+            if (expand_after_cutoff) {
+                require(region.parents.size() == 1 && region.boundary == expand_boundary,
+                    "Expand consumer lost its actual computation cutoff");
+                const auto &parent = outputs.at(region.parents[0]);
+                require(parent.layout->owner() == expand_boundary &&
+                    same_attributes(current, parent.layout->business_attributes()) &&
+                    parent.schema == native_rdd_task_output_schema(*expand_boundary),
+                    "Expand consumer changed its complete generated ordinal layout");
+                // Expanded ordinals can share an ExprId without sharing a
+                // value. Bind through AttributeSeq's first-ordinal rule.
+                for (size_t i = 0; i < current.size(); ++i)
+                    value_references.emplace_back(parent.output.columns.at(parent.layout->business_to_storage().at(i)));
+            } else if(window_after_cutoff) {
                 require(region.parents.size()==1 && native_window_input(*region.root)==window,
                     "native Window consumer lost its qualified actual cutoff");
                 const auto &parent=outputs.at(region.parents.front());
