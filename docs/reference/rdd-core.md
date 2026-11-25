@@ -688,6 +688,14 @@ EP Candidate用现SliceSpec LocalCandidate/PerPartition及39/40；Final消费真
 
 固定Spark4.0.1 29434ea `limit.scala:48–113`、`SparkStrategies.scala:85–137`、`ShuffleExchangeExec.scala:334–369`与`ShuffledRowRDD.scala`为实际核读依据。源0partition/limit0返回一个partition的空RDD，与普通emptyRDD0part分义；该分支现见[零域合同](spark-plan.md#source-free-zero-partition-boundary)。当前绑定按实际同查询计算父与其 layout 认证，接纳已支持 RDD 的组合；upper=0 或 offset≥非负 upper 返回一个空分区，负 offset 明确拒绝。OneRow/零业务列也使用同一行域认证。这些扩展未编译、未运行；driver executeCollect及完整恢复仍按原owner后继处理；TopK独立首域见[对应实现](#native-take-ordered-rdd)，不扩大Collect父域；真实非零partition输入在offset超过实际行数时应产生零行，不混淆为零partition来源。缺省optimizer可能将equal-bound空slice消除成未接的空叶子，直接phase资格不代表该默认Session形状已贯通。
 
+固定单来源隐藏键LIMIT/OFFSET的新增接线同时覆盖TopK及普通Sort回退。TopK仍复用原Candidate完整child输出→Single Shuffle→Final排序/截取/投影。回退保留普通Sort的采样、Range Shuffle和每片DuckDB Order，Collect复用main的通用原生RDD组合资格，验证实际同查询parent与layout；Sort binding、Range binding/handle及完整键顺序仍由原Sort/Shuffle所有者重证，不另加会阻断其它已支持组合的固定来源白名单。该NativeQuery入口仍限单固定来源、直接列和原计数范围，通用Collect的其它父域归前述组合owner。多个实际Range分区沿原Collect Candidate→内部Single Shuffle→Final；缩为一个实际桶或单来源片时直接Final。公开列中即使已无排序键，也不凭Schema或Single属性推断全局顺序。
+
+顺序交接采用原选中输出的map/task索引序列：Shared Shuffle metadata按bucket/map顺序展开、Worker按原blocks及multipart顺序生成输入位置，不按完成或下载到达顺序排列。原生扫描上P/F/Sort→LogicalLimit在提交至DuckDB前，以现有查询局部RAII将preserve_insertion_order设为true，并在成功、异常、取消后恢复原显式值或继承状态，不改共享数据库。固定DuckDB v2.0.0 `plan_limit.cpp:126–175`、`plan_insert.cpp:15–69`实际核读：保序时选择batch-index Limit或无batch-index的非并行StreamingLimit；本代理Source未声明batch-index，故沿原生非并行截取保留输入迭代序。单尾Shuffle sink Union可透明经过；没有显式保序要求的真实多分支Union仍保留原bag collector适配。main已有经过计算定义认证的Tail/ordered-concatenation `preserve_input_order` 标记优先级更高，不能被此扫描识别或bag适配覆盖；相关能力仍归原owner。不发布基于已删除列的排序属性，也不增加行级codec、执行阶段种类或Task字段。额外成本包括普通回退本来的采样/Range Shuffle、Collect的既有Single Shuffle，以及原生保序LIMIT的并行度约束；未测性能。
+
+上游固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的 `SparkStrategies.scala:85–137`、`limit.scala:48–113,347–384`、`SparkPlan.scala:506–574`已实际核读：终端executeCollect沿executeTake按分区索引消费并drop offset，RDD doExecute沿候选/Single Shuffle/最终slice。C++保留现有Worker执行Collect阶段，完整执行必要maps，保住同一有序前缀；未移植driver数组或executeTake按轮次少读分区的性能策略。对应 `PlannerSuite.scala:203–262` 包含hidden value/order key和阈值/limit+offset跨阈值两例，`TakeOrderedAndProjectSuite.scala:63–96`比较完整排序及最终丢键，已读未运行。
+
+新增测试源码覆盖真实NativeQuery的TopK/相等阈值/阈值0回退，单/多分片、可见/隐藏混排与重复公开值、ASC/DESC/NULL、全过滤/空文件、原计划重放及关闭可选准备；期望由独立DuckDB ORDER BY/LIMIT/OFFSET产生。executor源码场景另以两个多行组文件跨文件截取，核局部设置、其它连接不变及成功/错误/取消后的恢复。**本增量未编译、未运行测试；上述为源码覆盖，无新增PG或Worker运行报告。** 前述2026-11-24运行证据不覆盖Range Sort父域及本次保序设置适配。
+
 网络覆盖21个默认Session场景加同EP重放一次，共22次执行/43个selected Tasks：single的14场景各真实1Stage/1Task，multi的7场景各真实2Stage/3map+1reducer，重放首个single。含两种Limit/Offset次序、offset-only及超过实际行数、重复公开标签、NULL/重复行、optional rules关闭，Session/runtime/fixed-source owner释放后再执行。有序single核独立DuckDB精确slice行袋，不宣称Collect新增公开ordering；unordered核计数及输入袋包含。首11项其余9项有效证据复用，未重跑最终11项全量，也未新增取消/输出丢失/恢复运行实证。旧root Collect拒绝由本独立网络正例接替，旧Shuffle生命周期测试增验强证明持有期间存活、释放全部layout后dependency/handle无环。
 
 

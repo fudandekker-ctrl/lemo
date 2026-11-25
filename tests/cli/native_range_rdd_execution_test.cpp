@@ -562,14 +562,18 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
 // The production NativeQuery ingress builds the permanent LP here; no test
 // logical replacement or precomputed sample/boundaries are installed.
 void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers) {
-    for(int mode:{0,1,2,3,4,5,6,7})for(bool descending:{false,true})for(int projection:{0,1,2,3}) {
+    for(int mode:{0,1,2,3,4,5,6,7,8})for(bool descending:{false,true})for(int projection:{0,1,2,3})for(int slice:{0,1,2,3,4}) {
         // Keep all existing provenance/resampling cases; hidden-key variants
         // add populated, fully filtered, empty-file and field-ID mapped inputs.
-        if(projection && mode!=0 && mode!=2 && mode!=4 && mode!=6)continue;
-        const auto root=directory.path/("fixed-sort-"+std::to_string(mode)+(descending?"-desc":"-asc")+"-projection-"+std::to_string(projection));fs::create_directories(root);
+        if(projection && mode!=0 && mode!=2 && mode!=4 && mode!=6 && mode!=8)continue;
+        if(mode==8 && (!slice || projection!=2))continue;
+        if(slice && !((mode==0 && (projection==1 || projection==2)) || ((mode==2 || mode==4 || mode==8) && projection==2)))continue;
+        const bool topk=slice==1 || slice==2;
+        const uint64_t skip=slice>=2?11:0, count=17, upper=count+skip;
+        const auto root=directory.path/("fixed-sort-"+std::to_string(mode)+(descending?"-desc":"-asc")+"-projection-"+std::to_string(projection)+"-slice-"+std::to_string(slice));fs::create_directories(root);
         auto runtime=NativePlanningRuntime::create_native_safe();d::Connection oracle(runtime->database());
         std::vector<fs::path> files;
-        for(int part=0;part<4;++part) {
+        for(int part=0;part<(mode==8?1:4);++part) {
             const auto path=root/(std::to_string(part)+".parquet");files.push_back(path);
             const int count=mode==5?(part==0?5001:70):mode==4?0:mode==3?(part==0?4001:1):70;
             const auto sql=mode==1?"SELECT 7::BIGINT k, 3::BIGINT v, -3::BIGINT payload FROM range("+std::to_string(count)+")":
@@ -591,8 +595,10 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         if(projection==3)test::query_outputs(query,{{"result",key}});
         block.order={{key,descending,true},{value,!descending,false}};
         if(projection)block.order.push_back({key,descending,true});
+        if(slice){block.has_slice=true;block.limit=count;block.offset=skip;}
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
         conf->set_conf_string("spark.sql.adaptive.enabled","false");
+        if(slice)conf->set_conf_string("spark.sql.execution.topKSortFallbackThreshold",std::to_string(topk?upper+1:slice==3?upper:0));
         conf->set_conf_string("spark.sql.optimizer.excludedRules",conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
             ",org.apache.spark.sql.catalyst.optimizer.EliminateSorts,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation");
         auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
@@ -611,26 +617,46 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         };
         auto compiled=app.compile(query,{{"sort_input",fixed}},conf,configure_source,
             {p::PlanId(native_physical::compilation_identity()),0},p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
-        check(compiled.query.stages.size()==2 && (mode==5?jobs.calls>=1:jobs.calls==unsigned(mode==3?2:1)),"fixed-source Sort lost its real sampling/resampling Job or Shuffle");
-        const auto &maps=compiled.query.stages.front();const auto map=decode_native_range_map(*maps.native_fragment).map;
-        check(maps.native_fragment->format_version==87 && maps.tasks.size()==map.input_partitions && (mode==5 || map.input_partitions==unsigned(mode==7?5:4)) &&
-            compiled.query.stages.back().tasks.size()==map.buckets,"fixed-source Sort changed original partitions or actual reducers");
-        bool has_range=false;
-        for(const auto &task:maps.tasks) {
-            PreparationJobs::compare_inputs(jobs.source_inputs.at(task.id),task.inputs);
-            for(const auto &input:task.inputs)has_range|=bool(input.range);
+        if(topk) {
+            check(jobs.calls==0 && compiled.query.stages.size()==unsigned(mode==8?1:2),
+                "below-threshold hidden LIMIT must use TopK without Range sampling");
+            std::vector<NativeTaskFragment> topns;
+            const auto visit=[&](const auto &self,const NativeTaskFragment &fragment)->void {
+                if(fragment.topn)topns.push_back(fragment);
+                if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)self(self,node.fragment);
+            };
+            for(const auto &stage:compiled.query.stages)visit(visit,*stage.native_fragment);
+            check(topns.size()==unsigned(mode==8?1:2),"hidden LIMIT lost actual native TopK phases");
+            for(const auto &fragment:topns)check(fragment.topn->role==NativeTopNRole::Local?
+                fragment.topn->limit==upper && fragment.topn->offset==0:
+                fragment.topn->limit==count && fragment.topn->offset==skip,
+                "TopK candidates must not apply OFFSET before the final complete input");
+        } else if(mode==8) {
+            check(jobs.calls==0 && compiled.query.stages.size()==1 && compiled.query.stages.back().tasks.size()==1,
+                "single-source fallback must not invent Range sampling or a Collect Shuffle");
+        } else {
+            check(compiled.query.stages.size()==unsigned(slice && mode!=2 && mode!=4?3:2) && (mode==5?jobs.calls>=1:jobs.calls==unsigned(mode==3?2:1)),"fixed-source Sort lost its real sampling/resampling Job or Shuffle");
+            const auto &maps=compiled.query.stages.front();const auto map=decode_native_range_map(*maps.native_fragment).map;
+            check(maps.native_fragment->format_version==87 && maps.tasks.size()==map.input_partitions && (mode==5 || map.input_partitions==unsigned(mode==7?5:4)) &&
+                (slice?compiled.query.stages.back().tasks.size()==1:compiled.query.stages.back().tasks.size()==map.buckets),"fixed-source Sort changed original partitions or actual reducers");
+            bool has_range=false;
+            for(const auto &task:maps.tasks) {
+                PreparationJobs::compare_inputs(jobs.source_inputs.at(task.id),task.inputs);
+                for(const auto &input:task.inputs)has_range|=bool(input.range);
+            }
+            if(mode==6)for(const auto &task:maps.tasks)for(const auto &input:task.inputs)check(!input.parquet_read_schema.empty(),
+                "mapped external Range must retain a nonempty read schema");
+            if(mode==5)check(has_range,"row-group sampling/map must retain nonempty actual read ranges");
+            if(mode==1)check(map.buckets==2,"same complete tuple must shrink to two actual reducers");
+            if(mode==2 || mode==4)check(map.buckets==1,"empty key domain must shrink to one reducer");
         }
-        if(mode==6)for(const auto &task:maps.tasks)for(const auto &input:task.inputs)check(!input.parquet_read_schema.empty(),
-            "mapped external Range must retain a nonempty read schema");
-        if(mode==5)check(has_range,"row-group sampling/map must retain nonempty actual read ranges");
-        if(mode==1)check(map.buckets==2,"same complete tuple must shrink to two actual reducers");
-        if(mode==2 || mode==4)check(map.buckets==1,"empty key domain must shrink to one reducer");
         std::string paths="[";for(const auto &file:files){if(paths.size()>1)paths+=",";paths+=sql_string(file.string());}paths+="]";
         const auto oracle_input=mode==6?"SELECT physical_k AS k,physical_v AS v,physical_payload AS payload FROM read_parquet("+paths+")":
             "SELECT k,v,payload FROM read_parquet("+paths+")";
         const auto public_columns=projection==0?"k,v":projection==1?"v":projection==2?"payload,payload":"k";
         const auto expected=values(oracle,std::string("SELECT ")+public_columns+" FROM ("+oracle_input+") t WHERE v "+(mode==2?"<":">=")+" 0 ORDER BY k "+
-            (descending?"DESC":"ASC")+" NULLS FIRST, v "+(descending?"ASC":"DESC")+" NULLS LAST");
+            (descending?"DESC":"ASC")+" NULLS FIRST, v "+(descending?"ASC":"DESC")+" NULLS LAST"+
+            (slice?" LIMIT "+std::to_string(count)+" OFFSET "+std::to_string(skip):""));
         auto unrelated=oracle.Query("COPY (SELECT -999::BIGINT k, -999::BIGINT v) TO "+sql_string((root/"later-file.parquet").string())+" (FORMAT PARQUET)");
         if(unrelated->HasError())unrelated->ThrowError();
         // A later unselected file cannot enter the fixed input domain.

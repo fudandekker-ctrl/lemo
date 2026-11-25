@@ -190,7 +190,7 @@ void terminal_clauses(d::Connection &connection) {
         ordinary->order()[0]->native_binding() && ordinary->order()[0]->binding_matches_input(),
         "ordinary ORDER BY retains the actual projected key identity and native binding");
     auto hidden=query;test::query_outputs(hidden,{{"payload",value}});hidden.native_blocks[0].order={{key,false,false}};
-    rejects([&]{build_catalyst_query(connection,hidden);},"hidden ORDER BY");
+    check(bool(build_catalyst_query(connection,hidden)),"positive LIMIT accepts a direct hidden sort key");
     auto complex=query;complex.native_blocks[0].order={{arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),false,false}};
     rejects([&]{build_catalyst_query(connection,complex);},"direct projected attribute");
     auto wrong=query;auto unknown=std::make_shared<BoundExpression>(*key);unknown->column_id=999;wrong.native_blocks[0].order={{unknown,false,false}};
@@ -246,8 +246,23 @@ void hidden_terminal_order(d::Connection &connection) {
             (void)compiler.compile_order(*sort->order()[i]);
         }
         validate_native_optimizer_read_plan(connection,result,c::OptimizerReadPhase::Before);
-        auto limited=query;limited.native_blocks[0].has_slice=true;limited.native_blocks[0].limit=2;
-        rejects([&]{build_catalyst_query(connection,limited);},"hidden ORDER BY with LIMIT");
+        for(uint64_t skip:{uint64_t{0},uint64_t{3}}) {
+            auto limited=query;auto &slice=limited.native_blocks[0];slice.has_slice=true;slice.limit=2;slice.offset=skip;
+            const auto global=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,limited));
+            const auto local=global?planning_cast<const c::LocalLimit>(global->child()):execution::PlanningBorrow<const c::LocalLimit>{};
+            const auto offset=local?planning_cast<const c::Offset>(local->child()):execution::PlanningBorrow<const c::Offset>{};
+            const auto visible=local?planning_cast<const c::Project>(offset?offset->child():local->child()):execution::PlanningBorrow<const c::Project>{};
+            check(global && local && bool(offset)==bool(skip) && visible &&
+                planning_cast<const c::Sort>(visible->child()) && visible->output().size()==output.size(),
+                "hidden LIMIT/OFFSET retains original Limit.apply above Project(Sort), with unchanged public width");
+            check(planning_cast<const c::Literal>(global->limit_expr())->value().GetValue<int32_t>()==2,
+                "hidden LIMIT retains count instead of eagerly adding OFFSET");
+            validate_native_optimizer_read_plan(connection,global,c::OptimizerReadPhase::Before);
+            slice.limit=0;rejects([&]{build_catalyst_query(connection,limited);},"positive LIMIT");
+            slice.limit.reset();rejects([&]{build_catalyst_query(connection,limited);},"positive LIMIT");
+            slice.limit=uint64_t(std::numeric_limits<int32_t>::max());slice.offset=1;
+            rejects([&]{build_catalyst_query(connection,limited);},"INTEGER bounds");
+        }
         auto foreign=query;auto unknown=std::make_shared<BoundExpression>(*key);unknown->column_id=999;
         foreign.native_blocks[0].order={{unknown,false,false}};
         rejects([&]{build_catalyst_query(connection,foreign);},"column");
