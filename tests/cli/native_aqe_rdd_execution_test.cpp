@@ -15,6 +15,8 @@
 #include "lemo/cli/native_aqe_shuffle_read.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
+#include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
+#include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -574,14 +576,46 @@ public:
     }
     void close(std::exception_ptr) override {}
 };
+// A real Session extension injects a fresh Exchange or a genuine rule failure
+// after source Stages exist. Initial preparation remains untouched.
+class ReplanBoundaryRule final : public c::Rule<e::SparkPlan> {
+    struct GCArgs {};
+    friend struct c::NodeFactory<ReplanBoundaryRule>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    ReplanBoundaryRule(e::PlanningOwnerAccess &access,GCArgs &&) noexcept
+        : Rule(access,std::string("native.fixture.replanBoundary"),true) {}
+    void mode(int value) const { mode_=value; rewrites_=0; }
+    size_t rewrites() const { return rewrites_; }
+    Ptr apply(const Ptr &plan) const override {
+        auto access=e::CurrentAccess::get();
+        if(mode_==1 && plan->exists([&](const Ptr &node) { return bool(access.cast<const e::EmptyRelationExec>(node)); }))
+            ++rewrites_;
+        if(mode_<2) return plan;
+        return plan->transform_down([&](const Ptr &node)->std::optional<Ptr> {
+            auto stage=access.cast<const e::adaptive::ShuffleQueryStageExec>(node);
+            if(!stage) return {};
+            ++rewrites_;
+            if(mode_==3) throw std::runtime_error("fixture replan rule failure");
+            auto fresh=stage->plan()->make_copy(stage->plan()->children());
+            check(fresh!=stage->plan() && fresh->fast_equals(*stage->plan()),
+                "replan fixture must create a structurally equal Exchange with a new identity");
+            return fresh;
+        });
+    }
+private:
+    mutable int mode_=0;
+    mutable size_t rewrites_=0;
+};
 void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDExecution &lowered,
-        e::QueryExecution::Ptr qe,bool cancel) {
+        e::QueryExecution::Ptr qe,bool cancel,Borrow<ReplanBoundaryRule> probe={},int rewrite=0) {
     namespace aq=e::adaptive;
     auto definition=lowered.query.bind_execution(cancel?"source-meta-cancel":"source-meta-repair").plan;
     auto services=make_native_row_adaptive_plan_services(access,qe);
     auto context=make<aq::AdaptiveExecutionContext>(qe->session(),qe);
     auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
     auto controller=make_native_adaptive_spark_plan(access,lowered,qe->to_rdd()->region(),context,definition,*ids,{},services,qe->to_rdd());
+    if(probe) probe->mode(rewrite);
     auto driver=make_native_coalesced_revision_driver_factory()(access,controller,definition);
     controller->enable_result_admission();
     c::PlanningFailure::Ptr closed;
@@ -602,7 +636,7 @@ void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
         for(const auto &stage:definition->plan().stages)if(stage.id==binding.producer_stage)for(const auto &task:stage.tasks) {
             ResultManifest manifest{{definition->query(),stage.id,task.id,task.id==stage.tasks.front().id?attempt:0},{}};
             for(uint32_t bucket=0;bucket<binding.buckets;++bucket)
-                manifest.outputs.push_back({bucket,"/tmp/source-recovery-metadata-"+std::to_string(task.id)+"-"+std::to_string(bucket),1,10,binding.output_port});
+                manifest.outputs.push_back({bucket,"/tmp/source-recovery-metadata-"+std::to_string(task.id)+"-"+std::to_string(bucket),rewrite==1?0U:1U,rewrite==1?0U:10U,binding.output_port});
             value->blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));manifests.push_back(std::move(manifest));
         }
         value->statistics=summarize_stage(definition->plan(),definition->query(),definition->sha256(),binding.producer_stage,manifests);
@@ -612,6 +646,37 @@ void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
         [](auto,auto) { return std::make_unique<RecoveryMetadataOwner>(); });
     auto observer=factory(definition,{});
     auto first=selected(1,0);observer->completed(binding.producer_stage,first);driver->completed(binding.producer_stage,first);
+    if(rewrite) {
+        const auto count=ids->ids(access,*definition)->current_id();
+        if(rewrite==3) {
+            bool failed=false;
+            try { (void)controller->advance_final_plan_update(); }
+            catch(const std::runtime_error &error) { failed=std::string(error.what())=="fixture replan rule failure"; }
+            check(failed && ids->ids(access,*definition)->current_id()==count,
+                "real replan failures must propagate before new Stage allocation");
+            auto failure=std::make_exception_ptr(std::runtime_error("fixture replan rule failure"));
+            observer->close(failure);driver->close(failure);probe->mode(0);return;
+        }
+        check(controller->advance_final_plan_update().submissions.empty() && controller->provisional_result_plan() &&
+            ids->ids(access,*definition)->current_id()==count,
+            "unsupported replan must keep its source Stage without allocating or submitting another Stage");
+        check(probe && probe->rewrites()>0,
+            "replan fixture must observe the actual empty physical candidate or inject a fresh Exchange");
+        check(controller->conservative_result_plan()->exists([&](const auto &node) { return node==original_stage; }),
+            "empty computation and fresh Exchange rewrites must preserve the exact original source Stage");
+        driver->set_replanning_enabled(false);
+        check(!driver->prepare(access,controller,definition,definition->plan().result_stage,1),
+            "disabled optional revision must use conservative Result admission");
+        auto receipt=driver->take_result_admission();check(receipt && !*receipt,"conservative admission needs its rejected receipt");
+        auto submitted=controller->resolve_result_admission(false,driver->result_fallback(access));
+        check(submitted.submissions.size()==1,"rejected replan must submit exactly one conservative Result");
+        driver->validate_result_plan(access,submitted.submissions[0]->stage()->plan());
+        auto value=aq::NativeMaterializationResult::from(c::qualify_native(aq::NativeMaterializationMapStats::create(binding.shuffle_id,{0})));
+        producer.success(value);submitted.submissions[0]->deliver_ready();
+        check(controller->advance_final_plan_update().result && controller->is_final_plan(),
+            "conservative Result must finish through the original source action queue");
+        observer->close({});driver->close({});if(probe)probe->mode(0);return;
+    }
     check(controller->advance_final_plan_update().submissions.empty() && controller->provisional_result_plan(),
         "provisional source PP must not submit its Result handler");
     auto proposal=driver->prepare(access,controller,definition,definition->plan().result_stage,1);
@@ -767,6 +832,9 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
             conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst",mode==3?"true":"false");
             conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
             NativeReadSessionOptions options;
+            auto replan_probe=make<ReplanBoundaryRule>();
+            options.adaptive_rules=make<e::adaptive::AdaptiveRulesHolder>(
+                e::adaptive::AdaptiveRulesHolder::PhysicalRules{replan_probe});
             options.planner.join_selection.join_selection.num_shuffle_partitions=4;
             options.preparations.requirements.num_shuffle_partitions=4;
             options.preparations.requirements.default_num_shuffle_partitions=4;
@@ -784,6 +852,9 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
             if(mode==0 && loss_workers.empty()) {
                 source_recovery_boundaries(access,*execution,qe,false);
                 source_recovery_boundaries(access,*execution,qe,true);
+                source_recovery_boundaries(access,*execution,qe,false,replan_probe,1);
+                source_recovery_boundaries(access,*execution,qe,false,replan_probe,2);
+                source_recovery_boundaries(access,*execution,qe,false,replan_probe,3);
             }
             facts->result_stage=execution->query.result_stage;
             auto job=std::make_shared<NativeJobCompilation>(*execution->query.native_job);

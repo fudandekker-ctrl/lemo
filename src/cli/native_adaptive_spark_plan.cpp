@@ -1,6 +1,8 @@
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include <algorithm>
 #include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/adaptive/invalid_aqe_plan_exception.hpp"
+#include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include <set>
 
@@ -103,6 +105,36 @@ int32_t NativeAdaptiveSparkPlanExec::runtime_default_parallelism() const {
 }
 NativeAdaptiveSparkPlanExec::PhysicalRules NativeAdaptiveSparkPlanExec::preprocessing_rules() const {
     return services()->preprocessing_rules(context());
+}
+void NativeAdaptiveSparkPlanExec::validate_reoptimized_plan(e::SparkPlan::Ptr candidate) const {
+    auto access = e::CurrentAccess::get();
+    const auto current = executed_plan();
+    if (!candidate || !current) throw std::logic_error("native AQE replan requires current and candidate plans");
+    std::vector<e::SparkPlan::Ptr> stages;
+    current->foreach([&](const auto &node) {
+        if (access.cast<const a::QueryStageExec>(node)) stages.push_back(node);
+    });
+    candidate->foreach([&](const auto &node) {
+        if (access.cast<const a::QueryStageExec>(node) &&
+                std::find(stages.begin(),stages.end(),node) == stages.end())
+            throw std::logic_error("native AQE replan contains a foreign source Stage");
+    });
+    const auto before = native_adaptive_task_plan(access,current);
+    const auto after = native_adaptive_task_plan(access,candidate);
+    std::vector<e::SparkPlan::Ptr> exchanges;
+    before->foreach([&](const auto &node) {
+        if (access.cast<const e::exchange::Exchange>(node)) exchanges.push_back(node);
+    });
+    after->foreach([&](const auto &node) {
+        if (access.cast<const e::exchange::Exchange>(node) &&
+                std::find(exchanges.begin(),exchanges.end(),node) == exchanges.end())
+            throw a::InvalidAQEPlanException("native AQE replan requires new Exchange lowering",candidate);
+    });
+    // Native EP currently changes only the ordinary Shuffle read domain.
+    // EmptyRelationExec and other computation rewrites require fresh lowering;
+    // equality alone cannot authenticate an optimizer-created Exchange.
+    if (!after->fast_equals(*before))
+        throw a::InvalidAQEPlanException("native AQE replan changes its lowered Task computation",candidate);
 }
 e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::apply_post_stage_creation_rules(e::SparkPlan::Ptr plan, bool columnar) const {
     auto result = services()->post_stage_creation(plan, columnar);

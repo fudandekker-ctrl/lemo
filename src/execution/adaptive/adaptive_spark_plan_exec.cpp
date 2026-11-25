@@ -584,6 +584,7 @@ std::optional<AdaptiveSparkPlanExec::ReoptimizedPlan> AdaptiveSparkPlanExec::re_
         if (auto broadcast = access.cast<const exchange::BroadcastExchangeLike>(input_plan()); broadcast &&
                 !access.cast<const exchange::BroadcastExchangeLike>(physical))
             physical = broadcast->with_new_children({physical});
+        validate_reoptimized_plan(physical);
         return ReoptimizedPlan{physical,optimized};
     } catch (const InvalidAQEPlanException &error) {
         log_replanning_rejection(error.what(),error.plan()); return {};

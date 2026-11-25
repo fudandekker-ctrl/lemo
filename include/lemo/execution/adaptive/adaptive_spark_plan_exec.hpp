@@ -157,6 +157,10 @@ protected:
     virtual PhysicalRules query_stage_optimizer_rules() const;
     virtual PhysicalRules query_post_planner_strategy_rules() const;
     virtual PhysicalRules preprocessing_rules() const { throw std::logic_error("AQE preprocessing rules unavailable"); }
+    // Native backends may reject an optional physical rewrite with
+    // InvalidAQEPlanException before cost adoption or new Stage allocation.
+    // Other failures must propagate through the normal action boundary.
+    virtual void validate_reoptimized_plan(SparkPlan::Ptr) const {}
     virtual PhysicalRules query_stage_preparation_rules() const;
     virtual void log_replanning_rejection(const std::string &, catalyst::AnyTreeNode::AnyPtr) const {}
     virtual std::optional<PlanningBorrow<const catalyst::Distribution>> required_distribution() const;
