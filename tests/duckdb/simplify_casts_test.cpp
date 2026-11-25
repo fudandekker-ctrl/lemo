@@ -388,6 +388,52 @@ void unwrap_integral_comparisons(Fixture &f) {
             return compiler_for(capture).floating_comparison_endpoint(conversion,literal);
         });
     auto endpoint_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint);
+    auto boolean=Rule::BooleanQualification::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion) {
+            return compiler_for(capture).is_lossless_boolean_integral_cast(conversion);
+        });
+    auto boolean_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean);
+    for(const auto &target:types) {
+        auto column=attr("boolean",true,d::LogicalType::BOOLEAN);auto local=planning_node<c::LocalRelation>(Attrs{column});
+        auto conversion=cast(f,column,target);
+        check(f.compiler.is_lossless_boolean_integral_cast(conversion),"default Boolean integral conversion independently qualifies");
+        d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
+        input.SetValue(0,0,d::Value(d::LogicalType::BOOLEAN));input.SetValue(0,1,d::Value::BOOLEAN(false));
+        input.SetValue(0,2,d::Value::BOOLEAN(true));input.SetValue(0,3,d::Value::BOOLEAN(false));input.SetCardinality(4);
+        const auto execute=[&](const Expr &expression) {
+            lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({column}));auto native=compiler.compile(expression);
+            auto output=d::make_uniq<d::DataChunk>();output->Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
+            f.connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*f.connection.context,*native);executor.Execute(input,*output);});return output;
+        };
+        for(int64_t threshold:{int64_t(-128),int64_t(-2),int64_t(-1),int64_t(0),int64_t(1),int64_t(2),int64_t(127)})
+            for(int op=0;op<6;++op) for(bool reversed:{false,true}) {
+                const Expr bound=literal(d::Value::BIGINT(threshold).DefaultCastAs(target));
+                const Expr before=comparison(op,reversed?bound:Expr(conversion),reversed?Expr(conversion):bound);
+                const auto original=project(before,local);const auto rewritten=boolean_rule->apply(original);const auto after=value(rewritten);
+                check(!after->fast_equals(*before) && after->resolved() && original->same_output(*rewritten),"Boolean range rewrite actually removes integral Cast with valid identity/binding");
+                const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size(),"Boolean comparison cardinality");
+                for(size_t row=0;row<4;++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
+                    "Boolean comparison preserves native NULL/false/true and out-of-range semantics");
+                size_t uses=0;after->foreach([&](const Expr &item){if(item->fast_equals(*column))++uses;});
+                check(uses==size_t(op==1 && (threshold<0 || threshold>1)?0:1),"Boolean rewrite does not duplicate source evaluation");
+                check(boolean_rule->apply(rewritten)->fast_equals(*rewritten),"Boolean rewrite converges");
+            }
+        const auto null_plan=project(comparison(0,conversion,literal(d::Value(target))),local);
+        check(boolean_rule->apply(null_plan)==null_plan,"Boolean cast versus NULL literal remains on original NULL path");
+        const auto no_service=project(comparison(0,conversion,literal(d::Value::INTEGER(1).DefaultCastAs(target))),local);
+        check(endpoint_rule->apply(no_service)==no_service,"missing Boolean qualification retains conservative plan");
+        auto failed_boolean=Rule::BooleanQualification::make(access,std::tuple<>{},
+            [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>) -> bool {throw std::runtime_error("boolean-proof-failure");});
+        const auto fresh=project(comparison(0,conversion,literal(d::Value::INTEGER(1).DefaultCastAs(target))),local);
+        rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,failed_boolean)->apply(fresh);},"boolean-proof-failure");
+    }
+    {
+        Fixture custom;auto column=attr("b",true,d::LogicalType::BOOLEAN);auto conversion=cast(custom,column,d::LogicalType::INTEGER);
+        forbidden_bind_calls=0;d::CastFunctionSet::Get(*custom.connection.context).RegisterCastFunction(
+            d::LogicalType::BOOLEAN,d::LogicalType::INTEGER,throwing_direct_bind);
+        check(!custom.compiler.is_lossless_boolean_integral_cast(conversion) && forbidden_bind_calls==0,
+            "Boolean qualification rejects custom Cast without invoking its unused bind callback");
+    }
     const std::vector<std::pair<d::LogicalType,d::LogicalType>> pairs{
         {d::LogicalType::TINYINT,d::LogicalType::FLOAT},{d::LogicalType::SMALLINT,d::LogicalType::FLOAT},
         {d::LogicalType::TINYINT,d::LogicalType::DOUBLE},{d::LogicalType::SMALLINT,d::LogicalType::DOUBLE},
@@ -454,7 +500,7 @@ void unwrap_integral_comparisons(Fixture &f) {
             for(size_t bound=0;bound<bounds.size();++bound) for(int op=0;op<6;++op) for(bool reverse:{false,true}) {
                 const Expr constant=literal(d::Value::DOUBLE(bounds[bound]));
                 const Expr before=comparison(op,reverse?constant:Expr(conversion),reverse?Expr(conversion):constant);
-                const auto original=project(before,local),rewritten=endpoint_rule->apply(original);const auto after=value(rewritten);
+                const auto original=project(before,local);const auto rewritten=endpoint_rule->apply(original);const auto after=value(rewritten);
                 if(bound<2)check(after->node_name()==(bound==0?max_shapes[reverse?swap[op]:op]:min_shapes[reverse?swap[op]:op]),
                     "NaN and negative infinity use fixed Spark endpoint shapes in both directions");
                 else check(after->node_name()==before->node_name(),"positive infinity and finite maxima are not full-domain endpoints");

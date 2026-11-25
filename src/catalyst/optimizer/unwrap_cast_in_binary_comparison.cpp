@@ -137,9 +137,13 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
             throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native binding");
         return negate_endpoint ? Expr(NodeFactory<Not>::make(access, result)) : Expr(result);
     }
-    if (!width || target_width <= width || !conversion->data_type().EqualsIncludingCollation(literal->data_type()) ||
-            !conversion->native_binding()->safe_numeric_widening) return expression;
-    const auto bounds = range(width);
+    const bool boolean_source = source->data_type() == duckdb::LogicalType::BOOLEAN;
+    if (boolean_source) {
+        const auto qualification = FieldRead<BooleanStored>::read(access, fields_.get<7>());
+        if (!target_width || !qualification || !qualification(conversion)) return expression;
+    } else if (!width || target_width <= width || !conversion->native_binding()->safe_numeric_widening) return expression;
+    if (!conversion->data_type().EqualsIncludingCollation(literal->data_type())) return expression;
+    const auto bounds = boolean_source ? std::make_pair(int64_t(0), int64_t(1)) : range(width);
     const int64_t value = literal->value().GetValue<int64_t>();
     if (value < bounds.first || value > bounds.second) {
         if (safe) return Literal::false_literal();
@@ -148,7 +152,7 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
         const bool truth = (source_greater && value < bounds.first) || (source_less && value > bounds.second);
         return null_preserving(source, truth);
     }
-    const auto narrowed = NodeFactory<Literal>::make(access, narrow_literal(value, width));
+    const auto narrowed = NodeFactory<Literal>::make(access, boolean_source ? duckdb::Value::BOOLEAN(value != 0) : narrow_literal(value, width));
     const bool source_greater = reversed ? (lt || le) : (gt || ge);
     const bool source_less = reversed ? (gt || ge) : (lt || le);
     const bool strict_greater = reversed ? lt : gt;

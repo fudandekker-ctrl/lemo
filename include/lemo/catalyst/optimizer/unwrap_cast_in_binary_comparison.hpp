@@ -37,6 +37,7 @@ public:
     using RoundedFloating = PlanningClosure<std::optional<std::pair<duckdb::Value, int>>(
         PlanningBorrow<const Cast>, PlanningBorrow<const Literal>)>;
     using FloatingEndpoint = PlanningClosure<int(PlanningBorrow<const Cast>, PlanningBorrow<const Literal>)>;
+    using BooleanQualification = PlanningClosure<bool(PlanningBorrow<const Cast>)>;
     using FloatingQualification = PlanningClosure<bool(PlanningBorrow<const Cast>)>;
 private:
     using Stored = typename FieldCodec<ComparisonBinder>::Stored;
@@ -46,16 +47,18 @@ private:
     using QualificationStored = typename FieldCodec<FloatingQualification>::Stored;
     using RoundedStored = typename FieldCodec<RoundedFloating>::Stored;
     using EndpointStored = typename FieldCodec<FloatingEndpoint>::Stored;
-    struct GCArgs { std::string name; std::tuple<Stored, InStored, InSetStored, FloatingStored, QualificationStored, RoundedStored, EndpointStored> fields; };
+    using BooleanStored = typename FieldCodec<BooleanQualification>::Stored;
+    struct GCArgs { std::string name; std::tuple<Stored, InStored, InSetStored, FloatingStored, QualificationStored, RoundedStored, EndpointStored, BooleanStored> fields; };
     friend struct NodeFactory<UnwrapCastInBinaryComparison>;
-    static GCArgs prepare(PlanningOwnerAccess &access, ComparisonBinder binder = {}, InBinder in = {}, InSetBinder in_set = {}, FloatingLiteral floating = {}, FloatingQualification qualification = {}, RoundedFloating rounded = {}, FloatingEndpoint endpoint = {}) {
+    static GCArgs prepare(PlanningOwnerAccess &access, ComparisonBinder binder = {}, InBinder in = {}, InSetBinder in_set = {}, FloatingLiteral floating = {}, FloatingQualification qualification = {}, RoundedFloating rounded = {}, FloatingEndpoint endpoint = {}, BooleanQualification boolean = {}) {
         return {"org.apache.spark.sql.catalyst.optimizer.UnwrapCastInBinaryComparison",
             {FieldCodec<ComparisonBinder>::store(access, std::move(binder)),
                 FieldCodec<InBinder>::store(access, std::move(in)), FieldCodec<InSetBinder>::store(access, std::move(in_set)),
                 FieldCodec<FloatingLiteral>::store(access, std::move(floating)),
                 FieldCodec<FloatingQualification>::store(access, std::move(qualification)),
                 FieldCodec<RoundedFloating>::store(access, std::move(rounded)),
-                FieldCodec<FloatingEndpoint>::store(access, std::move(endpoint))}};
+                FieldCodec<FloatingEndpoint>::store(access, std::move(endpoint)),
+                FieldCodec<BooleanQualification>::store(access, std::move(boolean))}};
     }
 public:
     UnwrapCastInBinaryComparison(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -68,6 +71,6 @@ private:
     ComparisonBinder binder() const {
         auto access = CurrentAccess::get(); return FieldRead<Stored>::read(access, fields_.get<0>());
     }
-    PlanningFields<Stored, InStored, InSetStored, FloatingStored, QualificationStored, RoundedStored, EndpointStored> fields_;
+    PlanningFields<Stored, InStored, InSetStored, FloatingStored, QualificationStored, RoundedStored, EndpointStored, BooleanStored> fields_;
 };
 } // namespace lemo::catalyst

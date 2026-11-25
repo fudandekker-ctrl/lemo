@@ -22,6 +22,7 @@ public:
         : connection_(connection), input_(input) {}
     duckdb::unique_ptr<duckdb::Expression> compile(const catalyst::Expression::Ptr &) const;
     std::optional<bool> qualify_up_cast(const duckdb::LogicalType &source, const duckdb::LogicalType &target) const;
+    bool is_lossless_boolean_integral_cast(const execution::PlanningBorrow<const catalyst::Cast> &) const;
     // Column-domain proof, distinct from failure to represent one constant.
     bool is_lossless_floating_widening(const execution::PlanningBorrow<const catalyst::Cast> &) const;
     // Native FLOAT order endpoints after a proved FLOAT -> DOUBLE round trip.
