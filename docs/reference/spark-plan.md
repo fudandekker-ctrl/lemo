@@ -947,7 +947,7 @@ SQLExecutionStart/End 及 driver accumulator 事件只保存自有标量/字符�
 
 ### 完成结果与通用收集的缺口
 
-CommandResultExec 的 collect/take/tail 从已经完成的原生 collection 取数据并更新原 numOutputRows/driver metrics；doExecute 使用原 `min(rows, defaultParallelism)` 切片，空结果为零片。ExecutedCommand/DataWriting/V2 的 doExecute 保留源单片 parallelize 职责。完成结果RDD按真实分区身份读取独立原生 batch cursor，CommandResult metric 经注册ID的 reset Task copy 更新，不由 Task 直接修改driver accumulator。
+CommandResultExec 的 collect/take/tail 从已经完成的原生 collection 取数据并更新原 numOutputRows/driver metrics；doExecute 使用原 `min(rows, defaultParallelism)` 切片，空结果为零片。ExecutedCommand/DataWriting/V2 的 doExecute 保留源单片 parallelize 职责。完成结果RDD按真实分区身份读取独立原生 batch cursor，CommandResult metric 经注册ID的 reset Task copy 更新，不由 Task 直接修改driver accumulator。BasicWriteJobStatsTracker 的 Task attachment 同样显式使用实际 TaskContext 的 write_replace/read_object；无参入口没有实际 TaskContext 时拒绝，有指标的 finalize 必须回到创建 Task。无指标的直接统计仍允许无 TaskContext。
 
 这些RDD只是完成数据的 parallel collection，**不是 NativeBatchPlanningRDD**，没有自动获得 native region/Union 消费资格。真实 native Union 现有门禁不能接纳该完成结果view；全Command Union 的分类已翻译，但其实际 executeCollect 仍缺通用 `runJob` collector。普通 SparkPlan collect 与 iterator 的通用调度/结果归并、executeTake/executeTail 的源分区探测/放大算法及 native backend 生产实现均未补齐；typed `collect_plan_ready/take_plan_ready` 接口不是这些算法已经实现的证据。不能用测试覆写 Union.collect、固定返回结果或直接遍历任意RDD来关闭缺口。
 
@@ -958,7 +958,7 @@ CommandResultExec 的 collect/take/tail 从已经完成的原生 collection 取�
 
 实际核读固定 SQLExecution.scala/SQLExecutionSuite、QueryExecutionSuite 的 SPARK-35378/SPARK-44145、commands/DataWritingCommand/V2CommandExec 及 SQLMetrics/BasicWriteStatsTracker 的源机制；测试文件中的主题只作行为对照，未运行 Spark JVM suites。本地新增/扩展断言入口为 [sql_execution_test](../../tests/execution/sql_execution_test.cpp)、[command_exec_test](../../tests/execution/command_exec_test.cpp)、[sql_metrics_test](../../tests/execution/sql_metrics_test.cpp) 与 [completed_plan_result_test](../../tests/duckdb/completed_plan_result_test.cpp)。
 
-SQLExecution 夹具使用实际 Context properties、LiveListenerBus 和真实 DuckDB 完成结果，经 Session.execute_plan→实际 BasicOperators→CommandResult 的断言覆盖 ALL/NON_ROOT/SKIP、副作用时点、LP/PP/native provenance、后续 collect 不重 run、QE 失败缓存、registry/ID/root 与嵌套 Session 恢复；另含 body+event/属性 cleanup 双失败、同层中止/外层继续的 source finally 断言。Analyzer/Optimizer/准备为声明过的生命周期夹具，不认证完整 Analyzer、PG 或分布式命令；Union 使用真实缺失能力拒绝，未覆写 collect。所有这些本批断言尚未编译、运行，不能登记通过或关闭整模块。
+SQLExecution 夹具使用实际 Context properties、LiveListenerBus 和真实 DuckDB 完成结果，经 Session.execute_plan→实际 BasicOperators→CommandResult 的断言覆盖 ALL/NON_ROOT/SKIP、副作用时点、LP/PP/native provenance、后续 collect 不重 run、QE 失败缓存、registry/ID/root 与嵌套 Session 恢复；另含 body+event/属性 cleanup 双失败、同层中止/外层继续的 source finally 断言。Analyzer/Optimizer/准备为声明过的生命周期夹具，不认证完整 Analyzer、PG 或分布式命令；Union 使用真实缺失能力拒绝，未覆写 collect。所有这些本批断言尚未编译、运行，不能登记通过或关闭整模块。独立隔离源码审查在 `9a6180233` 发现写统计共享 driver accumulator；修订 `5b965906d` 已按固定 AccumulatorV2 的运输机制建立两个 Task 独立副本并经同一独立审查复核，原问题在源码层面关闭，未发现修订新增的可操作问题；这不替代运行证据。
 
 
 <a id="physical-preparation-rules"></a>
