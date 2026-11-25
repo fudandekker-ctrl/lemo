@@ -238,7 +238,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         }
         if (const auto join = plan_cast<const joins::ShuffledHashJoinExec>(node)) {
             if (!join->is_skew_join() && (plan_cast<const c::Inner>(join->join_type()) ||
-                    plan_cast<const c::LeftOuter>(join->join_type())) && node->children().size() == 2) {
+                    plan_cast<const c::LeftOuter>(join->join_type()) || ((plan_cast<const c::LeftSemi>(join->join_type()) || plan_cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && node->children().size() == 2) {
                 visit(node->children()[0]); visit(node->children()[1]); return;
             }
         }
