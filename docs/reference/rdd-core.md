@@ -638,7 +638,7 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 原生适配差异：Spark 的 ParallelCollectionPartition 携带该片集合，并由 ResultTask 调用 `rdd.iterator(partition,context)`；本项目保留有界 native-owned 集合的完整序列化快照作为共享计算定义，Worker 恢复后用 DuckDB ColumnDataCollection 的 Scan/Slice/Copy 仅选择当前片供执行。这里传递原生集合快照和分片索引，不移植 JVM 闭包/UnsafeRow 或自建逐行 serde；不宣称与 Spark 的数据传输成本相同。既有单片格式保持不变，多片使用 [format68/Task84](protocols/task.md#parallel-collection-partition)。单机计算、集合分配及 Task 清理仍归 DuckDB/既有 NativeTaskIterator；无外部 Source、伪文件或 input lease。
 
-范围仍是独立、非零业务列的非空 LocalTableScan 叶子；P/F、聚合、Sort、Limit、Shuffle、Union 组合及 PG ingress 沿原有资格限制。空集合及其组合见[零域合同](spark-plan.md#source-free-zero-partition-boundary)，OneRow 独立接入见[OneRow 合同](spark-plan.md#one-row-native-input)。保留原生集合的 10000 cell、payload 和 Task 域容量限制，分片数不受 native_variants 的 128 个变体限制。
+非空 LocalTableScan 及其 P/F 窄依赖接入见[分片 evaluator](#native-partition-input-pipeline)；聚合、Sort、Limit、Shuffle、Union 组合及 PG ingress 沿原有资格限制。空集合及其组合见[零域合同](spark-plan.md#source-free-zero-partition-boundary)，OneRow 独立接入见[OneRow 合同](spark-plan.md#one-row-native-input)。保留原生集合的 10000 cell、payload 和 Task 域容量限制，分片数不受 native_variants 的 128 个变体限制。
 
 源码依据实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 LocalTableScanExec.scala:54–69、ParallelCollectionRDD.scala:96–127、DAGScheduler.scala:1654–1718、ResultTask.scala:78–93，及 ParallelCollectionSplitSuite 的等分、非等分、单元素分片和非法分片数断言；DuckDB 2.0.0 的 ColumnDataCollection Scan/Append、LogicalColumnDataGet 和原生批次 Slice/Copy。采用分片公式、真实 Partition→Task 绑定和分片计算约束，不修改 Stage 定义或选中 Attempt 的唯一权威。
 
@@ -650,7 +650,7 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 独立 RangeExec 经真实 typed backend 创建 NativeRangeRDD。LP 显式 numSlices 优先，缺省取 query-owned leafNodeDefaultParallelism；不从 Worker 数或 Shuffle 桶数推导。整体空范围为零 Partition、零 Task，非空范围保留全部 numSlices 个真实索引分片，即使其中部分分片没有行。它与 LocalTableScan 的 min(行数,并行度) 规则不同。保留现有非空分片容量 10000 和 DuckDB 每片 signed ordinal 上限，超出时在规划期拒绝，不静默减少分片或转换执行机制。
 
-PP 继续采用原 Spark 定义：有行且单片为 Single，多片为 RangePartitioning(outputOrdering,numSlices)，整体空范围为 Unknown(0)。原生独立计算封套额外保存实际 source_partitions，不再一律推导 Single；多片及零片内部属性保守保留 Unknown 和实际片数。这个封套不替代 Spark RangeExec、Stage 或 Partition 定义。当前仍只开放独立叶子，P/F、聚合、Sort、Limit、Shuffle、Union 组合、PG ingress 和完整 SQL Range 重载沿原资格边界。
+PP 继续采用原 Spark 定义：有行且单片为 Single，多片为 RangePartitioning(outputOrdering,numSlices)，整体空范围为 Unknown(0)。原生独立计算封套额外保存实际 source_partitions，不再一律推导 Single；多片及零片内部属性保守保留 Unknown 和实际片数。这个封套不替代 Spark RangeExec、Stage 或 Partition 定义。Range 及其 P/F 窄依赖接入见[分片 evaluator](#native-partition-input-pipeline)；聚合、Sort、Limit、Shuffle、Union 组合、PG ingress 和完整 SQL Range 重载沿原资格边界。
 
 一个 Stage 共享 start/end/step/numSlices 的不可变定义，每个 Task 携带真实分片索引。Master 以原 RangeExec::partition_bounds 的 BigInt 公式核对原生参数公式，保持 floor(i*N/P)、Long 饱和边界和步长方向。Worker 独立重证固定 exclusive range 原生函数身份、常量参数、唯一列和排序，再替换为当前片边界；每片仍由 DuckDB 原生 integer range 及本地排序执行，C++ 只计算边界元数据，不生成数据行。直接 RDD compute 另核真实 Partition 对象及 TaskContext。重试沿同一分片定义，没有计算变体、额外执行阶段或新的选中 Attempt 权威。
 
@@ -904,3 +904,18 @@ collector 5bdd3bcde 的Join布局取证r2构建成功、原复用断言仍失败
 Join取证r3的 `runs/join-choice-audit/23462-2262754286564458/logical-plans.txt` 确认小范围键经BIGINT→INTEGER→BIGINT及SMALLINT类型缩减；布局丢失处为真实值表示变换，不是直接列投影。重读固定DuckDB compressed_materialization.cpp:235–248,289–310，统计range决定offset width，min/max决定value-preserving cast；不能把跨类型Hash当相同Hash。原“相同键表示复用”审计现用注入式BIGINT键 i*4294967297，连1024行子域也超过32位，保原所有行数、查询等值关系、footer阈值正负例、oracle1024行及>=2布局复用断言；报告记录key_stride，原历史耗时不与新输入作收益比较。生产血缘/Hash资格及优化器开关未改，修正待原完整审计验证；不因此声称跨类型Hash复用支持。
 
 原证据目录 `runs/join-choice-audit/23645-2262863863819750` 的layouts显示Shuffle模式Join7直接消费Join5、Join10直接消费Join7（三桶BIGINT同ValueId）；实际footer/rows-only阈值对照、>=2复用断言与Auto一处Broadcast条件均通过。measurements共8次真实双Worker执行，2次预热+每模式3次观测，全部1024行且matched=1，零fetch_failed/failed；只属单机loopback诊断，不比较历史不同键域耗时。首轮新增输出编译失败、r2/r3取证仍失败报告均保留；生产Hash资格/布局保护未改，未运行JVM suite或新增独立审查。
+
+<a id="native-partition-input-pipeline"></a>
+## LocalTable / Range 上方的分片 P/F evaluator
+
+ProjectExec、FilterExec 沿原 typed backend 创建真实 NativeNarrowRDD，每层保留同一个父 RDD 的 Partition 对象、索引及 OneToOneDependency。分片数量由输入叶子决定；Filter 即使删除全部行也不会把真实分片或 Task 删除。整体零分片输入不执行 evaluator，不发布 Worker 数据文件；现有可选优化合法地改写为空叶子，与保留实际 P/F 计划时的分片语义分别对待。
+
+实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 basicPhysicalOperators.scala:93–103、274–287，ProjectEvaluatorFactory.scala:24–38、FilterEvaluatorFactory.scala:25–45，MapPartitionsWithEvaluatorRDD.scala:24–35、MapPartitionsRDD.scala:39–52，RDD.scala:882–890、929–932，及 RDDSuite 的 mapPartitions/index 按片求值断言。采用父分片复用、每片 evaluator、split.index 及窄依赖约束；PP 的分布、顺序、字段身份和 Filter nullability 沿原 Spark 节点推导，不按数据行数重造分片。
+
+原生适配将同一个 Task 的 P/F 链交 DuckDB LogicalProjection/LogicalFilter，与输入合成一个原生 pipeline。LocalTable 先按真实分片选择 ColumnDataCollection 批次，Range 先绑定本片边界，再在 DuckDB 内求值 P/F；不在 C++ 实现逐行表达式、谓词或 UnsafeRow evaluator，不新增 Stage、外部文件、Shuffle 或通用行 serde。属性投影、别名、NULL 与重复行沿现有原生表达式和 row-domain 证明；最终结果仍沿原结果/schema 合同，不开放新的输出协议或超出现有表达式资格的函数家族。
+
+多片 P/F 使用 [format70/71、Task86](protocols/task.md#partition-input-evaluator)，共享叶子定义并沿现有分片字段绑定。native restore 只允许单输入 Project/Filter 链落在原受证集合或有序 Range 输入上，禁止以 Aggregate、Limit、Join 或新增 Sort 混入。旧 format68/69 的纯叶子证明保持严格。单片沿现有 Single 原生能力，零分片沿既有空域。原生描述对 P/F 使用 source-free pipeline 封套和真实 source_partitions，不把过滤后未知输出行数写成 Values 模板行数。
+
+本轮不扩展非空输入的聚合、Sort、Limit、Shuffle、Union 或 Coalesce 消费族；backend 与 planning view 构造均约束新增链路，不能通过 Project/Filter 包装绕过。既有空 LocalTable 的零域支持保留。LocalTable 完整原生快照与 Range signed ordinal 的既有差异及容量限制仍保留。
+
+本轮未编译、未运行测试。已扩展 native_local_table_rdd、native_range_rdd 的逐片直接执行/重试源码，及对应 Session/Worker 测试的别名、NULL、false Filter、多片/空片、零域、规划 owner 释放后重放；task_protocol 覆盖缓存、快照、Remote、结果端口及旧 Worker 拒绝。上述是测试源码覆盖范围，不是运行通过声明。

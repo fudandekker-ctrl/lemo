@@ -34,6 +34,9 @@ NativePartitionCoalescer::Groups NativeContiguousPartitionCoalescer::coalesce(in
 }
 namespace {
 void require_non_one_row_parent(const NativeBatchPlanningRDD::Ptr &parent) {
+    const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
+    if(partition_input && (e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
+        require(parent==partition_input,"partition input supports actual Project/Filter consumers only");
     require(!parent || !find_native_one_row_input(*parent),
         "OneRowRelation supports actual Project/Filter consumers only");
 }

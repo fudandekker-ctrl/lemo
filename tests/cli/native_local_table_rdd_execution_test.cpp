@@ -189,7 +189,7 @@ public:
     }
     bool equals(const c::LocalRelationData &other) const override { return this==&other; }
 };
-enum class Negative { None, Foreign, Streaming, ZeroColumns, Shuffle, Project, EmptyRelation, CollectZero, CollectEmpty, ZeroProject, ZeroFilter, ZeroLimit, ZeroBaseLimit, OneRow, OneRowNull, OneRowFalse };
+enum class Negative { None, Foreign, Streaming, ZeroColumns, Shuffle, Project, EmptyRelation, CollectZero, CollectEmpty, ZeroProject, ZeroFilter, ZeroLimit, ZeroBaseLimit, OneRow, OneRowNull, OneRowFalse, Filter, Pipeline, FalsePipeline };
 struct Built {
     NativeRDDExecution execution;
     std::weak_ptr<d::Connection> session_connection;
@@ -238,8 +238,11 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
             logical=make<c::Filter>(make<c::Literal>(d::Value::BOOLEAN(false)),logical);
     }
     if(negative==Negative::Shuffle)logical=make<c::Repartition>(1,true,logical);
-    if(negative==Negative::Project)logical=make<c::Project>(c::Project::ProjectList{
-        make<c::Alias>(attributes.at(0),"changed"),attributes.at(1)},logical);
+    if(negative==Negative::Project || negative==Negative::Pipeline || negative==Negative::FalsePipeline)logical=make<c::Project>(c::Project::ProjectList{
+        make<c::Alias>(attributes.at(0),"renamed"),attributes.at(1)},logical);
+    if(negative==Negative::Filter || negative==Negative::Pipeline)
+        logical=make<c::Filter>(make<c::IsNotNull>(logical->output()[0]),logical);
+    if(negative==Negative::FalsePipeline)logical=make<c::Filter>(make<c::Literal>(d::Value::BOOLEAN(false)),logical);
     if(negative==Negative::ZeroProject)logical=make<c::Project>(c::Project::ProjectList{make<c::Alias>(attributes[0],"changed"),attributes[1]},logical);
     if(negative==Negative::ZeroFilter)logical=make<c::Filter>(make<c::IsNotNull>(attributes[0]),logical);
     if(negative==Negative::ZeroLimit)logical=c::Limit::apply(make<c::Literal>(d::Value::INTEGER(0)),logical);
@@ -250,8 +253,8 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     if(singleton)conf->set_conf_string("spark.sql.optimizer.excludedRules",
         conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
         ",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.PruneFilters,org.apache.spark.sql.catalyst.optimizer.ConstantFolding");
-    if(negative==Negative::Project)conf->set_conf_string("spark.sql.optimizer.excludedRules",
-        conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or(std::string{})+",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation");
+    if(negative==Negative::Project || negative==Negative::Filter || negative==Negative::Pipeline || negative==Negative::FalsePipeline)conf->set_conf_string("spark.sql.optimizer.excludedRules",
+        conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or(std::string{})+",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.PruneFilters,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.ConstantFolding");
     NativeReadSessionOptions options;options.planner.leaf_node_default_parallelism=parallelism;
     NativeReadSession::Ptr session;
     try {
@@ -310,13 +313,14 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
         built.emplace(Built{std::move(execution),connection,runtime,snapshot_connection,data,{},sql,false});
         return;
     }
-    if(negative==Negative::Shuffle || negative==Negative::Project) {
+    if(negative==Negative::Shuffle) {
         try { (void)lower_native_rdd_execution(wrapper,{p::PlanId(170),0},p::SessionId(171),storage); }
         catch(const std::exception &error) { throw ObservedFailure(Phase::Lower,error.what()); }
         throw FixtureFailure("LocalTable composition was unexpectedly enabled");
     }
     check(bool(wrapper),"LocalTable did not use original QueryExecution/SQLExecutionRDD");
-    auto local=cast<NativeLocalTablePlanningRDD>(wrapper->sql_rdd());
+    auto root=cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());
+    auto local=cast<NativeLocalTablePlanningRDD>(find_native_partition_input(*root));
     check(local && typeid(*local->typed_core())==typeid(NativeLocalTableRDD) && local->region()==local->scan() &&
         local->native_data()==native_local_relation_data(*rows) && local->native_data()->shares_backing(*data) && local->dependencies()->empty() && local->task_inputs().empty(),
         "LocalTable root is not its actual independent native-owned RDD");
@@ -358,7 +362,7 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
         check(decoded.collection_partition==spec.collection_partition && stage.native_variants.empty(),
             "collection Task wire lost its Partition or created per-partition computation variants");
         if(stage.tasks.size()>1) {
-            check(spec.collection_partition==i && required_task_protocol(spec)==84 && !task_protocol_compatible(spec,83),
+            check(spec.collection_partition==i && required_task_protocol(spec)==(root==local?84u:86u) && !task_protocol_compatible(spec,root==local?83:85),
                 "collection Task dispatch admitted an old Worker or lost its real index");
             auto retry=spec;retry.identity.attempt_id=1;
             check(decode_task_spec(encode_task_spec(retry)).collection_partition==i,"retry changed collection Partition");
@@ -382,11 +386,11 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
         check(refused,"collection Stage accepted duplicate Partition coverage");
     }
     check(execution.public_schema.fields.size()==2 && execution.output_expr_ids.size()==2 &&
-        execution.public_schema.fields[0].name=="duplicate" && execution.public_schema.fields[1].name=="duplicate" &&
-        execution.output_expr_ids[0]==attributes[0]->expr_id() && execution.output_expr_ids[1]==attributes[1]->expr_id() &&
+        execution.public_schema.fields[0].name==root->region()->output()[0]->name() && execution.public_schema.fields[1].name==root->region()->output()[1]->name() &&
+        execution.output_expr_ids[0]==root->region()->output()[0]->expr_id() && execution.output_expr_ids[1]==root->region()->output()[1]->expr_id() &&
         execution.output_expr_ids[0]!=execution.output_expr_ids[1],"LocalTable public ordinal/ExprId/duplicate labels changed");
     check(services->compilations==2,"independent LocalTable requires one owner seal and one EP encoding");
-    built.emplace(Built{std::move(execution),connection,runtime,snapshot_connection,data,local->typed_core(),sql,false});
+    built.emplace(Built{std::move(execution),connection,runtime,snapshot_connection,data,local->typed_core(),(negative==Negative::Filter || negative==Negative::Pipeline)?"SELECT * FROM ("+sql+")t WHERE k IS NOT NULL":negative==Negative::FalsePipeline?"SELECT * FROM ("+sql+")t WHERE FALSE":sql,false});
 
     });
     host.collect();
@@ -521,7 +525,10 @@ void run(const Directory &directory,const fs::path &cli) {
     rejects(Phase::ToRDD,"unported LocalRelation data provider",[&]{(void)compile(three,1,Negative::Foreign);});
     rejects(Phase::ToRDD,"native read LocalRelation has a streaming source",[&]{(void)compile(three,1,Negative::Streaming);});
     rejects(Phase::ToRDD,"native Gather requires its actual same-query parent RDD",[&]{(void)compile(three,1,Negative::Shuffle);});
-    rejects(Phase::ToRDD,"native narrow backend requires its real same-query parent RDD",[&]{(void)compile(three,1,Negative::Project);});
+    for(auto kind:{Negative::Project,Negative::Filter,Negative::Pipeline,Negative::FalsePipeline}) {
+        plans.push_back(compile(three,1,kind));
+        plans.push_back(compile(three,3,kind));
+    }
     rejects(Phase::ToRDD,"native LocalTableScan collection exceeds native fragment cell budget",
         [&]{(void)compile("SELECT i::BIGINT AS k,'x'::VARCHAR AS v FROM range(5001)t(i)",1);});
     zero_result_service(directory,empty.execution.query,cli);

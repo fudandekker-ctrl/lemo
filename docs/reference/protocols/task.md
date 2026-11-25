@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85：v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；不接受未实现的format65。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86：v86 为[分片 P/F evaluator](#partition-input-evaluator)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；不接受未实现的format65。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -854,3 +854,11 @@ format69 专用于独立非空多分片 Range 叶子；shared range_input 保存
 编解码拒绝零步长、非法参数方向/片数、混合能力、无索引/越界索引及用于其他计算的索引。native restore 再证明真实 fixed exclusive BIGINT range、三常量参数、ordinal 输出投影和步长排序，重算每片饱和边界及 signed ordinal 容量；不会按函数名放行其它回调。完整 Stage 校验真实分片覆盖唯一且完整，Task 重试保留分片索引。缓存、快照、Remote 和结果端口封装传播最低能力85，Worker84在派发前拒绝；当前不开放 Region 内嵌、表写、稀疏 Shuffle 或 mapped-read 组合。
 
 本次未编译或执行测试。上游来源、原生适配差异和当前能力范围归 [Range RDD owner](../rdd-core.md#native-range-rdd)。
+
+
+<a id="partition-input-evaluator"></a>
+### Task v86：分片输入上的 P/F evaluator
+
+format70 是多片 LocalTable 的 Project/Filter pipeline，format71 是多片 Range 的 Project/Filter pipeline。沿用 format68 的 collection_partitions 与 format69 的 range_input 定义及 TaskSpec optional 索引字段，不新增 Protobuf 消息字段。Task86 文本复用现有 collection_partition / range_partition 字段名及索引，不增加区分字段，且不能同时携带两类索引。范围、缺失、越界、能力混合、缓存及 Stage 完整覆盖仍由原合同验证。
+
+Worker 在执行 P/F 前选定本片原生输入；恢复证明只接受单输入 Project/Filter 外层及原来的集合/Range 内层，不接受全局算子或混合状态能力。旧 format68/69 不放宽。最低能力86经缓存、Remote、快照和结果端口传播，Worker85在派发前拒绝；Region 内嵌、表写和 sparse/mapped-read 组合继续拒绝。源码依据、原生适配差异及未运行验证状态归[分片 evaluator owner](../rdd-core.md#native-partition-input-pipeline)。

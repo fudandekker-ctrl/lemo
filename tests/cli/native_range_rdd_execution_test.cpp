@@ -160,6 +160,7 @@ struct Input {
     std::optional<int32_t> slices=1;
     bool streaming=false;
     int32_t fallback=1;
+    int pipeline=0; // 1: project aliases; 2: filter false; 3: IsNotNull then aliases.
 };
 struct Built {
     NativeRDDExecution execution;
@@ -183,8 +184,14 @@ Built compile(Input input) {
     auto connection_lease = NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
     auto connection=connection_lease.get();
     auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
-    auto logical=make<c::Range>(input.start,input.end,input.step,input.slices,c::Range::get_output_attrs(),input.streaming);
+    c::LogicalPlan::Ptr logical=make<c::Range>(input.start,input.end,input.step,input.slices,c::Range::get_output_attrs(),input.streaming);
+    if(input.pipeline==2)logical=make<c::Filter>(make<c::Literal>(d::Value::BOOLEAN(false)),logical);
+    if(input.pipeline==3)logical=make<c::Filter>(make<c::IsNotNull>(logical->output()[0]),logical);
+    if(input.pipeline)logical=make<c::Project>(c::Project::ProjectList{make<c::Alias>(logical->output()[0],"renamed")},logical);
     const auto attribute=logical->output().at(0);
+    if(input.pipeline)conf->set_conf_string("spark.sql.optimizer.excludedRules",
+        conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
+        ",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.PruneFilters,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.ConstantFolding");
     NativeReadSessionOptions options;options.planner.leaf_node_default_parallelism=input.fallback;
     NativeReadSession::Ptr session;
     try {
@@ -198,7 +205,8 @@ Built compile(Input input) {
         wrapper=cast<e::SQLPlanningRDD>(qe->to_rdd());
     } catch(const std::exception &error) { throw ObservedFailure(Phase::ToRDD,error.what()); }
     check(bool(wrapper),"Range bypassed original QueryExecution/SQLExecutionRDD");
-    auto range=cast<NativeRangePlanningRDD>(wrapper->sql_rdd());
+    auto root=cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());
+    auto range=cast<NativeRangePlanningRDD>(find_native_partition_input(*root));
     check(range && typeid(*range->typed_core())==typeid(NativeRangeRDD) && range->region()==range->range() &&
         range->dependencies()->empty() && range->task_inputs().empty(),"Range root lost actual independent RDD owner");
     const auto node=range->range();
@@ -236,7 +244,7 @@ Built compile(Input input) {
         const auto wire=encode_task_spec(spec);
         check(decode_task_spec(wire).range_partition==spec.range_partition,"Range Task wire lost Partition index zero");
         if(stage.tasks.size()>1) {
-            check(required_task_protocol(spec)==85 && !task_protocol_compatible(spec,84) && spec.range_partition==i,
+            check(required_task_protocol(spec)==(root==range?85u:86u) && !task_protocol_compatible(spec,root==range?84:85) && spec.range_partition==i,
                 "Range Task admitted an old Worker or changed its Partition");
             auto retry=spec;retry.identity.attempt_id=1;
             check(decode_task_spec(encode_task_spec(retry)).range_partition==i,"Range retry changed Partition");
@@ -255,7 +263,7 @@ Built compile(Input input) {
     const auto bigint=[](int64_t value){return "CAST('"+std::to_string(value)+"' AS BIGINT)";};
     const auto oracle="SELECT range FROM range("+bigint(input.start)+","+bigint(input.end)+","+bigint(input.step)+") ORDER BY range "+
         (input.step>0?"ASC":"DESC");
-    built.emplace(Built{std::move(execution),connection,runtime,services,range->typed_core(),oracle,false});
+    built.emplace(Built{std::move(execution),connection,runtime,services,range->typed_core(),input.pipeline==2?"SELECT 1::BIGINT WHERE FALSE":oracle,false});
 
     });
     host.collect();
@@ -278,6 +286,8 @@ void run(const Directory &directory) {
     std::vector<Built> plans;
     for(const auto input:std::vector<Input>{{0,11,3},{5,-8,-4},{-8,-4,2},{-3,-8,-2},{17,18,7},
         {hi-8,hi,3},{lo+8,lo,-3},{lo,hi,hi},{hi,lo,lo}})plans.push_back(compile(input));
+    for(int pipeline:{1,2,3})for(const auto input:std::vector<Input>{{0,10,1,1,false,1,pipeline},
+        {0,10,1,3,false,1,pipeline},{0,4,1,6,false,1,pipeline},{5,5,1,3,false,1,pipeline}})plans.push_back(compile(input));
     for(const auto &built:plans)check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired() && built.services.expired() && built.rdd.expired(),
         "persisted Range EP retained Session/runtime/services/RDD owner");
     for(const auto input:std::vector<Input>{{0,11,3,{},false,3},{0,10,1,3},{0,4,1,6},{1,-2,-2,6},
