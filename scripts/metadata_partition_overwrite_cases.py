@@ -61,7 +61,7 @@ def exercise_types(query, failed, location, concurrent, restart):
         query(overwrite(f'({first}),(NULL)'))
         query('RESET lemo.query_write_operation_id')
         assert query(f'SELECT v FROM {target} ORDER BY v') == [['2']] * survivors + [['11']], name
-        receipts[operation] = json.loads(query(f"SELECT pg_catalog.cspark_write_receipt('{operation}')")[0][0])
+        receipts[operation] = json.loads(query(f"SELECT pg_catalog.lemo_write_receipt('{operation}')")[0][0])
         assert receipts[operation]['state'] == 'committed' and receipts[operation]['receipt']['rows'] == '1'
         before = location(name, 'dates')
         failed(overwrite(f'({first})', second, 22), '22023')
@@ -87,7 +87,7 @@ def exercise_types(query, failed, location, concurrent, restart):
                               outside_scope_rejected=True)
     restart()
     for operation, receipt in receipts.items():
-        assert json.loads(query(f"SELECT pg_catalog.cspark_write_receipt('{operation}')")[0][0]) == receipt
+        assert json.loads(query(f"SELECT pg_catalog.lemo_write_receipt('{operation}')")[0][0]) == receipt
     for name, item in evidence.items():
         assert location(name, 'dates') == item['metadata']
         item['receipt_survived_restart'] = True

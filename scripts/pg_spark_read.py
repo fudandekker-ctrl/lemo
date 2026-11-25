@@ -19,7 +19,7 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         'FROM business.orders WHERE user_id IS NOT NULL',
         'SELECT user_id,amount FROM business.orders WHERE amount IS NULL AND user_id IS NULL',
     ]
-    query('SET cspark.partitions=3')
+    query('SET lemo.query_partitions=3')
     for index, sql in enumerate(queries, 1):
         reference = db.execute(sql.replace('business.orders', scan)).fetchall()
         expected = [[None if value is None else str(value) for value in row] for row in reference]
@@ -39,8 +39,8 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         # cleanup removes the private PG environment. Keep bounded plan proof,
         # case identity and counts, without storing original result rows.
         print(f'SPARK_READ_PLAN case={index} rows={len(observed)}\n{physical}', flush=True)
-        wire = query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')[0][0]
-        assert wire.startswith('CSPARK_NATIVE_QUERY '), wire[:100]
+        wire = query('SELECT pg_catalog.lemo_compile(' + literal(sql) + ')')[0][0]
+        assert wire.startswith('LEMO_NATIVE_QUERY '), wire[:100]
         evidence.append({'sql': sql, 'rows': len(observed), 'public_columns': 3 if 'repeated_key' in sql else 2,
                          'tasks': counts, 'distributed_plan': physical})
     aggregate_queries = [
@@ -78,8 +78,8 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         assert sum(counts[stage] for stage in sources) == 3, physical
         assert sum(value for stage, value in counts.items() if stage not in sources) == (3 if grouped else 1), physical
         print(f'SPARK_AGGREGATE_PLAN case={index} rows={len(observed)}\n{physical}', flush=True)
-        wire = query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')[0][0]
-        assert wire.startswith('CSPARK_NATIVE_QUERY '), wire[:100]
+        wire = query('SELECT pg_catalog.lemo_compile(' + literal(sql) + ')')[0][0]
+        assert wire.startswith('LEMO_NATIVE_QUERY '), wire[:100]
         evidence.append({'sql': sql, 'rows': len(observed), 'public_columns': columns, 'tasks': counts,
                          'distributed_plan': physical, 'aggregate': True, 'grouped': grouped})
     # SQL order is observable: compare the complete published sequence. Equal
@@ -132,8 +132,8 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         assert sum(counts[stage] for stage in sources) == 3, physical
         assert sum(value for stage, value in counts.items() if stage not in sources) == 1, physical
         print(f'SPARK_TERMINAL_PLAN case={index} ordered={ordered} rows={len(observed)}\n{physical}', flush=True)
-        wire = query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')[0][0]
-        assert wire.startswith('CSPARK_NATIVE_QUERY '), wire[:100]
+        wire = query('SELECT pg_catalog.lemo_compile(' + literal(sql) + ')')[0][0]
+        assert wire.startswith('LEMO_NATIVE_QUERY '), wire[:100]
         evidence.append({'sql': sql, 'rows': len(observed), 'public_columns': len(labels),
                          'public_labels': actual_labels, 'tasks': counts, 'distributed_plan': physical,
                          'terminal': True, 'ordered_sequence': ordered,
@@ -209,7 +209,7 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
     ]
     # The coordinator copies the actual PG partition setting into the original
     # Spark requirements options. Do not guess the engine's default bucket count.
-    hash_reducers = int(query('SHOW cspark.partitions')[0][0])
+    hash_reducers = int(query('SHOW lemo.query_partitions')[0][0])
     assert hash_reducers > 1, hash_reducers
 
     def hash_window_domain(physical, counts, sources, key_count):
@@ -282,8 +282,8 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
         assert sum(value for stage, value in counts.items() if stage not in sources) == (hash_reducers if partition_keys else 1), physical
         hash_domain = hash_window_domain(physical, counts, sources, partition_keys) if partition_keys else None
         print(f'SPARK_WINDOW_PLAN case={name} partition_keys={partition_keys} rows={len(observed)}\n{physical}', flush=True)
-        wire = query('SELECT pg_catalog.cspark_compile(' + literal(sql) + ')')[0][0]
-        assert wire.startswith('CSPARK_NATIVE_QUERY '), wire[:100]
+        wire = query('SELECT pg_catalog.lemo_compile(' + literal(sql) + ')')[0][0]
+        assert wire.startswith('LEMO_NATIVE_QUERY '), wire[:100]
         evidence.append({'sql': sql, 'case': name, 'rows': len(observed), 'window': True,
                          'public_columns': len(labels), 'public_labels': actual_labels, 'public_type_oids': oids,
                          'statement_describe': True, 'tasks': counts, 'distributed_plan': physical,

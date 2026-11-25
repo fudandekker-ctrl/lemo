@@ -702,8 +702,10 @@ QueryStage ID归属核正与首包（已实现，限定验证见下）：本次�
 
 
 <a id="aqe-propagate-empty-relation"></a>
-### AQE 空关系传播（已实现，未验证）
+### AQE 空关系传播（限定规则已验证，默认控制器未接入）
 
-按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `AQEPropagateEmptyRelation.scala`、Catalyst `PropagateEmptyRelation.scala`，及实际读取的 `PropagateEmptyRelationSuite.scala`、`AdaptiveQueryExecSuite.scala` 空关系/聚合/重分区与 SPARK-48155 用例迁移。复用原规则基类，只有实际已发布 QueryStage 的运行时行数才参与判定；直接 Stage、unknown、全局聚合保留，分组聚合只读取紧邻 Stage。运行时可变就绪状态不使用 ineffective-rule 缓存。保原 root repartition 和 Broadcast 不可独立成为幸存 Join 输入的约束，EmptyRelation 保留原 LP/输出身份。
+按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `AQEPropagateEmptyRelation.scala`、Catalyst `PropagateEmptyRelation.scala` 及对应 suite 移植。沿用原规则基类，只有实际已发布 QueryStage 的运行时行数才参与判定；保留直接 Stage、unknown、全局聚合、紧邻 Stage 的分组聚合、根显式重分区和 Broadcast 幸存侧约束。根重分区标记按原源码穿透 Project、Filter、DeserializeToObject；运行时就绪状态变化不使用 ineffective-rule 缓存，EmptyRelation 保留原 LP/输出身份。
 
-广播全 NULL 键通过显式受管 PlanningClosure 适配事实；没有 provider 时跳过可选 NAAJ 改写，不导入 JVM HashedRelation，也不新增计算、物化或状态权威。实际原生 Broadcast producer、默认 AQEOptimizer 安装及完整控制器仍待原 owner 后续实现。本包扩展原 Stage 夹具覆盖发布前后同树重试、unknown、分组/全局聚合、根重分区、NAAJ provider/关闭/错误及 Broadcast 幸存侧；**仅源码收尾，未构建、未执行测试、无独立审查**，不计作主干里程碑验收通过。
+广播全 NULL 键事实由显式受管 PlanningClosure 适配；无 provider 时跳过可选 NAAJ 改写，不导入 JVM HashedRelation 或新增物化、计算和状态权威。规则及普通传播已有本地限定验证，正式 PG 代表读也已验证现有 Lemo 接线；最新远端整合版按用户要求跳过编译和测试。上述证据不等于默认 AQEOptimizer 安装、完整重规划控制器或原生 Broadcast producer 已完成，未运行 JVM suite；额外的 REPARTITION_BY_COL/自动 Shuffle 对照和非紧邻聚合矩阵仍待验证。
+
+可复现入口为正式 runner 的 `spark_query_stage`、`catalyst_propagate_empty` 和 `pg_resident --case spark-read`；断言分别见[阶段夹具](../../tests/execution/query_stage_test.cpp)、[普通传播夹具](../../tests/catalyst/propagate_empty_relation_test.cpp)和[PG 场景](../../scripts/pg_spark_read.py)。原始运行报告保留在实际执行 worktree，交付聊天提供链接；不将临时报告作为仓库文档的可交付目标。

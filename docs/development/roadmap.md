@@ -2,7 +2,7 @@
 
 目标职责和不变量以[标准设计](../design/README.md)为准；本页维护阶段、依赖与验收条件，[研发入口](README.md)提供活动问题导航，[能力矩阵](capabilities.md)维护当前支持范围。具体实现顺序由用户指定范围和源码差距确定，候选项不自动构成实施授权。
 
-Result action 同链/远端寿命与 controller ID 的限定验证范围以原 AQE owner 为准；[AQE 空关系传播](../reference/spark-aqe.md#aqe-propagate-empty-relation)源码和夹具已接入、尚未构建验证。默认 Result factory 仍是未确认、未实现的提案；完整 AQE 重规划/回链、原三个注册失败及最终集成验收尚未关闭。发布状态不代表迁移完成或最终整合制品回归通过。
+Result action 同链/远端寿命与 controller ID 的限定验证范围以原 AQE owner 为准；[AQE 空关系传播](../reference/spark-aqe.md#aqe-propagate-empty-relation)已补齐 DeserializeToObject 根重分区保护并取得限定规则及 PG 代表读验证。最新远端整合版按用户要求跳过编译和测试，不将既有局部证据外推为整合验收。默认 Result factory 仍是未确认、未实现的提案；完整 AQE 重规划/回链、原三个注册失败及最终集成验收尚未关闭。
 
 发布整合：`develop-spark` 合并已更新 `origin/main` 的 `d078f17a6` 与本迁移提交（含 `40e26cf2a`）。保留 main 的 Lemo 命名/配置、运行时过滤、类型化分区等改动，同时迁移新增头文件/命名空间/构建目标；protobuf `cspark.wire`、native 私有标识/计算 ABI 和独立 cppgc 包目标维持各自原合同。冲突中保留原迁移修正的调度旧 Attempt/容量阈值等断言及 main 的新增独立测试，不以选一侧覆盖实现。正式 模块边界检查通过，Python 入口静态语法核对通过；**未构建最终 C++ 整合版、未跑完整回归、未作新增独立审查**。此前 collector 报告只证明对应历史制品，不能推导命名整合后通过。默认 factory 仍为待确认提案，接续从原 AQE owner 和本表剩余关闭条件继续。
 

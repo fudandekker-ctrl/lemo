@@ -718,11 +718,3 @@ void lemo_pg_register_ddl(void) {
     strlcpy(worker.bgw_library_name,ddl_library,BGW_MAXLEN);strlcpy(worker.bgw_function_name,"lemo_ddl_worker",BGW_MAXLEN);strlcpy(worker.bgw_name,"lemo DDL recovery",BGW_MAXLEN);strlcpy(worker.bgw_type,"lemo DDL recovery",BGW_MAXLEN);
     RegisterBackgroundWorker(&worker);
 }
-
-/* Legacy SQL function bindings retain their C entry points. */
-PG_FUNCTION_INFO_V1(lemo_ddl_initialize);
-Datum lemo_ddl_initialize(PG_FUNCTION_ARGS) { return lemo_ddl_initialize(fcinfo); }
-PG_FUNCTION_INFO_V1(lemo_recover_ddl);
-Datum lemo_recover_ddl(PG_FUNCTION_ARGS) { return lemo_recover_ddl(fcinfo); }
-PG_FUNCTION_INFO_V1(lemo_ddl_status);
-Datum lemo_ddl_status(PG_FUNCTION_ARGS) { return lemo_ddl_status(fcinfo); }
