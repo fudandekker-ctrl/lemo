@@ -109,7 +109,20 @@ LogicalPlan::Ptr NullPropagation::apply(const Ptr &plan) const {
             (bits.contains_pattern(TreePattern::WINDOW_EXPRESSION) && bits.contains_pattern(TreePattern::CAST) && bits.contains_pattern(TreePattern::LITERAL));
     };
     return plan->transform_with_pruning(relevant, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        return node->transform_expressions_up_with_pruning(relevant, rule_id(), [&](const Expr &e) { return propagate(e); });
+        return node->map_expressions([&](const Expr &expression) {
+            return expression->transform_up_with_before_and_after_rule_on_children(
+                [&](const Expr &current) {
+                    if (!relevant(current->tree_pattern_bits())) return false;
+                    const auto window = CurrentAccess::get().cast<const WindowExpression>(current);
+                    // Do not turn Count(NULL) into a scalar inside a Window
+                    // whose specification prevents eliminating the wrapper.
+                    return !window || (window->window_spec()->deterministic() &&
+                        !window->window_spec()->throwable());
+                }, rule_id(), [&](const Expr &before, const Expr &after_children) {
+                    const auto candidate = before->fast_equals(*after_children) ? before : after_children;
+                    return propagate(candidate).value_or(candidate);
+                });
+        });
     });
 }
 } // namespace lemo::catalyst
