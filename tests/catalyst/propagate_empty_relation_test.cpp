@@ -1,3 +1,4 @@
+#include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/optimizer/propagate_empty_relation.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -187,6 +188,10 @@ void unary_and_root(const lemo::NativePlanningConnection &connection) {
     auto root2 = make<Repartition>(3, true, relation(connection, a, false));
     auto wrapped = make<Filter>(Literal::true_literal(), make<Project>(Project::ProjectList{a}, root2));
     check(make<Executor>()->execute(wrapped) == wrapped, "root repartition tagging walks through Project and Filter");
+    auto object_root = make<Repartition>(3, true, relation(connection, a, false));
+    auto decoded = make<DeserializeToObject>(a, a, object_root);
+    check(make<Executor>()->execute(decoded) == decoded && decoded->child() == object_root,
+        "source root repartition tagging walks through DeserializeToObject");
     auto sort = make<Sort>(SortOrder::Ordering{}, false,
         make<Repartition>(3, true, relation(connection, a, false)));
     expect_empty(make<Executor>()->execute(sort), sort->output());

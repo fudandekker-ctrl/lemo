@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/propagate_empty_relation.hpp"
 #include "lemo/catalyst/plans/logical/logical_query_stage.hpp"
+#include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include <algorithm>
@@ -137,10 +138,10 @@ bool PropagateEmptyRelationBase::user_specified_repartition(const Ptr &plan) con
 }
 LogicalPlan::Ptr PropagateEmptyRelationBase::add_tag_for_root_repartition(const Ptr &plan) const {
     if (!plan->tree_pattern_bits().contains_pattern(TreePattern::REPARTITION_OPERATION)) return plan;
-    if (CurrentAccess::get().cast<const Project>(plan) || CurrentAccess::get().cast<const Filter>(plan))
+    if (CurrentAccess::get().cast<const Project>(plan) || CurrentAccess::get().cast<const Filter>(plan) ||
+        CurrentAccess::get().cast<const DeserializeToObject>(plan))
         return plan->map_children([&](const Ptr &child) { return add_tag_for_root_repartition(child); });
     if (user_specified_repartition(plan)) plan->set_tag_value(root_repartition, std::monostate{});
-    // DeserializeToObject's corresponding source traversal is not ported yet.
     return plan;
 }
 LogicalPlan::Ptr PropagateEmptyRelationBase::apply(const Ptr &plan) const {
