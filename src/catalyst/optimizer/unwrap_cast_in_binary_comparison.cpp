@@ -73,8 +73,6 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
     const auto source = conversion->child();
     const int width = signed_width(source->data_type());
     const int target_width = signed_width(conversion->data_type());
-    if (!width || target_width <= width || !conversion->data_type().EqualsIncludingCollation(literal->data_type()) ||
-            !conversion->native_binding()->safe_numeric_widening) return expression;
     const bool eq = bool(access.cast<const EqualTo>(comparison));
     const bool safe = bool(access.cast<const EqualNullSafe>(comparison));
     const bool gt = bool(access.cast<const GreaterThan>(comparison));
@@ -82,6 +80,29 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
     const bool lt = bool(access.cast<const LessThan>(comparison));
     const bool le = bool(access.cast<const LessThanOrEqual>(comparison));
     if (!eq && !safe && !gt && !ge && !lt && !le) return expression;
+    const bool floating_target = conversion->data_type().id() == Id::FLOAT || conversion->data_type().id() == Id::DOUBLE;
+    if (floating_target) {
+        const auto proof = FieldRead<FloatingStored>::read(access, fields_.get<3>());
+        // Missing optional qualification leaves the conservative original plan.
+        if (!proof) return expression;
+        const auto value = proof(conversion, literal);
+        if (!value) return expression;
+        if (value->IsNull() || !value->type().EqualsIncludingCollation(source->data_type()))
+            throw std::logic_error("UnwrapCastInBinaryComparison received incompatible floating literal proof");
+        const auto narrowed = NodeFactory<Literal>::make(access, *value);
+        const auto request = access.cast<const BinaryComparison>(comparison->with_new_children(
+            reversed ? Expression::Children{narrowed, source} : Expression::Children{source, narrowed}));
+        const auto bind = binder();
+        if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native comparison binding");
+        const auto result = bind(request);
+        if (!result || typeid(*result) != typeid(*request) || !result->binding_matches_input() ||
+                result->left() != request->left() || result->right() != request->right() ||
+                !result->resolved() || !result->deterministic() || result->throwable())
+            throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native binding");
+        return result;
+    }
+    if (!width || target_width <= width || !conversion->data_type().EqualsIncludingCollation(literal->data_type()) ||
+            !conversion->native_binding()->safe_numeric_widening) return expression;
     const auto bounds = range(width);
     const int64_t value = literal->value().GetValue<int64_t>();
     if (value < bounds.first || value > bounds.second) {

@@ -1,3 +1,4 @@
+#include <duckdb/common/value_operations/value_operations.hpp>
 #include "lemo/native_planning/catalyst_like.hpp"
 #include "lemo/native_planning/catalyst_normalize_floating.hpp"
 #include "lemo/native_planning/catalyst_map.hpp"
@@ -107,6 +108,35 @@ std::optional<bool> CatalystExpressionCompiler::qualify_up_cast(const d::Logical
             qualification = d::BoundCastExpression::CastIsInvertible(source, target);
     });
     return qualification;
+}
+std::optional<d::Value> CatalystExpressionCompiler::unwrap_floating_literal(
+        const execution::PlanningBorrow<const c::Cast> &conversion,
+        const execution::PlanningBorrow<const c::Literal> &literal) const {
+    if (!conversion || !literal || !conversion->binding_matches_input() || conversion->is_try_cast() ||
+            !conversion->deterministic() || conversion->throwable() || conversion->child()->foldable() ||
+            literal->value().IsNull()) return {};
+    const auto source = conversion->child()->data_type(), target = conversion->data_type();
+    if (source.HasAlias() || target.HasAlias() || !target.EqualsIncludingCollation(literal->data_type())) return {};
+    using Id = d::LogicalTypeId;
+    const bool small = source.id() == Id::TINYINT || source.id() == Id::SMALLINT;
+    const bool supported = (target.id() == Id::FLOAT && small) ||
+        (target.id() == Id::DOUBLE && (small || source.id() == Id::INTEGER || source.id() == Id::FLOAT));
+    if (!supported) return {};
+    std::optional<d::Value> result;
+    connection_.context->RunFunctionInTransaction([&] {
+        const auto &casts = d::CastFunctionSet::Get(*connection_.context);
+        // Neither proof nor optional constant evaluation may invoke an unused
+        // custom bind callback. Keep the existing generic widening fact intact.
+        if (casts.CanOverrideDefaultCast(source, target) || casts.CanOverrideDefaultCast(target, source)) return;
+        std::string error;
+        const auto narrowed = literal->value().TryCastAs(*connection_.context, source, &error, true);
+        if (!narrowed || narrowed->IsNull()) return;
+        const auto roundtrip = narrowed->TryCastAs(*connection_.context, target, &error, true);
+        // DuckDB Equals, including NaN and signed-zero semantics; no C++ float
+        // comparison or Spark truncation/rounding implementation is substituted.
+        if (roundtrip && !roundtrip->IsNull() && d::ValueOperations::Equals(*roundtrip, literal->value())) result = *narrowed;
+    });
+    return result;
 }
 bool CatalystExpressionCompiler::is_safe_numeric_widening(const d::LogicalType &source, const d::LogicalType &target) const {
     if (!source.IsComplete() || !target.IsComplete()) throw std::invalid_argument("numeric cast proof requires complete native types");
