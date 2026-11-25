@@ -40,7 +40,8 @@ Expression::Ptr NullPropagation::zero(const Expr &expression) const { return cas
 std::optional<Expression::Ptr> NullPropagation::propagate(const Expr &expression) const {
     if (const auto *window = dynamic_cast<const WindowExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
         if (const auto *conversion = dynamic_cast<const Cast *>([&] { const auto planning_checked_borrow = window->window_function(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
-            if (long_zero(conversion->child()) && !window->window_spec()->throwable()) return zero(expression);
+            if (long_zero(conversion->child()) && window->window_spec()->deterministic() &&
+                    !window->window_spec()->throwable()) return zero(expression);
     if (const auto *aggregate = dynamic_cast<const AggregateExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         const auto &function = aggregate->aggregate_function();
         if (!bindings().is_count && function->tree_pattern_bits().contains_pattern(TreePattern::COUNT))
