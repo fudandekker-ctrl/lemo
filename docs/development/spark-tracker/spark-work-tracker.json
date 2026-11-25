@@ -2180,6 +2180,38 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-V2-PUSH-DOWN-UTILS",
+      "title": "翻译 PushDownUtils 与完整可选下推角色源码包",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-V2-PUSH-DOWN-UTILS",
+      "source": "固定Spark4.0.1 PushDownUtils全文与七个SupportsPushDown Java接口。",
+      "goal": "保V1/V2/FileScan分派、残余重建、列裁剪/ExprId和部分下推合同。",
+      "acceptance": "源码与provider/生产组装分开；不由pushed推断完整计算。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码完成，待发布main；未编译/测试/review。",
+      "next": "按固定依赖继续group-based row-level scan与runtime group filtering。",
+      "note": "原保守V2Scan规则未扩域；V1外部Filter/FileScan kernel显式provider、CHAR/VARCHAR类型策略尚待适配。",
+      "documents": [
+        "docs/reference/spark-plan.md#v2-push-down-utils"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-V2-PREDICATE-CONVERSION",
+        "CORE-NESTED-SCHEMA-PRUNING"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [

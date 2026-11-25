@@ -198,6 +198,7 @@ lemo_module(lemo_spark_execution
   src/execution/datasources/v2/v2_scan_partitioning_and_ordering.cpp
   src/execution/datasources/v2/v2_expression_utils.cpp
   src/execution/datasources/v2/distribution_and_ordering_utils.cpp
+  src/execution/datasources/v2/push_down_utils.cpp
   src/execution/datasources/v2/v2_writes.cpp
   src/execution/datasources/v2/optimize_metadata_only_delete_from_table.cpp
   src/execution/datasources/insert_into_hadoop_fs_relation_command.cpp

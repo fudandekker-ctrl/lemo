@@ -28,6 +28,8 @@ V2Writes batch 域与 metadata-delete 逻辑规则归 `lemo_spark_execution`，�
 
 静态文件裁剪及 Catalog/InMemory/PartitioningAware 索引、FileStatusCache、路径/分区元信息算法归 `lemo_spark_execution`；原目录统计逆向映射仍归 Catalyst plans，文件 IO/native 运算由明确provider承担，见[静态裁剪 owner](spark-plan.md#static-file-partition-pruning)。
 
+V2 可选下推角色归 Catalyst connector；PushDownUtils 的分派/重建/裁剪归 `lemo_spark_execution`，纯类型/字段算法仍归 expressions，不反向依赖 execution，见[下推 owner](spark-plan.md#v2-push-down-utils)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

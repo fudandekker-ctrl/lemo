@@ -1792,3 +1792,12 @@ LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力
 关系准备保留源顺序：可传入的实际 InsertAdaptiveSparkPlan → CoalesceBucketsInJoin → PlanDynamicPruningFilters → PlanSubqueries → RemoveRedundantProjects → EnsureRequirements → InsertSortForLimitAndOffset → ReplaceHashWithSortAgg → RemoveRedundantSorts → RemoveRedundantWindowGroupLimits → DisableUnnecessaryBucketedScan；仅非子查询追加 ReuseExchangeAndSubquery。原 JVM 行列转换和字节码生成由既定 DuckDB 原生列批次/完整 Task compiler 承接，不引入同名 identity 规则，不宣称已承接 JVM 列式插件。
 
 本批没有安装尚缺完整依赖的 InsertAdaptiveSparkPlan。通用成员 preparations 和带 AQE context 的准备仍保持原明确拒绝/真实 hook，现有 native 六规则 profile 与前后执行资格门禁保持；不能将上述 static 普通准备入口称为完整默认组装或生产切换。剩余按固定源命令执行/结果、planned-write、table-cache 及真实 native runtime 依赖继续翻译。实际读取固定 QueryExecutionSuite 的 clone isolation（184–231）和 Preparations 日志（233–245）主题；本项目 `spark_query_execution` 新断言覆盖普通两个重载、原顺序、clone、无需分析/优化及异常作用域，未运行本批测试。完整 QueryExecution 状态仍为移植中。
+
+<a id="v2-push-down-utils"></a>
+### V2 PushDownUtils 与可选下推角色（仅源码）
+
+按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 PushDownUtils.scala 全文及七个 SupportsPushDown Java 接口翻译过滤、列裁剪、sample、limit、offset 和 TopN 公共模块。V1 → V2 → FileScan 的分派顺序、实际 pushed 与 post-scan 的区别、部分下推标记，以及先重建已翻译残余再追加不可翻译表达式的顺序保留；不能由 pushed 列表推断谓词已完整计算。
+
+列裁剪最后构建实际 Scan，从实际 readSchema 生成输出属性并恢复原 ExprId；嵌套裁剪复用纯 SchemaPruning。无相应可选角色保留原谓词/输出，不假设扫描接受下推。V1 外部 Filter 的转换/重建是显式 owner 内适配，未提供时拒绝对应路径；FileScan 的过滤 kernel 通过真实本地引擎 provider 适配，未宣称整个 FileScanBuilder 已迁移。DuckDB 原生 schema/type annotations 保留；Spark CHAR/VARCHAR 专门替换策略尚未对齐，归类型映射后续项。
+
+这些是受管规划描述及可选 builder 能力，不增加 Task 计算器、传输 codec 或提交权威。原保守 V2ScanRelationPushDown 尚未按本模块扩展，七种能力没有由此自动获得生产 provider。固定源和测试主题只作源码对照；本包按用户要求仅写代码，未编译、测试、新增测试或独立 review。
