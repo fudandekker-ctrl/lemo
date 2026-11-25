@@ -182,6 +182,7 @@ lemo_module(lemo_spark_execution
   src/execution/metric/sql_metrics.cpp
   src/execution/datasources/basic_write_job_stats_tracker.cpp
   src/execution/datasources/v1_writes.cpp
+  src/execution/datasources/insert_into_hadoop_fs_relation_command.cpp
   src/execution/datasources/write_files.cpp
   src/execution/datasources/write_job_description.cpp
   src/execution/datasources/file_format_writer.cpp

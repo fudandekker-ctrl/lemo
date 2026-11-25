@@ -104,6 +104,10 @@ SQLConfModule::SQLConfModule()
       max_single_partition_bytes(declaration("spark.sql.maxSinglePartitionBytes", "Maximum single-partition bytes before introducing shuffle for parallelism.", "3.4.0", false)->bytes_conf(lemo::network::util::ByteUnit::BYTE).create_with_default_string("128m")),
       require_all_cluster_keys_for_co_partition(declaration("spark.sql.requireAllClusterKeysForCoPartition", "Require all clustering keys when proving children are co-partitioned.", "3.3.0", true)->boolean_conf().create_with_default(true)),
       allow_non_empty_location_in_ctas(declaration("spark.sql.legacy.allowNonEmptyLocationInCTAS", "When false, CTAS with LOCATION throws an analysis exception if the location is not empty.", "3.2.0", true)->boolean_conf().create_with_default(false)),
+      allow_collations_in_map_keys(declaration("spark.sql.collation.allowInMapKeys", "Allow non-UTF8_BINARY collated strings in map keys.", "4.0.0", false)->boolean_conf().create_with_default(false)),
+      file_commit_protocol_class(declaration("spark.sql.sources.commitProtocolClass", "File commit protocol implementation identity; the native factory validates the registered protocol before use.", "2.1.1", true)->string_conf().create_with_default("org.apache.spark.sql.execution.datasources.SQLHadoopMapReduceCommitProtocol")),
+      manage_filesource_partitions(declaration("spark.sql.hive.manageFilesourcePartitions", "Enable catalog partition management for file source tables.", "2.1.1", false)->boolean_conf().create_with_default(true)),
+      partition_overwrite_mode(declaration("spark.sql.sources.partitionOverwriteMode", "Static overwrite deletes matching partitions first; dynamic overwrite replaces only partitions with actual written data. The output option takes precedence.", "2.3.0", false)->string_conf().transform(root_upper).check_values({"STATIC", "DYNAMIC"}).create_with_default("STATIC")),
       planned_write_enabled(declaration("spark.sql.optimizer.plannedWrite.enabled", "Add logical sorting to V1 writes when needed, avoiding FileFormatWriter physical sorting.", "3.4.0", true)->boolean_conf().create_with_default(true)),
       max_concurrent_output_file_writers(declaration("spark.sql.maxConcurrentOutputFileWriters", "Maximum concurrent output writers; reaching the limit sorts remaining output before writing.", "3.2.0", true)->int_conf().create_with_default(0)),
       remove_redundant_projects(declaration("spark.sql.execution.removeRedundantProjects", "Remove redundant physical Project operators.", "3.1.0", true)->boolean_conf().create_with_default(true)),
@@ -193,6 +197,15 @@ std::optional<int32_t> SQLConf::coalesce_partitions_initial_partition_num() cons
 int64_t SQLConf::max_single_partition_bytes() const { return get_conf(*SQLConfModule::get().max_single_partition_bytes); }
 bool SQLConf::require_all_cluster_keys_for_co_partition() const { return get_conf(*SQLConfModule::get().require_all_cluster_keys_for_co_partition); }
 bool SQLConf::allow_non_empty_location_in_ctas() const { return get_conf(*SQLConfModule::get().allow_non_empty_location_in_ctas); }
+bool SQLConf::allow_collations_in_map_keys() const { return get_conf(*SQLConfModule::get().allow_collations_in_map_keys); }
+std::string SQLConf::file_commit_protocol_class() const { return get_conf(*SQLConfModule::get().file_commit_protocol_class); }
+bool SQLConf::manage_filesource_partitions() const { return get_conf(*SQLConfModule::get().manage_filesource_partitions); }
+PartitionOverwriteMode SQLConf::partition_overwrite_mode() const {
+    const auto value = get_conf(*SQLConfModule::get().partition_overwrite_mode);
+    if (value == "STATIC") return PartitionOverwriteMode::STATIC;
+    if (value == "DYNAMIC") return PartitionOverwriteMode::DYNAMIC;
+    throw std::invalid_argument("Unknown partition overwrite mode: " + value);
+}
 bool SQLConf::planned_write_enabled() const { return get_conf(*SQLConfModule::get().planned_write_enabled); }
 int32_t SQLConf::max_concurrent_output_file_writers() const { return get_conf(*SQLConfModule::get().max_concurrent_output_file_writers); }
 bool SQLConf::remove_redundant_projects() const { return get_conf(*SQLConfModule::get().remove_redundant_projects); }

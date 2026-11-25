@@ -1009,6 +1009,14 @@ CacheStatisticsCounters/CacheScanCounters是专属native工厂产生的typed附�
 
 本包实读固定 `V1Writes.scala`、`WriteFiles.scala`、`FileFormatWriter.scala`、`FileFormatDataWriter.scala`、`FileFormat.scala`、`FileCommitProtocol.scala`、`WriterCommitMessage.java`、BucketingUtils、SQLConf、SparkOptimizer/SparkStrategies 及 Empty2Null 对应段；测试源码实读 FileFormatWriterSuite 与 V1WriteCommandSuite 的相关机制，不代表测试运行；未读独立 FileFormatDataWriterSuite。FileCommitProtocol 固定官方源码已读但未在当前 inventory 命中，不宣称其 inventory 摘要已核验。FileFormat 仅迁移本包 writer 依赖合同，reader/metadata/TextBased scanner 家族仍归扫描 owner。来源沿[固定源码索引](spark-porting.md)，未声称已翻译全部 V1/V2 写命令、Hadoop committer 或全部文件格式。
 
+### V1 写入命令与覆盖范围
+
+`InsertIntoHadoopFsRelationCommand` 按同一固定 Spark 的 305 行源模块翻译，继承原 `V1WriteCommand`，由现有 `DataWritingCommandExec` 执行。保留路径、静态分区、ifPartitionNotExists、分区列、桶、格式、options、query、SaveMode、catalogTable、FileIndex 和输出列名等源字段；FS/catalog/native runtime 的实际服务由受管宿主适配，不复制运行时权威。
+
+命令自身决定 Append、ErrorIfExists、Ignore 和 Overwrite 的分支，options 中 partitionOverwriteMode 优先于 typed SQLConf；动态覆盖仅在 Overwrite 且存在动态分区列时成立。静态覆盖先删除静态前缀及匹配 custom locations，动态覆盖不预删；写后根据真实更新分区添加和删除 catalog 分区，删除元信息保留 retainData=true。完整静态分区即使没有写出路径，也按源登记分区。随后按源顺序刷新 FileIndex、路径缓存及表统计。实际删除与目录操作、路径转义/解析和协议实例化属于 typed adapter，不能借命令将内部 Iceberg 表变成 Hadoop 目录覆盖。
+
+原生适配需在任何删除之前确认真实 driver scope、写运行时及提交能力；缺 provider 先拒绝，不能先删目录再因未接宿主失败。typed SQLConf 保 manageFilesourcePartitions=true、partitionOverwriteMode=STATIC、allowCollationsInMapKeys=false 和固定源 commitProtocolClass 默认；JVM 反射校验由实际 C++ protocol registry/factory 的身份校验适配，不引入 JVM。该命令源码不等于已有 PG 生产者或可用 FS/catalog/文件写入 provider。
+
 ## 物理准备：Project、聚合替换与Sort清理
 
 [RemoveRedundantProjects](../../include/lemo/execution/remove_redundant_projects.hpp)、[ReplaceHashWithSortAgg](../../include/lemo/execution/replace_hash_with_sort_agg.hpp)及[RemoveRedundantSorts](../../include/lemo/execution/remove_redundant_sorts.hpp)归既有`cspark_spark_execution`；[实现](../../src/execution/remove_redundant_projects.cpp)、[聚合替换实现](../../src/execution/replace_hash_with_sort_agg.cpp)、[排序清理实现](../../src/execution/remove_redundant_sorts.cpp)按固定Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的三个同名源文件迁入当前PP节点域。源QueryExecution.scala:531–563的相对位置为RemoveRedundantProjects→EnsureRequirements→InsertSortForLimitAndOffset→ReplaceHashWithSortAgg→RemoveRedundantSorts；当前测试只组合已具备的规则，未据此放行完整默认preparations。

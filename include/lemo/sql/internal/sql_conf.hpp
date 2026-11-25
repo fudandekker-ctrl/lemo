@@ -39,6 +39,7 @@ public:
     virtual bool is_scheduler_event_loop_thread() const = 0;
     virtual bool is_testing() const = 0;
 };
+enum class PartitionOverwriteMode { STATIC, DYNAMIC };
 class SQLConfModule;
 class SQLConf : public SqlApiConf {
 public:
@@ -135,6 +136,10 @@ public:
     int64_t max_single_partition_bytes() const;
     bool require_all_cluster_keys_for_co_partition() const;
     bool allow_non_empty_location_in_ctas() const;
+    bool allow_collations_in_map_keys() const;
+    std::string file_commit_protocol_class() const;
+    bool manage_filesource_partitions() const;
+    PartitionOverwriteMode partition_overwrite_mode() const;
     bool planned_write_enabled() const;
     int32_t max_concurrent_output_file_writers() const;
     bool remove_redundant_projects() const;

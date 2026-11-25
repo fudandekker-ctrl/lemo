@@ -4,7 +4,7 @@
 
 模块 include 检查同时覆盖 `.cpp/.c/.hpp/.h/.inc`，识别双引号和 `<lemo/...>` 项目头文件；外部系统头文件不按项目目录推断所有者；frontend 与 Shuffle 无引擎依赖闭包也沿私有相对 include 继续核对。CLI 原生区域解码/重组另有归属约束。该检查与 CMake 传递依赖限制共同约束代码归属，不证明运行时正确性。
 
-V1 文件写入源码归 `lemo_spark_execution`：`V1Writes`、`WriteFiles`、`FileFormatWriter`、`FileFormatDataWriter` 与 `WriteJobDescription`；通用 `connector::WriterCommitMessage` 观察接口归 Catalyst。原生 recipe、候选引用不引入 execution → protocol 依赖，具体 Worker/提交适配尚未安装，见[写入 owner](spark-plan.md#v1-file-writes)。
+V1 文件写入源码归 `lemo_spark_execution`：`V1Writes`、`InsertIntoHadoopFsRelationCommand`、`WriteFiles`、`FileFormatWriter`、`FileFormatDataWriter` 与 `WriteJobDescription`；通用 `connector::WriterCommitMessage` 观察接口归 Catalyst。原生 recipe、候选引用不引入 execution → protocol 依赖，具体 Worker/提交适配尚未安装，见[写入 owner](spark-plan.md#v1-file-writes)。
 
 ## 查询执行源码导航
 

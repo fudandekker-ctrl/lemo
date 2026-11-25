@@ -613,7 +613,8 @@
       "package": "P7",
       "record_type": "具体任务",
       "related_task_ids": [
-        "CORE-V1-FILE-WRITES"
+        "CORE-V1-FILE-WRITES",
+        "CORE-V1-FS-INSERT-COMMAND"
       ],
       "depends_on": [],
       "source_id": "T18",
@@ -1806,6 +1807,39 @@
       ],
       "depends_on": [
         "CORE-COMMAND-SQL-EXECUTION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-V1-FS-INSERT-COMMAND",
+      "title": "翻译完整V1文件关系写入命令源码模块",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-AQE",
+      "component": "SparkPlan",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-V1-FS-INSERT-COMMAND",
+      "source": "固定Spark4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e：InsertIntoHadoopFsRelationCommand.scala全文及SQLConf对应配置。",
+      "goal": "保原SaveMode、静态/动态overwrite、匹配分区删除、真实文件写入调用与catalog/FileIndex/cache/stats刷新顺序。",
+      "acceptance": "源码与生产adapter分开验收；不改变内部表提交和Attempt权威，缺宿主需在删除前拒绝。待实际命令生产者及FS/catalog/writer适配安装后按另行授权验证。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码待提交发布，未编译/测试/review。",
+      "next": "接具体生产者与兼容FS/catalog/runtime宿主；公共表写协议差异需讨论，当前只写代码。",
+      "note": "完整command源码与typed配置已编写；目录覆盖策略保留在command，实际FS/路径转义、catalog增删、protocol factory与writer由受管宿主适配。Native执行域在首次删除前确认运行时能力，不能映射成内部Iceberg表目录覆写。未安装生产宿主，未编译/测试/新增tests/review，不登记端到端写入可用。",
+      "documents": [
+        "docs/reference/spark-plan.md#v1-file-writes"
+      ],
+      "related_task_ids": [
+        "T18"
+      ],
+      "depends_on": [
+        "CORE-V1-FILE-WRITES"
       ],
       "reports": [],
       "updated": "2026-11-26"

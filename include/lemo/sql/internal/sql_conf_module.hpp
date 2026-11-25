@@ -68,6 +68,10 @@ public:
     const Entry<int64_t> max_single_partition_bytes;
     const Entry<bool> require_all_cluster_keys_for_co_partition;
     const Entry<bool> allow_non_empty_location_in_ctas;
+    const Entry<bool> allow_collations_in_map_keys;
+    const Entry<std::string> file_commit_protocol_class;
+    const Entry<bool> manage_filesource_partitions;
+    const Entry<std::string> partition_overwrite_mode;
     const Entry<bool> planned_write_enabled;
     const Entry<int32_t> max_concurrent_output_file_writers;
     const Entry<bool> remove_redundant_projects;
