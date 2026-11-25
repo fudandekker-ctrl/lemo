@@ -221,7 +221,7 @@ public:
             // a non-parallel streaming LIMIT when insertion order is required.
             // A one-tail Shuffle sink UNION is transparent; retain the old bag
             // collector workaround for actual branching UNION programs.
-            if(contains_scan_slice(*root) && !contains_branching_union(*root))preserve_order=true;
+            if(plan.preserve_input_order || (contains_scan_slice(*root) && !contains_branching_union(*root)))preserve_order=true;
             else if(contains_union(*root))preserve_order=false;
             if (plan.statement) {
                 statement = plan.statement(connection, std::move(root));

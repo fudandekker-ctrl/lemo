@@ -195,6 +195,20 @@ void ordered_scan_slice_contract(const std::filesystem::path &directory) {
     executor.query("SET SESSION preserve_insertion_order=false");
     observer.query("SET SESSION preserve_insertion_order=false");
     duckdb::Connection *active=nullptr;
+    lemo::DuckDBPlan declared_order{[&](duckdb::Connection &connection) {
+        active=&connection;return connection.ExtractPlan("SELECT k FROM read_parquet("+paths+")");
+    }};
+    declared_order.preserve_input_order=true;
+    size_t declared_rows=0;
+    executor.query(declared_order,[&](duckdb_data_chunk chunk) {
+        duckdb::Value setting;active->context->TryGetCurrentSetting("preserve_insertion_order",setting);
+        require(setting.GetValue<bool>() && !preserves_order(observer),"authenticated input-order requirement must survive without a LIMIT");
+        auto &batch=*reinterpret_cast<duckdb::DataChunk *>(chunk);
+        for(idx_t i=0;i<batch.size();++i)require(batch.GetValue(0,i).GetValue<int64_t>()==90000-int64_t(declared_rows++),
+            "explicit input-order requirement changed the original file sequence");
+        return true;
+    });
+    require(declared_rows==24000 && !preserves_order(executor),"explicit input-order override lost rows or leaked settings");
     // Cross a physical file boundary and several row groups. The independent
     // expected sequence comes from the fixture's explicit COPY ordering.
     lemo::DuckDBPlan sliced{[&](duckdb::Connection &connection) {

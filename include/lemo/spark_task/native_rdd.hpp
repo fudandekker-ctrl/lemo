@@ -54,12 +54,14 @@ public:
     BatchRDDPtr sort_aggregate(execution::PlanningBorrow<const execution::aggregate::SortAggregateExec>, BatchRDDPtr) const override;
     BatchRDDPtr limit(execution::PlanningBorrow<const execution::BaseLimitExec>, BatchRDDPtr) const override;
     BatchRDDPtr sort(execution::PlanningBorrow<const execution::SortExec>, BatchRDDPtr) const override;
+    BatchRDDPtr collect_tail(execution::PlanningBorrow<const execution::CollectTailExec>, BatchRDDPtr) const override;
     BatchRDDPtr collect_limit(execution::PlanningBorrow<const execution::CollectLimitExec>, BatchRDDPtr) const override;
     BatchRDDPtr take_ordered(execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>, BatchRDDPtr) const override;
     BatchRDDPtr shuffle_exchange(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeExec>, BatchRDDPtr) const override;
     std::any broadcast_exchange(execution::PlanningBorrow<const execution::exchange::BroadcastExchangeExec>, BatchRDDPtr) const override;
     BatchRDDPtr broadcast_nested_loop_join(execution::PlanningBorrow<const execution::joins::BroadcastNestedLoopJoinExec>, BatchRDDPtr, const std::any &) const override;
     BatchRDDPtr broadcast_hash_join(execution::PlanningBorrow<const execution::joins::BroadcastHashJoinExec>, BatchRDDPtr, const std::any &) const override;
+    BatchRDDPtr cartesian_product(execution::PlanningBorrow<const execution::joins::CartesianProductExec>, BatchRDDPtr, BatchRDDPtr) const override;
     BatchRDDPtr sort_merge_join(execution::PlanningBorrow<const execution::joins::SortMergeJoinExec>, BatchRDDPtr, BatchRDDPtr) const override;
     BatchRDDPtr shuffled_hash_join(execution::PlanningBorrow<const execution::joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const override;
 private:

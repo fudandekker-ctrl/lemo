@@ -684,6 +684,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
         return root;
 
     }};
+    plan.preserve_input_order = native_fragment_requires_input_order(*task_native_fragment(spec));
     if (native_storage) plan.statement = [&](d::Connection &connection, d::unique_ptr<d::LogicalOperator> root) {
         const auto &schema = leaves.at(port.port).output_schema;
         const auto expected = decode_duckdb_schema(schema);

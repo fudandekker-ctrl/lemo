@@ -31,6 +31,8 @@ struct RegionNodeDefinition {
     std::shared_ptr<const TaskComputationBase> computation;
     std::vector<NativeExecutionRegionInput> inputs;
     bool shared = false;
+    std::optional<uint32_t> partition_id;
+    uint32_t computation_identity = 0;
 };
 struct RegionDefinition {
     std::vector<RegionNodeDefinition> nodes;

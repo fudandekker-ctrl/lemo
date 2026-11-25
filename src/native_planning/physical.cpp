@@ -3529,6 +3529,8 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
             program->local_pipeline = dynamic_cast<const p::SortNode &>(*request.selected_node).parameters().scope == p::OrderScope::PartitionLocal &&
                 !(request.range && request.range->role==NativeRangeRole::Sort);
         if (request.kind == p::PhysicalNodeKind::Limit)
+            require(!dynamic_cast<const p::LimitNode &>(*request.selected_node).parameters().from_end, "Tail requires its explicit native phase encoder");
+        if (request.kind == p::PhysicalNodeKind::Limit)
             program->local_pipeline = dynamic_cast<const p::LimitNode &>(*request.selected_node).parameters().role == p::SliceRole::LocalCandidate;
         if (request.kind == p::PhysicalNodeKind::PartitionLocal)
             program->local_pipeline = dynamic_cast<const p::PartitionLocalNode &>(*request.selected_node).parameters().partitioned_order;

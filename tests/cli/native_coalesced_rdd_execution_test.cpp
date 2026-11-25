@@ -12,6 +12,10 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/local_table_scan_exec.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/rdd/dependency.hpp"
 #include "lemo/rdd/dynamic_variable.hpp"
 #include "lemo/worker/server.hpp"
@@ -346,6 +350,90 @@ Built compile(const std::vector<fs::path> &files, Case scenario) {
     built->planning_heap_closed = true;
     return std::move(*built);
 }
+// Full EP assertions for the many-to-one computed-input path. These checks
+// require the parent recipe to stay in the two group Tasks, with no producer
+// Stage or Shuffle standing in for a narrow dependency.
+void check_computed_coalesce_ep() {
+    e::PlanningHeapHost heap;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_context=util::ThreadContext::bind_root();
+        auto runtime=NativePlanningRuntime::create_native_safe();
+        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto services=Services::create(runtime,context);
+        auto backend=make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
+        auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+        sql::internal::SQLConf::ExistingScope scope(conf);
+        auto logical_range=make<c::Range>(0,25,1,5);
+        auto range=make<e::RangeExec>(logical_range);
+        std::vector<NativeBatchPlanningRDD::Ptr> parents{cast<NativeBatchPlanningRDD>(backend->range(range))};
+        auto snapshot_owner=NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
+        auto connection=snapshot_owner.get();auto result=connection->Query("SELECT i::BIGINT AS value FROM range(25)t(i)");
+        if(result->HasError())throw std::runtime_error(result->GetError());
+        std::vector<d::unique_ptr<d::DataChunk>> chunks;
+        std::vector<std::reference_wrapper<d::DataChunk>> refs;
+        while(auto chunk=result->Fetch())chunks.push_back(std::move(chunk));
+        for(auto &chunk:chunks)refs.emplace_back(*chunk);
+        auto snapshot=std::make_shared<NativeLocalRelationData>(snapshot_owner,result->GetTypes(),refs);
+        auto attribute=make<c::AttributeReference>("value",d::LogicalType::BIGINT,true);
+        auto table=make<e::LocalTableScanExec>(e::SparkPlan::Attributes{attribute},catalyst_local_relation_data(snapshot),
+            Borrow<c::SparkDataStream>{},std::optional<int32_t>{5});
+        parents.push_back(cast<NativeBatchPlanningRDD>(backend->local_table_scan(table)));
+        auto left=make<e::RangeExec>(make<c::Range>(0,10,1,2));
+        auto right=make<e::RangeExec>(make<c::Range>(10,25,1,3));
+        auto union_node=make<e::UnionExec>(e::SparkPlan::Children{left,right});
+        auto union_parent=cast<NativeUnionPlanningRDD>(backend->union_all(union_node,
+            {backend->range(left),backend->range(right)}));
+        check(union_parent && union_parent->get_num_partitions()==5,
+            "computed Coalesce Union fixture lost its 2+3 occurrence domain");
+        // LocalLimit may compile directly into a source recipe. Keep the real
+        // Union parent above as a separate regression for ordinary occurrences
+        // that carry neither a source partition id nor a recipe domain id.
+        for (const auto &parent : std::vector<NativeBatchPlanningRDD::Ptr>(parents)) {
+            auto limit = make<e::LocalLimitExec>(2,parent->region());
+            parents.push_back(cast<NativeBatchPlanningRDD>(backend->limit(limit,parent)));
+        }
+        parents.push_back(union_parent);
+        for(const auto &parent:parents) {
+            check(parent && parent->get_num_partitions()==5,"computed Coalesce fixture lost five parent partitions");
+            auto node=make<e::CoalesceExec>(2,parent->region());
+            auto grouped=cast<NativeCoalescedPlanningRDD>(backend->coalesce(node,parent));
+            check(grouped && !native_coalesced_source_input(*grouped),"computed Coalesce incorrectly used source regrouping");
+            auto wrapper=make<e::SQLPlanningRDD>(grouped,*conf);
+            auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(282),0},p::SessionId(283));
+            check(execution.query.validation && validate_plan(execution.query).size()==1 &&
+                execution.query.stages.size()==1 && execution.query.stages[0].tasks.size()==2 &&
+                execution.query.stages[0].exchanges.empty(),
+                "computed Coalesce 5-to-2 introduced an intermediate materialization");
+            bool ordinary_multi_parent=false;
+            const auto &stage=execution.query.stages[0];
+            for(const auto &task:stage.tasks) {
+                for(const auto &input:task.inputs)
+                    check(!input.producer,"computed Coalesce retained a materialized parent input");
+                if(parent==union_parent) {
+                    const auto &fragment=plan_native_fragment(stage,task);
+                    check(is_native_region(fragment),"Union Coalesce lost its actual fused region");
+                    const auto region=decode_native_region(fragment);
+                    for(const auto &node:region.nodes)for(const auto &input:node.inputs) {
+                        if(input.nodes.size()<2)continue;
+                        for(const auto identity:input.nodes) {
+                            check(identity>0 && identity<=region.nodes.size(),
+                                "Union Coalesce group references a missing native occurrence");
+                            const auto &producer=region.nodes.at(identity-1);
+                            const bool root=std::any_of(region.outputs.begin(),region.outputs.end(),[&](const auto &output) {
+                                return output.node==identity;
+                            });
+                            ordinary_multi_parent|=!root && !producer.partition_id && !producer.computation_identity;
+                        }
+                    }
+                }
+            }
+            if(parent==union_parent)check(ordinary_multi_parent,
+                "Union Coalesce fixture never exercised an ordinary computed occurrence in a multi-parent port");
+        }
+    });
+    heap.collect();heap.close();
+}
 void run(const Directory &directory) {
     DuckDBExecutor oracle((directory.path / "oracle").string());
     std::vector<fs::path> files;
@@ -412,7 +500,8 @@ int main() {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }));
-        auto root = util::ThreadContext::bind_root(); Directory directory; run(directory); directory.success = true;
+        auto root = util::ThreadContext::bind_root(); check_computed_coalesce_ep();
+        Directory directory; run(directory); directory.success = true;
         std::cout << "Actual Coalesce default Session/two-Worker grouped source domains and replay passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

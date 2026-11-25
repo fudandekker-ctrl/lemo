@@ -19,6 +19,7 @@ class NativeNarrowPlanningRDD;
 class NativeAggregatePlanningRDD;
 class NativeWindowPlanningRDD;
 class NativeCollectLimitPlanningRDD;
+class NativeCollectTailPlanningRDD;
 class NativeTakeOrderedPlanningRDD;
 class NativeShuffledPlanningRDD;
 class NativeJoinPlanningRDD;
@@ -39,7 +40,10 @@ private:
     friend class NativeAggregatePlanningRDD;
     friend class NativeWindowPlanningRDD;
     friend class NativeCollectLimitPlanningRDD;
+    friend class NativeCollectTailPlanningRDD;
     friend class NativeTakeOrderedPlanningRDD;
+    friend class NativeCartesianMapPlanningRDD;
+    friend class NativeCartesianPlanningRDD;
     friend class NativeShuffledPlanningRDD;
     friend class NativeJoinPlanningRDD;
     friend class NativeBroadcastJoinPlanningRDD;
@@ -238,6 +242,7 @@ private: catalyst::PlanningFields<cppgc::Member<const Binding>> fields_; \
 };
 LEMO_NATIVE_BOUND_PLANNING_RDD(NativeAggregate, NativeAggregatePhaseBinding, false)
 LEMO_NATIVE_BOUND_PLANNING_RDD(NativeCollectLimit, NativeCollectLimitBinding, true)
+LEMO_NATIVE_BOUND_PLANNING_RDD(NativeCollectTail, NativeCollectTailBinding, true)
 LEMO_NATIVE_BOUND_PLANNING_RDD(NativeTakeOrdered, NativeTakeOrderedBinding, true)
 #undef LEMO_NATIVE_BOUND_PLANNING_RDD
 class NativeWindowPlanningRDD final : public NativeBatchPlanningRDD {
@@ -259,13 +264,38 @@ public:
 private:
     catalyst::PlanningFields<cppgc::Member<const NativeWindowBinding>> fields_;
 };
+class NativeCartesianMapPlanningRDD final : public NativeBatchPlanningRDD {
+    using GCArgs = BaseGCArgs;
+    friend struct catalyst::NodeFactory<NativeCartesianMapPlanningRDD>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, Ptr, std::shared_ptr<NativeBatchShuffleDependency>);
+public:
+    NativeCartesianMapPlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : NativeBatchPlanningRDD(access, std::move(args)) {}
+    Ptr parent() const;
+    std::shared_ptr<NativeCartesianMapRDD> typed_core() const;
+    Ptr boundary_rdd() const override { return self(); }
+    execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override;
+    void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); }
+};
+class NativeCartesianPlanningRDD final : public NativeBatchPlanningRDD {
+    using GCArgs = BaseGCArgs;
+    friend struct catalyst::NodeFactory<NativeCartesianPlanningRDD>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr, Ptr, Ptr);
+public:
+    NativeCartesianPlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : NativeBatchPlanningRDD(access, std::move(args)) {}
+    execution::PlanningBorrow<const NativeCartesianMapPlanningRDD> input(size_t side) const;
+    Ptr boundary_rdd() const override { return self(); }
+    execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override;
+    void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); }
+};
 class NativeShuffledPlanningRDD final : public NativeBatchPlanningRDD {
     struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeHashShuffleBinding>,
         cppgc::Member<const execution::CollectLimitExec>, cppgc::Member<const execution::TakeOrderedAndProjectExec>,
-        cppgc::Member<const NativeRangeShuffleBinding>> fields; };
+        cppgc::Member<const NativeRangeShuffleBinding>, cppgc::Member<const execution::CollectTailExec>> fields; };
     friend struct catalyst::NodeFactory<NativeShuffledPlanningRDD>;
     using InternalOrigin = std::variant<std::monostate, execution::PlanningBorrow<const execution::CollectLimitExec>,
-        execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>>;
+        execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>, execution::PlanningBorrow<const execution::CollectTailExec>>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr, Ptr,
         std::shared_ptr<NativeBatchShuffleDependency>, NativePlanningServicesAttachment,
         NativeHashShuffleBinding::Ptr, InternalOrigin = {}, NativeRangeShuffleBinding::Ptr = {});
@@ -277,6 +307,7 @@ public:
     NativeHashShuffleBinding::Ptr hash_binding() const;
     NativeRangeShuffleBinding::Ptr range_binding() const;
     execution::PlanningBorrow<const execution::CollectLimitExec> collect_origin() const;
+    execution::PlanningBorrow<const execution::CollectTailExec> tail_origin() const;
     execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> take_ordered_origin() const;
     const std::shared_ptr<NativeBatchShuffleDependency> &dependency() const;
     const std::shared_ptr<const NativeShuffleHandle> &handle() const;
@@ -287,7 +318,8 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); fields_.Trace(visitor); }
 private:
     catalyst::PlanningFields<cppgc::Member<const NativeHashShuffleBinding>, cppgc::Member<const execution::CollectLimitExec>,
-        cppgc::Member<const execution::TakeOrderedAndProjectExec>> fields_;
+        cppgc::Member<const execution::TakeOrderedAndProjectExec>, cppgc::Member<const NativeRangeShuffleBinding>,
+        cppgc::Member<const execution::CollectTailExec>> fields_;
 };
 class NativeBroadcastJoinPlanningRDD final : public NativeBatchPlanningRDD {
     struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeBatchPlanningRDD>,
@@ -401,6 +433,9 @@ NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggrega
 NativeRDDCompiledRegion compile_native_union_branch(const NativeUnionPlanningRDD &, size_t, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_union_concat(const NativeUnionPlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchPlanningRDD &, const std::optional<Schema> & = {});
+// True only for deterministic row-local source pipelines that can be regrouped without materialization.
+bool native_coalesced_source_input(const NativeCoalescedPlanningRDD &);
+NativeRDDCompiledRegion compile_native_coalesced_output(const NativeCoalescedPlanningRDD &, const std::optional<Schema> & = {});
 execution::PlanningBorrow<const NativeCoalescedPlanningRDD> native_coalesced_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeUnionPlanningRDD> native_union_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeWindowPlanningRDD> native_window_input(const NativeBatchPlanningRDD &);

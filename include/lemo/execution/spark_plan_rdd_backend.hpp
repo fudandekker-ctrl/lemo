@@ -8,7 +8,7 @@ namespace duckdb { class DataChunk; }
 namespace lemo::rdd { template<class T> class RDD; }
 namespace lemo::execution {
 namespace exchange { class ShuffleExchangeExec; class BroadcastExchangeExec; }
-namespace joins { class BroadcastNestedLoopJoinExec; class SortMergeJoinExec; class ShuffledHashJoinExec; class BroadcastHashJoinExec; }
+namespace joins { class CartesianProductExec; class BroadcastNestedLoopJoinExec; class SortMergeJoinExec; class ShuffledHashJoinExec; class BroadcastHashJoinExec; }
 namespace aggregate { class HashAggregateExec; class SortAggregateExec; }
 namespace window { class WindowExec; }
 class ExpandExec;
@@ -26,6 +26,7 @@ class FilterExec;
 class SortExec;
 class BaseLimitExec;
 class CollectLimitExec;
+class CollectTailExec;
 class TakeOrderedAndProjectExec;
 namespace datasources::v2 { class BatchScanExec; }
 // Query-owned typed execution collaborator, not a planning/strategy callback.
@@ -88,6 +89,9 @@ public:
     virtual BatchRDDPtr broadcast_hash_join(PlanningBorrow<const joins::BroadcastHashJoinExec>, BatchRDDPtr, const std::any &) const {
         throw std::logic_error("BroadcastHashJoin requires its actual native broadcast backend");
     }
+    virtual BatchRDDPtr cartesian_product(PlanningBorrow<const joins::CartesianProductExec>, BatchRDDPtr, BatchRDDPtr) const {
+        throw std::logic_error("CartesianProduct requires the DuckDB Task partition-pair backend");
+    }
     virtual BatchRDDPtr sort_merge_join(PlanningBorrow<const joins::SortMergeJoinExec>, BatchRDDPtr, BatchRDDPtr) const {
         throw std::logic_error("SortMergeJoin requires its native ordered Join backend");
     }
@@ -105,6 +109,9 @@ public:
     }
     virtual BatchRDDPtr limit(PlanningBorrow<const BaseLimitExec>, BatchRDDPtr) const {
         throw std::logic_error("Limit requires the complete DuckDB Task backend");
+    }
+    virtual BatchRDDPtr collect_tail(PlanningBorrow<const CollectTailExec>, BatchRDDPtr) const {
+        throw std::logic_error("CollectTail requires its actual native phase backend");
     }
     virtual BatchRDDPtr collect_limit(PlanningBorrow<const CollectLimitExec>, BatchRDDPtr) const {
         throw std::logic_error("CollectLimit requires its actual native phase backend");

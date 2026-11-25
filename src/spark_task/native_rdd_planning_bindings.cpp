@@ -282,6 +282,11 @@ e::SparkPlan::Attributes NativeRDDOutputLayout::actual_attributes(e::PlanningBor
             return actual_attributes(producer);
         }
     }
+    if (const auto tail = access.cast<const NativeCollectTailPlanningRDD>(owner)) {
+        const auto actual = access.cast<const e::CollectTailExec>(owner->region());
+        require(actual && tail->phase_binding(), "Tail layout lost its actual phase");
+        tail->phase_binding()->validate(*actual, *tail->parent());
+    }
     return owner->region()->output();
 }
 NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAccess &access,
@@ -291,10 +296,24 @@ NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAcc
     if (attributes.empty()) {
         const auto narrow = access.cast<const NativeNarrowPlanningRDD>(owner);
         const auto project = access.cast<const e::ProjectExec>(owner->region());
-        require(bool(find_native_one_row_input(*owner)) || (narrow && project && project->project_list().empty()) ||
-            (!owner->get_num_partitions() && (access.cast<const NativeLocalTablePlanningRDD>(owner) ||
-                access.cast<const NativeEmptyPlanningRDD>(owner))),
-            "native zero-column output requires its actual empty Project RDD owner");
+        // This is the expected storage layout of an actual zero-field RDD,
+        // not permission to fabricate rows. The compiler must still issue a
+        // NativeRowDomainBinding for the exact native root before sealing it.
+        const bool narrow_rows = narrow &&
+            ((project && project->project_list().empty()) ||
+             access.cast<const e::FilterExec>(owner->region()) ||
+             access.cast<const e::BaseLimitExec>(owner->region()) ||
+             access.cast<const e::SortExec>(owner->region()));
+        require(bool(find_native_one_row_input(*owner)) || narrow_rows ||
+            access.cast<const NativeEmptyPlanningRDD>(owner) ||
+            access.cast<const NativeUnionPlanningRDD>(owner) ||
+            access.cast<const NativeCoalescedPlanningRDD>(owner) ||
+            access.cast<const NativeCollectLimitPlanningRDD>(owner) ||
+            access.cast<const NativeCollectTailPlanningRDD>(owner) ||
+            access.cast<const NativeTakeOrderedPlanningRDD>(owner) ||
+            access.cast<const NativeShuffledPlanningRDD>(owner) ||
+            (!owner->get_num_partitions() && access.cast<const NativeLocalTablePlanningRDD>(owner)),
+            "native zero-column output requires an actual supported row-domain owner");
         schema = {{1, "__native_rdd_row_domain", {TypeKind::BigInt}, false}};
         require(!storage || *storage == schema, "native zero-column storage differs from canonical row carrier layout");
         row_carrier = 0;
@@ -359,66 +378,19 @@ namespace {
 NativeLimitBounds collect_bounds(const e::CollectLimitExec &node,NativeCollectLimitScope scope) {
     NativeLimitBounds bounds;
     if(scope==NativeCollectLimitScope::Candidate)bounds.count=uint64_t(node.limit());
-    else {bounds.skip=uint64_t(node.offset());if(node.limit()>=0)bounds.count=uint64_t(node.limit()-node.offset());}
+    else {bounds.skip=uint64_t(node.offset());if(node.limit()>=0)bounds.count=uint64_t(std::max<int64_t>(int64_t(node.limit())-node.offset(), 0));}
     return bounds;
 }
 void require_collect_child(const e::CollectLimitExec &node,const NativeBatchPlanningRDD &parent) {
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()),
         "native Collect parent differs from actual child computation");
-    // Authenticate the actual fixed source or supported source evaluator chain.
-    // A Single property or matching attributes alone does not qualify a leaf.
-    auto access=e::CurrentAccess::get();
-    auto current=parent.self();
-    while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current))current=narrow->parent();
-    if(access.cast<const NativeDataSourcePlanningRDD>(current) || find_native_partition_input(parent))return;
-    const auto reader=access.cast<const NativeShuffledPlanningRDD>(current);
-    require(reader && reader->range_binding(),
-        "native Collect requires its actual fixed-source or partition-input chain or prepared Range Sort");
-    reader->range_binding()->validate();
-    reader->handle()->validate(reader->dependency());
-    // A final Project can hide all ordering keys. Authenticate the real global
-    // Sort and Range reader rather than inferring order from public columns.
-    current=parent.self();
-    while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current)) {
-        if(const auto sort=access.cast<const e::SortExec>(narrow->region())) {
-            require(sort->global() && narrow->parent()==reader && narrow->sort_binding(),
-                "native Collect requires its actual global Range Sort");
-            narrow->sort_binding()->validate(*sort,reader->region()->output(),native_rdd_task_output_schema(*reader));
-            const auto range=access.cast<const c::RangePartitioning>(reader->region()->output_partitioning());
-            require(range && range->ordering().size()==sort->sort_order().size(),"native Collect Range ordering width differs");
-            for(size_t i=0;i<range->ordering().size();++i)
-                require(range->ordering()[i]->fast_equals(*sort->sort_order()[i]),"native Collect Range ordering differs from Sort");
-            break;
-        }
-        require(bool(access.cast<const e::ProjectExec>(narrow->region())),
-            "native Collect Range Sort permits its final Project chain only");
-        for(const auto &expression:narrow->region()->expressions())
-            require(expression && expression->deterministic(),"native Collect Range Sort requires deterministic final Project");
-        current=narrow->parent();
-    }
-    require(bool(access.cast<const e::SortExec>(current->region())),"native Collect Range reader has no actual global Sort");
-    auto source=reader->parent();
-    while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(source)) {
-        require(access.cast<const e::ProjectExec>(narrow->region()) || access.cast<const e::FilterExec>(narrow->region()),
-            "native Collect Range input requires its fixed Project/Filter chain");
-        for(const auto &expression:narrow->region()->expressions())
-            require(expression && expression->deterministic(),"native Collect Range input requires deterministic Project/Filter");
-        source=narrow->parent();
-    }
-    require(bool(access.cast<const NativeDataSourcePlanningRDD>(source)),"native Collect Range Sort requires its actual fixed source");
 }
 
 void require_take_ordered_child(const e::TakeOrderedAndProjectExec &node,const NativeBatchPlanningRDD &parent) {
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()),
         "native TakeOrdered parent differs from actual child computation");
-    auto access=e::CurrentAccess::get();
-    auto current=parent.self();
-    while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current))current=narrow->parent();
-    require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)) || bool(find_native_partition_input(parent)),
-        "native TakeOrdered requires its actual fixed-source unary chain or partition-input chain");
 }
 std::vector<uint32_t> take_ordered_ordinals(const e::TakeOrderedAndProjectExec &node) {
-    require(!node.sort_order().empty(),"native TakeOrdered requires ordering keys");
     const auto input=node.child()->output();const c::AttributeSeq attributes(input);
     std::vector<uint32_t> result;
     for(const auto &key:node.sort_order()) {
@@ -445,9 +417,9 @@ c::SortOrder::Ordering bind_take_ordered(d::Connection &connection,const e::Take
     return result;
 }
 NativeLimitBounds take_ordered_bounds(const e::TakeOrderedAndProjectExec &node,NativeTakeOrderedScope scope) {
-    require(node.limit()>0 && node.offset()>=0 && node.offset()<node.limit(),"native TakeOrdered bounds are outside this increment");
+    require(node.limit()>=0 && node.offset()>=0,"native TakeOrdered bounds are outside this increment");
     NativeLimitBounds result;result.skip=scope==NativeTakeOrderedScope::Final?uint64_t(node.offset()):0;
-    result.count=uint64_t(node.limit())-result.skip;return result;
+    result.count=uint64_t(std::max<int64_t>(int64_t(node.limit())-int64_t(result.skip), 0));return result;
 }
 
 } // namespace
@@ -477,8 +449,8 @@ void NativeCollectLimitBinding::validate_prepared(const e::CollectLimitExec &nod
         e::PlanningBorrow<const e::CollectLimitExec> actual, NativeCollectLimitScope scope,
         const std::optional<uint64_t> &count, uint64_t skip, NativeRDDOutputLayout::Ptr layout,
         const NativeBatchPlanningRDD &parent) {
-    require(node.fast_equals(*actual) && !node.output().empty() && node.offset() >= 0 &&
-        ((node.limit() > 0 && node.offset() <= node.limit()) || (node.limit() == -1 && node.offset() > 0)),
+    require(node.fast_equals(*actual) && node.offset() >= 0 &&
+        (node.limit() >= 0 || (node.limit() == -1 && node.offset() > 0)),
         "native Collect immutable phase or supported bounds differ");
     layout->validate(parent, native_rdd_task_output_schema(parent));
     require(same_attributes(node.output(), parent.region()->output()), "native Collect phase actual input output differs");
@@ -486,7 +458,7 @@ void NativeCollectLimitBinding::validate_prepared(const e::CollectLimitExec &nod
     if (scope == NativeCollectLimitScope::Candidate) {
         require(node.limit() > 0 && parent.get_num_partitions() > 1, "native Collect Candidate requires positive multi-input bound");
         require_collect_child(node, parent);
-    } else if (shuffle) {
+    } else if (shuffle && (shuffle->collect_origin() || shuffle->take_ordered_origin() || shuffle->tail_origin())) {
         require(shuffle->collect_origin() && shuffle->collect_origin()->fast_equals(node) && parent.get_num_partitions() == 1 &&
             shuffle->handle()->num_partitions() == 1 && dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()),
             "native Collect Final requires its actual internal Single Shuffle");
@@ -544,7 +516,7 @@ void NativeTakeOrderedBinding::validate_prepared(const e::TakeOrderedAndProjectE
         e::PlanningBorrow<const e::TakeOrderedAndProjectExec> actual, NativeTakeOrderedScope scope,
         const std::optional<uint64_t> &count, uint64_t skip, NativeRDDOutputLayout::Ptr layout,
         const c::SortOrder::Ordering &orders, const std::vector<uint32_t> &ordinals, const NativeBatchPlanningRDD &parent) {
-    require(node.fast_equals(*actual) && !node.child()->output().empty() && !node.output().empty() &&
+    require(node.fast_equals(*actual) &&
         node.limit() > 0 && node.offset() >= 0 && node.offset() < node.limit() && parent.get_num_partitions() > 0,
         "native TakeOrdered immutable phase or supported bounds differ");
     const auto bounds = take_ordered_bounds(node, scope);
@@ -557,7 +529,7 @@ void NativeTakeOrderedBinding::validate_prepared(const e::TakeOrderedAndProjectE
     if (scope == NativeTakeOrderedScope::Candidate) {
         require(parent.get_num_partitions() > 1, "native TakeOrdered Candidate requires multiple actual partitions");
         require_take_ordered_child(node, parent);
-    } else if (shuffle) {
+    } else if (shuffle && (shuffle->collect_origin() || shuffle->take_ordered_origin() || shuffle->tail_origin())) {
         require(shuffle->take_ordered_origin() && shuffle->take_ordered_origin()->fast_equals(node) &&
             parent.get_num_partitions() == 1 && shuffle->handle()->num_partitions() == 1 &&
             dynamic_cast<const rdd::ConstantPartitioner *>(shuffle->dependency()->partitioner().get()),
@@ -615,7 +587,6 @@ void NativeLimitBinding::validate_prepared(const e::BaseLimitExec &node,
     const auto local = dynamic_cast<const e::LocalLimitExec *>(&node);
     require((global || local) && node.fast_equals(*actual) && node.limit() == upper && (global ? global->offset() : 0) == offset,
         "native Limit differs from immutable actual phase");
-    require(!node.output().empty() && !parent.region()->output().empty(), "zero-business Limit RDD output is not yet supported");
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(), parent.region()->output()) &&
         same_attributes(node.output(), parent.region()->output()), "native Limit parent/output differs from actual physical child");
     layout->validate(parent, native_rdd_task_output_schema(parent));
@@ -642,6 +613,50 @@ e::aggregate::AggregateExecRequest aggregate_request(const e::SparkPlan &node) {
     if (const auto hash = dynamic_cast<const e::aggregate::HashAggregateExec *>(&node)) return aggregate_request_fields(*hash);
     return aggregate_request_fields(static_cast<const e::aggregate::SortAggregateExec &>(node));
 }
+
+bool distinct_integer_key(const c::Attribute &key) {
+    return !key.data_type().HasAlias() && !key.type_annotations() &&
+        (key.data_type() == d::LogicalType::INTEGER || key.data_type() == d::LogicalType::BIGINT);
+}
+e::PlanningBorrow<const NativeAggregatePlanningRDD> global_distinct_keys_producer(
+        const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent) {
+    auto access = e::CurrentAccess::get();
+    const auto shuffle = access.cast<const NativeShuffledPlanningRDD>(parent);
+    const auto producer = access.cast<const NativeAggregatePlanningRDD>(shuffle ? shuffle->parent() : parent);
+    require(producer && producer->context() == parent->context() && producer->services() == parent->services() &&
+        producer->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys && producer->region()->output().size() == 1 &&
+        same_attributes(parent->region()->output(), producer->region()->output()),
+        "DISTINCT global keys require their actual local key producer");
+    if (shuffle) {
+        const auto hash = access.cast<const c::HashPartitioning>(shuffle->region()->output_partitioning());
+        require(hash && shuffle->hash_binding() && shuffle->hash_binding()->input_ordinals() == std::vector<uint32_t>{0} &&
+            hash->num_partitions() == shuffle->get_num_partitions(), "DISTINCT keys require a complete single-key Hash Shuffle");
+        shuffle->handle()->validate(shuffle->dependency());
+        shuffle->hash_binding()->validate(*hash, producer->region()->output(), shuffle->input_schema());
+        require(shuffle->hash_binding()->matches_key(0, *producer->region()->output()[0]), "DISTINCT Hash key identity differs");
+    } else {
+        require(access.cast<const c::SinglePartition>(parent->region()->output_partitioning()) && parent->get_num_partitions() == 1,
+            "local DISTINCT keys require an actual Single input domain");
+    }
+    return producer;
+}
+void validate_distinct_producer(NativeCountDistinctRole role,
+        const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent,
+        const e::PlanningBorrow<const NativeAggregatePlanningRDD> &producer) {
+    if (role == NativeCountDistinctRole::GlobalKeys) {
+        require(global_distinct_keys_producer(parent) == producer, "DISTINCT local key producer changed");
+    } else if (role == NativeCountDistinctRole::PartialCount) {
+        const auto actual = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(parent);
+        require(actual && actual == producer && actual->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
+            actual->region()->output().size() == 1, "DISTINCT COUNT lost its complete deduplicated key input");
+        const auto source = actual->phase_binding()->input_layout()->owner();
+        validate_distinct_producer(NativeCountDistinctRole::GlobalKeys, source, actual->phase_binding()->distinct_producer());
+    } else if (role == NativeCountDistinctRole::FinalCount) {
+        require(producer && producer->phase_binding()->distinct_role() == NativeCountDistinctRole::PartialCount,
+            "DISTINCT Final lost its actual prepared COUNT Partial");
+        validate_distinct_producer(NativeCountDistinctRole::PartialCount, producer->parent(), producer->phase_binding()->distinct_producer());
+    }
+}
 }
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node,
@@ -667,19 +682,38 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     std::vector<NativeAggregateStateBinding::Ptr> states;
     e::PlanningBorrow<const NativeAggregatePlanningRDD> local_partial;
     const auto &node = *actual;
-    require(!request.is_streaming && !request.aggregate_expressions.empty() && request.aggregate_expressions.front(),
-        "native aggregate RDD requires nonempty ordinary batch aggregate functions");
+    require(!request.is_streaming, "native aggregate RDD requires batch input");
+    const bool keys_only = request.aggregate_expressions.empty();
+    NativeCountDistinctRole distinct_role = NativeCountDistinctRole::None;
+    e::PlanningBorrow<const NativeAggregatePlanningRDD> distinct_producer;
+    if (keys_only) {
+        const auto key = request.grouping_expressions.size() == 1 ?
+            access.cast<const c::AttributeReference>(request.grouping_expressions[0]) : e::PlanningBorrow<const c::AttributeReference>{};
+        require(!is_sort && key && distinct_integer_key(*key) && request.aggregate_attributes.empty() &&
+            request.result_expressions.size() == 1 && request.result_expressions[0]->to_attribute()->fast_equals(*key),
+            "DISTINCT key phase requires exactly one INTEGER/BIGINT key output");
+        if (!request.required_child_distribution_expressions) {
+            require(request.initial_input_buffer_offset == 0, "DISTINCT local keys have invalid buffer offset");
+            distinct_role = NativeCountDistinctRole::LocalKeys;
+        } else {
+            require(request.initial_input_buffer_offset == 1 && request.required_child_distribution_expressions->size() == 1 &&
+                request.required_child_distribution_expressions->at(0)->semantic_equals(*key), "DISTINCT global key distribution differs");
+            distinct_role = NativeCountDistinctRole::GlobalKeys;
+            distinct_producer = global_distinct_keys_producer(parent);
+        }
+    } else require(bool(request.aggregate_expressions.front()), "null native aggregate phase");
     require(request.child->fast_equals(*parent->region()) && same_attributes(request.child->output(),input),
         "native aggregate RDD parent differs from actual physical child");
     require(e::exchange::ValidateRequirements::validate_node(node),"native aggregate RDD has unmet physical requirements");
-    phase=request.aggregate_expressions.front()->mode();
-    require(phase==c::AggregateMode::Partial || phase==c::AggregateMode::Final ||
+    phase = keys_only ? (distinct_role == NativeCountDistinctRole::GlobalKeys ? c::AggregateMode::PartialMerge : c::AggregateMode::Partial) :
+        request.aggregate_expressions.front()->mode();
+    require(keys_only || phase==c::AggregateMode::Partial || phase==c::AggregateMode::Final ||
         (is_sort && phase==c::AggregateMode::Complete),
         is_sort ? "native Sort aggregate RDD requires Partial, Final or Complete" :
             "native aggregate RDD currently supports Partial or Final only");
     const bool expanded_input = bool(native_expand_input(*parent));
     if (expanded_input) {
-        require(!is_sort && phase == c::AggregateMode::Partial,
+        require(!keys_only && !is_sort && phase == c::AggregateMode::Partial,
             "Expand aggregation requires ordinary Hash Partial COUNT");
         for (const auto &expression : request.aggregate_expressions) {
             require(expression && expression->mode() == c::AggregateMode::Partial &&
@@ -718,8 +752,21 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     const auto output=node.output();
     for(size_t i=0;i<request.aggregate_expressions.size();++i) {
         const auto &expression=request.aggregate_expressions[i];
-        require(expression && expression->mode()==phase && !expression->is_distinct(),
-            "native aggregate RDD requires uniform ordinary certified phase functions");
+        require(expression && expression->mode()==phase, "native aggregate RDD requires uniform certified phase functions");
+        if (expression->is_distinct()) {
+            const auto args = expression->aggregate_function()->children();
+            const auto key = args.size() == 1 ? access.cast<const c::AttributeReference>(args[0]) : e::PlanningBorrow<const c::AttributeReference>{};
+            require(!is_sort && request.aggregate_expressions.size() == 1 && groups.empty() && !expression->filter() &&
+                native_count_role(*expression->aggregate_function()) == NativeCountRole::Arguments && key && distinct_integer_key(*key),
+                "DISTINCT phase requires one global native COUNT column");
+            if (phase == c::AggregateMode::Partial) {
+                require(!request.required_child_distribution_expressions && request.initial_input_buffer_offset == 1 && input.size() == 1 &&
+                    same_key_reference(*key, *input[0]), "DISTINCT COUNT key input/offset differs");
+                distinct_role = NativeCountDistinctRole::PartialCount;
+                distinct_producer = access.cast<const NativeAggregatePlanningRDD>(parent);
+                validate_distinct_producer(distinct_role, parent, distinct_producer);
+            } else distinct_role = NativeCountDistinctRole::FinalCount;
+        }
         const auto function=access.cast<const c::NativeAggregateFunction>(expression->aggregate_function());
         require(function && !function->order_dependent(),"native aggregate RDD requires frozen order-independent native aggregate functions");
         const auto buffers=function->agg_buffer_attributes(), incoming=function->input_agg_buffer_attributes();
@@ -742,7 +789,8 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         }
     }
     if(phase==c::AggregateMode::Partial) {
-        require(!request.required_child_distribution_expressions && request.initial_input_buffer_offset==0 &&
+        require(!request.required_child_distribution_expressions &&
+            request.initial_input_buffer_offset==(distinct_role == NativeCountDistinctRole::PartialCount ? 1 : 0) &&
             output.size()==groups.size()+states.size(),"native Partial requires original AggUtils state layout");
         for(size_t i=0;i<groups.size();++i)
             require(output[i]->fast_equals(*request.grouping_expressions[i]->to_attribute()),
@@ -784,6 +832,10 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
                 inputs->at(0)->index()==0,
                 "native local Final requires exact Single Partial partition mapping");
             local_partial=partial;
+        }
+        if (distinct_role == NativeCountDistinctRole::FinalCount) {
+            distinct_producer = partial;
+            validate_distinct_producer(distinct_role, parent, distinct_producer);
         }
         const auto &producer=*partial->phase_binding();
         require(request.initial_input_buffer_offset==int32_t(groups.size()) &&
@@ -842,7 +894,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     return {{access.member(actual), is_sort, std::move(stored_input_order), std::move(stored_output_order),
         std::move(stored_request), std::move(stored_input), c::qualify_native(std::move(schema)), access.member(input_layout), phase,
         std::move(groups), std::move(inputs), std::move(outputs), std::move(stored_functions), std::move(stored_producers),
-        std::move(stored_states), access.member(local_partial)}};
+        std::move(stored_states), access.member(local_partial), distinct_role, access.member(distinct_producer)}};
 }
 NativeAggregatePhaseBinding::StoredRequest NativeAggregatePhaseBinding::store_request(e::PlanningOwnerAccess &access, const Request &value) {
     return {c::FieldCodec<std::optional<e::SparkPlan::Expressions>>::store(access, value.required_child_distribution_expressions),
@@ -883,6 +935,9 @@ e::SparkPlan::Attributes NativeAggregatePhaseBinding::function_input_buffers() c
 e::PlanningBorrow<const NativeAggregatePlanningRDD> NativeAggregatePhaseBinding::local_partial_producer() const {
     return e::CurrentAccess::get().local(std::get<15>(fields_.get<0>()));
 }
+e::PlanningBorrow<const NativeAggregatePlanningRDD> NativeAggregatePhaseBinding::distinct_producer() const {
+    return e::CurrentAccess::get().local(std::get<17>(fields_.get<0>()));
+}
 void NativeAggregatePhaseBinding::Trace(cppgc::Visitor *visitor) const { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
 void NativeAggregatePhaseBinding::validate(const e::aggregate::HashAggregateExec &node,
         const e::SparkPlan::Attributes &input, const Schema &schema) const {
@@ -909,6 +964,7 @@ void NativeAggregatePhaseBinding::validate_actual(const e::SparkPlan &node,
             current->size() == 1 && producer->size() == 1 && current->at(0) == producer->at(0),
             "native local Final Partial partition mapping changed after qualification");
     }
+    validate_distinct_producer(distinct_role(), layout->owner(), distinct_producer());
     if (is_sort_aggregate()) require(c::SortOrder::ordering_satisfies(node.children()[0]->output_ordering(), required_input_ordering()),
         "native SortAggregate input ordering changed after qualification");
 }
@@ -919,6 +975,7 @@ void NativeAggregatePhaseBinding::revalidate(d::Connection &connection, const e:
     require(is_sort_aggregate(), "native Sort aggregate has a Hash phase certificate"); revalidate_actual(connection, node);
 }
 void NativeAggregatePhaseBinding::revalidate_actual(d::Connection &connection, const e::SparkPlan &node) const {
+    validate_actual(node, input(), std::get<6>(fields_.get<0>()).get());
     revalidate_prepared(connection, node, actual_plan(), states(), function_input_buffers());
 }
 void NativeAggregatePhaseBinding::revalidate_prepared(d::Connection &connection, const e::SparkPlan &node,
@@ -1143,17 +1200,16 @@ void NativeWindowBinding::revalidate_prepared(d::Connection &connection, const e
 
 namespace lemo {
 void NativeCollectLimitBinding::validate_source(const execution::CollectLimitExec &node, const NativeBatchPlanningRDD &parent) {
-    require(node.offset() >= 0 && ((node.limit() > 0 && node.offset() <= node.limit()) ||
+    require(node.offset() >= 0 && (node.limit() >= 0 ||
         (node.limit() == -1 && node.offset() > 0)), "native Collect bounds are outside this increment");
     require_collect_child(node, parent);
-    require(!node.output().empty() && parent.get_num_partitions() > 0, "native Collect requires nonempty partition and business domains");
+    require(parent.get_num_partitions() >= 0, "native Collect requires its actual partition domain");
 }
 void NativeTakeOrderedBinding::validate_source(const execution::TakeOrderedAndProjectExec &node, const NativeBatchPlanningRDD &parent) {
     (void)take_ordered_bounds(node, NativeTakeOrderedScope::Candidate);
     (void)take_ordered_ordinals(node);
     require_take_ordered_child(node, parent);
-    require(!node.child()->output().empty() && !node.output().empty() && parent.get_num_partitions() >= 0,
-        "native TakeOrdered requires its actual partition and business domains");
+    require(parent.get_num_partitions() >= 0, "native TakeOrdered requires its actual partition domain");
 }
 void NativeWindowBinding::validate_source(const execution::window::WindowExec &node, const NativeBatchPlanningRDD &parent) {
     (void)window_parent_scope(node, parent);
