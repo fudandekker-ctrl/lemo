@@ -4,6 +4,8 @@
 #include "lemo/cli/native_read_planning.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/joins/cartesian_product_exec.hpp"
+#include "lemo/rdd/dependency.hpp"
 #include "lemo/cli/native_rdd_execution.hpp"
 #include "lemo/master/execution_regions.hpp"
 #include "lemo/worker/task_execution.hpp"
@@ -605,6 +607,74 @@ void actual_ep(const Directory &directory,const TableDefinition &fixed) {
     verify_native_checks(checks);
 }
 }
+// Structural and qualification regression source; execution is intentionally
+// deferred when the authoring session prohibits compilation and tests.
+void cartesian_partition_pairs(const Directory &directory, const TableDefinition &fixed) {
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+    test::initialize_planner_conf();
+    auto session=make<Session>(directory.path/"cartesian");
+    auto left_query=make<e::QueryExecution>(session,source_only(session,fixed));
+    auto right_query=make<e::QueryExecution>(session,source_only(session,fixed));
+    auto left_wrapper=cast<e::SQLPlanningRDD>(left_query->to_rdd());
+    auto right_wrapper=cast<e::SQLPlanningRDD>(right_query->to_rdd());
+    auto captured=left_wrapper->sql_core()->captured_execution_conf_scope();
+    auto left=cast<NativeBatchPlanningRDD>(left_wrapper->sql_rdd());
+    const auto right=cast<NativeBatchPlanningRDD>(right_wrapper->sql_rdd());
+    const auto input_attributes=left->region()->output();
+    auto input_project=make<e::ProjectExec>(e::ProjectExec::NamedList{input_attributes[1],input_attributes[0]},left->region());
+    left=cast<NativeBatchPlanningRDD>(session->native_backend()->project(input_project,left));
+    auto node=make<e::joins::CartesianProductExec>(left->region(),right->region(),std::nullopt);
+    const auto product=cast<NativeCartesianPlanningRDD>(session->native_backend()->cartesian_product(node,left,right));
+    const auto width=right->get_num_partitions();
+    check(product && product->get_num_partitions()==left->get_num_partitions()*width,
+        "Cartesian did not preserve the complete M x N domain");
+    const auto dependencies=product->dependencies();
+    check(dependencies->size()==2,"Cartesian requires exactly two actual narrow dependencies");
+    for(int32_t id=0;id<product->get_num_partitions();++id) {
+        const auto partition=std::dynamic_pointer_cast<const NativeCartesianRDDPartition>(product->partitions()->at(id));
+        check(partition && partition->left()==left->partitions()->at(id/width) &&
+            partition->right()==right->partitions()->at(id%width),"Cartesian lost its actual parent partition identities");
+        for(size_t side=0;side<2;++side) {
+            const auto dependency=std::dynamic_pointer_cast<rdd::NarrowDependency<d::DataChunk>>(dependencies->at(side));
+            check(dependency && dependency->rdd_node()==product->input(side)->native_core() &&
+                dependency->get_parents(id)==std::vector<int32_t>{side?id%width:id/width},
+                "Cartesian narrow dependency selected another parent map");
+        }
+    }
+    auto wrapper=make<e::SQLPlanningRDD>(product,*session->conf());
+    auto compiled=lower_native_rdd_execution(wrapper,{p::PlanId(290),0},p::SessionId(291));
+    check(compiled.query.stages.size()==3,"Cartesian must own two preparation stages and one pair stage");
+    const auto &stage=compiled.query.stages.back();
+    check(stage.native_fragment && stage.native_fragment->format_version==53 &&
+        stage.native_fragment->partition_pairs && stage.tasks.size()==size_t(product->get_num_partitions()),
+        "Cartesian pair stage lost its native format53 contract");
+    for(const auto &task:stage.tasks) {
+        check(task.input_ports.size()==2 && task.inputs.size()==2,"Cartesian task must read exactly one map on each side");
+        for(size_t side=0;side<2;++side) {
+            const auto &port=task.input_ports[side];const auto &input=task.inputs.at(port.inputs.front());
+            const uint32_t map=side?task.partition_id.value()%uint32_t(width):task.partition_id.value()/uint32_t(width);
+            check(port.kind==PartitionReadKind::PartitionPairs && input.shuffle &&
+                input.shuffle->map_begin==map && input.shuffle->map_end==map+1,
+                "Cartesian Task read an entire input instead of its selected map");
+        }
+    }
+    auto missing=compiled.query;missing.stages.back().tasks.pop_back();
+    (void)failure([&] { validate_plan(missing); });
+    auto duplicate=compiled.query;duplicate.stages.back().tasks.back().inputs=duplicate.stages.back().tasks.front().inputs;
+    (void)failure([&] { validate_plan(duplicate); });
+    const auto attributes=product->region()->output();
+    auto projection=make<e::ProjectExec>(e::ProjectExec::NamedList{attributes[3],attributes[0]},product->region());
+    auto projected=session->native_backend()->project(projection,product);
+    auto projected_wrapper=make<e::SQLPlanningRDD>(projected,*session->conf());
+    auto projected_plan=lower_native_rdd_execution(projected_wrapper,{p::PlanId(292),0},p::SessionId(293));
+    check(projected_plan.query.stages.size()==3 && projected_plan.query.stages.back().tasks.size()==stage.tasks.size(),
+        "Cartesian Project consumer changed the materialized input or pair domain");
+    auto missing_upper=projected_plan.query;missing_upper.stages.back().tasks.pop_back();
+    (void)failure([&] { validate_plan(missing_upper); });
+    });
+    host.collect();host.close();
+}
 int main() {
     try {
         auto thread_root=util::ThreadContext::bind_root();
@@ -613,6 +683,6 @@ int main() {
         for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
             " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
         auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
-        actual_ep(directory,fixed);union_cutoff_ordinals(directory,fixed);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
+        actual_ep(directory,fixed);union_cutoff_ordinals(directory,fixed);cartesian_partition_pairs(directory,fixed);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

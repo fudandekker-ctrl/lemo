@@ -3,6 +3,7 @@
 #include "lemo/rdd/task_context.hpp"
 #include "lemo/rdd/coalesced_partitioner.hpp"
 #include <limits>
+#include "lemo/plan/capacity.hpp"
 #include <algorithm>
 
 namespace lemo {
@@ -175,6 +176,41 @@ std::vector<std::string> NativeDataSourceRDD::get_preferred_locations(const rdd:
 NativeSingleParentRDD::NativeSingleParentRDD(std::shared_ptr<NativeBatchRDD> parent,
         std::shared_ptr<const NativeRDDPlanningServices> services)
     : NativeBatchRDD(parent ? parent->context() : nullptr, parent_dependency(parent), std::move(services)), parent_(std::move(parent)) {}
+namespace {
+// Spark CartesianRDD: left parent = id / N, right parent = id % N.
+class NativeCartesianDependency final : public rdd::NarrowDependency<d::DataChunk> {
+public:
+    NativeCartesianDependency(std::shared_ptr<NativeBatchRDD> parent, int32_t width, bool right)
+        : NarrowDependency(std::move(parent)), width_(width), right_(right) {}
+    std::vector<int32_t> get_parents(int32_t id) const override {
+        require(id >= 0 && width_ > 0, "invalid Cartesian partition dependency");
+        return {right_ ? id % width_ : id / width_};
+    }
+private:
+    const int32_t width_;
+    const bool right_;
+};
+}
+NativeCartesianMapRDD::NativeCartesianMapRDD(std::shared_ptr<NativeBatchRDD> parent,
+        std::shared_ptr<NativeBatchShuffleDependency> dependency, Schema schema)
+    : NativeBatchRDD(parent->context(), {dependency}, parent->services()), parent_(std::move(parent)),
+      dependency_(std::move(dependency)), schema_(std::move(schema)) {
+    const auto handle = std::dynamic_pointer_cast<const NativeShuffleHandle>(dependency_->shuffle_handle());
+    require(handle && dependency_->rdd() == parent_ && handle->num_partitions() == 1 &&
+        dynamic_cast<const rdd::ConstantPartitioner *>(dependency_->partitioner().get()),
+        "Cartesian map requires its actual bucket-zero Shuffle dependency");
+    handle->validate(dependency_);
+}
+NativeCartesianRDD::NativeCartesianRDD(std::shared_ptr<NativeBatchRDD> left, std::shared_ptr<NativeBatchRDD> right)
+    : NativeBatchRDD(left->context(), {
+        std::make_shared<NativeCartesianDependency>(left, right->get_num_partitions(), false),
+        std::make_shared<NativeCartesianDependency>(right, right->get_num_partitions(), true)}, left->services()) {
+    const auto l = left->partitions(), r = right->partitions();
+    require(!l->empty() && !r->empty() && uint64_t(l->size()) * r->size() <= max_execution_partitions,
+        "Cartesian requires positive bounded fixed-source partition domains");
+    for (const auto &lp : *l) for (const auto &rp : *r)
+        partitions_.push_back(std::make_shared<NativeCartesianRDDPartition>(int32_t(partitions_.size()), lp, rp));
+}
 NativeShuffledRDDPartition::NativeShuffledRDDPartition(int32_t index, std::shared_ptr<const execution::ShufflePartitionSpec> spec)
     : index_(index), spec_(std::move(spec)) {
     const auto range = std::dynamic_pointer_cast<const execution::CoalescedPartitionSpec>(spec_);

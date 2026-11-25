@@ -130,6 +130,11 @@ void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD
         require(node->children().size()==1,"native narrow physical child arity differs");
         collect_correspondence(narrow->parent(),node->children()[0],result,leaves_only);return;
     }
+    if (const auto cartesian=e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(rdd)) {
+        require(node->children().size()==2,"Cartesian physical child arity differs");
+        result.push_back({node->children()[0],cartesian->input(0)});
+        result.push_back({node->children()[1],cartesian->input(1)});return;
+    }
     if (const auto join=e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(rdd)) {
         join->validate();
         result.push_back({node->children()[0],join->logical_input(false)});
@@ -880,7 +885,15 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
             const bool broadcast_input=broadcast && ((broadcast->logical_input(false)==input.owner && rdd.region()->children()[0]==input.boundary) ||
                 (broadcast->logical_input(true)==input.owner && rdd.region()->children()[1]==input.boundary));
-            require(e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(input.owner) ||
+            const auto cartesian=dynamic_cast<const NativeCartesianPlanningRDD *>(&rdd);
+            const bool cartesian_input=cartesian && selection.inputs.size()==2 &&
+                ((cartesian->input(0)==input.owner && rdd.region()->children()[0]==input.boundary) ||
+                 (cartesian->input(1)==input.owner && rdd.region()->children()[1]==input.boundary));
+            if(cartesian_input)require(input.storage_schema && *input.storage_schema==
+                e::CurrentAccess::get().cast<const NativeCartesianMapPlanningRDD>(input.owner)->typed_core()->input_schema(),
+                "Cartesian cutoff changed its complete map output schema");
+            require(cartesian_input || e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(input.owner) ||
+                e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(input.owner) ||
                 e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(input.owner) || broadcast_input || immediate_sort_parent || local_above_sort ||
                 immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit || immediate_local_parent || local_above_topk ||
                 (upper_expand && input.owner == expand_input) ||
@@ -1063,7 +1076,9 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
     if(broadcast)broadcast->validate();
     const auto broadcast_roles=broadcast?NativeBroadcastJoin{broadcast->sides().build_index+1,broadcast->sides().stream_index+1}:NativeBroadcastJoin{};
-    auto fragment=e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
+    const auto cartesian=dynamic_cast<const NativeCartesianPlanningRDD *>(&rdd);
+    if(cartesian)require(selection.inputs.size()==2 && sources.size()==2,"Cartesian requires both authenticated map inputs");
+    auto fragment=cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
         serialize_native_broadcast_fragment(connection,plan,broadcast_roles)) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
@@ -1074,6 +1089,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             {range->range()->start(),range->range()->end(),range->range()->step(),uint32_t(range->get_num_partitions())},input_pipeline,local_limits>0,false,local_sort) :
         local && local->get_num_partitions()>1 ? serialize_native_collection_fragment(connection,plan,uint32_t(local->get_num_partitions()),input_pipeline,local_limits>0,false,local_sort) :
         serialize_native_fragment(connection,plan);
+    if(cartesian)fragment.partition_pairs=true;
     if(lineage==NativeRegionLineage::FinalAggregate) {
         const auto aggregate = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(rdd.self());
         require(bool(aggregate), "Final lineage lost its actual aggregate owner");
@@ -1472,9 +1488,12 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
     if (parent && find_native_one_row_input(*parent))
         require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)),
             "OneRowRelation supports actual Project/Filter consumers only");
+    if(parent && e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(parent))
+        require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)),
+            "Cartesian consumers support Project/Filter only");
     require(node && parent &&
         (e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(parent) ||
-         e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(parent) ||
+         e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(parent) ||
          (e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(parent)) || e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(parent) || topk || coalesced || union_rdd || window) &&

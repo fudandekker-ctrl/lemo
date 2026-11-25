@@ -187,6 +187,32 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
             "native Shuffle requires ordinary per-reducer CoalescedPartitionSpec [i,i+1)");
     }
 }
+void validate_cartesian(const e::PlanningBorrow<const NativeCartesianPlanningRDD> &product) {
+    unmaterialized(product);
+    const auto dependencies=product->dependencies();
+    const auto left=product->input(0),right=product->input(1);
+    require(dependencies->size()==2 && left && right && left->get_num_partitions()>0 && right->get_num_partitions()>0 &&
+        uint64_t(left->get_num_partitions())*uint64_t(right->get_num_partitions())==uint64_t(product->get_num_partitions()),
+        "Cartesian changed its actual M x N partition domain");
+    for(size_t side=0;side<2;++side) {
+        const auto maps=product->input(side);unmaterialized(maps);
+        const auto core=maps->typed_core();
+        const auto map_dependencies=maps->dependencies();
+        require(map_dependencies->size()==1 && map_dependencies->front()==core->dependency() &&
+            core->dependency()->rdd_node()==maps->parent()->native_core() && core->parent()==maps->parent()->native_core() &&
+            maps->context()==product->context() && maps->services()==product->services(),
+            "Cartesian map changed its actual Shuffle dependency");
+        const auto dependency=std::dynamic_pointer_cast<rdd::NarrowDependency<duckdb::DataChunk>>(dependencies->at(side));
+        require(dependency && dependency->rdd_node()==maps->native_core(),"Cartesian lost its actual narrow map parent");
+        for(int32_t id=0;id<product->get_num_partitions();++id) {
+            const auto partition=std::dynamic_pointer_cast<const NativeCartesianRDDPartition>(product->partitions()->at(id));
+            const auto map=side?id%right->get_num_partitions():id/right->get_num_partitions();
+            require(partition && partition->index()==id && dependency->get_parents(id)==std::vector<int32_t>{map} &&
+                (side?partition->right():partition->left())==maps->partitions()->at(map),
+                "Cartesian partition identity differs from its actual narrow dependency");
+        }
+    }
+}
 void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
     const auto left=join->left(),right=join->right();
     require(left && right && join->context()==left->context() && join->context()==right->context() &&
@@ -533,6 +559,15 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             require(actual && collect->phase_binding(), "native Collect requires its actual typed phase");
             collect->phase_binding()->validate(*actual,*collect->parent());
             region.parents={scoped_visit(collect->parent())};
+        } else if (const auto cartesian=e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(boundary)) {
+            validate_cartesian(cartesian);
+            if(current!=cartesian) {
+                gray.erase({scope,&*cartesian});path.pop_back();region.parents={scoped_visit(cartesian)};
+            } else {
+                const auto left=visit(cartesian->input(0)->parent(),next_evaluation_scope++);
+                const auto right=visit(cartesian->input(1)->parent(),next_evaluation_scope++);
+                region.parents={left,right};
+            }
         } else if (const auto join=e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(boundary)) {
             join->validate();one_to_one(join,join->stream());
             if(current!=join) {
@@ -1150,6 +1185,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         const auto local_table=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(topk_input?topk_input:region.boundary);
         const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(topk_input?topk_input:region.boundary);
         const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(region.boundary);
+        const auto cartesian=e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(region.boundary);
+        const bool cartesian_body=cartesian && region.root==cartesian;
         const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(region.boundary);
         const bool join_body=join && region.root==join;
         const auto broadcast=e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(region.boundary);
@@ -1193,7 +1230,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         require(!final_aggregate || aggregate_shuffle || local_final_aggregate,
             "native Final lost its actual Shuffle or certified Single Partial domain");
         const bool complete_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Complete;
-        const bool local_after_cutoff=expand_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
+        const bool local_after_cutoff=(cartesian && !cartesian_body) || expand_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
         const bool final=ordinal+1==lineage.size();
         const auto layout=(
             native_rdd_output_layout(region.root,final?storage_output_schema:std::optional<Schema>{}));
@@ -1427,6 +1464,14 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 const p::OutputRef ref{p::NodeId(next_node++),0};
                 const p::PhysicalOutput external{0,p::DatasetId(next_dataset++),source_output_columns};
                 add_input(0,ref,external,source->input()->definition().schema,p::ConsumptionDomain::PerPartition);
+            } else if(cartesian_body) {
+                for(size_t side=0;side<2;++side) {
+                    const auto &parent=outputs.at(region.parents.at(side));
+                    const auto maps=cartesian->input(side);
+                    require(parent.layout->owner()==maps->parent() && parent.schema==maps->typed_core()->input_schema(),
+                        "Cartesian input changed its actual complete map output layout");
+                    add_input(uint32_t(side),parent.ref,parent.output,parent.schema,p::ConsumptionDomain::PerPartition);
+                }
             } else if(broadcast_body) {
                 broadcast->validate();
                 for(size_t side=0;side<2;++side) {
@@ -1642,6 +1687,12 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                         !key->direction().is_ascending(),key->null_ordering().is_nulls_first(),input.columns.at(ordinal).comparison});
                 }
                 request.kind=p::PhysicalNodeKind::Sort;request.selected_node=std::make_shared<p::SortNode>(description,spec);
+            } else if(cartesian_body) {
+                const p::RegionRef predicate{session,p::RegionId(next_region++)};description.regions.push_back(predicate);
+                request.kind=p::PhysicalNodeKind::PartitionedNestedLoopJoin;request.partition_pairs=true;
+                request.broadcast=p::PhysicalBroadcastPorts{1,0};
+                request.selected_node=std::make_shared<p::PartitionedNestedLoopJoinNode>(description,
+                    p::PartitionedNestedLoopJoinSpec{p::JoinType::Inner,predicate,0,1,true});
             } else if(broadcast_body) {
                 if(broadcast->is_nested_loop()) {
                     const p::RegionRef predicate{session,p::RegionId(next_region++)};description.regions.push_back(predicate);
@@ -1776,7 +1827,32 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             }
         } else for(uint32_t bucket=0;bucket<uint32_t(region.root->get_num_partitions());++bucket) {
             pc::ComputationPartition part;part.id=bucket;part.partition_id=bucket;
-            if(broadcast_body) {
+            if(cartesian_body) {
+                const uint32_t right_width=uint32_t(cartesian->input(1)->get_num_partitions());
+                for(uint32_t side=0;side<2;++side) {
+                    const auto maps=cartesian->input(side);
+                    auto &producer=graph.computations.at(outputs.at(region.parents.at(side)).computation);
+                    require(producer.partitions.size()==size_t(maps->get_num_partitions()) &&
+                        producer.request.output_schema==maps->typed_core()->input_schema(),
+                        "Cartesian map preparation changed its original partition domain/schema");
+                    uint32_t exchange;
+                    if(bucket==0) {
+                        require(producer.exchanges.empty(),"Cartesian map has conflicting output ownership");
+                        exchange=next_exchange++;
+                        producer.exchanges.emplace_back(exchange,0,ExchangeKind::Gather,1,0);
+                        for(auto &map:producer.partitions)map.output_ports={{0,OutputLayout::Single,1,0,0}};
+                        job_shuffles.push_back({{},exchange,false,false,maps->typed_core()});
+                    } else {
+                        require(producer.exchanges.size()==1 && producer.exchanges[0].kind==ExchangeKind::Gather,
+                            "Cartesian map lost its bucket-zero Shuffle declaration");
+                        exchange=producer.exchanges[0].id;
+                    }
+                    const uint32_t map=side?bucket%right_width:bucket/right_width;
+                    PlanInput input;input.producer=ProducerPartition{producer.id,producer.partitions.at(map).id,0,0};
+                    input.shuffle=SharedShuffleRead{map,map+1,1};part.inputs.push_back(std::move(input));
+                    part.input_ports.push_back({side,{side},PartitionReadKind::PartitionPairs,exchange});
+                }
+            } else if(broadcast_body) {
                 const auto roles=broadcast->sides();
                 const uint32_t build_port=roles.build_index,probe_port=roles.stream_index;
                 const auto &probe=graph.computations.at(outputs.at(region.parents[probe_port]).computation);
@@ -1818,7 +1894,12 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         require(computation.partitions.size()==size_t(region.root->get_num_partitions()),"native computation changed its real RDD partition domain");
         task_count+=computation.partitions.size();require(task_count<=max_rdd_partition_entries,"native RDD task-domain capacity");
         std::optional<NativeRDDRegionSelection> selection;
-        if(broadcast_body) {
+        if(cartesian_body) {
+            selection=NativeRDDRegionSelection{region.root,{}};
+            for(size_t side=0;side<2;++side)
+                selection->inputs.push_back({cartesian->region()->children()[side],cartesian->input(side),
+                    outputs.at(region.parents.at(side)).schema});
+        } else if(broadcast_body) {
             const auto physical=broadcast->region();
             selection=NativeRDDRegionSelection{region.root,{}};
             for(size_t side=0;side<2;++side) {
@@ -1947,7 +2028,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         require(!referenced_computations.count(record.id), "a zero narrow domain cannot supply a real producer Task");
         return true;
     }),graph.computations.end());
-    const auto expected_materializations=exchanges.size()+job_broadcasts.size()+1;
+    const auto expected_materializations=job_shuffles.size()+job_broadcasts.size()+1;
     auto lowered=pc::lower_execution_regions(std::move(graph),{identity,session,{},{}},
         [&](const p::FragmentRequest &selected) {
             const auto found=encodings.find(selected.node.id);require(found!=encodings.end(),"native encoder received unknown selected computation");
