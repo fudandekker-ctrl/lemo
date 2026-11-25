@@ -20,6 +20,9 @@
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include <duckdb/common/error_data.hpp>
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/exchange/ensure_requirements.hpp"
 #include "lemo/spark_task/region.hpp"
@@ -158,6 +161,55 @@ void in_shapes(Fixture &f){
     c::NullPropagation::Options legacy;legacy.legacy_null_in_empty_behavior=true;auto legacy_result=value(f.rule(legacy)->apply(project(legacy_in,f.leaf)));
     check(legacy_result->nullable()&&dynamic_cast<const c::Literal *>((&*legacy_result)),"legacy NULL IN subquery folds before join-condition guard");
 }
+// Spark In skips the list for a NULL probe; native DuckDB IN executes it.
+// Only deterministic, nonthrowing native membership may be eliminated.
+void null_probe_qualification(Fixture &f) {
+    const auto conversion_error = [&](auto action) {
+        bool observed = false;
+        try { action(); }
+        catch (const d::Exception &error) {
+            check(d::ErrorData(error).Type() == d::ExceptionType::CONVERSION &&
+                std::string(error.what()).find("bad") != std::string::npos,
+                "NULL probe must retain the actual native bad-string conversion");
+            observed = true;
+        }
+        check(observed, "NULL probe must not erase the native list error");
+    };
+    const auto bad = f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")), d::LogicalType::INTEGER));
+    for (bool legacy : {false, true}) {
+        c::NullPropagation::Options options; options.legacy_null_in_empty_behavior = legacy;
+        const auto membership = f.compiler.bind_in(planning_node<c::In>(null(), c::Expression::Children{bad}, legacy));
+        check(membership->deterministic() && membership->throwable(), "determinism alone does not qualify native IN elimination");
+        for (bool negated : {false, true}) {
+            const Expr expression = negated ? Expr(planning_node<c::Not>(membership)) : Expr(membership);
+            const auto input = project(expression, f.leaf);
+            const auto unchanged = f.rule(options)->apply(input);
+            check(unchanged == input && f.rule(options)->apply(unchanged) == unchanged,
+                "unsafe NULL-probe IN/NOT IN is retained without eager evaluation and remains stable");
+            conversion_error([&] { (void)f.compiler.evaluate_constant(value(unchanged)); });
+            conversion_error([&] { (void)planning_node<InExecutor>(f, legacy)->execute(input); });
+        }
+        const auto safe = f.compiler.bind_in(planning_node<c::In>(null(), c::Expression::Children{number(1), null()}, legacy));
+        const auto folded = value(f.rule(options)->apply(project(safe, f.leaf)));
+        check(planning_cast<const c::Literal>(folded) && folded->data_type() == d::LogicalType::BOOLEAN &&
+            f.compiler.evaluate_constant(folded).IsNull(), "qualified nonempty list retains source typed-NULL optimization");
+    }
+    const auto random = planning_node<c::ApplyFunctionExpression>(
+        lemo::bind_native_scalar_function(f.connection, "main", "random", {}), c::Expression::Children{});
+    const auto volatile_in = f.compiler.bind_in(planning_node<c::In>(literal(d::Value(d::LogicalType::DOUBLE)),
+        c::Expression::Children{random}));
+    check(volatile_in->binding_matches_input() && !volatile_in->deterministic(), "real native volatility reaches IN qualification");
+    const auto volatile_plan = project(volatile_in, f.leaf);
+    check(f.rule()->apply(volatile_plan) == volatile_plan, "NULL probe does not discard native volatile computation");
+    const auto unknown = project(planning_node<c::In>(null(), c::Expression::Children{number(1)}), f.leaf);
+    check(f.rule()->apply(unknown) == unknown, "missing native qualification never proves eliminability");
+    const auto dangerous = f.compiler.bind_in(planning_node<c::In>(null(), c::Expression::Children{bad}));
+    const auto unreachable = planning_node<c::If>(c::Literal::false_literal(), dangerous,
+        literal(d::Value(d::LogicalType::BOOLEAN)));
+    const auto optimized = value(planning_node<InExecutor>(f, false)->execute(project(unreachable, f.leaf)));
+    check(optimized->data_type() == d::LogicalType::BOOLEAN && f.compiler.evaluate_constant(optimized).IsNull(),
+        "unreachable IN error remains unreachable through the original fixed-point batch");
+}
 class Input final:public e::LeafExecNode {
     using Stored=c::FieldCodec<Attrs>::Stored;
     struct GCArgs{GCBase base;std::tuple<Stored> fields;};friend struct c::NodeFactory<Input>;
@@ -291,4 +343,4 @@ void native_aggregates(Fixture &f){
     }
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;scalar_shapes(f);count_and_window(f);in_shapes(f);source_in_batch(f);native_scalars(f);native_aggregates(f);});std::cout<<"NullPropagation source branches and native scalar/aggregate plans passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;scalar_shapes(f);count_and_window(f);in_shapes(f);source_in_batch(f);null_probe_qualification(f);native_scalars(f);native_aggregates(f);});std::cout<<"NullPropagation source branches and native scalar/aggregate plans passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
