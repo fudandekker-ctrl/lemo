@@ -6,6 +6,7 @@
  */
 #include "cspark/rdd/thread_context.hpp"
 #include <stdexcept>
+#include <exception>
 #include <unordered_map>
 #include <vector>
 namespace cspark::util {
@@ -29,6 +30,22 @@ ThreadContext::Binding ThreadContext::bind(const Snapshot &snapshot) {
     if (current()) throw std::logic_error("Native thread context is already bound");
     // Clone before publishing: one Snapshot may initialize several children.
     return Binding(inherit(*snapshot.state_));
+}
+ThreadContext::CapturedBinding::CapturedBinding(std::shared_ptr<State> state)
+    : previous_(current()), installed_(std::move(state)) {
+    current() = installed_;
+}
+ThreadContext::CapturedBinding::~CapturedBinding() noexcept {
+    if (thread_ != std::this_thread::get_id() || current() != installed_) std::terminate();
+    auto released = std::move(current());
+    // Restore before releasing captured values, whose native destructors may
+    // inspect the current context. Nested captured scopes unwind in LIFO order.
+    current() = std::move(previous_);
+    installed_.reset();
+}
+ThreadContext::CapturedBinding ThreadContext::bind_captured(const Snapshot &snapshot) {
+    // Clone completely before changing this thread's binding.
+    return CapturedBinding(inherit(*snapshot.state_));
 }
 bool ThreadContext::is_bound() noexcept { return bool(current()); }
 ThreadContext::Snapshot ThreadContext::capture() {

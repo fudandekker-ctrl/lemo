@@ -5,6 +5,7 @@
  * Runtime references are documented in the owning scheduler contract.
  */
 #pragma once
+#include <thread>
 #include <any>
 #include <functional>
 #include <memory>
@@ -40,6 +41,22 @@ public:
         friend class ThreadContext;
         explicit Binding(std::shared_ptr<State> state);
     };
+    // Explicit captured-request scope for an existing executor thread. Unlike
+    // bind(), it restores the exact prior binding, including an unbound caller.
+    class CapturedBinding {
+    public:
+        ~CapturedBinding() noexcept;
+        CapturedBinding(const CapturedBinding &) = delete;
+        CapturedBinding &operator=(const CapturedBinding &) = delete;
+        CapturedBinding(CapturedBinding &&) = delete;
+        CapturedBinding &operator=(CapturedBinding &&) = delete;
+    private:
+        friend class ThreadContext;
+        explicit CapturedBinding(std::shared_ptr<State>);
+        std::shared_ptr<State> previous_, installed_;
+        const std::thread::id thread_ = std::this_thread::get_id();
+    };
+    static CapturedBinding bind_captured(const Snapshot &snapshot);
     // Root bootstrap is explicit. A foreign std::thread must not silently read false.
     static Binding bind_root();
     static Binding bind(const Snapshot &snapshot);

@@ -41,6 +41,41 @@ void unbound_contract() {
     rejects([] { cspark::scheduler::LiveListenerBus::within_listener_thread().value(); },"not bound");
     check(!u::ThreadContext::is_bound(),"rejected variable access does not silently bootstrap false");
 }
+void captured_binding_contracts() {
+    u::DynamicVariable<int> value(0);
+    const auto snapshot = [&] {
+        auto root = u::ThreadContext::bind_root();
+        value.set_value(41);
+        return u::ThreadContext::capture();
+    }();
+    check(!u::ThreadContext::is_bound(), "captured snapshot alone does not bind a thread");
+    {
+        auto captured = u::ThreadContext::bind_captured(snapshot);
+        check(value.value() == 41, "captured binding can start on an unbound execution thread");
+        value.set_value(42);
+        {
+            auto nested = u::ThreadContext::bind_captured(snapshot);
+            check(value.value() == 41, "reusing a snapshot clones original values for a nested scope");
+            value.set_value(43);
+        }
+        check(value.value() == 42, "nested captured scope restores exact outer state");
+        rejects([&] { auto invalid = u::ThreadContext::bind(snapshot); }, "already bound");
+    }
+    check(!u::ThreadContext::is_bound(), "captured scope restores an originally unbound caller");
+    {
+        auto root = u::ThreadContext::bind_root();
+        value.set_value(9);
+        const auto expected = std::make_exception_ptr(std::runtime_error("captured body failed"));
+        std::exception_ptr actual;
+        try {
+            auto captured = u::ThreadContext::bind_captured(snapshot);
+            check(value.value() == 41, "explicit captured scope installs saved state over an existing binding");
+            value.set_value(99);
+            std::rethrow_exception(expected);
+        } catch (...) { actual = std::current_exception(); }
+        check(actual == expected && value.value() == 9, "captured exception preserves identity and restores caller binding");
+    }
+}
 // Scala DynamicVariable.scala:39-66: nested dynamic scope, setter and finally restoration.
 void dynamic_scope_contracts() {
     u::DynamicVariable<int> value(7);check(value.value()==7,"initial value is available after explicit binding");
@@ -231,7 +266,7 @@ void self_release_contract() {
 }
 int main() {
     try {
-        unbound_contract();
+        unbound_contract();captured_binding_contracts();
         { auto root=u::ThreadContext::bind_root();dynamic_scope_contracts();inheritance_contracts();listener_marker_contracts();
           join_and_failure_contracts();actual_thread_exit_contract();abandoned_daemon_contract();lifetime_contracts();self_release_contract(); }
         check(!u::ThreadContext::is_bound(),"root scope publishes unbound on exit");

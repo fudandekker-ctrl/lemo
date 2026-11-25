@@ -20,13 +20,15 @@ PlanningRequestContext::PlanningRequestContext(std::shared_ptr<NativeSparkContex
       call_site_(context_->get_call_site()), properties_(util::clone_properties(context_->get_local_properties())),
       thread_context_(util::ThreadContext::capture()) {}
 PlanningRequestContext::OwnerScope PlanningRequestContext::activate() const { return OwnerScope(*this); }
+PlanningRequestContext::OwnerScope PlanningRequestContext::activate_captured() const { return OwnerScope(*this, false, true); }
 PlanningRequestContext::OwnerScope PlanningRequestContext::activate_current(std::shared_ptr<NativeSparkContext> context,
         sql::internal::SQLConf::Ptr configuration) {
     auto request = capture(std::move(context), std::move(configuration));
     return OwnerScope(request, true);
 }
-PlanningRequestContext::OwnerScope::OwnerScope(const PlanningRequestContext &request, bool current_inline)
+PlanningRequestContext::OwnerScope::OwnerScope(const PlanningRequestContext &request, bool current_inline, bool captured_scope)
     : binding_([&]() -> std::unique_ptr<util::ThreadContext::Binding> {
+          if (captured_scope) return nullptr;
           if (!util::ThreadContext::is_bound())
               return std::unique_ptr<util::ThreadContext::Binding>(new util::ThreadContext::Binding(
                   util::ThreadContext::bind(request.thread_context_)));
@@ -34,6 +36,8 @@ PlanningRequestContext::OwnerScope::OwnerScope(const PlanningRequestContext &req
               throw std::logic_error("planning request snapshot requires an unbound ThreadContext");
           return nullptr;
       }()),
+      captured_binding_(captured_scope ? new util::ThreadContext::CapturedBinding(
+          util::ThreadContext::bind_captured(request.thread_context_)) : nullptr),
       context_(request.context_), previous_properties_(context_->get_local_properties()),
       configuration_(request.configuration_) {
     auto properties = util::clone_properties(request.properties_);

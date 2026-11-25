@@ -664,3 +664,6 @@ ResultQueryStageSubmission是外部事件/controller句柄，start仅对实际Re
 
 
 组件里程碑验证：collector固定41b3a23f2，正式runner [20261125-result-stage-native-handoff-r1](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-result-stage-native-handoff-r1/report.json)全部目标构建、四项通过：module_boundaries 0.47s，native_job 1.68s，spark_query_stage 1.73s，native_aqe_rdd_execution 17.71s。该制品与迁移实现分支当时HEAD一致；使用collector自有受管构建与固定native/cppgc包、4 build jobs/2资源槽，未改变原超时或故障强度。原完整AQE网络入口包含本包实际local handler交接及既有行袋/source Job/恢复边界，Stage/Job组件夹具覆盖前述handler独立Future与原终态顺序；metadata、GC合作及实际网络证据分别成立，未拼成同一默认生产控制器。Observer未close析构的fail-stop未做death验证，remote handler交付与完整SQLExecution线程上下文/metrics仍保留缺口。无新增独立审查；真实Result Stage→handler派发→事件消费、默认装配及最终主分支集成仍开放，不宣称整图/全LP→EP完成。
+
+
+Result Stage实际派发的上下文配套已实现：[显式捕获作用域](spark-scheduler.md#captured-thread-context-scope)为已有执行线程增加临时安装/恢复，不改变原严格bind/activate，也不启动线程池。源依据为本次实际核读SQLExecution.scala:291–317；完整Active Session与默认Result控制器接线尚未完成。两原夹具已扩展，当前未构建/运行，不复用前一组件里程碑的绿色结果认证新增ThreadContext行为。下一包继续把实际Stage submission、外部producer、原Coordinator handler和事件Publication接成同一生产交接；native source只存不保活身份/唤醒数据，外部执行owner持Root/dispatcher，禁止将真实执行对象或producer强引用藏进受管闭包。

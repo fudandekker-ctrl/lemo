@@ -19,9 +19,10 @@ public:
         OwnerScope &operator=(OwnerScope &&) = delete;
     private:
         friend class PlanningRequestContext;
-        explicit OwnerScope(const PlanningRequestContext &, bool current_inline = false);
+        explicit OwnerScope(const PlanningRequestContext &, bool current_inline = false, bool captured_scope = false);
         // Binding must outlive the actual Context properties and SQLConf scopes.
         const std::unique_ptr<util::ThreadContext::Binding> binding_;
+        const std::unique_ptr<util::ThreadContext::CapturedBinding> captured_binding_;
         const std::shared_ptr<NativeSparkContext> context_;
         const std::shared_ptr<LocalProperties> previous_properties_;
         sql::internal::SQLConf::ExistingScope configuration_;
@@ -31,6 +32,9 @@ public:
     // Captured snapshots require an unbound owner thread: ThreadContext cannot
     // replace another bound snapshot through its public API.
     OwnerScope activate() const;
+    // Explicit SQLExecution.withThreadLocalCaptured-style scope on an already
+    // bound execution thread. The original binding/configuration is restored.
+    OwnerScope activate_captured() const;
     // Inline reentrancy captures and activates in this one call, so an older
     // snapshot can never be mixed with a different current DynamicVariable scope.
     static OwnerScope activate_current(std::shared_ptr<NativeSparkContext>, sql::internal::SQLConf::Ptr);

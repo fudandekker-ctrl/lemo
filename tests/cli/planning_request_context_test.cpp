@@ -117,6 +117,33 @@ void contracts() {
         catch (const std::logic_error &) { rejected = true; }
         check(rejected && context->get_local_properties() == original,
             "foreign bound snapshot is rejected without changing owner context");
+        const auto current_dynamic = dynamic.value();
+        const auto expected = std::make_exception_ptr(std::runtime_error("captured handler failure"));
+        std::exception_ptr actual;
+        try {
+            auto captured = first.first.activate_captured();
+            check(dynamic.value() == 11 && SQLConf::get() == first.second &&
+                context->get_local_property("request") == "first", "explicit handler scope installs captured request/config on a bound thread");
+            dynamic.set_value(71);
+            context->set_local_property("request", "handler mutation");
+            {
+                auto nested = second.first.activate_captured();
+                check(dynamic.value() == 22 && SQLConf::get() == second.second &&
+                    context->get_local_property("request") == "second", "nested handler activation installs its own saved request");
+            }
+            check(dynamic.value() == 71 && SQLConf::get() == first.second &&
+                context->get_local_property("request") == "handler mutation", "nested handler scope restores its enclosing captured request");
+            std::rethrow_exception(expected);
+        } catch (...) { actual = std::current_exception(); }
+        check(actual == expected && dynamic.value() == current_dynamic && SQLConf::get() == outside &&
+            context->get_local_properties() == original, "handler failure restores original dynamic scope, exact property map and SQLConf");
+        {
+            auto captured = first.first.activate_captured();
+            check(dynamic.value() == 11 && context->get_local_property("request") == "first",
+                "reused captured request does not retain a previous handler mutation");
+        }
+        check(dynamic.value() == current_dynamic && context->get_local_properties() == original,
+            "successful handler scope also restores the exact parent binding");
     }
 }
 } // namespace
