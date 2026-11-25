@@ -302,6 +302,17 @@ private:
             std::all_of(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
                 return call.distinct && call.function == "count" && !call.filter && call.arguments.size() == 1;
             });
+        const bool mixed_two_distinct = block.groups.empty() && block.grouping_sets.empty() && block.aggregates.size() == 3 &&
+            std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
+                return call.distinct && call.function == "count" && !call.filter && call.arguments.size() == 1;
+            }) == 2 && std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
+                return !call.distinct && call.function == "count_star" && !call.filter && call.arguments.empty();
+            }) == 1;
+        if (mixed_two_distinct) {
+            std::vector<c::Expression::Ptr> arguments;
+            for (const auto &call : block.aggregates) if (call.distinct) arguments.push_back(scalar(call.arguments[0],input));
+            require(!arguments[0]->semantic_equals(*arguments[1]), "two DISTINCT counts require different actual columns");
+        }
         if (two_distinct) {
             const auto first = scalar(block.aggregates[0].arguments[0],input), second = scalar(block.aggregates[1].arguments[0],input);
             require(!first->semantic_equals(*second), "two DISTINCT counts require different actual columns");
@@ -312,7 +323,7 @@ private:
         for (const auto &call:block.aggregates) {
             require(!call.filter, "Catalyst ingress aggregate FILTER is not yet supported");
             if (call.distinct) require(call.function == "count" && block.groups.size() <= 1 && block.grouping_sets.empty() &&
-                (two_distinct || std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &value){return value.distinct;}) == 1),
+                (two_distinct || mixed_two_distinct || std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &value){return value.distinct;}) == 1),
                 "native DISTINCT requires one DISTINCT COUNT with ordinary COUNTs and at most one grouping key");
             execution::PlanningBorrow<const c::NativeAggregateFunction> function;
             if (call.function=="count") {

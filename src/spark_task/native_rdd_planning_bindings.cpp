@@ -1,4 +1,5 @@
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/spark_task/aggregate.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/spark_task/native_rdd_planning_bindings.hpp"
@@ -672,12 +673,22 @@ void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanni
         expanded_keys->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
         expanded_keys->phase_binding()->group_input_ordinals().size() == groups.size() + 3 &&
         (groups.empty() || groups[0]->semantic_equals(*expanded_keys->region()->output()[0])) &&
-        native_two_count_distinct_filters(partial->phase_binding()->request().aggregate_expressions,expanded_keys->region()->output());
+        (native_two_count_distinct_filters(partial->phase_binding()->request().aggregate_expressions,expanded_keys->region()->output()) ||
+         // The immutable Partial was qualified against its entire physical
+         // mixed profile at construction. This check proves its input domain;
+         // native definitions are restored separately by revalidate_prepared.
+         (groups.empty() && partial->phase_binding()->states().size() == 3 &&
+          expanded_keys->region()->output().size() == 4 && expanded_keys->phase_binding()->states().size() == 1));
     if (expanded_counts) validate_distinct_producer(NativeCountDistinctRole::GlobalKeys,expanded_keys->parent(),
         expanded_keys->phase_binding()->distinct_producer());
+    const auto expanded_owner = native_expand_input(*partial->parent());
+    const auto expanded_node = expanded_owner ? access.cast<const e::ExpandExec>(expanded_owner->region()) : e::PlanningBorrow<const e::ExpandExec>{};
+    const bool mixed_keys = role == NativeCountDistinctRole::GlobalKeys && groups.size() == 3 &&
+        partial->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys && expanded_node &&
+        native_mixed_two_count_distinct_expansion(expanded_node->projections(),expanded_node->output(),expanded_node->child()->output());
     const bool single = (bool(access.cast<const c::SinglePartition>(parent->region()->output_partitioning())) &&
         bool(access.cast<const c::SinglePartition>(partial->region()->output_partitioning()))) ||
-        (((role == NativeCountDistinctRole::FinalCount && groups.empty()) || expanded_counts) && parent == partial &&
+        (((role == NativeCountDistinctRole::FinalCount && groups.empty()) || expanded_counts || mixed_keys) && parent == partial &&
          parent->get_num_partitions() == 1 && partial->get_num_partitions() == 1 &&
          parent->region()->output_partitioning()->num_partitions() == 1);
     // Spark AllTuples also accepts an actual one-partition scalar Partial whose
@@ -842,6 +853,31 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         const auto arguments = call->aggregate_function()->children();
         return std::all_of(arguments.begin(),arguments.end(),integer_column);
     };
+    const auto expanded_owner = native_expand_input(*parent);
+    const auto expanded_node = expanded_owner ? access.cast<const e::ExpandExec>(expanded_owner->region()) : e::PlanningBorrow<const e::ExpandExec>{};
+    const bool regular_keys = !is_sort && groups.size() == 3 && request.aggregate_expressions.size() == 1 &&
+        ordinary_count(request.aggregate_expressions[0]) &&
+        native_count_role(*request.aggregate_expressions[0]->aggregate_function()) == NativeCountRole::Star;
+    if (regular_keys && phase == c::AggregateMode::Partial && expanded_node &&
+            native_mixed_two_count_distinct_expansion(expanded_node->projections(),expanded_node->output(),expanded_node->child()->output())) {
+        for (size_t i = 0; i < 3; ++i) require(request.grouping_expressions[i]->fast_equals(*expanded_node->output()[i]),
+            "mixed two-DISTINCT COUNT dropped its gid key tuple");
+        distinct_role = NativeCountDistinctRole::LocalKeys;
+    } else if (regular_keys && phase == c::AggregateMode::Final) {
+        const auto shuffled = access.cast<const NativeShuffledPlanningRDD>(parent);
+        const auto candidate = access.cast<const NativeAggregatePlanningRDD>(shuffled ? shuffled->parent() : parent);
+        const auto owner = candidate ? native_expand_input(*candidate->parent()) : e::PlanningBorrow<const NativeNarrowPlanningRDD>{};
+        const auto expand = owner ? access.cast<const e::ExpandExec>(owner->region()) : e::PlanningBorrow<const e::ExpandExec>{};
+        if (candidate && candidate->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys &&
+                expand && native_mixed_two_count_distinct_expansion(expand->projections(),expand->output(),expand->child()->output())) {
+            const auto producer = global_distinct_keys_producer(parent);
+            require(producer->phase_binding()->group_input_ordinals().size() == 3 && producer->phase_binding()->states().size() == 1,
+                "mixed two-DISTINCT merge lost its regular COUNT producer");
+            for (size_t i = 0; i < 3; ++i) require(request.grouping_expressions[i]->fast_equals(*producer->region()->output()[i]),
+                "mixed two-DISTINCT merge changed its complete gid tuple");
+            distinct_role = NativeCountDistinctRole::GlobalKeys; distinct_producer = producer;
+        }
+    }
     // Optional qualification must not narrow any existing ordinary COUNT domain.
     if (!keys_only && !is_sort && !expanded_input && !groups.empty() && groups.size() <= 2 &&
             std::all_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),ordinary_count) &&
@@ -866,6 +902,13 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         "native state PartialMerge requires the actual mixed COUNT key producer");
     if (mixed) for (size_t i = 0; i + 1 < request.aggregate_expressions.size(); ++i)
         require(ordinary_count(request.aggregate_expressions[i]), "mixed PartialMerge supports native COUNT columns without FILTER only");
+    const bool mixed_two_distinct = native_mixed_two_count_distinct_phase(connection,request);
+    if (mixed_two_distinct && phase == c::AggregateMode::Partial) {
+        const auto producer = access.cast<const NativeAggregatePlanningRDD>(parent);
+        require(producer && producer->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys,
+            "mixed two-DISTINCT First requires its actual global COUNT keys");
+        validate_distinct_producer(NativeCountDistinctRole::GlobalKeys,producer->parent(),producer->phase_binding()->distinct_producer());
+    }
     const auto output=node.output();
     for(size_t i=0;i<request.aggregate_expressions.size();++i) {
         const auto &expression=request.aggregate_expressions[i];
@@ -893,7 +936,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             } else distinct_role = NativeCountDistinctRole::FinalCount;
         }
         const auto function=access.cast<const c::NativeAggregateFunction>(expression->aggregate_function());
-        require(function && !function->order_dependent(),"native aggregate RDD requires frozen order-independent native aggregate functions");
+        require(function && (!function->order_dependent() || mixed_two_distinct),"native aggregate RDD requires frozen order-independent native aggregate functions");
         const auto buffers=function->agg_buffer_attributes(), incoming=function->input_agg_buffer_attributes();
         require(buffers.size()==1 && incoming.size()==1,"native aggregate RDD requires one native state per function");
         auto state=qualify_native_aggregate_state(connection,*function);

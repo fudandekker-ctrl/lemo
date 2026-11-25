@@ -5,6 +5,7 @@
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/common/native_engine_identity.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/spark_strategies.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/exchange/exchange.hpp"
@@ -68,6 +69,51 @@ d::unique_ptr<d::Expression> rebase(d::unique_ptr<d::Expression> expression,cons
     });
     return expression;
 }
+}
+bool native_mixed_two_count_distinct_phase(d::Connection &connection,
+        const execution::aggregate::AggregateExecRequest &request) {
+    auto access = c::CurrentAccess::get();
+    using Hash = execution::aggregate::HashAggregateExec;
+    const auto unwrap = [&](execution::SparkPlan::Ptr child) {
+        if (const auto exchange = access.cast<const execution::exchange::Exchange>(child)) return exchange->children()[0];
+        return child;
+    };
+    if (!request.grouping_expressions.empty() || request.aggregate_expressions.size() != 3 || !request.aggregate_expressions[0] || !request.child) return false;
+    const auto mode = request.aggregate_expressions[0]->mode();
+    if (mode == c::AggregateMode::Final) {
+        const auto partial = access.cast<const Hash>(unwrap(request.child));
+        if (!partial || !native_mixed_two_count_distinct_phase(connection,
+                {partial->required_child_distribution_expressions(),partial->is_streaming(),partial->num_shuffle_partitions(),
+                 partial->grouping_expressions(),partial->aggregate_expressions(),partial->aggregate_attributes(),
+                 partial->initial_input_buffer_offset(),partial->result_expressions(),partial->child()})) return false;
+        for (size_t i = 0; i < 3; ++i)
+            if (!request.aggregate_expressions[i] || request.aggregate_expressions[i]->mode() != mode ||
+                    request.aggregate_expressions[i]->is_distinct() || request.aggregate_expressions[i]->filter() ||
+                    !request.aggregate_expressions[i]->aggregate_function()->fast_equals(*partial->aggregate_expressions()[i]->aggregate_function())) return false;
+        return true;
+    }
+    if (mode != c::AggregateMode::Partial ||
+            !native_mixed_two_count_distinct_filters(connection,request.aggregate_expressions,request.child->output())) return false;
+    if (const auto later = access.cast<const execution::PlanLater>(request.child)) {
+        const auto inner = access.cast<const c::Aggregate>(later->plan());
+        return inner && native_mixed_two_count_distinct_inner(*inner);
+    }
+    const auto global = access.cast<const Hash>(request.child);
+    const auto local = global ? access.cast<const Hash>(unwrap(global->child())) : execution::PlanningBorrow<const Hash>{};
+    const auto expand = local ? access.cast<const execution::ExpandExec>(local->child()) : execution::PlanningBorrow<const execution::ExpandExec>{};
+    if (!expand || !native_mixed_two_count_distinct_expansion(expand->projections(),expand->output(),expand->child()->output())) return false;
+    for (const auto &phase : {local,global}) {
+        if (phase->grouping_expressions().size() != 3 || phase->aggregate_expressions().size() != 1 ||
+                phase->output().size() != 4) return false;
+        for (size_t i = 0; i < 3; ++i)
+            if (!phase->grouping_expressions()[i]->fast_equals(*expand->output()[i]) ||
+                    !phase->output()[i]->fast_equals(*expand->output()[i])) return false;
+        const auto star = phase->aggregate_expressions()[0];
+        if (!star || star->is_distinct() || star->filter() ||
+                star->mode() != (phase == local ? c::AggregateMode::Partial : c::AggregateMode::Final) ||
+                native_count_role(*star->aggregate_function()) != NativeCountRole::Star) return false;
+    }
+    return global->required_child_distribution_expressions() && global->required_child_distribution_expressions()->size() == 3;
 }
 execution::aggregate::HashAggregateSupport qualify_native_hash_aggregate(d::Connection &connection,
     const execution::aggregate::AggregateExecRequest &request) {
