@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -455,6 +456,17 @@ int main() {
     try {
         lemo::execution::PlanningHeapHost host;
         host.invoke([](PlanningOwnerAccess &) {
+            auto child = planning_node<Literal>(duckdb::Value::BOOLEAN(true));
+            auto marker = planning_node<DynamicPruningExpression>(child);
+            check(marker->data_type() == duckdb::LogicalType::BOOLEAN && marker->foldable() == child->foldable() &&
+                marker->nullable() == child->nullable() && marker->deterministic() == child->deterministic(),
+                "DPP Predicate and UnaryExpression source properties");
+            check(marker->tree_pattern_bits().contains_pattern(TreePattern::DYNAMIC_PRUNING_EXPRESSION),"DPP planned marker pattern");
+            auto other = planning_node<Literal>(duckdb::Value(duckdb::LogicalType::BOOLEAN));
+            auto copied = planning_cast<const DynamicPruningExpression>(marker->with_new_children({other}));
+            check(copied && copied->child() == other && copied->nullable(),"DPP copy preserves type and follows new child nullability");
+            check(marker->canonicalized()->fast_equals(*planning_node<DynamicPruningExpression>(child)->canonicalized()),
+                "DPP canonicalization preserves marker and child structural equality");
             identity_and_names(); attribute_containers(); properties_and_fresh_copy();
             prepared_named_real_entry(); prepared_and_real_entry(); metadata_and_expression_set();
         });

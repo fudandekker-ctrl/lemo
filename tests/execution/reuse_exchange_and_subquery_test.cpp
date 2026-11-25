@@ -1,5 +1,7 @@
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/execution/reused_subquery_exec.hpp"
+#include "lemo/cli/native_subquery_result.hpp"
+#include "lemo/cli/native_in_subquery_runtime.hpp"
 #include "lemo/execution/subquery_adaptive_broadcast_exec.hpp"
 #include "lemo/execution/subquery.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
@@ -87,15 +89,21 @@ private:
     mutable c::PlanningFields<int, int, int, bool> fields_;
 };
 class Subquery final : public e::BaseSubqueryExec {
-    struct GCArgs { PreparedOrigin origin; std::tuple<std::vector<cppgc::Member<const e::SparkPlan>>, cppgc::Member<const State>> fields; };
+    struct GCArgs { PreparedOrigin origin; std::tuple<std::vector<cppgc::Member<const e::SparkPlan>>, cppgc::Member<const State>, cppgc::Member<const e::CollectedSubqueryResult>> fields; };
     friend struct c::NodeFactory<Subquery>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access, Ptr child, State::Ptr state = {}) {
+    static GCArgs prepare(e::PlanningOwnerAccess &access, Ptr child, State::Ptr state = {}, e::CollectedSubqueryResult::Ptr result = {}) {
         if (!state) state = make<State>();
-        return {capture_origin(), {c::FieldCodec<Children>::store(access, Children{child}), access.member(state)}};
+        return {capture_origin(), {c::FieldCodec<Children>::store(access, Children{child}), access.member(state), access.member(result)}};
     }
 public:
     Subquery(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : BaseSubqueryExec(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override { BaseSubqueryExec::Trace(visitor); fields_.Trace(visitor); }
+    e::CollectedSubqueryResult::Ptr execute_collect() const override {
+        if (state()->fail()) throw std::runtime_error("subquery collect marker");
+        auto result = collected();
+        if (!result) throw std::logic_error("fixture subquery collection not ready");
+        return result;
+    }
     const std::string &name() const override { static const std::string name = "fixture-subquery"; return name; }
     Ptr child() const override { return c::CurrentAccess::get().local(fields_.get<0>().at(0)); }
     c::PlanningChildrenView<const e::SparkPlan> children() const override { return member_view(fields_.get<0>()); }
@@ -105,9 +113,9 @@ public:
     JsonFields json_fields() const override { return {}; }
 protected:
     Expressions expression_arguments() const override { return {}; }
-    Ptr copy_with_children(Children children) const override { return make<Subquery>(children.at(0), state()); }
+    Ptr copy_with_children(Children children) const override { return make<Subquery>(children.at(0), state(), collected()); }
     Ptr copy_with_expressions(Expressions expressions) const override {
-        check(expressions.empty(), "no subquery expression fields"); return make<Subquery>(child(), state());
+        check(expressions.empty(), "no subquery expression fields"); return make<Subquery>(child(), state(), collected());
     }
     bool same_parameters(const SparkPlan &) const override { return true; }
     size_t parameter_hash() const override { return 7; }
@@ -124,7 +132,9 @@ protected:
     }
 private:
     State::Ptr state() const { return c::CurrentAccess::get().local(fields_.get<1>()); }
-    c::PlanningFields<std::vector<cppgc::Member<const e::SparkPlan>>, cppgc::Member<const State>> fields_;
+    e::CollectedSubqueryResult::Ptr collected() const { return c::CurrentAccess::get().local(fields_.get<2>()); }
+    c::PlanningFields<std::vector<cppgc::Member<const e::SparkPlan>>, cppgc::Member<const State>,
+        cppgc::Member<const e::CollectedSubqueryResult>> fields_;
 };
 class SubqueryExpression final : public c::LeafLike<e::ExecSubqueryExpression> {
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; std::tuple<cppgc::Member<const e::BaseSubqueryExec>, c::ExprId> fields; };
@@ -352,6 +362,182 @@ void adaptive_broadcast_placeholder_lifetime() {
     });
     root.reset(); host.collect(); host.close();
 }
+void collected_subquery_results() {
+    duckdb::DuckDB database(nullptr);
+    auto lease = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    auto connection = lease.get();
+    auto rows = connection->Query("SELECT * FROM (VALUES (1, 'x'), (NULL, 'y'), (1, 'x')) t(i,s)");
+    check(!rows->HasError(),"native fixture query succeeds");
+    std::vector<duckdb::unique_ptr<duckdb::DataChunk>> owned;
+    std::vector<std::reference_wrapper<duckdb::DataChunk>> chunks;
+    while (auto batch = rows->Fetch()) owned.push_back(std::move(batch));
+    for (auto &batch : owned) chunks.emplace_back(*batch);
+    auto data = std::make_shared<lemo::NativeLocalRelationData>(lease,rows->GetTypes(),chunks);
+    auto result = lemo::collected_native_subquery_result(data);
+    check(result->row_count() == 3 && result->types().size() == 2 &&
+        lemo::native_subquery_result_data(*result)->shares_backing(*data),
+        "completed result retains full native rows/types and shares exact immutable backing");
+    auto typed_input = make<Plan>("collected-input",Children{},Expressions{},Attributes{
+        make<c::AttributeReference>("i",duckdb::LogicalType::INTEGER),
+        make<c::AttributeReference>("s",duckdb::LogicalType::VARCHAR)});
+    auto source = make<Subquery>(typed_input,make<State>(),result);
+    auto reused = make<e::ReusedSubqueryExec>(source);
+    auto clone = cast<e::ReusedSubqueryExec>(reused->make_copy({}));
+    check(source->execute_collect() == result && reused->execute_collect() == result && clone->execute_collect() == result,
+        "collect delegates to actual representative without a second result cache");
+    auto empty_data = std::make_shared<lemo::NativeLocalRelationData>(lease,rows->GetTypes());
+    auto empty = lemo::collected_native_subquery_result(empty_data);
+    check(empty && empty->row_count() == 0 && empty->types().size() == 2,
+        "completed typed empty result is distinct from missing result");
+    bool rejected = false;
+    try { make<Subquery>(input())->execute_collect(); } catch (const std::logic_error &) { rejected = true; }
+    check(rejected,"not-ready collection refuses owner blocking and fake empty success");
+    auto failed = make<State>(); failed->fail() = true;
+    auto failure = make<e::ReusedSubqueryExec>(make<Subquery>(input(),failed,result));
+    fails_with([&] { failure->execute_collect(); },"subquery collect marker");
+    auto logical = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
+    auto no_provider = make<e::SubqueryAdaptiveBroadcastExec>("placeholder",std::vector<int32_t>{},false,logical,Expressions{},input());
+    rejected = false;
+    try { no_provider->execute_collect(); } catch (const std::logic_error &) { rejected = true; }
+    check(rejected,"unimplemented source collect role refuses rather than running placeholder");
+    auto unsafe = std::make_shared<lemo::NativeLocalRelationData>(connection,rows->GetTypes());
+    rejected = false;
+    try { lemo::collected_native_subquery_result(unsafe); } catch (const std::invalid_argument &) { rejected = true; }
+    check(rejected,"native result keeps existing controlled Connection provenance gate");
+}
+void collected_result_lifetime() {
+    duckdb::DuckDB database(nullptr);
+    std::weak_ptr<duckdb::Connection> native_lifetime;
+    e::PlanningHeapHost host;
+    e::PlanningRoot<const e::BaseSubqueryExec> root;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto lease = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+        native_lifetime = lease.get();
+        auto data = std::make_shared<lemo::NativeLocalRelationData>(lease,duckdb::vector<duckdb::LogicalType>{duckdb::LogicalType::INTEGER});
+        auto typed_input = make<Plan>("empty-collected-input",Children{},Expressions{},Attributes{
+            make<c::AttributeReference>("i",duckdb::LogicalType::INTEGER)});
+        auto source = make<Subquery>(typed_input,make<State>(),lemo::collected_native_subquery_result(data));
+        root = access.export_root(e::PlanningBorrow<const e::BaseSubqueryExec>(make<e::ReusedSubqueryExec>(source)));
+    });
+    host.collect(); check(!native_lifetime.expired(),"actual collect representative retains native backing across frame and GC");
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto result = access.borrow(root)->execute_collect();
+        check(result && result->row_count() == 0 && result->types()[0] == duckdb::LogicalType::INTEGER,
+            "retained completed empty native collection remains readable");
+    });
+    root.reset(); host.collect(); check(native_lifetime.expired(),"last result graph root releases exact controlled native Connection");
+    host.close();
+}
+class FixtureSubqueryBroadcast final : public e::SubqueryResultBroadcast {
+    struct GCArgs { std::tuple<cppgc::Member<const e::CollectedSubqueryResult>,int> fields; };
+    friend struct c::NodeFactory<FixtureSubqueryBroadcast>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,e::CollectedSubqueryResult::Ptr result) { return {{access.member(result),0}}; }
+public:
+    FixtureSubqueryBroadcast(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : SubqueryResultBroadcast(access),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { SubqueryResultBroadcast::Trace(v);fields_.Trace(v); }
+    e::CollectedSubqueryResult::Ptr value() const override { ++fields_.get<1>();return c::CurrentAccess::get().local(fields_.get<0>()); }
+    int reads() const { return fields_.get<1>(); }
+private:
+    mutable c::PlanningFields<cppgc::Member<const e::CollectedSubqueryResult>,int> fields_;
+};
+class FixtureSubqueryPublisher final : public lemo::SubqueryBroadcastPublisher {
+    struct GCArgs {};
+    friend struct c::NodeFactory<FixtureSubqueryPublisher>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    FixtureSubqueryPublisher(e::PlanningOwnerAccess &access,GCArgs &&) noexcept : SubqueryBroadcastPublisher(access) {}
+    e::SubqueryResultBroadcast::Ptr publish(e::CollectedSubqueryResult::Ptr result) const override {
+        return make<FixtureSubqueryBroadcast>(result); // metadata only; no production transport proof
+    }
+};
+void in_subquery_state() {
+    duckdb::DuckDB database(nullptr);
+    auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    auto connection=lease.get();
+    auto runtime=make<lemo::NativeInSubqueryRuntime>(lease);
+    auto collect=[&](const std::string &sql) {
+        auto rows=connection->Query(sql);check(!rows->HasError(),"native subquery fixture query");
+        std::vector<duckdb::unique_ptr<duckdb::DataChunk>> owned;
+        std::vector<std::reference_wrapper<duckdb::DataChunk>> chunks;
+        while(auto batch=rows->Fetch())owned.push_back(std::move(batch));
+        for(auto &batch:owned)chunks.emplace_back(*batch);
+        return lemo::collected_native_subquery_result(std::make_shared<lemo::NativeLocalRelationData>(lease,rows->GetTypes(),chunks));
+    };
+    auto one=make<c::Literal>(duckdb::Value::INTEGER(1));
+    auto data=collect("SELECT * FROM (VALUES (1),(NULL),(1)) t(i)");
+    auto other=collect("SELECT 9::INTEGER i");
+    auto typed=make<Plan>("in-source",Children{},Expressions{},Attributes{make<c::AttributeReference>("i",duckdb::LogicalType::INTEGER)});
+    auto source=make<Subquery>(typed,make<State>(),data);
+    auto source9=make<Subquery>(typed,make<State>(),other);
+    auto node=make<e::InSubqueryExec>(one,source,c::ExprId(71),runtime);
+    check(!node->values() && !node->nullable() && !node->foldable() &&
+        node->tree_pattern_bits().contains_pattern(c::TreePattern::IN_SUBQUERY_EXEC),"source initial state, nullable and expression pattern");
+    bool rejected=false;
+    try{node->prepared_in_set();}catch(const std::logic_error &){rejected=true;}
+    check(rejected && !node->values(),"unprepared member lookup cannot fabricate empty values");
+    node->update_result();
+    auto inset=node->prepared_in_set();
+    check(node->values()==data && inset->hset().size()==2 && inset->hset().has_null(),"source update retains local values; lazy toSet removes duplicates preserving NULL");
+    lemo::CatalystExpressionCompiler compiler(*connection,c::AttributeSeq(std::vector<c::AttributePtr>{}));
+    check(compiler.evaluate_constant(inset).GetValue<bool>(),"actual native membership evaluates matching scalar");
+    auto copied=cast<e::InSubqueryExec>(node->with_new_children({make<c::Literal>(duckdb::Value::INTEGER(3))}));
+    check(copied->values()==data && copied->expr_id()==node->expr_id() && compiler.evaluate_constant(copied->prepared_in_set()).IsNull(),
+        "child copy retains results and recreates lazy membership with native NULL semantics");
+    auto changed=cast<e::InSubqueryExec>(node->with_new_plan(source9));
+    check(changed->values()==data && changed->expr_id()==node->expr_id(),"withNewPlan copies result and ExprId");
+    auto old_inset=changed->prepared_in_set();changed->update_result();
+    check(changed->values()==other && changed->prepared_in_set()==old_inset,"source lazy InSet is not silently refreshed by later updateResult");
+    auto canonical=cast<e::InSubqueryExec>(node->canonicalized());
+    rejected=false;try{canonical->prepared_in_set();}catch(const std::logic_error &){rejected=true;}
+    check(canonical && canonical->expr_id()==c::ExprId(0) && !canonical->values() && rejected,"canonical copy clears results and lazy cache");
+    auto non_dpp=make<e::InSubqueryExec>(one,source,c::ExprId(72),runtime,false);
+    rejected=false;try{non_dpp->update_result();}catch(const std::logic_error &){rejected=true;}
+    check(rejected && non_dpp->values()==data,"missing real broadcast rejects after source result assignment");
+    auto publisher=make<FixtureSubqueryPublisher>();
+    auto broadcast_runtime=make<lemo::NativeInSubqueryRuntime>(lease,publisher);
+    auto non_dpp_ok=make<e::InSubqueryExec>(one,source,c::ExprId(73),broadcast_runtime,false);
+    non_dpp_ok->update_result();check(compiler.evaluate_constant(non_dpp_ok->prepared_in_set()).GetValue<bool>(),"non-DPP branch uses explicit fixture publication capability");
+    auto canonical_broadcast=cast<e::InSubqueryExec>(non_dpp_ok->canonicalized());
+    rejected=false;try{canonical_broadcast->prepared_in_set();}catch(const std::logic_error &){rejected=true;}
+    check(!canonical_broadcast->values() && rejected,"non-DPP canonical copy clears both published broadcast and local result");
+    auto broadcast=make<FixtureSubqueryBroadcast>(data);
+    auto broadcast_only=make<e::InSubqueryExec>(one,source,c::ExprId(74),runtime,false,broadcast);
+    check(!broadcast_only->values(),"values() does not read broadcast implicitly");
+    broadcast_only->prepared_in_set();broadcast_only->prepared_in_set();
+    check(broadcast_only->values()==data && broadcast->reads()==1,"prepareResult recovers local values from broadcast exactly when missing");
+    auto local_first=make<e::InSubqueryExec>(one,source,c::ExprId(75),runtime,false,broadcast,other);
+    local_first->prepared_in_set();check(local_first->values()==other && broadcast->reads()==1,"existing result wins over broadcast");
+    auto empty=collect("SELECT 1::INTEGER i WHERE false");
+    auto empty_node=make<e::InSubqueryExec>(one,make<Subquery>(typed,make<State>(),empty),c::ExprId(76),runtime);
+    empty_node->update_result();check(!compiler.evaluate_constant(empty_node->prepared_in_set()).GetValue<bool>(),"ready empty collection has native empty-IN behavior");
+    auto two=collect("SELECT 1::INTEGER a, 'x'::VARCHAR b");
+    auto probe=connection->Query("SELECT {'a':1::INTEGER,'b':'x'::VARCHAR}");check(!probe->HasError(),"native struct probe");
+    auto probe_batch=probe->Fetch();auto row=make<c::Literal>(probe_batch->GetValue(0,0));
+    auto typed_two=make<Plan>("two",Children{},Expressions{},Attributes{make<c::AttributeReference>("a",duckdb::LogicalType::INTEGER),make<c::AttributeReference>("b",duckdb::LogicalType::VARCHAR)});
+    auto multi=make<e::InSubqueryExec>(row,make<Subquery>(typed_two,make<State>(),two),c::ExprId(77),runtime);
+    multi->update_result();check(multi->values()==two && compiler.evaluate_constant(multi->prepared_in_set()).GetValue<bool>(),
+        "multi-column source retains rows; native projection constructs row membership");
+    auto column_zero=runtime->select_values(two,duckdb::LogicalType::INTEGER,false);
+    check(column_zero->types().size()==1 && column_zero->row_count()==1,"single-column branch extracts native column zero");
+}
+void in_subquery_state_lifetime() {
+    duckdb::DuckDB database(nullptr);std::weak_ptr<duckdb::Connection> native;
+    e::PlanningHeapHost host;e::PlanningRoot<const e::InSubqueryExec> root;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));native=lease.get();
+        auto data=lemo::collected_native_subquery_result(std::make_shared<lemo::NativeLocalRelationData>(lease,
+            duckdb::vector<duckdb::LogicalType>{duckdb::LogicalType::INTEGER}));
+        auto typed=make<Plan>("in-gc",Children{},Expressions{},Attributes{make<c::AttributeReference>("i",duckdb::LogicalType::INTEGER)});
+        auto node=make<e::InSubqueryExec>(make<c::Literal>(duckdb::Value::INTEGER(1)),
+            make<Subquery>(typed,make<State>(),data),c::ExprId(78),make<lemo::NativeInSubqueryRuntime>(lease));
+        node->update_result();node->prepared_in_set();root=access.export_root(node);
+    });
+    host.collect();check(!native.expired(),"InSubquery result/runtime/lazy native membership retain controlled Connection across frame and GC");
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto node=access.borrow(root);check(node->values()->row_count()==0 && node->prepared_in_set()->hset().empty(),"retained lazy membership and ready empty values survive GC");
+    });
+    root.reset();host.collect();check(native.expired(),"last InSubquery root releases native result and runtime backing");host.close();
+}
 void switches() {
     for (bool exchange_enabled : {false, true}) for (bool subquery_enabled : {false, true}) {
         auto first_exchange = exchange(input()), second_exchange = exchange(input());
@@ -471,11 +657,13 @@ void wrapper_lifecycle_and_leaf_boundary() {
 int main() {
     try {
         lemo::test::physical::owner_run([] {
-            switches(); whole_plan_and_nested_reuse(); collision_and_invocation_scope(); adaptive_subquery_reuse(); adaptive_broadcast_placeholder();
+            switches(); whole_plan_and_nested_reuse(); collision_and_invocation_scope(); adaptive_subquery_reuse(); adaptive_broadcast_placeholder(); collected_subquery_results(); in_subquery_state();
             output_remapping(); wrapper_lifecycle_and_leaf_boundary();
         });
         adaptive_reuse_across_frames();
         adaptive_broadcast_placeholder_lifetime();
+        collected_result_lifetime();
+        in_subquery_state_lifetime();
         std::cout << "reuse_exchange_and_subquery_test passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

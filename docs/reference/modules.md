@@ -934,3 +934,9 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 普通 Inner/LeftOuter/LeftSemi/LeftAnti SMJ 沿原 execution→spark_task→entry→Task 合同接入：`NativeJoinRDD` 的实际父节点扩为原生 BatchRDD，以保留两侧真实局部 Sort 窄依赖；planning view 单独回溯原 Hash Shuffle，core 不持有 PP。未新增库或链接边，PG 与 DuckDB 内核未改；Inner format65/Task86、LeftOuter format72/Task88、Semi/Anti format76/74及Task90 合同归[SMJ owner](spark-plan.md#ordered-hash-join-codec-decision)，当前未编译/测试。
 
 `execution/subquery_adaptive_broadcast_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，沿 BaseSubqueryExec 和永久逻辑/物理树保存 [DPP 不可执行中间节点](spark-aqe.md#adaptive-broadcast-subquery-placeholder)；不新增到 master/Worker 的依赖边，广播键收集和完整 DPP 规则仍未接。
+
+`catalyst/expressions/dynamic_pruning.hpp` 归 `lemo_catalyst_expressions`，只定义 [planned DPP marker](spark-aqe.md#dynamic-pruning-expression-marker)；`native_planning/catalyst_expression.cpp` 在既有桥接模块中直接委托 DuckDB child 编译，不新增依赖边或子查询结果权威。
+
+`execution/collected_subquery_result.hpp` 及 BaseSubqueryExec.execute_collect/ReusedSubqueryExec 委托归既有 `lemo_spark_execution`；只保留既有 plans 层 LocalRelationData 抽象，不链接 DuckDB backend。`cli/native_subquery_result.hpp` 是上层组合适配头，复用 `lemo_catalyst_duckdb` 既有 native snapshot；不将 execution 依赖放进后者。详见[结果接口边界](spark-aqe.md#collected-subquery-result-interface)。
+
+`execution/in_subquery_exec.hpp/.cpp` 归 `lemo_spark_execution`，按源保存 InSubqueryExec 状态与受管 native/broadcast 依赖角色；`cli/native_in_subquery_runtime.hpp` 只在上层组合既有 execution 和 native DuckDB 接口，不向 `lemo_catalyst_duckdb` 加 execution 反向依赖。详见[状态与原生边界](spark-aqe.md#in-subquery-exec-state)，生产广播/默认安装未接。
