@@ -153,7 +153,7 @@ void check_attribute(const c::AttributeReference &attribute, const Attributes &v
     }
     require(found, "native optimizer attribute escapes its input scope");
 }
-void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false, bool sort_key_scope = false) {
+void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false, bool column_offset_scope = false) {
     require(bool(expression), "null native optimizer expression");
     if (const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression)) {
         const auto function=c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
@@ -202,7 +202,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
             "native Limit/Offset Add requires its bound INTEGER native definition");
-    } else if (sort_key_scope && c::is_bound_bigint_column_offset(*expression)) {
+    } else if (column_offset_scope && c::is_bound_bigint_column_offset(*expression)) {
         (void)restore_native_binary_arithmetic(connection, static_cast<const c::BinaryArithmetic &>(*expression));
     } else if (exact<c::JsonToStructs>(*expression) || exact<c::StructsToJson>(*expression)) {
         const auto parser = c::CurrentAccess::get().cast<const c::FormatExpression>(expression);
@@ -248,7 +248,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else unsupported("native read optimizer expression family is not yet supported");
     // Validate descendants explicitly: a resolved parent must not hide a UDF,
     // object expression, subquery, Cast, or stale reference inside its children.
-    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope,sort_key_scope || exact<c::SortOrder>(*expression));
+    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope,column_offset_scope || exact<c::SortOrder>(*expression));
     require(expression->resolved(), "native optimizer expression is unresolved");
     require(!expression->check_input_data_types().is_failure(), "native optimizer expression input type mismatch");
 }
@@ -575,8 +575,10 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         }
         CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
         for (const auto &expression : node->expressions()) {
+            const auto alias=c::CurrentAccess::get().cast<const c::Alias>(expression);
+            const bool projected_offset=exact<c::Project>(*node) && alias && c::is_bound_bigint_column_offset(*alias->child());
             check_expression(expression, visible, compiler,connection,bool(aggregate),
-                exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node));
+                exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node),projected_offset);
             if (aggregate && c::AggregateExpression::contains_aggregate(*expression)) continue;
             if (const auto order=c::CurrentAccess::get().cast<const c::SortOrder>(expression))
                 (void)compiler.compile_order(*order);

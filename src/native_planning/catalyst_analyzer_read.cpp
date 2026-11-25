@@ -29,6 +29,7 @@
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include <typeinfo>
 #include <unordered_set>
 namespace lemo {
@@ -133,7 +134,7 @@ void check_attribute(const c::AttributeReference &attribute, const Attributes &v
     }
     require(found, "native analysis attribute escapes its input scope");
 }
-void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false) {
+void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false, bool column_offset_scope = false) {
     require(bool(expression), "null native analysis expression");
     if (const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression)) {
         const auto function=c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
@@ -182,10 +183,12 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
             "native Limit/Offset Add requires its bound INTEGER native definition");
+    } else if (column_offset_scope && c::is_bound_bigint_column_offset(*expression)) {
+        (void)restore_native_binary_arithmetic(connection, static_cast<const c::BinaryArithmetic &>(*expression));
     } else if (exact<c::SortOrder>(*expression)) {
         const auto order=c::CurrentAccess::get().cast<const c::SortOrder>(expression);
-        if (!exact<c::AttributeReference>(*order->child()) || !order->same_order_expressions().empty())
-            unsupported("native read Sort currently requires ordinary AttributeReference keys");
+        if ((!exact<c::AttributeReference>(*order->child()) && !c::is_bound_bigint_column_offset(*order->child())) || !order->same_order_expressions().empty())
+            unsupported("native read Sort requires direct attributes or bound BIGINT column offsets");
         const auto rebound=compiler.bind_order(order);
         require(order->binding_matches_input() && rebound->native_binding() &&
             *rebound->native_binding()==*order->native_binding(),
@@ -203,7 +206,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else unsupported("native read analysis expression family is not yet supported");
     // Validate descendants explicitly: a resolved parent must not hide a UDF,
     // object expression, subquery, Cast, or stale reference inside its children.
-    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope);
+    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope,column_offset_scope || exact<c::SortOrder>(*expression));
     require(expression->resolved(), "native analysis expression is unresolved");
 }
 void check_window(const c::Window &node, const LP &root, duckdb::Connection &connection) {
@@ -527,8 +530,10 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
         }
         CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
         for (const auto &expression : node->expressions()) {
+            const auto alias=c::CurrentAccess::get().cast<const c::Alias>(expression);
+            const bool projected_offset=exact<c::Project>(*node) && alias && c::is_bound_bigint_column_offset(*alias->child());
             check_expression(expression, visible, compiler,connection,bool(aggregate),
-                exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node));
+                exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node),projected_offset);
             if (aggregate && c::AggregateExpression::contains_aggregate(*expression)) continue;
             // Expression binding only. The native compiler checks exact column
             // identities/positions and original native facts; no rows are read.
