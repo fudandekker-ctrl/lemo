@@ -41,6 +41,7 @@ SparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, 
     auto stored_settings = SparkPlannerSettings::store(access, settings);
     auto stored_experimental = access.member(experimental);
     std::vector<StrategyPtr> strategies{
+        catalyst::NodeFactory<PythonEvals>::make(access),
         catalyst::NodeFactory<datasources::v2::DataSourceV2Strategy>::make(access, settings.scan_projection),
         catalyst::NodeFactory<SpecialLimits>::make(access, settings.top_k_sort_fallback_threshold),
         catalyst::NodeFactory<Aggregation>::make(access, backend),

@@ -2548,7 +2548,7 @@
       "published": true,
       "accepted": false,
       "delivery": "7dee5a741已推送main；仅源码发布，未编译/测试/review。",
-      "next": "按固定源依赖继续物理Eval、分析与原生绑定完整模块，不能以逻辑批次装配宣称运行完成。",
+      "next": "PythonEvals/四类物理描述和输入布局源码已接续；继续实际native Eval provider与分析完整模块。",
       "note": "复用BaseEvalUDTF/Generator与单一UserDefinedExpression；身份基类无执行职责；多态/TABLE分析与计算provider未接。",
       "documents": [
         "docs/reference/optimizer-framework.md#python-udtf-extraction"
@@ -2556,6 +2556,37 @@
       "related_task_ids": [],
       "depends_on": [
         "CORE-PYTHON-SCALAR-UDF-EXTRACTION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-PYTHON-PHYSICAL-EVALS",
+      "title": "翻译 PythonEvals 与四类物理 Eval 描述及纯参数机制",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-PYTHON-PHYSICAL-EVALS",
+      "source": "固定Spark4.0.1 PythonEvals/Planner顺序、EvalPythonExec/EvaluatorFactory/UDTF及四个具体实现全文。",
+      "goal": "保logical→physical映射、scalar/table输出域、函数链/参数布局、字段寿命及原RDD执行接缝。",
+      "acceptance": "源策略/PP/参数机制接入；实际native Eval Task lowering及运行合同另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "按完整Native Eval模块接闭合Task region与原生scalar/table执行，保持原物理身份及生命周期。",
+      "note": "无Python进程/row codec/第二状态权威；实际provider缺失明确拒绝，非生产计算完成。",
+      "documents": [
+        "docs/reference/spark-plan.md#python-evals"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-PYTHON-UDTF-EXTRACTION"
       ],
       "reports": [],
       "updated": "2026-11-26"

@@ -411,7 +411,7 @@ Grouping 规则随后处理含 scalar PythonUDF 的 grouping key。逐 grouping 
 
 源 containsUDT 的递归类型事实由可插拔 PythonUDFTypeSupport 提供（须覆盖嵌套 ARRAY/STRUCT/MAP 与扩展类型），Session getter 沿既有规划服务注入；规则不把 DuckDB 类型别名或显示名字猜成 Spark UDT。101 的输入或结果含 UDT 时按源降为100并警告；缺 provider 时明确拒绝这条分类路径，不能把 unknown 当 false。当前实际 provider 未安装；这属于原生类型适配待办，不能据逻辑 Batch/Arrow 描述宣称 Arrow 计算已接通。
 
-read-profile 批次已按源在 Aggregate/Grouping 后装入通用提取。新 Eval 节点直接配套固定 Optimizer.scala 的四个 LocalLimit（含中间 Project）下推分支与 Batch/Arrow 谓词下推白名单；只对这两个具体节点放行，不让未来 BaseEvalPython 子类自动继承资格。ColumnPruning 复用源已有通用 Project/child.references/producedAttributes 路径，无需另造 Python 列裁剪规则。ExtractPythonUDTFs 已接续，完整 Once 批次按固定源装配；实际物理策略/原生 UDF Eval lowering 仍未连接。
+read-profile 批次已按源在 Aggregate/Grouping 后装入通用提取。新 Eval 节点直接配套固定 Optimizer.scala 的四个 LocalLimit（含中间 Project）下推分支与 Batch/Arrow 谓词下推白名单；只对这两个具体节点放行，不让未来 BaseEvalPython 子类自动继承资格。ColumnPruning 复用源已有通用 Project/child.references/producedAttributes 路径，无需另造 Python 列裁剪规则。ExtractPythonUDTFs 已接续，完整 Once 批次按固定源装配；物理 PythonEvals/四类节点已按[物理 owner](spark-plan.md#python-evals)接续，原生 UDF Eval lowering 仍未连接。
 
 来源实读固定 ExtractPythonUDFs 全 rule、[pythonLogicalOperators.scala 固定源码](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala)233–279、Optimizer.scala:884–891/1048–1076/1918–1958；本项目 QueryPlan/ExpressionSet/属性与子查询/下推消费路径。测试源码核读 ExtractPythonUDFsSuite 的同类链、混合/交替依赖分批、确定性与非确定性去重、V1/V2 剪枝/过滤以及 LocalLimit 案例；仅阅读，未运行。本批按用户要求未编译、测试、新增 tests 或独立 review；物理执行、实际类型 provider、PG、多 Worker、collector 寿命与整条提取链仍未验收。
 
@@ -428,3 +428,6 @@ UDTF 逻辑节点复用既有 BaseEvalUDTF 的输出/PlanHelper 合同：output=
 SparkOptimizer 的 Extract Python UDFs Once 批次现在完整装配源 11 条规则：Join-condition → CheckCartesianProducts → Aggregate → Grouping → scalar UDF → UDTF → ColumnPruning → LimitPushDown → PushPredicateThroughNonJoin → PushProjectionThroughLimit → RemoveNoopOperators。已移除该批次旧 read-profile 分支及缺规则抛错；这只说明源码规则装配，不证明完整 SparkOptimizer 其他依赖、物理生成或实际执行完成。UDTF 行数可变，不因本批节点接入而继承仅对 BatchEvalPython/ArrowEvalPython 放行的 Limit/谓词下推资格。
 
 实读固定 PythonUDF.scala 的 PythonUDTF/索引字段及 canonical/复制，pythonLogicalOperators.scala:245–314 的 UDTF 合同，ExtractPythonUDFs.scala 最后一条规则及 SparkOptimizer.scala 原 Once 顺序；核对现有 Generator、ResolveGenerate、BaseEvalUDTF、PlanHelper、PullOutNondeterministic/子查询验证与函数身份消费者。测试源码实读 PythonUDTFSuite.scala:121–177 的基础、Lateral、相关子查询、Arrow 和非确定性准入案例，仅作源码依据，未执行。多态 UDTF/Analyze 元数据产生、TABLE 参数分析与执行、实际原生 provider、物理 Eval lowering、PG/多 Worker 与 collector 寿命仍未验收。按用户要求未编译、测试、新增 tests 或独立 review，不将该批次装配登记为 Python 运行环境或生产计算已支持。
+
+
+PythonEvals、四类物理 Eval 和纯参数布局的接续范围见[物理 owner](spark-plan.md#python-evals)。其策略/描述源码接入不等于原生计算 provider 或 TABLE/多态分析已闭合。

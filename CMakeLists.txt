@@ -190,6 +190,8 @@ lemo_module(lemo_planning_heap src/execution/planning_heap.cpp)
 target_link_libraries(lemo_planning_heap PUBLIC lemo_planning_owner cspark_cppgc)
 lemo_module(lemo_spark_execution
   src/execution/python/extract_python_udfs.cpp
+  src/execution/python/eval_python_exec.cpp
+  src/execution/python/python_evals.cpp
   src/execution/cache_manager.cpp
   src/execution/optimize_metadata_only_query.cpp
   src/execution/columnar/cached_batch_serializer.cpp

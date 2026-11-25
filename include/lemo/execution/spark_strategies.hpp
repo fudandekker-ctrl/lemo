@@ -54,6 +54,14 @@ protected:
     explicit SparkStrategy(PlanningOwnerAccess &access) noexcept : GenericStrategy(access) {}
     PhysicalPtr plan_later(const catalyst::LogicalPlan::Ptr &) const override;
 };
+class PythonEvals final : public SparkStrategy {
+    struct GCArgs {};
+    friend struct catalyst::NodeFactory<PythonEvals>;
+    static GCArgs prepare(PlanningOwnerAccess &) { return {}; }
+public:
+    PythonEvals(PlanningOwnerAccess &access, GCArgs &&) noexcept : SparkStrategy(access) {}
+    Candidates apply(const catalyst::LogicalPlan::Ptr &) const override;
+};
 // SparkStrategies.Aggregation's batch relational branch. Key normalization is
 // explicit: source UnsafeRow normalization must not become a DuckDB value kernel.
 // A provider must qualify its backend's equality/hash semantics for these keys.

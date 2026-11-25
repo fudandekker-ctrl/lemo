@@ -1036,3 +1036,6 @@ BaseEvalPython/BatchEvalPython/ArrowEvalPython 的永久逻辑描述归 `lemo_ca
 
 
 NativeFunctionDefinition（身份 equals/hash）、PythonUDTF/NativeTableFunction 描述及 trait 组合归表达式模块；BaseEvalPythonUDTF/BatchEvalPythonUDTF/ArrowEvalPythonUDTF 复用既有 BaseEvalUDTF，归逻辑计划模块；ExtractPythonUDTFs 及完整 Once 批次归 Spark execution。新身份基类不引入执行库、计算器、元信息权威或协议；已解析描述/未接的分析和物理计算边界见[UDTF owner](optimizer-framework.md#python-udtf-extraction)。
+
+
+`execution/python/eval_python_exec.hpp/.cpp` 与 `python_evals.cpp` 归 Spark execution：前者拥有四类 PP 描述及 frame-local 参数/函数链布局，后者仅做 logical→physical 策略映射。SparkPlanRDDBackend 增加两个 typed 原生接缝，不依赖 Spark Task 实现或导入 Python runner。实际 native provider/Task lowering 仍属原 Spark Task/原生编译模块且未接，见[物理 owner](spark-plan.md#python-evals)。
