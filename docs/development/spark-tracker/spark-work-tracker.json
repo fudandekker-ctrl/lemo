@@ -2165,9 +2165,9 @@
       "goal": "保目录选择、字段身份/残余过滤、缓存client/TTL/刷新及统计合同，IO/native运算分工不变。",
       "acceptance": "源码与实际FS/catalog/nativepredicate/并行listing消费者分开；无provider不伪结果，无新增调度或提交权威。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "源码待提交发布，未编译/测试/review。",
+      "delivery": "9340fb52b已推送main；仅源码发布，未编译/测试/review。",
       "next": "实际provider与generic early组剩余依赖按固定源继续，当前只写代码。",
       "note": "索引依赖及实际Prune规则/统计逆向映射已成包，原过滤与output identity保留，真实IO/nativeprovider未装。并行额度停止后主线程接手补齐。不编译/测试/新增tests/review，不登记生产裁剪已通过。",
       "documents": [

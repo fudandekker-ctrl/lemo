@@ -160,7 +160,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 静态文件分区裁剪、索引/缓存/路径与分区元信息依赖按[原owner](../reference/spark-plan.md#static-file-partition-pruning)成包，主线程补齐并行额度中断后的规则/统计接缝；真实provider未装，本轮只写代码，不编译/测试/review。
+2026-11-26 静态文件分区裁剪及索引依赖源码 `9340fb52b` 已推送main，索引/缓存/路径与分区元信息依赖按[原owner](../reference/spark-plan.md#static-file-partition-pruning)成包，主线程补齐并行额度中断后的规则/统计接缝；真实provider未装，本轮只写代码，不编译/测试/review。
 
 2026-11-26 V2Writes源码 `b36cdf512` 已随 `c18ca05e1` 推送main，五个batch分支和metadata-delete整规则按[写准备owner](../reference/spark-plan.md#v2-batch-write-preparation)接入同一模型/转换器；微批分支与实际write/Task/commit未迁，未编译/测试/review。
 
