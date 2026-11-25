@@ -16,6 +16,8 @@ DPP 逻辑 `PartitionPruning/CleanupDynamicPruningFilters` 归 `lemo_spark_execu
 
 `ElementAt` 源 AST 归 Catalyst expressions，`catalyst_element_at` 原生适配归 `lemo_catalyst_duckdb`，计算交 DuckDB 并保 operand 求值顺序，见[表达式 owner](catalyst-expressions.md#element-at-native)。
 
+嵌套裁剪的 `SchemaPruning/SelectedField/ProjectionOverSchema` 纯表达式帮助归 `lemo_catalyst_expressions`，ScanOperation/LogicalRelation 的执行规则归 `lemo_spark_execution`；Subquery marker不引入反向依赖，见[嵌套裁剪 owner](spark-plan.md#nested-schema-pruning)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

@@ -1016,6 +1016,18 @@ CatalogTablePartition 元信息与 CatalogTable.normalize 为源关系的配套�
 
 来源：LogicalRelation/HadoopFsRelation/FileIndex/FileRelation 全文及 PartitioningUtils 591–617 已读并核固定 inventory；BaseRelation 为固定 sources/interfaces.scala 205–269，当前 inventory 未含其 path。catalog/interface.scala 实读 194–200/242–247、780–803、821–832、897–908、940–963。测试源码实读 FileIndexSuite 54–258、351–444、635–683，SchemaPruningSuite 1–208、655–695、825–850，FileMetadataStructSuite 148–172、596–672 与 NamedExpressionSuite 51–62；没有运行。本包未编译、测试、增加 tests 或 review，真实文件/Session/目录 provider 未装配，不能登记生产扫描闭合。
 
+<a id="nested-schema-pruning"></a>
+
+## 嵌套字段裁剪与投影重映射
+
+固定 Spark 的 execution SchemaPruning、表达式 SchemaPruning、SelectedField 与 ProjectionOverSchema 已作为完整依赖包译入各原职责。规则消费真实 LogicalRelation/HadoopFsRelation，保 ScanOperation 提取的 project/filter 组、原输出名恢复与过滤顺序；按 ExprId 归一名字、识别根字段、按源顺序合并/prune schema，仅在 data 或 metadata 叶子数确实减少时替换。原 Attribute 的 ExprId、metadata、NULL/嵌套附件保持，内层 GetStruct/GetArrayStruct/ElementAt/Map 等字段 ordinal 随新 schema 重映射，不改变业务计算位置。
+
+数据嵌套裁剪受 typed nestedSchemaPruning 开关及实际 FileFormat::Kind::Parquet/Orc 资格约束；文件 metadata 可以在其它格式下继续按源裁剪，不能把所有 MetadataAttribute 当文件 metadata。SelectedField 覆盖数组/MAP/ElementAt 提取链，null-check 可选根和复杂 key 保留源资格；ProjectionOverSchema 只使用原输出集，子查询只按外部 references 识别。零字段 SubqueryExpressionMarker 识别模板家族，不让纯表达式库引用 LogicalPlan，schema 帮助模块不构造第二计算类型或 evaluator。
+
+early rules 在限定 read profile 保 SchemaPruning → V1Writes → V2ScanRelationPushDown → V2ScanPartitioningAndOrdering 的固定相对顺序；完整通用组仍因 GroupBasedRowLevelOperationScanPlanning、V2Writes 等未组装而拒绝。新元信息不自动提供真实文件 reader/列投影后端，现物理资格未放开。
+
+实读固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 execution SchemaPruning 210 行（SHA256 `a1101ba02061b6f285d944e661af5ee77d8fcd94b7c11416ba022ed61863e630`）、表达式 SchemaPruning 173 行、ProjectionOverSchema 85 行和 SelectedField 157 行全文并核 inventory。SchemaUtils.restoreOriginalOutputNames 复用既有实现。测试源码实读 Catalyst SchemaPruningSuite 25–146、SelectedFieldSuite 62–118/140–167/302–346/437–491、execution SchemaPruningSuite 110–180/305–368/919–1009/1080–1165，覆盖关闭优化、metadata/顺序/大小写、相关子查询、ElementAt 与多个过滤器等主题；未遍读其余 reader fixture，也未运行这些测试。本包只写源码，未编译、测试、新增 tests 或 review，不能登记真实生产扫描裁剪已通过。
+
 <a id="v2-write-distribution-preparation"></a>
 
 ## V2 写入分布与排序准备

@@ -1980,9 +1980,9 @@
       "goal": "为嵌套裁剪保正式AST和default身份，单机计算交DuckDB并保NULL/索引/ANSI语义。",
       "acceptance": "源码与运行验证分开，nullable精度/混合key coercion政策缺口明确，不新增C++ evaluator。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "源码待提交发布，未编译/测试/review。",
+      "delivery": "d64e43317已推送main；仅源码发布，未编译/测试/review。",
       "next": "消费完整SchemaPruning依赖包，native类型/常量证明策略按现owner逐步供给；当前只写代码。",
       "note": "二元AST与actual native编译已实现，literal外foldable nullable保守true，MAP键需已有coercion完成，未对齐JVM错误结构。未编译/测试/新增tests/review，不宣称PG全入口开放。",
       "documents": [
@@ -1990,6 +1990,38 @@
       ],
       "related_task_ids": [],
       "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-NESTED-SCHEMA-PRUNING",
+      "title": "翻译嵌套字段裁剪与投影重映射完整源码包",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-NESTED-SCHEMA-PRUNING",
+      "source": "固定Spark4.0.1 execution/expressions SchemaPruning、SelectedField和ProjectionOverSchema全文。",
+      "goal": "保叶子数资格、schema顺序/合并、Attribute身份/metadata和嵌套ordinal/过滤顺序，局部计算交DuckDB。",
+      "acceptance": "源码和生产文件投影provider分开验收；开关关闭保合法保守计划，按未来授权验证。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "完整源码包待提交发布，未编译/测试/review。",
+      "next": "沿固定源继续剩余early-pushdown依赖及真实文件/列投影provider；当前只写代码。",
+      "note": "完整四模块算法已接真实关系和ElementAt节点；数据与metadata资格独立，expr库无LP反向依赖。未安装具体生产reader裁剪provider；未编译/测试/新增tests/review，不登记运行闭合。",
+      "documents": [
+        "docs/reference/spark-plan.md#nested-schema-pruning"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-V1-FILE-RELATION",
+        "CORE-ELEMENT-AT-NATIVE"
+      ],
       "reports": [],
       "updated": "2026-11-26"
     }

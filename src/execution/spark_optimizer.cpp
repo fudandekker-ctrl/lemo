@@ -34,6 +34,7 @@
 #include "lemo/execution/datasources/v2/v2_scan_relation_push_down.hpp"
 #include "lemo/execution/datasources/v2/v2_scan_partitioning_and_ordering.hpp"
 #include "lemo/execution/datasources/v1_writes.hpp"
+#include "lemo/execution/datasources/schema_pruning.hpp"
 #include "lemo/execution/dynamicpruning/partition_pruning.hpp"
 #include "lemo/execution/dynamicpruning/cleanup_dynamic_pruning_filters.hpp"
 namespace lemo::execution {
@@ -54,11 +55,12 @@ SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
         // domain it has no write command to transform; it is the real rule,
         // not a substitute identity. Other missing source rules remain excluded
         // only by this exact read proof, never by a general write fallback.
-        return {catalyst::NodeFactory<datasources::V1Writes>::make(access),
+        return {catalyst::NodeFactory<datasources::SchemaPruning>::make(access),
+            catalyst::NodeFactory<datasources::V1Writes>::make(access),
             catalyst::NodeFactory<datasources::v2::V2ScanRelationPushDown>::make(access),
             catalyst::NodeFactory<datasources::v2::V2ScanPartitioningAndOrdering>::make(access)};
     }
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Early Filter and Projection Push-Down: SchemaPruning, GroupBasedRowLevelOperationScanPlanning, V2ScanRelationPushDown, V2Writes, PruneFileSourcePartitions, PushVariantIntoScan are not assembled");
+    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Early Filter and Projection Push-Down: GroupBasedRowLevelOperationScanPlanning, V2ScanRelationPushDown, V2Writes, PruneFileSourcePartitions, PushVariantIntoScan are not assembled");
 }
 SparkOptimizer::RuleList SparkOptimizer::pre_cbo_rules() const {
     if (has_read_profile()) return {}; // No DeleteFromTable producer.

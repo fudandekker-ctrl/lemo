@@ -28,7 +28,11 @@ template<> struct NativeQualification<std::shared_ptr<const HintInfo>> {
 };
 // The logical plan family supplies resolved(). Concrete subquery kinds retain
 // their own output/type/canonicalization contracts and withNew* constructors.
-template<class PlanType> class SubqueryExpression : public PlanExpression<PlanType> {
+class SubqueryExpressionMarker {
+public:
+    virtual ~SubqueryExpressionMarker() = default;
+};
+template<class PlanType> class SubqueryExpression : public PlanExpression<PlanType>, public SubqueryExpressionMarker {
 public:
     using PlanPtr = typename PlanExpression<PlanType>::PlanPtr;
     using Expressions = Expression::Children;

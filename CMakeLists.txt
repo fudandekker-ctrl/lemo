@@ -124,6 +124,9 @@ lemo_module(lemo_catalyst_expressions
   src/catalyst/catalog/functions/function.cpp
   src/catalyst/expressions/transform_expression.cpp
   src/catalyst/expressions/element_at.cpp
+  src/catalyst/expressions/schema_pruning.cpp
+  src/catalyst/expressions/selected_field.cpp
+  src/catalyst/expressions/projection_over_schema.cpp
   src/catalyst/analysis/analysis_exception.cpp src/catalyst/expressions/regexp_expressions.cpp src/catalyst/expressions/datetime_expressions.cpp src/catalyst/expressions/nth_value.cpp src/catalyst/expressions/ranking_window_functions.cpp src/catalyst/expressions/least.cpp src/catalyst/expressions/constraint_expressions.cpp src/catalyst/expressions/normalize_nan_and_zero.cpp src/catalyst/expressions/replicate_rows.cpp src/catalyst/expressions/with.cpp src/catalyst/expressions/map_sort.cpp src/catalyst/expressions/collation_key.cpp src/catalyst/expressions/grouping.cpp src/catalyst/expressions/sub_expr_utils.cpp src/catalyst/expressions/expression_info.cpp src/catalyst/analysis/unresolved_function.cpp src/catalyst/util/string_utils.cpp src/catalyst/expressions/string_expressions.cpp src/catalyst/expressions/higher_order_functions.cpp src/catalyst/expressions/transform_values.cpp  src/catalyst/expressions/lambda_function.cpp src/catalyst/analysis/alias_resolution.cpp src/catalyst/analysis/unresolved_alias.cpp
   src/catalyst/expressions/pretty_attribute.cpp src/catalyst/expressions/objects/assert_not_null.cpp src/catalyst/util/pretty_expression.cpp src/catalyst/expressions/expr_id.cpp
   src/catalyst/expressions/metadata.cpp src/catalyst/expressions/type_annotations.cpp src/catalyst/expressions/metadata_attribute.cpp
@@ -198,6 +201,7 @@ lemo_module(lemo_spark_execution
   src/execution/datasources/file_index.cpp
   src/execution/datasources/hadoop_fs_relation.cpp
   src/execution/datasources/logical_relation.cpp
+  src/execution/datasources/schema_pruning.cpp
   src/execution/datasources/file_format_data_writer.cpp
   src/execution/command/executed_command_exec.cpp
   src/execution/command/data_writing_command.cpp
