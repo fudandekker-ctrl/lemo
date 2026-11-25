@@ -51,8 +51,8 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { catalyst::Table::Trace(visitor); catalyst::SupportsRead::Trace(visitor); fields_.Trace(visitor); }
 };
 // PG has already resolved relation/column IDs. This builds the permanent
-// Catalyst tree directly; it never constructs lemo::logical::Plan, invokes
-// a whole-query DuckDB planner, reads sources, or selects physical tasks.
+// Catalyst tree directly; it never invokes a whole-query DuckDB planner,
+// reads sources, or selects physical tasks.
 // Current coverage: one SELECT, fixed inputs, all four ordinary join kinds,
 // filter/project, bound columns and the scalar families documented by owner.
 // Remaining shapes fail explicitly; production entry is not switched here.

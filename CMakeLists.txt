@@ -169,7 +169,7 @@ target_include_directories(lemo_executor SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "
 target_link_libraries(lemo_executor PUBLIC lemo_duckdb_types "${DUCKDB_LIBRARY}" Threads::Threads)
 target_link_libraries(lemo_executor PRIVATE lemo_storage_base)
 # Native planning bridge used by the resident master; frontend remains engine-free.
-lemo_module(lemo_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/aggregate_state_binding.cpp src/native_planning/analysis.cpp src/native_planning/logical.cpp src/native_planning/optimizer.cpp src/native_planning/runtime.cpp src/native_planning/range.cpp src/native_planning/offset.cpp
+lemo_module(lemo_duckdb_planning src/native_planning/fragment.cpp src/native_planning/task.cpp src/native_planning/distribution.cpp src/native_planning/query.cpp src/native_planning/state.cpp src/native_planning/aggregate_state_binding.cpp src/native_planning/analysis.cpp src/native_planning/optimizer.cpp src/native_planning/runtime.cpp src/native_planning/range.cpp src/native_planning/offset.cpp
     src/native_planning/rank.cpp src/native_planning/range_sample.cpp src/native_planning/scan_preparation.cpp src/native_planning/filter_proof.cpp src/native_planning/physical.cpp src/native_planning/physical_builder_common.cpp
   src/native_planning/physical_range.cpp src/native_planning/physical_aggregate.cpp src/native_planning/physical_closed.cpp src/native_planning/physical_shared.cpp src/native_planning/physical_window.cpp src/native_planning/exchange_reuse.cpp src/native_planning/adaptive.cpp)
 target_include_directories(lemo_duckdb_planning SYSTEM PUBLIC "${DUCKDB_INCLUDE_DIR}" "${DUCKDB_ROOT}/source/src/include")
@@ -2621,14 +2621,6 @@ if(BUILD_TESTING)
   add_test(NAME native_aggregate_semantics COMMAND native_aggregate_semantics_test)
   set_tests_properties(native_aggregate_semantics PROPERTIES TIMEOUT 30)
   add_executable(native_semantic_test tests/native_planning/semantic_test.cpp)
-  add_executable(owned_logical_test tests/native_planning/logical_test.cpp)
-  target_link_libraries(owned_logical_test PRIVATE lemo_entry lemo_test_expression_builders)
-  add_test(NAME owned_logical COMMAND owned_logical_test)
-  add_test(NAME owned_logical_join COMMAND owned_logical_test --joins)
-  add_test(NAME owned_logical_aggregate COMMAND owned_logical_test --aggregates)
-  set_tests_properties(owned_logical_aggregate PROPERTIES TIMEOUT 60)
-  set_tests_properties(owned_logical_join PROPERTIES TIMEOUT 60)
-  set_tests_properties(owned_logical PROPERTIES TIMEOUT 60)
   target_link_libraries(native_semantic_test PRIVATE lemo_duckdb_semantics)
   add_test(NAME native_semantic COMMAND native_semantic_test)
   set_tests_properties(native_semantic PROPERTIES TIMEOUT 30)

@@ -112,7 +112,7 @@ AQE 编译上下文按三方职责交接：`native_planning/adaptive.cpp` 识别
 `plan/native_analysis.hpp` 与 `src/plan/native_analysis.cpp` 归 `lemo_query_plan`，
 拥有 metadata-only request/result、Query18/Composition10 purpose 校验及独立 codec；
 opaque kernel type 和可选 public DataType 都是值，不链接 DuckDB 或角色实现。
-`native_planning/logical.hpp` / `logical.cpp` 归既有 `lemo_duckdb_planning`；`native_planning/semantic.hpp` 仅兼容 include，表达式定义快照/恢复、[原生 lambda 槽位/捕获/索引适配](catalyst-expressions.md#array-transform-native)及局部函数/聚合/转换绑定均归下表的独立 lemo_duckdb_semantics；[LocalRelation 原生列数据前置](planning-kernel.md#native-local-relation-data)也归该库，独占只读本地集合与原生批次比较，不依赖 Catalyst；logical.hpp/.cpp 拥有迁移入口的 Scan/Filter/Project/等值 Inner Join/普通聚合 LP 分析及原生 lowering。原型不增加角色依赖或 wire，现状与限制见[规划内核](planning-kernel.md#自有-lp-的首条执行链)。
+`native_planning/semantic.hpp` 仅兼容 include；表达式定义快照/恢复、[原生 lambda 槽位/捕获/索引适配](catalyst-expressions.md#array-transform-native)、局部函数/聚合/转换绑定及[LocalRelation 原生列数据](planning-kernel.md#native-local-relation-data)归独立 lemo_duckdb_semantics，不依赖 Catalyst。早期小型 LP 原型已退役，当前入口见[规划内核](planning-kernel.md#自有-lp-的首条执行链)。
 `native_planning/analysis.hpp` / `analysis.cpp` 归 `lemo_duckdb_planning`，
 复用内部 `query_internal.hpp` 的来源绑定与 QueryNode builder，只调用原生 Planner 取得类型；
 实例内观察器在绑定后移除，不形成 Stage、Worker 调用或执行状态。
