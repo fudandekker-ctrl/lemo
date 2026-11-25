@@ -20,6 +20,10 @@
 #include "lemo/catalyst/expressions/expression_set.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/replicate_rows.hpp"
+#include "lemo/catalyst/optimizer/combine_filters.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/subquery_expression.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include <unordered_map>
 namespace lemo::catalyst {
 namespace {
@@ -47,6 +51,73 @@ LogicalPlan::Ptr replicate(const AttributePtr &count, const LogicalPlan::Attribu
         std::optional<std::string>{}, output, std::move(child)); }();
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(output.begin(), output.end()), generated); }();
 }
+}
+LogicalPlan::Ptr ReplaceExceptWithFilter::apply(const Ptr &plan) const {
+    if (!plan) throw std::invalid_argument("null EXCEPT filter replacement plan");
+    if (!conf()->replace_except_with_filter()) return plan;
+    auto access = CurrentAccess::get();
+    const auto skip_project = [&](const Ptr &node) -> Ptr {
+        const auto project = access.cast<const Project>(node);
+        return project ? project->child() : node;
+    };
+    const auto non_filter_child = [&](Ptr node) {
+        while (const auto filter = access.cast<const Filter>(node)) node = filter->child();
+        return node;
+    };
+    const auto project_list = [&](const Ptr &node) {
+        if (const auto project = access.cast<const Project>(node))
+            return Project::ProjectList(project->project_list().begin(), project->project_list().end());
+        const auto output = node->output();
+        return Project::ProjectList(output.begin(), output.end());
+    };
+    const auto has_subquery = [](const Ptr &node) {
+        return node->exists([](const Ptr &current) {
+            for (const auto &expression : current->expressions())
+                if (SubqueryExpression<LogicalPlan>::has_subquery(*expression)) return true;
+            return false;
+        });
+    };
+    return plan->transform_with_pruning([](const TreePatternBits &bits) {
+        return bits.contains_pattern(TreePattern::EXCEPT);
+    }, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
+        const auto except = access.cast<const Except>(node);
+        if (!except || except->is_all()) return {};
+        const auto left = except->left(), right = except->right();
+        const auto right_filters = skip_project(right);
+        if (!access.cast<const Filter>(right_filters)) return {};
+        require_set_inputs(*except);
+        std::unordered_map<std::string, AttributePtr> names;
+        for (const auto &attribute : left->output())
+            if (!names.emplace(attribute->name(), attribute).second) return {};
+        if (has_subquery(left) || has_subquery(right)) return {};
+        const auto left_origin = NodeFactory<Project>::make(access, project_list(left), non_filter_child(skip_project(left)));
+        const auto right_origin = NodeFactory<Project>::make(access, project_list(right), non_filter_child(right_filters));
+        if (!left_origin->same_result(*right_origin)) return {};
+        const auto combine = NodeFactory<CombineFilters>::make(access);
+        Ptr combined = right_filters;
+        for (;;) {
+            const auto next = combine->apply(combined);
+            if (next->fast_equals(*combined)) break;
+            combined = next;
+        }
+        const auto filter = access.cast<const Filter>(combined);
+        if (!filter) throw std::logic_error("CombineFilters lost the EXCEPT right Filter");
+        // Native throwable predicates can leave multiple Filters at convergence.
+        // Reading only the outer condition would silently lose the inner one.
+        if (access.cast<const Filter>(filter->child())) return {};
+        const auto condition = filter->condition();
+        if (!condition->deterministic()) return {};
+        for (const auto &reference : condition->references().iterator())
+            if (!names.count(reference->name())) return {};
+        const auto rewritten = condition->transform([&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> {
+            if (const auto attribute = access.cast<const AttributeReference>(expression))
+                return names.at(attribute->name());
+            return {};
+        });
+        const auto coalesced = NodeFactory<Coalesce>::make(access, Expression::Children{rewritten, Literal::false_literal()});
+        return NodeFactory<Distinct>::make(access, NodeFactory<Filter>::make(access,
+            NodeFactory<Not>::make(access, coalesced), left));
+    });
 }
 LogicalPlan::Ptr ReplaceDeduplicateWithAggregate::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null deduplicate lowering plan");

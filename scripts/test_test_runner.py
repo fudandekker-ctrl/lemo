@@ -446,6 +446,7 @@ class Contracts(unittest.TestCase):
                 instance = runner.Runner(root, args)
                 env = Mock(grpc_prefix='/verified/grpc')
                 env.identity.return_value = {}
+                del env.component_package_info
                 del env.package_info
                 del env.metadata_package_info
                 del env.duckdb_package_info
@@ -457,7 +458,8 @@ class Contracts(unittest.TestCase):
                      patch.object(runner, 'Environment', return_value=env), \
                      patch.object(instance, 'prepare_build') as prepare, \
                      patch.object(instance, 'execute', return_value=True) as run, \
-                     patch.object(runner, 'source_fingerprint', return_value='fixture'):
+                     patch.object(runner, 'source_fingerprint', return_value='fixture'), \
+                     patch('native_preflight.inspect', return_value={'status': 'ready', 'components': [], 'errors': []}):
                     self.assertEqual(instance.run(), 0)
                 env.ensure.assert_called_once_with({'native'}, prepare=prepare_environment)
                 self.assertEqual(instance.report['cppgc_package'], env.cppgc_package_info)
@@ -1053,12 +1055,12 @@ class Contracts(unittest.TestCase):
                 env.ensure({'native'}, prepare=False)
 
     def test_native_reuse_skips_bootstrap_and_protects_foreign_install(self):
-        import native_package
+        import component_package
         args = runner.parser().parse_args([])
         calls = []
         env = environment.Environment(runner.ROOT, args, lambda command: calls.append(command))
         foreign = Path('/verified/foreign')
-        with patch.object(native_package, 'acquire', return_value=foreign), \
+        with patch.object(component_package, 'acquire_all', return_value={name: foreign / name for name in ('duckdb', 'pg', 'grpc')}), \
                 patch.object(environment, 'verify_boost', return_value=True), \
                 patch.object(env, 'bootstrap', side_effect=AssertionError('must not bootstrap a cache hit')):
             env.ensure({'native'}, prepare=False)
@@ -1240,6 +1242,10 @@ lemo_label_tests(tooling ok bad)
                 pass
         self.environment = patch('run_tests.Environment', EmptyEnvironment)
         self.environment.start(); self.addCleanup(self.environment.stop)
+        # This fixture deliberately has no dependency inputs. Material-gate
+        # behavior is exercised by test_native_preflight's real Runner cases.
+        gate = patch('native_preflight.inspect', return_value={'status': 'ready', 'components': [], 'errors': []})
+        gate.start(); self.addCleanup(gate.stop)
 
     def invoke(self, *arguments):
         args = runner.parser().parse_args(['--suite', 'ut', '--jobs', '2', *arguments])

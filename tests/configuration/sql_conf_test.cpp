@@ -145,6 +145,11 @@ void adaptive_query_policy() {
 }
 void cbo_query_policy() {
     SQLConf conf;
+    check(conf.replace_except_with_filter(), "EXCEPT filter optimization defaults to true");
+    conf.set_conf_string("spark.sql.optimizer.replaceExceptWithFilter", "false");
+    check(!conf.replace_except_with_filter(), "EXCEPT filter typed configuration reads false");
+    rejects([&] { conf.set_conf_string("spark.sql.optimizer.replaceExceptWithFilter", "invalid"); }, "boolean");
+    conf.unset_conf("spark.sql.optimizer.replaceExceptWithFilter");
     check(!conf.cbo_enabled() && !conf.join_reorder_enabled() && !conf.join_reorder_dp_star_filter() &&
         conf.join_reorder_dp_threshold()==12 && conf.join_reorder_card_weight()==0.7 &&
         conf.star_schema_ft_ratio()==0.9,"fixed Spark six CBO defaults");

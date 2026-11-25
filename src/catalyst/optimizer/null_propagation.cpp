@@ -58,8 +58,8 @@ std::optional<Expression::Ptr> NullPropagation::propagate(const Expr &expression
             }
         }
     }
-    if (const auto *check = dynamic_cast<const IsNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (!check->child()->nullable() && !check->child()->throwable()) return Literal::false_literal();
-    if (const auto *check = dynamic_cast<const IsNotNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (!check->child()->nullable() && !check->child()->throwable()) return Literal::true_literal();
+    if (const auto *check = dynamic_cast<const IsNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (!check->child()->nullable() && check->child()->deterministic() && !check->child()->throwable()) return Literal::false_literal();
+    if (const auto *check = dynamic_cast<const IsNotNull *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) if (!check->child()->nullable() && check->child()->deterministic() && !check->child()->throwable()) return Literal::true_literal();
     if (const auto *equal = dynamic_cast<const EqualNullSafe *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         if (equal->binding_matches_input()) {
             if (null_literal(equal->left())) return [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNull>::make(access, equal->right()); }();
@@ -79,7 +79,13 @@ std::optional<Expression::Ptr> NullPropagation::propagate(const Expr &expression
         if (!in->binding_matches_input()) return {};
         if (in->legacy_null_in_empty_behavior() != options_value().legacy()) throw std::invalid_argument("IN and NullPropagation query configuration differ");
         if (in->list().empty() && !options_value().legacy()) return Literal::false_literal();
-        if (null_literal(in->value()) && (!in->list().empty() || options_value().legacy())) return typed_null(expression);
+        if (null_literal(in->value()) && (!in->list().empty() || options_value().legacy())) {
+            // Spark skips the list for a NULL probe; native DuckDB IN evaluates it.
+            // Elimination must not discard native errors or volatile computation.
+            // The existing empty-list/legacy branches have no list to discard.
+            if (!in->list().empty() && (!in->deterministic() || in->throwable())) return {};
+            return typed_null(expression);
+        }
     }
     if (const auto *in = dynamic_cast<const InSubquery *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         if (in->binding_matches_input() && in->values().size() == 1 && null_literal(in->values()[0])) {
@@ -88,7 +94,10 @@ std::optional<Expression::Ptr> NullPropagation::propagate(const Expr &expression
                 return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Exists>::make(access, in->query()->plan()); }(), typed_null(expression), Literal::false_literal()); }();
         }
     }
-    if (expression->null_intolerant() && [&] { const auto planning_range_0 = expression->children(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), null_literal); }()) return typed_null(expression);
+    // Null intolerance describes the result, not whether earlier native inputs
+    // execute before a NULL argument short-circuits the function.
+    if (expression->null_intolerant() && expression->deterministic() && !expression->throwable() &&
+            [&] { const auto planning_range_0 = expression->children(); return std::any_of(planning_range_0.begin(), planning_range_0.end(), null_literal); }()) return typed_null(expression);
     return {};
 }
 LogicalPlan::Ptr NullPropagation::apply(const Ptr &plan) const {

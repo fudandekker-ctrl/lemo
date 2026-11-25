@@ -101,7 +101,9 @@ void native_qualification() {
     for (const auto &membership : row_membership) {
         auto original = make<Not>(membership);
         check(!original->foldable() && original->deterministic() && original->throwable(),"real row predicate survives ordinary constant folding");
-        auto native = row_compiler.compile(original);
+        auto propagated = condition(make<NullPropagation>()->apply(filtered(original)));
+        check(propagated == original, "NullPropagation retains nonfoldable native error inputs for the later guard");
+        auto native = row_compiler.compile(propagated);
         bool conversion = false;
         try {
             connection.context->RunFunctionInTransaction([&] {
@@ -245,14 +247,23 @@ void native_results_and_combinations() {
             check(!condition(make<SourceBatch>(lease,b,settings)->execute(without))->fast_equals(*no),"excluding this optional rule leaves a legal NULL-producing condition");
         });
     }
-    // A separate preceding-rule gap: NULL probe erases a throwable list in
-    // current NullPropagation before this new rule can inspect membership.
+    // Preceding NULL propagation preserves the list error. The later predicate
+    // guard retains its separately approved rejection policy.
     auto null_int=make<Literal>(d::Value(d::LogicalType::INTEGER));
     auto bad=compiler.bind_cast(make<Cast>(make<Literal>(d::Value("bad")),d::LogicalType::INTEGER));
     auto membership=compiler.bind_in(make<In>(null_int,Expression::Children{bad}));
     auto dangerous=make<Not>(membership);conversion_error(compiler,dangerous);guard_rejects(dangerous);
     auto propagated=condition(make<NullPropagation>()->apply(filtered(dangerous)));
-    check(compiler.evaluate_constant(propagated).IsNull(),"pre-existing NullPropagation candidate hides the native list error; separate owner qualification remains necessary");
+    check(propagated == dangerous, "NullPropagation cannot erase a throwable list before the later predicate guard");
+    conversion_error(compiler, propagated);
+    guard_rejects(propagated);
+    bool conversion = false;
+    try { (void)make<SourceBatch>(lease, b, settings)->execute(filtered(dangerous)); }
+    catch (const d::Exception &error) {
+        conversion = d::ErrorData(error).Type() == d::ExceptionType::CONVERSION &&
+            std::string(error.what()).find("bad") != std::string::npos;
+    }
+    check(conversion, "source five-rule fixed point preserves the reachable constant conversion error");
 }
 
 }

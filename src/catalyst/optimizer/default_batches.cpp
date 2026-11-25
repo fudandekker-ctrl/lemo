@@ -242,16 +242,13 @@ Optimizer::Batch Optimizer::subquery_batch() const {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeOneRowRelationSubquery>::make(access, one_row); }()}};
 }
 Optimizer::Batch Optimizer::replace_operators_batch() const {
-    if (!has_read_profile()) throw UnsupportedOptimizerPath("Replace Operators: ReplaceExceptWithFilter unavailable");
-    // The mandatory native pre/post proof excludes all set-operation producers.
-    // Keep the six real migrated rules in source order; the missing
-    // ReplaceExceptWithFilter has no producer in that exact domain.
     const auto backend = services().set_operations;
     if (!backend) throw UnsupportedOptimizerPath("Replace Operators requires native set-operation backend");
     return {"Replace Operators", optimizer_fixed_point(), {
         [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteExceptAll>::make(access, backend); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<RewriteIntersectAll>::make(access, backend); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceIntersectWithSemiJoin>::make(access, backend); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceExceptWithFilter>::make(access); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceExceptWithAntiJoin>::make(access, backend); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceDistinctWithAggregate>::make(access); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ReplaceDeduplicateWithAggregate>::make(access, backend); }()}};

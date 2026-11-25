@@ -29,12 +29,12 @@ class RepositoryDownloads(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             current=str(Path(temp)/'materials')
             with patch.dict(os.environ, {'LEMO_DOWNLOADS_DIR':current}):
-                self.assertEqual(downloads.directory('/unused'),Path(current))
+                self.assertEqual(downloads.directory('/unused'),Path(current).resolve())
                 with patch.dict(os.environ, {'CSPARK_DOWNLOADS_DIR':str(Path(temp)/'other')}):
                     with self.assertRaisesRegex(downloads.DownloadError,'conflicting environment'):
                         downloads.directory('/unused')
                 with patch.dict(os.environ, {'CSPARK_DOWNLOADS_DIR':current}):
-                    self.assertEqual(downloads.directory('/unused'),Path(current))
+                    self.assertEqual(downloads.directory('/unused'),Path(current).resolve())
 
     def fixture(self, root, name='fixed.tar.gz', payload=b'fixed archive'):
         path = root / 'downloads/core' / name

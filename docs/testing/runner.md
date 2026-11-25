@@ -4,7 +4,7 @@
 
 HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。固定来源、锁定的 Rust 依赖及工作区内工具链由 `bootstrap_hdfs_extension.py` 准备，不使用系统包管理器。归档的连接错误、短传输和固定 SHA256 不匹配均使用同一有界重试；摘要通过后才发布缓存，持续失败保留 `.download` 现场。`hdfs_result_contract` 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
 
-生产 NativeRead 与 AQE observer 共享正式 HeapHost，完整 native 主工程配置自动选择 standalone cppgc，日常 `prepare_dev.py` 无需再指定 `--with-cppgc`（兼容参数保留）。主工程内的聚焦测试也配置同一链接图；独立 `LEMO_FRONTEND_ONLY`、script-only、metadata 和辅助 SDK 合同不因此准备 cppgc。`bootstrap_cppgc.py` 固定 V8/GN 来源，以独立 C++17 配方构建完整 collector，不安装 JavaScript runtime；主工程仍为 C++17。默认独立缓存为 `~/.cache/lemo/cppgc-v1`，可用 `--cppgc-dependency-cache` 指定；`--dependency-reuse off` 使用 checkout 内安装。`--cppgc-root` 只读消费带完整包回执的安装，来源、工具链、SDK、配置或实际文件不匹配即拒绝，不能借另一个 checkout 的 build。CMake 仅消费包导出的 `lemo_cppgc` 目标、公共头及固定 ABI 配置；正常准备沿现 immutable cache 的来源/工具链/官方 RTTI 回执核验复用，不改配方或关闭缓存。完整 native 配置缺失该包即拒绝，`lemo_entry` 公开链接 `lemo_planning_heap`，不退回第二 executor。环境准备、构建和执行仍按下述正式阶段分开；依赖合同测试不证明 LP/PP 全图已迁移，也不解除 AQE 回链保护。
+生产 NativeRead 与 AQE observer 共享正式 HeapHost，完整 native 主工程配置自动选择 standalone cppgc，日常 `prepare_dev.py` 无需再指定 `--with-cppgc`（兼容参数保留）。主工程内的聚焦测试也配置同一链接图；独立 `LEMO_FRONTEND_ONLY`、script-only、metadata 和辅助 SDK 合同不因此准备 cppgc。`bootstrap_cppgc.py` 固定 V8/GN 来源，以独立 C++17 配方构建完整 collector，不安装 JavaScript runtime；主工程仍为 C++17。默认独立缓存为 `~/.cache/cspark/cppgc-v1`，可用 `--cppgc-dependency-cache` 指定；`--dependency-reuse off` 使用 checkout 内安装。`--cppgc-root` 只读消费带完整包回执的安装，来源、工具链、SDK、配置或实际文件不匹配即拒绝，不能借另一个 checkout 的 build。CMake 仅消费包导出的 `lemo_cppgc` 目标、公共头及固定 ABI 配置；正常准备沿现 immutable cache 的来源/工具链/官方 RTTI 回执核验复用，不改配方或关闭缓存。完整 native 配置缺失该包即拒绝，`lemo_entry` 公开链接 `lemo_planning_heap`，不退回第二 executor。环境准备、构建和执行仍按下述正式阶段分开；依赖合同测试不证明 LP/PP 全图已迁移，也不解除 AQE 回链保护。
 
 日常 C++ + PG 开发准备只需从仓库根目录执行：
 
@@ -13,6 +13,18 @@ python3 scripts/prepare_dev.py
 ```
 
 该固定入口先调用 runner 的 `--list`，再以 `--prepare-only` 在同一进程中依次准备依赖和构建 `build/test-runner/lemo` 与 `build/test-runner/lemo_pg.so`，核对 `module_boundaries` 注册，不执行测试。默认 Debug、自动资源预算、已有 ccache 与独立依赖包；不准备 Python 测试包、DuckDB 扩展、Iceberg/Hudi。只需要环境时用 `--phase environment`（兼容 `--dependencies-only`），只构建已有环境用 `--phase build`。只准备环境时它不配置或编译项目，不声明运行制品就绪。可用 `--build-jobs N`、`--build-type TYPE` 覆盖。重复执行走同一构建目录的增量构建，输出总耗时、依赖包命中耗时及独立报告。后续测试仍按所改行为使用 runner 选择，复用同一依赖包；不由模型重新拼装 bootstrap 流程。根 CMake 配置检查 runner 注入的 `LEMO_MANAGED_BUILD`，拒绝意外绕过；这不是防恶意绕过的安全边界。
+
+日常准备在任何依赖编译、GN backend probe 或主工程构建前，统一核验五项基础依赖（DuckDB、PG、gRPC、Boost、cppgc）的可复用安装或必需材料。只校验本次尚需准备的输入，已有合格安装不因材料目录缺文件而强制重建。报告 `dependency_preflight` 按组件列出 reuse/import-prebuilt/prepare/prepare-headers/blocked、来源和全部阻塞原因；缺料、摘要/LFS/工具链或显式路径不合格时聚合报告并停止，不先编完其它依赖再发现后续缺项。该门禁属于日常 native 基础依赖；独立 metadata、可选表格式/HDFS 工具仍沿其现有专项准备合同。
+
+只检查能否开始准备而不构建，执行 `python3 scripts/prepare_dev.py --preflight-only`。它先预览选择，再只读验证缓存或材料，保存 `preflighted` / `environment-failure` 报告；不调用 bootstrap、环境安装、编译或 CTest。与需要已有完整制品的 `--check-only` 不同，它允许冷启动时只持有源码材料。`--phase build` / `--execute-only` 仍只消费已有制品，不隐式准备材料。`--list` 仍只预览选择。
+
+cppgc 按“已有合格缓存/当前 checkout 安装 → `downloads` 中匹配的预编译包 → 固定源码构建”选择。预编译包的逻辑名为 `cppgc-prebuilt-<identity-key>.tar.gz`，完整身份包含固定来源、构建配方、平台/架构、编译器/SDK、构建类型与 ABI；SHA-256/大小、包内身份、文件摘要及 collector 回执全部通过才导入。不同身份的包不参与选择；匹配项损坏则报错并保留，不绕过校验改走源码。导入在受锁保护的私有暂存目录校验后原子发布，不执行 GN 或编译，也不改写材料。缓存命中不要求材料齐全；`--check-only`/只读构建阶段不自动导入。包封装采用固定 v1 配方标识；只改发现/导入逻辑不使原合格缓存失效，布局变化须更新该标识。
+
+无匹配预编译包时，从材料清单逻辑项 `cppgc-sources.tar.gz` 导入固定 Git 对象；逐仓库校验 commit/fsck，GN 额外核验完整祖先、官方 initial-commit 标签对象和根提交，全部满足后才探测 backend、生成和构建。源码归档与预编译归档都放在 `downloads/cppgc/` 并登记清单；解包/构建输出仍在独立缓存或当前 checkout。正常入口调用原 bootstrap 时强制 `--offline`，不自动 Git fetch。已有私有源码目录也须通过同样检查，不覆盖损坏现场。
+
+需要首次取得或更新这份源码材料时，显式运行 `python3 scripts/prepare_dev.py --prepare-materials-only`。这是允许联网的材料操作，使用原固定来源/commit，按正式 runner 的超时和子进程组管理获取，不执行 CMake/GN/编译。它核验并生成内容命名归档，最后原子更新所选材料目录的 `manifest.json`；普通准备不写材料目录。源码获取失败报告为环境失败，不生成虚假的完整归档。归档是 Git LFS 材料，发布该材料时需连同清单保留；本地缓存命中不证明仓库已经备齐冷启动归档。
+
+将已经校验的 cppgc 安装导出为预编译材料，运行 `python3 scripts/prepare_dev.py --export-cppgc-package-only`（可配合 `--build-type`、`--cppgc-root` 或 `--cppgc-dependency-cache`）。该模式只读取已有完整安装，重新验证导出归档后更新材料清单，不缺包构建、不执行主工程准备。归档按身份和内容摘要命名，可并存多个平台/配置；共享缓存内容及权限保持不变。
 
 集中收集编译错误时，可显式使用 `python3 scripts/prepare_dev.py --build-keep-going`，或在已有 runner 选择上追加 `--build-keep-going`。该开关仅给主工程 Ninja 构建传入 `-- -k 0`，使错误后仍可推进独立构建边；默认命令不变，`--build-jobs`、准备超时和依赖/制品回执校验保持原合同。构建失败仍以非零状态退出并记录原始命令、日志和失败，不执行后续测试；依赖和独立 metadata 等辅助构建不受影响。`--list`、`--check-only`、`--execute-only` 不因此触发构建，nightly/CI 策略不由此改变。
 
@@ -46,7 +58,7 @@ native 准备包含 Boost 1.84.0 standalone Multiprecision/Config 头文件快�
 
 `prepare_dev.py` 和 runner 自动调用固定配方，按配方/清单摘要安装到本 checkout `.deps/test-runner/boost-1.84.0-*`，以 `LEMO_BOOST_ROOT` 传给 CMake。每个源对象先核对大小和 Git blob，安装原子发布后保存源/输出 SHA256 回执；复用逐字节核验，额外文件、符号链接或损坏目的目录拒绝并保留。`boost_headers` 是离线来源/安装合同测试。
 
-可通过 `--cache-from` 只读导入 `multiprecision-<commit>.tar.gz` / `config-<commit>.tar.gz` 源归档，或复用本 checkout 已核验的下载对象。归档仅供提取完整源对象，每个对象仍须通过固定 Git blob；归档不完整不代表 SDK 可用，缺少对象必须补齐校验才能发布。网络取固定 commit 的官方 raw 文件，失败可回退同 commit 的 GitHub contents API；均保持 TLS 校验。无需下载或编译完整 Boost SDK，不复用其他 checkout 的可写安装。
+默认从统一材料目录中逻辑项 `boost.tar.bz2`（固定 Boost 1.84.0 完整源归档）提取所需头文件和许可证，并对全部 183 个对象继续核对 Git blob/大小；不编译完整 Boost SDK、不修改原归档。也可通过 `--cache-from` 只读导入已有固定源对象；显式 `--downloads-dir` 不回退其它下载目录。默认安装不逐文件访问 raw GitHub/API；缺项、错误对象或损坏归档在构建前失败。`boost_headers` 及 `native_preflight` 覆盖离线安装、冷输入、缺项和拒绝边界。
 
 <a id="repository-downloads"></a>
 ## 仓库内固定下载材料
@@ -323,17 +335,21 @@ LEMO_SCHEDULER_REMOTE_CONFIG=/ops/taskset-remote.json \
 
 runner 显式打印编译缓存启用、主动关闭或 PATH 中缺少 ccache，并将原因记录到 `build_cache.compiler_cache_status`；依赖包命中不代表编译缓存命中。首次制包在依赖下载/编译前统一检查平台重定位工具（Linux 的 patchelf；macOS 的 otool、install_name_tool、codesign）；需要构建 PG 时同时检查 make、patch、bison、flex，一次列出缺项。已有包命中和归档导入不要求制包工具。版本和编译器兼容性仍由既有工具链身份及上游 configure 校验，前置工具清单不证明网络、磁盘或整套构建一定成功。
 
+独立 gRPC 构建配方与 `cmake/GrpcSource.cmake` 的参数必须一致：当前按固定 JSON 配方传递 `LEMO_GRPC_SOURCE`、`LEMO_GRPC_INSTALL`，内部项目名为 `lemo_grpc`。迁移参数时必须同时调整声明、调用方和合同测试；单独改入口会使配置可能通过却没有安装产物，回执的非空产物校验仍必须拒绝该结果。
+
 默认 `--grpc-build cached` 将固定 gRPC 及其子依赖独立安装到当前工作区 `.deps/test-runner/grpc-builds/<identity>/install`。身份包含固定来源清单、`cmake/GrpcSource.cmake`、实际执行的 `scripts/grpc-build-recipe.json`，以及编译器路径/内容/版本、CMake、系统/架构、SDK、构建类型及相关环境参数；下载目录、下载/校验/缓存 helper 的整个脚本不再作为 gRPC 编译输入。构建入口直接消费该 JSON 中的项目模板和 configure/build 参数，改实际配方必然改变身份。主工程使用同一编译器，并以导入目标链接已验证安装；切换测试集合或当前工作区的 `--build-dir` 不再重复编译这套依赖。每次复用核对安装回执及文件实际 SHA-256；损坏安装拒绝复用，不以存在目录当作成功。旧 gRPC 回执仅对 `build_cache.py` 中登记且核对过的固定脚本摘要组合进行只读等价判断：当前 JSON 必须仍为初始等价配方，源码清单、CMake 配置、工具链和其他身份字段全部相同，并继续校验每个产物摘要；不改写旧回执，未知旧配方或新配方变化不兼容。兼容依据是 `b115a500` 的原始 CMake 项目模板和调用参数，与固定 gRPC 1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 CMake install 配置；未更改上游源码、安装开关或编译标准。该兼容仅用于 gRPC 单库回执，不放宽整个 native/metadata 组合包或 DuckDB 的独立身份校验。首次准备仍需完成一次依赖构建。成功安装并校验后删除这份依赖的专用构建暂存目录，只保留可复用安装和 ccache，避免同时长期保存对象文件和安装副本；失败准备不清理其诊断现场。
 
-默认 `--dependency-reuse auto` 使用独立用户缓存中的 `<identity>/` 安装包及 `<identity>.tar.gz` 归档，附归档 SHA-256。身份包含 gRPC 固定来源/编译器/系统/SDK/构建参数、PG/DuckDB 准备配方和 Portal 补丁摘要、包格式与制包配方摘要。命中时逐文件检查实际 SHA-256 和权限，不以时间戳代替字节校验；不解压归档、不访问生产方安装或 build。修改过的包拒绝使用并保留现场，不原地修复。
+默认 `--dependency-reuse auto` 分别取得 DuckDB、PostgreSQL 和 gRPC 的不可变组件包，保存在既有 `--dependency-cache`（默认 `~/.cache/cspark/native-v1`）下的 `components-v1/<component>/<identity>/`。各组件只跟踪自己的源码、补丁、实际配方、工具链和包布局版本；DuckDB 的额外原生头文件导出也进入其身份。gRPC 配方改变不使 DuckDB/PG 失效，PG 补丁改变不使另两项失效。共用缓存协调代码不作为三个组件的统一编译输入；修改组件导出或重定位语义时必须更新该组件的 layout 版本。命中逐文件核对实际 SHA-256、完整文件集合及权限，不解压、重定位或重新复制安装。损坏组件拒绝复用并保留现场，不原地修复；其它组件保留原身份。
 
-首次缓存缺失时，优先导入指定归档或缓存内归档；无归档才将当前/其他已登记 worktree 中通过既有来源检查的安装迁入独立包，仍无合格安装则由 runner 在当前 checkout 构建。迁入只读生产方安装，包保存自己的库、头文件、工具和来源回执，使用复制而非符号链接或借用 build。PG 初始迁入沿既有版本/补丁检查，不能倒推出旧 PG 构建具有完整工具链证明；迁入后的包拥有逐文件摘要。每个身份独立加锁，暂存、核验及归档完成后原子发布，并发消费者不会读半成品；删除生产方 worktree 不影响包。失败不发布目录，原安装不改写。缓存不随 worktree 清理而删除，不自动回收已发布包。
+首次缺包按组件身份加锁，在当前 checkout 构建并校验来源，再复制到私有暂存目录、重定位、封存只读权限并原子发布；构建目录不共享。只在新副本中临时恢复重定位所需写权限，旧安装和旧包保持只读。每项发布前再次核对构建输入；并发只发布一次，失败不发布半成品。同一个新 worktree 可直接消费各组件的不同缓存路径。cppgc 继续使用原独立缓存，nightly 的显式 DuckDB 缓存及显式依赖路径保持原流程。
+
+旧 native 组合包仍支持归档导入/导出：显式 `--dependency-archive` 或 runner 的 `--native-package-only` 沿用原整包合同。普通组件缺包时可从缓存中旧组合包逐项迁入：核对该组件已记录的工具链/源码与实际文件，另一组件改变或损坏不使合格组件失效。旧 gRPC 仍受原配方等价白名单约束；DuckDB 必须有自身工具链回执。旧 PG 若只有版本和 Portal 补丁回执、没有 PG 自身的完整构建身份，不借用组合包内 gRPC 的编译器身份；首次在新身份目录构建并记录，之后独立复用。未知来源不补写成“已验证”。组件包不自动复制为整包或生成压缩归档，也不自动清理历史缓存。
 
 gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为相对前缀；PG 保留 `pg_config`/运行时路径重定位，制包时将动态库引用改为 loader-relative。macOS 用 `install_name_tool` 并重签修改后的文件；Linux 制包需要已安装的 `patchelf`，消费已有包无需再次修正二进制。系统库、OS/架构和工具链兼容性仍需满足，不是跨平台通用包。独立 metadata 的 C++23 依赖仍按原工具链独立构建，不复用主工程的 gRPC 二进制。
 
-可复制归档与 SHA-256 到另一环境，再执行 `python3 scripts/prepare_dev.py --dependencies-only --dependency-archive /artifacts/IDENTITY.tar.gz`。配方/工具链不匹配会拒绝导入。显式 `--pg-deps`、`--duckdb-root` 或 `--grpc-prefix` 是特殊部署/诊断路径，会关闭自动整包选择；调用者仍须保留这些显式路径，不能将其当作独立包保证。
+可复制归档与 SHA-256 到另一环境，再执行 `python3 scripts/prepare_dev.py --dependencies-only --dependency-archive /artifacts/IDENTITY.tar.gz`。配方/工具链不匹配会拒绝导入。显式 `--pg-deps`、`--duckdb-root` 或 `--grpc-prefix` 是特殊部署/诊断路径，会关闭默认组件包选择；调用者仍须保留这些显式路径，不能将其当作独立包保证。
 
-准备耗时分三类：包命中只做身份/文件校验和库加载；首次制包或归档导入涉及复制、重定位、压缩/解压；项目源码变化后按 Ninja 的依赖图编译/链接。只保证命中路径不重复下载/编译依赖，不承诺任意新 worktree、源码改动、磁盘或整机负载下均在固定秒数完成。ccache 不缓存链接，跨 worktree 的路径/调试信息也可能降低编译命中率；默认不放宽其正确性检查。报告中的 `native_package` 和各 `commands[].seconds` 可区分这些成本。
+准备耗时分三类：包命中只做身份/文件校验和库加载；首次制包或归档导入涉及复制、重定位、压缩/解压；项目源码变化后按 Ninja 的依赖图编译/链接。只保证命中路径不重复下载/编译依赖，不承诺任意新 worktree、源码改动、磁盘或整机负载下均在固定秒数完成。ccache 不缓存链接，跨 worktree 的路径/调试信息也可能降低编译命中率；默认不放宽其正确性检查。报告中的 `native_components` 按组件记录 key、路径、hit/imported/built 状态及耗时；准备失败也保留已完成组件的记录。显式整包流程仍记录 `native_package`，各 `commands[].seconds` 记录实际命令耗时。
 
 `--grpc-build embedded` 可显式使用原嵌入构建方式；切换模式会改变主工程依赖身份，须重新准备。已有主构建目录不自动删除。编译器切换若使 CMake 重置并丢失命令行选项，runner 在构建前至多重放一次完整配置并核对 launcher/依赖前缀，避免静默回退为嵌入构建。`--cache-from` 仍仅按原规则只读复用归档。
 
