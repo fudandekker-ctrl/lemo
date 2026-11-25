@@ -91,9 +91,12 @@ std::optional<Expression::Ptr> NullPropagation::propagate(const Expr &expression
     }
     if (const auto *in = dynamic_cast<const InSubquery *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         if (in->binding_matches_input() && in->values().size() == 1 && null_literal(in->values()[0])) {
+            const auto query = in->query();
+            // Neither elimination nor a fresh Exists may discard correlation
+            // metadata or a nondeterministic subquery computation.
+            if (query->is_correlated() || !query->join_cond().empty() || !query->deterministic()) return {};
             if (options_value().legacy()) return typed_null(expression);
-            if (in->query()->join_cond().empty())
-                return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Exists>::make(access, in->query()->plan()); }(), typed_null(expression), Literal::false_literal()); }();
+            return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Exists>::make(access, query->plan()); }(), typed_null(expression), Literal::false_literal()); }();
         }
     }
     // Null intolerance describes the result, not whether earlier native inputs
