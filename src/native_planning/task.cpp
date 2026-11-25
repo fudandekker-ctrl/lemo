@@ -292,7 +292,8 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
             key.field = static_cast<uint32_t>(field - source->schema.begin());
         }
     }
-    result.ordered_join=fragment.format_version==65;
+    result.ordered_join=fragment.format_version==65 || fragment.format_version==70;
+    result.ordered_left_join=fragment.format_version==70;
     result.composite_join_keys=fragment.format_version==51 || fragment.format_version==60;
     result.composite_join_reuse=fragment.format_version==60;
     result.composite_window_keys=fragment.format_version==55 || (fragment.format_version==61 && fragment.partitioning.keys.size()>1);
@@ -434,7 +435,8 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
             throw std::invalid_argument("zero-bound capability requires an ordinary local pipeline");
         result.format_version=67;result.state_codec=fragment.state_codec;
     }
-    if(fragment.ordered_join) {result.format_version=65;result.join_keys=true;}
+    if(fragment.ordered_left_join && !fragment.ordered_join)throw std::invalid_argument("ordered LEFT requires ordered Join capability");
+    if(fragment.ordered_join) {result.format_version=fragment.ordered_left_join?70:65;result.join_keys=true;}
     if(fragment.local_sort_lineage) {result.format_version=66;result.state_codec=fragment.state_codec;}
     if(fragment.seeded_generator) {result.format_version=fragment.state_codec?42:41;result.state_codec=fragment.state_codec;}
     if(fragment.offset) {result.format_version=fragment.state_codec?44:43;result.state_codec=fragment.state_codec;result.offset=fragment.offset;result.rank=fragment.rank;}

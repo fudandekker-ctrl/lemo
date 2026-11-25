@@ -200,7 +200,7 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
     const auto hash=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(join->region());
     const auto merge=e::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(join->region());
     require(physical && !physical->is_skew_join() &&
-        ((merge && e::CurrentAccess::get().cast<const c::Inner>(merge->join_type())) ||
+        ((merge && (e::CurrentAccess::get().cast<const c::Inner>(merge->join_type()) || e::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type()))) ||
          (hash && (e::CurrentAccess::get().cast<const c::Inner>(hash->join_type()) ||
             e::CurrentAccess::get().cast<const c::LeftOuter>(hash->join_type()) ||
             (c::LeftSemiOrAnti::unapply(hash->join_type()) && hash->build_side()==c::BuildRight)))) &&

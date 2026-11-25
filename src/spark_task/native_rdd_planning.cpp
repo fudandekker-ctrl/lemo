@@ -59,8 +59,8 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         }
         const auto merge = execution::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(node);
         if (merge) {
-            require(execution::CurrentAccess::get().cast<const c::Inner>(merge->join_type()) && !merge->is_skew_join(),
-                "native SMJ requires ordinary Inner");
+            require((execution::CurrentAccess::get().cast<const c::Inner>(merge->join_type()) || execution::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type())) && !merge->is_skew_join(),
+                "native SMJ requires ordinary Inner/LeftOuter");
             self(self,merge->left());self(self,merge->right());return;
         }
         const auto join = execution::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node);
@@ -795,8 +795,8 @@ NativeJoinPlanningRDD::GCArgs NativeJoinPlanningRDD::prepare(execution::Planning
             "native SHJ requires ordinary supported Join and direct shuffled parents");
         qualify_join(*hash,l,r);
     } else {
-        require(access.cast<const c::Inner>(merge->join_type()) && !merge->is_skew_join(),
-            "native SMJ requires ordinary Inner");
+        require((access.cast<const c::Inner>(merge->join_type()) || access.cast<const c::LeftOuter>(merge->join_type())) && !merge->is_skew_join(),
+            "native SMJ requires ordinary Inner/LeftOuter");
         qualify_join(*merge,l,r);
     }
     require(region->children()[0]->fast_equals(*left->region()) && region->children()[1]->fast_equals(*right->region()) &&
