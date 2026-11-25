@@ -25,6 +25,7 @@
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include <algorithm>
 
 namespace lemo::catalyst {
 namespace {
@@ -49,6 +50,19 @@ bool at_most_one_unfoldable(const CaseWhen &branch) {
     for (const auto &item : branch.branches()) if (!item.second->foldable() && ++count >= 2) return false;
     return count < 2;
 }
+// Moving a foldable operand across CASE selection must not suppress an error
+// or change a volatile evaluation. Foldability alone is not that proof.
+bool safe_to_move(const Expr &expression) {
+    return expression->deterministic() && !expression->throwable();
+}
+bool safe_to_evaluate_early(const If &branch) {
+    return safe_to_move(branch.predicate());
+}
+bool safe_to_evaluate_early(const CaseWhen &branch) {
+    const auto branches = branch.branches();
+    return std::all_of(branches.begin(), branches.end(),
+        [](const auto &item) { return safe_to_move(item.first); });
+}
 using Push = std::function<Expr(const Expr &)>;
 Expr push_if(const If &branch, const Push &push) {
     return branch.with_new_children({branch.predicate(),push(branch.true_value()),push(branch.false_value())});
@@ -71,16 +85,21 @@ std::optional<Expr> rewrite(const Expr &expression) {
     }
     const auto binary = SupportedBinaryExpr::unapply(expression);
     if (!binary) return {};
+    // DEFAULT_NULL_HANDLING can skip the entire right conditional after a
+    // constant NULL left operand. Only its conditions move ahead of that
+    // operand; branch values stay under the operation's native NULL handling.
     const auto push_left = [&](const Expr &value) { return expression->with_new_children({value,binary->right}); };
     const auto push_right = [&](const Expr &value) { return expression->with_new_children({binary->left,value}); };
     if (const auto *branch = dynamic_cast<const If *>([&] { const auto planning_checked_borrow = binary->left; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
-        branch && binary->right->foldable() && at_most_one_unfoldable(*branch)) return push_if(*branch,push_left);
+        branch && binary->right->foldable() && safe_to_move(binary->right) && at_most_one_unfoldable(*branch)) return push_if(*branch,push_left);
     if (const auto *branch = dynamic_cast<const If *>([&] { const auto planning_checked_borrow = binary->right; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
-        branch && binary->left->foldable() && at_most_one_unfoldable(*branch)) return push_if(*branch,push_right);
+        branch && binary->left->foldable() && safe_to_move(binary->left) &&
+        safe_to_evaluate_early(*branch) && at_most_one_unfoldable(*branch)) return push_if(*branch,push_right);
     if (const auto *branch = dynamic_cast<const CaseWhen *>([&] { const auto planning_checked_borrow = binary->left; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
-        branch && binary->right->foldable() && at_most_one_unfoldable(*branch)) return push_case(*branch,push_left);
+        branch && binary->right->foldable() && safe_to_move(binary->right) && at_most_one_unfoldable(*branch)) return push_case(*branch,push_left);
     if (const auto *branch = dynamic_cast<const CaseWhen *>([&] { const auto planning_checked_borrow = binary->right; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());
-        branch && binary->left->foldable() && at_most_one_unfoldable(*branch)) return push_case(*branch,push_right);
+        branch && binary->left->foldable() && safe_to_move(binary->left) &&
+        safe_to_evaluate_early(*branch) && at_most_one_unfoldable(*branch)) return push_case(*branch,push_right);
     return {};
 }
 }

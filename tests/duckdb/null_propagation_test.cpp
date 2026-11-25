@@ -13,6 +13,7 @@
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/objects/assert_not_null.hpp"
 #include "lemo/catalyst/expressions/window_expressions.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
@@ -246,6 +247,26 @@ void window_and_subquery_qualification(Fixture &f) {
         const auto scalar_plan = project(scalar_window, f.leaf);
         check(f.rule()->apply(scalar_plan) == scalar_plan, "existing scalar-zero Window also retains ineligible specification");
     }
+    const auto safe_spec = planning_node<c::WindowSpecDefinition>(
+        c::Expression::Children{f.a},
+        c::SortOrder::Ordering{planning_node<c::SortOrder>(f.b, c::SortDirection::ascending())}, frame);
+    check(safe_spec->deterministic() && !safe_spec->throwable(), "safe Window fixture qualifies independently");
+    const auto safe_window = planning_node<c::WindowExpression>(count_null, safe_spec);
+    const auto safe_result = value(f.rule()->apply(project(safe_window, f.leaf)));
+    check(planning_cast<const c::Cast>(safe_result) && f.compiler.evaluate_constant(safe_result).GetValue<int64_t>() == 0,
+        "safe nonempty partition and order still permit Count(NULL) Window elimination");
+    const auto bad_filter = f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")), d::LogicalType::BOOLEAN));
+    const auto volatile_filter = f.compiler.bind_comparison(planning_node<c::GreaterThan>(random, literal(d::Value::DOUBLE(0.5))));
+    for (const Expr &filter : {Expr(bad_filter), Expr(volatile_filter)}) {
+        const auto filtered_count = lemo::bind_native_count(f.connection, null())->to_aggregate_expression(false, filter);
+        const auto filtered_window = planning_node<c::WindowExpression>(filtered_count, safe_spec);
+        const auto input = project(filtered_window, f.leaf);
+        const auto retained = f.rule()->apply(input);
+        const auto result = planning_cast<const c::WindowExpression>(value(retained));
+        check(result && result->window_function() == filtered_count && result->window_spec() == safe_spec &&
+            f.rule()->apply(retained) == retained,
+            "safe Window specification does not bypass Count(NULL) FILTER qualification");
+    }
     const auto inner = planning_node<c::LocalRelation>(Attrs{attr("v")});
     const auto volatile_plan = project(random, inner);
     for (bool legacy : {false, true}) {
@@ -281,6 +302,61 @@ void window_and_subquery_qualification(Fixture &f) {
                     exists->join_cond().empty() && result->true_value()->fast_equals(*literal(d::Value(d::LogicalType::BOOLEAN))) &&
                     result->false_value()->fast_equals(*c::Literal::false_literal()),
                     "qualified nonlegacy result uses fresh Exists and exact NULL/false branches");
+            }
+        }
+    }
+}
+// Plan references have no ordinary expression-child path to their held LP.
+// These are structural qualification cases, not subquery execution evidence.
+void subquery_expression_error_qualification(Fixture &f) {
+    const auto inner = planning_node<c::LocalRelation>(Attrs{attr("v")});
+    const auto bad_value = f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")), d::LogicalType::INTEGER));
+    const auto bad_condition = f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value("bad")), d::LogicalType::BOOLEAN));
+    const Plan bad_project = project(bad_value, inner);
+    const Plan bad_filter = planning_node<c::Filter>(bad_condition, inner);
+    const Expr scalar = planning_node<c::ScalarSubquery>(bad_project);
+    const Plan nested_once = project(scalar, inner);
+    const Expr nested_scalar = planning_node<c::ScalarSubquery>(nested_once);
+    const Plan nested_twice = project(nested_scalar, inner);
+    const Expr exists = planning_node<c::Exists>(bad_project);
+    const Plan nested_exists = planning_node<c::Filter>(exists, inner);
+    check(bad_value->deterministic() && bad_value->throwable() && bad_condition->throwable() &&
+        !scalar->throwable() && !nested_scalar->throwable() && !exists->throwable(),
+        "fixtures distinguish held-plan errors from ordinary expression throwable facts");
+    const Plan safe_project = project(number(7), inner);
+    const Plan safe_nested = project(planning_node<c::ScalarSubquery>(
+        project(planning_node<c::ScalarSubquery>(safe_project), inner)), inner);
+    for (bool legacy : {false, true}) {
+        c::NullPropagation::Options options; options.legacy_null_in_empty_behavior = legacy;
+        auto rule = f.rule(options);
+        for (const Plan &plan : {bad_project, bad_filter, nested_once, nested_twice, nested_exists}) {
+            const auto query = planning_node<c::ListQuery>(plan, c::Expression::Children{}, c::ExprId::new_expr_id(), 1);
+            check(!query->is_correlated() && query->join_cond().empty() && query->deterministic(),
+                "error-only subquery reaches the recursive throwable gate independently");
+            for (bool negate : {false, true}) {
+                const Expr membership = f.compiler.bind_in_subquery(
+                    planning_node<c::InSubquery>(c::Expression::Children{null()}, query));
+                const auto input = project(negate ? Expr(planning_node<c::Not>(membership)) : membership, f.leaf);
+                const auto retained = rule->apply(input);
+                check(retained == input && rule->apply(retained) == retained,
+                    "both legacy modes retain direct and nested subquery errors under fresh IN/NOT wrappers");
+            }
+        }
+        for (const Plan &plan : {safe_project, safe_nested}) {
+            const auto query = planning_node<c::ListQuery>(plan, c::Expression::Children{}, c::ExprId::new_expr_id(), 1);
+            const Expr membership = f.compiler.bind_in_subquery(
+                planning_node<c::InSubquery>(c::Expression::Children{null()}, query));
+            const auto result = value(rule->apply(project(membership, f.leaf)));
+            if (legacy) {
+                check(planning_cast<const c::Literal>(result) && result->data_type() == d::LogicalType::BOOLEAN &&
+                    f.compiler.evaluate_constant(result).IsNull(), "safe nested legacy subquery still folds to typed NULL");
+            } else {
+                const auto conditional = planning_cast<const c::If>(result);
+                const auto predicate = conditional ? planning_cast<const c::Exists>(conditional->predicate()) : nullptr;
+                check(predicate && predicate->plan() == plan && predicate->expr_id() != query->expr_id() &&
+                    conditional->true_value()->fast_equals(*literal(d::Value(d::LogicalType::BOOLEAN))) &&
+                    conditional->false_value()->fast_equals(*c::Literal::false_literal()),
+                    "safe nested nonlegacy subquery retains fresh existence test and NULL/false branches");
             }
         }
     }
@@ -609,4 +685,4 @@ void native_aggregates(Fixture &f){
 
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;scalar_shapes(f);count_and_window(f);count_elimination_qualification(f);in_shapes(f);source_in_batch(f);window_and_subquery_qualification(f);null_probe_qualification(f);scalar_elimination_qualification(f);native_scalars(f);native_aggregates(f);});std::cout<<"NullPropagation source branches and native scalar/aggregate plans passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;scalar_shapes(f);count_and_window(f);count_elimination_qualification(f);in_shapes(f);source_in_batch(f);window_and_subquery_qualification(f);subquery_expression_error_qualification(f);null_probe_qualification(f);scalar_elimination_qualification(f);native_scalars(f);native_aggregates(f);});std::cout<<"NullPropagation source branches and native scalar/aggregate plans passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
