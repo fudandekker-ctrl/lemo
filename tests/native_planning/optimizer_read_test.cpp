@@ -715,9 +715,15 @@ void inner_join_profile(Fixture &f) {
     for(size_t i=0;i<right_output.size();++i)
         check(right_output[i]->with_qualifier({})->fast_equals(*optimized_right_output[i]->with_qualifier({})),
             "RightOuter optimizer changed identity/type/nullable");
-    const auto unsupported_outer=node<c::Join>(left,right,node<c::FullOuter>(),equality);
-    for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After})
-        rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,unsupported_outer,phase);});
+    const auto full_outer=node<c::Join>(left,right,node<c::FullOuter>(),equality);
+    validate_native_optimizer_read_plan(*f.connection,full_outer,c::OptimizerReadPhase::Before);
+    const auto optimized_full=optimizer->execute(full_outer);
+    validate_native_optimizer_read_plan(*f.connection,optimized_full,c::OptimizerReadPhase::After);
+    const auto full_output=full_outer->output(),optimized_full_output=optimized_full->output();
+    check(full_output.size()==optimized_full_output.size(),"FullOuter optimizer changed output width");
+    for(size_t i=0;i<full_output.size();++i)
+        check(full_output[i]->nullable() && full_output[i]->with_qualifier({})->fast_equals(*optimized_full_output[i]->with_qualifier({})),
+            "FullOuter optimizer changed identity/type/nullable");
     rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,
         node<c::Join>(left,left,node<c::Inner>(),equality),c::OptimizerReadPhase::Before);});
     check(f.splits->value()==0,"Inner Join optimizer qualification read or split source data");

@@ -281,7 +281,8 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
             conversion->child()->foldable()) return expression;
     const auto source = conversion->child();
-    const bool decimal=source->data_type().id()==Id::DECIMAL && conversion->data_type().id()==Id::DECIMAL;
+    const bool decimal=conversion->data_type().id()==Id::DECIMAL &&
+        (source->data_type().id()==Id::DECIMAL || signed_width(source->data_type()));
     const bool boolean_decimal=source->data_type()==duckdb::LogicalType::BOOLEAN && conversion->data_type().id()==Id::DECIMAL;
     if (decimal || boolean_decimal) {
         if (source->throwable() || (in?in->native_binding()->can_throw:set->native_binding()->can_throw)) return expression;

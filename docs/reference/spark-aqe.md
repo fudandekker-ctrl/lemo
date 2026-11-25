@@ -828,4 +828,64 @@ canonicalization 按源先以实际 child.output 规范每个 key，再 copy(nam
 
 **验收条件和证据。** 原 [spark_reuse_exchange_and_subquery 夹具](../../tests/execution/reuse_exchange_and_subquery_test.cpp)补字段/普通 children/表达式边界、输出属性委托、name/ExprId 规范、flag/indices/buildPlan 反例、子节点复制与 key 改写、执行拒绝、空键不增加规则级资格限制及跨 frame/GC 保活断言。新 cpp 纳入 lemo_spark_execution，沿用原正式 CMake/CTest 入口。夹具未运行；按用户要求未编译、未跑测试或 --list、文档/模块检查器。本轮仅源码对照、diff 检查和完整固定 Git tree 独立静态审查；后续获准验证使用 prepare_dev.py / run_tests.py，没有本轮运行报告。
 
-**剩余范围。** DPP 规则本体及三分支尚未迁入：复用合法广播、onlyInBroadcast 无复用退为 true、否则 Aggregate 子查询重规划；InSubqueryExec、DynamicPruningExpression、SubqueryBroadcastExec/SubqueryExec 的数据结果合同、实际 controller 当前计划/复制、共享 prepareExecutedPlan 均保留为后续。当前节点未安装生产默认路径，不代表 DPP 或完整默认 queryStageOptimizerRules 完成；DuckDB 的 Task 内计算与 DAG/Attempt/OutputTracker 唯一执行权威不变。涉及原生键收集公共合同或核心当前计划/结果状态扩展时，须先列固定源码与必要适配再讨论。
+**剩余范围。** DPP 规则本体及三分支尚未迁入：复用合法广播、onlyInBroadcast 无复用退为 true、否则 Aggregate 子查询重规划；[DynamicPruningExpression](#dynamic-pruning-expression-marker)已接下节限定表达式/原生委托；InSubqueryExec 的[状态/native provider](#in-subquery-exec-state)已接显式入口；SubqueryBroadcastExec/SubqueryExec 的生产数据结果、实际 controller 当前计划/复制、共享 prepareExecutedPlan 保留为后续。当前节点未安装生产默认路径，不代表 DPP 或完整默认 queryStageOptimizerRules 完成；DuckDB 的 Task 内计算与 DAG/Attempt/OutputTracker 唯一执行权威不变。涉及原生键收集公共合同或核心当前计划/结果状态扩展时，须先列固定源码与必要适配再讨论。
+
+
+<a id="dynamic-pruning-expression-marker"></a>
+### DynamicPruningExpression（表达式与原生委托已接线，默认未安装、未验证）
+
+本轮从 `aa0cfadf3` 的干净工作区同步 `origin/develop-spark` / `0b28a223de49ec012cadca65b93808c1cdfd742a`，期间保护修改后同步并恢复。固定上游 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；实际重读 DynamicPruning.scala 的 DynamicPruning trait / DynamicPruningExpression、subquery.scala 的完整 InSubqueryExec 结果状态，及已有 DynamicPartitionPruningSuite.scala 的 SPARK-32509 canonicalization/reuse 用例。源标记节点本身的直接委托定义是 true/false/NULL 断言依据，suite 仅说明完整 DPP 使用背景，不作为本项目已跑通的证据。
+
+**已翻译及已接线。** [DynamicPruningExpression](../../include/lemo/catalyst/expressions/dynamic_pruning.hpp)保留 Predicate Boolean 类型、UnaryExpression 的 foldable/nullable、单 child、DYNAMIC_PRUNING_EXPRESSION pattern、复制及 canonical 结构。DynamicPruning 的 trait 角色用无状态 marker 配合现有 Predicate 模板表达，保持单个 Expression 子对象。源 eval/genCode 直接委托 child，本项目在原 CatalystExpressionCompiler.compile_bound 中直接编译同一 child 和原 CompilationScope，返回原 DuckDB 表达式，不制造新函数、求值器或值传输；child 不支持时继续原错误路径。没有把标记误当常量 true，也没有在编译时消除 child 的求值或 NULL 行为。源 JVM codegen API 不迁入生产。
+
+**验收条件与证据。** 原 expressions 夹具补属性/pattern/复制/canonical 断言；原 catalyst_expression 夹具补 true/false/Boolean NULL、原生表达式定义一致及绑定 Attribute 输入域委托断言。沿用已有正式 CMake/CTest 登记，没有新增构建入口。按用户要求未编译、不跑任何测试或检查器（含 --list）；只做固定源码对照、diff 检查与完整 Git tree 独立静态审查，夹具存在不是验证通过。本轮无运行报告；后续获准验证用 prepare_dev.py / run_tests.py。
+
+**结果合同与后续范围。** BaseSubqueryExec 的[原生完成结果接口](#collected-subquery-result-interface)与 InSubqueryExec 的[状态节点/显式 native provider](#in-subquery-exec-state)已接入。原生 result owner、Member/Trace 和本地完成值交接已按后续授权实现，未使用空数组/假 ready 或通用 codec。InSet 的 NativeLiteralValueSetPayload 仍只表示不可变 membership 描述，不是可写结果账本；marker 本身不持有结果。生产 collect、广播传输、默认表达式编译/prepare、DynamicPruningSubquery、SubqueryBroadcastExec 键收集及完整 DPP 三分支/default controller 仍未安装或完成，不计完整 DPP 已验收。
+
+
+<a id="in-subquery-native-result-proposal"></a>
+### InSubqueryExec 原生结果交接方案（已确认，完成结果接口及状态节点已实施，默认未接）
+
+固定上游仍为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 subquery.scala:117–181。再次核对本项目 SparkPlan.prepare_subqueries/wait_for_subqueries、BaseSubqueryExec、PlanningRDD、原生结果 action 与广播 payload，及 NativeLocalRelationData / NativeLocalRelationSnapshot / catalyst_local_relation_data。已读取固定 DuckDB 2.0.0 ColumnDataCollection 的 types/count/append/scan 接口；它提供原生存储，不等于现有分布式子查询收集器。现项目只有 Broadcast 泛型前置角色及有限 payload/后端入口，没有可直接装配为 InSubqueryExec.resultBroadcast 的完整生产对象。用户已确认此最小公共进程内合同；完成结果接口与下节显式状态/provider 已实施，生产控制器与广播仍为后续。
+
+**建议交接。** 增加受管的子查询结果角色，表达准确列类型、行数及封闭 native backing 身份；底层复用已有受控 Connection + immutable ColumnDataCollection backing 的实现和快照资格核验，不创建另一套存储或通用行 codec。不要把 LocalRelation LP 身份本身充当运行时子查询，也不把不可变常量 InSet 容器改成可写结果账本。BaseSubqueryExec 增加原 executeCollect 角色的 native collect 接口，ReusedSubqueryExec 委托同一 child；默认缺失 provider 明确拒绝。执行库只依赖规划/结果抽象，具体 DuckDB 收集、投影和 membership 仍在原生适配层，不让 execution 反向链接 master 或 CLI。
+
+**保留原状态顺序。** InSubqueryExec 保留 child、plan、ExprId、isDynamicPruning、resultBroadcast、result；updateResult 先取得实际 collect 结果，再按 output.length>1 保留行值、否则取列0，赋值 result 后仅在 !isDynamicPruning 时发布 resultBroadcast。values 只反映本地 result 是否存在，已完成空集合与未完成严格区分。prepareResult 先检查 result/resultBroadcast 至少一个存在，仅 result 缺失且 broadcast 存在时读取其值；不引入额外 ready 位、Stage once 或新 generation。withNewPlan/withNewChild 保留源复制字段语义，canonicalization 规范 child/plan、ExprId=0 并清空两种结果。原 lazy inSet 的初始化时机和后续重复 update 行为应独立核对后保留，不顺手改成另一套刷新规则。
+
+**不能跳过的两个边界。** 一是当前 SparkPlan.wait_for_subqueries 在 planning owner 内调用 update_result，不能在此新增阻塞 collect 或等待 Task 回调；实际执行等待须沿原外部 Result action/已完成 Future 交接，owner 只消费实际就绪数据。为完成该交接可能需要原有控制器事件入口配套，必须先核清可用调用方，不能以假 ready/空结果替代。二是 !isDynamicPruning 的 resultBroadcast 没有完整生产实现；不能把进程内 snapshot 直接命名成 Broadcast 后宣称跨 Worker 可见。生产广播的发布/句柄/释放与现有 runtime 的最小兼容接法仍须明确，缺 provider 必须拒绝，不删除源分支来声称完整 InSubqueryExec 迁完。
+
+**验收范围。** 新增进程内接口需要原 executeCollect 委托、未完成/完成空集、单列/多列、NULL/重复值、失败和取消、broadcast-only 恢复本地 result、反复复制/canonical 清空、跨 frame/GC 及最后根释放的断言。原生 membership 必须用 DuckDB 定义/原生执行核对，不能在 planning 库实现 SQL 值比较。实际生产收集与广播需分别取证；夹具 provider 不能充当它们已接线的证明。用户仍禁止编译/测试，因此本方案不产生运行通过声明，也不扩大测试执行授权。已确认上述公共结果角色和 collect 接口范围；Worker wire、DAG/Attempt/OutputTracker、恢复及默认完整 AQE 不在此方案中授权改变。
+
+
+<a id="collected-subquery-result-interface"></a>
+### 已完成原生子查询结果接口（已实现，生产收集/状态未安装、未验证）
+
+本包在保留上一包 marker 未提交工作的基础上保护修改后同步 `origin/develop-spark` / `d1f2260cb873ba3b85fdd4510b715a8c7784643a` 并恢复；用户已明确确认前节结果接口方案，仍不编译/测试。实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 subquery.scala:117–181，以及 basicPhysicalOperators.scala:901–916 的 ReusedSubqueryExec.executeCollect 精确委托。实际核读 SubquerySuite.scala 的 SPARK-27279 和 whole-plan reuse 对实际代表身份的断言，未运行 JVM suite。原方案中的结果接口本次落地，未计完整 InSubqueryExec 状态流完成。
+
+[CollectedSubqueryResult](../../include/lemo/execution/collected_subquery_result.hpp)是仅代表已完成结果的受管角色，保存准确 types、row_count 和既有 LocalRelationData 存储对象；不创建 LocalRelation LP，不增加 Future、ready 位、发布单元或 Attempt 选择状态。非空对象可以表示真实零行结果，未就绪不能用零行对象代替。[BaseSubqueryExec](../../include/lemo/execution/spark_plan.hpp)增加 owner-local execute_collect 角色，缺 provider 默认明确拒绝；[ReusedSubqueryExec](../../src/execution/reused_subquery_exec.cpp)沿源直接调用实际 child.execute_collect，不经过 execute/prepare、不添加缓存或调度。provider 必须只读取实际完成结果，不得在 planning owner 等待外部 Task；目前只有夹具提供完成结果，生产收集器仍缺。
+
+[组合适配器](../../include/lemo/cli/native_subquery_result.hpp)用已有 catalyst_local_relation_data / NativeLocalRelationSnapshot 封闭资格交接复用 NativeLocalRelationData 的原生不可变 backing。它只组合执行角色与原生适配角色，留在两者之上的入口层，不使 lemo_catalyst_duckdb 反向依赖 lemo_spark_execution；没有新增生产库依赖边。复用已有受控 Connection、精确类型校验和标准封闭 wrapper，原任意 shared Connection 仍拒绝；不扫描/投影/比较行、不引入 codec。结果与 backing 由 Member/Trace 和既有 native 资格生命周期保留，最后根释放后沿原收集机制回收。
+
+原 spark_reuse_exchange_and_subquery 夹具补真实 DuckDB 两列含 NULL/重复的 collection 身份/行数、完成 typed 空集、not-ready 拒绝、复用/复制精确委托、失败传播、placeholder 缺 provider 拒绝、任意 Connection 拒绝，以及仅复用计划外根跨 frame/GC 保活与最后根释放。测试目标增加既有 lemo_catalyst_duckdb 链接以创建真实 native backing，仅测试链接，不修改生产依赖。没有声称上述数据完成了 InSubqueryExec 成员查询：此处保留原完整行数据，单列提取/多列行值、lazy inSet、resultBroadcast、canonical 清结果和原生 membership 已由[后继状态切片](#in-subquery-exec-state)接入显式 provider；生产广播/安装仍未完成。
+
+本包与仍未提交的 marker 组成同一固定完整 Git tree 做独立静态审查。按要求未编译、不运行测试、--list 或文档/模块检查器；git diff 检查及源码对照不等于编译/运行通过，后续获准验证仍走 prepare_dev.py / run_tests.py。生产 Result action→collection 数据交接、非 DPP 广播与完整 DPP/default controller 均保留；DAG/Attempt/OutputTracker 权威、Worker wire 和恢复语义未改变。
+
+
+<a id="in-subquery-exec-state"></a>
+### InSubqueryExec 状态与显式原生 provider（已翻译，默认/生产广播未安装、未验证）
+
+本轮保留前两包未提交代码，保护后同步核对 `origin/develop-spark` / `7d8d9aa0035af7040e9241e823866ec08e186537`，期间保护/同步并恢复。固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际重读 subquery.scala:117–181 全部 InSubqueryExec、DynamicPruning.scala planned marker、basicPhysicalOperators.scala ReusedSubqueryExec、SubquerySuite.scala 的复用/whole-plan 身份断言及原 DPP suite 的 canonical/reuse 主题；未运行 JVM suite。DuckDB 2.0.0 实际核读 DataChunk.GetValue、StructType 的列类型/名称接口及现有 native LocalRelationEvaluator.project/ExpressionExecutor、InSet 的精确 native IN 绑定闭包。
+
+**已翻译的完整状态边界。** [InSubqueryExec](../../include/lemo/execution/in_subquery_exec.hpp)保留 child、plan、ExprId、isDynamicPruning、resultBroadcast、result 与独立 lazy InSet；Predicate Boolean、nullable=child.nullable、默认 foldable=false、PLAN_EXPRESSION/IN_SUBQUERY_EXEC pattern 不改变。update_result 保留 collect→按 plan.output.length>1 选择行值/否则列0→赋值 result→仅非 DPP broadcast 的顺序。collect/select/broadcast 的实际错误直接传播；broadcast 失败时已赋 result 保留，不擅自回滚。values 只查看本地 result，不读取 broadcast。prepare_result 先拒绝两者都缺失，然后仅本地缺失时读取 broadcast.value。prepared_in_set 在此后初始化一次；后续 update_result 不刷新已有 lazy 对象，与源一致。
+
+with_new_plan/普通 child 复制保留结果、广播及原 ExprId，创建新实例时 lazy cache 重新初始化；canonicalized 规范 child/plan、ExprId=0 并清空 result、broadcast 和 lazy cache。所有图边经 Member/Trace，包括原生 provider 和 broadcast 角色，未存任意 native 图 capture。结果/广播使用引用身份参与普通结构比较，runtime 依赖不成为逻辑计划字段；不将 mutable 状态哈希当结果身份。原 JVM Array/Broadcast 改为前节已确认的受管完成结果与显式 broadcast 角色，没有新增第二份 ready/generation/Attempt 状态。
+
+**原生适配与必要差异。** [NativeInSubqueryRuntime](../../include/lemo/cli/native_in_subquery_runtime.hpp)处于 execution 与 native adapter 之上的组合层，复用受控 Connection 和现有 native LocalRelationEvaluator.project；单列分支读取列0，已单列时共享原 backing，多列分支保留原 rows，在建立 InSet 时由 DuckDB 原生 struct 投影生成匹配 child 类型的行值。只在有限 collect→result.toSet 边界读取 DuckDB Value，沿已有 LiteralValueSet/NativeInBinding 形成不可变 membership 描述；值比较、SQL IN/NULL 和类型绑定仍由固定 DuckDB 实现，不另写 C++ SQL 比较/hash 内核或通用 codec。该边界有结果大小相关的拷贝/规划成本，未测性能、不宣称大型结果可扩展性。
+
+多列类型/宽度与 child 不一致明确拒绝，不隐式 CAST。Spark 的 UnsafeRow/Scala SQL 求值器没有迁入；native NULL/复合值计算以项目固定 DuckDB 语义为准，Spark 仅为机制/状态 oracle。prepared_in_set 是显式 native 编译入口，调用方取得原 bound InSet 后用现有 CatalystExpressionCompiler 编译；未让 lemo_catalyst_duckdb 反向依赖 execution，也未将 InSubqueryExec 安装到默认 compiler/preparations。缺 collect/runtime/membership/broadcast provider 一律拒绝，不能以 fake empty/ready 代替。
+
+**广播边界。** SubqueryResultBroadcast 和 SubqueryBroadcastPublisher 是明确的受管依赖角色；local snapshot 不自动变成 Broadcast。NativeInSubqueryRuntime 没有默认 publisher，因此非 DPP update_result 会在已写本地 result 后拒绝缺失真实广播。只有测试提供受管 fixture publisher/value，验证源状态顺序与身份，不证明 Worker 发布、传输、恢复或释放已接通。实际生产广播、外部 Result action→native collection 及默认控制器仍保留后续。
+
+**验收条件和证据。** 原 spark_reuse_exchange_and_subquery 夹具补 not-ready 拒绝、nullable/pattern、原生标量 NULL/重复与完成空集、同对象 lazy cache、withNewPlan/child复制、canonical 清状态、broadcast 缺失后的 result 状态、显式 fixture 发布、broadcast-only 恢复及本地值优先、多列真实 native struct 投影、列0分支，以及独立 frame/GC 中 result/runtime/lazy cache 保活与最终根释放。新 cpp 编入原 lemo_spark_execution，无新增生产链接边。所有前包和本包组成同一完整 Git tree 独立静态审查；用户仍禁止编译/测试（含 --list、文档/模块检查器）。夹具存在不是通过；无本轮运行报告，后续获准验证仍走 prepare_dev.py / run_tests.py。
+
+**剩余范围。** 本包不是完整 DPP：SubqueryBroadcastExec 键收集、SubqueryExec 真实完成数据、生产 broadcaster、默认表达式编译/prepare、PlanAdaptiveDynamicPruningFilters 三分支及共享 controller 当前计划/copy/重规划安装仍未接。现有 DAG/Attempt/OutputTracker 和 Task 内 DuckDB 权威不变，未改 wire、恢复、调度或默认生产路径。

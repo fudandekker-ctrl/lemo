@@ -567,7 +567,9 @@ RDD 保存左右实际父对象和两个真正的 `OneToOneDependency<DataChunk>
 
 **CBO 与显式 SHJ 策略的组合见证：** [原网络测试](../../tests/cli/native_gather_rdd_execution_test.cpp)新增真实三 fixed Scan 的已知 footer 行数→[默认 CBO 配置/DP 批次](catalyst-rules.md#cost-based-join-reorder)→Planner/RDD/EP/双 Worker 对照，保留原两表场景。测试只在原 `ExperimentalMethods.extra_optimizations` 的 User Provided Optimizers 批次为已完成 DP 的 Join 附加现有 SHUFFLE_HASH hint；对应固定 Spark `SparkOptimizer.scala:98` 的公开扩展位置，不前置 hint 令 DP 跳过，也不替换默认规则或手造优化后物理计划。不同键链 `A.key=B.key`、`B.value=C.key` 使上层 Hash 为真实分布要求；若上层直接满足下层 Join 的已有分布，当前 backend 仍要求两端实际 Shuffle RDD，不为本见证额外插 Exchange 或放宽父类型。默认 CBO 仍 off；仅设 preferSortMergeJoin=false 不能把 fixed Scan 的未知 size 证明成可建本地 Hash 表，固定 `joins.scala:314–336,530–543` 另要求 local-size 与 muchSmaller，测试不以 stored bytes 伪造该资格。新增 off/on/unknown 三制品及 on 制品重放独立计为四执行，代码按真实三来源 3+2+1 map 与两个 4-reducer Join 检查每执行 14 selected Tasks、完整读取域及 schema/NULL/重复袋；上述四执行/56 selected已由CBO网络组合记录通过，原两表场景保持；隔离独立静态审查无可操作问题。不声明默认 Join 策略、任意三表 Join、星型/列统计或恢复已闭合。
 
-普通 RightOuter SHJ 的源码增量限定 BuildLeft，复用同一双 Hash 父、真实双 OneToOne 依赖和 reducer zip 域；左输出 nullable 扩展、右输出及 partitioning 保持。BuildRight 与 FullOuter 继续拒绝，无新 Stage/协议/输出权威。资格、上游证据和未执行验证见 [RightOuter SHJ](spark-plan.md#rightouter-shuffledhashjoinbuildleft)。
+普通 RightOuter SHJ 的源码增量限定 BuildLeft，复用同一双 Hash 父、真实双 OneToOne 依赖和 reducer zip 域；左输出 nullable 扩展、右输出及 partitioning 保持。RightOuter BuildRight 继续拒绝，无新 Stage/协议/输出权威。资格、上游证据和未执行验证见 [RightOuter SHJ](spark-plan.md#rightouter-shuffledhashjoinbuildleft)。
+
+普通 FullOuter SHJ 源码增量支持 BuildRight / BuildLeft，复用双 Hash 父/双依赖与 reducer zip 域；两侧输出 nullable，输出分区为原 reducer 数量的 UnknownPartitioning、排序为空。FullOuter Broadcast/SMJ 继续拒绝，无新 Stage/协议/状态权威。上游依据及未运行断言见 [FullOuter SHJ](spark-plan.md#fullouter-shuffledhashjoinbuildright)。
 
 **已选区域的纯编译：** `NativeRDDRegionSelection`只接受实际共享 RDD 根，以其 `region()`为物理根；每个 cutoff 携带实际子树指针和真实 owner。编译器沿已知 Source/Narrow/Join RDD 与 detached 物理子树对应，核对完整输出与查询 Context/服务，在 Shuffle 处停止，拒绝跨 wide 切入源、外来同 schema owner、无关物理克隆或未使用边界。Source 的固定 schema/列映射、Shuffle 的 sealed producer schema 不可替换；实际 Join cutoff 可使用调用方选定的完整 storage 输出 Schema，但必须保宽度、类型、可空性资格和合法唯一 storage 名字。它只提供计算描述，不解析最新快照、不重新 split、不打开文件或创建 Task。
 

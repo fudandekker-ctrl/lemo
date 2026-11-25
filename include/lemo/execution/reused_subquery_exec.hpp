@@ -33,6 +33,7 @@ public:
     ReusedSubqueryExec(PlanningOwnerAccess &, GCArgs &&) noexcept;
     void Trace(cppgc::Visitor *visitor) const override { Base::Trace(visitor); fields_.Trace(visitor); }
     const std::string &name() const override;
+    CollectedSubqueryResult::Ptr execute_collect() const override;
     Ptr child() const override { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
     catalyst::AttributeSet produced_attributes() const override { return output_set(); }
     std::string node_name() const override { return "ReusedSubquery"; }

@@ -293,6 +293,9 @@ struct JoinCase {
     bool merge=false;
     bool no_hint=false;
     bool right_outer=false;
+    bool full_outer=false;
+    bool all_fail=false;
+    bool filter_left=false;
     unsigned nested=0; // 1: <, 2: >, 3: <=, 4: OR, 5: interval, 6: all ON candidates fail
 };
 Built compile_join(const TableDefinition &left, const TableDefinition &right, bool projected,
@@ -328,13 +331,13 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     // relation nullable, while the actual fixed-source schema stays NOT NULL.
     const auto left_column=[&](const std::string &name) -> Expression {
         const auto column=test::query_column(query,1,name);
-        if(!options_join.right_outer)return column;
+        if(!options_join.right_outer && !options_join.full_outer)return column;
         auto value=*column;value.nullable=true;
         return std::make_shared<const BoundExpression>(std::move(value));
     };
     const auto right_column=[&](const std::string &name) -> Expression {
         const auto column=test::query_column(query,2,name);
-        if(!options_join.outer)return column;
+        if(!options_join.outer && !options_join.full_outer)return column;
         auto value=*column;value.nullable=true;
         return std::make_shared<const BoundExpression>(std::move(value));
     };
@@ -350,7 +353,9 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         left_column("value"),right_column("value"))});
     if(options_join.residual)condition=boolean_expression(ExpressionKind::And,{condition,comparison_expression("<",
         left_column(options_join.composite?"key":"value"),right_column("value"))});
-    block.joins.push_back({0,1,2,options_join.right_outer?NativeJoinKind::Right:options_join.outer?NativeJoinKind::Left:NativeJoinKind::Inner,condition});
+    if(options_join.all_fail)condition=boolean_expression(ExpressionKind::And,{condition,
+        comparison_expression("<",left_column("value"),right_column("key"))});
+    block.joins.push_back({0,1,2,options_join.full_outer?NativeJoinKind::Full:options_join.right_outer?NativeJoinKind::Right:options_join.outer?NativeJoinKind::Left:NativeJoinKind::Inner,condition});
     block.join_root=3;
     if(options_join.existence)test::query_outputs(query,{{"left_value",left_column("value")},
         {"left_key",left_column("key")}});
@@ -384,7 +389,7 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     }
     if(options_join.filter_unmatched) {
         const auto output=logical->output();
-        logical=make<c::Filter>(make<c::IsNull>(output[options_join.right_outer?(projected?0:1):options_join.existence?(projected?0:1):(projected?1:2)]),logical);
+        logical=make<c::Filter>(make<c::IsNull>(output[(options_join.right_outer || options_join.filter_left)?(projected?0:1):options_join.existence?(projected?0:1):(projected?1:2)]),logical);
     }
     auto qe=session->execute_plan(logical);
     const auto view=qe->to_rdd();
@@ -430,6 +435,23 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
             }
         });
         check(selected_joins==1,"existence Join did not select one SHJ");
+    }
+    if(options_join.full_outer) {
+        size_t count=0;
+        qe->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
+            if(const auto join=cast<e::joins::ShuffledHashJoinExec>(node)) {
+                ++count;check(bool(cast<c::FullOuter>(join->join_type())) && join->build_side()==(options_join.build_left?c::BuildLeft:c::BuildRight),
+                    "FullOuter lost selected type/build side");
+                const auto partitioning=cast<c::UnknownPartitioning>(join->output_partitioning());
+                check(partitioning && partitioning->num_partitions()==4 && join->output_ordering().empty(),
+                    "FullOuter acquired false one-sided distribution/ordering");
+                auto inputs=join->left()->output();const auto rhs=join->right()->output();inputs.insert(inputs.end(),rhs.begin(),rhs.end());
+                const auto output=join->output();check(output.size()==inputs.size(),"FullOuter changed output width");
+                for(size_t i=0;i<output.size();++i)check(output[i]->fast_equals(*inputs[i]->with_nullability(true)),
+                    "FullOuter changed output identity/NULL extension");
+            }
+        });
+        check(count==1,"FullOuter did not select one SHJ");
     }
     if(options_join.right_outer && !options_join.broadcast) {
         size_t count=0;
@@ -551,6 +573,11 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
     check(native && native->get_num_partitions()==(options_join.broadcast?int32_t(std::max(size_t(1),(options_join.right_outer?right:left).files.size())):4) && splits->value==2,"Join changed true source/reducer domains");
     rejects([&]{native->scan_boundary();});rejects([&]{native->source_rdd();});
     auto compiled=lower_native_rdd_execution(view,{p::PlanId(90),0},p::SessionId(91));
+    if(options_join.full_outer) {
+        const auto &fields=compiled.public_schema.fields;
+        check(fields.size()==(projected?3U:4U),"FullOuter public output width differs");
+        for(const auto &field:fields)check(field.nullable,"FullOuter lost public NULL extension");
+    }
     if(options_join.right_outer) {
         const auto &fields=compiled.public_schema.fields;
         check(projected?(fields.size()==3 && fields[0].nullable && fields[2].nullable):
@@ -930,7 +957,7 @@ void check_broadcast_job_lifecycle(const NativeRDDExecution &execution,const fs:
         } catch (...) {outputs->retire();owner.close(std::current_exception());throw;}
     }
 }
-void run_left_join(const Directory &directory,unsigned existence=0,bool broadcast=false,bool broadcast_outer=false,bool merge=false,bool nested=false,bool right_outer=false) {
+void run_left_join(const Directory &directory,unsigned existence=0,bool broadcast=false,bool broadcast_outer=false,bool merge=false,bool nested=false,bool right_outer=false,bool full_outer=false) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"left-a.parquet",b=directory.path/"left-b.parquet";
     const auto cfile=directory.path/"right-a.parquet",dfile=directory.path/"right-b.parquet";
@@ -968,6 +995,16 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
         if((broadcast || merge) && !broadcast_outer && !right_outer && existence!=2)scenarios[4].join.residual=false;
 
     }
+    if(full_outer) {
+        scenarios.erase(scenarios.begin()+3);scenarios.erase(scenarios.begin()+1);
+        for(auto &scenario:scenarios) {scenario.join.outer=false;scenario.join.full_outer=true;}
+        auto nonnull_left_case=scenarios.back();nonnull_left_case.nonnull_right=false;nonnull_left_case.nonnull_left=true;
+        scenarios.push_back(nonnull_left_case);
+        auto filter_left_case=scenarios[4];filter_left_case.join.filter_left=true;scenarios.push_back(filter_left_case);
+        JoinCase failed;failed.full_outer=true;failed.all_fail=true;scenarios.push_back({failed,false});
+        const auto build_right_cases=scenarios;
+        for(auto scenario:build_right_cases) {scenario.join.build_left=true;scenarios.push_back(std::move(scenario));}
+    }
     if(right_outer) {
         if(!broadcast) {
             scenarios.erase(scenarios.begin()+3);
@@ -999,13 +1036,14 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
             scenario.join.nested==5?"(l.key>=r.key AND l.key<=r.value)":scenario.join.nested?"l.key<r.key":"l.key=r.key";
         if(scenario.join.composite)condition+=scenario.join.nested?" AND l.value<r.value":" AND l.value=r.value";
         if(scenario.join.residual)condition+=scenario.join.composite?" AND l.key<r.value":" AND l.value<r.value";
+        if(scenario.join.all_fail)condition+=" AND l.value<r.key";
         const auto left_sql=scenario.nonnull_left?"read_parquet("+sql_string(nonnull_file.string())+")":scenario.empty_left?"(SELECT * FROM "+l+" WHERE false)":l;
         const auto right_sql=scenario.nonnull_right?"read_parquet("+sql_string(nonnull_file.string())+")":scenario.empty_right?"(SELECT * FROM "+r+" WHERE false)":r;
         const auto expected=std::string("SELECT ")+(existence?(scenario.projected?"l.value,l.key":"l.key,l.value"):
             (scenario.projected?"l.value,r.value,l.key":"l.key,l.value,r.key,r.value"))+
-            " FROM "+left_sql+" l "+(right_outer?"RIGHT JOIN ":existence==1?"SEMI JOIN ":existence==2?"ANTI JOIN ":(broadcast || merge) && !broadcast_outer?"JOIN ":"LEFT JOIN ")+right_sql+" r ON "+condition+
-            (scenario.join.filter_unmatched?((right_outer || existence)?" WHERE l.value IS NULL":" WHERE r.value IS NULL"):"");
-        for(unsigned replay=0;replay<(index==0?2U:1U);++replay) {
+            " FROM "+left_sql+" l "+(full_outer?"FULL OUTER JOIN ":right_outer?"RIGHT JOIN ":existence==1?"SEMI JOIN ":existence==2?"ANTI JOIN ":(broadcast || merge) && !broadcast_outer?"JOIN ":"LEFT JOIN ")+right_sql+" r ON "+condition+
+            (scenario.join.filter_unmatched?((right_outer || scenario.join.filter_left || existence)?" WHERE l.value IS NULL":" WHERE r.value IS NULL"):"");
+        for(unsigned replay=0;replay<((index==0 || (full_outer && index==scenarios.size()/2))?2U:1U);++replay) {
             test::RegisteredCoordinator coordinator(directory.path/("left-join-"+std::to_string(index)+"-"+std::to_string(replay)),
                 {first.endpoint(),second.endpoint()});
             const auto output=coordinator.execute(plan.execution.query);
@@ -1016,7 +1054,7 @@ void run_left_join(const Directory &directory,unsigned existence=0,bool broadcas
             unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
             check(selected==((scenario.empty_left || scenario.nonnull_left)?1U:3U)+((scenario.empty_right || scenario.nonnull_right)?1U:2U)+(broadcast?0U:4U),
                 "LeftOuter changed actual map/reducer coverage");
-            std::cout<<(right_outer?"RightOuter":merge?"SortMergeInner":broadcast && existence==1?"BroadcastLeftSemi":broadcast && existence==2?"BroadcastLeftAnti":broadcast_outer?"BroadcastLeftOuter":broadcast?"BroadcastInner":existence==1?"LeftSemi":existence==2?"LeftAnti":"LeftOuter")<<" case="<<index<<" replay="<<replay<<" selected="<<selected<<'\n';
+            std::cout<<(full_outer?"FullOuter":right_outer?"RightOuter":merge?"SortMergeInner":broadcast && existence==1?"BroadcastLeftSemi":broadcast && existence==2?"BroadcastLeftAnti":broadcast_outer?"BroadcastLeftOuter":broadcast?"BroadcastInner":existence==1?"LeftSemi":existence==2?"LeftAnti":"LeftOuter")<<" case="<<index<<" build="<<(scenario.join.build_left?"left":"right")<<" replay="<<replay<<" selected="<<selected<<'\n';
         }
     }
 }
@@ -1173,12 +1211,13 @@ int main(int argc,char **argv) {
         const bool semi_join=argc==2 && std::string(argv[1])=="--semi-join";
         const bool anti_join=argc==2 && std::string(argv[1])=="--anti-join";
         const bool broadcast_right_join=argc==2 && std::string(argv[1])=="--broadcast-right-join";
+        const bool full_join=argc==2 && std::string(argv[1])=="--full-join";
         const bool right_join=argc==2 && std::string(argv[1])=="--right-join";
         const bool left_join=argc==2 && std::string(argv[1])=="--left-join";
         const bool global_sort=argc==2 && std::string(argv[1])=="--sort";
         const bool local_sort=argc==2 && std::string(argv[1])=="--local-sort";
-        if(argc!=1 && !nested_right_join && !broadcast_right_join && !right_join && !merge_semi_join && !merge_anti_join && !merge_left_join && !nested_semi_join && !nested_anti_join && !nested_left_join && !nested_join && !merge_join && !hash && !join && !left_join && !broadcast_join && !broadcast_left_join && !broadcast_semi_join && !broadcast_anti_join && !semi_join && !anti_join && !global_sort && !local_sort)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash|--nested-right-join|--broadcast-right-join|--right-join|--join|--nested-join|--nested-left-join|--nested-semi-join|--nested-anti-join|--merge-join|--merge-left-join|--merge-semi-join|--merge-anti-join|--left-join|--broadcast-join|--broadcast-left-join|--broadcast-semi-join|--broadcast-anti-join|--semi-join|--anti-join|--sort|--local-sort]");
-        Directory directory;if(nested_right_join)run_left_join(directory,0,true,false,false,true,true);else if(broadcast_right_join)run_left_join(directory,0,true,false,false,false,true);else if(right_join)run_left_join(directory,0,false,false,false,false,true);else if(merge_semi_join || merge_anti_join)run_left_join(directory,merge_semi_join?1:2,false,false,true);else if(nested_semi_join || nested_anti_join)run_left_join(directory,nested_semi_join?1:2,true,false,false,true);else if(nested_left_join)run_left_join(directory,0,true,true,false,true);else if(nested_join)run_left_join(directory,0,true,false,false,true);else if(merge_left_join)run_left_join(directory,0,false,true,true);else if(merge_join)run_left_join(directory,0,false,false,true);else if(broadcast_semi_join || broadcast_anti_join)run_left_join(directory,broadcast_semi_join?1:2,true);else if(broadcast_left_join)run_left_join(directory,0,true,true);else if(broadcast_join)run_left_join(directory,0,true);else if(semi_join || anti_join)run_left_join(directory,semi_join?1:2);else if(left_join)run_left_join(directory);else if(join)run_join(directory);else if(global_sort || local_sort)run_sort(directory,global_sort);else run(directory,hash);directory.success=true;
-        std::cout<<"Native QueryExecution "<<(nested_right_join?"BroadcastNestedLoopRightOuterJoin":broadcast_right_join?"BroadcastRightOuterJoin":right_join?"RightOuterJoin":merge_semi_join?"SortMergeLeftSemiJoin":merge_anti_join?"SortMergeLeftAntiJoin":merge_left_join?"SortMergeLeftOuterJoin":nested_semi_join?"BroadcastNestedLoopLeftSemiJoin":nested_anti_join?"BroadcastNestedLoopLeftAntiJoin":nested_left_join?"BroadcastNestedLoopLeftOuterJoin":nested_join?"BroadcastNestedLoopInnerJoin":merge_join?"SortMergeInnerJoin":broadcast_semi_join?"BroadcastLeftSemiJoin":broadcast_anti_join?"BroadcastLeftAntiJoin":broadcast_left_join?"BroadcastLeftOuterJoin":broadcast_join?"BroadcastInnerJoin":semi_join?"LeftSemiJoin":anti_join?"LeftAntiJoin":left_join?"LeftOuterJoin":join?"ShuffledJoin":global_sort?"SingleSort":local_sort?"LocalSort":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
+        if(argc!=1 && !full_join && !nested_right_join && !broadcast_right_join && !right_join && !merge_semi_join && !merge_anti_join && !merge_left_join && !nested_semi_join && !nested_anti_join && !nested_left_join && !nested_join && !merge_join && !hash && !join && !left_join && !broadcast_join && !broadcast_left_join && !broadcast_semi_join && !broadcast_anti_join && !semi_join && !anti_join && !global_sort && !local_sort)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash|--full-join|--nested-right-join|--broadcast-right-join|--right-join|--join|--nested-join|--nested-left-join|--nested-semi-join|--nested-anti-join|--merge-join|--merge-left-join|--merge-semi-join|--merge-anti-join|--left-join|--broadcast-join|--broadcast-left-join|--broadcast-semi-join|--broadcast-anti-join|--semi-join|--anti-join|--sort|--local-sort]");
+        Directory directory;if(full_join)run_left_join(directory,0,false,false,false,false,false,true);else if(nested_right_join)run_left_join(directory,0,true,false,false,true,true);else if(broadcast_right_join)run_left_join(directory,0,true,false,false,false,true);else if(right_join)run_left_join(directory,0,false,false,false,false,true);else if(merge_semi_join || merge_anti_join)run_left_join(directory,merge_semi_join?1:2,false,false,true);else if(nested_semi_join || nested_anti_join)run_left_join(directory,nested_semi_join?1:2,true,false,false,true);else if(nested_left_join)run_left_join(directory,0,true,true,false,true);else if(nested_join)run_left_join(directory,0,true,false,false,true);else if(merge_left_join)run_left_join(directory,0,false,true,true);else if(merge_join)run_left_join(directory,0,false,false,true);else if(broadcast_semi_join || broadcast_anti_join)run_left_join(directory,broadcast_semi_join?1:2,true);else if(broadcast_left_join)run_left_join(directory,0,true,true);else if(broadcast_join)run_left_join(directory,0,true);else if(semi_join || anti_join)run_left_join(directory,semi_join?1:2);else if(left_join)run_left_join(directory);else if(join)run_join(directory);else if(global_sort || local_sort)run_sort(directory,global_sort);else run(directory,hash);directory.success=true;
+        std::cout<<"Native QueryExecution "<<(full_join?"FullOuterJoin":nested_right_join?"BroadcastNestedLoopRightOuterJoin":broadcast_right_join?"BroadcastRightOuterJoin":right_join?"RightOuterJoin":merge_semi_join?"SortMergeLeftSemiJoin":merge_anti_join?"SortMergeLeftAntiJoin":merge_left_join?"SortMergeLeftOuterJoin":nested_semi_join?"BroadcastNestedLoopLeftSemiJoin":nested_anti_join?"BroadcastNestedLoopLeftAntiJoin":nested_left_join?"BroadcastNestedLoopLeftOuterJoin":nested_join?"BroadcastNestedLoopInnerJoin":merge_join?"SortMergeInnerJoin":broadcast_semi_join?"BroadcastLeftSemiJoin":broadcast_anti_join?"BroadcastLeftAntiJoin":broadcast_left_join?"BroadcastLeftOuterJoin":broadcast_join?"BroadcastInnerJoin":semi_join?"LeftSemiJoin":anti_join?"LeftAntiJoin":left_join?"LeftOuterJoin":join?"ShuffledJoin":global_sort?"SingleSort":local_sort?"LocalSort":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

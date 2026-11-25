@@ -24,6 +24,9 @@ ReusedSubqueryExec::Prepared ReusedSubqueryExec::prepare(PlanningOwnerAccess &ac
 }
 ReusedSubqueryExec::ReusedSubqueryExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : Base(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+CollectedSubqueryResult::Ptr ReusedSubqueryExec::execute_collect() const {
+    return static_cast<const BaseSubqueryExec &>(*child()).execute_collect();
+}
 const std::string &ReusedSubqueryExec::name() const {
     return static_cast<const BaseSubqueryExec &>(*child()).name();
 }
