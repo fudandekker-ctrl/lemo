@@ -324,6 +324,15 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 // no parent computation is materialized to merge its outputs.
                 physical=physical->children()[0];boundary=coalesced->parent();continue;
             }
+            if (const auto collect=e::CurrentAccess::get().cast<const NativeCollectLimitPlanningRDD>(boundary);
+                    collect && find_native_partition_input(*collect)) {
+                require(boundary==current && region.steps.empty(), "source Collect must be its actual phase root");
+                const auto actual=e::CurrentAccess::get().cast<const e::CollectLimitExec>(physical);
+                require(bool(actual), "source Collect lost its actual physical phase");
+                collect->phase_binding()->validate(*actual,*collect->parent());
+                one_to_one(collect,collect->parent());
+                region.steps.push_back(physical);physical=physical->children()[0];boundary=collect->parent();continue;
+            }
             if (const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary)) {
                 one_to_one(narrow,narrow->parent());
                 require(physical->children().size()==1 &&
@@ -333,12 +342,16 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                     same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
                 // Only certified ordered P/F needs a one-step property cut.
                 // Ordinary local chains keep their original compilation path.
+                if(e::CurrentAccess::get().cast<const e::LocalLimitExec>(physical) && find_native_partition_input(*current)) {
+                    narrow->limit_binding()->validate(*e::CurrentAccess::get().cast<const e::LocalLimitExec>(physical),*narrow->parent());
+                    region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
+                }
                 if(e::CurrentAccess::get().cast<const e::SortExec>(physical) ||
                     e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical))break;
                 // A qualified Window consumer retains its actual PP ordering,
                 // but WindowNode only publishes distribution. Compile the complete P/F
                 // chain over its real Window cut without inventing EP input order.
-                if(boundary==current && !native_window_input(*current) &&
+                if(boundary==current && !find_native_partition_input(*current) && !native_window_input(*current) &&
                     native_ordered_local_input_mapping(*narrow)) {region.steps.push_back(physical);break;}
                 region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
             }
@@ -372,7 +385,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 "native empty branch must retain its actual independent core");
         } else if (const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(boundary)) {
             const auto node=range->range();
-            require(current==root && find_native_partition_input(*current)==range && region.parents.empty() &&
+            require(find_native_partition_input(*current)==range && region.parents.empty() &&
                 (node ? &*node : nullptr)==(physical ? &*physical : nullptr) && range->dependencies()->empty() && range->task_inputs().empty(),
                 "native Range EP supports only its actual independent root leaf");
             require(node && !node->range()->is_streaming() && node->output().size()==1 &&
@@ -402,7 +415,6 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             require(parts->size()==size_t(count?std::min<uint64_t>(count,uint64_t(parallelism)):0) && local->get_num_partitions()==int32_t(parts->size()),
                 "native LocalTableScan EP partition count differs");
             if (count) {
-                require(current==root,"LocalTableScan must retain its actual root evaluation domain");
                 for(size_t i=0;i<parts->size();++i) {
                     const auto part=std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->at(i));
                     const auto begin=(uint64_t(i)*count)/parts->size(), end=(uint64_t(i+1)*count)/parts->size();
@@ -1102,7 +1114,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         const auto window_reader=window_body?window_hash_reader(window):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
         const bool window_after_cutoff=window && !window_body;
         const auto local_owner=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
-        const auto local_mapping=local_owner && !window_after_cutoff?native_ordered_local_input_mapping(*local_owner):
+        const auto local_mapping=local_owner && !find_native_partition_input(*region.root) && !window_after_cutoff?native_ordered_local_input_mapping(*local_owner):
             std::optional<std::vector<std::optional<uint32_t>>>{};
         const bool local_body=region.root==region.boundary && bool(local_mapping);
         const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary);
@@ -1213,7 +1225,10 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     "native local expression provenance differs from its actual child output");
                 if(const auto project=e::CurrentAccess::get().cast<const e::ProjectExec>(step))
                     value_references=projected_references(project->project_list(),current,value_references);
-                else require(bool(e::CurrentAccess::get().cast<const e::FilterExec>(step)),"native local provenance contains another operator family");
+                else require(bool(e::CurrentAccess::get().cast<const e::FilterExec>(step)) ||
+                    bool(e::CurrentAccess::get().cast<const e::LocalLimitExec>(step)) ||
+                    bool(e::CurrentAccess::get().cast<const e::CollectLimitExec>(step)),
+                    "native local provenance contains another operator family");
                 current=step->output();
             }
             require(same_attributes(current,layout->business_attributes()),"native local expression provenance differs from actual output");

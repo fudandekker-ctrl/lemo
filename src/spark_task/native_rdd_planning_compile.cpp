@@ -23,6 +23,7 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/fixed_input.hpp"
 #include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/task.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/task_backend/native_iterator.hpp"
@@ -469,6 +470,30 @@ NativeRDDCompiledRegion compile_take_ordered_shuffle(const NativeShuffledPlannin
 NativeRDDCompiledRegion compile_collect_phase(const NativeCollectLimitPlanningRDD &rdd,const NativeRDDRegionSelection &selection,
         const std::optional<Schema> &storage_schema) {
     const auto node=e::CurrentAccess::get().cast<const e::CollectLimitExec>(rdd.region());
+    if(const auto input=find_native_partition_input(*rdd.parent())) {
+        require(node && selection.inputs.empty(), "source Collect cannot acquire an external cutoff");
+        rdd.phase_binding()->validate(*node,*rdd.parent());
+        auto parent=compile_native_rdd_region(*rdd.parent(),storage_schema);
+        require(parent.ports.empty() && parent.computation->fragment().sources.empty(), "source Collect parent acquired external inputs");
+        auto session=rdd.planning_services()->open_compile_session();
+        require(bool(session), "source Collect compile session unavailable");
+        auto &connection=session->connection();
+        auto plan=restore_native_task_plan(connection,parent.computation->fragment());
+        plan.root=compile_native_collect_limit(*rdd.phase_binding(),std::move(plan.root));
+        plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
+        auto layout=native_rdd_output_layout(rdd.self(),storage_schema);
+        auto binder=d::Binder::CreateBinder(*connection.context);
+        const auto proof=retain_native_row_domains(plan.root,*binder);
+        layout->validate_native(rdd,*plan.root,proof);
+        // Collect preserves the already authenticated complete positional layout.
+        require(layout->storage_schema()==parent.output_layout->storage_schema(), "source Collect changed its parent storage layout");
+        auto fragment=input->get_num_partitions()>1?
+            (e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(input)?
+                serialize_native_range_input_fragment(connection,plan,*parent.computation->fragment().range_input,false,true):
+                serialize_native_collection_fragment(connection,plan,uint32_t(input->get_num_partitions()),false,true)):
+            serialize_native_fragment(connection,plan);
+        return {finalize_native_task_fragment(fragment,{},layout->storage_schema()),0,{},std::move(layout)};
+    }
     require(node && selection.inputs.size()==1 && selection.inputs[0].owner==rdd.parent() &&
         selection.inputs[0].boundary==rdd.region()->children()[0],"native Collect requires its exact actual phase input owner");
     const auto &input=selection.inputs[0];
@@ -595,7 +620,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(partition_input);
     auto leaf=selection.root->region();
     if(partition_input) {
-        while(leaf->children().size()==1 && (e::CurrentAccess::get().cast<const e::ProjectExec>(leaf) || e::CurrentAccess::get().cast<const e::FilterExec>(leaf)))leaf=leaf->children()[0];
+        while(leaf->children().size()==1 && (e::CurrentAccess::get().cast<const e::ProjectExec>(leaf) || e::CurrentAccess::get().cast<const e::FilterExec>(leaf) || e::CurrentAccess::get().cast<const e::LocalLimitExec>(leaf)))leaf=leaf->children()[0];
         require(leaf->fast_equals(*partition_input->region()),"partition input lost its actual physical leaf");
     }
     const bool input_pipeline=partition_input && partition_input!=selection.root;
@@ -926,7 +951,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     const bool root_local_limit=bool(e::CurrentAccess::get().cast<const e::LocalLimitExec>(rdd.region()));
     require(!global_limits || (!root_local_limit && (!local_sort || global_sort || root_global_limit)),
         "selected local Sort/Limit requires its actual GlobalLimit computed cutoff");
-    require(global_limits || local_limits<=1,"selected local Limit requires an actual preceding Limit cutoff");
+    require(partition_input || global_limits || local_limits<=1,"selected local Limit requires an actual preceding Limit cutoff");
     require(!local_limits || global_limits || (!any_join && !global_sort),
         "selected local Limit requires its actual preceding computed cutoff");
     const bool local_pipeline=!window && !global_limits && !global_sort && !any_join && (local_sort || local_limits || ordered_local);
@@ -938,11 +963,11 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
         window_hash && window_hash->input_ordinals().size()>1 ? serialize_native_composite_window_fragment(connection,plan) :
-        local_pipeline ? serialize_native_local_pipeline_fragment(connection,plan) :
+        local_pipeline && !partition_input ? serialize_native_local_pipeline_fragment(connection,plan) :
         composite_join ? serialize_native_composite_join_fragment(connection,plan) :
         range && range->get_num_partitions()>1 ? serialize_native_range_input_fragment(connection,plan,
-            {range->range()->start(),range->range()->end(),range->range()->step(),uint32_t(range->get_num_partitions())},input_pipeline) :
-        local && local->get_num_partitions()>1 ? serialize_native_collection_fragment(connection,plan,uint32_t(local->get_num_partitions()),input_pipeline) :
+            {range->range()->start(),range->range()->end(),range->range()->step(),uint32_t(range->get_num_partitions())},input_pipeline,local_limits>0) :
+        local && local->get_num_partitions()>1 ? serialize_native_collection_fragment(connection,plan,uint32_t(local->get_num_partitions()),input_pipeline,local_limits>0) :
         serialize_native_fragment(connection,plan);
     if(lineage==NativeRegionLineage::FinalAggregate)attach_native_aggregate_lineage(fragment,plan);
     if(window) {
@@ -1284,8 +1309,8 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
     }
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
     if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
-        require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) && !sort_binding && !limit_binding,
-            "partition input supports actual Project/Filter consumers only");
+        require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node) || access.cast<const e::LocalLimitExec>(node)) && !sort_binding,
+            "partition input supports actual Project/Filter/LocalLimit consumers only");
     if (parent && find_native_one_row_input(*parent))
         require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)),
             "OneRowRelation supports actual Project/Filter consumers only");

@@ -869,3 +869,10 @@ format69 专用于独立非空多分片 Range 叶子；shared range_input 保存
 format70 是多片 LocalTable 的 Project/Filter pipeline，format71 是多片 Range 的 Project/Filter pipeline。沿用 format68 的 collection_partitions 与 format69 的 range_input 定义及 TaskSpec optional 索引字段，不新增 Protobuf 消息字段。Task87 文本复用现有 collection_partition / range_partition 字段名及索引，不增加区分字段，且不能同时携带两类索引。范围、缺失、越界、能力混合、缓存及 Stage 完整覆盖仍由原合同验证。
 
 Worker 在执行 P/F 前选定本片原生输入；恢复证明只接受单输入 Project/Filter 外层及原来的集合/Range 内层，不接受全局算子或混合状态能力。旧 format68/69 不放宽。最低能力87经缓存、Remote、快照和结果端口传播，Worker86在派发前拒绝；Region 内嵌、表写和 sparse/mapped-read 组合继续拒绝。源码依据、原生适配差异及未运行验证状态归[分片 evaluator owner](../rdd-core.md#native-partition-input-pipeline)。
+
+<a id="partition-input-limit-evaluator"></a>
+### 分片输入的局部 LIMIT evaluator
+
+format72 为多片 LocalTable 的 P/F/LocalLimit 或 Collect Candidate，format73 为对应 Range 输入。两者最低要求 Task88；旧 format68/69 纯叶子与 format70/71 P/F 证明不放宽。延用 collection_partitions/range_input 和 TaskSpec 的 collection_partition/range_partition，不新增 Protobuf 字段。Task88 文本沿用 Task87 分片字段位置和编码，须与计算最低版本精确匹配；缓存、Remote、结果端口包装及重试保留相同实际分片索引。
+
+原生恢复重新证明 unary P/F/LogicalLimit 链落在原受证叶子：Limit 必须是非负常量、最多 INT64_MAX，offset 为未设置或常量零。先按 Task 的真实索引绑定源分片，再由 DuckDB 执行 Limit，不允许每片应用全局 offset。Single Collect Final 和其 Gather 沿现有格式；新格式仍是独立计算，不可混入通用 region、Join、聚合或新增 Sort。超过容量、缺少/重复/越界索引和旧 Worker 均沿现有入口拒绝。执行语义、上游依据及未运行验证范围见 [RDD LIMIT 合同](../rdd-core.md#native-partition-input-limit)。

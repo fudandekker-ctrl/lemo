@@ -606,14 +606,14 @@ int main() {
                 malformed=range;malformed.generators=false;rejects([&]{validate_native_task_fragment(malformed);});
                 rejects([&]{make_native_region_base({{{1,range,{}}},{{0,1}}},{});});
             }
-            for(bool is_range:{false,true}) {
+            for(bool with_limit:{false,true}) for(bool is_range:{false,true}) {
                 auto pipeline=identity;pipeline.sources.clear();pipeline.partitioning={NativePartitionScope::RowLocal,{}};
-                pipeline.format_version=is_range?71:70;pipeline.generators=is_range;
+                pipeline.format_version=with_limit?(is_range?73:72):(is_range?71:70);pipeline.generators=is_range;
                 if(is_range)pipeline.range_input=NativeRangeInputContract{0,10,1,3};else pipeline.collection_partitions=3;
                 check_fragment_size(pipeline);
                 auto selected=task;selected.native_fragment=pipeline;
                 if(is_range)selected.range_partition=0;else selected.collection_partition=0;
-                require(required_task_protocol(selected)==87 && !task_protocol_compatible(selected,86),
+                require(required_task_protocol(selected)==(with_limit?88u:87u) && !task_protocol_compatible(selected,with_limit?87:86),
                     "input evaluator admitted a Worker that only supports pure leaves");
                 result_port_roundtrip(selected);
                 for(bool cached:{false,true}) {

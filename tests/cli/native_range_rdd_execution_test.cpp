@@ -1,4 +1,6 @@
 #include <cstdlib>
+#include <set>
+#include <algorithm>
 #include <unistd.h>
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
@@ -8,6 +10,7 @@
 #include "lemo/duckdb/local_relation_data.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/limit.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include <limits>
 #include "lemo/cli/query_planning.hpp"
@@ -161,6 +164,9 @@ struct Input {
     bool streaming=false;
     int32_t fallback=1;
     int pipeline=0; // 1: project aliases; 2: filter false; 3: IsNotNull then aliases.
+    int limit_mode=0; // 1: LocalLimit; 2: CollectLimit.
+    int limit=2;
+    int offset=0;
 };
 struct Built {
     NativeRDDExecution execution;
@@ -170,6 +176,7 @@ struct Built {
     std::weak_ptr<NativeRangeRDD> rdd;
     std::string oracle;
     bool planning_heap_closed = false;
+    std::optional<size_t> unordered_count;
 };
 Built compile(Input input) {
     std::optional<Built> built;
@@ -219,6 +226,49 @@ Built compile(Input input) {
     for(size_t i=0;i<parts->size();++i)check(parts->at(i)->index()==int32_t(i) &&
         bool(std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->at(i))),"Range lost real indexed Partitions");
     const Schema storage{{37,"stored_id",encode_duckdb_type(d::LogicalType::BIGINT),false}};
+    if(input.limit_mode) {
+        auto backend=make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
+        e::SparkPlan::Ptr physical=input.limit_mode==1?e::SparkPlan::Ptr(make<e::LocalLimitExec>(input.limit,root->region())):
+            e::SparkPlan::Ptr(make<e::CollectLimitExec>(input.limit,root->region(),input.offset));
+        physical->bind_rdd_backend(backend);wrapper=make<e::SQLPlanningRDD>(physical->execute(),*conf);
+        auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(172),0},p::SessionId(173),storage);
+        const bool gather=input.limit_mode==2 && expected_parts>1 && input.limit!=0;
+        check(execution.query.validation && execution.query.stages.size()==size_t(gather?2:1),
+            "source LIMIT acquired a materialization beyond Spark's actual Shuffle");
+        const auto &first=execution.query.stages.front();
+        check(first.tasks.size()==size_t(input.limit_mode==2 && (!expected_parts || !input.limit)?1:expected_parts),
+            "source LIMIT changed the actual source/empty partition domain");
+        if(gather)check(execution.query.stages.back().tasks.size()==1 && !first.exchanges.empty(),
+            "Collect did not gather its original source partitions into one final Task");
+        for(const auto &stage:execution.query.stages)for(const auto &task:stage.tasks) {
+            auto spec=StageTaskBase(stage).bind(task,{"range-limit",stage.id,task.id,0},"/tmp/range-limit-task");
+            const uint32_t capability=input.limit_mode==2 && input.limit<0?(input.pipeline?87u:85u):88u;
+            if(task_native_fragment(spec)->range_input)check(required_task_protocol(spec)==capability &&
+                !task_protocol_compatible(spec,capability-1) && spec.range_partition==task.partition_id,
+                "source LIMIT lost its actual Partition or Worker gate");
+        }
+        // Build an independent SQL oracle from Spark's floor(i*N/P) slice bounds.
+        const auto full="SELECT range FROM range("+std::to_string(input.start)+","+std::to_string(input.end)+","+std::to_string(input.step)+") ORDER BY range";
+        std::string oracle;
+        if(input.pipeline==2 || !expected_parts || input.limit==0)oracle="SELECT 1::BIGINT WHERE FALSE";
+        else if(input.limit_mode==1) {
+            for(int32_t i=0;i<expected_parts;++i) {
+                const auto bounds=node->partition_bounds(i);
+                if(i)oracle+=" UNION ALL ";
+                oracle+="(SELECT range FROM range("+std::to_string(bounds.start)+","+std::to_string(bounds.end)+","+std::to_string(bounds.step)+") ORDER BY range LIMIT "+std::to_string(input.limit)+")";
+            }
+        } else oracle=full;
+        std::optional<size_t> unordered_count;
+        if(input.limit_mode==2) {
+            // This bounded fixture uses positive steps; the oracle remains independent of RDD output.
+            const int64_t rows=input.pipeline==2?0:int64_t((input.end-input.start+input.step-1)/input.step);
+            const auto count=size_t(std::max<int64_t>(0,(input.limit<0?rows:std::min<int64_t>(rows,input.limit))-input.offset));
+            if(gather)unordered_count=count;
+            else oracle="SELECT * FROM ("+oracle+") t LIMIT "+std::to_string(count)+" OFFSET "+std::to_string(input.offset);
+        }
+        built.emplace(Built{std::move(execution),connection,runtime,services,range->typed_core(),oracle,false,unordered_count});
+        return;
+    }
     check(services->compilations == 0, "independent planning view must not compile before export");
     auto execution=[&] {
         try {
@@ -288,6 +338,13 @@ void run(const Directory &directory) {
         {hi-8,hi,3},{lo+8,lo,-3},{lo,hi,hi},{hi,lo,lo}})plans.push_back(compile(input));
     for(int pipeline:{1,2,3})for(const auto input:std::vector<Input>{{0,10,1,1,false,1,pipeline},
         {0,10,1,3,false,1,pipeline},{0,4,1,6,false,1,pipeline},{5,5,1,3,false,1,pipeline}})plans.push_back(compile(input));
+    for(int mode:{1,2})for(int pipeline:{1,2,3})for(int slices:{1,3,6})for(int bound:{0,2,20}) {
+        Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=mode;input.limit=bound;
+        if(mode==2 && bound==2)input.offset=1;
+        plans.push_back(compile(input));
+    }
+    for(int slices:{1,6})for(int bound:{-1,2}) {Input input{0,4,1,slices,false,1,1};input.limit_mode=2;input.limit=bound;input.offset=1;plans.push_back(compile(input));}
+    for(int mode:{1,2}) {Input input{5,5,1,3,false,1,1};input.limit_mode=mode;plans.push_back(compile(input));}
     for(const auto &built:plans)check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired() && built.services.expired() && built.rdd.expired(),
         "persisted Range EP retained Session/runtime/services/RDD owner");
     for(const auto input:std::vector<Input>{{0,11,3,{},false,3},{0,10,1,3},{0,4,1,6},{1,-2,-2,6},
@@ -313,13 +370,21 @@ void run(const Directory &directory) {
         }
         check(!delivered.sealed_empty,"nonempty Range became a zero-task result");
         // Spark collect follows partition order, each partition follows its step.
-        check(read(oracle,"SELECT stored_id FROM read_parquet("+sql_string(delivered.artifact.string())+")")==read(oracle,built.oracle),
-            "Range Worker replay values/order differ from independent DuckDB");
+        const auto actual=read(oracle,"SELECT stored_id FROM read_parquet("+sql_string(delivered.artifact.string())+")");
+        const auto expected=read(oracle,built.oracle);
+        if(built.unordered_count) {
+            check(actual.size()==*built.unordered_count,"Collect global limit/offset cardinality differs from Spark");
+            std::set<int64_t> seen;
+            for(auto value:actual)check(std::find(expected.begin(),expected.end(),value)!=expected.end() && seen.insert(value).second,
+                "Collect emitted a row outside its actual input or duplicated an input row");
+        } else check(actual==expected,"Range Worker replay values/order differ from independent DuckDB");
         unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
-            ++selected;check(attempt.identity.stage_id==built.execution.query.result_stage && attempt.identity.task_id<built.execution.query.stages.front().tasks.size(),
-                "Range selected a false Task identity");
+            ++selected;const auto stage=std::find_if(built.execution.query.stages.begin(),built.execution.query.stages.end(),
+                [&](const auto &value){return value.id==attempt.identity.stage_id;});
+            check(stage!=built.execution.query.stages.end() && attempt.identity.task_id<stage->tasks.size(),"Range selected a false Task identity");
         }
-        check(selected==built.execution.query.stages.front().tasks.size(),"Range omitted real empty/nonempty partition Tasks");
+        size_t tasks=0;for(const auto &stage:built.execution.query.stages)tasks+=stage.tasks.size();
+        check(selected==tasks,"Range omitted real empty/nonempty partition Tasks");
     }
 }
 }

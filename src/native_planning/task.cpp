@@ -316,6 +316,7 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
     result.collection_partitions=fragment.collection_partitions;
     result.range_input=fragment.range_input;
     result.input_pipeline=fragment.format_version==70 || fragment.format_version==71;
+    result.input_limits=fragment.format_version==72 || fragment.format_version==73;
     result.state_window=fragment.format_version==49;
     result.topn=fragment.topn;result.range=fragment.range;result.offset=fragment.offset;result.rank=fragment.rank;
     result.topn_codec_candidate=fragment.format_version==32;
@@ -428,10 +429,10 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
         (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.state_codec && !fragment.ordered_distinct))) result.format_version=30;
     if(fragment.partitioned_subquery)result.format_version=fragment.state_codec?38:37;
     if(fragment.local_pipeline) {result.format_version=fragment.state_codec?40:39;result.state_codec=fragment.state_codec;}
-    if(fragment.input_pipeline && !fragment.range_input && !fragment.collection_partitions)
+    if((fragment.input_pipeline || fragment.input_limits) && !fragment.range_input && !fragment.collection_partitions)
         throw std::invalid_argument("input pipeline requires its original partitioned input contract");
-    if(fragment.range_input) {result.format_version=fragment.input_pipeline?71:69;result.range_input=fragment.range_input;result.generators=true;}
-    if(fragment.collection_partitions) {result.format_version=fragment.input_pipeline?70:68;result.collection_partitions=fragment.collection_partitions;}
+    if(fragment.range_input) {result.format_version=fragment.input_limits?73:fragment.input_pipeline?71:69;result.range_input=fragment.range_input;result.generators=true;}
+    if(fragment.collection_partitions) {result.format_version=fragment.input_limits?72:fragment.input_pipeline?70:68;result.collection_partitions=fragment.collection_partitions;}
     if(fragment.zero_limit) {
         if(!fragment.local_pipeline || fragment.local_sort_lineage)
             throw std::invalid_argument("zero-bound capability requires an ordinary local pipeline");
@@ -1200,13 +1201,13 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
         computation?computation->region().get():nullptr);
     auto root = restore_task_node(connection, fragment, inputs, {}, false);
     if(range_partition)connection.context->RunFunctionInTransaction([&] {
-        bind_native_range_partition(*root,*fragment.range_input,*range_partition,fragment.format_version==71);
+        bind_native_range_partition(*root,*fragment.range_input,*range_partition,fragment.format_version==71,fragment.format_version==73);
     });
     if (collection_partition) {
         // The immutable Stage recipe is shared. Only this Task's actual
         // Partition is exposed to DuckDB execution, like RDD.iterator(split).
         connection.context->RunFunctionInTransaction([&] {
-            auto &scan = native_collection_partition_scan(*root, fragment.collection_partitions,fragment.format_version==70).Cast<d::LogicalColumnDataGet>();
+            auto &scan = native_collection_partition_scan(*root, fragment.collection_partitions,fragment.format_version==70,fragment.format_version==72).Cast<d::LogicalColumnDataGet>();
             const auto rows = scan.collection->Count();
             const uint64_t count = fragment.collection_partitions, index = *collection_partition;
             const auto begin = (index * rows) / count, end = ((index + 1) * rows) / count;
