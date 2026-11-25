@@ -377,11 +377,11 @@ SparkOptimizer 的原 InjectRuntimeFilter/FixedPoint(1) 批次现无条件装入
 
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `PythonUDF.scala` scalar 部分与 `optimizer/joins.scala:245–282` 已翻译到 `expressions/python_udf.hpp/.cpp` 和 `optimizer/extract_python_udf_from_join_condition.hpp/.cpp`。PythonUDF 保 name、function identity、实际 AnnotatedType、children、evalType、udfDeterministic、完整 resultId；结果 nullable，deterministic 要求声明及所有 children 确定，禁止普通表达式求值。canonicalized 只把 resultId 改为 ExprId(-1) 并 canonicalize children，复制不重新分配结果身份；result_attribute 沿原 AttributeReference 保 resultId 与类型附件。scalar 分类严格使用源 100/101/200/204 四项，不用名字或数值区间猜测。
 
-PythonFunction 仅在既有原生边界适配为 NativeScalarFunction 描述符，比较/hash 委托其原合同；不导入 PythonFunction 的命令、pickle、进程或 JVM，对应计算与绑定继续由 DuckDB/插件负责。描述符可为空以表示尚未绑定的源规划描述，不因此授予执行资格；该表达式没有计算入口，也不替代普通 ApplyFunctionExpression。PythonUDAF、PythonUDTF 及其专用提取/物理节点仍待后续完整模块翻译，本节不宣称整个 PythonUDF.scala 已完成。
+PythonFunction 仅在既有原生边界适配为 NativeScalarFunction 描述符，比较/hash 委托其原合同；不导入 PythonFunction 的命令、pickle、进程或 JVM，对应计算与绑定继续由 DuckDB/插件负责。描述符可为空以表示尚未绑定的源规划描述，不因此授予执行资格；该表达式没有计算入口，也不替代普通 ApplyFunctionExpression。已解析 PythonUDTF 描述及其提取/逻辑节点已接续；PythonUDAF、多态 UDTF 分析与专用物理节点仍待后续完整模块翻译，本节不宣称整个 PythonUDF.scala 已完成。
 
 规则以 PYTHON_UDF+JOIN 剪枝并自底向上遍历。只有 scalar PythonUDF 自身的引用同时不属于任一子侧时才外提；外层比较同时引用两侧而 UDF 仅用一侧时不外提。保 splitConjunctivePredicates 的源顺序，以整个 conjunct 分组，绝不拆开 OR；余下条件留在 Join，待提条件合取成 Join 上的 Filter，保原 join type/左右节点/hint。没有剩余条件时仅清空 condition 并警告，后继 CheckCartesianProducts 根据原 crossJoinEnabled 决定拒绝；不强制改变 joinType 为 Cross。非 InnerLike 在改写前抛 UNSUPPORTED_FEATURE.PYTHON_UDF_IN_ON_CLAUSE，避免外连接与 Semi/Anti 的结果语义被 Filter 改坏。
 
-PredicateHelper.can_evaluate_within_join 已保源 PythonUDF 的专用延后提取分支，仍先执行非确定性拒绝。现有 read-profile 批次装入真实提取规则，紧随 CheckCartesianProducts；Aggregate/Grouping 两条提取规则已按源接在其后，通用 UDF 递归提取已接续，完整默认批次仍显式拒绝尚未装配的 UDTF 提取，不把本规则算作整批完成。其他 Python 专用优化与物理消费者尚未因 scalar 描述加入而全部迁移。
+PredicateHelper.can_evaluate_within_join 已保源 PythonUDF 的专用延后提取分支，仍先执行非确定性拒绝。现有 read-profile 批次装入真实提取规则，紧随 CheckCartesianProducts；Aggregate/Grouping 两条提取规则已按源接在其后，通用 UDF/UDTF 提取已接续，完整 Once 批次按固定源装配；逻辑装配不代表实际原生执行已验收。其他 Python 专用优化与物理消费者尚未因 scalar 描述加入而全部迁移。
 
 来源实读 PythonUDF.scala scalar 定义、PythonRunner.scala:PythonEvalType、predicates.scala 的 canEvaluateWithinJoin、joins.scala 提取规则、SparkOptimizer.scala 批次及 QueryCompilationErrors 对应错误；实读 ExtractPythonUDFFromJoinConditionSuite 全部案例，包括单侧 UDF、跨侧、AND/OR、混合可求值、outer/semi/anti 拒绝及笛卡尔积开关。仅阅读测试源码，未执行。按用户要求未编译、测试、新增 tests 或独立 review；实际原生函数绑定、物理执行、PG/多 Worker、collector 寿命和全部 Python 提取链仍未验收。
 
@@ -389,7 +389,7 @@ PredicateHelper.can_evaluate_within_join 已保源 PythonUDF 的专用延后提�
 <a id="python-aggregate-extraction"></a>
 ## Aggregate 与 Grouping Python UDF 提取
 
-固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `execution/python/ExtractPythonUDFs.scala` 中 `ExtractPythonUDFFromAggregate` 与 `ExtractGroupingPythonUDFFromAggregate` 两个完整 rule 已翻译到 `execution/python/extract_python_udfs.hpp/.cpp`，保持 execution 层所有权。批次顺序为 Join-condition 提取 → CheckCartesianProducts → Aggregate 提取 → Grouping 提取 → 后续 UDF/UDTF 提取；通用 UDF 已接续，UDTF 仍未装配，full 默认批次保持明确拒绝，read-profile 不冒称整批翻译完成。
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `execution/python/ExtractPythonUDFs.scala` 中 `ExtractPythonUDFFromAggregate` 与 `ExtractGroupingPythonUDFFromAggregate` 两个完整 rule 已翻译到 `execution/python/extract_python_udfs.hpp/.cpp`，保持 execution 层所有权。批次顺序为 Join-condition 提取 → CheckCartesianProducts → Aggregate 提取 → Grouping 提取 → 后续 UDF/UDTF 提取；通用 UDF/UDTF 已接续，Once 批次不再受旧 read-profile 限制；原生物理绑定仍待接线验收。
 
 Aggregate 规则只在 aggregateExpressions 中含 scalar PythonUDF，且该 UDF 无引用或子树含 AggregateExpression/与 grouping expression 语义相等的表达式时改写。逐输出依源 transformDown，把只能在 Aggregate 内求值的子表达式提为原 NamedExpression 或 Alias(..., "agg")，加入新的 aggregateExpressions，Project 中换为对应 attribute；未命中的原输出继续在 Aggregate 求值，Project 只引用其属性。保原 grouping、child、hint 和外层输出身份。源规则在这里不做 canonical 去重，不能把多个出现位置折叠成另一组列。
 
@@ -411,6 +411,20 @@ Grouping 规则随后处理含 scalar PythonUDF 的 grouping key。逐 grouping 
 
 源 containsUDT 的递归类型事实由可插拔 PythonUDFTypeSupport 提供（须覆盖嵌套 ARRAY/STRUCT/MAP 与扩展类型），Session getter 沿既有规划服务注入；规则不把 DuckDB 类型别名或显示名字猜成 Spark UDT。101 的输入或结果含 UDT 时按源降为100并警告；缺 provider 时明确拒绝这条分类路径，不能把 unknown 当 false。当前实际 provider 未安装；这属于原生类型适配待办，不能据逻辑 Batch/Arrow 描述宣称 Arrow 计算已接通。
 
-read-profile 批次已按源在 Aggregate/Grouping 后装入通用提取。新 Eval 节点直接配套固定 Optimizer.scala 的四个 LocalLimit（含中间 Project）下推分支与 Batch/Arrow 谓词下推白名单；只对这两个具体节点放行，不让未来 BaseEvalPython 子类自动继承资格。ColumnPruning 复用源已有通用 Project/child.references/producedAttributes 路径，无需另造 Python 列裁剪规则。完整默认批次仍因未装 ExtractPythonUDTFs 明确拒绝；实际物理策略/原生 UDF Eval lowering 仍未连接。
+read-profile 批次已按源在 Aggregate/Grouping 后装入通用提取。新 Eval 节点直接配套固定 Optimizer.scala 的四个 LocalLimit（含中间 Project）下推分支与 Batch/Arrow 谓词下推白名单；只对这两个具体节点放行，不让未来 BaseEvalPython 子类自动继承资格。ColumnPruning 复用源已有通用 Project/child.references/producedAttributes 路径，无需另造 Python 列裁剪规则。ExtractPythonUDTFs 已接续，完整 Once 批次按固定源装配；实际物理策略/原生 UDF Eval lowering 仍未连接。
 
 来源实读固定 ExtractPythonUDFs 全 rule、[pythonLogicalOperators.scala 固定源码](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala)233–279、Optimizer.scala:884–891/1048–1076/1918–1958；本项目 QueryPlan/ExpressionSet/属性与子查询/下推消费路径。测试源码核读 ExtractPythonUDFsSuite 的同类链、混合/交替依赖分批、确定性与非确定性去重、V1/V2 剪枝/过滤以及 LocalLimit 案例；仅阅读，未运行。本批按用户要求未编译、测试、新增 tests 或独立 review；物理执行、实际类型 provider、PG、多 Worker、collector 寿命与整条提取链仍未验收。
+
+
+<a id="python-udtf-extraction"></a>
+## UDTF 描述与提取批次装配
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的已解析 PythonUDTF、PythonUDTFPartitionColumnIndexes、BaseEvalPythonUDTF/BatchEvalPythonUDTF/ArrowEvalPythonUDTF 及完整 ExtractPythonUDTFs 已翻译。表达式保 name、function identity、带附件的真实 STRUCT elementSchema、可选分析结果 bytes、children、evalType、udfDeterministic、完整 resultId 和可选分区索引；None 与空数组保持区分，复制保字段，canonicalized 只改 resultId 为 -1 并 canonicalize children。计算 nullable=true，deterministic 为声明与所有 children 的合取，foldable=false；没有解释分析 bytes、执行函数或对行数据编码。
+
+PythonFunction 在原生边界分为 scalar/table 具体描述符，共用 NativeFunctionDefinition 的 identity equals/hash；各族 typed equals 保原合同，跨族不相等。PythonFuncExpression 仍提供公共 function 身份访问，具体节点另提供 scalar_function/table_function，避免将表函数作为标量计算器。PythonFuncExpression 与 UserDefinedGenerator 虚继承同一个 UserDefinedExpression，作为 Scala trait 组合的 C++ 表达，使 UDTF 在原 PullOutNondeterministic/one-row lateral 校验等消费者中保有唯一的用户函数身份；不新增执行状态或改变 DuckDB 的计算职责。NativeTableFunction 只定义身份，实际绑定和计算 provider 未接。
+
+UDTF 逻辑节点复用既有 BaseEvalUDTF 的输出/PlanHelper 合同：output=requiredChildOutput++resultAttrs，producedAttributes 仅含 resultAttrs；不错误继承 scalar Eval 的全部 child.output。节点保 typed UDTF、两份有序属性列表及 Arrow evalType，使用 Member/Trace，复制不产生新结果身份。rule 保顶层 correlated Subquery 跳过，并按 GENERATE 剪枝自底向上改写。仅已解析 PythonUDTF 的 evalType300 生成 Batch、301 生成 Arrow，传递原 Generate.requiredChildOutput、generatorOutput 和 child；不按显示名称识别函数，不重建 schema 或自行添加外连接语义。未知 evalType 明确失败，对应源封闭 match 的不可匹配分支，不静默保留旧执行链。
+
+SparkOptimizer 的 Extract Python UDFs Once 批次现在完整装配源 11 条规则：Join-condition → CheckCartesianProducts → Aggregate → Grouping → scalar UDF → UDTF → ColumnPruning → LimitPushDown → PushPredicateThroughNonJoin → PushProjectionThroughLimit → RemoveNoopOperators。已移除该批次旧 read-profile 分支及缺规则抛错；这只说明源码规则装配，不证明完整 SparkOptimizer 其他依赖、物理生成或实际执行完成。UDTF 行数可变，不因本批节点接入而继承仅对 BatchEvalPython/ArrowEvalPython 放行的 Limit/谓词下推资格。
+
+实读固定 PythonUDF.scala 的 PythonUDTF/索引字段及 canonical/复制，pythonLogicalOperators.scala:245–314 的 UDTF 合同，ExtractPythonUDFs.scala 最后一条规则及 SparkOptimizer.scala 原 Once 顺序；核对现有 Generator、ResolveGenerate、BaseEvalUDTF、PlanHelper、PullOutNondeterministic/子查询验证与函数身份消费者。测试源码实读 PythonUDTFSuite.scala:121–177 的基础、Lateral、相关子查询、Arrow 和非确定性准入案例，仅作源码依据，未执行。多态 UDTF/Analyze 元数据产生、TABLE 参数分析与执行、实际原生 provider、物理 Eval lowering、PG/多 Worker 与 collector 寿命仍未验收。按用户要求未编译、测试、新增 tests 或独立 review，不将该批次装配登记为 Python 运行环境或生产计算已支持。

@@ -1,4 +1,4 @@
-// Apache Spark 4.0.1 execution/python/ExtractPythonUDFs.scala:35-158, fixed
+// Apache Spark 4.0.1 execution/python/ExtractPythonUDFs.scala, fixed
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e. Apache 2.0.
 #include "lemo/execution/python/extract_python_udfs.hpp"
 #include "lemo/catalyst/expressions/python_udf.hpp"
@@ -261,6 +261,25 @@ LogicalPlan::Ptr ExtractPythonUDFs::apply(const Ptr &plan) const {
     }, unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
         if (access.cast<const BatchEvalPython>(node) || access.cast<const ArrowEvalPython>(node)) return node;
         return extract(node);
+    });
+}
+LogicalPlan::Ptr ExtractPythonUDTFs::apply(const Ptr &plan) const {
+    auto access = CurrentAccess::get();
+    if (const auto subquery = access.cast<const Subquery>(plan); subquery && subquery->correlated()) return plan;
+    return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
+        return bits.contains_pattern(TreePattern::GENERATE);
+    }, unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
+        const auto generate = access.cast<const Generate>(node);
+        if (!generate) return {};
+        const auto function = access.cast<const PythonUDTF>(generate->generator());
+        if (!function) return {};
+        switch (function->eval_type()) {
+        case 300: return NodeFactory<BatchEvalPythonUDTF>::make(access, function,
+            generate->required_child_output(), generate->generator_output(), generate->child());
+        case 301: return NodeFactory<ArrowEvalPythonUDTF>::make(access, function,
+            generate->required_child_output(), generate->generator_output(), generate->child(), function->eval_type());
+        default: throw CatalystInternalError("Unexpected PythonUDTF evalType: " + std::to_string(function->eval_type()), function->origin());
+        }
     });
 }
 } // namespace lemo::execution::python

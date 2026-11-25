@@ -8,9 +8,9 @@
 namespace lemo::catalyst {
 // Planning metadata only. Source PythonFunction is adapted to the existing
 // native function descriptor; no Python process, pickle or callable is stored.
-class PythonFuncExpression : public UserDefinedExpression {
+class PythonFuncExpression : public virtual UserDefinedExpression {
 public:
-    virtual PlanningBorrow<const NativeScalarFunction> function() const = 0;
+    virtual PlanningBorrow<const NativeFunctionDefinition> function() const = 0;
     virtual int32_t eval_type() const = 0;
     virtual bool udf_deterministic() const = 0;
     virtual ExprId result_id() const = 0;
@@ -28,9 +28,10 @@ public:
     PythonUDF(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : Unevaluable(access, std::move(args.origin)), fields_(std::move(args.fields)) {}
     const std::string &name() const override { return fields_.get<0>(); }
-    PlanningBorrow<const NativeScalarFunction> function() const override {
+    PlanningBorrow<const NativeScalarFunction> scalar_function() const {
         auto access = CurrentAccess::get(); return access.local(fields_.get<1>());
     }
+    PlanningBorrow<const NativeFunctionDefinition> function() const override { return scalar_function(); }
     const AnnotatedType &result_type() const { return fields_.get<2>().get(); }
     PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<3>()); }
     int32_t eval_type() const override { return fields_.get<4>(); }

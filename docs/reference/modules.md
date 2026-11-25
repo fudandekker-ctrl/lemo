@@ -1033,3 +1033,6 @@ PythonUDF scalar 描述与 PythonFuncExpression 元数据角色归表达式模�
 
 
 BaseEvalPython/BatchEvalPython/ArrowEvalPython 的永久逻辑描述归 `lemo_catalyst_plans`；通用 ExtractPythonUDFs 与 PythonUDFTypeSupport 接缝归 `lemo_spark_execution`，Session 仅注入只读类型分类服务。既有 optimizer 消费逻辑描述完成 Limit/谓词下推，不反向依赖 execution 或计算内核。所有权及未接的类型/物理边界归[scalar 提取 owner](optimizer-framework.md#python-scalar-udf-extraction)。
+
+
+NativeFunctionDefinition（身份 equals/hash）、PythonUDTF/NativeTableFunction 描述及 trait 组合归表达式模块；BaseEvalPythonUDTF/BatchEvalPythonUDTF/ArrowEvalPythonUDTF 复用既有 BaseEvalUDTF，归逻辑计划模块；ExtractPythonUDTFs 及完整 Once 批次归 Spark execution。新身份基类不引入执行库、计算器、元信息权威或协议；已解析描述/未接的分析和物理计算边界见[UDTF owner](optimizer-framework.md#python-udtf-extraction)。

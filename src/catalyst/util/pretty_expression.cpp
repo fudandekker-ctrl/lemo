@@ -22,6 +22,7 @@
 #include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/expressions/runtime_replaceable.hpp"
 #include "lemo/catalyst/expressions/python_udf.hpp"
+#include "lemo/catalyst/expressions/python_udtf.hpp"
 
 namespace lemo::catalyst {
 Expression::Ptr use_pretty_expression(const Expression::Ptr &expression) {
@@ -49,6 +50,8 @@ Expression::Ptr use_pretty_expression(const Expression::Ptr &expression) {
             return NodeFactory<PrettyAttribute>::make(access, to_pretty_sql(cast->child()), cast->data_type());
         if (const auto udf = access.cast<const PythonUDF>(e))
             return NodeFactory<PrettyAttribute>::make(access, udf->sql(), udf->data_type());
+        if (const auto udtf = access.cast<const PythonUDTF>(e))
+            return NodeFactory<PrettyAttribute>::make(access, udtf->sql(), udtf->data_type());
         return {};
     });
 }

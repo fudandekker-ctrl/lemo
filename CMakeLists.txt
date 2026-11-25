@@ -125,6 +125,7 @@ lemo_module(lemo_catalyst_expressions
   src/catalyst/connector/expressions/aggregate/aggregate_func.cpp
   src/catalyst/catalog/functions/function.cpp
   src/catalyst/expressions/python_udf.cpp
+  src/catalyst/expressions/python_udtf.cpp
   src/catalyst/expressions/transform_expression.cpp
   src/catalyst/expressions/element_at.cpp
   src/catalyst/expressions/v2_expression_builder.cpp

@@ -19,10 +19,11 @@
 #include "lemo/catalyst/expressions/struct_field.hpp"
 #include "lemo/catalyst/expressions/expr_id.hpp"
 #include "lemo/catalyst/trees/planning_fields.hpp"
+#include "lemo/catalyst/expressions/native_function_definition.hpp"
 namespace lemo::catalyst {
 // Backend-owned unary calculation definition. The planner has no invocation
 // API, connection, function pointer or row/value serialization implementation.
-class NativeScalarFunction : public execution::PlanningHeapObject {
+class NativeScalarFunction : public NativeFunctionDefinition {
 public:
     virtual ~NativeScalarFunction() = default;
     virtual std::vector<AnnotatedType> input_types() const = 0;
@@ -31,10 +32,14 @@ public:
     virtual bool result_nullable() const { return true; }
     virtual bool deterministic() const = 0;
     virtual bool throwable() const = 0;
+    bool equals(const NativeFunctionDefinition &other) const final {
+        const auto *scalar = dynamic_cast<const NativeScalarFunction *>(&other);
+        return scalar && equals(*scalar);
+    }
     virtual bool equals(const NativeScalarFunction &) const = 0;
     virtual size_t hash_code() const = 0;
 protected:
-    explicit NativeScalarFunction(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+    explicit NativeScalarFunction(PlanningOwnerAccess &access) noexcept : NativeFunctionDefinition(access) {}
 };
 class NativeScalarCallable : public NativeScalarFunction {
 public:

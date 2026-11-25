@@ -160,11 +160,13 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 通用 ExtractPythonUDFs 整规则、Batch/Arrow 逻辑 Eval 节点及直接 Limit/谓词下推接缝已按固定源写入并以 `a39feca97` 推送 main，保 evalType 分组、确定性去重、递归提取和输出裁剪，见[原 owner](../reference/optimizer-framework.md#python-scalar-udf-extraction)。Arrow UDT 分类插件与物理执行未接，完整批次尚缺 UDTF 提取。本轮不编译/测试/review。
+2026-11-26 已解析 PythonUDTF/索引与分析元数据描述、Batch/Arrow UDTF 逻辑节点及 ExtractPythonUDTFs 整规则已按固定源写入；Extract Python UDFs Once 批次现装入全部11条规则，退出旧 read-profile 限制，见[原 owner](../reference/optimizer-framework.md#python-udtf-extraction)。函数身份保公共访问/具体族，复用既有 Generator/UDTF 校验边界。多态/TABLE 分析、原生 provider 及物理计算未接。本轮不编译/测试/review。
 
-2026-11-26 ExtractPythonUDFFromAggregate 与 ExtractGroupingPythonUDFFromAggregate 两个完整规则已按固定源写入并以 `4808efc96` 推送 main，保聚合前后提取、canonical grouping 复用、输出身份与 hint；按源接在 Join 提取/笛卡尔积检查之后，见[原 owner](../reference/optimizer-framework.md#python-aggregate-extraction)。通用 UDF 源码已接续；剩余 UDTF 提取与实际执行未闭合。本轮不编译/测试/review。
+2026-11-26 通用 ExtractPythonUDFs 整规则、Batch/Arrow 逻辑 Eval 节点及直接 Limit/谓词下推接缝已按固定源写入并以 `a39feca97` 推送 main，保 evalType 分组、确定性去重、递归提取和输出裁剪，见[原 owner](../reference/optimizer-framework.md#python-scalar-udf-extraction)。Arrow UDT 分类插件与物理执行未接，UDTF 源码已接续，完整 Once 批次已装配。本轮不编译/测试/review。
 
-2026-11-26 PythonUDF scalar 表达式依赖及 ExtractPythonUDFFromJoinCondition 整规则已按固定源写入并以 `fdd03b566` 推送 main，保跨侧判定、AND/OR、非 InnerLike 拒绝与后继笛卡尔积检查，见[原 owner](../reference/optimizer-framework.md#python-join-condition-extraction)。原生函数复用既有描述符；Aggregate/Grouping 源码已接续；通用 UDF/UDTF 提取和物理执行未闭合。本轮不编译/测试/review。
+2026-11-26 ExtractPythonUDFFromAggregate 与 ExtractGroupingPythonUDFFromAggregate 两个完整规则已按固定源写入并以 `4808efc96` 推送 main，保聚合前后提取、canonical grouping 复用、输出身份与 hint；按源接在 Join 提取/笛卡尔积检查之后，见[原 owner](../reference/optimizer-framework.md#python-aggregate-extraction)。通用 UDF 源码已接续；UDTF 源码已接续；实际执行未闭合。本轮不编译/测试/review。
+
+2026-11-26 PythonUDF scalar 表达式依赖及 ExtractPythonUDFFromJoinCondition 整规则已按固定源写入并以 `fdd03b566` 推送 main，保跨侧判定、AND/OR、非 InnerLike 拒绝与后继笛卡尔积检查，见[原 owner](../reference/optimizer-framework.md#python-join-condition-extraction)。原生函数复用既有描述符；Aggregate/Grouping 源码已接续；通用 UDF/UDTF 源码已接续；物理执行未闭合。本轮不编译/测试/review。
 
 2026-11-26 MergeScalarSubqueries 整规则、临时引用、缓存/递归合并/CTE 两遍改写已按固定源写入并以 `894462702` 推送 main，原 Once 批次装入源两条规则，见[原 owner](../reference/optimizer-framework.md#scalar-subquery-merging)。复用既有 native struct 绑定，聚合实现分类未获资格不假定 Sort；实际分类 provider/collection 未验收。本轮不编译/测试/review。
 

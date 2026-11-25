@@ -18,9 +18,9 @@
 #pragma once
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 namespace lemo::catalyst {
-// pythonLogicalOperators.scala BaseEvalPythonUDTF framework contract. PythonUDTF
-// computational semantics are replaced by the native Generator contract; this
-// abstraction does not introduce a Python evaluator/process or concrete UDTF.
+// pythonLogicalOperators.scala BaseEvalPythonUDTF output contract, shared by
+// concrete Python UDTF logical descriptors and native Generator adaptations.
+// This boundary does not introduce an evaluator or a Python process.
 class BaseEvalUDTF : public UnaryNode {
 public:
     virtual PlanningBorrow<const Generator> udtf() const = 0;

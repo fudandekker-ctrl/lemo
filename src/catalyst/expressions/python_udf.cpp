@@ -55,14 +55,14 @@ std::string PythonUDF::sql() const {
 }
 Expression::Ptr PythonUDF::copy_with_children(Children children) const {
     auto access = CurrentAccess::get();
-    return NodeFactory<PythonUDF>::make(access, name(), function(), result_type(),
+    return NodeFactory<PythonUDF>::make(access, name(), scalar_function(), result_type(),
         std::move(children), eval_type(), udf_deterministic(), result_id());
 }
 Expression::Ptr PythonUDF::compute_canonicalized() const {
     Children canonical;
     for (auto child : children()) canonical.push_back(child->canonicalized());
     auto access = CurrentAccess::get();
-    return NodeFactory<PythonUDF>::make(access, name(), function(), result_type(),
+    return NodeFactory<PythonUDF>::make(access, name(), scalar_function(), result_type(),
         std::move(canonical), eval_type(), udf_deterministic(), ExprId(-1));
 }
 bool PythonUDF::same_parameters(const Expression &expression) const {

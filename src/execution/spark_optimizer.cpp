@@ -168,19 +168,19 @@ SparkOptimizer::Batch SparkOptimizer::cleanup_partition_pruning_filters_batch() 
 SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
     auto access = catalyst::CurrentAccess::get();
     const auto session = QueryExecutionSession::active_session();
-    if (has_read_profile()) return {"Extract Python UDFs", once, {
+    return {"Extract Python UDFs", once, {
         catalyst::NodeFactory<catalyst::ExtractPythonUDFFromJoinCondition>::make(access),
         catalyst::NodeFactory<catalyst::CheckCartesianProducts>::make(access, services().cross_join_enabled),
         catalyst::NodeFactory<python::ExtractPythonUDFFromAggregate>::make(access),
         catalyst::NodeFactory<python::ExtractGroupingPythonUDFFromAggregate>::make(access),
         catalyst::NodeFactory<python::ExtractPythonUDFs>::make(access,
             session ? session->python_udf_type_support() : PlanningBorrow<const python::PythonUDFTypeSupport>{}),
+        catalyst::NodeFactory<python::ExtractPythonUDTFs>::make(access),
         catalyst::NodeFactory<catalyst::ColumnPruning>::make(access, services().column_pruning),
         catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, services().limit_push_down),
         catalyst::NodeFactory<catalyst::PushPredicateThroughNonJoin>::make(access, services().predicate_comparisons),
         catalyst::NodeFactory<catalyst::PushProjectionThroughLimit>::make(access),
         catalyst::NodeFactory<catalyst::RemoveNoopOperators>::make(access)}};
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Extract Python UDFs: ExtractPythonUDTFs is not assembled; scalar Join-condition, aggregate, grouping and recursive UDF extraction are implemented in source order");
 }
 SparkOptimizer::Batch SparkOptimizer::infer_window_group_limit_batch() const {
     auto access = catalyst::CurrentAccess::get();

@@ -62,4 +62,14 @@ private:
     Ptr extract(const Ptr &) const;
     cppgc::Member<const PythonUDFTypeSupport> types_;
 };
+class ExtractPythonUDTFs final : public catalyst::Rule<catalyst::LogicalPlan> {
+    struct GCArgs { std::string name; };
+    friend struct catalyst::NodeFactory<ExtractPythonUDTFs>;
+    static GCArgs prepare(PlanningOwnerAccess &) {
+        return {"org.apache.spark.sql.execution.python.ExtractPythonUDTFs"};
+    }
+public:
+    ExtractPythonUDTFs(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Rule(access, std::move(args.name)) {}
+    Ptr apply(const Ptr &) const override;
+};
 } // namespace lemo::execution::python
