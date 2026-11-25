@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94：v93/v94 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94/v95：v94/v95 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v93 对应[Expand](#native-expand)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -905,12 +905,23 @@ format80 为 LocalTable 的 P/F/局部 Limit/Sort pipeline，format81 为对应 
 
 
 <a id="ordinary-sort-range-shuffle"></a>
-### 普通 Sort 的采样与固定 Range 路由：format82/83 / Task93/94
+### 普通 Sort 的采样与固定 Range 路由：format84/85 / Task94/95
 
-format82 是构造期 RangePartitioner sampling Job 的 mapPartitions 计算，最低 Task93。封套保留经过原格式完整校验的 source-free LocalTable/Range（可含实际 P/F）计算、输入分片数、排序键、seed 与 sketch 的正数预算或 Bernoulli 的 `(0,1]` fraction。sketch 输出固定 `(partition INTEGER, key BLOB, count BIGINT)` 样本元数据；count 是 DuckDB 原生 reservoir 的完整输入计数，空片无样本；Bernoulli 只为选中源片返回候选键，count 槽为零。禁止外部 source、Shuffle 输入、table_output、sparse_shuffle 以及嵌套 sample/map/Region 封套。
+format84 是构造期 RangePartitioner sampling Job 的 mapPartitions 计算，最低 Task94。封套保留经过原格式完整校验的 source-free LocalTable/Range（可含实际 P/F）计算、输入分片数、排序键、seed 与 sketch 的正数预算或 Bernoulli 的 `(0,1]` fraction。sketch 输出固定 `(partition INTEGER, key BLOB, count BIGINT)` 样本元数据；count 是 DuckDB 原生 reservoir 的完整输入计数，空片无样本；Bernoulli 只为选中源片返回候选键，count 槽为零。禁止外部 source、Shuffle 输入、table_output、sparse_shuffle 以及嵌套 sample/map/Region 封套。
 
-format83 是完成构造后的固定 Range map，最低 Task94。封套保存同一实际 source-free 输入定义、输入分片数、全部原排序键及严格递增的 native BLOB 边界；实际 bucket 数为边界数加一，上限 4096。Task 输出只能是对应 Range 布局，业务 schema 不变，key_fields 指向首个业务排序键作布局身份，partition sidecar 只用于 writer 路由，不写入业务行。该格式不使用旧 Range Route 的尾部隐藏 Bucket 列；旧格式的宽度/Bounds/域证明保持严格。允许已有 sparse 封装，不允许外部输入、表写入或 nested Region。
+format85 是完成构造后的固定 Range map，最低 Task95。封套保存同一实际 source-free 输入定义、输入分片数、全部原排序键及严格递增的 native BLOB 边界；实际 bucket 数为边界数加一，上限 4096。Task 输出只能是对应 Range 布局，业务 schema 不变，key_fields 指向首个业务排序键作布局身份，partition sidecar 只用于 writer 路由，不写入业务行。该格式不使用旧 Range Route 的尾部隐藏 Bucket 列；旧格式的宽度/Bounds/域证明保持严格。允许已有 sparse 封装，不允许外部输入、表写入或 nested Region。
 
-TaskSpec 新增存在性字段 `input_partition`（protobuf values.proto 字段 15、文本同名），只用于 Task93/94，指原输入 RDD split，索引零也必须显式存在。sketch/map Stage 覆盖全部原分片，resample Stage 可以只含真实剪枝分片，Task.id 为 dense index，input_partition 保持原索引；不得同时使用 collection_partition/range_partition，后两者仍封存在经过原格式校验的 child recipe 中并在恢复时绑定。immutable TaskComputationBase 缓存解析后的 spec 和 checked child，实际 Task 不重新解析用户 SQL。格式封套分别有 3/5 MiB payload 上限，保留原 child 的 payload 限制；旧 Worker 无 Task93/94 能力时拒绝派发，不能降级执行。结果端口和 Remote/快照/重放沿既有封装，计算版本必须精确匹配。
+TaskSpec 新增存在性字段 `input_partition`（protobuf values.proto 字段 15、文本同名），只用于 Task94/95，指原输入 RDD split，索引零也必须显式存在。sketch/map Stage 覆盖全部原分片，resample Stage 可以只含真实剪枝分片，Task.id 为 dense index，input_partition 保持原索引；不得同时使用 collection_partition/range_partition，后两者仍封存在经过原格式校验的 child recipe 中并在恢复时绑定。immutable TaskComputationBase 缓存解析后的 spec 和 checked child，实际 Task 不重新解析用户 SQL。格式封套分别有 3/5 MiB payload 上限，保留原 child 的 payload 限制；旧 Worker 无 Task94/95 能力时拒绝派发，不能降级执行。结果端口和 Remote/快照/重放沿既有封装，计算版本必须精确匹配。
 
 行为与源码适配范围统一见[普通全局 Sort](../rdd-core.md#native-ordinary-global-sort)。本次只补源码与测试源码，未编译、未运行测试。
+
+<a id="native-expand"></a>
+### 分区内 Expand：format82 / Task93
+
+源码已接入，未编译、未运行测试。format82 是独立的 Spark Expand 原生树资格：恰好一个来源、非零业务输出、RowLocal 且无分布键/输出 lineage，不携聚合状态、Window、Join、其它 Generator、Range 或 TopN 能力。实际 payload 的 builtin、UNNEST、类型/槽及确定性证明由 [Expand owner](../spark-plan.md#native-expand-codec-decision)维护，并在 native 编码与 Worker 恢复两端重证；transport 的元数据校验不替代 native 树证明。
+
+最低 Task93 从 format82 及其 Region/缓存计算定义传播至派发、文本/Protobuf、结果与 sparse 封套；Worker92 不具备该能力。旧格式不能因 Task header 升级而获得 Expand 资格，Task93 与实际计算能力不一致必须拒绝。本首域不接受表输出或 Parquet 字段映射封套，不修改旧 codec 准入、行数据编码或 Attempt/选中输出权威。协议、原生片段与真实 RDD/网络用例仅写入源码，尚无本批运行报告。
+
+Expand 上方确定性 P/F 的[限定组合](../spark-plan.md#native-expand-consumers)沿已有 Region26 包含原 format82 body 与普通 RowLocal 叶子，继续要求 Task93，不新增或放宽 wire 资格。该接缝由编译端核对实际 PP/RDD 及输入 ordinal，Worker 沿既有 Region 原生计划组合；协议源码未因本组合改变。源码已接入，相关 direct/network 断言未运行。
+
+Expand 后普通 COUNT 的分阶段接入复用 Region26/format82/Task93，复合键 Final 的字段来源证明沿已有 format62，direct Partial 组合先展平已有 P/F Region；未新增 wire 格式，资格及未运行验证范围见 [Expand COUNT owner](../spark-plan.md#native-expand-count)。

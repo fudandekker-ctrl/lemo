@@ -46,6 +46,7 @@ public:
     BatchRDDPtr empty_relation(execution::PlanningBorrow<const execution::EmptyRelationExec>) const override;
     BatchRDDPtr local_table_scan(execution::PlanningBorrow<const execution::LocalTableScanExec>) const override;
     BatchRDDPtr data_source(execution::PlanningBorrow<const execution::datasources::v2::BatchScanExec>) const override;
+    BatchRDDPtr expand(execution::PlanningBorrow<const execution::ExpandExec>, BatchRDDPtr) const override;
     BatchRDDPtr project(execution::PlanningBorrow<const execution::ProjectExec>, BatchRDDPtr) const override;
     BatchRDDPtr filter(execution::PlanningBorrow<const execution::FilterExec>, BatchRDDPtr) const override;
     BatchRDDPtr window(execution::PlanningBorrow<const execution::window::WindowExec>, BatchRDDPtr) const override;

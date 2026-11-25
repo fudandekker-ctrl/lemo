@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/spark_task/native_rdd_planning_bindings.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
@@ -633,6 +634,20 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         (is_sort && phase==c::AggregateMode::Complete),
         is_sort ? "native Sort aggregate RDD requires Partial, Final or Complete" :
             "native aggregate RDD currently supports Partial or Final only");
+    const bool expanded_input = bool(native_expand_input(*parent));
+    if (expanded_input) {
+        require(!is_sort && phase == c::AggregateMode::Partial,
+            "Expand aggregation requires ordinary Hash Partial COUNT");
+        for (const auto &expression : request.aggregate_expressions) {
+            require(expression && expression->mode() == c::AggregateMode::Partial &&
+                !expression->is_distinct() && !expression->filter() &&
+                native_count_role(*expression->aggregate_function()) != NativeCountRole::None,
+                "Expand aggregation supports ordinary native COUNT only");
+            const auto children = expression->aggregate_function()->children();
+            require(children.empty() || (children.size() == 1 && access.cast<const c::AttributeReference>(children[0])),
+                "Expand COUNT argument requires its actual input column");
+        }
+    }
     if (is_sort) {
         require(request.grouping_expressions.size()==1 && parent->get_num_partitions()>0,
             "native SortAggregate requires one grouping key and a nonzero actual partition domain");

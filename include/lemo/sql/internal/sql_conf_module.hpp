@@ -37,6 +37,9 @@ public:
     const Entry<bool> streaming_optimize_one_row_plan_enabled;
     const Entry<int64_t> shuffle_target_postshuffle_input_size;
     const Entry<bool> replace_except_with_filter;
+    const Entry<bool> json_expression_optimization;
+    const Entry<bool> csv_expression_optimization;
+    const Entry<std::string> column_name_of_corrupt_record;
     const Entry<bool> cbo_enabled;
     const Entry<bool> join_reorder_enabled;
     const Entry<int32_t> join_reorder_dp_threshold;
@@ -47,6 +50,12 @@ public:
     const Entry<bool> subquery_reuse_enabled;
     const Entry<bool> adaptive_execution_enabled;
     const Entry<bool> adaptive_apply_final_stage_shuffle_optimizations;
+    const Entry<bool> adaptive_force_optimize_skewed_join;
+    const Entry<bool> skew_join_enabled;
+    const Entry<double> skew_join_skewed_partition_factor;
+    const Entry<int64_t> skew_join_skewed_partition_threshold;
+    const Entry<bool> require_all_cluster_keys_for_distribution;
+    const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> adaptive_custom_cost_evaluator_class;
     const Entry<int64_t> advisory_partition_size_in_bytes;
     const Entry<double> non_empty_partition_ratio_for_broadcast_join;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> adaptive_optimizer_excluded_rules;

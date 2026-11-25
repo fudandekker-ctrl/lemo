@@ -11,7 +11,7 @@
 namespace lemo {
 // Only sampled Range leaves need the larger bounded native computation recipe.
 constexpr uint64_t native_fragment_payload_limit(uint32_t format) {
-    return (format == 83 ? 5u : format == 82 ? 3u : format == 52 ? 2u : 1u) * 1024u * 1024u;
+    return (format == 85 ? 5u : format == 84 ? 3u : format == 52 ? 2u : 1u) * 1024u * 1024u;
 }
 
 // Scope 9 is retired and must never be reused.

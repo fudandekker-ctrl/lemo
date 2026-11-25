@@ -30,26 +30,14 @@
 #include "lemo/native_planning/catalyst_inline_table.hpp"
 #include "lemo/native_planning/catalyst_collation.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
+#include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
+#include "lemo/native_planning/catalyst_decimal_aggregates.hpp"
 #include "lemo/catalyst/optimizer/optimizer_services.hpp"
 #include "lemo/configuration/config_helpers.hpp"
 #include <set>
 #include <cmath>
 namespace lemo {
 namespace c = catalyst;
-namespace {
-void check_native_optimizer_exclusions(const sql::internal::SQLConf &query_conf) {
-        std::set<std::string> configured;
-        if (const auto raw = query_conf.optimizer_excluded_rules()) {
-            const auto names = internal::config::ConfigHelpers::string_to_seq(*raw);
-            configured.insert(names.begin(), names.end());
-        }
-        for (const auto *name : {"OptimizeRand", "ReorderAssociativeOperator", "EliminateSerialization",
-                "UnwrapCastInBinaryComparison", "OptimizeCsvJsonExprs", "NullPropagation", "PushFoldableIntoBranches"})
-            if (!configured.count(std::string("org.apache.spark.sql.catalyst.optimizer.") + name))
-                throw c::UnsupportedOptimizerPath(std::string("native read caller must explicitly exclude ") + name);
-
-}
-} // namespace
 c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess &access,
         NativePlanningConnection connection_lease, c::PlanningBorrow<const c::CatalogManager> manager,
         c::PlanningBorrow<const c::HintErrorHandler> hints, c::NativeSQLConfLease conf_lease) {
@@ -67,7 +55,6 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     const auto card_weight = query_conf->join_reorder_card_weight();
     const auto dp_star_filter = query_conf->join_reorder_dp_star_filter();
     const auto fact_ratio = query_conf->star_schema_ft_ratio();
-    check_native_optimizer_exclusions(*query_conf);
     c::OptimizerSettings result;
     result.rule_executor = c::planning_rule_executor_settings_from_sql_conf(access, conf_lease);
     c::OptimizerServices::Arguments native;
@@ -81,6 +68,36 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
         const auto connection = std::get<0>(stored).get().get();
         return bind_native_least(*connection, expression);
     });
+    native.associative_arithmetic = decltype(native.associative_arithmetic)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, c::PlanningBorrow<const c::BinaryArithmetic> request) {
+            return bind_native_binary_arithmetic(*std::get<0>(stored).get().get(), request);
+        });
+    native.unwrap_comparison = decltype(native.unwrap_comparison)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, c::PlanningBorrow<const c::BinaryComparison> request) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_comparison(request);
+        });
+    native.unwrap_in = decltype(native.unwrap_in)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, c::PlanningBorrow<const c::In> request) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_in(request);
+        });
+    native.unwrap_in_set = decltype(native.unwrap_in_set)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, c::PlanningBorrow<const c::InSet> request) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_in_set(request);
+        });
+    native.unwrap_numeric_literal = decltype(native.unwrap_numeric_literal)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, c::PlanningBorrow<const c::Cast> conversion,
+                c::PlanningBorrow<const c::Literal> literal) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).unwrap_numeric_literal(conversion, literal);
+        });
+    native.unwrap_numeric_qualification = decltype(native.unwrap_numeric_qualification)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, c::PlanningBorrow<const c::Cast> conversion) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).can_unwrap_numeric_cast(conversion);
+        });
+    native.unwrap_temporal_literal = decltype(native.unwrap_temporal_literal)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, c::PlanningBorrow<const c::Cast> conversion,
+                c::PlanningBorrow<const c::Literal> literal) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).unwrap_temporal_literal(conversion, literal);
+        });
     native.empty_aggregate = decltype(native.empty_aggregate)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &stored, const c::AggregateFunction &function) {
         const auto connection = std::get<0>(stored).get().get();
@@ -100,6 +117,16 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_cast(
             c::NodeFactory<c::Cast>::make(access, std::move(child), std::move(target)));
     });
+    native.null_propagation.is_count = decltype(native.null_propagation.is_count)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &, const c::AggregateFunction &function) {
+            return native_count_role(function) == NativeCountRole::Arguments;
+        });
+    native.null_propagation.count = decltype(native.null_propagation.count)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, c::Expression::Ptr input)
+                -> c::PlanningBorrow<const c::AggregateFunction> {
+            return bind_native_count(*std::get<0>(stored).get().get(), std::move(input));
+        });
+    native.null_propagation_options.ansi_enabled = ansi;
     native.eliminate_offsets.evaluate = native.constant_evaluator;
     native.eliminate_offsets.arithmetic_mode = ansi ? c::EvalMode::Ansi : c::EvalMode::Legacy;
     native.eliminate_offsets.bind_add = decltype(native.eliminate_offsets.bind_add)::make(access, captures,
@@ -110,6 +137,8 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     native.limit_push_down.bind_add = native.eliminate_offsets.bind_add;
     native.limit_push_down.arithmetic_mode = native.eliminate_offsets.arithmetic_mode;
     native.limit_push_down.projection = native.alias_projection;
+    native.decimal_aggregates = c::NodeFactory<NativeDecimalAggregateBackend>::make(access, connection_lease);
+    native.format_expressions = c::NodeFactory<NativeFormatOptimizerBackend>::make(access, connection_lease);
     native.collapse_project.constant_evaluator = native.constant_evaluator;
     native.collapse_project.equality = decltype(native.collapse_project.equality)::make(access, captures,
         [](c::PlanningOwnerAccess &access, const Captures &stored, const c::Expression::Ptr &left, const c::Expression::Ptr &right) {
@@ -193,8 +222,7 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
             !(query_conf->star_schema_ft_ratio() == fact_ratio ||
                 (std::isnan(query_conf->star_schema_ft_ratio()) && std::isnan(fact_ratio))))
             throw c::UnsupportedOptimizerPath("native read optimizer CBO SQLConf changed after assembly");
-        check_native_optimizer_exclusions(*query_conf);
-        validate_native_optimizer_read_plan(*connection, plan, phase);
+            validate_native_optimizer_read_plan(*connection, plan, phase);
     });
     return result;
 }

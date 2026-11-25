@@ -104,6 +104,7 @@ struct NativeFragment {
     std::optional<NativeRangeContract> range = {};
     std::vector<NativeOutputLineage> output_lineage;
     bool seeded_generator = false;
+    bool expand = false; // Format82 / Task93: exact partition-local Spark Expand tree.
     bool composite_set_keys = false; // Format59 / Task70: complete corresponding Set tuples.
     bool composite_distinct_keys = false; // Format57/58: ordinary/ordered DISTINCT tuple.
     bool composite_window_keys = false; // Format55 / Task66: exact ordered Window routing tuple.
@@ -168,6 +169,7 @@ NativeFragment serialize_native_map_fragment(duckdb::Connection &, NativeLogical
     const std::vector<uint32_t> &builds);
 NativeFragment serialize_native_range_fragment(duckdb::Connection &,NativeLogicalPlan &,const NativeRangeContract &);
 NativeFragment serialize_native_seeded_generator_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
+NativeFragment serialize_native_expand_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_local_pipeline_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_local_sort_lineage_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_topn_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan, NativeTopNRole role);

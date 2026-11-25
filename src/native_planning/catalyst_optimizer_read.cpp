@@ -23,6 +23,7 @@
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
@@ -161,6 +162,19 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
             "native Limit/Offset Add requires its bound INTEGER native definition");
+    } else if (exact<c::UnscaledValue>(*expression)) {
+        const auto unscaled = c::CurrentAccess::get().cast<const c::UnscaledValue>(expression);
+        const auto type = unscaled->child()->data_type();
+        require(unscaled->binding_matches_input() && !type.HasAlias() &&
+            type.id() == duckdb::LogicalTypeId::DECIMAL && duckdb::DecimalType::GetWidth(type) <= 8 &&
+            !unscaled->child()->type_annotations(), "native read UnscaledValue requires its qualified small decimal input");
+        (void)restore_native_unscaled_value(connection, *unscaled);
+    } else if (exact<c::MakeDecimal>(*expression)) {
+        const auto decimal = c::CurrentAccess::get().cast<const c::MakeDecimal>(expression);
+        require(decimal->binding_matches_input() && decimal->precision() == 38 && !decimal->null_on_overflow() &&
+            decimal->child()->data_type() == duckdb::LogicalType::HUGEINT && !decimal->child()->type_annotations(),
+            "native read MakeDecimal requires checked native decimal SUM finalization");
+        (void)restore_native_make_decimal(connection, *decimal);
     } else if (exact<c::SortOrder>(*expression)) {
         const auto order=c::CurrentAccess::get().cast<const c::SortOrder>(expression);
         if (!exact<c::AttributeReference>(*order->child()) || !order->same_order_expressions().empty())
@@ -307,6 +321,67 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
     visit = [&](const LP &node) {
         require(bool(node), "null native read optimizer node");
         require(!node->is_streaming(), "native read optimizer does not accept streaming plans");
+        if (const auto expand = c::CurrentAccess::get().cast<const c::Expand>(node)) {
+            if (expand->output().empty() || expand->projections().empty())
+                unsupported("native read Expand requires nonzero generated output");
+            auto consumer = plan;
+            bool aggregated = false;
+            while (consumer != node) {
+                if (const auto aggregate = c::CurrentAccess::get().cast<const c::Aggregate>(consumer)) {
+                    if (aggregated)
+                        unsupported("Expand supports one ordinary COUNT aggregate");
+                    aggregated = true;
+                    size_t calls = 0;
+                    for (const auto &result : aggregate->aggregate_expressions()) result->foreach([&](const c::Expression::Ptr &value) {
+                        if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
+                            ++calls;
+                            const auto function = call->aggregate_function();
+                            if (call->is_distinct() || call->filter() ||
+                                native_count_role(*function) == NativeCountRole::None ||
+                                (!function->children().empty() && (function->children().size() != 1 ||
+                                    !c::CurrentAccess::get().cast<const c::AttributeReference>(function->children()[0]))))
+                                unsupported("Expand supports ordinary native COUNT(*)/COUNT(column) only");
+                        }
+                    });
+                    if (!calls) unsupported("Expand aggregate requires ordinary COUNT functions");
+                } else {
+                    if (!(exact<c::Project>(*consumer) || exact<c::Filter>(*consumer)) || consumer->output().empty())
+                        unsupported("Expand supports nonzero Project/Filter or ordinary COUNT consumers");
+                    for (const auto &expression : consumer->expressions())
+                        if (!expression || !expression->deterministic())
+                            unsupported("Expand requires deterministic Project/Filter consumers");
+                }
+                require(consumer->children().size() == 1, "Expand consumer has invalid unary arity");
+                consumer = consumer->children()[0];
+            }
+            auto seed = expand->child();
+            while (exact<c::Project>(*seed) || exact<c::Filter>(*seed) || exact<c::SubqueryAlias>(*seed)) {
+                for (const auto &expression : seed->expressions())
+                    if (!expression || !expression->deterministic())
+                        unsupported("native read Expand requires deterministic Project/Filter input");
+                require(seed->children().size() == 1, "Expand seed has invalid unary arity");
+                seed = seed->children()[0];
+            }
+            if (!(exact<c::DataSourceV2Relation>(*seed) || exact<c::DataSourceV2ScanRelation>(*seed)))
+                unsupported("native read Expand requires its actual fixed-source seed");
+            visit(expand->child());
+            const auto visible = expand->child()->output();
+            const auto output = expand->output();
+            CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
+            for (const auto &projection : expand->projections()) {
+                require(projection.size() == output.size(), "Expand projection/output width differs");
+                for (size_t i = 0; i < projection.size(); ++i) {
+                    const auto &expression = projection[i];
+                    require(expression && expression->deterministic() &&
+                        expression->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
+                        c::same_type_annotations(expression->type_annotations(), output[i]->type_annotations()) &&
+                        (output[i]->nullable() || !expression->nullable()), "Expand projection type/nullability differs");
+                    check_expression(expression, visible, compiler, connection);
+                    (void)compiler.compile(expression);
+                }
+            }
+            return; // Declared output attributes are not references to seed columns.
+        }
         if (const auto window=c::CurrentAccess::get().cast<const c::Window>(node)) {
             check_window(*window,plan,connection,phase);
             visit(window->child());
@@ -414,8 +489,17 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         }
         const auto aggregate=c::CurrentAccess::get().cast<const c::Aggregate>(node);
         if (aggregate) {
-            if (aggregate->grouping_expressions().size()>1 || aggregate->aggregate_expressions().empty())
-                unsupported("native read Aggregate currently requires global or one ordinary grouping key");
+            if (aggregate->grouping_expressions().size() > 1) {
+                auto input = aggregate->child();
+                while ((exact<c::Project>(*input) || exact<c::Filter>(*input)) && input->children().size() == 1)
+                    input = input->children()[0];
+                if (!exact<c::Expand>(*input))
+                    unsupported("native read composite aggregate requires its qualified Expand input");
+                // The Expand ancestor check authenticates the ordinary COUNT
+                // functions; scalar key qualification stays with the binding.
+            }
+            if (aggregate->aggregate_expressions().empty())
+                unsupported("native read Aggregate requires ordinary function results");
             for (const auto &key:aggregate->grouping_expressions())
                 if (!key || !exact<c::AttributeReference>(*key) || !key->deterministic())
                     unsupported("native read Aggregate requires actual AttributeReference grouping keys");

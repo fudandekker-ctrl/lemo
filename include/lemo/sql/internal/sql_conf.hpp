@@ -104,6 +104,9 @@ public:
         return std::forward<F>(action)();
     }
     bool replace_except_with_filter() const;
+    bool json_expression_optimization() const;
+    bool csv_expression_optimization() const;
+    std::string column_name_of_corrupt_record() const;
     bool cbo_enabled() const;
     bool join_reorder_enabled() const;
     int32_t join_reorder_dp_threshold() const;
@@ -114,6 +117,12 @@ public:
     bool subquery_reuse_enabled() const;
     bool adaptive_execution_enabled() const;
     bool adaptive_apply_final_stage_shuffle_optimizations() const;
+    bool adaptive_force_optimize_skewed_join() const;
+    bool skew_join_enabled() const;
+    double skew_join_skewed_partition_factor() const;
+    int64_t skew_join_skewed_partition_threshold() const;
+    bool require_all_cluster_keys_for_distribution() const;
+    std::optional<std::string> adaptive_custom_cost_evaluator_class() const;
     bool coalesce_shuffle_partitions_enabled() const;
     bool local_shuffle_reader_enabled() const;
     bool adaptive_optimize_skews_in_rebalance_partitions_enabled() const;

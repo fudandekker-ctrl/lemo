@@ -12,7 +12,7 @@
 
 namespace lemo {
 
-inline constexpr uint32_t current_task_protocol = 94;
+inline constexpr uint32_t current_task_protocol = 95;
 
 struct TaskIdentity {
     std::string query_id;
@@ -115,7 +115,7 @@ struct TaskSpec {
     std::optional<uint32_t> result_port = {}; // Explicit query-result intent; never inferred from layout.
     std::optional<uint32_t> collection_partition = {}; // Task84: actual parallel collection Partition index.
     std::optional<uint32_t> range_partition = {}; // Task85: actual Range RDD Partition index.
-    std::optional<uint32_t> input_partition = {}; // Task93/94: actual input RDD Partition for a mapPartitions computation.
+    std::optional<uint32_t> input_partition = {}; // Task94/95: actual input RDD Partition for a mapPartitions computation.
 };
 // Exactly one of a standalone fragment and an immutable base may be present.
 const NativeTaskFragment *task_native_fragment(const TaskSpec &spec);

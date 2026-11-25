@@ -25,6 +25,7 @@ public:
     std::string formatted_message() const;
     execution::PlanningRoot<const LogicalPlan> plan() const;
     PlanningFailureHandle cause() const;
+    std::vector<PlanningFailureHandle> suppressed() const;
     [[noreturn]] void rethrow() const;
 private:
     friend class PlanningFailure;
@@ -86,7 +87,7 @@ public:
     static Ptr capture_native(execution::PlanningOwnerAccess &, std::exception_ptr,
         const PlanningNativeErrorWitness &);
     static Ptr from_fields(execution::PlanningOwnerAccess &, PlanningFailureValue, ActualPtr, Ptr,
-        PlanningFailureAdapter);
+        PlanningFailureAdapter, std::vector<Ptr> suppressed = {});
     static Ptr with_plan(execution::PlanningOwnerAccess &, Ptr, ActualPtr, PlanningFailureAdapter);
     static Ptr import_handle(execution::PlanningOwnerAccess &, const PlanningFailureHandle &);
     static PlanningFailureHandle export_handle(execution::PlanningOwnerAccess &, Ptr);
@@ -98,19 +99,23 @@ public:
     const std::string &simple_message() const { return fields_.get<2>(); }
     ActualPtr actual() const;
     Ptr cause() const;
+    std::vector<Ptr> suppressed() const;
     void Trace(cppgc::Visitor *) const override;
 private:
     friend struct NodeFactory<PlanningFailure>;
     friend class PlanningFailureHandle;
     using Stored = PlanningFields<uint64_t, std::optional<PlanningFailureValue>, std::string,
         cppgc::Member<const AnyTreeNode>, cppgc::Member<const PlanningFailure>,
-        std::optional<QualifiedNative<NativePlanningError>>, std::optional<PlanningFailureAdapter>>;
+        std::optional<QualifiedNative<NativePlanningError>>, std::optional<PlanningFailureAdapter>,
+        std::vector<cppgc::Member<const PlanningFailure>>>;
     using GCArgs = std::tuple<uint64_t, std::optional<PlanningFailureValue>, std::string,
         cppgc::Member<const AnyTreeNode>, cppgc::Member<const PlanningFailure>,
-        std::optional<QualifiedNative<NativePlanningError>>, std::optional<PlanningFailureAdapter>>;
+        std::optional<QualifiedNative<NativePlanningError>>, std::optional<PlanningFailureAdapter>,
+        std::vector<cppgc::Member<const PlanningFailure>>>;
     struct Prepared { GCArgs args; };
     static Prepared prepare(execution::PlanningOwnerAccess &, std::optional<PlanningFailureValue>,
-        std::string, ActualPtr, Ptr, std::optional<QualifiedNative<NativePlanningError>>, std::optional<PlanningFailureAdapter>);
+        std::string, ActualPtr, Ptr, std::optional<QualifiedNative<NativePlanningError>>, std::optional<PlanningFailureAdapter>,
+        std::vector<Ptr> suppressed = {});
 public:
     PlanningFailure(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : PlanningHeapObject(access), fields_(std::move(args)) {}

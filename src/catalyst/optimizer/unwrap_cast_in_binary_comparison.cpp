@@ -69,6 +69,16 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
     const auto comparison = access.cast<const BinaryComparison>(expression);
     if (!comparison) return unwrap_membership(expression);
     if (!comparison->binding_matches_input() || !comparison->deterministic()) return expression;
+    const auto numeric = FieldRead<NumericStored>::read(access, fields_.get<12>());
+    if (numeric) {
+        const auto conversion = access.cast<const Cast>(access.cast<const Literal>(comparison->left()) ? comparison->right() : comparison->left());
+        if (conversion && (conversion->data_type().IsNumeric())) return simplify_numeric_comparison(comparison);
+    }
+    const auto temporal = FieldRead<TemporalStored>::read(access, fields_.get<14>());
+    if (temporal) {
+        const auto result = unwrap_temporal(comparison);
+        if (result != comparison) return result;
+    }
     const auto decimal_cast=access.cast<const Cast>(access.cast<const Literal>(comparison->left())?comparison->right():comparison->left());
     if (decimal_cast && decimal_cast->data_type().id()==Id::DECIMAL && (decimal_cast->child()->data_type().id()==Id::DECIMAL || signed_width(decimal_cast->child()->data_type())))
         return unwrap_decimal(comparison);
@@ -220,6 +230,134 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
         throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native binding");
     return negate ? Expr(NodeFactory<Not>::make(access, result)) : Expr(result);
 }
+PlanningBorrow<const BinaryComparison> UnwrapCastInBinaryComparison::bind_replacement(
+        const PlanningBorrow<const BinaryComparison> &request) const {
+    const auto bind = binder();
+    if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native comparison binding");
+    const auto result = bind(request);
+    if (!result || typeid(*result) != typeid(*request) || !result->binding_matches_input() ||
+            result->left() != request->left() || result->right() != request->right() ||
+            !result->resolved() || !result->deterministic() || result->throwable())
+        throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native binding");
+    return result;
+}
+Expression::Ptr UnwrapCastInBinaryComparison::simplify_numeric_comparison(
+        const PlanningBorrow<const BinaryComparison> &comparison) const {
+    auto access = CurrentAccess::get();
+    const bool reversed = bool(access.cast<const Literal>(comparison->left()));
+    const auto conversion = access.cast<const Cast>(reversed ? comparison->right() : comparison->left());
+    const auto literal = access.cast<const Literal>(reversed ? comparison->left() : comparison->right());
+    const auto qualify = FieldRead<NumericQualificationStored>::read(access, fields_.get<13>());
+    if (!conversion || !literal || literal->value().IsNull() || !comparison->binding_matches_input() ||
+            !comparison->deterministic() || comparison->native_binding()->can_throw || !qualify || !qualify(conversion)) return comparison;
+    const auto proof = FieldRead<NumericStored>::read(access, fields_.get<12>());
+    const auto evaluation = proof(conversion, literal);
+    if (!evaluation) return comparison;
+    const auto &[inverse, min_cmp, max_cmp, cmp] = *evaluation;
+    if (min_cmp < -1 || min_cmp > 1 || max_cmp < -1 || max_cmp > 1 || cmp < -1 || cmp > 1 ||
+            !inverse || inverse->IsNull() || !inverse->type().EqualsIncludingCollation(conversion->child()->data_type()))
+        throw std::logic_error("invalid numeric unwrap evaluation");
+    const auto source = conversion->child();
+    const auto narrowed = NodeFactory<Literal>::make(access, *inverse);
+    const bool eq = bool(access.cast<const EqualTo>(comparison));
+    const bool safe = bool(access.cast<const EqualNullSafe>(comparison));
+    const bool gt = bool(access.cast<const GreaterThan>(comparison)), ge = bool(access.cast<const GreaterThanOrEqual>(comparison));
+    const bool lt = bool(access.cast<const LessThan>(comparison)), le = bool(access.cast<const LessThanOrEqual>(comparison));
+    if (!eq && !safe && !gt && !ge && !lt && !le) return comparison;
+    // Spark's swap / unwrapCast / swap canonicalization, expressed without
+    // binding intermediate comparison trees that will never be executed.
+    const bool greater = reversed ? (lt || le) : (gt || ge);
+    const bool less = reversed ? (gt || ge) : (lt || le);
+    const bool strict_greater = reversed ? lt : gt, strict_less = reversed ? gt : lt;
+    const auto make = [&](int op) -> PlanningBorrow<const BinaryComparison> {
+        const Expr left = reversed ? Expr(narrowed) : source, right = reversed ? source : Expr(narrowed);
+        if (reversed) { if (op == 2) op = 4; else if (op == 3) op = 5; else if (op == 4) op = 2; else if (op == 5) op = 3; }
+        switch (op) {
+        case 0: return NodeFactory<EqualTo>::make(access, left, right);
+        case 1: return NodeFactory<EqualNullSafe>::make(access, left, right);
+        case 2: return NodeFactory<GreaterThan>::make(access, left, right);
+        case 3: return NodeFactory<GreaterThanOrEqual>::make(access, left, right);
+        case 4: return NodeFactory<LessThan>::make(access, left, right);
+        case 5: return NodeFactory<LessThanOrEqual>::make(access, left, right);
+        default: throw std::logic_error("invalid numeric comparison operation");
+        }
+    };
+    // simplifyNumericComparison: range first, then inverse and round trip.
+    if (max_cmp > 0 || min_cmp < 0) {
+        if (safe) return Literal::false_literal();
+        return null_preserving(source, (greater && min_cmp < 0) || (less && max_cmp > 0));
+    }
+    if (max_cmp == 0 || min_cmp == 0) {
+        const bool maximum = max_cmp == 0;
+        if ((maximum && strict_greater) || (!maximum && strict_less)) return null_preserving(source, false);
+        if ((maximum && less && !strict_less) || (!maximum && greater && !strict_greater)) return null_preserving(source, true);
+        const auto equality = bind_replacement(make(safe ? 1 : 0));
+        if ((maximum && strict_less) || (!maximum && strict_greater)) return NodeFactory<Not>::make(access, equality);
+        return equality;
+    }
+    if (cmp == 0) return bind_replacement(make(eq ? 0 : safe ? 1 : greater ? (strict_greater ? 2 : 3) : (strict_less ? 4 : 5)));
+    if (safe) return Literal::false_literal();
+    if (eq) return null_preserving(source, false);
+    return bind_replacement(make(greater ? (cmp < 0 ? 3 : 2) : (cmp < 0 ? 4 : 5)));
+}
+Expression::Ptr UnwrapCastInBinaryComparison::unwrap_temporal(
+        const PlanningBorrow<const BinaryComparison> &comparison) const {
+    auto access = CurrentAccess::get();
+    const bool reversed = bool(access.cast<const Literal>(comparison->left()));
+    const auto conversion = access.cast<const Cast>(reversed ? comparison->right() : comparison->left());
+    const auto literal = access.cast<const Literal>(reversed ? comparison->left() : comparison->right());
+    if (!conversion || !literal || literal->value().IsNull() || !comparison->deterministic() ||
+            !comparison->binding_matches_input() || comparison->native_binding()->can_throw) return comparison;
+    const auto proof = FieldRead<TemporalStored>::read(access, fields_.get<14>());
+    const auto evaluation = proof(conversion, literal);
+    if (!evaluation) return comparison;
+    const auto source = conversion->child();
+    const auto &values = evaluation->first;
+    if (values.empty() || values.size() > 2) throw std::logic_error("invalid temporal unwrap evaluation");
+    for (const auto &value : values) if (value.IsNull() || !value.type().EqualsIncludingCollation(source->data_type()))
+        throw std::logic_error("invalid temporal unwrap literal");
+    const bool eq = bool(access.cast<const EqualTo>(comparison)), safe = bool(access.cast<const EqualNullSafe>(comparison));
+    const bool gt = bool(access.cast<const GreaterThan>(comparison)), ge = bool(access.cast<const GreaterThanOrEqual>(comparison));
+    const bool lt = bool(access.cast<const LessThan>(comparison)), le = bool(access.cast<const LessThanOrEqual>(comparison));
+    if (!eq && !safe && !gt && !ge && !lt && !le) return comparison;
+    const bool greater = reversed ? (lt || le) : (gt || ge), less = reversed ? (gt || ge) : (lt || le);
+    const bool strict_greater = reversed ? lt : gt, strict_less = reversed ? gt : lt;
+    const auto make = [&](int op, size_t index) -> Expr {
+        if (index >= values.size()) throw std::logic_error("missing temporal boundary");
+        const auto boundary = NodeFactory<Literal>::make(access, values[index]);
+        const Expr left = reversed ? Expr(boundary) : source, right = reversed ? source : Expr(boundary);
+        if (reversed) { if (op == 2) op = 4; else if (op == 3) op = 5; else if (op == 4) op = 2; else if (op == 5) op = 3; }
+        PlanningBorrow<const BinaryComparison> request;
+        switch (op) {
+        case 0: request = NodeFactory<EqualTo>::make(access, left, right); break;
+        case 1: request = NodeFactory<EqualNullSafe>::make(access, left, right); break;
+        case 2: request = NodeFactory<GreaterThan>::make(access, left, right); break;
+        case 3: request = NodeFactory<GreaterThanOrEqual>::make(access, left, right); break;
+        case 4: request = NodeFactory<LessThan>::make(access, left, right); break;
+        case 5: request = NodeFactory<LessThanOrEqual>::make(access, left, right); break;
+        default: throw std::logic_error("invalid temporal comparison operation");
+        }
+        return bind_replacement(request);
+    };
+    if (conversion->data_type().id() == Id::DATE) {
+        // Spark unwrapDateToTimestamp: [day, next day), nullable <=> stays.
+        if (safe && source->nullable()) return comparison;
+        if (eq || safe) return NodeFactory<And>::make(access, make(3, 0), make(4, 1));
+        if (greater) return make(3, strict_greater ? 1 : 0);
+        return make(4, strict_less ? 0 : 1);
+    }
+    if (source->data_type().id() == Id::DATE) {
+        // Spark unwrapTimestampToDate. Native DATE->TIMESTAMP currently
+        // fails the whole-column overflow qualification; retain that cast.
+        const bool midnight = evaluation->second;
+        if (eq || safe) return midnight ? make(safe ? 1 : 0, 0) : (safe ? Expr(Literal::false_literal()) : null_preserving(source, false));
+        if (greater) return make(strict_greater || !midnight ? 2 : 3, 0);
+        if (less) return make(strict_less && midnight ? 4 : 5, 0);
+    }
+    // Timestamp/Timestamp_NTZ: the native proof checks the constant round trip.
+    if (!evaluation->second) return comparison;
+    return make(eq ? 0 : safe ? 1 : greater ? (strict_greater ? 2 : 3) : (strict_less ? 4 : 5), 0);
+}
 Expression::Ptr UnwrapCastInBinaryComparison::unwrap_decimal(const PlanningBorrow<const BinaryComparison> &comparison) const {
     auto access=CurrentAccess::get();
     if (!comparison->binding_matches_input() || !comparison->deterministic() || comparison->native_binding()->can_throw) return comparison;
@@ -281,16 +419,23 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
             conversion->child()->foldable()) return expression;
     const auto source = conversion->child();
+    const auto numeric_proof = FieldRead<NumericStored>::read(access, fields_.get<12>());
+    const auto numeric_qualification = FieldRead<NumericQualificationStored>::read(access, fields_.get<13>());
+    const bool complete_numeric = bool(numeric_proof);
+    if (complete_numeric && (!numeric_qualification || !numeric_qualification(conversion) || source->throwable() ||
+            (in ? in->native_binding()->can_throw : set->native_binding()->can_throw))) return expression;
     const bool decimal=conversion->data_type().id()==Id::DECIMAL &&
         (source->data_type().id()==Id::DECIMAL || signed_width(source->data_type()));
     const bool boolean_decimal=source->data_type()==duckdb::LogicalType::BOOLEAN && conversion->data_type().id()==Id::DECIMAL;
-    if (decimal || boolean_decimal) {
+    if (complete_numeric) { /* Independently qualified native column domain. */ }
+    else if (decimal || boolean_decimal) {
         if (source->throwable() || (in?in->native_binding()->can_throw:set->native_binding()->can_throw)) return expression;
     } else if (expression->throwable()) return expression;
     const int width = signed_width(source->data_type());
     const bool floating = conversion->data_type().id() == Id::FLOAT || conversion->data_type().id() == Id::DOUBLE;
     const bool boolean_source = source->data_type() == duckdb::LogicalType::BOOLEAN;
-    if (boolean_source) {
+    if (complete_numeric) { /* Source canUnwrapCast was checked above. */ }
+    else if (boolean_source) {
         if (!signed_width(conversion->data_type()) && !floating && !boolean_decimal) return expression;
     } else if (!floating && !decimal && (!width || signed_width(conversion->data_type()) <= width ||
             !conversion->native_binding()->safe_numeric_widening)) return expression;
@@ -302,19 +447,19 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
             values.push_back(literal->value());
         }
     } else for (const auto &item : set->hset()) values.push_back(item);
-    if (boolean_source) {
+    if (!complete_numeric && boolean_source) {
         const auto qualification = FieldRead<BooleanStored>::read(access, fields_.get<7>());
         if (!qualification || !qualification(conversion)) return expression;
     }
     const auto decimal_proof=FieldRead<DecimalStored>::read(access,fields_.get<9>());
-    if (decimal) {
+    if (!complete_numeric && decimal) {
         const auto qualification=FieldRead<DecimalQualificationStored>::read(access,fields_.get<10>());
         if (!decimal_proof || !qualification || !qualification(conversion)) return expression;
     }
     const auto proof = FieldRead<FloatingStored>::read(access, fields_.get<3>());
     const auto boolean_order=FieldRead<BooleanOrderStored>::read(access,fields_.get<8>());
-    if (boolean_source && (floating || boolean_decimal) && !boolean_order) return expression;
-    if (floating && !boolean_source) {
+    if (!complete_numeric && boolean_source && (floating || boolean_decimal) && !boolean_order) return expression;
+    if (!complete_numeric && floating && !boolean_source) {
         const auto qualification = FieldRead<QualificationStored>::read(access, fields_.get<4>());
         // A failed constant round trip is not proof that the column domain is
         // lossless. Qualify once before discarding any nonmatching values.
@@ -324,7 +469,17 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     for (const auto &value : values) {
         if (!value.type().EqualsIncludingCollation(conversion->data_type())) return expression;
         if (value.IsNull()) nulls.emplace_back(source->data_type());
-        else if (decimal) {
+        else if (complete_numeric) {
+            const auto evaluation = numeric_proof(conversion, NodeFactory<Literal>::make(access, value));
+            if (!evaluation) continue; // Qualified column; failed inverse cannot match.
+            const auto &[inverse, min_cmp, max_cmp, cmp] = *evaluation;
+            if (min_cmp < -1 || min_cmp > 1 || max_cmp < -1 || max_cmp > 1 || cmp < -1 || cmp > 1)
+                throw std::logic_error("invalid numeric membership evaluation");
+            if (min_cmp < 0 || max_cmp > 0 || cmp != 0) continue;
+            if (!inverse || inverse->IsNull() || !inverse->type().EqualsIncludingCollation(source->data_type()))
+                throw std::logic_error("incompatible numeric membership literal");
+            narrowed.push_back(*inverse);
+        } else if (decimal) {
             const auto inverse=decimal_proof(conversion,NodeFactory<Literal>::make(access,value));
             if (!inverse) continue;
             if (inverse->IsNull() || !inverse->type().EqualsIncludingCollation(source->data_type())) throw std::logic_error("incompatible Decimal literal proof");

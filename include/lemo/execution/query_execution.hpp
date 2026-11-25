@@ -30,7 +30,12 @@
 namespace lemo::catalyst { class Analyzer; class Optimizer; }
 namespace lemo::sql::internal { class SQLConf; }
 namespace lemo::execution { class UnsupportedQueryExecutionPath; }
-namespace lemo::execution::adaptive { class AdaptiveExecutionContext; }
+namespace lemo::execution::adaptive {
+class AdaptiveExecutionContext;
+class AdaptiveRulesHolder;
+class CostEvaluator;
+struct AQEOptimizerInputs;
+}
 namespace lemo::catalyst {
 template<> struct NativeQualification<execution::UnsupportedQueryExecutionPath> {
     static void validate(const execution::UnsupportedQueryExecutionPath &) {}
@@ -61,13 +66,23 @@ public:
     virtual std::optional<NativeBatchPreparationOptions> native_batch_preparation_options() const { return {}; }
     virtual PlanningBorrow<const SparkPlanRDDBackend> native_rdd_backend() const { return {}; }
     virtual std::shared_ptr<const sql::internal::SQLConf> sql_conf() const = 0;
+    // Source SessionState.adaptiveRulesHolder: these are extensions, never
+    // replacements for the controller's default rule groups.
+    virtual PlanningBorrow<const adaptive::AdaptiveRulesHolder> adaptive_rules_holder() const;
+    virtual adaptive::AQEOptimizerInputs adaptive_optimizer_inputs() const;
+    // C++ host adapter for a configured custom evaluator. No JVM reflection
+    // and no fallback to SimpleCostEvaluator when a requested class is absent.
+    virtual PlanningBorrow<const adaptive::CostEvaluator> adaptive_cost_evaluator(const std::string &) const;
     virtual LogicalRules plan_normalization_rules() const = 0;
     virtual LogicalPtr use_cached_data(LogicalPtr) const = 0;
     virtual bool unsupported_operation_check_enabled() const = 0;
     virtual void check_for_batch(LogicalPtr) const = 0;
     virtual void analysis_error(PlanningBorrow<const QueryExecution>, catalyst::PlanningFailure::Ptr) const = 0;
+    void Trace(cppgc::Visitor *) const override;
 protected:
     explicit QueryExecutionSession(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
+private:
+    mutable cppgc::Member<const adaptive::AdaptiveRulesHolder> adaptive_rules_;
 };
 // Same phase ordering as Spark QueryExecution, with owner-local stage state.
 // No initializer closure, external Root facade or raw exception_ptr is cached.

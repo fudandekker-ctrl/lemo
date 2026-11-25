@@ -1,3 +1,6 @@
+#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/task.hpp"
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include "../planning_fixture.hpp"
 #include "../execution/managed_physical_fixture.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
@@ -91,6 +94,51 @@ auto input(d::Connection &con,const std::string &sql){
     con.context->RunFunctionInTransaction([&]{d::Planner planner(*con.context);planner.CreatePlan(std::move(statements.at(0)));result=std::move(planner.plan);});return result;
 }
 auto execute(d::Connection &con,d::unique_ptr<d::LogicalOperator> plan){plan->ResolveOperatorTypes();auto result=con.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(plan)));result->Complete();if(result->HasError())result->ThrowError();return result;}
+void expand_codec_contract(const e::SparkPlan::Ptr &leaf, const e::SparkPlan::Ptr &expand) {
+    d::DuckDB database(nullptr);d::Connection sender(database);
+    lemo::NativeFragmentSource source;
+    source.port=1;source.identity="expand-input";source.names={"a","b"};
+    source.types={d::LogicalType::INTEGER,d::LogicalType::INTEGER};
+    lemo::register_native_fragment_source(sender,source);
+    const auto build=[&] {
+        uint64_t next=10000;
+        lemo::NativeTaskRegionOptions options;options.allocate_index=[&]{return d::TableIndex(next++);};
+        lemo::NativeTaskInputBinding binding{leaf,[](d::Connection &connection,const lemo::NativeTaskIndexAllocator &) {
+            return input(connection,"SELECT * FROM "+lemo::native_source_function(1)+"()");
+        }};
+        lemo::NativeLogicalPlan plan;
+        plan.root=lemo::compile_native_task_region(sender,expand,{binding},options);
+        plan.types=plan.root->types;
+        for(const auto &attribute:expand->output())plan.names.emplace_back(attribute->name());
+        return plan;
+    };
+    auto plan=build();
+    rejects([&]{lemo::serialize_native_fragment(sender,plan);},"UNNEST requires");
+    const auto fragment=lemo::serialize_native_expand_fragment(sender,plan);
+    check(fragment.expand && fragment.partitioning &&
+        fragment.partitioning->scope==lemo::NativePartitionScope::RowLocal && fragment.output_lineage.empty(),
+        "Expand codec must prove an independent row-local capability without inherited values");
+    d::DuckDB independent(nullptr);d::Connection receiver(independent);
+    lemo::register_native_fragment_source(receiver,source);
+    const std::string rows="SELECT * FROM (VALUES (1::INTEGER,10::INTEGER),(2,20),(NULL,30))t(a,b)";
+    auto restored=execute(receiver,lemo::restore_native_fragment(receiver,fragment,{{source,rows}}));
+    check(restored->RowCount()==6,"Expand codec changed native generated row cardinality across engines");
+    int inactive_a=0,inactive_b=0;
+    for(size_t i=0;i<restored->RowCount();++i) {
+        const auto group=restored->Collection().GetValue(2,i).GetValue<int>();
+        if(group==0){++inactive_b;check(restored->Collection().GetValue(1,i).IsNull(),"restored Expand lost NULL b");}
+        else {++inactive_a;check(group==1 && restored->Collection().GetValue(0,i).IsNull(),"restored Expand lost NULL a/group");}
+    }
+    check(inactive_a==3 && inactive_b==3,"Expand codec lost a projection domain");
+    auto empty=execute(receiver,lemo::restore_native_fragment(receiver,fragment,
+        {{source,"SELECT NULL::INTEGER a,NULL::INTEGER b WHERE false"}}));
+    check(empty->RowCount()==0,"Expand manufactured rows for an empty native input");
+    auto downgraded=fragment;downgraded.expand=false;
+    rejects([&]{lemo::restore_native_fragment(receiver,downgraded,{{source,rows}});},"UNNEST requires");
+    auto malformed=build();
+    malformed.root->expressions[0]=d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1));
+    rejects([&]{lemo::serialize_native_expand_fragment(sender,malformed);},"sealed output");
+}
 void run(){
     d::DuckDB db(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &con=*owner.get();auto a=attribute("a"),b=attribute("b");
     auto leaf=planning_node<Input>(e::SparkPlan::Attributes{a,b},planning_node<c::SinglePartition>());
@@ -100,6 +148,7 @@ void run(){
         {a,null(),planning_node<c::Literal>(d::Value::INTEGER(0))},
         {null(),b,planning_node<c::Literal>(d::Value::INTEGER(1))}},e::SparkPlan::Attributes{x,y,gid},leaf);
     const std::string rows="SELECT * FROM (VALUES (1::INTEGER,10::INTEGER),(2,20),(NULL,30)) t(a,b)";
+    expand_codec_contract(leaf,expand);
     auto result=execute(con,lemo::compile_native_expand(con,*expand,input(con,rows),d::TableIndex(1000),d::TableIndex(1001)));
     check(result->RowCount()==6 && expand->output_partitioning()->num_partitions()==0 && expand->output_ordering().empty(),
         "native Expand generates every projection per input and declares source unknown partitioning");

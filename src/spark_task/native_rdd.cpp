@@ -2,6 +2,7 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
@@ -36,6 +37,13 @@ NativePartitionCoalescer::Groups NativeContiguousPartitionCoalescer::coalesce(in
 }
 namespace {
 void require_non_one_row_parent(const NativeBatchPlanningRDD::Ptr &parent) {
+    for (auto input = parent; input;) {
+        require(!e::CurrentAccess::get().cast<const e::ExpandExec>(input->region()),
+            "Expand consumers require a separate execution qualification");
+        const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(input);
+        if (!narrow) break;
+        input = narrow->parent();
+    }
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
     if(partition_input && (e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
         require(parent==partition_input,"partition input supports actual Project/Filter consumers only");
@@ -120,7 +128,12 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e
     auto access = e::CurrentAccess::get();
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     NativeNarrowPlanningRDD::validate_input(node, parent, sort_binding, limit_binding, services(), context());
-    return c::NodeFactory<NativeNarrowPlanningRDD>::make(access, node, parent, services_attachment(), sort_binding, limit_binding);
+    auto result = c::NodeFactory<NativeNarrowPlanningRDD>::make(access, node, parent, services_attachment(), sort_binding, limit_binding);
+    (void)native_expand_input(*result);
+    return result;
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::expand(e::PlanningBorrow<const e::ExpandExec> node, BatchRDDPtr input) const {
+    return narrow(node, input);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::project(e::PlanningBorrow<const e::ProjectExec> node, BatchRDDPtr input) const {
     return narrow(node, input);
@@ -201,7 +214,8 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nest
         e::PlanningBorrow<const e::joins::BroadcastNestedLoopJoinExec> node, BatchRDDPtr input, const std::any &payload) const {
     auto access=e::CurrentAccess::get();auto stream=access.cast<const NativeBatchPlanningRDD>(input);
     require(node && payload.type()==typeid(NativeBroadcastBuild),"native BNLJ requires its closed build declaration");
-    const auto exchange=access.cast<const e::exchange::BroadcastExchangeExec>(node->build_side()==c::BuildLeft?node->left():node->right());
+    const e::joins::NativeBroadcastJoinSides sides(node->build_side());
+    const auto exchange=access.cast<const e::exchange::BroadcastExchangeExec>(node->children()[sides.build_index]);
     require(bool(exchange),"native BNLJ requires its actual BroadcastExchange");
     const auto build=access.cast<const NativeBatchPlanningRDD>(exchange->child()->execute());
     auto result=c::NodeFactory<NativeBroadcastJoinPlanningRDD>::make(access,node,stream,build,
@@ -212,7 +226,8 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_hash
         e::PlanningBorrow<const e::joins::BroadcastHashJoinExec> node, BatchRDDPtr input, const std::any &payload) const {
     auto access=e::CurrentAccess::get();auto stream=access.cast<const NativeBatchPlanningRDD>(input);
     require(node && payload.type()==typeid(NativeBroadcastBuild),"native BHJ requires its closed build declaration");
-    const auto exchange=access.cast<const e::exchange::BroadcastExchangeExec>(node->build_side()==c::BuildLeft?node->left():node->right());
+    const e::joins::NativeBroadcastJoinSides sides(node->build_side());
+    const auto exchange=access.cast<const e::exchange::BroadcastExchangeExec>(node->children()[sides.build_index]);
     require(bool(exchange),"native BHJ requires the actual BroadcastExchange");
     // execute is lazy/cached on this same child: recover its owner-local view,
     // never a new source plan or another build evaluation.
@@ -241,7 +256,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffled_hash_
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::hash_aggregate(
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    require_non_one_row_parent(parent);
+    if (!parent || !native_expand_input(*parent)) require_non_one_row_parent(parent);
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native aggregate backend requires its actual same-query parent RDD");
     auto session = services()->open_compile_session(); require(bool(session), "native aggregate metadata compile session unavailable");

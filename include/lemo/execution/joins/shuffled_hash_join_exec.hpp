@@ -44,6 +44,7 @@ public:
         return catalyst::FieldRead<StoredCondition>::read(access, std::get<3>(fields_.get<0>()));
     }
     bool is_skew_join() const override { return std::get<4>(fields_.get<0>()); }
+    PlanningBorrow<const ShuffledHashJoinExec> with_skew_join_children(Ptr, Ptr, bool) const;
     catalyst::BuildSide build_side() const override { return std::get<5>(fields_.get<0>()).get(); }
     Attributes output() const override { return ShuffledJoin::output(); }
     catalyst::PartitioningPtr output_partitioning() const override { return ShuffledJoin::output_partitioning(); }

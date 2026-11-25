@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/execution/joins/native_broadcast_join.hpp"
 #include "lemo/execution/planning_rdd.hpp"
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -300,6 +301,7 @@ public:
     Ptr stream() const;
     Ptr build() const;
     bool is_nested_loop() const;
+    execution::joins::NativeBroadcastJoinSides sides() const;
     bool build_left() const;
     // Logical left/right order is independent of the streamed/build roles.
     Ptr logical_input(bool right) const;
@@ -402,6 +404,7 @@ NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchPlannin
 execution::PlanningBorrow<const NativeCoalescedPlanningRDD> native_coalesced_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeUnionPlanningRDD> native_union_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeWindowPlanningRDD> native_window_input(const NativeBatchPlanningRDD &);
+execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(const NativeBatchPlanningRDD &);
 std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_mapping(const NativeNarrowPlanningRDD &);
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_window(duckdb::Connection &, const execution::window::WindowExec &,
     duckdb::unique_ptr<duckdb::LogicalOperator>, duckdb::TableIndex);

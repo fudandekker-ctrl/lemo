@@ -23,8 +23,8 @@
 namespace lemo::execution {
 // The upstream DPP placeholder is intentionally not executable. build_plan is
 // a retained logical field, not an ordinary physical child or expression.
-class SubqueryAdaptiveBroadcastExec final : public catalyst::UnaryLike<BaseSubqueryExec> {
-    using Base = catalyst::UnaryLike<BaseSubqueryExec>;
+class SubqueryAdaptiveBroadcastExec final : public catalyst::FixedArityLike<BaseSubqueryExec, 1> {
+    using Base = catalyst::FixedArityLike<BaseSubqueryExec, 1>;
     using Keys = std::vector<cppgc::Member<const catalyst::Expression>>;
     using Stored = std::tuple<std::string, std::vector<int32_t>, bool,
         cppgc::Member<const catalyst::LogicalPlan>, Keys>;

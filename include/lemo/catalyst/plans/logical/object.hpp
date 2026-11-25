@@ -150,4 +150,68 @@ private:
     PlanningFields<cppgc::Member<const NativeScalarCallable>, QualifiedNative<duckdb::LogicalType>, QualifiedNative<PlanSchema>,
         cppgc::Member<const Expression>, StoredSerializer> fields_;
 };
+class TypedFilter final : public UnaryNode {
+    using Fields = PlanningFields<cppgc::Member<const NativeScalarCallable>, QualifiedNative<duckdb::LogicalType>,
+        QualifiedNative<PlanSchema>, cppgc::Member<const Expression>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<LogicalPlan>::PreparedChildren children; Fields fields; };
+    friend struct NodeFactory<TypedFilter>;
+    static GCArgs prepare(PlanningOwnerAccess &, NativeCallablePtr, duckdb::LogicalType, PlanSchema, Expression::Ptr, Ptr);
+public:
+    TypedFilter(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnaryNode(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    NativeCallablePtr func() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    const duckdb::LogicalType &argument_class() const { return fields_.get<1>().get(); }
+    const PlanSchema &argument_schema() const { return fields_.get<2>().get(); }
+    Expression::Ptr deserializer() const { auto access = CurrentAccess::get(); return access.local(fields_.get<3>()); }
+    Attributes output() const override { return child()->output(); }
+    Ptr with_object_producer_child(Ptr) const;
+    Expression::Ptr typed_condition(Expression::Ptr) const;
+    bool deterministic() const override { return func()->deterministic() && UnaryNode::deterministic(); }
+    std::string node_name() const override { return "TypedFilter"; }
+    std::string arg_string(size_t fields) const override { return func()->debug_name() + ", " + deserializer()->simple_string(fields); }
+    std::string code_arguments() const override { return arg_string(25); }
+    JsonFields json_fields() const override { return {{"function", quote_json(func()->debug_name())}, {"deserializer", deserializer()->to_json()}}; }
+    void Trace(cppgc::Visitor *v) const override { UnaryNode::Trace(v); fields_.Trace(v); }
+protected:
+    Expressions expression_arguments() const override { return {deserializer()}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+    std::vector<TreePattern> node_patterns() const override { return {TreePattern::TYPED_FILTER}; }
+private:
+    const Fields fields_;
+};
+
+class AppendColumnsWithObject final : public ObjectConsumer {
+public:
+    using Serializer = SerializeFromObject::Serializer;
+private:
+    using StoredSerializer = std::vector<cppgc::Member<const NamedExpression>>;
+    using Fields = PlanningFields<cppgc::Member<const NativeScalarCallable>, StoredSerializer, StoredSerializer>;
+    struct GCArgs { PreparedOrigin origin; ObjectConsumer::PreparedChildren children; Fields fields; };
+    friend struct NodeFactory<AppendColumnsWithObject>;
+    static GCArgs prepare(PlanningOwnerAccess &, NativeCallablePtr, Serializer, Serializer, Ptr);
+public:
+    AppendColumnsWithObject(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : ObjectConsumer(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
+    NativeCallablePtr func() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
+    Serializer child_serializer() const { auto access = CurrentAccess::get(); return FieldRead<StoredSerializer>::read(access, fields_.get<1>()); }
+    Serializer new_columns_serializer() const { auto access = CurrentAccess::get(); return FieldRead<StoredSerializer>::read(access, fields_.get<2>()); }
+    Attributes output() const override;
+    bool deterministic() const override { return func()->deterministic() && ObjectConsumer::deterministic(); }
+    std::string node_name() const override { return "AppendColumnsWithObject"; }
+    std::string arg_string(size_t) const override { return func()->debug_name(); }
+    std::string code_arguments() const override { return arg_string(25); }
+    JsonFields json_fields() const override { return {{"function", quote_json(func()->debug_name())}}; }
+    void Trace(cppgc::Visitor *v) const override { ObjectConsumer::Trace(v); fields_.Trace(v); }
+protected:
+    Expressions expression_arguments() const override;
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children) const override;
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+private:
+    const Fields fields_;
+};
 } // namespace lemo::catalyst

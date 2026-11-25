@@ -307,10 +307,22 @@ void exercise(const TableDefinition &fixed) {
         rejects([&]{right_invalid->execute();},"RightOuter BuildLeft");
         rejects([&]{backend->broadcast_hash_join(right_hash,right_broadcast->stream(),exchange->execute_broadcast_value());},
             "ownership or schema");
-        auto invalid_build=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
-            bhj->join_type(),c::BuildLeft,std::nullopt,probe_scan,exchange);
-        invalid_build->bind_rdd_backend(backend);
-        rejects([&]{invalid_build->execute();},"BuildRight");
+        auto inner_left=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
+            bhj->join_type(),c::BuildLeft,std::nullopt,left_exchange,build_scan);
+        inner_left->bind_rdd_backend(backend);
+        auto inner_left_rdd=test::native_rdd::cast<NativeBroadcastJoinPlanningRDD>(inner_left->execute());inner_left_rdd->validate();
+        check(inner_left_rdd->sides().build_index==0 && inner_left_rdd->sides().stream_index==1 &&
+            inner_left_rdd->logical_input(false)==inner_left_rdd->build() && inner_left_rdd->logical_input(true)==inner_left_rdd->stream() &&
+            inner_left_rdd->dependencies()->size()==1 && inner_left_rdd->dependencies()->front()->rdd_node()==inner_left_rdd->stream()->native_core() &&
+            *inner_left_rdd->partitions()==*inner_left_rdd->stream()->partitions(),"Inner BuildLeft BHJ lost actual right streamed dependency");
+        const auto inner_left_output=inner_left->output();
+        auto inner_expected=probe_scan->output();const auto inner_rhs=build_scan->output();inner_expected.insert(inner_expected.end(),inner_rhs.begin(),inner_rhs.end());
+        for(size_t i=0;i<inner_expected.size();++i)check(inner_left_output[i]->fast_equals(*inner_expected[i]),"Inner BuildLeft BHJ changed logical output identity/nullable");
+        const auto inner_left_fragment=compile_native_rdd_region(*inner_left_rdd).computation->fragment();
+        check(inner_left_fragment.partitioning.scope==NativePartitionScope::BroadcastJoin && inner_left_fragment.partitioning.broadcast &&
+            *inner_left_fragment.partitioning.broadcast==NativeBroadcastJoin{1,2},"Inner BuildLeft BHJ lost left build/right probe ports");
+        rejects([&]{backend->broadcast_hash_join(inner_left,inner_left_rdd->stream(),exchange->execute_broadcast_value());},"ownership or schema");
+        rejects([&]{backend->broadcast_hash_join(inner_left,inner_left_rdd->build(),left_exchange->execute_broadcast_value());},"Join/mode/children");
         auto broadcast_outer=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
             test::native_rdd::make<c::LeftOuter>(),c::BuildRight,std::nullopt,probe_scan,exchange);
         broadcast_outer->bind_rdd_backend(backend);
@@ -438,11 +450,31 @@ void exercise(const TableDefinition &fixed) {
         outer_build_left->bind_rdd_backend(backend);rejects([&]{outer_build_left->execute();},"BuildRight");
         for(const auto type:{c::JoinType::Ptr(test::native_rdd::make<c::RightOuter>()),c::JoinType::Ptr(test::native_rdd::make<c::FullOuter>())}) {
             auto unsupported=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(probe_scan,identity,c::BuildRight,type,condition);
-            unsupported->bind_rdd_backend(backend);rejects([&]{unsupported->execute();},"ordinary Inner/LeftOuter/LeftSemi/LeftAnti BuildRight");
+            unsupported->bind_rdd_backend(backend);rejects([&]{unsupported->execute();},"requires Inner either build side");
         }
-        auto build_left=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(identity,probe_scan,c::BuildLeft,
+        auto inner_loop_left=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(right_identity,build_scan,c::BuildLeft,
             test::native_rdd::make<c::Inner>(),condition);
-        build_left->bind_rdd_backend(backend);rejects([&]{build_left->execute();},"ordinary Inner/LeftOuter/LeftSemi/LeftAnti BuildRight");
+        inner_loop_left->bind_rdd_backend(backend);
+        auto inner_loop_rdd=test::native_rdd::cast<NativeBroadcastJoinPlanningRDD>(inner_loop_left->execute());inner_loop_rdd->validate();
+        check(inner_loop_rdd->sides().build_index==0 && inner_loop_rdd->sides().stream_index==1 &&
+            inner_loop_rdd->dependencies()->size()==1 && inner_loop_rdd->dependencies()->front()->rdd_node()==inner_loop_rdd->stream()->native_core() &&
+            *inner_loop_rdd->partitions()==*inner_loop_rdd->stream()->partitions(),"Inner BuildLeft BNLJ lost right streamed domain");
+        const auto inner_loop_output=inner_loop_left->output();
+        for(size_t i=0;i<inner_expected.size();++i)check(inner_loop_output[i]->fast_equals(*inner_expected[i]),"Inner BuildLeft BNLJ changed logical output metadata");
+        const auto inner_loop_fragment=compile_native_rdd_region(*inner_loop_rdd).computation->fragment();
+        check(inner_loop_fragment.format_version==64 && inner_loop_fragment.partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin &&
+            inner_loop_fragment.partitioning.broadcast && *inner_loop_fragment.partitioning.broadcast==NativeBroadcastJoin{1,2},
+            "Inner BuildLeft BNLJ lost existing format64 and build/probe roles");
+        auto inner_wrong_mode=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(left_exchange,build_scan,c::BuildLeft,
+            test::native_rdd::make<c::Inner>(),condition);
+        inner_wrong_mode->bind_rdd_backend(backend);rejects([&]{inner_wrong_mode->execute();},"Join/mode/children");
+        auto inner_wrong_hash=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
+            bhj->join_type(),c::BuildLeft,std::nullopt,right_identity,build_scan);
+        inner_wrong_hash->bind_rdd_backend(backend);rejects([&]{inner_wrong_hash->execute();},"Join/mode/children");
+        rejects([&]{backend->broadcast_nested_loop_join(inner_loop_left,inner_loop_rdd->stream(),identity->execute_broadcast_value());},"ownership or schema");
+        auto full_loop_left=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(right_identity,build_scan,c::BuildLeft,
+            test::native_rdd::make<c::FullOuter>(),condition);
+        full_loop_left->bind_rdd_backend(backend);rejects([&]{full_loop_left->execute();},"requires Inner either build side");
         auto core=test::native_rdd::export_core<NativeJoinRDD>(join);
         native_actions.push_back([core,services] {
             const auto compiled_count=services->compilations;

@@ -31,6 +31,7 @@ namespace lemo::broadcast { template<class T> class Broadcast; }
 namespace lemo::connector { class WriterCommitMessage; }
 namespace lemo::catalyst { class LogicalPlan; }
 namespace lemo::execution {
+namespace adaptive { class AdaptiveSparkPlanExec; }
 class ExecSubqueryExpression;
 class SparkPlanRDDBackend;
 class WriteFilesSpec;
@@ -87,6 +88,22 @@ protected:
     virtual WriteRDDPtr do_execute_write(const WriteFilesSpec &) const;
     static std::string format_field(const std::string &, const Attributes &);
 private:
+    friend class adaptive::AdaptiveSparkPlanExec;
+    // Lexical, same-owner permission for the exact LogicalQueryStage objects
+    // in one optimized AQE input. No global bypass and no graph stored native.
+    class AdaptiveLogicalLinkScope final {
+    public:
+        explicit AdaptiveLogicalLinkScope(PlanningBorrow<const catalyst::LogicalPlan>);
+        ~AdaptiveLogicalLinkScope() noexcept;
+        AdaptiveLogicalLinkScope(const AdaptiveLogicalLinkScope &) = delete;
+        AdaptiveLogicalLinkScope &operator=(const AdaptiveLogicalLinkScope &) = delete;
+        bool admits(PlanningBorrow<const catalyst::LogicalPlan>) const;
+    private:
+        PlanningFrameStamp frame_;
+        std::vector<PlanningBorrow<const catalyst::LogicalPlan>> stages_;
+        AdaptiveLogicalLinkScope *previous_ = nullptr;
+    };
+    static thread_local AdaptiveLogicalLinkScope *adaptive_logical_link_scope_;
     void set_logical_link(PlanningBorrow<const catalyst::LogicalPlan>, bool inherited) const;
     void reject_canonicalized_execution() const;
     mutable std::recursive_mutex preparation_mutex_;

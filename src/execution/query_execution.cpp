@@ -1,3 +1,5 @@
+#include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/joins/native_broadcast_join.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
@@ -19,6 +21,9 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
+#include "lemo/execution/adaptive/aqe_optimizer.hpp"
+#include "lemo/execution/adaptive/cost_evaluator.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -48,6 +53,21 @@
 #include <unordered_set>
 namespace lemo::execution {
 namespace c = catalyst;
+PlanningBorrow<const adaptive::AdaptiveRulesHolder> QueryExecutionSession::adaptive_rules_holder() const {
+    auto access = c::CurrentAccess::get();
+    if (!adaptive_rules_) adaptive_rules_ = access.member(c::NodeFactory<adaptive::AdaptiveRulesHolder>::make(access));
+    return access.local(adaptive_rules_);
+}
+adaptive::AQEOptimizerInputs QueryExecutionSession::adaptive_optimizer_inputs() const {
+    throw UnsupportedQueryExecutionPath("native AQE optimizer collaborators unavailable");
+}
+PlanningBorrow<const adaptive::CostEvaluator> QueryExecutionSession::adaptive_cost_evaluator(const std::string &name) const {
+    throw UnsupportedQueryExecutionPath("custom AQE cost evaluator unavailable: " + name);
+}
+void QueryExecutionSession::Trace(cppgc::Visitor *visitor) const {
+    PlanningHeapObject::Trace(visitor);
+    visitor->Trace(adaptive_rules_);
+}
 namespace {
 std::atomic<int64_t> next_execution_id{0};
 template<class T, class U> PlanningBorrow<T> plan_cast(const PlanningBorrow<U> &value) {
@@ -70,6 +90,62 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     std::function<void(const SparkPlan::Ptr &)> visit;
     visit = [&](const SparkPlan::Ptr &node) {
         if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
+        if (const auto expand = plan_cast<const ExpandExec>(node)) {
+            if (expand->output().empty() || expand->projections().empty())
+                throw UnsupportedQueryExecutionPath("native Expand requires nonzero generated output");
+            auto consumer = root;
+            std::vector<SparkPlan::Ptr> phases;
+            while (consumer != node) {
+                if (plan_cast<const ProjectExec>(consumer) || plan_cast<const FilterExec>(consumer)) {
+                    if (consumer->output().empty())
+                        throw UnsupportedQueryExecutionPath("Expand requires nonzero Project/Filter consumers");
+                    for (const auto &expression : consumer->expressions())
+                        if (!expression || !expression->deterministic())
+                            throw UnsupportedQueryExecutionPath("Expand requires deterministic Project/Filter consumers");
+                } else {
+                    // Aggregate function identity is authenticated by the native
+                    // phase binding. Readiness only checks the distributed shape.
+                    phases.push_back(consumer);
+                }
+                if (consumer->children().size() != 1)
+                    throw UnsupportedQueryExecutionPath("Expand consumer has invalid unary arity");
+                consumer = consumer->children()[0];
+            }
+            if (!phases.empty()) {
+                const auto final = phases.size() == 3 ? plan_cast<const aggregate::HashAggregateExec>(phases[0]) :
+                    PlanningBorrow<const aggregate::HashAggregateExec>{};
+                const auto partial = phases.size() == 3 ? plan_cast<const aggregate::HashAggregateExec>(phases[2]) :
+                    PlanningBorrow<const aggregate::HashAggregateExec>{};
+                const auto valid_phase = [](const auto &aggregate, c::AggregateMode mode) {
+                    if (!aggregate || aggregate->is_streaming() ||
+                            aggregate->aggregate_expressions().empty()) return false;
+                    for (const auto &call : aggregate->aggregate_expressions())
+                        if (!call || call->mode() != mode || call->is_distinct() || call->filter()) return false;
+                    return true;
+                };
+                if (!valid_phase(final, c::AggregateMode::Final) || !valid_phase(partial, c::AggregateMode::Partial) ||
+                        !plan_cast<const exchange::ShuffleExchangeExec>(phases[1]) ||
+                        final->child() != phases[1] || phases[1]->children()[0] != phases[2])
+                    throw UnsupportedQueryExecutionPath("Expand requires actual Partial/Shuffle-or-Gather/Final COUNT shape");
+            }
+            auto input = expand->child();
+            while (plan_cast<const ProjectExec>(input) || plan_cast<const FilterExec>(input)) {
+                for (const auto &expression : input->expressions())
+                    if (!expression || !expression->deterministic())
+                        throw UnsupportedQueryExecutionPath("native Expand seed requires deterministic Project/Filter");
+                if (input->children().size() != 1)
+                    throw UnsupportedQueryExecutionPath("native Expand seed has invalid unary arity");
+                input = input->children()[0];
+            }
+            if (!plan_cast<const datasources::v2::BatchScanExec>(input))
+                throw UnsupportedQueryExecutionPath("native Expand requires its actual fixed-source seed");
+            for (const auto &projection : expand->projections())
+                for (const auto &expression : projection)
+                    if (!expression || !expression->deterministic())
+                        throw UnsupportedQueryExecutionPath("native Expand requires deterministic projections");
+            visit(expand->child());
+            return;
+        }
         if(const auto window_node=plan_cast<const window::WindowExec>(node)) {
             auto consumer=root;
             while(consumer!=node) {
@@ -240,21 +316,17 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             return;
         }
         if (const auto join=plan_cast<const joins::BroadcastNestedLoopJoinExec>(node)) {
-            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->build_side()==c::BuildLeft?join->left():join->right());
-            const bool supported=((plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type()) ||
-                c::LeftSemiOrAnti::unapply(join->join_type())) && join->build_side()==c::BuildRight) ||
-                (plan_cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft);
-            if(supported && build) {
-                visit(join->build_side()==c::BuildLeft?join->right():join->left());visit(build->child());return;
+            const joins::NativeBroadcastJoinSides sides(join->build_side());
+            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->children()[sides.build_index]);
+            if(sides.supports(join->join_type()) && build) {
+                visit(join->children()[sides.stream_index]);visit(build->child());return;
             }
         }
         if (const auto join = plan_cast<const joins::BroadcastHashJoinExec>(node)) {
-            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->build_side()==c::BuildLeft?join->left():join->right());
-            const bool supported=((plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type()) ||
-                c::LeftSemiOrAnti::unapply(join->join_type())) && join->build_side()==c::BuildRight) ||
-                (plan_cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft);
-            if (supported && !join->is_null_aware_anti_join() && build) {
-                visit(join->build_side()==c::BuildLeft?join->right():join->left());visit(build->child());return;
+            const joins::NativeBroadcastJoinSides sides(join->build_side());
+            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->children()[sides.build_index]);
+            if (sides.supports(join->join_type()) && !join->is_null_aware_anti_join() && build) {
+                visit(join->children()[sides.stream_index]);visit(build->child());return;
             }
         }
 

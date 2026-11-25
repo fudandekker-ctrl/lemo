@@ -27,11 +27,22 @@
 #include "lemo/execution/adaptive/aqe_propagate_empty_relation.hpp"
 #include "lemo/execution/adaptive/dynamic_join_selection.hpp"
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
+#include "lemo/execution/adaptive/invalid_aqe_plan_exception.hpp"
+#include "lemo/execution/adaptive/stage_materialization_exception.hpp"
+#include "lemo/execution/adaptive/aqe_utils.hpp"
+#include "lemo/execution/adaptive/validate_spark_plan.hpp"
+#include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
+#include "lemo/execution/spark_planner.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/catalyst/plans/logical/return_answer.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
 #include "lemo/execution/adaptive/coalesce_shuffle_partitions.hpp"
 #include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
 #include "lemo/execution/adaptive/optimize_skew_in_rebalance_partitions.hpp"
+#include "lemo/execution/adaptive/optimize_skewed_join.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
@@ -298,7 +309,7 @@ public:
     ~Stage() override { ++stage_destructions; }
     mutable int submissions=0,cancellations=0,statistics_reads=0;
     mutable std::string reason;
-    mutable bool fail_submit=false;
+    mutable bool fail_submit=false,fail_cancel=false,cancel_submit=false;
     c::Statistics get_runtime_statistics() const override { ++statistics_reads;return statistics(); }
     void publish(aq::NativeMaterializationResult value) const { publish_result(std::move(value)); }
     void publish_failure(c::PlanningFailure::Ptr failure) const { publish_error(failure); }
@@ -310,8 +321,8 @@ public:
     std::string node_name() const override { return "StageFixture"; }
     void Trace(cppgc::Visitor *visitor) const override { ExchangeQueryStageExec::Trace(visitor);fields_.Trace(visitor); }
 protected:
-    MaterializationFuture do_materialize() const override { ++submissions;if(fail_submit)throw Error("synchronous materialize failure");return MaterializationFuture(outcome()); }
-    void do_cancel(const std::string &value) const override { ++cancellations;reason=value; }
+    MaterializationFuture do_materialize() const override { ++submissions;if(cancel_submit)throw lemo::Cancelled();if(fail_submit)throw Error("synchronous materialize failure");return MaterializationFuture(outcome()); }
+    void do_cancel(const std::string &value) const override { ++cancellations;reason=value;if(fail_cancel)throw Error("fixture cancellation error"); }
     Ptr copy_with_children(Children children) const override { check(children.empty(),"query stage remains leaf");return make<Stage>(id(),plan(),statistics(),outcome()); }
 private:
     c::PlanningFields<c::StatisticsStored> fields_;
@@ -374,6 +385,7 @@ public:
     c::Statistics runtime_statistics(const ShufflePtr &actual) const override {
         check(actual->id()==expected_,"runtime statistics lost actual Exchange identity");++statistics_reads;return c::Statistics(8,row_count);
     }
+    int32_t shuffle_id(const ShufflePtr &actual) const override { check(actual->id()==expected_,"Shuffle ID getter requires original Exchange");return expected_; }
     int32_t num_mappers(const ShufflePtr &actual) const override {
         check(actual->id() == expected_, "mapper count lost actual Exchange identity"); ++mapper_reads;
         if (!mapper_count) throw Error("fixture actual mapper count unavailable");
@@ -578,14 +590,38 @@ void concrete_broadcast_stage() {
 // The fixture only supplies the untranslated stage optimization/runtime
 // dependencies. It never stands in for a production AQE controller.
 class CreationSession final : public e::QueryExecutionSession {
-    using GCArgs = std::tuple<c::QualifiedNative<c::NativeSQLConfLease>>;
+    using GCArgs = std::tuple<c::QualifiedNative<c::NativeSQLConfLease>, cppgc::Member<const c::LocalRelationEvaluator>,
+        cppgc::Member<const aq::AdaptiveRulesHolder>, cppgc::Member<const aq::CostEvaluator>>;
     friend struct c::NodeFactory<CreationSession>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {c::qualify_native(c::NativeSQLConfLease::create())}; }
+    static GCArgs prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const c::LocalRelationEvaluator> evaluator = {},
+            aq::AdaptiveRulesHolder::Ptr rules = {}, aq::CostEvaluator::Ptr cost = {}) {
+        return {c::qualify_native(c::NativeSQLConfLease::create()), access.member(evaluator), access.member(rules), access.member(cost)};
+    }
 public:
     CreationSession(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : QueryExecutionSession(access), fields_(std::move(args)) {}
     void Trace(cppgc::Visitor *visitor) const override { QueryExecutionSession::Trace(visitor); fields_.Trace(visitor); }
     auto configuration() const { return fields_.get<0>().get().get(); }
     std::shared_ptr<const lemo::sql::internal::SQLConf> sql_conf() const override { return configuration(); }
+    aq::AdaptiveRulesHolder::Ptr adaptive_rules_holder() const override {
+        auto rules = c::CurrentAccess::get().local(fields_.get<2>());
+        return rules ? rules : QueryExecutionSession::adaptive_rules_holder();
+    }
+    aq::AQEOptimizerInputs adaptive_optimizer_inputs() const override {
+        auto evaluator = c::CurrentAccess::get().local(fields_.get<1>());
+        if (!evaluator) return QueryExecutionSession::adaptive_optimizer_inputs();
+        ++input_calls;
+        aq::AQEOptimizerInputs inputs;
+        inputs.local_relations = evaluator;
+        return inputs;
+    }
+    aq::CostEvaluator::Ptr adaptive_cost_evaluator(const std::string &name) const override {
+        ++custom_calls;
+        custom_name = name;
+        auto cost = c::CurrentAccess::get().local(fields_.get<3>());
+        return cost ? cost : QueryExecutionSession::adaptive_cost_evaluator(name);
+    }
+    mutable size_t input_calls = 0, custom_calls = 0;
+    mutable std::string custom_name;
     class Scope final : public ActiveScope {
         lemo::sql::internal::SQLConf::ExistingScope scope_;
     public:
@@ -601,7 +637,8 @@ public:
     void check_for_batch(LogicalPtr) const override { throw Error("unused creation fixture batch checker"); }
     void analysis_error(e::PlanningBorrow<const e::QueryExecution>, c::PlanningFailure::Ptr) const override { throw Error("unused creation fixture analysis error"); }
 private:
-    c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>> fields_;
+    c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>, cppgc::Member<const c::LocalRelationEvaluator>,
+        cppgc::Member<const aq::AdaptiveRulesHolder>, cppgc::Member<const aq::CostEvaluator>> fields_;
 };
 class CreationPlan final : public aq::AdaptiveSparkPlanExec {
     struct GCArgs { BaseGCArgs base; std::tuple<std::vector<int>, cppgc::Member<const aq::ExchangeQueryStageExec>, bool> fields; };
@@ -693,10 +730,1010 @@ protected:
 private:
     c::PlanningFields<Rules, cppgc::Member<const c::Distribution>> fields_;
 };
+// Explicit fixture dependencies for the source replanning methods. No fixture
+// rule sequence is installed as a production AQE default.
+class ReplanTrace final : public e::PlanningHeapObject {
+    struct GCArgs {}; friend struct c::NodeFactory<ReplanTrace>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    ReplanTrace(e::PlanningOwnerAccess &access,GCArgs &&) noexcept : PlanningHeapObject(access) {}
+    std::vector<int> &events() const { return fields_.get<0>(); }
+private:
+    mutable c::PlanningFields<std::vector<int>> fields_{std::make_tuple(std::vector<int>{})};
+};
+class ReplanRule final : public c::Rule<e::SparkPlan> {
+    struct GCArgs { int step; cppgc::Member<const ReplanTrace> trace; };
+    friend struct c::NodeFactory<ReplanRule>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,int step,e::PlanningBorrow<const ReplanTrace> trace) { return {step,access.member(trace)}; }
+public:
+    ReplanRule(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : Rule(access,std::string("aqe.fixture.replanPreparation"),true),fields_(std::make_tuple(args.step,args.trace)) {}
+    void Trace(cppgc::Visitor *v) const override { Rule<e::SparkPlan>::Trace(v);fields_.Trace(v); }
+    Ptr apply(const Ptr &plan) const override { c::CurrentAccess::get().local(fields_.get<1>())->events().push_back(fields_.get<0>());return plan; }
+private:
+    c::PlanningFields<int,cppgc::Member<const ReplanTrace>> fields_;
+};
+class ReplanStrategy final : public e::SparkStrategy {
+    struct GCArgs { std::tuple<cppgc::Member<const e::SparkPlan>,int,cppgc::Member<const aq::LogicalQueryStageStrategy>> fields; };
+    friend struct c::NodeFactory<ReplanStrategy>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access) { return {{cppgc::Member<const e::SparkPlan>{},0,access.member(make<aq::LogicalQueryStageStrategy>())}}; }
+public:
+    ReplanStrategy(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : SparkStrategy(access),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override { SparkStrategy::Trace(v);fields_.Trace(v); }
+    void candidate(PP plan={},int failure=0) const { auto access=c::CurrentAccess::get();fields_.get<0>()=access.member(plan);fields_.get<1>()=failure; }
+    Candidates apply(const LP &plan) const override {
+        auto access=c::CurrentAccess::get();
+        if(fields_.get<1>()==1)throw aq::InvalidAQEPlanException("fixture invalid AQE candidate",plan);
+        if(fields_.get<1>()==2)throw Error("fixture real planner error");
+        if(auto answer=cast<c::ReturnAnswer>(plan))return {plan_later(answer->child())};
+        if(fields_.get<0>())return {access.local(fields_.get<0>())};
+        return access.local(fields_.get<2>())->apply(plan);
+    }
+private:
+    mutable c::PlanningFields<cppgc::Member<const e::SparkPlan>,int,cppgc::Member<const aq::LogicalQueryStageStrategy>> fields_;
+};
+class ReplanPlanner final : public e::SparkPlanner {
+    struct GCArgs { cppgc::Member<const ReplanStrategy> strategy; }; friend struct c::NodeFactory<ReplanPlanner>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,e::PlanningBorrow<const ReplanStrategy> strategy) { return {access.member(strategy)}; }
+public:
+    ReplanPlanner(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : SparkPlanner(access),fields_(std::make_tuple(args.strategy)) {}
+    void Trace(cppgc::Visitor *v) const override { SparkPlanner::Trace(v);fields_.Trace(v); }
+    std::vector<StrategyPtr> strategies() const override { return {c::CurrentAccess::get().local(fields_.get<0>())}; }
+private:
+    c::PlanningFields<cppgc::Member<const ReplanStrategy>> fields_;
+};
+class ReplanController final : public aq::AdaptiveSparkPlanExec {
+    using StoredRules=std::vector<cppgc::Member<const c::Rule<e::SparkPlan>>>;
+    struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const aq::AQEOptimizer>,cppgc::Member<const ReplanPlanner>,cppgc::Member<const aq::CostEvaluator>,StoredRules> fields; };
+    friend struct c::NodeFactory<ReplanController>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,PP input,aq::AdaptiveExecutionContext::Ptr context,
+            e::PlanningBorrow<const aq::AQEOptimizer> optimizer,e::PlanningBorrow<const ReplanPlanner> planner,
+            aq::CostEvaluator::Ptr cost,e::PlanningBorrow<const ReplanTrace> trace) {
+        StoredRules rules;for(int step:{1,2,3})rules.push_back(access.member(make<ReplanRule>(step,trace)));
+        return {prepare_base(access,input,context,make<aq::QueryStageIdGenerator>()),{access.member(optimizer),access.member(planner),access.member(cost),std::move(rules)}};
+    }
+public:
+    ReplanController(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : AdaptiveSparkPlanExec(access,std::move(args.base)),fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override {
+        AdaptiveSparkPlanExec::Trace(v); fields_.Trace(v); v->Trace(shuffle_source_);
+    }
+    void start(PP physical) const { initialize_replanning_state(physical); }
+    void created(PP physical,StageList stages) const { record_created_stages({physical,false,std::move(stages)}); }
+    LP logical() const { return current_logical_plan(); }
+    StageList pending() const { return stages_to_replace(); }
+    LP replace(LP logical,StageList stages) const { return replace_with_query_stages_in_logical_plan(logical,stages); }
+    auto optimize(LP logical) const { return re_optimize(logical); }
+    bool adopt() const { return replan_and_adopt(); }
+    auto submit(PP physical,StageList stages) const { return materialize_new_stages({physical,false,std::move(stages)}); }
+    auto advance(aq::ResultQueryStageExec::Handler handler) const { return process_materialization_events(handler); }
+    auto continue_stages(aq::ResultQueryStageExec::Handler handler) const { return create_query_stages(handler,executed_plan(),false); }
+    void bind_shuffle(e::PlanningBorrow<const aq::ShuffleQueryStageExec> source) const {
+        shuffle_source_ = c::CurrentAccess::get().member(source);
+    }
+    mutable size_t final_updates = 0;
+    mutable bool fail_final_update = false;
+protected:
+    void on_final_plan_update() const override {
+        ++final_updates;
+        if (fail_final_update) throw Error("fixture final plan notification failed");
+    }
+    e::PlanningBorrow<const aq::AQEOptimizer> replanning_optimizer() const override { return c::CurrentAccess::get().local(fields_.get<0>()); }
+    e::PlanningBorrow<const e::SparkPlanner> replanning_planner() const override { return c::CurrentAccess::get().local(fields_.get<1>()); }
+    aq::CostEvaluator::Ptr replanning_cost_evaluator() const override { return c::CurrentAccess::get().local(fields_.get<2>()); }
+    PhysicalRules query_post_planner_strategy_rules() const override { return {c::CurrentAccess::get().local(fields_.get<3>()[0])}; }
+    PhysicalRules preprocessing_rules() const override { return {c::CurrentAccess::get().local(fields_.get<3>()[1])}; }
+    PhysicalRules query_stage_preparation_rules() const override { return {c::CurrentAccess::get().local(fields_.get<3>()[2])}; }
+    PhysicalRules query_stage_optimizer_rules() const override { throw Error("not a production default stage optimizer fixture"); }
+    std::optional<e::PlanningBorrow<const c::Distribution>> required_distribution() const override { return {}; }
+    PP optimize_query_stage(PP plan,bool) const override { return plan; } // explicit stage-creation fixture dependency
+    PP apply_post_stage_creation_rules(PP plan,bool) const override { return plan; }
+    ShuffleStageRuntime shuffle_stage_runtime(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> shuffle) const override {
+        auto source = c::CurrentAccess::get().local(shuffle_source_);
+        if (!source || source->shuffle() != shuffle) throw Error("unused or foreign fixture Shuffle runtime");
+        auto runtime = std::dynamic_pointer_cast<ShuffleRuntime>(source->runtime());
+        check(bool(runtime), "fixture requires its actual Shuffle runtime");
+        return {aq::NativeShuffleRuntime::make(c::qualify_native(runtime)), source->outcome()};
+    }
+    BroadcastStageRuntime broadcast_stage_runtime(e::PlanningBorrow<const e::exchange::BroadcastExchangeLike>) const override { throw Error("unused fixture Broadcast runtime"); }
+    PP copy_with_children(Children) const override { throw Error("replanning fixture not copied"); }
+    PP copy_with_expressions(Expressions) const override { throw Error("replanning fixture not copied"); }
+    e::PlanningRDD::Ptr do_execute() const override { throw Error("replanning fixture never executes rows"); }
+private:
+    mutable cppgc::Member<const aq::ShuffleQueryStageExec> shuffle_source_;
+    c::PlanningFields<cppgc::Member<const aq::AQEOptimizer>,cppgc::Member<const ReplanPlanner>,cppgc::Member<const aq::CostEvaluator>,StoredRules> fields_;
+};
+// Supplies only execution-dependent roles, leaving the source default
+// optimizer/cost/distribution/extension accessors under test.
+class AssemblyPlan final : public aq::AdaptiveSparkPlanExec {
+    struct GCArgs { BaseGCArgs base; };
+    friend struct c::NodeFactory<AssemblyPlan>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access, PP input, aq::AdaptiveExecutionContext::Ptr context, bool subquery = false) {
+        return {prepare_base(access, input, context, make<aq::QueryStageIdGenerator>(), false, subquery)};
+    }
+public:
+    AssemblyPlan(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : AdaptiveSparkPlanExec(access, std::move(args.base)) {}
+    auto optimizer() const { return replanning_optimizer(); }
+    auto cost() const { return replanning_cost_evaluator(); }
+    auto distribution() const { return required_distribution(); }
+    auto post_rules() const { return query_post_planner_strategy_rules(); }
+    std::string arg_string(size_t) const override { return {}; }
+    std::string code_arguments() const override { return {}; }
+    JsonFields json_fields() const override { return {}; }
+protected:
+    PhysicalRules query_stage_optimizer_rules() const override { throw Error("fixture has no default physical stage optimizer assembly"); }
+    PP apply_post_stage_creation_rules(PP, bool) const override { throw Error("fixture has no native post-stage runtime"); }
+    ShuffleStageRuntime shuffle_stage_runtime(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike>) const override { throw Error("fixture has no actual Shuffle binding"); }
+    BroadcastStageRuntime broadcast_stage_runtime(e::PlanningBorrow<const e::exchange::BroadcastExchangeLike>) const override { throw Error("fixture has no actual Broadcast binding"); }
+    PP copy_with_children(Children) const override { throw Error("assembly fixture is not copied"); }
+    PP copy_with_expressions(Expressions) const override { throw Error("assembly fixture is not copied"); }
+    e::PlanningRDD::Ptr do_execute() const override { throw Error("assembly fixture does not execute rows"); }
+};
+class RuntimeExtension final : public c::Rule<c::LogicalPlan> {
+    struct GCArgs {};
+    friend struct c::NodeFactory<RuntimeExtension>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    RuntimeExtension(e::PlanningOwnerAccess &access, GCArgs &&) noexcept : Rule(access, "aqe.fixture.RuntimeExtension") {}
+    Ptr apply(const Ptr &plan) const override { ++calls; return plan; }
+    mutable size_t calls = 0;
+};
+void adaptive_assembly_dependencies() {
+    lemo::test::initialize_planner_conf();
+    auto access = c::CurrentAccess::get();
+    duckdb::DuckDB database(nullptr);
+    auto connection = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    auto k = attribute();
+    auto other = make<c::AttributeReference>("other", duckdb::LogicalType::INTEGER);
+    auto lp = make<c::LocalRelation>(c::LogicalPlan::Attributes{k, other});
+    auto input = make<Input>(Attributes{k, other}); input->set_logical_link(lp);
+    auto trace = make<ReplanTrace>();
+    auto prep = make<ReplanRule>(1, trace), stage = make<ReplanRule>(2, trace), post = make<ReplanRule>(3, trace);
+    auto runtime = make<RuntimeExtension>();
+    auto holder = make<aq::AdaptiveRulesHolder>(aq::AdaptiveRulesHolder::PhysicalRules{prep},
+        aq::AdaptiveRulesHolder::LogicalRules{runtime}, aq::AdaptiveRulesHolder::PhysicalRules{stage},
+        aq::AdaptiveRulesHolder::PhysicalRules{post});
+    check(holder->query_stage_prep_rules()[0] == prep && holder->runtime_optimizer_rules()[0] == runtime &&
+        holder->query_stage_optimizer_rules()[0] == stage && holder->query_post_planner_strategy_rules()[0] == post,
+        "source holder preserves the four distinct ordered extension groups");
+    rejects([&] { make<aq::AdaptiveRulesHolder>(aq::AdaptiveRulesHolder::PhysicalRules{{}}); });
+    auto evaluator = make<lemo::NativeLocalRelationEvaluator>(connection);
+    auto session = make<CreationSession>(evaluator, holder);
+    auto context = make<aq::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, lp));
+    auto controller = make<AssemblyPlan>(input, context);
+    auto optimizer = controller->optimizer();
+    check(controller->optimizer() == optimizer && session->input_calls == 1 &&
+        controller->post_rules() == aq::AdaptiveRulesHolder::PhysicalRules{post},
+        "default controller retains one actual optimizer and obtains post-planner extensions from its Session");
+    auto row = make<c::OneRowRelation>();
+    optimizer->execute(row);
+    check(runtime->calls > 0, "Session runtime extension is appended to the actual default AQEOptimizer batches");
+    auto cost = controller->cost();
+    check(cast<aq::SimpleCostEvaluator>(cost) && controller->cost() == cost && session->custom_calls == 0,
+        "unconfigured source default chooses and retains SimpleCostEvaluator");
+    auto skew_join = make<e::joins::SortMergeJoinExec>(Expressions{k}, Expressions{other},
+        c::Inner::instance(), std::nullopt, input, input, true);
+    auto forced_session = make<CreationSession>(evaluator, holder);
+    forced_session->configuration()->set_conf_string("spark.sql.adaptive.forceOptimizeSkewedJoin", "true");
+    auto forced_context = make<aq::AdaptiveExecutionContext>(forced_session, make<e::QueryExecution>(forced_session, lp));
+    auto forced_controller = make<AssemblyPlan>(input, forced_context);
+    auto forced = forced_controller->cost();
+    check(cast<aq::SimpleCost>(forced->evaluate_cost(skew_join))->value() == -(int64_t(1) << 32) &&
+        cast<aq::SimpleCost>(cost->evaluate_cost(skew_join))->value() == 0,
+        "default evaluator construction consumes the actual force-skew SQLConf flag");
+    forced_session->configuration()->set_conf_string("spark.sql.adaptive.forceOptimizeSkewedJoin", "false");
+    check(forced_controller->cost() == forced && cast<aq::SimpleCost>(forced->evaluate_cost(skew_join))->value() < 0,
+        "source evaluator captures its force-skew setting once per controller");
+    auto empty_session = make<CreationSession>();
+    check(empty_session->adaptive_rules_holder() == empty_session->adaptive_rules_holder() &&
+        empty_session->adaptive_rules_holder()->query_stage_prep_rules().empty(),
+        "empty Session extensions retain their stable holder without claiming empty default rules");
+    auto missing_context = make<aq::AdaptiveExecutionContext>(empty_session, make<e::QueryExecution>(empty_session, lp));
+    rejects([&] { make<AssemblyPlan>(input, missing_context)->optimizer(); });
+    empty_session->configuration()->set_conf_string("spark.sql.adaptive.customCostEvaluatorClass", "missing.CustomCost");
+    rejects([&] { make<AssemblyPlan>(input, missing_context)->cost(); });
+    check(empty_session->custom_calls == 1 && empty_session->custom_name == "missing.CustomCost",
+        "missing configured evaluator is requested exactly and never silently replaced by SimpleCostEvaluator");
+    auto custom = make<aq::SimpleCostEvaluator>(true);
+    auto custom_session = make<CreationSession>(evaluator, holder, custom);
+    custom_session->configuration()->set_conf_string("spark.sql.adaptive.customCostEvaluatorClass", "example.CustomCost");
+    auto custom_context = make<aq::AdaptiveExecutionContext>(custom_session, make<e::QueryExecution>(custom_session, lp));
+    auto custom_controller = make<AssemblyPlan>(input, custom_context);
+    check(custom_controller->cost() == custom && custom_controller->cost() == custom && custom_session->custom_calls == 1 &&
+        custom_session->custom_name == "example.CustomCost", "custom evaluator provider preserves its returned object and construction-once semantics");
+
+    auto hash = make<c::HashPartitioning>(c::Expression::Children{k}, 5);
+    const auto shuffle = [&](e::exchange::ShuffleOrigin origin) {
+        auto plan = make<e::exchange::ShuffleExchangeExec>(hash, input, origin); plan->set_logical_link(lp); return plan;
+    };
+    auto by_num = shuffle(e::exchange::ShuffleOrigin::REPARTITION_BY_NUM);
+    auto by_col = shuffle(e::exchange::ShuffleOrigin::REPARTITION_BY_COL);
+    auto required = aq::AQEUtils::get_required_distribution(by_num);
+    auto clustered = cast<c::ClusteredDistribution>(*required);
+    check(clustered && clustered->required_num_partitions() == std::optional<int32_t>(5) && clustered->clustering()[0] == k,
+        "explicit root Hash repartition count is retained in the required clustered distribution");
+    auto col_distribution = aq::AQEUtils::get_required_distribution(by_col);
+    check(cast<c::ClusteredDistribution>(*col_distribution) && !(*col_distribution)->required_num_partitions(),
+        "repartition by columns preserves keys without freezing a reducer count");
+    auto project = make<e::ProjectExec>(e::ProjectExec::NamedList{k}, by_num);
+    auto projected = aq::AQEUtils::get_required_distribution(project);
+    check(projected && cast<c::ClusteredDistribution>(*projected), "visible repartition keys survive a Project");
+    auto dropped = make<e::ProjectExec>(e::ProjectExec::NamedList{other}, by_num);
+    check(!aq::AQEUtils::get_required_distribution(dropped), "Project hiding any repartition key returns None, preserving user repartition in EnsureRequirements");
+    auto filter = make<e::FilterExec>(make<c::Literal>(duckdb::Value::BOOLEAN(true)), by_num);
+    auto sort = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(k)}, false, filter);
+    check(bool(cast<c::ClusteredDistribution>(*aq::AQEUtils::get_required_distribution(sort))),
+        "Filter and local Sort retain the effective user repartition");
+    auto global_sort = make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(k)}, true, by_num);
+    check(cast<c::UnspecifiedDistribution>(*aq::AQEUtils::get_required_distribution(global_sort)) &&
+        cast<c::UnspecifiedDistribution>(*aq::AQEUtils::get_required_distribution(shuffle(e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS))),
+        "global Sort and non-user Exchange stop root repartition discovery");
+    auto dropped_controller = make<AssemblyPlan>(dropped, context);
+    check(!dropped_controller->distribution(), "default controller retains None separately from Unspecified");
+    auto subquery = make<AssemblyPlan>(dropped, context, true);
+    check(bool(cast<c::UnspecifiedDistribution>(*subquery->distribution())), "subquery always requests Unspecified distribution");
+    auto same_main = make<AssemblyPlan>(dropped, context);
+    check(dropped_controller->fast_equals(*same_main) && dropped_controller->hash_code() == same_main->hash_code() &&
+        !dropped_controller->fast_equals(*subquery) && dropped_controller->hash_code() != subquery->hash_code() &&
+        dropped_controller->canonicalized()->fast_equals(*subquery->canonicalized()),
+        "subquery flag participates in ordinary source case-class identity while canonicalization still delegates to inputPlan");
+    session->configuration()->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "true");
+    auto strict = make<AssemblyPlan>(by_num, context);
+    check(cast<c::ClusteredDistribution>(*strict->distribution())->require_all_cluster_keys(),
+        "required distribution captures the actual Session requireAllClusterKeys setting");
+    session->configuration()->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "false");
+    check(cast<c::ClusteredDistribution>(*strict->distribution())->require_all_cluster_keys(),
+        "controller retains its construction-time required distribution");
+
+    auto broadcast = make<e::exchange::BroadcastExchangeExec>(c::IdentityBroadcastMode::instance(), input);
+    BroadcastSource source(broadcast);
+    auto validate = make<aq::ValidateSparkPlan>();
+    bool actual_invalid = false;
+    try { validate->apply(source.stage); }
+    catch (const aq::InvalidAQEPlanException &error) {
+        actual_invalid = error.plan() == source.stage && std::string(error.what()) == "Invalid broadcast query stage";
+    }
+    check(actual_invalid, "invalid broadcast stage throws the source typed error retaining the actual offending plan");
+    auto legal = make<e::joins::BroadcastNestedLoopJoinExec>(input, source.stage, c::BuildRight, c::Inner::instance());
+    check(validate->apply(legal) == legal, "direct broadcast build stage is accepted without descending into its internal plan");
+    auto illegal = make<e::joins::BroadcastNestedLoopJoinExec>(source.stage, input, c::BuildRight, c::Inner::instance());
+    rejects([&] { validate->apply(illegal); });
+    auto hidden = make<Input>(Attributes{k, other}, Children{source.stage});
+    rejects([&] { validate->apply(make<e::joins::BroadcastNestedLoopJoinExec>(input, hidden, c::BuildRight, c::Inner::instance())); });
+    auto direct_hash = make<e::joins::BroadcastHashJoinExec>(c::Expression::Children{k}, c::Expression::Children{k},
+        c::Inner::instance(), c::BuildRight, std::optional<c::Expression::Ptr>{}, input, source.stage);
+    check(validate->apply(direct_hash) == direct_hash, "direct BHJ build stage is also legal");
+    auto illegal_hash = direct_hash->with_new_children({source.stage, input});
+    rejects([&] { validate->apply(illegal_hash); });
+    check(input->rows == 0 && input->columns == 0 && source.runtime->jobs == 0,
+        "assembly dependencies and validation do not execute rows or submit broadcast jobs");
+}
+void adaptive_assembly_lifetime() {
+    lemo::test::initialize_planner_conf();
+    duckdb::DuckDB database(nullptr);
+    std::weak_ptr<duckdb::Connection> connection;
+    e::PlanningHeapHost host;
+    e::PlanningRoot<const AssemblyPlan> root;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto lease = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+        connection = lease.connection();
+        auto extension = make<RuntimeExtension>();
+        auto holder = make<aq::AdaptiveRulesHolder>(aq::AdaptiveRulesHolder::PhysicalRules{},
+            aq::AdaptiveRulesHolder::LogicalRules{extension});
+        auto session = make<CreationSession>(make<lemo::NativeLocalRelationEvaluator>(lease), holder);
+        auto k = attribute();
+        auto lp = make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
+        auto input = make<Input>(Attributes{k}); input->set_logical_link(lp);
+        auto context = make<aq::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, lp));
+        auto controller = make<AssemblyPlan>(input, context);
+        (void)controller->optimizer(); (void)controller->cost(); (void)controller->distribution();
+        root = access.export_root(controller);
+    });
+    host.collect();
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto controller = access.borrow(root);
+        auto session = cast<CreationSession>(controller->context()->session());
+        auto extension = cast<RuntimeExtension>(session->adaptive_rules_holder()->runtime_optimizer_rules()[0]);
+        auto row = make<c::OneRowRelation>();
+        check(controller->optimizer()->execute(row)->fast_equals(*row) && session->input_calls == 1 && extension->calls > 0,
+            "controller retains the same native optimizer and traced Session runtime extensions across collection");
+        check(bool(cast<aq::SimpleCost>(controller->cost()->evaluate_cost(controller->input_plan()))) &&
+            bool(cast<c::UnspecifiedDistribution>(*controller->distribution())),
+            "cached evaluator and required distribution remain usable across owner frames");
+    });
+    check(!connection.expired(), "live AQE assembly root retains its native collaborators");
+    root.reset(); host.collect();
+    check(connection.expired(), "last controller root releases Session, extensions, cached optimizer and native Connection");
+    host.close();
+}
+void adaptive_replanning_core() {
+    lemo::test::initialize_planner_conf();auto access=c::CurrentAccess::get();
+    duckdb::DuckDB database(nullptr);auto native_connection=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    auto session=make<CreationSession>();auto conf=session->configuration();
+    aq::AQEOptimizerInputs inputs;inputs.local_relations=make<lemo::NativeLocalRelationEvaluator>(native_connection);
+    auto optimizer=make<aq::AQEOptimizer>(c::NativeSQLConfLease::acquire(conf),inputs);
+    auto k=attribute();auto lp=make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
+    auto input=make<Input>(Attributes{k});input->set_logical_link(lp);
+    auto context=make<aq::AdaptiveExecutionContext>(session,make<e::QueryExecution>(session,lp));
+    auto strategy=make<ReplanStrategy>();auto planner=make<ReplanPlanner>(strategy);auto trace=make<ReplanTrace>();
+    auto cost=make<aq::SimpleCostEvaluator>(false);
+    auto controller=make<ReplanController>(input,context,optimizer,planner,cost,trace);
+    auto stage=make_stage(990,input,c::Statistics(80,c::BigInt(10)));stage->set_logical_link(lp);
+    controller->start(stage);controller->created(stage,{stage});
+    auto replaced=cast<aq::LogicalQueryStage>(controller->replace(lp,{stage}));
+    check(replaced && replaced->physical_spark_plan()==stage,"replacement wraps exact current Stage");
+    (void)replaced->stats({});stage->publish(native(TestValue{1}));
+    auto candidate=controller->optimize(replaced);
+    check(candidate && candidate->physical==stage && replaced->stats({}).is_runtime && replaced->stats({}).row_count==c::BigInt(10),
+        "stats invalidation sees real publication and actual LogicalQueryStageStrategy returns same Stage");
+    check(trace->events()==std::vector<int>({1,2,3}),"source post-planner then preprocessing then stage-preparation order");
+    rejects([&]{input->set_logical_link(replaced);}); // scope must not remain open
+    auto wrapped=make<Input>(Attributes{k},Children{stage});strategy->candidate(wrapped);
+    trace->events().clear();
+    check(controller->adopt() && controller->executed_plan()==wrapped && controller->logical()!=lp && controller->pending().empty(),
+        "equal cost structurally changed plan installs paired logical and physical plans and clears gap");
+    check(!stage->get_tag_value(aq::AdaptiveSparkPlanExec::TEMP_LOGICAL_PLAN_TAG),"accepted plan cleans Stage temp tags");
+    auto logical_before=controller->logical();auto physical_before=controller->executed_plan();
+    check(!controller->adopt() && controller->logical()==logical_before && controller->executed_plan()==physical_before,
+        "equal cost same structure does not install again");
+    auto expensive=make<e::exchange::ShuffleExchangeExec>(c::SinglePartition::instance(),wrapped);
+    strategy->candidate(expensive);
+    check(!controller->adopt() && controller->logical()==logical_before && controller->executed_plan()==physical_before,
+        "source higher Shuffle count rejects without changing paired plans");
+    strategy->candidate(stage);check(controller->adopt() && controller->executed_plan()==stage,"equal cost different candidate remains eligible");
+    controller->created(stage,{stage});strategy->candidate({},1);
+    check(!controller->adopt() && controller->pending().size()==1,"InvalidAQEPlanException alone returns None and preserves semantic gap");
+    rejects([&]{input->set_logical_link(controller->replace(lp,{stage}));});
+    strategy->candidate({},2);bool real=false;try{controller->adopt();}catch(const Error &error){real=std::string(error.what())=="fixture real planner error";}
+    check(real && controller->pending().size()==1,"real planner errors propagate instead of safe fallback");
+    // A containing physical node is chosen first for a partial logical subtree.
+    auto partial_stage=make_stage(992,input,c::Statistics(80,c::BigInt(10)));partial_stage->set_logical_link(lp);
+    strategy->candidate();auto top=make<Input>(Attributes{k},Children{partial_stage});top->set_logical_link(lp);
+    controller->start(top);controller->created(top,{partial_stage});
+    auto partial=cast<aq::LogicalQueryStage>(controller->replace(lp,{partial_stage}));
+    check(partial && partial->physical_spark_plan()==top,"partial logical-subtree mapping wraps top matching physical node");
+    auto absent=make_stage(991,input,c::Statistics(1));absent->set_logical_link(lp);
+    check(controller->replace(lp,{absent})==lp,"stages no longer present in current tree are skipped by identity");
+    // Source cost counts ordinary physical children; a QueryStage is a leaf.
+    // A strictly lower-cost candidate is adopted as well as the equal case.
+    auto lower_stage=make_stage(993,input,c::Statistics(80,c::BigInt(10)));lower_stage->set_logical_link(lp);lower_stage->publish(native(TestValue{2}));
+    auto old_shuffle=make<e::exchange::ShuffleExchangeExec>(c::SinglePartition::instance(),lower_stage);old_shuffle->set_logical_link(lp);
+    controller->start(old_shuffle);controller->created(old_shuffle,{lower_stage});strategy->candidate(lower_stage);
+    check(controller->adopt() && controller->executed_plan()==lower_stage,"strictly lower source cost adopts candidate");
+    // Continue through the actual existing creation method to a Result stage.
+    auto handler=aq::ResultQueryStageExec::Handler::make(access,std::tuple<>{},
+        +[](e::PlanningOwnerAccess &,const std::tuple<> &,PP) -> aq::MaterializationFuture { throw Error("continuation fixture never executes result action"); });
+    auto next=controller->continue_stages(handler);
+    check(next.new_stages.size()==1 && bool(cast<aq::ResultQueryStageExec>(next.new_plan)),
+        "after adopting the materialized stage, existing createQueryStages builds the next Result stage");
+    // Broadcast input root must be preserved, without double wrapping.
+    auto broadcast_input=make<e::exchange::BroadcastExchangeExec>(make<c::IdentityBroadcastMode>(),input);broadcast_input->set_logical_link(lp);
+    auto broadcast_controller=make<ReplanController>(broadcast_input,context,optimizer,planner,cost,trace);
+    strategy->candidate(input);auto restored=broadcast_controller->optimize(lp);
+    check(restored && bool(cast<e::exchange::BroadcastExchangeLike>(restored->physical)),"source reOptimize preserves Broadcast input root");
+    strategy->candidate(broadcast_input);auto unchanged_broadcast=broadcast_controller->optimize(lp);
+    check(unchanged_broadcast && unchanged_broadcast->physical==broadcast_input,"already Broadcast candidate is not wrapped twice");
+    auto c0=cast<aq::SimpleCost>(cost->evaluate_cost(stage));auto c1=cast<aq::SimpleCost>(cost->evaluate_cost(expensive));
+    check(c0->value()==0 && c1->value()==1 && c0->compare(c1)<0,"source default cost counts visible ShuffleExchangeLike nodes only");
+    auto right_key=attribute();auto right=make<Input>(Attributes{right_key});
+    auto skew_join=make<e::joins::SortMergeJoinExec>(Expressions{k},Expressions{right_key},make<c::Inner>(),std::nullopt,input,right,true);
+    auto force=make<aq::SimpleCostEvaluator>(true);
+    auto forced=cast<aq::SimpleCost>(force->evaluate_cost(skew_join));
+    check(forced->value()==-(int64_t(1)<<32) && forced->compare(c0)<0,"source force-skew preference occupies signed high 32 bits");
+    auto equal_clone=make<Input>(Attributes{k});equal_clone->set_logical_link(lp);
+    auto high=make<e::exchange::ShuffleExchangeExec>(c::SinglePartition::instance(),input);high->set_logical_link(lp);
+    controller->start(high);strategy->candidate(equal_clone);
+    check(controller->adopt(),"lower-cost no-new-stage replanning installs");
+    auto same_shape=make<Input>(Attributes{k});strategy->candidate(same_shape);
+    check(!controller->adopt() && controller->executed_plan()==equal_clone,"equal-cost structural equality is not mistaken for pointer inequality");
+}
+void adaptive_materialization_events() {
+    lemo::test::initialize_planner_conf();auto access=c::CurrentAccess::get();
+    duckdb::DuckDB database(nullptr);auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    auto session=make<CreationSession>();aq::AQEOptimizerInputs inputs;inputs.local_relations=make<lemo::NativeLocalRelationEvaluator>(lease);
+    auto optimizer=make<aq::AQEOptimizer>(c::NativeSQLConfLease::acquire(session->configuration()),inputs);
+    auto k=attribute();auto lp=make<c::LocalRelation>(c::LogicalPlan::Attributes{k});auto input=make<Input>(Attributes{k});input->set_logical_link(lp);
+    auto context=make<aq::AdaptiveExecutionContext>(session,make<e::QueryExecution>(session,lp));
+    auto strategy=make<ReplanStrategy>();auto trace=make<ReplanTrace>();
+    auto controller=make<ReplanController>(input,context,optimizer,make<ReplanPlanner>(strategy),make<aq::SimpleCostEvaluator>(false),trace);
+    auto noop=aq::ResultQueryStageExec::Handler::make(access,std::tuple<>{},
+        +[](e::PlanningOwnerAccess &,const std::tuple<> &,PP)->aq::MaterializationFuture{throw Error("unused event fixture result handler");});
+    auto shuffle=make<e::exchange::ShuffleExchangeExec>(c::SinglePartition::instance(),input);shuffle->set_logical_link(lp);
+    ShuffleSource shuffled(1010,shuffle,shuffle->canonicalized());
+    auto broadcast=make<e::exchange::BroadcastExchangeExec>(c::IdentityBroadcastMode::instance(),make<Input>(Attributes{k}));broadcast->set_logical_link(lp);
+    BroadcastSource broadcasted(broadcast);broadcasted.stage->set_logical_link(lp);shuffled.stage->set_logical_link(lp);
+    auto parent=make<Input>(Attributes{k},Children{shuffled.stage,broadcasted.stage});parent->set_logical_link(lp);
+    controller->start(parent);auto submissions=controller->submit(parent,{shuffled.stage,broadcasted.stage});
+    check(submissions.size()==2 && submissions[0]->stage()==broadcasted.stage && submissions[1]->stage()==shuffled.stage,
+        "SPARK-33933 materializes Broadcast before Shuffle while preserving original Stage objects");
+    check(!controller->advance(noop) && trace->events().empty(),"empty event queue neither blocks owner nor replans");
+    rejects([&]{submissions[1]->deliver_ready();});
+    check(!shuffled.stage->is_materialized(),"pending Outcome cannot be delivered or published");
+    broadcasted.producer.success(native(e::NativeBroadcastPayload::make(c::qualify_native(TestValue{19}))));
+    shuffled.finish(aq::NativeMaterializationMapStats::create(shuffle->id(),{8}));
+    submissions[1]->deliver_ready();submissions[0]->deliver_ready();submissions[1]->deliver_ready();
+    check(!shuffled.stage->is_materialized() && !broadcasted.stage->is_materialized() && context->contains_shuffle_id(shuffle->id()),
+        "ready completion enqueues cleanup facts without early Stage publication; duplicate delivery is harmless");
+    strategy->candidate(parent);
+    auto result=controller->advance(noop);
+    check(result && result->new_stages.size()==1 && bool(cast<aq::ResultQueryStageExec>(result->new_plan)) &&
+        shuffled.stage->is_materialized() && broadcasted.stage->is_materialized() && trace->events()==std::vector<int>({1,2,3}),
+        "one ready batch publishes both stages, replans once, then creates next actual Result stage");
+    check(!controller->advance(noop),"already drained completion batch cannot replan again");
+    // A new action gets a fresh source queue, not a generation/Attempt ledger.
+    auto old=make_stage(1011,input,c::Statistics(8,c::BigInt(2)));old->set_logical_link(lp);
+    controller->start(old);auto old_submissions=controller->submit(old,{old});
+    controller->start(old);old_submissions[0]->deliver_ready();
+    check(!controller->advance(noop) && !old->is_materialized(),"late completion remains in original action queue");
+    // Result handler Future is bound per materialize invocation, not outcome().
+    auto final_input=make<Input>(Attributes{k});final_input->set_logical_link(lp);
+    auto final_outcome=aq::MaterializationOutcome::from_signal(access,aq::NativeMaterializationSignal::create(),close_failure(access));
+    auto final_producer=aq::MaterializationProducerGuard::create(access,final_outcome);
+    auto handler_state=make<ResultHandlerState>(final_input,std::vector<aq::MaterializationOutcome::Ptr>{final_outcome});
+    auto handler=aq::ResultQueryStageExec::Handler::make(access,std::tuple{handler_state},
+        +[](e::PlanningOwnerAccess &,const std::tuple<e::PlanningBorrow<const ResultHandlerState>> &captures,PP actual){return std::get<0>(captures)->invoke(actual);});
+    auto final_stage=make<aq::ResultQueryStageExec>(1012,final_input,handler);final_stage->set_logical_link(lp);
+    controller->start(final_stage);auto final_sub=controller->submit(final_stage,{final_stage});
+    final_producer.success(native(TestValue{23}));final_sub[0]->deliver_ready();trace->events().clear();
+    auto finished=controller->advance(handler);
+    check(finished && finished->all_child_stages_materialized && finished->new_plan==final_stage && trace->events().empty(),
+        "Result event skips replanning and returns source loop completion condition");
+    // Synchronous materialize failure publishes immediately and skips cancel
+    // for the early failed Stage while cancelling other current exchanges.
+    auto first=make_stage(1013,input,c::Statistics(8));auto failed=make_stage(1014,input,c::Statistics(8));failed->fail_submit=true;
+    auto failed_parent=make<Input>(Attributes{k},Children{first,failed});failed_parent->set_logical_link(lp);controller->start(failed_parent);
+    bool synchronous=false;try{controller->submit(failed_parent,{first,failed});}catch(const Error &error){synchronous=std::string(error.what())=="synchronous materialize failure";}
+    check(synchronous && failed->has_failed() && first->cancellations==1 && failed->cancellations==0,
+        "SPARK-30291 eager failure publishes original error and avoids recancelling early failed Stage");
+    auto before_cancel=make_stage(1018,input,c::Statistics(8));
+    auto cancelled=make_stage(1019,input,c::Statistics(8));cancelled->cancel_submit=true;
+    auto cancelled_parent=make<Input>(Attributes{k},Children{before_cancel,cancelled});
+    cancelled_parent->set_logical_link(lp);controller->start(cancelled_parent);
+    bool original_cancel=false;
+    try { controller->submit(cancelled_parent,{before_cancel,cancelled}); }
+    catch (const lemo::Cancelled &) { original_cancel=cancelled->error() && cancelled->error()->matches_native_exception(std::current_exception()); }
+    check(original_cancel && cancelled->has_failed() && before_cancel->submissions==1 &&
+        before_cancel->cancellations==1 && cancelled->cancellations==0,
+        "eager Cancelled publishes original cancellation and cancels prior submission before rethrow");
+    // Completion arrival order determines first cause and suppressed ordering.
+    auto a_out=aq::MaterializationOutcome::from_signal(access,aq::NativeMaterializationSignal::create(),close_failure(access));
+    auto b_out=aq::MaterializationOutcome::from_signal(access,aq::NativeMaterializationSignal::create(),close_failure(access));
+    auto a_producer=aq::MaterializationProducerGuard::create(access,a_out);auto b_producer=aq::MaterializationProducerGuard::create(access,b_out);
+    auto a=make<Stage>(1015,input,c::Statistics(8),a_out);auto b=make<Stage>(1016,input,c::Statistics(8),b_out);a->fail_cancel=true;
+    auto both=make<Input>(Attributes{k},Children{a,b});both->set_logical_link(lp);controller->start(both);
+    auto batch=controller->submit(both,{a,b});
+    auto error_a=c::PlanningFailure::capture(access,std::make_exception_ptr(Error("event A")));
+    auto error_b=c::PlanningFailure::capture(access,std::make_exception_ptr(Error("event B")));
+    a_producer.failure(c::PlanningFailure::export_handle(access,error_a));b_producer.failure(c::PlanningFailure::export_handle(access,error_b));
+    batch[1]->deliver_ready();batch[0]->deliver_ready();trace->events().clear();
+    bool aggregated=false;try{controller->advance(noop);}catch(const aq::StageMaterializationException &error){
+        auto record=c::PlanningFailure::import_handle(access,error.failure());
+        aggregated=record->cause()==error_b && record->suppressed().size()==1 && record->suppressed()[0]==error_a;
+    }
+    check(aggregated && a->has_failed() && b->has_failed() && a->cancellations==1 && b->cancellations==1 && trace->events().empty(),
+        "failed batch publishes all original errors, cancels current exchanges and aggregates in arrival order without replanning");
+}
+// Source withFinalPlanUpdate: initial preparation, completion-driven stage
+// creation, final resultOption consumption, and a fresh result action on reuse.
+// Explicit fixture collaborators isolate the still-uninstalled default rules.
+void adaptive_final_plan_action() {
+    lemo::test::initialize_planner_conf();
+    auto access = c::CurrentAccess::get();
+    duckdb::DuckDB database(nullptr);
+    auto lease = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+    auto session = make<CreationSession>();
+    aq::AQEOptimizerInputs inputs;
+    inputs.local_relations = make<lemo::NativeLocalRelationEvaluator>(lease);
+    auto optimizer = make<aq::AQEOptimizer>(c::NativeSQLConfLease::acquire(session->configuration()), inputs);
+    auto k = attribute();
+    auto lp = make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
+    auto input = make<Input>(Attributes{k});
+    input->set_logical_link(lp);
+    auto shuffle = make<e::exchange::ShuffleExchangeExec>(c::SinglePartition::instance(), input);
+    shuffle->set_logical_link(lp);
+    ShuffleSource source(1100, shuffle, shuffle->canonicalized());
+    auto strategy = make<ReplanStrategy>();
+    auto trace = make<ReplanTrace>();
+    auto context = make<aq::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, lp));
+    auto controller = make<ReplanController>(shuffle, context, optimizer,
+        make<ReplanPlanner>(strategy), make<aq::SimpleCostEvaluator>(false), trace);
+    controller->bind_shuffle(source.stage);
+    using Captures = std::tuple<aq::MaterializationOutcome::Ptr>;
+    const auto handler_for = [&](aq::MaterializationOutcome::Ptr outcome) {
+        return aq::ResultQueryStageExec::Handler::make(access, Captures{outcome},
+            +[](e::PlanningOwnerAccess &, const Captures &captures, PP plan) {
+                check(bool(plan), "final action handler receives an actual physical plan");
+                return aq::MaterializationFuture(std::get<0>(captures));
+            });
+    };
+    auto outcome = aq::MaterializationOutcome::from_signal(access,
+        aq::NativeMaterializationSignal::create(), close_failure(access));
+    auto producer = aq::MaterializationProducerGuard::create(access, outcome);
+    auto handler = handler_for(outcome);
+    rejects([&] { controller->advance_final_plan_update(); });
+    rejects([&] { controller->begin_final_plan_update({}); });
+    auto first = controller->begin_final_plan_update(handler);
+    check(!first.completed() && first.submissions.size() == 1 && !controller->is_final_plan() &&
+        trace->events() == std::vector<int>({1,3}),
+        "initial preparation applies post-planner then stage preparation, without replanning preprocessing");
+    auto actual_shuffle = cast<aq::ShuffleQueryStageExec>(first.submissions[0]->stage());
+    check(actual_shuffle && actual_shuffle != source.stage && actual_shuffle->runtime() == source.runtime &&
+        source.runtime->jobs == 1, "source action creates and submits its own Stage using the bound actual Shuffle runtime");
+    rejects([&] { controller->begin_final_plan_update(handler); });
+    auto pending = controller->advance_final_plan_update();
+    check(!pending.completed() && pending.submissions.empty() && source.runtime->submissions == 1,
+        "an empty event turn neither resubmits work nor declares completion");
+    source.finish(aq::NativeMaterializationMapStats::create(shuffle->id(), {8}));
+    first.submissions[0]->deliver_ready();
+    strategy->candidate(actual_shuffle);
+    auto next = controller->advance_final_plan_update();
+    auto result_stage = cast<aq::ResultQueryStageExec>(controller->executed_plan());
+    check(!next.completed() && next.submissions.size() == 1 && result_stage &&
+        next.submissions[0]->stage() == result_stage && actual_shuffle->is_materialized() &&
+        result_stage->plan() == actual_shuffle && trace->events() == std::vector<int>({1,3,1,2,3}),
+        "Shuffle completion runs actual replanning and submits the resulting final action");
+    auto value = native(TestValue{31});
+    producer.success(value);
+    check(!controller->advance_final_plan_update().completed() && !result_stage->is_materialized(),
+        "ready Future alone does not publish the Result stage or finish the action");
+    next.submissions[0]->deliver_ready();
+    auto finished = controller->advance_final_plan_update();
+    check(finished.completed() && finished.submissions.empty() && finished.result->same_instance(value) &&
+        controller->is_final_plan() && controller->final_updates == 1 && !result_stage->is_materialized() &&
+        actual_shuffle->is_materialized() && !controller->logical() && controller->pending().empty(),
+        "final action transfers the exact value, clears only Result publication and drops suspended action state");
+    rejects([&] { controller->advance_final_plan_update(); });
+
+    auto second_outcome = aq::MaterializationOutcome::from_signal(access,
+        aq::NativeMaterializationSignal::create(), close_failure(access));
+    auto second_producer = aq::MaterializationProducerGuard::create(access, second_outcome);
+    trace->events().clear();
+    auto second = controller->begin_final_plan_update(handler_for(second_outcome));
+    auto second_stage = cast<aq::ResultQueryStageExec>(controller->executed_plan());
+    check(!second.completed() && second.submissions.size() == 1 && second_stage != result_stage &&
+        second_stage->id() != result_stage->id() && second_stage->plan() == result_stage->plan() &&
+        !controller->is_final_plan() && trace->events().empty() && source.runtime->jobs == 1,
+        "repeat action allocates a fresh Result stage and handler while reusing prepared plan and materialized Shuffle");
+    // A late duplicate belongs to the old action queue and cannot complete the new action.
+    next.submissions[0]->deliver_ready();
+    check(!controller->advance_final_plan_update().completed(), "old completion cannot finish a fresh action");
+    auto null_value = native(aq::NativeMaterializationMapStats::null());
+    second_producer.success(null_value);
+    second.submissions[0]->deliver_ready();
+    auto second_result = controller->advance_final_plan_update();
+    check(second_result.completed() && second_result.result->same_instance(null_value) &&
+        controller->is_final_plan() && controller->final_updates == 1 && !second_stage->is_materialized(),
+        "typed null is a completed result and final plan notification retains source lazy-once semantics");
+
+    auto failed = make<ReplanController>(input, context, optimizer,
+        make<ReplanPlanner>(strategy), make<aq::SimpleCostEvaluator>(false), make<ReplanTrace>());
+    auto failed_outcome = aq::MaterializationOutcome::from_signal(access,
+        aq::NativeMaterializationSignal::create(), close_failure(access));
+    auto failed_producer = aq::MaterializationProducerGuard::create(access, failed_outcome);
+    auto failed_action = failed->begin_final_plan_update(handler_for(failed_outcome));
+    auto failure = c::PlanningFailure::capture(access, std::make_exception_ptr(Error("actual final action failure")));
+    failed_producer.failure(c::PlanningFailure::export_handle(access, failure));
+    failed_action.submissions[0]->deliver_ready();
+    bool original_failure = false;
+    try { failed->advance_final_plan_update(); }
+    catch (const Error &error) { original_failure = std::string(error.what()) == "actual final action failure"; }
+    check(original_failure && !failed->is_final_plan() && failed->final_updates == 0 &&
+        cast<aq::ResultQueryStageExec>(failed->executed_plan())->error() == failure && !failed->logical(),
+        "failed final action rethrows the actual failure, clears action locals and never marks a final plan");
+    rejects([&] { failed->advance_final_plan_update(); });
+
+    auto eager = make<ReplanController>(input, context, optimizer,
+        make<ReplanPlanner>(strategy), make<aq::SimpleCostEvaluator>(false), make<ReplanTrace>());
+    auto throwing_handler = aq::ResultQueryStageExec::Handler::make(access, std::tuple<>{},
+        +[](e::PlanningOwnerAccess &, const std::tuple<> &, PP) -> aq::MaterializationFuture {
+            throw Error("actual eager final action failure");
+        });
+    bool eager_failure = false;
+    try { eager->begin_final_plan_update(throwing_handler); }
+    catch (const Error &error) { eager_failure = std::string(error.what()) == "actual eager final action failure"; }
+    check(eager_failure && !eager->is_final_plan() && !eager->logical() &&
+        cast<aq::ResultQueryStageExec>(eager->executed_plan())->has_failed(),
+        "eager handler failure follows the source failure path and releases suspended action state");
+    rejects([&] { eager->advance_final_plan_update(); });
+
+    auto notified = make<ReplanController>(input, context, optimizer,
+        make<ReplanPlanner>(strategy), make<aq::SimpleCostEvaluator>(false), make<ReplanTrace>());
+    auto notified_outcome = aq::MaterializationOutcome::from_signal(access,
+        aq::NativeMaterializationSignal::create(), close_failure(access));
+    auto notified_producer = aq::MaterializationProducerGuard::create(access, notified_outcome);
+    using ReentrantCaptures = std::tuple<e::PlanningBorrow<const ReplanController>, aq::MaterializationOutcome::Ptr>;
+    auto reentrant_handler = aq::ResultQueryStageExec::Handler::make(access, ReentrantCaptures{notified, notified_outcome},
+        +[](e::PlanningOwnerAccess &, const ReentrantCaptures &captures, PP) {
+            rejects([&] { std::get<0>(captures)->advance_final_plan_update(); });
+            rejects([&] { std::get<0>(captures)->begin_final_plan_update({}); });
+            return aq::MaterializationFuture(std::get<1>(captures));
+        });
+    auto notification_action = notified->begin_final_plan_update(reentrant_handler);
+    notified_producer.success(native(TestValue{41}));
+    notification_action.submissions[0]->deliver_ready();
+    notified->fail_final_update = true;
+    bool notification_failure = false;
+    try { notified->advance_final_plan_update(); }
+    catch (const Error &error) { notification_failure = std::string(error.what()) == "fixture final plan notification failed"; }
+    check(notification_failure && notified->is_final_plan() && notified->final_updates == 1 &&
+        cast<aq::ResultQueryStageExec>(notified->executed_plan())->is_materialized() && !notified->logical(),
+        "source final notification failure preserves final-plan/result facts but releases the suspended action");
+    notified->fail_final_update = false;
+    auto retried = notified->begin_final_plan_update(handler_for(notified_outcome));
+    retried.submissions[0]->deliver_ready();
+    check(notified->advance_final_plan_update().completed() && notified->final_updates == 2,
+        "failed lazy final notification can run again on the next actual result action");
+}
+void adaptive_final_action_lifetime() {
+    lemo::test::initialize_planner_conf();
+    duckdb::DuckDB database(nullptr);
+    std::weak_ptr<duckdb::Connection> connection;
+    e::PlanningHeapHost host;
+    e::PlanningRoot<const ReplanController> controller_root;
+    e::PlanningRoot<const aq::StageMaterializationSubmission> submission_root;
+    aq::MaterializationProducerGuard producer;
+    const auto destroyed = ResultHandlerState::destroyed.load();
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto lease = lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));
+        connection = lease.connection();
+        auto session = make<CreationSession>();
+        aq::AQEOptimizerInputs inputs;
+        inputs.local_relations = make<lemo::NativeLocalRelationEvaluator>(lease);
+        auto optimizer = make<aq::AQEOptimizer>(c::NativeSQLConfLease::acquire(session->configuration()), inputs);
+        auto k = attribute();
+        auto lp = make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
+        auto input = make<Input>(Attributes{k});
+        input->set_logical_link(lp);
+        auto context = make<aq::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, lp));
+        auto controller = make<ReplanController>(input, context, optimizer,
+            make<ReplanPlanner>(make<ReplanStrategy>()), make<aq::SimpleCostEvaluator>(false), make<ReplanTrace>());
+        auto outcome = aq::MaterializationOutcome::from_signal(access,
+            aq::NativeMaterializationSignal::create(), close_failure(access));
+        producer = aq::MaterializationProducerGuard::create(access, outcome);
+        auto state = make<ResultHandlerState>(input, std::vector<aq::MaterializationOutcome::Ptr>{outcome});
+        auto handler = aq::ResultQueryStageExec::Handler::make(access, std::tuple{state},
+            +[](e::PlanningOwnerAccess &, const std::tuple<e::PlanningBorrow<const ResultHandlerState>> &captures, PP plan) {
+                return std::get<0>(captures)->invoke(plan);
+            });
+        auto progress = controller->begin_final_plan_update(handler);
+        check(!progress.completed() && progress.submissions.size() == 1, "GC fixture suspends a real final action");
+        controller_root = access.export_root(controller);
+        submission_root = access.export_root(progress.submissions[0]);
+    });
+    host.collect();
+    check(!connection.expired() && ResultHandlerState::destroyed.load() == destroyed,
+        "suspended action traces its prepared plan, Session, optimizer and actual handler across frames");
+    auto value = native(TestValue{37});
+    producer.success(value);
+    host.invoke([&](e::PlanningOwnerAccess &access) { access.borrow(submission_root)->deliver_ready(); });
+    submission_root.reset();
+    host.collect();
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto controller = access.borrow(controller_root);
+        auto completed = controller->advance_final_plan_update();
+        check(completed.completed() && completed.result->same_instance(value) && controller->is_final_plan(),
+            "action queue preserves the actual completed result after external submission root is released");
+    });
+    producer = {};
+    controller_root.reset();
+    host.collect();
+    check(connection.expired() && ResultHandlerState::destroyed.load() > destroyed,
+        "last action root releases the retained planning graph and handler without a native ownership cycle");
+    host.close();
+}
+void adaptive_event_queue_lifetime() {
+    lemo::test::initialize_planner_conf();duckdb::DuckDB database(nullptr);e::PlanningHeapHost host;
+    e::PlanningRoot<const ReplanController> controller_root;e::PlanningRoot<const aq::StageMaterializationSubmission> submission_root;
+    aq::MaterializationProducerGuard producer;std::weak_ptr<duckdb::Connection> native_connection;
+    host.invoke([&](e::PlanningOwnerAccess &access){
+        auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));native_connection=lease.get();
+        auto session=make<CreationSession>();aq::AQEOptimizerInputs inputs;inputs.local_relations=make<lemo::NativeLocalRelationEvaluator>(lease);
+        auto optimizer=make<aq::AQEOptimizer>(c::NativeSQLConfLease::acquire(session->configuration()),inputs);
+        auto k=attribute();auto lp=make<c::LocalRelation>(c::LogicalPlan::Attributes{k});auto input=make<Input>(Attributes{k});input->set_logical_link(lp);
+        auto outcome=aq::MaterializationOutcome::from_signal(access,aq::NativeMaterializationSignal::create(),close_failure(access));
+        producer=aq::MaterializationProducerGuard::create(access,outcome);
+        auto stage=make<Stage>(1017,input,c::Statistics(8,c::BigInt(2)),outcome);stage->set_logical_link(lp);
+        auto context=make<aq::AdaptiveExecutionContext>(session,make<e::QueryExecution>(session,lp));
+        auto controller=make<ReplanController>(input,context,optimizer,make<ReplanPlanner>(make<ReplanStrategy>()),make<aq::SimpleCostEvaluator>(false),make<ReplanTrace>());
+        controller->start(stage);auto submissions=controller->submit(stage,{stage});
+        controller_root=access.export_root(controller);submission_root=access.export_root(submissions[0]);
+    });
+    host.collect();producer.success(native(TestValue{29}));host.collect();
+    host.invoke([&](e::PlanningOwnerAccess &access){
+        auto submission=access.borrow(submission_root);check(submission->future().ready(),"submission retains exact completed Future across frame and GC");
+        submission->deliver_ready();submission->deliver_ready();
+    });
+    host.collect();
+    host.invoke([&](e::PlanningOwnerAccess &access){
+        auto controller=access.borrow(controller_root);
+        auto handler=aq::ResultQueryStageExec::Handler::make(access,std::tuple<>{},
+            +[](e::PlanningOwnerAccess &,const std::tuple<> &,PP)->aq::MaterializationFuture{throw Error("unused GC fixture handler");});
+        auto next=controller->advance(handler);
+        check(next && bool(cast<aq::ResultQueryStageExec>(next->new_plan)),"queued actual event remains traced through GC and advances same wrapper");
+    });
+    producer.close();producer={};submission_root.reset();controller_root.reset();host.collect();
+    check(native_connection.expired(),"last event/submission/controller roots release original optimizer and mixed graph");host.close();
+}
+void materialization_failure_group_lifetime() {
+    e::PlanningHeapHost host;c::PlanningFailureHandle group;const auto destroyed=input_destructions.load();
+    host.invoke([&](e::PlanningOwnerAccess &access){
+        auto input=make<Input>(Attributes{});
+        auto first=c::PlanningFailure::capture(access,std::make_exception_ptr(Error("first original error")));
+        c::PlanningFailure::Ptr second;
+        try{throw aq::InvalidAQEPlanException("second actual plan",input);}catch(...){second=c::PlanningFailure::capture_current(access);}
+        try{throw aq::StageMaterializationException({first,second});}catch(...){group=c::PlanningFailure::export_handle(access,c::PlanningFailure::capture_current(access));}
+    });
+    host.collect();check(input_destructions.load()==destroyed,"suppressed actual plan remains traced across external failure handle and GC");
+    host.invoke([&](e::PlanningOwnerAccess &access){
+        auto record=c::PlanningFailure::import_handle(access,group);
+        check(record->cause() && record->suppressed().size()==1 && bool(record->suppressed()[0]->actual()),"aggregate preserves original cause and suppressed graph records");
+        bool typed=false;try{c::PlanningFailure::rethrow(access,record);}catch(const aq::StageMaterializationException &error){typed=error.failure().identity()==group.identity();}
+        check(typed,"aggregate typed rethrow keeps original failure record identity");
+    });
+    group={};host.collect();check(input_destructions.load()>destroyed,"last aggregate handle releases suppressed actual-plan graph");host.close();
+}
+void adaptive_replanning_lifetime() {
+    lemo::test::initialize_planner_conf();duckdb::DuckDB database(nullptr);
+    e::PlanningHeapHost host;e::PlanningRoot<const ReplanController> root;
+    std::weak_ptr<duckdb::Connection> connection;
+    c::PlanningFailureHandle typed_failure;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto lease=lemo::NativePlanningConnection::create(std::make_unique<duckdb::Connection>(database));connection=lease.get();
+        auto session=make<CreationSession>();aq::AQEOptimizerInputs inputs;
+        inputs.local_relations=make<lemo::NativeLocalRelationEvaluator>(lease);
+        auto optimizer=make<aq::AQEOptimizer>(c::NativeSQLConfLease::acquire(session->configuration()),inputs);
+        auto k=attribute();auto lp=make<c::LocalRelation>(c::LogicalPlan::Attributes{k});auto input=make<Input>(Attributes{k});input->set_logical_link(lp);
+        auto stage=make_stage(994,input,c::Statistics(10,c::BigInt(5)));stage->set_logical_link(lp);stage->publish(native(TestValue{3}));
+        auto top=make<Input>(Attributes{k},Children{stage});top->set_logical_link(lp);
+        auto context=make<aq::AdaptiveExecutionContext>(session,make<e::QueryExecution>(session,lp));
+        auto strategy=make<ReplanStrategy>();auto planner=make<ReplanPlanner>(strategy);
+        auto controller=make<ReplanController>(top,context,optimizer,planner,make<aq::SimpleCostEvaluator>(false),make<ReplanTrace>());
+        controller->start(top);controller->created(top,{stage});
+        check(!controller->adopt(),"same physical tree is not adopted just for a new logical wrapper");
+        check(bool(cast<aq::LogicalQueryStage>(top->logical_link())),"actual planner created legal physical-logical cycle inside exact AQE scope");
+        try { throw aq::InvalidAQEPlanException("same actual invalid candidate",top); }
+        catch(...) { typed_failure=c::PlanningFailure::export_handle(access,c::PlanningFailure::capture_current(access)); }
+        root=access.export_root(controller);
+    });
+    host.collect();check(!connection.expired(),"controller roots keep actual optimizer and mixed plan graph alive across GC");
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto controller=access.borrow(root);auto physical=controller->executed_plan();
+        auto logical=cast<aq::LogicalQueryStage>(physical->logical_link());
+        check(logical && logical->physical_spark_plan()==physical,"same-object LP/PP cycle survives frame and GC");
+        bool exact=false;try{c::PlanningFailure::rethrow(access,c::PlanningFailure::import_handle(access,typed_failure));}
+        catch(const aq::InvalidAQEPlanException &error){exact=error.plan()==physical;}
+        check(exact,"typed invalid-plan failure retains actual physical plan without native opaque graph payload");
+        rejects([&]{make<Input>(physical->output())->set_logical_link(logical);});
+    });
+    typed_failure={};root.reset();host.collect();check(connection.expired(),"last external roots release real cyclic graph and optimizer native backing");host.close();
+}
+
 // Fixed AdaptiveQueryExecSuite: "Reuse the parallelism of coalesced shuffle
 // in local shuffle read", "Reuse the default parallelism in local shuffle read".
 // The explicit count provider models source RDD/partitioner facts; no Task runs.
 // Fixed upstream SPARK-35725, SPARK-37063, SPARK-37357. No Worker/RDD IO.
+void optimize_skewed_join() {
+    lemo::test::initialize_planner_conf();
+    auto session = make<CreationSession>(); auto conf = session->configuration();
+    lemo::sql::internal::SQLConf::ExistingScope scope(conf);
+    conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes", "100");
+    conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes", "100");
+    conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "1");
+    auto access = e::CurrentAccess::get();
+    auto lkey = attribute(), rkey = make<c::AttributeReference>("right_key", duckdb::LogicalType::INTEGER);
+    auto linput = make<Input>(Attributes{lkey}), rinput = make<Input>(Attributes{rkey});
+    auto condition = make<c::Literal>(duckdb::Value::BOOLEAN(true));
+    using O = e::exchange::ShuffleOrigin;
+    using Source = std::pair<e::PlanningBorrow<const aq::ShuffleQueryStageExec>, std::shared_ptr<ShuffleRuntime>>;
+    int32_t id = 1200;
+    const auto source = [&](bool left, std::vector<uint64_t> bytes, std::vector<std::vector<int64_t>> sizes = {},
+            O origin = O::ENSURE_REQUIREMENTS, bool published = true, bool defined = true) -> Source {
+        auto input = left ? linput : rinput;
+        auto key = left ? lkey : rkey;
+        auto partitioning = make<c::HashPartitioning>(Expressions{key}, static_cast<int32_t>(bytes.size()));
+        // Source skew join uses query advisory, not this per-Exchange advisory.
+        auto shuffle = make<e::exchange::ShuffleExchangeExec>(partitioning, input, origin, 10000);
+        ShuffleSource value(id++, shuffle, shuffle->canonicalized());
+        if (sizes.empty()) for (auto size : bytes)
+            sizes.push_back({aq::spark_long(size / 2), aq::spark_long(size - size / 2)});
+        value.runtime->sizes_by_reducer = std::move(sizes);
+        if (published) {
+            auto stats = defined ? aq::NativeMaterializationMapStats::create(shuffle->id(), std::move(bytes)) :
+                aq::NativeMaterializationMapStats::null();
+            value.finish(stats); aq::ShuffleQueryStageCompletion::success(*value.stage, stats);
+        }
+        return {value.stage, value.runtime};
+    };
+    const auto join = [&](PP left, PP right, c::JoinType::Ptr type, bool merge, bool skew = false) -> PP {
+        if (!merge) return make<e::joins::ShuffledHashJoinExec>(Expressions{lkey}, Expressions{rkey}, type,
+            c::BuildLeft, std::optional<c::Expression::Ptr>{condition}, left, right, skew, true);
+        return make<e::joins::SortMergeJoinExec>(Expressions{lkey}, Expressions{rkey}, type,
+            std::optional<c::Expression::Ptr>{condition},
+            make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(lkey)}, false, left, 17),
+            make<e::SortExec>(c::SortOrder::Ordering{make<c::SortOrder>(rkey)}, false, right, 19), skew, true);
+    };
+    auto requirements = make<e::exchange::EnsureRequirements>();
+    auto rule = make<aq::OptimizeSkewedJoin>(requirements);
+    check(rule->get_skew_threshold(50) == 100 && rule->get_skew_threshold(150) == 150,
+        "source skew threshold is max(byte threshold, Double factor times median)");
+    const auto read = [&](PP plan, bool merge, bool left) {
+        auto shuffled = cast<e::joins::ShuffledJoin>(plan);
+        auto child = left ? shuffled->left() : shuffled->right();
+        return cast<aq::AQEShuffleReadExec>(merge ? cast<e::SortExec>(child)->child() : child);
+    };
+    const auto no_wrappers = [&](PP plan) {
+        return !plan->exists([](const PP &node) { return bool(cast<aq::SkewJoinChildWrapper>(node)); });
+    };
+    for (bool merge : {true, false}) {
+        auto left = source(true, {10,200,10,200}), right = source(false, {10,10,200,200});
+        auto original = join(left.first, right.first, c::Inner::instance(), merge);
+        c::TreeNodeTag<std::string> tag{"skew-copy-contract"}; original->set_tag_value(tag, std::string("retained"));
+        auto optimized = rule->apply(original);
+        auto typed = cast<e::joins::ShuffledJoin>(optimized);
+        auto lr = read(optimized, merge, true), rr = read(optimized, merge, false);
+        check(typed && typed->is_skew_join() && typed->condition() == std::optional<c::Expression::Ptr>{condition} &&
+            typed->require_all_cluster_keys_for_distribution() && typed->left_keys() == Expressions{lkey} &&
+            typed->right_keys() == Expressions{rkey} && optimized->get_tag_value(tag) == std::optional<std::string>("retained"),
+            "SMJ/SHJ copies preserve keys, type, residual, require-all and plan tags while marking skew");
+        check(lr && rr && lr->child() == left.first && rr->child() == right.first &&
+            lr->partition_specs().size() == 9 && rr->partition_specs().size() == 9 && no_wrappers(optimized),
+            "source 4 reducers expand to 9 aligned tasks with all temporary wrappers removed");
+        check(left.second->requested_reducers == std::vector<int32_t>({1,3}) &&
+            right.second->requested_reducers == std::vector<int32_t>({2,3}), "only eligible skewed reducers query the actual per-map provider");
+        // Last reducer has 2x2 cross-product, with left-major/right-minor order.
+        for (int32_t i = 0; i < 4; ++i) {
+            auto l = dynamic_cast<const e::PartialReducerPartitionSpec *>(lr->partition_specs()[5+i].get());
+            auto r = dynamic_cast<const e::PartialReducerPartitionSpec *>(rr->partition_specs()[5+i].get());
+            check(l && r && l->reducer_index == 3 && r->reducer_index == 3 &&
+                l->start_map_index == i/2 && r->start_map_index == i%2 &&
+                l->end_map_index == i/2+1 && r->end_map_index == i%2+1 && l->data_size == 100 && r->data_size == 100,
+                "both skewed sides retain exact Cartesian split pairing and map-range data sizes");
+        }
+        check(e::exchange::ValidateRequirements::validate(*optimized), "result retains source child distribution and ordering contracts");
+        if (merge) check(cast<e::SortExec>(typed->left())->test_spill_frequency() == 17 &&
+            cast<e::SortExec>(typed->right())->test_spill_frequency() == 19, "SMJ retains original Sort metadata");
+        else check(cast<e::joins::ShuffledHashJoinExec>(optimized)->build_side() == c::BuildLeft, "SHJ retains its original build side");
+        auto before = left.second->block_reads + right.second->block_reads;
+        check(rule->apply(optimized) == optimized && left.second->block_reads + right.second->block_reads == before,
+            "already skew-marked joins are not split again");
+    }
+    for (auto type : std::vector<c::JoinType::Ptr>{c::Cross::instance(), c::LeftSemi::instance(), c::LeftAnti::instance(),
+            c::LeftOuter::instance(), c::RightOuter::instance(), c::FullOuter::instance(), c::LeftSingle::instance()}) {
+        for (bool merge : {true, false}) {
+            auto left = source(true, {10,200,10,200}), right = source(false, {10,10,200,200});
+            auto original = join(left.first, right.first, type, merge);
+            auto optimized = rule->apply(original);
+            const bool cross = bool(cast<c::Cross>(type)), right_only = bool(cast<c::RightOuter>(type));
+            const bool none = cast<c::FullOuter>(type) || cast<c::LeftSingle>(type);
+            if (none) check(optimized == original && left.second->block_reads == 0 && right.second->block_reads == 0,
+                "source unsupported split sides retain FullOuter/LeftSingle without map lookups");
+            else {
+                auto lr = read(optimized, merge, true), rr = read(optimized, merge, false);
+                check(lr && rr && lr->partition_specs().size() == size_t(cross ? 9 : 6) &&
+                    rr->partition_specs().size() == lr->partition_specs().size() &&
+                    lr->has_skewed_partition() == !right_only && rr->has_skewed_partition() == (cross || right_only),
+                    "join type controls which side splits and which original reducer is replicated");
+            }
+        }
+    }
+    auto left = source(true, {10,200,10,200}), right = source(false, {10,10,200,200});
+    auto original = join(left.first, right.first, c::Inner::instance(), true);
+    for (bool fixed : {false, true}) {
+        auto distribution = make<c::ClusteredDistribution>(Expressions{lkey}, false,
+            fixed ? std::optional<int32_t>(4) : std::nullopt);
+        e::exchange::EnsureRequirementsOptions options; options.num_shuffle_partitions = options.default_num_shuffle_partitions = 4;
+        auto preserving = make<e::exchange::EnsureRequirements>(true, distribution, options);
+        auto preserving_rule = make<aq::OptimizeSkewedJoin>(preserving);
+        conf->set_conf_string("spark.sql.adaptive.forceOptimizeSkewedJoin", "false");
+        check(preserving_rule->apply(original) == original, "extra required Shuffle rejects the entire skew candidate by default");
+        conf->set_conf_string("spark.sql.adaptive.forceOptimizeSkewedJoin", "true");
+        auto forced = preserving_rule->apply(original);
+        auto exchange = cast<e::exchange::ShuffleExchangeExec>(forced);
+        check(exchange && exchange->shuffle_origin() == (fixed ? O::REPARTITION_BY_NUM : O::REPARTITION_BY_COL) &&
+            cast<e::joins::SortMergeJoinExec>(exchange->child())->is_skew_join() && no_wrappers(forced) &&
+            read(exchange->child(), true, true)->partition_specs().size() == 9 &&
+            e::exchange::ValidateRequirements::validate(*forced, *distribution),
+            "force uses the same EnsureRequirements, restores the root contract and protects split inputs");
+        size_t shuffles = 0; forced->foreach([&](const PP &node) { if (cast<e::exchange::ShuffleExchangeLike>(node)) ++shuffles; });
+        check(shuffles == 1, "temporary leaf barriers prevent extra Shuffle insertion inside split input subplans");
+    }
+    conf->set_conf_string("spark.sql.adaptive.forceOptimizeSkewedJoin", "false");
+    for (auto origin : {O::REPARTITION_BY_NUM, O::REPARTITION_BY_COL, O::REBALANCE_PARTITIONS_BY_COL, O::REBALANCE_PARTITIONS_BY_NONE}) {
+        auto ineligible = source(true, {10,200,10,200}, {}, origin);
+        auto plan = join(ineligible.first, right.first, c::Inner::instance(), false);
+        check(rule->apply(plan) == plan && ineligible.second->block_reads == 0, "only actual ENSURE_REQUIREMENTS origin is eligible");
+    }
+    auto pending = source(true, {10,200,10,200}, {}, O::ENSURE_REQUIREMENTS, false);
+    auto undefined = source(true, {10,200,10,200}, {}, O::ENSURE_REQUIREMENTS, true, false);
+    for (auto input : {pending, undefined}) {
+        auto plan = join(input.first, right.first, c::Inner::instance(), false);
+        check(rule->apply(plan) == plan && input.second->block_reads == 0, "pending Stage and materialized None mapStats are ineligible");
+    }
+    conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled", "false");
+    auto disabled_reads = left.second->block_reads + right.second->block_reads;
+    check(rule->apply(original) == original && left.second->block_reads + right.second->block_reads == disabled_reads,
+        "independent skew optimization switch preserves the original plan without mapper lookups");
+    conf->set_conf_string("spark.sql.adaptive.skewJoin.enabled", "true");
+    auto shorter = source(false, {10,200,10});
+    rejects([&] { rule->apply(join(left.first, shorter.first, c::Inner::instance(), false)); });
+    auto missing = source(true, {10,200,10,200}); missing.second->sizes_by_reducer.reset();
+    rejects([&] { rule->apply(join(missing.first, right.first, c::Inner::instance(), false)); });
+    auto negative = source(true, {10,200,10,200}, {{5,5},{100,-1},{5,5},{-1,100}});
+    auto small_right = source(false, {10,10,10,10});
+    auto unavailable = join(negative.first, small_right.first, c::Inner::instance(), false);
+    check(rule->apply(unavailable) == unavailable, "missing selected mapper size retains conservative original reducers");
+    auto one_map = source(true, {10,200,10,200}, {{10},{200},{10},{200}});
+    auto indivisible = join(one_map.first, small_right.first, c::Inner::instance(), false);
+    check(rule->apply(indivisible) == indivisible, "one large map remains indivisible");
+    auto project = make<e::ProjectExec>(e::ProjectExec::NamedList{lkey}, left.first);
+    auto indirect = join(project, right.first, c::Inner::instance(), false);
+    auto indirect_reads = left.second->block_reads + right.second->block_reads;
+    check(rule->apply(indirect) == indirect && left.second->block_reads + right.second->block_reads == indirect_reads,
+        "source ShuffleStage extractor does not look through an intervening Project");
+    conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "0");
+    conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes", "200");
+    auto equal = join(left.first, right.first, c::Inner::instance(), false);
+    auto reads_before = left.second->block_reads + right.second->block_reads;
+    check(rule->apply(equal) == equal && left.second->block_reads + right.second->block_reads == reads_before,
+        "partition exactly equal to the skew threshold is not split");
+    conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes", "0");
+    conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "5");
+    auto clamped_left = source(true, {0,0,4}), clamped_right = source(false, {0,0,0});
+    auto clamped = join(clamped_left.first, clamped_right.first, c::Inner::instance(), false);
+    check(rule->apply(clamped) == clamped && clamped_left.second->block_reads == 0, "source median clamps zero to one before threshold calculation");
+    auto overflow = source(true, {uint64_t(INT64_MAX),uint64_t(INT64_MAX)}, {{INT64_MAX},{INT64_MAX}});
+    auto no_skew = source(false, {0,0});
+    auto overflow_plan = join(overflow.first, no_skew.first, c::Inner::instance(), false);
+    check(rule->apply(overflow_plan) == overflow_plan && overflow.second->block_reads == 2,
+        "even median preserves JVM wrapping addition before clamping to one; single maps remain unsplit");
+    conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "2");
+    auto average = source(true, {100,200,600}, {{100,0,0,0,0,0},{200,0,0,0,0,0},{80,70,80,70,150,150}});
+    auto uniform = source(false, {10,10,10});
+    auto average_plan = rule->apply(join(average.first, uniform.first, c::Inner::instance(), false));
+    check(read(average_plan, false, true)->partition_specs().size() == 6 &&
+        dynamic_cast<const e::PartialReducerPartitionSpec &>(*read(average_plan, false, true)->partition_specs()[2]).end_map_index == 2,
+        "target uses non-skew average 150 instead of advisory 100, preserving source map ranges");
+    conf->set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "1e308");
+    check(rule->get_skew_threshold(INT64_MAX) == INT64_MAX, "Double-to-Long saturation preserves JVM skew threshold semantics");
+    auto protected_plan = rule->optimize_skew_join(original); // Current huge factor deliberately cannot split.
+    check(protected_plan == original, "no skew candidate preserves original plan identity");
+    auto wrapper = make<aq::SkewJoinChildWrapper>(original);
+    check(wrapper->children().empty() && wrapper->plan() == original && wrapper->output() == original->output() &&
+        c::SortOrder::ordering_satisfies(wrapper->output_ordering(), original->output_ordering()) &&
+        c::SortOrder::ordering_satisfies(original->output_ordering(), wrapper->output_ordering()),
+        "temporary source wrapper is a leaf with delegated plan metadata");
+    rejects([&] { wrapper->execute(); });
+    check(cast<aq::SkewJoinChildWrapper>(wrapper->clone())->plan() == original,
+        "wrapper clone preserves its non-child protected plan");
+    check(linput->rows == 0 && rinput->rows == 0 && linput->columns == 0 && rinput->columns == 0 &&
+        left.second->jobs == 0 && right.second->jobs == 0, "skew planning does not execute rows, submit jobs or choose outputs");
+}
+void skew_join_wrapper_lifetime() {
+    lemo::test::initialize_planner_conf();
+    e::PlanningHeapHost host;
+    e::PlanningRoot<const aq::SkewJoinChildWrapper> root;
+    e::PlanningRoot<const aq::OptimizeSkewedJoin> rule_root;
+    const auto destroyed = input_destructions.load();
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto key = attribute(); auto input = make<Input>(Attributes{key});
+        auto wrapper = make<aq::SkewJoinChildWrapper>(input);
+        auto distribution = make<c::ClusteredDistribution>(Expressions{key}, true, 4);
+        auto requirements = make<e::exchange::EnsureRequirements>(true, distribution);
+        root = access.export_root(wrapper);
+        rule_root = access.export_root(make<aq::OptimizeSkewedJoin>(requirements));
+    });
+    host.collect();
+    check(input_destructions.load() == destroyed, "wrapper's non-child Member protects its actual plan across frame and GC");
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto wrapper = access.borrow(root);
+        check(wrapper->children().empty() && wrapper->output().size() == 1 &&
+            cast<aq::SkewJoinChildWrapper>(wrapper->clone())->plan() == wrapper->plan(),
+            "retained planning-only leaf remains usable without exposing its protected subtree");
+        check(access.borrow(rule_root)->get_skew_threshold(1) >= 0,
+            "rule retains its actual EnsureRequirements and required distribution graph");
+    });
+    root.reset(); rule_root.reset(); host.collect();
+    check(input_destructions.load() > destroyed, "last wrapper and rule roots release the original protected plan");
+    host.close();
+}
 void optimize_skew_in_rebalance_partitions() {
     lemo::test::initialize_planner_conf();
     auto access = e::CurrentAccess::get();
@@ -1615,8 +2652,8 @@ void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::vali
 int main() {
     try {
         lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::aqe_shuffle_coalescing();stage_fixture::optimize_shuffle_with_local_read();stage_fixture::optimize_skew_in_rebalance_partitions();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
+        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::adaptive_assembly_dependencies();stage_fixture::adaptive_replanning_core();stage_fixture::adaptive_materialization_events();stage_fixture::adaptive_final_plan_action();stage_fixture::aqe_shuffle_coalescing();stage_fixture::optimize_shuffle_with_local_read();stage_fixture::optimize_skew_in_rebalance_partitions();stage_fixture::optimize_skewed_join();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
         host.collect();host.close();
-        stage_fixture::query_stage_id_scope();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
+        stage_fixture::query_stage_id_scope();stage_fixture::skew_join_wrapper_lifetime();stage_fixture::adaptive_assembly_lifetime();stage_fixture::adaptive_replanning_lifetime();stage_fixture::materialization_failure_group_lifetime();stage_fixture::adaptive_event_queue_lifetime();stage_fixture::adaptive_final_action_lifetime();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

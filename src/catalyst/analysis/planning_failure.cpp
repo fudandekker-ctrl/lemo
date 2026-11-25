@@ -133,16 +133,21 @@ void NativeQualification<NativePlanningError>::validate(const NativePlanningErro
 }
 PlanningFailure::Prepared PlanningFailure::prepare(execution::PlanningOwnerAccess &access,
         std::optional<PlanningFailureValue> value, std::string message, ActualPtr plan, Ptr cause,
-        std::optional<QualifiedNative<NativePlanningError>> native, std::optional<PlanningFailureAdapter> adapter) {
+        std::optional<QualifiedNative<NativePlanningError>> native, std::optional<PlanningFailureAdapter> adapter, std::vector<Ptr> suppressed) {
     if (bool(value) == bool(native) || (value && value->kind() == PlanningFailureKind::Native))
         throw std::invalid_argument("planning failure must have one structured or reviewed native payload");
-    if (native && (plan || cause || adapter))
+    if (native && (plan || cause || adapter || !suppressed.empty()))
         throw std::invalid_argument("native planning failure leaf cannot contain graph fields or typed adapters");
     if (value && (!adapter || !adapter->rethrow || adapter->kind != value->kind()))
         throw std::invalid_argument("structured planning failure requires its exact typed adapter");
     auto plan_member = access.member(plan);
     auto cause_member = access.member(cause);
-    return {{allocate_identity(), std::move(value), std::move(message), plan_member, cause_member, std::move(native), std::move(adapter)}};
+    std::vector<cppgc::Member<const PlanningFailure>> stored_suppressed;
+    for (auto error : suppressed) {
+        if (!error) throw std::invalid_argument("suppressed planning failure must be actual failure record");
+        stored_suppressed.push_back(access.member(error));
+    }
+    return {{allocate_identity(), std::move(value), std::move(message), plan_member, cause_member, std::move(native), std::move(adapter),std::move(stored_suppressed)}};
 }
 PlanningFailureKind PlanningFailure::kind() const {
     return fields_.get<1>() ? fields_.get<1>()->kind() : PlanningFailureKind::Native;
@@ -158,6 +163,19 @@ PlanningFailure::Ptr PlanningFailure::cause() const {
 void PlanningFailure::Trace(cppgc::Visitor *visitor) const {
     fields_.Trace(visitor);
     PlanningHeapObject::Trace(visitor);
+}
+std::vector<PlanningFailure::Ptr> PlanningFailure::suppressed() const {
+    auto access=execution::CurrentAccess::get(); std::vector<Ptr> result;
+    for (auto error : fields_.get<7>()) result.push_back(access.local(error));
+    return result;
+}
+std::vector<PlanningFailureHandle> PlanningFailureHandle::suppressed() const {
+    if (!envelope_) return {};
+    std::vector<PlanningFailureHandle> result;
+    owner().invoke([&](execution::PlanningOwnerAccess &access) {
+        for (auto error : local(access)->suppressed()) result.push_back(PlanningFailure::export_handle(access,error));
+    });
+    return result;
 }
 PlanningFailure::Ptr PlanningFailure::capture_current(execution::PlanningOwnerAccess &access) {
     return capture(access, std::current_exception());
@@ -198,10 +216,10 @@ bool PlanningFailure::matches_native_exception(const std::exception_ptr &error) 
 PlanningFailure::Ptr PlanningFailure::import_handle(execution::PlanningOwnerAccess &access,
         const PlanningFailureHandle &handle) { return handle.local(access); }
 PlanningFailure::Ptr PlanningFailure::from_fields(execution::PlanningOwnerAccess &access,
-        PlanningFailureValue value, ActualPtr actual, Ptr cause, PlanningFailureAdapter adapter) {
+        PlanningFailureValue value, ActualPtr actual, Ptr cause, PlanningFailureAdapter adapter, std::vector<Ptr> suppressed) {
     auto message = value.get_simple_message();
     return NodeFactory<PlanningFailure>::make(access, std::optional<PlanningFailureValue>(std::move(value)), std::move(message),
-        actual, cause, std::optional<QualifiedNative<NativePlanningError>>(), std::optional<PlanningFailureAdapter>(adapter));
+        actual, cause, std::optional<QualifiedNative<NativePlanningError>>(), std::optional<PlanningFailureAdapter>(adapter),std::move(suppressed));
 }
 [[noreturn]] void PlanningFailure::rethrow(execution::PlanningOwnerAccess &access, Ptr failure) {
     if (!failure) throw std::invalid_argument("cannot rethrow empty planning failure");
@@ -218,7 +236,7 @@ PlanningFailure::Ptr PlanningFailure::with_plan(execution::PlanningOwnerAccess &
     PlanningFailureValue value(PlanningFailureKind::ExtendedAnalysis, source.condition(), source.sql_state(),
         source.parameters(), source.origin(), source.get_simple_message());
     return NodeFactory<PlanningFailure>::make(access, std::optional<PlanningFailureValue>(std::move(value)), failure->simple_message(),
-        plan, failure->cause(), std::optional<QualifiedNative<NativePlanningError>>(), std::optional<PlanningFailureAdapter>(adapter));
+        plan, failure->cause(), std::optional<QualifiedNative<NativePlanningError>>(), std::optional<PlanningFailureAdapter>(adapter),failure->suppressed());
 }
 PlanningFailureHandle PlanningFailure::export_handle(execution::PlanningOwnerAccess &access, Ptr failure) {
     if (!failure) return {};

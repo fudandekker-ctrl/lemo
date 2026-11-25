@@ -262,6 +262,242 @@ void unused_direct_bind(){
     auto optimized=rule(f)->apply(original);check(value(optimized)==value(original)&&forbidden_bind_calls==0,"optional simplification must reject unused override before invoking its bind callback");
     check(execute_branch(f,original,leaf,Rows{{1},{2}})==execute_branch(f,optimized,leaf,Rows{{1},{2}}),"legal original native Task remains executable with failing unused conversion");
 }
+// Source assertion map: Spark UnwrapCastInBinaryComparisonSuite's range,
+// rounding, IN and SPARK-42597/46069/46502 cases. Expected execution comes
+// from the original fixed DuckDB expression, not from the replacement tree.
+void unwrap_complete_rule(Fixture &f) {
+    using Rule = c::UnwrapCastInBinaryComparison;
+    auto access = c::CurrentAccess::get();
+    auto binder = Rule::ComparisonBinder::make(access, c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &, const NativeCapture &capture, e::PlanningBorrow<const c::BinaryComparison> request)
+            -> e::PlanningBorrow<const c::BinaryComparison> { return compiler_for(capture).bind_comparison(request); });
+    auto in_binder = Rule::InBinder::make(access, c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &, const NativeCapture &capture, e::PlanningBorrow<const c::In> request)
+            -> e::PlanningBorrow<const c::In> { return compiler_for(capture).bind_in(request); });
+    auto set_binder = Rule::InSetBinder::make(access, c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &, const NativeCapture &capture, e::PlanningBorrow<const c::InSet> request)
+            -> e::PlanningBorrow<const c::InSet> { return compiler_for(capture).bind_in_set(request); });
+    auto numeric = Rule::NumericLiteral::make(access, c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &, const NativeCapture &capture, e::PlanningBorrow<const c::Cast> conversion,
+                e::PlanningBorrow<const c::Literal> literal) -> Rule::NumericEvaluation {
+            return compiler_for(capture).unwrap_numeric_literal(conversion, literal);
+        });
+    auto qualification = Rule::NumericQualification::make(access, c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &, const NativeCapture &capture, e::PlanningBorrow<const c::Cast> conversion) -> bool {
+            return compiler_for(capture).can_unwrap_numeric_cast(conversion);
+        });
+    auto temporal = Rule::TemporalLiteral::make(access, c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &, const NativeCapture &capture, e::PlanningBorrow<const c::Cast> conversion,
+                e::PlanningBorrow<const c::Literal> literal) -> Rule::TemporalEvaluation {
+            return compiler_for(capture).unwrap_temporal_literal(conversion, literal);
+        });
+    auto complete = planning_node<Rule>(binder, in_binder, set_binder, Rule::FloatingLiteral{}, Rule::FloatingQualification{},
+        Rule::RoundedFloating{}, Rule::FloatingEndpoint{}, Rule::BooleanQualification{}, Rule::BooleanFloatingOrder{},
+        Rule::DecimalLiteral{}, Rule::DecimalQualification{}, Rule::RoundedDecimal{}, numeric, qualification, temporal);
+    const auto compare = [&](int op, Expr left, Expr right) -> e::PlanningBorrow<const c::BinaryComparison> {
+        switch (op) {
+        case 0: return f.compiler.bind_comparison(planning_node<c::EqualTo>(left, right));
+        case 1: return f.compiler.bind_comparison(planning_node<c::EqualNullSafe>(left, right));
+        case 2: return f.compiler.bind_comparison(planning_node<c::GreaterThan>(left, right));
+        case 3: return f.compiler.bind_comparison(planning_node<c::GreaterThanOrEqual>(left, right));
+        case 4: return f.compiler.bind_comparison(planning_node<c::LessThan>(left, right));
+        default: return f.compiler.bind_comparison(planning_node<c::LessThanOrEqual>(left, right));
+        }
+    };
+    const auto equivalent = [&](Expr before, Expr after, const Attrs &columns, const std::vector<d::Value> &rows) {
+        lemo::CatalystExpressionCompiler compiler(f.connection, c::AttributeSeq(columns));
+        d::DataChunk input;
+        input.Initialize(d::Allocator::DefaultAllocator(), {columns[0]->data_type()});
+        for (size_t row = 0; row < rows.size(); ++row) input.SetValue(0, row, rows[row]);
+        input.SetCardinality(rows.size());
+        const auto execute = [&](const Expr &expression) {
+            auto native = compiler.compile(expression);
+            auto output = d::make_uniq<d::DataChunk>();
+            output->Initialize(d::Allocator::DefaultAllocator(), {d::LogicalType::BOOLEAN});
+            f.connection.context->RunFunctionInTransaction([&] {
+                d::ExpressionExecutor executor(*f.connection.context, *native); executor.Execute(input, *output);
+            });
+            return output;
+        };
+        const auto original = execute(before), replacement = execute(after);
+        for (size_t row = 0; row < rows.size(); ++row)
+            check(d::Value::NotDistinctFrom(original->GetValue(0, row), replacement->GetValue(0, row)), "complete rule preserves native values and NULLs");
+    };
+    std::vector<std::pair<d::LogicalType, d::LogicalType>> pairs;
+    const std::vector<d::LogicalType> integers{d::LogicalType::TINYINT, d::LogicalType::SMALLINT, d::LogicalType::INTEGER, d::LogicalType::BIGINT};
+    for (size_t i = 0; i < integers.size(); ++i) {
+        pairs.emplace_back(integers[i], d::LogicalType::DECIMAL(i == 0 ? 5 : i == 1 ? 7 : i == 2 ? 12 : 22, 2));
+        pairs.emplace_back(d::LogicalType::DECIMAL(i == 0 ? 2 : i == 1 ? 4 : i == 2 ? 9 : 18, 0), integers[i]);
+        for (size_t j = i; j < integers.size(); ++j) pairs.emplace_back(integers[i], integers[j]);
+        pairs.emplace_back(d::LogicalType::BOOLEAN, integers[i]);
+    }
+    for (auto target : {d::LogicalType::FLOAT, d::LogicalType::DOUBLE, d::LogicalType::DECIMAL(4, 2), d::LogicalType::DECIMAL(2, 2)})
+        pairs.emplace_back(d::LogicalType::BOOLEAN, target);
+    pairs.emplace_back(d::LogicalType::FLOAT, d::LogicalType::FLOAT);
+    pairs.emplace_back(d::LogicalType::FLOAT, d::LogicalType::DOUBLE);
+    pairs.emplace_back(d::LogicalType::DOUBLE, d::LogicalType::DOUBLE);
+    pairs.emplace_back(d::LogicalType::DECIMAL(4, 1), d::LogicalType::DECIMAL(8, 3));
+    pairs.emplace_back(d::LogicalType::DECIMAL(4, 1), d::LogicalType::DECIMAL(4, 1));
+    for (size_t i = 0; i < 3; ++i) {
+        if (i < 2) pairs.emplace_back(integers[i], d::LogicalType::FLOAT);
+        pairs.emplace_back(integers[i], d::LogicalType::DOUBLE);
+    }
+    for (const auto &pair : pairs) {
+        const auto column = attr("complete", true, pair.first);
+        const auto local = planning_node<c::LocalRelation>(Attrs{column});
+        const auto conversion = cast(f, column, pair.second);
+        check(f.compiler.can_unwrap_numeric_cast(conversion), "source numeric pair has native qualification");
+        std::vector<d::Value> rows{d::Value(pair.first)};
+        for (int v : {-2, -1, 0, 1, 2}) rows.push_back(d::Value::INTEGER(v).DefaultCastAs(pair.first));
+        std::vector<d::Value> constants;
+        for (const char *text : {"-200", "-128", "-1.6", "-1.5", "-1.4", "-0.5", "0", "0.005", "0.01", "0.5", "1", "1.4", "1.5", "1.6", "127", "128", "200"}) {
+            const auto constant = d::Value(text).DefaultTryCastAs(pair.second);
+            if (constant) constants.push_back(*constant);
+        }
+        // Source boundaries are evaluated natively, including BIGINT and NaN.
+        for (const char *text : {"-9223372036854775808", "9223372036854775807", "-32768", "32767", "-2147483648", "2147483647", "NaN", "-Infinity", "Infinity"}) {
+            const auto row = d::Value(text).DefaultTryCastAs(pair.first);
+            if (row) rows.push_back(*row);
+            const auto constant = d::Value(text).DefaultTryCastAs(pair.second);
+            if (constant) constants.push_back(*constant);
+        }
+        for (const auto &constant : constants) for (int op = 0; op < 6; ++op) for (bool reversed : {false, true}) {
+            const auto bound = literal(constant);
+            const auto before = compare(op, reversed ? bound : Expr(conversion), reversed ? Expr(conversion) : bound);
+            const auto original = project(before, local);
+            const auto rewritten = complete->apply(original);
+            check(original->same_output(*rewritten) && value(rewritten)->resolved(), "complete comparison preserves output and native binding");
+            if (f.compiler.unwrap_numeric_literal(conversion, planning_cast<const c::Literal>(bound)))
+                check(!value(rewritten)->fast_equals(*before), "qualified numeric evaluation follows source rewrite");
+            check(complete->apply(rewritten) == rewritten, "complete numeric comparison reaches fixed point");
+            equivalent(before, value(rewritten), Attrs{column}, rows);
+        }
+        for (bool hashed : {false, true}) for (bool legacy : {false, true}) {
+            std::vector<d::Value> values{d::Value(pair.second)};
+            values.insert(values.end(), constants.begin(), constants.end());
+            Expr before;
+            if (hashed) before = f.compiler.bind_in_set(planning_node<c::InSet>(conversion, c::LiteralValueSet(values), legacy));
+            else {
+                c::Expression::Children list;
+                for (const auto &v : values) list.push_back(literal(v));
+                before = f.compiler.bind_in(planning_node<c::In>(conversion, list, legacy));
+            }
+            const auto original = project(before, local);
+            const auto rewritten = complete->apply(original);
+            check(!value(rewritten)->fast_equals(*before), "complete numeric membership removes qualified Cast");
+            equivalent(before, value(rewritten), Attrs{column}, rows);
+        }
+    }
+    for (const auto &pair : std::vector<std::pair<d::LogicalType, d::LogicalType>>{
+            {d::LogicalType::INTEGER, d::LogicalType::FLOAT}, {d::LogicalType::BIGINT, d::LogicalType::FLOAT},
+            {d::LogicalType::BIGINT, d::LogicalType::DOUBLE}, {d::LogicalType::BIGINT, d::LogicalType::DECIMAL(19, 0)},
+            {d::LogicalType::DECIMAL(3, 0), d::LogicalType::TINYINT}}) {
+        const auto column = attr("rejected", true, pair.first);
+        const auto conversion = cast(f, column, pair.second);
+        check(!f.compiler.can_unwrap_numeric_cast(conversion), "Spark rejected numeric domain remains rejected");
+    }
+    {
+        const auto column = attr("n", true, d::LogicalType::TINYINT);
+        const auto conversion = cast(f, column, d::LogicalType::DECIMAL(5, 2));
+        const auto local = planning_node<c::LocalRelation>(Attrs{column});
+        const auto fractional = literal(d::Value("1.6").DefaultCastAs(conversion->data_type()));
+        const auto original = project(compare(0, conversion, fractional), local);
+        check(bool(planning_cast<const c::And>(value(complete->apply(original)))), "fractional integral Decimal equality uses source falseIfNotNull");
+        for (int op = 2; op < 6; ++op) for (bool reversed : {false, true}) {
+            const auto before = compare(op, reversed ? fractional : Expr(conversion), reversed ? Expr(conversion) : fractional);
+            const auto after = value(complete->apply(project(before, local)));
+            // DuckDB rounds 1.6 to 2: Spark cmp<0 => >/>= use >=2,
+            // </<= use <2, restoring the original operand direction.
+            const bool source_greater = reversed ? op >= 4 : op < 4;
+            const bool expected_ge = source_greater && !reversed;
+            const bool expected_le = source_greater && reversed;
+            const bool expected_lt = !source_greater && !reversed;
+            check(expected_ge ? bool(planning_cast<const c::GreaterThanOrEqual>(after)) :
+                expected_le ? bool(planning_cast<const c::LessThanOrEqual>(after)) :
+                expected_lt ? bool(planning_cast<const c::LessThan>(after)) : bool(planning_cast<const c::GreaterThan>(after)),
+                "rounding preserves exact Spark comparison shape in both directions");
+            const auto binary = planning_cast<const c::BinaryComparison>(after);
+            check((reversed ? binary->right() : binary->left()) == column &&
+                d::Value::NotDistinctFrom(planning_cast<const c::Literal>(reversed ? binary->left() : binary->right())->value(), d::Value::TINYINT(2)),
+                "rounded comparison moves native constant without changing source identity");
+        }
+        const auto null_comparison = project(compare(0, conversion, literal(d::Value(conversion->data_type()))), local);
+        check(complete->apply(null_comparison) == null_comparison, "complete numeric comparison retains NULL literal");
+        const auto nonliteral = f.compiler.bind_in(planning_node<c::In>(conversion, c::Expression::Children{
+            cast(f, literal(d::Value::TINYINT(1)), conversion->data_type())}));
+        const auto nonliteral_plan = project(nonliteral, local);
+        check(complete->apply(nonliteral_plan) == nonliteral_plan, "complete IN retains nonliteral list expressions");
+        const auto empty = project(f.compiler.bind_in(planning_node<c::In>(conversion, c::Expression::Children{})), local);
+        check(complete->apply(empty) == empty, "complete IN preserves empty-list evaluation");
+        const auto no_qualification = planning_node<Rule>(binder, in_binder, set_binder, Rule::FloatingLiteral{}, Rule::FloatingQualification{},
+            Rule::RoundedFloating{}, Rule::FloatingEndpoint{}, Rule::BooleanQualification{}, Rule::BooleanFloatingOrder{},
+            Rule::DecimalLiteral{}, Rule::DecimalQualification{}, Rule::RoundedDecimal{}, numeric);
+        const auto fresh = project(compare(0, conversion, fractional), local);
+        check(no_qualification->apply(fresh) == fresh, "constant proof never substitutes for column qualification");
+        Fixture custom;
+        const auto custom_cast = cast(custom, column, d::LogicalType::DECIMAL(5, 2));
+        forbidden_bind_calls = 0;
+        d::CastFunctionSet::Get(*custom.connection.context).RegisterCastFunction(
+            d::LogicalType::DECIMAL(5, 2), d::LogicalType::TINYINT, throwing_direct_bind);
+        check(!custom.compiler.can_unwrap_numeric_cast(custom_cast) && forbidden_bind_calls == 0,
+            "complete numeric qualification rejects unused inverse overrides before invoking binder");
+    }
+    for (const auto &target : {d::LogicalType::FLOAT, d::LogicalType::DOUBLE, d::LogicalType::DECIMAL(4, 2)}) {
+        Fixture custom;
+        const auto column = attr("boolean_inverse", true, d::LogicalType::BOOLEAN);
+        const auto conversion = cast(custom, column, target);
+        const auto middle = planning_cast<const c::Literal>(literal(d::Value("0.5").DefaultCastAs(target)));
+        forbidden_bind_calls = 0;
+        d::CastFunctionSet::Get(*custom.connection.context).RegisterCastFunction(target, d::LogicalType::BOOLEAN, throwing_direct_bind);
+        check(!custom.compiler.can_unwrap_numeric_cast(conversion) && !custom.compiler.unwrap_numeric_literal(conversion, middle) && forbidden_bind_calls == 0,
+            "Boolean interior constant cannot invoke unused inverse custom binder");
+    }
+    // SPARK-42597: timestamp->date intervals and nullable NULL-safe equality.
+    for (bool nullable : {false, true}) {
+        const auto column = attr("ts", nullable, d::LogicalType::TIMESTAMP);
+        const auto local = planning_node<c::LocalRelation>(Attrs{column});
+        const auto conversion = cast(f, column, d::LogicalType::DATE);
+        const auto date = literal(d::Value("2023-01-01").DefaultCastAs(d::LogicalType::DATE));
+        std::vector<d::Value> rows;
+        if (nullable) rows.emplace_back(d::LogicalType::TIMESTAMP);
+        for (const char *text : {"2022-12-31 23:59:59.999999", "2023-01-01 00:00:00", "2023-01-01 12:34:56", "2023-01-02 00:00:00", "-infinity", "infinity"})
+            rows.push_back(d::Value(text).DefaultCastAs(d::LogicalType::TIMESTAMP));
+        for (int op = 0; op < 6; ++op) for (bool reversed : {false, true}) {
+            const auto before = compare(op, reversed ? date : Expr(conversion), reversed ? Expr(conversion) : date);
+            const auto rewritten = value(complete->apply(project(before, local)));
+            check(op == 1 && nullable ? rewritten == before : !rewritten->fast_equals(*before), "timestamp date branch preserves source nullable qualification");
+            equivalent(before, rewritten, Attrs{column}, rows);
+        }
+    }
+    // Native DATE overflow is observable; Spark's SPARK-46069 forms are
+    // translated but not qualified for an unconstrained native DATE column.
+    const auto date_column = attr("date", true, d::LogicalType::DATE);
+    const auto date_cast = cast(f, date_column, d::LogicalType::TIMESTAMP);
+    const auto date_local = planning_node<c::LocalRelation>(Attrs{date_column});
+    for (const char *text : {"2023-01-01 00:00:00", "2023-01-01 00:00:30"}) for (int op = 0; op < 6; ++op) {
+        const auto before = compare(op, date_cast, literal(d::Value(text).DefaultCastAs(d::LogicalType::TIMESTAMP)));
+        check(value(complete->apply(project(before, date_local))) == before, "native DATE overflow qualification retains original cast");
+    }
+    // SPARK-46502: builtin timestamp/timestamp_ntz edges use native round trips.
+    // Time-zone extension casts are separately rejected before inverse binding.
+    const auto ts_column = attr("ts", true, d::LogicalType::TIMESTAMP);
+    const auto ts_cast = cast(f, ts_column, d::LogicalType::TIMESTAMP_TZ);
+    const auto ts_literal = planning_cast<const c::Literal>(literal(d::Value("2023-01-01 00:00:00+00").DefaultCastAs(d::LogicalType::TIMESTAMP_TZ)));
+    const auto proof = f.compiler.unwrap_temporal_literal(ts_cast, ts_literal);
+    bool timestamp_builtin = false;
+    f.connection.context->RunFunctionInTransaction([&] {
+        const auto &casts = d::CastFunctionSet::Get(*f.connection.context);
+        timestamp_builtin = !casts.CanOverrideDefaultCast(d::LogicalType::TIMESTAMP, d::LogicalType::TIMESTAMP_TZ) &&
+            !casts.CanOverrideDefaultCast(d::LogicalType::TIMESTAMP_TZ, d::LogicalType::TIMESTAMP);
+    });
+    check(bool(proof) == timestamp_builtin, "timestamp proof cannot silently skip a builtin source edge");
+    for (int op = 0; op < 6; ++op) {
+        const auto before = compare(op, ts_cast, ts_literal);
+        const auto after = value(complete->apply(project(before, planning_node<c::LocalRelation>(Attrs{ts_column}))));
+        check(timestamp_builtin ? !after->fast_equals(*before) : after == before, "timestamp native qualification is explicit");
+        equivalent(before, after, Attrs{ts_column}, {d::Value(d::LogicalType::TIMESTAMP), d::Value("2023-01-01 00:00:00").DefaultCastAs(d::LogicalType::TIMESTAMP)});
+    }
+}
 void unwrap_integral_comparisons(Fixture &f) {
     using Rule = c::UnwrapCastInBinaryComparison;
     auto access = c::CurrentAccess::get();
@@ -1003,4 +1239,4 @@ void unwrap_integral_comparisons(Fixture &f) {
     rejects([&]{planning_node<Rule>(invalid)->apply(eligible);},"incompatible native binding");
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;unwrap_integral_comparisons(f);shapes(f);native_chains(f);custom_casts();unused_direct_bind();native_containers(f);native_failure_boundaries(f);});std::cout<<"SimplifyCasts source branches and native cast semantics passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;unwrap_complete_rule(f);unwrap_integral_comparisons(f);shapes(f);native_chains(f);custom_casts();unused_direct_bind();native_containers(f);native_failure_boundaries(f);});std::cout<<"SimplifyCasts source branches and native cast semantics passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

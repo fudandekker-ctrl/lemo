@@ -83,11 +83,36 @@ PlanningBorrow<const c::LogicalPlan> SparkPlan::logical_link() const {
     if (auto inherited = get_tag_value(LOGICAL_PLAN_INHERITED_TAG)) return *inherited;
     return {};
 }
+thread_local SparkPlan::AdaptiveLogicalLinkScope *SparkPlan::adaptive_logical_link_scope_ = nullptr;
+SparkPlan::AdaptiveLogicalLinkScope::AdaptiveLogicalLinkScope(PlanningBorrow<const c::LogicalPlan> root) {
+    auto access = c::CurrentAccess::get(); frame_ = access.frame_stamp();
+    if (!root) throw std::invalid_argument("AQE logical-link scope requires optimized logical plan");
+    (void)access.member(root);
+    std::vector<c::LogicalPlan::Ptr> pending{root};
+    std::unordered_set<const c::LogicalPlan *> visited;
+    while (!pending.empty()) {
+        auto node = pending.back(); pending.pop_back();
+        if (!visited.insert(&*node).second) continue;
+        if (access.cast<const c::LogicalQueryStage>(node)) stages_.push_back(node);
+        pending.insert(pending.end(),node->children().begin(),node->children().end());
+        auto subqueries = node->subqueries(); pending.insert(pending.end(),subqueries.begin(),subqueries.end());
+        if (auto empty = access.cast<const c::EmptyRelation>(node)) pending.push_back(empty->logical());
+    }
+    previous_ = adaptive_logical_link_scope_; adaptive_logical_link_scope_ = this;
+}
+SparkPlan::AdaptiveLogicalLinkScope::~AdaptiveLogicalLinkScope() noexcept {
+    if (adaptive_logical_link_scope_ != this) std::terminate();
+    adaptive_logical_link_scope_ = previous_;
+}
+bool SparkPlan::AdaptiveLogicalLinkScope::admits(PlanningBorrow<const c::LogicalPlan> stage) const {
+    auto access = c::CurrentAccess::get(); access.check_frame(frame_);
+    return std::find(stages_.begin(),stages_.end(),stage) != stages_.end();
+}
 void SparkPlan::set_logical_link(PlanningBorrow<const c::LogicalPlan> plan) const {
     if (!plan) throw std::invalid_argument("null SparkPlan logical link");
-    // Keep adaptive PP back-link admission guarded until the complete managed
-    // replanning graph and its observer boundary are assembled and verified.
-    // Reject before publishing any own or inherited logical-plan tags.
+    // Outside the exact owner-local reOptimize scope, adaptive back-links
+    // remain guarded. Only actual LogicalQueryStage objects retained by that
+    // optimized graph are admitted; reject before mutating any logical tags.
     // EmptyRelation.logical is a retained non-child field. Follow it along
     // with the ordinary LP/subquery graph so it cannot hide a prohibited stage.
     auto access = c::CurrentAccess::get();
@@ -96,7 +121,8 @@ void SparkPlan::set_logical_link(PlanningBorrow<const c::LogicalPlan> plan) cons
     while (!pending.empty()) {
         auto node = std::move(pending.back()); pending.pop_back();
         if (!visited.insert(&*node).second) continue;
-        if (access.cast<const c::LogicalQueryStage>(node))
+        if (access.cast<const c::LogicalQueryStage>(node) &&
+                (!adaptive_logical_link_scope_ || !adaptive_logical_link_scope_->admits(node)))
             throw std::logic_error("LogicalQueryStage physical back-links require the AQE query ownership adapter");
         pending.insert(pending.end(), node->children().begin(), node->children().end());
         const auto &subqueries = node->subqueries();

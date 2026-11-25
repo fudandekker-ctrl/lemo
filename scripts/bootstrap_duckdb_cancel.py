@@ -27,7 +27,8 @@ BASE_PATCHES = {
                '0008-decimal-round-bind-state.patch',
                '0009-decimal-round-null-precision.patch',
                '0010-string-predicate-collation-serde.patch',
-               '0011-bit-length-blob.patch'),
+               '0011-bit-length-blob.patch',
+               '0012-native-decimal-sum-primitives.patch'),
     'httpfs': ('0001-request-cancellation.patch',),
 }
 
@@ -49,6 +50,7 @@ def apply_base_patches(root, source, component):
 def outputs(library):
     return ['duckdb.h', library, 'source/src/include',
             'source/extension/core_functions/include/core_functions/scalar/generic_functions.hpp',
+            'source/extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp',
             'v2.0.0-source.tar.gz',
             'httpfs-source.tar.gz', 'cancel-build.json']
 
@@ -177,9 +179,11 @@ def prepare(root, destination, library, jobs):
     shutil.copytree(duckdb / 'src/include', headers)
     (headers / 'duckdb/third_party').mkdir(parents=True, exist_ok=True)
     shutil.copy2(duckdb / 'third_party/yyjson/include/yyjson.hpp', headers / 'duckdb/third_party/yyjson.hpp')
-    core_header = Path('extension/core_functions/include/core_functions/scalar/generic_functions.hpp')
-    (destination / 'source' / core_header).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(duckdb / core_header, destination / 'source' / core_header)
+    for core_header in (
+            Path('extension/core_functions/include/core_functions/scalar/generic_functions.hpp'),
+            Path('extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp')):
+        (destination / 'source' / core_header).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(duckdb / core_header, destination / 'source' / core_header)
     (destination / 'cancel-build.json').write_text(json.dumps({
         'toolchain': toolchain,
         'duckdb_version':'2.0.0','httpfs_commit':HTTPFS_COMMIT,'httpfs_static':True,

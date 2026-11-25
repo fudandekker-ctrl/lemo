@@ -22,10 +22,11 @@
 #include <optional>
 #include <string>
 
+namespace lemo::execution::adaptive { class InvalidAQEPlanException; class StageMaterializationException; }
 namespace lemo::catalyst {
 class AnalysisException;
 class PlanningFailure;
-enum class PlanningFailureKind { Analysis, ExtendedAnalysis, Internal, UnsupportedResolver, Native };
+enum class PlanningFailureKind { Analysis, ExtendedAnalysis, Internal, UnsupportedResolver, InvalidAQE, StageMaterialization, Native };
 
 // Detached Origin fields: no shared ownership of the original diagnostic data.
 struct PlanningFailureOriginValue {
@@ -70,6 +71,8 @@ private:
     friend class PlanningFailure;
     friend class AnalysisException;
     friend class CatalystInternalError;
+    friend class execution::adaptive::InvalidAQEPlanException;
+    friend class execution::adaptive::StageMaterializationException;
     static PlanningFailureValue capture_analysis(PlanningFailureKind, const AnalysisException &);
     PlanningFailureValue(PlanningFailureKind kind, std::string condition, std::string sql_state,
         std::map<std::string, std::string> parameters, PlanningFailureOriginValue origin, std::string message)

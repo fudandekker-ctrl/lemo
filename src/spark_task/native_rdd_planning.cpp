@@ -1,3 +1,4 @@
+#include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
@@ -43,20 +44,13 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             result.push_back(broadcast); return;
         }
         if (const auto join=execution::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(node)) {
-            const bool supported=((execution::CurrentAccess::get().cast<const c::Inner>(join->join_type()) ||
-                execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()) ||
-                c::LeftSemiOrAnti::unapply(join->join_type())) && join->build_side()==c::BuildRight) ||
-                (execution::CurrentAccess::get().cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft);
-            require(supported,"native BNLJ region requires ordinary Inner/LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
+            require(e::joins::NativeBroadcastJoinSides(join->build_side()).supports(join->join_type()),
+                "native BNLJ region requires Inner either build side, LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
             self(self,join->left());self(self,join->right());return;
         }
         if (const auto broadcast = execution::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(node)) {
-            const bool supported=((execution::CurrentAccess::get().cast<const c::Inner>(broadcast->join_type()) ||
-                execution::CurrentAccess::get().cast<const c::LeftOuter>(broadcast->join_type()) ||
-                c::LeftSemiOrAnti::unapply(broadcast->join_type())) && broadcast->build_side()==c::BuildRight) ||
-                (execution::CurrentAccess::get().cast<const c::RightOuter>(broadcast->join_type()) && broadcast->build_side()==c::BuildLeft);
-            require(supported && !broadcast->is_null_aware_anti_join(),
-                "native broadcast region requires ordinary Inner/LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
+            require(e::joins::NativeBroadcastJoinSides(broadcast->build_side()).supports(broadcast->join_type()) && !broadcast->is_null_aware_anti_join(),
+                "native broadcast region requires Inner either build side, LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
             self(self,broadcast->left());self(self,broadcast->right());return;
         }
         const auto merge = execution::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(node);
@@ -66,7 +60,7 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             self(self,merge->left());self(self,merge->right());return;
         }
         const auto join = execution::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node);
-        require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
+        require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ExpandExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
             (join && (execution::CurrentAccess::get().cast<const c::Inner>(join->join_type()) ||
                 execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()) || (execution::CurrentAccess::get().cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft) || execution::CurrentAccess::get().cast<const c::FullOuter>(join->join_type()) || ((execution::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type()) || execution::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && !join->is_skew_join()),
             "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner/LeftOuter/RightOuter-BuildLeft/FullOuter/LeftSemi/LeftAnti ShuffledHashJoin regions");
@@ -311,7 +305,7 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
     auto region = node->clone();
     require(region->children().size() == 1 && (access.cast<const execution::ProjectExec>(region) ||
         access.cast<const execution::FilterExec>(region) || access.cast<const execution::SortExec>(region) ||
-        access.cast<const execution::BaseLimitExec>(region)), "native narrow RDD requires its Project/Filter/Sort/Limit region");
+        access.cast<const execution::BaseLimitExec>(region) || access.cast<const execution::ExpandExec>(region)), "native narrow RDD requires its actual supported unary region");
     require(services.get() == parent->services(), "native narrow parent belongs to different Task services");
     auto sort = access.cast<const execution::SortExec>(region);
     require(bool(sort) == bool(sort_binding), "native Sort RDD requires its actual immutable ordering certificate");
@@ -759,19 +753,23 @@ NativeBatchPlanningRDD::Ptr NativeBroadcastJoinPlanningRDD::build() const {
 bool NativeBroadcastJoinPlanningRDD::is_nested_loop() const {
     return bool(execution::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(region()));
 }
-bool NativeBroadcastJoinPlanningRDD::build_left() const {
-    const auto hash=execution::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(region());
-    const auto loop=execution::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(region());
-    return (hash && hash->build_side()==c::BuildLeft) || (loop && loop->build_side()==c::BuildLeft);
+e::joins::NativeBroadcastJoinSides NativeBroadcastJoinPlanningRDD::sides() const {
+    auto access=e::CurrentAccess::get();
+    if(const auto hash=access.cast<const e::joins::BroadcastHashJoinExec>(region()))return e::joins::NativeBroadcastJoinSides(hash->build_side());
+    const auto loop=access.cast<const e::joins::BroadcastNestedLoopJoinExec>(region());
+    require(bool(loop),"native broadcast lost its selected physical type");
+    return e::joins::NativeBroadcastJoinSides(loop->build_side());
 }
+bool NativeBroadcastJoinPlanningRDD::build_left() const { return sides().build_index==0; }
 NativeBatchPlanningRDD::Ptr NativeBroadcastJoinPlanningRDD::logical_input(bool right) const {
-    return right==build_left()?stream():build();
+    return uint32_t(right)==sides().stream_index?stream():build();
 }
 std::vector<uint32_t> NativeBroadcastJoinPlanningRDD::key_ordinals(bool build_side) const {
     auto access=execution::CurrentAccess::get();
     const auto join=access.cast<const e::joins::BroadcastHashJoinExec>(region());
     require(bool(join),"native broadcast lost its selected physical type");
-    const auto keys=(build_side!=build_left())?join->right_keys():join->left_keys();
+    const auto index=build_side?sides().build_index:sides().stream_index;
+    const auto keys=index?join->right_keys():join->left_keys();
     const auto attributes=(build_side?build():stream())->region()->output();
     std::vector<uint32_t> result;
     for(const auto &key:keys) {
@@ -791,19 +789,16 @@ void NativeBroadcastJoinPlanningRDD::validate() const {
     const auto hash=access.cast<const e::joins::BroadcastHashJoinExec>(region());
     const auto loop=access.cast<const e::joins::BroadcastNestedLoopJoinExec>(region());
     const auto join=access.cast<const e::joins::BaseJoinExec>(region());
-    const auto exchange=join?access.cast<const e::exchange::BroadcastExchangeExec>(build_left()?join->left():join->right()):nullptr;
+    const auto roles=sides();
+    const auto exchange=join?access.cast<const e::exchange::BroadcastExchangeExec>(join->children()[roles.build_index]):nullptr;
     const auto mode=exchange?access.cast<const e::joins::HashedRelationBroadcastMode>(exchange->mode()):nullptr;
-    const bool hash_valid=hash && (((access.cast<const c::Inner>(hash->join_type()) || access.cast<const c::LeftOuter>(hash->join_type()) ||
-        c::LeftSemiOrAnti::unapply(hash->join_type())) && hash->build_side()==c::BuildRight) ||
-        (access.cast<const c::RightOuter>(hash->join_type()) && hash->build_side()==c::BuildLeft)) && !hash->is_null_aware_anti_join() &&
+    const bool hash_valid=hash && roles.supports(hash->join_type()) && !hash->is_null_aware_anti_join() &&
         mode && !mode->is_null_aware();
-    const bool loop_valid=loop && (((access.cast<const c::Inner>(loop->join_type()) ||
-        access.cast<const c::LeftOuter>(loop->join_type()) || c::LeftSemiOrAnti::unapply(loop->join_type())) && loop->build_side()==c::BuildRight) ||
-        (access.cast<const c::RightOuter>(loop->join_type()) && loop->build_side()==c::BuildLeft)) &&
+    const bool loop_valid=loop && roles.supports(loop->join_type()) &&
         exchange && access.cast<const c::IdentityBroadcastMode>(exchange->mode());
     require(join && (hash_valid || loop_valid) && exchange &&
-        (build_left()?join->right():join->left())->fast_equals(*stream()->region()) && exchange->child()->fast_equals(*build()->region()) &&
-        same_attributes((build_left()?join->right():join->left())->output(),stream()->region()->output()) &&
+        join->children()[roles.stream_index]->fast_equals(*stream()->region()) && exchange->child()->fast_equals(*build()->region()) &&
+        same_attributes(join->children()[roles.stream_index]->output(),stream()->region()->output()) &&
         same_attributes(exchange->output(),build()->region()->output()) &&
         e::exchange::ValidateRequirements::validate_node(*join),"native broadcast differs from its supported Join/mode/children");
     qualify_broadcast_parent(stream());qualify_broadcast_parent(build());

@@ -1,0 +1,179 @@
+--- a/extension/core_functions/include/core_functions/scalar/generic_functions.hpp
++++ b/extension/core_functions/include/core_functions/scalar/generic_functions.hpp
+@@ -225,4 +225,22 @@
+ 	static ScalarFunction GetFunction();
+ };
+ 
++struct LemoUnscaledValueFun {
++    static constexpr const char *Name = "__lemo_unscaled_value_v1";
++    static constexpr const char *Parameters = "value";
++    static constexpr const char *Description = "Read a native decimal unscaled integer.";
++    static constexpr const char *Example = "";
++    static constexpr const char *Categories = "";
++    static ScalarFunction GetFunction();
++};
++
++struct LemoDecimalSumResultFun {
++    static constexpr const char *Name = "__lemo_decimal_sum_result_v1";
++    static constexpr const char *Parameters = "value,scale";
++    static constexpr const char *Description = "Finalize a native decimal SUM with its original range check.";
++    static constexpr const char *Example = "";
++    static constexpr const char *Categories = "";
++    static ScalarFunction GetFunction();
++};
++
+ } // namespace duckdb
+--- a/extension/core_functions/function_list.cpp
++++ b/extension/core_functions/function_list.cpp
+@@ -423,6 +423,8 @@
+ 	DUCKDB_SCALAR_FUNCTION_SET(YearWeekFun),
+ 	DUCKDB_SCALAR_FUNCTION_SET(BitwiseOrFun),
+ 	DUCKDB_SCALAR_FUNCTION_SET(BitwiseNotFun),
++	DUCKDB_SCALAR_FUNCTION(LemoUnscaledValueFun),
++	DUCKDB_SCALAR_FUNCTION(LemoDecimalSumResultFun),
+ 	FINAL_FUNCTION
+ };
+ 
+--- a/extension/core_functions/scalar/generic/CMakeLists.txt
++++ b/extension/core_functions/scalar/generic/CMakeLists.txt
+@@ -8,6 +8,7 @@
+   current_setting.cpp
+   hash.cpp
+   least.cpp
++  lemo_decimal.cpp
+   replace_type.cpp
+   stats.cpp
+   type_functions.cpp
+--- a/extension/core_functions/scalar/generic/functions.json
++++ b/extension/core_functions/scalar/generic/functions.json
+@@ -152,5 +152,21 @@
+         "description": "Casts all fields of type1 to type2",
+         "example": "replace_type({duck: 3.141592653589793::DOUBLE}, NULL::DOUBLE, NULL::DECIMAL(15,2))",
+         "type": "scalar_function"
++    },
++    {
++        "name": "__lemo_unscaled_value_v1",
++        "struct": "LemoUnscaledValueFun",
++        "parameters": "value",
++        "description": "Read a native decimal unscaled integer.",
++        "example": "",
++        "type": "scalar_function"
++    },
++    {
++        "name": "__lemo_decimal_sum_result_v1",
++        "struct": "LemoDecimalSumResultFun",
++        "parameters": "value,scale",
++        "description": "Finalize a native decimal SUM with its original range check.",
++        "example": "",
++        "type": "scalar_function"
+     }
+ ]
+--- /dev/null
++++ b/extension/core_functions/scalar/generic/lemo_decimal.cpp
+@@ -0,0 +1,106 @@
++#include "core_functions/scalar/generic_functions.hpp"
++#include "duckdb/common/exception.hpp"
++#include "duckdb/common/types/decimal.hpp"
++#include "duckdb/planner/expression/bound_function_expression.hpp"
++#include "duckdb/common/serializer/serializer.hpp"
++#include "duckdb/common/serializer/deserializer.hpp"
++
++namespace duckdb {
++namespace {
++
++void LemoUnscaledValue(DataChunk &args, ExpressionState &, Vector &result) {
++    switch (args.data[0].GetType().InternalType()) {
++    case PhysicalType::INT16:
++        UnaryExecutor::Execute<int16_t, int64_t>(args.data[0], result, args.size(), [](int16_t value) { return int64_t(value); });
++        return;
++    case PhysicalType::INT32:
++        UnaryExecutor::Execute<int32_t, int64_t>(args.data[0], result, args.size(), [](int32_t value) { return int64_t(value); });
++        return;
++    case PhysicalType::INT64:
++        UnaryExecutor::Execute<int64_t, int64_t>(args.data[0], result, args.size(), [](int64_t value) { return value; });
++        return;
++    default:
++        throw InternalException("Invalid physical type for Lemo UnscaledValue");
++    }
++}
++
++unique_ptr<FunctionData> BindLemoUnscaledValue(BindScalarFunctionInput &input) {
++    auto &function = input.GetBoundFunction();
++    const auto type = input.GetArguments()[0]->GetReturnType();
++    if (type.id() != LogicalTypeId::DECIMAL || type.HasAlias() || DecimalType::GetWidth(type) > 18) {
++        throw BinderException("Lemo UnscaledValue requires DECIMAL with at most 18 digits");
++    }
++    function.GetArguments()[0] = type;
++    return nullptr;
++}
++
++struct LemoDecimalSumResultData final : FunctionData {
++    explicit LemoDecimalSumResultData(int32_t scale_p) : scale(scale_p) {}
++    int32_t scale;
++    unique_ptr<FunctionData> Copy() const override { return make_uniq<LemoDecimalSumResultData>(scale); }
++    bool Equals(const FunctionData &other) const override {
++        return scale == other.Cast<LemoDecimalSumResultData>().scale;
++    }
++};
++
++static void SetLemoDecimalSumResultType(BoundScalarFunction &function, int32_t scale) {
++    if (scale < 0 || scale > Decimal::MAX_WIDTH_DECIMAL) {
++        throw BinderException("Invalid Lemo decimal SUM scale");
++    }
++    function.SetReturnType(LogicalType::DECIMAL(Decimal::MAX_WIDTH_DECIMAL, UnsafeNumericCast<uint8_t>(scale)));
++}
++
++void ResolveLemoDecimalSumResult(ResolveScalarFunctionTypesInput &input) {
++    const auto scale = input.GetNonNullConstant(1).DefaultCastAs(LogicalType::INTEGER).GetValue<int32_t>();
++    SetLemoDecimalSumResultType(input.GetBoundFunction(), scale);
++}
++
++unique_ptr<FunctionData> BindLemoDecimalSumResult(BindScalarFunctionInput &input) {
++    const auto scale = input.GetNonNullConstant(1).DefaultCastAs(LogicalType::INTEGER).GetValue<int32_t>();
++    SetLemoDecimalSumResultType(input.GetBoundFunction(), scale);
++    return make_uniq<LemoDecimalSumResultData>(scale);
++}
++
++void SerializeLemoDecimalSumResult(Serializer &serializer, const optional_ptr<FunctionData> data,
++                                  const BoundScalarFunction &) {
++    serializer.WriteProperty(100, "scale", data->Cast<LemoDecimalSumResultData>().scale);
++}
++
++unique_ptr<FunctionData> DeserializeLemoDecimalSumResult(Deserializer &deserializer, BoundScalarFunction &function) {
++    const auto scale = deserializer.ReadProperty<int32_t>(100, "scale");
++    SetLemoDecimalSumResultType(function, scale);
++    return make_uniq<LemoDecimalSumResultData>(scale);
++}
++
++void LemoDecimalSumResult(DataChunk &args, ExpressionState &, Vector &result) {
++    // Same unscaled boundary and exception category as DecimalSumOperation::Finalize.
++    // UnaryExecutor owns NULLs, selection vectors and vector representation.
++    UnaryExecutor::Execute<hugeint_t, hugeint_t>(args.data[0], result, args.size(), [](hugeint_t value) {
++        const auto &limit = Hugeint::POWERS_OF_TEN[Decimal::MAX_WIDTH_DECIMAL];
++        if (value >= limit || value <= -limit) {
++            throw OutOfRangeException("Overflow in SUM of DECIMAL: the result does not fit in DECIMAL(%d)",
++                                      Decimal::MAX_WIDTH_DECIMAL);
++        }
++        return value;
++    });
++}
++
++} // namespace
++
++ScalarFunction LemoUnscaledValueFun::GetFunction() {
++    ScalarFunction function({}, LogicalType::BIGINT, LemoUnscaledValue, BindLemoUnscaledValue);
++    function.GetSignature().AddParameter("value", LogicalTypeId::DECIMAL);
++    return function;
++}
++
++ScalarFunction LemoDecimalSumResultFun::GetFunction() {
++    ScalarFunction function({}, LogicalType::ANY, LemoDecimalSumResult, BindLemoDecimalSumResult);
++    function.GetSignature().AddParameter("value", LogicalType::HUGEINT).AddParameter("scale", LogicalType::INTEGER);
++    function.SetResolveTypesCallback(ResolveLemoDecimalSumResult);
++    function.SetSerializeCallback(SerializeLemoDecimalSumResult);
++    function.SetDeserializeCallback(DeserializeLemoDecimalSumResult);
++    function.SetFallible();
++    return function;
++}
++
++} // namespace duckdb

@@ -26,6 +26,7 @@
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/objects/assert_not_null.hpp"
 #include "lemo/catalyst/expressions/window_expressions.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 namespace lemo::catalyst {
 namespace {
 using Expr = Expression::Ptr;
@@ -104,7 +105,14 @@ std::optional<Expression::Ptr> NullPropagation::propagate(const Expr &expression
                     has_throwable_expression |= item->throwable();
             });
             if (has_throwable_expression) return {};
-            if (options_value().legacy()) return typed_null(expression);
+            if (options_value().legacy()) {
+                // Expression-level throwable facts do not prove a scan or
+                // another relational operator cannot fail. Only a resolved
+                // in-memory leaf may be discarded without executing Exists.
+                const auto local = CurrentAccess::get().cast<const LocalRelation>(query->plan());
+                if (!local || !local->resolved()) return {};
+                return typed_null(expression);
+            }
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Exists>::make(access, query->plan()); }(), typed_null(expression), Literal::false_literal()); }();
         }
     }

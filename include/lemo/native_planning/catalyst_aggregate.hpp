@@ -2,6 +2,7 @@
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/duckdb/expression_definition.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+namespace lemo::catalyst { class UnscaledValue; }
 namespace lemo {
 // Exact definition identity is issued only by the actual private native owner.
 // Restores function and exported state in this environment; no IO codec role.
@@ -18,6 +19,10 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_fi
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count(duckdb::Connection &, catalyst::Expression::Ptr);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_count_star(duckdb::Connection &);
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_sum(duckdb::Connection &, catalyst::Expression::Ptr);
+// Exact intrinsic identity plus Decimal(38, scale) result and original input domain.
+bool native_decimal_sum_qualified(duckdb::Connection &, const catalyst::AggregateFunction &);
+catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_unscaled_decimal_sum(
+    duckdb::Connection &, const catalyst::PlanningBorrow<const catalyst::UnscaledValue> &, const catalyst::AggregateFunction &);
 // A backend-owned identity, not a match on a display name or child count.
 // Arguments is the unary builtin Count; Star is never Spark legacy Count(empty).
 enum class NativeCountRole { None, Arguments, Star };

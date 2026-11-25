@@ -2,6 +2,8 @@
 
 本页维护固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AQE 移植合同与当前证据。[固定目录](spark-porting.md#adaptive)维护来源全集，[框架设计](../design/planning/spark-framework.md)维护长期职责；当前生产仍使用既有 master 运行设施，不以这些独立组件声明完整 AQE 或生产切换完成。
 
+完整交付目标及任务取舍见[AQE迁移原则](../design/planning/spark-framework.md#aqe-migration-goal)；[看板](../development/spark-tracker/index.html)中的 `EPIC-AQE` 同时跟踪控制链和具体自适应能力。规则、抽象Stage和真实控制链证据分别核实，沿既有运行时与owner/GC边界推进，不按局部通过数判断整体完成。
+
 本页按迁移快照 `9dcc3a67` 说明接口及生产拥有边。`native_read_planning` 与 `native_aqe_rdd_execution` 是限定读入口和 AQE 网络交接的复现入口；历史局部构建/运行不能认证当前整图、全部 Catalyst/Spark 夹具、heap/失败合同、正式 PG 或完整 AQE。本文没有重新运行这些测试，LogicalQueryStage 回链保护保留。
 
 ## 来源、结构与当前实现
@@ -889,3 +891,91 @@ with_new_plan/普通 child 复制保留结果、广播及原 ExprId，创建新�
 **验收条件和证据。** 原 spark_reuse_exchange_and_subquery 夹具补 not-ready 拒绝、nullable/pattern、原生标量 NULL/重复与完成空集、同对象 lazy cache、withNewPlan/child复制、canonical 清状态、broadcast 缺失后的 result 状态、显式 fixture 发布、broadcast-only 恢复及本地值优先、多列真实 native struct 投影、列0分支，以及独立 frame/GC 中 result/runtime/lazy cache 保活与最终根释放。新 cpp 编入原 lemo_spark_execution，无新增生产链接边。所有前包和本包组成同一完整 Git tree 独立静态审查；用户仍禁止编译/测试（含 --list、文档/模块检查器）。夹具存在不是通过；无本轮运行报告，后续获准验证仍走 prepare_dev.py / run_tests.py。
 
 **剩余范围。** 本包不是完整 DPP：SubqueryBroadcastExec 键收集、SubqueryExec 真实完成数据、生产 broadcaster、默认表达式编译/prepare、PlanAdaptiveDynamicPruningFilters 三分支及共享 controller 当前计划/copy/重规划安装仍未接。现有 DAG/Attempt/OutputTracker 和 Task 内 DuckDB 权威不变，未改 wire、恢复、调度或默认生产路径。
+
+
+<a id="adaptive-replanning-core-translation"></a>
+### AQE 核心重规划方法组（已翻译，事件循环/生产安装未接、未验证）
+
+优先级已按用户要求转向首次真实重规划核心，暂停扩展 DPP 依赖；DPP/TableCache 仍属于完整 AQE 的待办。起点 `1c37aac29` 工作区干净，先同步核对的 `origin/develop-spark` / `4dabacfa55db26ccebc2d05791817aab14ca9f80`，期间保护本轮修改后同步并恢复。固定上游 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读 [AdaptiveSparkPlanExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala):275–390、759–844 的完成后处理/采用与三方法、costing.scala、simpleCosting.scala、InvalidAQEPlanException.scala，以及 AdaptiveQueryExecSuite.scala:658 起成本增加拒绝、2385 起 SPARK-35794 自定义成本主题、3140 起 test evaluator。未运行 JVM suite。源码 cost 文件实际为 costing.scala，不以此前 CostEvaluator.scala 路径未找到推断上游缺实现。
+
+**本轮最小完整切片。** 在原 [AdaptiveSparkPlanExec](../../src/execution/adaptive/adaptive_spark_plan_exec.cpp)内迁入 replaceWithQueryStagesInLogicalPlan、reOptimize、setTempTagRecursive、cleanUpTempTags 及源349–380的单次成本采用分支。currentPhysicalPlan/currentLogicalPlan/stagesToReplace 仍由同一受管 wrapper 持有：初始化取原 inputPlan.logicalLink，记录阶段创建结果按源把 newStages 前置。未另造控制器、Job、Attempt 或选中输出账本；这些是源方法跨 owner turn 的计划图字段，不是原 master AdaptivePlanState 的替代物。
+
+替换先按当前物理树的 Stage 对象身份确认仍存在，再按 TEMP tag 优先/普通 link 次之取原逻辑节点，按物理 pre-order 首个身份/tag/link 命中节点处理部分逻辑子树。向选中物理普通 children 递归设置 temp tag，按逻辑对象身份 transformDown 替换为原 LogicalQueryStage；不按结构等价误替换其它 LP，不重复下降已包装 Stage 的非 child plan。统计失效复用原 invalidate_stats_cache，随后实际 AQEOptimizer.execute → Session SparkPlanner.plan(ReturnAnswer).next → post-planner strategy rules → preprocessing ++ queryStagePreparationRules。保留 inputPlan 为 Broadcast 而候选不是时恢复外层 Broadcast 的分支。仅类型化 InvalidAQEPlanException 返回 None；其它错误原样传播。
+
+默认 [SimpleCostEvaluator](../../src/execution/adaptive/cost_evaluator.cpp)保留普通物理树中 ShuffleExchangeLike 计数；forceOptimizeSkewedJoin 时沿源把负 skew Join 计数放 signed Long 高32位，保留 JVM Int/Long 位运算，不用 bytes 估值替代。Cost/SimpleCost/CostEvaluator 角色已提供受管扩展点；SimpleCost 与其它 cost 类型比较拒绝。原 JVM class-name 插件反射未迁入；默认 config→SimpleCostEvaluator 与显式 custom provider 选择已接入，见[装配依赖](#adaptive-controller-assembly-dependencies)；实际自定义实现仍须由 Session 提供，缺失明确拒绝，不偷偷选择另一个模型。
+
+采用先评估旧成本再评估新成本；Cost.compare 与 Cost.equals 分开，保留源自定义成本的相等语义，不以 compare=0 替代 equals。更低成本，或等成本且物理计划结构不等时采用（不是比较指针是否不同）。采用前清候选普通物理树 temp tags，再成对更新 LP/PP、清 stagesToReplace；更高成本、等价计划或安全拒绝保留旧 LP/PP 与待替换列表。source 将部分共享节点的普通 logicalLink 在 replanning 中改写，源 temp link 机制保留，并不在拒绝分支自行还原/清除 temp tags。本方法组之后的事件提交与批处理见[阶段事件推进](#adaptive-stage-event-processing)；withFinalPlanUpdate 的非阻塞 action 主流程已接入，见[最终 action](#adaptive-final-plan-action)；完整默认装配及生产安装仍未接。
+
+**回链与错误记录适配。** SparkPlan.set_logical_link 原保护继续在一般入口拒绝任何含 LogicalQueryStage 的逻辑图。本包只由同一 wrapper 的 re_optimize 创建私有栈作用域，收集本次 optimized LP 中实际 LogicalQueryStage 的同 owner Borrow，允许这些精确对象在当前 frame 的 planner/准备期间形成受管回链；退出或异常立即撤销，不是全局 bool 绕过，不为其它查询/任意 LQS 发证。隐藏 LP 的 EmptyRelation.logical/表达式子查询遍历保持。实际 LP↔PP/Stage 的环仍由原 Member/Trace 收集，scope 不进入受管/native长期字段。新 InvalidAQEPlanException 沿原 PlanningFailureSource/typed adapter 保存 actual plan 和 source 类型；增加内部 InvalidAQE 分类，不将图塞进 native exception_ptr，不改 wire/恢复错误协议。源诊断日志保留 hook 和原规则/batch logger，实际 UI/日志sink安装未据此宣称闭合。
+
+**必要依赖与剩余阻塞。** actual AQEOptimizer、cost evaluator 与 post-planner 扩展已有原 wrapper 的默认装配，见[装配依赖](#adaptive-controller-assembly-dependencies)；preprocessing/完整 Stage preparation 仍是明确依赖，未知默认 throws，不提供空规则生产装配。默认 queryStagePreparationRules 尚缺 CoalesceBucketsInJoin、AdjustShuffleExchangePosition、DisableUnnecessaryBucketedScan 等源模块；OptimizeSkewedJoin 已由[倾斜 Join 规则](#optimize-skewed-join-translation)翻译但未安装完整默认组；ValidateSparkPlan 已由[装配依赖](#adaptive-controller-assembly-dependencies)翻译，尚未安装完整默认组中的调用；完整 queryStageOptimizerRules 的 DPP 依赖也仍缺。它们阻塞完整默认 controller，不授权用夹具 identity 规则替代。当前组件夹具显式提供自己规则/provider，不能称默认组完整。源 master 的 AdaptivePlanState.prepare_revision/commit_revision、Coordinator 的未启动工作与输出围栏保持唯一执行安装权威；本包成本采用只更新 wrapper 计划图，未把它宣称为已安装 EP revision 或已继续真实 Task。
+
+**验收条件与证据。** 原 spark_query_stage 夹具组合实际 AQEOptimizer、实际 QueryPlanner 迭代/ReturnAnswer 接线与实际 LogicalQueryStageStrategy，明确的 fixture strategy/物理规则仅隔离尚未安装的默认依赖。补完整/部分子树映射、已不在当前树的 Stage 跳过、publication 后统计失效、准备规则顺序、更低/更高/等成本不同结构/不同对象相同结构分支、InvalidAQE 安全回退与真实错误传播、Broadcast 根保留/不双包、接受后清tag/列表、实际 createQueryStages 后继 Result 创建、force-skew位成本，以及跨 frame/GC 的真实 LP↔PP 回链、typed failure actual plan 和最后根释放断言。测试目标仅为使用真实 native LocalRelationEvaluator 增加原 lemo_catalyst_duckdb 链接，生产模块未增加反向依赖。
+
+按用户要求未编译、不跑测试或任何 --list/文档/模块检查器；源码对照、diff 检查和完整固定 Git tree 独立静态审查不构成运行通过。无本轮运行报告。后续获准验证仍用 prepare_dev.py / run_tests.py。当前交付为核心方法组与显式组合接线，**不是首次真实重规划执行闭环已完成**；下一关才是同一 wrapper 的 Stage 完成/失败事件、与真实 runtime/原执行安装围栏交接及继续执行。DPP/TableCache 暂停扩展，确有源调用阻塞时另列最小范围讨论。
+
+
+<a id="adaptive-stage-event-processing"></a>
+### AQE 阶段事件推进（已翻译并接核心方法，生产回调/安装未接、未验证）
+
+**范围与源码对应。** 在保留前一方法组未提交修改后，同步 `origin/develop-spark` 至 `ecfa08ae2` 并恢复，未改其它 worktree。本切片沿同一 AdaptiveSparkPlanExec 推进提交、完成批次、失败取消及下一次 createQueryStages。固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读 AdaptiveSparkPlanExec.scala:290–380、879–907、969–979，QueryExecutionErrors.scala:1935 的多失败构造及 error-conditions.json 的 `_LEGACY_ERROR_TEMP_2235`；对照 AdaptiveQueryExecSuite 的 SPARK-30291 eager failure 和 SPARK-33933 Broadcast 优先主题。未运行上游测试。
+
+**已翻译与已接线。** materialize_new_stages 按源记录新阶段并优先提交 Broadcast，绑定每次 materialize 返回的实际 Future；不以 Stage 缓存结果替代本次 Result action Future。每次 action 初始化自己的受管事件队列，Submission 持有实际 Stage/Outcome/原队列/共享 Context。deliver_ready 是显式 owner 适配入口，只接受真实完成 Outcome，不扫描和排序 readiness；成功时从实际 Shuffle runtime 读取既有 shuffle_id 并登记，随后入队，最后 cleanup_resources。重复投递不重复清理；cleanup 抛错仍保留已入队的真实事件。已有 native runtime 仅补只读实际 shuffle_id 访问，未知 provider 拒绝，未用 plan.id 猜测。
+
+process_materialization_events 一次 drain 按到达顺序发布所有成功/失败；没有事件不推进。失败批次先取消当前普通物理树中的 Exchange Stage，再抛错，禁止继续重规划；eager materialize 失败先发布错误，取消时跳过该 Stage id。取消使用上游原因文字，普通取消异常记录而不替换原失败。单失败原样 rethrow；多失败保留首错误为 cause、其余按到达顺序作为 suppressed，源错误条件和消息保持。PlanningFailure 的 suppressed 图边沿原 Member/Trace 保存，typed exception 仅持原显式外部 handle，不以 native exception_ptr 隐藏计划图。成功批次调用原 replace/reOptimize/成本采用，再调用 createQueryStages(firstRun=false)，将新阶段结果交还下一 owner turn 提交；Result Stage 不再重规划。
+
+**必要适配及尚未接线。** Spark 的阻塞 take/onComplete 由现有单 owner 上的显式完成投递和非阻塞 drain 承接；本包没有 watcher、轮询控制器或 native graph capture。实际异步回调注册/唤醒尚未安装，必须保留真实回调到达顺序。旧 action 完成仍入原队列，不污染新 action。C++ bad_alloc 保持 fail-fast，普通取消异常按 std::exception 处理；Scala SparkFatalException 解包和 JVM Throwable 完整层级未迁入，不宣称异常层级完全一致。最终结果取出/清引用与 isFinalPlan 已由[最终 action](#adaptive-final-plan-action)接入；实际执行 ID/UI 更新适配仍未安装。
+
+现有 NativeAQEObserver 仍直接发布原 Shuffle 完成；新队列尚未安装到该生产路径，未引入同时生效的第二发布者。后续真实接线必须明确转交发布职责，不能并行双写。wrapper 成本采用仍只更新规划图；既有 AdaptivePlanState/Coordinator 的 revision 准备/提交、DAG、Attempt、OutputTracker 仍是唯一执行权威，实际 EP 安装与继续 Task 未完成。默认准备规则、DPP/TableCache 仍按前节保留，不用空规则补成完整默认组。
+
+**验收条件和证据。** 原 spark_query_stage 夹具补 Broadcast 优先与实际提交绑定、pending/重复投递、到达顺序、发布前状态、实际 Shuffle id、成功批次进入真实核心重规划方法与下一 Result Stage、空队列不推进、旧 action 隔离、Result 完成绕过重规划、eager failure 跳过自身取消、多失败 cause/suppressed 及取消异常不替换原失败；同步 Cancelled 通过原精确 native qualification 发布并清理先前已提交阶段后原样重抛，通用 planning capture 的取消豁免不变。另补独立 frame/GC 的 Submission/队列/结果存活和 grouped failure suppressed 计划图保活与最后根释放。以上为已写断言，未运行。按用户要求不编译、不跑测试、不执行 --list 或文档/模块检查器，无本轮测试报告；仅源对照、diff 检查和固定完整源码快照独立静态审查。后续获准运行仍使用 prepare_dev.py / run_tests.py。
+
+本项尚未运行验收；提交/发布身份以 Git 历史和交付记录为准，总览状态待统筹核定同步。关闭此组件切片不等于完整 AQE 或首次真实重规划执行闭环完成；下一关是实际完成回调与现有发布者的单一交接，再对接原 EP 安装围栏和继续执行。
+
+
+<a id="adaptive-final-plan-action"></a>
+### 最终 action：withFinalPlanUpdate 的 owner 回合适配
+
+[AdaptiveSparkPlanExec](../../include/lemo/execution/adaptive/adaptive_spark_plan_exec.hpp) 的 `begin_final_plan_update(handler)` / `advance_final_plan_update()` 将固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `initialPlan` 和 `withFinalPlanUpdate` 接到已有阶段创建、提交、事件批处理及重规划方法。实际核读 AdaptiveSparkPlanExec.scala:205–405 与 AdaptiveQueryExecSuite.scala 的 runAdaptiveAndVerifyResult / SPARK-30291；没有执行上游 suite。
+
+首次 action 按原 post-planner strategy → queryStagePreparationRules 顺序准备并保留 initialPlan；初始准备不加入只属于重规划的 preprocessing。为避免 C++ 基类构造期调用未构造的派生 provider，准备发生在首个 action 的同 owner 回合，成功后复用。每次 action 从 inputPlan.logicalLink 初始化逻辑状态，从当前物理计划开始 firstRun 阶段创建，并保留该 action 的真实 handler。`ActionProgress.submissions` 返回本回合实际提交记录；外部调用方保留跨 frame 记录时必须导出 Root，按实际完成顺序调用 deliver_ready 后再 advance。无事件回合不重规划、不重复提交、不把 ready Future 当作已发布 Stage。该接口没有安装异步回调或等待器，也不是另一个策略控制器。
+
+最终 Result Stage 发布完成后设置 is_final_plan，按源 lazy-once 语义调用 final-plan 通知 hook，然后取出并清除该 Result publication 的实际结果。typed null 仍是完成值；Exchange publication 保持。下一 action 保留当前物理计划和物化 Exchange，沿 firstRun 创建新 Result Stage、新 handler 和持续递增的 controller Stage ID，不重复初始准备。普通失败释放本 action 的 handler、逻辑局部状态、待替换列表和事件队列；失败 Stage 与当前物理计划保留原事实，晚到 Submission 继续指向旧队列。最终通知抛错时保留源设置后的 final-plan 标志及尚未取出的结果，下次 action 可重试 lazy 通知。单 owner 回合内拒绝重复 action 和重入推进，替代源同步 action 调用的串行边界。
+
+默认 stage 优化/准备列表和 runtime provider 仍是明确依赖，没有用空规则或假完成补齐。默认 controller、真实完成回调注册、与 NativeAQEObserver 的单一发布交接、EP revision 安装及后续真实 Task 尚未安装；UI/execution-ID 通知仅留 hook，不声明实际事件已发布。当前接口消费的是原 action handler 返回值，不把 native completion receipt 当作结果数据。DAG/Attempt/OutputTracker、Worker wire、恢复语义及 DuckDB Task 内计算职责不变。
+
+原 spark_query_stage 夹具增加初始准备与重规划的不同顺序、实际 Shuffle 完成→重规划→Result action、pending/no-event、重复 action/新 handler、typed null、Result 引用清除而 Exchange 保留、失败/eager failure、通知失败和重入保护，以及跨 frame/GC 的 action/handler/队列保活与末根释放断言。夹具提供明确规则和 runtime 依赖，不作为完整默认装配。代码及断言未编译、未运行；未执行 --list、文档或模块检查器，无运行报告。源码审阅不替代运行验证，完整 AQE 状态不升级。
+
+
+<a id="adaptive-controller-assembly-dependencies"></a>
+### 默认 controller 装配依赖：Session 扩展、optimizer、cost 与分布校验
+
+固定来源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AdaptiveSparkPlanExec.scala:84–146、AdaptiveRulesHolder.scala、AQEUtils.scala、ValidateSparkPlan.scala、partitioning.scala 的 ClusteredDistribution 默认参数及 SQLConf 对应声明。实际读取 AdaptiveQueryExecSuite 的用户 repartition/required distribution、SPARK-35794 自定义成本、SPARK-39551 invalid broadcast 与 SPARK-48155 空传播主题；没有执行上游测试。完整默认物理规则组和生产 controller 仍未安装。
+
+- [AdaptiveRulesHolder](../../include/lemo/execution/adaptive/adaptive_rules_holder.hpp)保存四类有序扩展：stage preparation、runtime optimizer、stage optimizer、post-planner strategy；全部图边经 Member/Trace，空扩展是合法的源默认值，不代表空默认规则。QueryExecutionSession 提供稳定的默认空 holder；NativeReadSessionOptions 可传入实际 holder，由同 Session 保留。现 controller 默认消费 runtime optimizer 和 post-planner 两组，另两组等待原完整默认物理规则表装配，未被默默跳过后宣称完整。
+- 同一 AdaptiveSparkPlanExec 默认创建并保留实际 AQEOptimizer，追加该 Session 的 runtimeOptimizerRules；NativeReadSession 的本地关系、CAST、投影、常量/Least、grouping 与日志依赖复用现有受控 DuckDB 规划服务。NULL-safe 键 default factory 沿原 native planner 明确拒绝，广播 all-null-key 特例的事实 provider 仍缺；不据此扩大原 native 语义支持域。
+- 默认成本使用原 SimpleCostEvaluator；typed SQLConf 接入 forceOptimizeSkewedJoin（3.3.0、默认 false）与 customCostEvaluatorClass（3.2.0、optional）。显式 class 配置只交 Session 的 C++ provider，缺 provider 或返回空对象拒绝，不能回落到默认模型；未迁入 JVM 反射或宣称 NativeReadSession 有实际自定义插件。optimizer、cost、required distribution 由单 owner 在首次 action 初始准备前依源顺序建立并保留，适配 C++ 构造期间不能调用派生 provider 的约束；首次直接访问也初始化同一缓存。
+- [AQEUtils](../../src/execution/adaptive/aqe_utils.cpp)在当前已有 PP 类型域保留 root Hash repartition 的列键/显式分区数，经 Filter、local Sort 和保留键的 Project 递归；Project 隐藏键返回 None，其余节点返回 Some(Unspecified)。ClusteredDistribution 消费 Session 的 requireAllClusterKeysForDistribution（3.3.0、internal、默认 false）。subquery 总是 Some(Unspecified)，None 与 Unspecified 独立缓存。CollectMetricsExec/DeserializeToObjectExec 类型仍不存在，其源分支未翻译，不按节点名字伪造支持。
+- [ValidateSparkPlan](../../src/execution/adaptive/validate_spark_plan.cpp)保留源递归：BroadcastQueryStage 只允许是 BHJ/BNLJ 直接 build child，probe 侧和普通子树继续验证，非法 Stage 抛原 InvalidAQEPlanException 并保留 actual plan。合法直接 build Stage 不展开内部 plan。该规则要求位于 EnsureRequirements 后；完整默认组中的位置安装仍待其余规则依赖，不以单独调用替代完整装配。
+
+现有 spark_query_stage、native_read_session、sql_conf 夹具补 holder/Session 接入、真实默认 AQEOptimizer 与扩展运行、成本默认/配置/缺 provider/单实例、分区要求与隐藏键/子查询、BHJ/BNLJ 合法与非法位置、Session 配置捕获、跨 frame/GC 与最后根释放的断言。新源文件编入既有 lemo_spark_execution；未新增生产库依赖边、Job、Attempt、输出发布者、wire 或恢复语义。按用户要求未编译、未运行测试、--list 或文档/模块检查器；断言存在不是通过，无本次运行报告。
+
+剩余默认装配依赖继续为原 bucketing/特殊 Shuffle 位置、DPP/完整 stage optimizer 和 native post-stage/provider；OptimizeSkewedJoin 已由[倾斜 Join 规则](#optimize-skewed-join-translation)翻译，仍待安装；随后才能接 InsertAdaptiveSparkPlan、真实完成回调的单一发布交接及 EP revision。当前没有使用缩减规则表、identity provider 或源规则未接的默认开关宣称完整 controller 可用。
+
+
+<a id="optimize-skewed-join-translation"></a>
+### OptimizeSkewedJoin（已翻译，默认规则组/native 执行未安装、未验证）
+
+固定来源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的完整 OptimizeSkewedJoin.scala、EnsureRequirements.scala、Utils.scala::median、SQLConf 的三个 skewJoin 声明及既有 ShufflePartitionsUtil。测试依据实际核读 AdaptiveQueryExecSuite 的 SPARK-30524 额外 Shuffle 回退、SPARK-29544 SMJ/SHJ 与不同 JoinType、SPARK-33832 force/required distribution；未执行上游测试。查找单独 OptimizeSkewedJoinSuite.scala 的官方固定路径返回 404，因此使用上述实际存在的 suite，不宣称上游没有其它测试。
+
+[规则](../../src/execution/adaptive/optimize_skewed_join.cpp)保留 transformUp 的两个源形状：未标 skew 的 SMJ 两侧 Sort→ShuffleStage，及未标 skew 的 SHJ 两侧直接 ShuffleStage。Stage 必须已发布物化、mapStats 定义且实际 Origin 为 ENSURE_REQUIREMENTS；不穿过 Project 或用 ready Future 代替 publication。JoinType 按源决定允许切分的左右侧；两侧 reducer 数必须相同，未知 mapper 大小沿原 utility 返回不可切分，provider 缺失/损坏仍传播真实错误。
+
+阈值为 max(字节门槛, median×factor 的 JVM Double.toLong)，median 按源对排序后的 signed Long 求中位数、偶数项加法保留 wrapping，再至少夹到 1。切分目标是 max(query advisory, 非 skew reducer 的 wrapping sum/count)，不改用 per-Exchange advisory。复用实际 Stage runtime 的只读 map_sizes_for_reduce_id 和现有 create_skew_partition_specs；以 mapper 边界拆分，不能拆开的 reducer 保留原规格。一侧拆分时复制另一侧 reducer；两侧拆分按左外层/右内层生成全部配对；保留 native PartitionSpec 的数据大小，不创建 Job、Attempt 或第二份选中输出。
+
+新增源 [SkewJoinChildWrapper](../../include/lemo/execution/adaptive/optimize_skewed_join.hpp)为纯规划 Leaf，实际 plan 通过 non-child Member/Trace 保留，分区/顺序/输出委托原 plan，直接执行明确拒绝。候选先按同一 EnsureRequirements 的 requiredDistribution 调用 ValidateRequirements；通过后去 wrapper；失败且 force=true 时用该同一 EnsureRequirements 重做必要准备再去 wrapper；否则返回整个原计划。wrapper 阻止重做准备时下降到已配好的切分输入，不是新执行阶段、RDD 或物化边界。SMJ/SHJ 的必要 copy 适配保留键、类型、residual、build side、require-all、Sort 元信息和计划 tags，并只改变孩子及 isSkewJoin。
+
+typed SQLConf 增加 skewJoin.enabled（3.0.0、默认 true）、skewedPartitionFactor（3.0.0、非负、默认 5.0）、skewedPartitionThresholdInBytes（3.0.0、默认 256MB）；复用已接 forceOptimizeSkewedJoin 和 advisory。未添加额外阈值或自己的代价/切分策略；原日志/UI 的 debug 展示未映射。
+
+现有 spark_query_stage 和 sql_conf 夹具补 4→9 对齐配对、左右/单侧/不可切分 JoinType、SMJ/SHJ copy、Origin/pending/None/间接节点排除、缺 mapper/缺 provider/不可分单 map、门槛相等、零 median/偶数 overflow、非 skew 平均目标、Double 饱和、额外 Shuffle 回退与 force 恢复，以及 wrapper 的 leaf/拒绝执行/clone/跨 frame GC/末根释放断言。新源文件编入原 lemo_spark_execution；无新增生产链接依赖。所有断言尚未编译或运行；按用户要求未执行 --list、文档/模块检查器或回归，无本次运行报告。
+
+本切片未安装完整默认 queryStagePreparationRules，也未改变 native SHJ/SMJ 或 AQEShuffleReadExec 的实际 RDD/provider 支持域，不构成真实倾斜 Join 执行、完整 AQE 或性能收益的证明。后续仍需沿原 owner 补齐其它默认依赖、实际 PartitionSpec RDD 消费及 controller/生产安装交接，不增加数据路径编解码或调度权威。

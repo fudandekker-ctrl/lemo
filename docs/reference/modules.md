@@ -27,6 +27,8 @@
 
 Catalyst connector/read角色及DataSourceV2ScanRelation沿现有lemo_catalyst_analysis拥有，纯描述不依赖plan或服务；V2ScanRelationPushDown、DataSourceV2Strategy、BatchScanExec归lemo_spark_execution。NativeQueryTable的ReadBuilder由entry注入固定BoundRelation语义，不让execution反向依赖native。lemo_spark_task/scan同时消费物理边界和既有native metadata代理；其新增对lemo_duckdb_planning纯库依赖只复用源注册/绑定与原Task信封，不能授权调用旧全局关系规划器。分片策略、运行图、Attempt/输出选择和Worker文件输入仍归原owner；当前实现/未接边界归[SparkPlan参考](spark-plan.md#v2-batch-scan)。
 
+`execution/joins/native_broadcast_join.hpp` 归现有 Spark execution 模块，只拥有 BHJ/BNLJ 共用的准入和逻辑侧索引值；QE、Spark Task 和 CLI 沿已有 execution 依赖读取。它不拥有 RDD 数据、Task 协议或广播物化状态。当前行为及固定源码依据归 [广播 Join 合同](spark-plan.md#native-broadcast-join-rdd)。
+
 ## 规划寿命基础模块
 
 `lemo_planning_owner` 单独拥有 `execution/planning_owner_executor.hpp/.cpp`，仅依赖标准库与 Threads；`lemo_spark_execution` 链接该基础库，保留原调用入口。目录名不赋予其依赖 Catalyst、RDD 或执行算子的权限，include 检查按这两个精确文件登记独立归属。
@@ -293,6 +295,8 @@ PG 首片范围和证据见[接入记录](frontend.md)。
 表达式只保留 owned 描述及 DuckDB 绑定/构图入口；自动广播选择统一归 `optimizer/broadcast.cpp::select_broadcast_join`；当前合同见[优化器参考](optimizer-framework.md#初始自动广播的选择合同)。
 
 `plan/physical_optimization.hpp` 维护 Hash 复用选择与已证明窗口候选的值合同。`optimizer/hash_partitioning.cpp` 和 `optimizer/window_group_limit.cpp` 拥有选择规则；`plan/physical_optimization.cpp` 的身份/候选来源校验、master 准备中的真实属性推导及桥接中的窗口语义证明仍独立。Hash 选择只控制额外 Exchange 的省略，不清空算子属性；Inner Broadcast 探测侧证明范围见[PP 属性合同](../design/physical-plan.md#pp-职责与-spark-对照审视)。生产入口显式传 Hash 记录及窗口选择器，native_planning 不链接优化库，未注入时采用保守方案。
+
+`native_planning/fragment_expand.inc` 为既有 `fragment.cpp` 私有实现，拥有 [Expand format82](spark-plan.md#native-expand-codec-decision) 的精确原生树/builtin/绑定资格及恢复证明；不依赖 Catalyst 或 master。Expand 的 PP/backend、`native_expand_input` 的实际 P/F 窄依赖与 ordinal/NULL 性资格、原 native Region direct 组合仍归 execution/spark_task，EP 的 Generator/PartitionLocal 组合归 entry，公共 codec/Task93 准入归 protocol；不新增库或角色依赖。
 
 `native_planning/physical.hpp` / `physical.cpp` 在既有 `lemo_duckdb_planning` 中定义独占会话、原生区域、字段绑定以及已准入算子族的 Draft 构建与编码入口；生产编译已接通 PhysicalPlan→RDD→Stage/Task。公共模型与纯属性合同归 `lemo_plan`；`master/planning/physical.cpp` 在 `lemo_master_planning` 中统一满足输入要求并产生 Prepared；通过后端类型库使用 DuckDB 类型值，不调用执行器。frontend 使用的 query_plan/query_protocol 继续无 DuckDB 依赖，具体编码边界见[类型设计](../design/types.md)。源码边界、当前实现与验证限制见[物理计划设计](../design/physical-plan.md)。
 
@@ -940,3 +944,7 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 `execution/collected_subquery_result.hpp` 及 BaseSubqueryExec.execute_collect/ReusedSubqueryExec 委托归既有 `lemo_spark_execution`；只保留既有 plans 层 LocalRelationData 抽象，不链接 DuckDB backend。`cli/native_subquery_result.hpp` 是上层组合适配头，复用 `lemo_catalyst_duckdb` 既有 native snapshot；不将 execution 依赖放进后者。详见[结果接口边界](spark-aqe.md#collected-subquery-result-interface)。
 
 `execution/in_subquery_exec.hpp/.cpp` 归 `lemo_spark_execution`，按源保存 InSubqueryExec 状态与受管 native/broadcast 依赖角色；`cli/native_in_subquery_runtime.hpp` 只在上层组合既有 execution 和 native DuckDB 接口，不向 `lemo_catalyst_duckdb` 加 execution 反向依赖。详见[状态与原生边界](spark-aqe.md#in-subquery-exec-state)，生产广播/默认安装未接。
+
+`execution/adaptive/cost_evaluator.hpp/.cpp`、`invalid_aqe_plan_exception.hpp/.cpp` 及 AdaptiveSparkPlanExec 核心重规划方法组归 `lemo_spark_execution`，复用原 plans/optimizer/Stage 与 planning owner。InvalidAQE 的结构化字段/actual plan 由原 planning failure 记录保存；SparkPlan 私有同frame回链scope不增加native长期图字段。详见[核心重规划合同](spark-aqe.md#adaptive-replanning-core-translation)。
+
+`execution/adaptive/stage_materialization_event.hpp/.cpp`、`stage_materialization_exception.hpp/.cpp` 归原 `lemo_spark_execution`；阶段完成队列沿 planning owner 的 Member/Trace 保存，复用原 PlanningFailure 的 cause/suppressed 记录，不新增 wire 或执行权威。真实回调/生产安装尚未接，见[阶段事件推进](spark-aqe.md#adaptive-stage-event-processing)。
