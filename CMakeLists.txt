@@ -120,7 +120,10 @@ target_include_directories(lemo_duckdb_types SYSTEM PUBLIC "${DUCKDB_ROOT}/sourc
 target_link_libraries(lemo_duckdb_types PUBLIC lemo_common "${DUCKDB_LIBRARY}")
 lemo_module(lemo_duckdb_semantics src/duckdb/lambda.cpp src/duckdb/local_relation_data.cpp src/duckdb/expression_definition.cpp src/duckdb/semantic.cpp src/duckdb/array_item.cpp src/duckdb/order.cpp src/duckdb/grouping.cpp)
 target_link_libraries(lemo_duckdb_semantics PUBLIC lemo_duckdb_types)
-lemo_module(lemo_catalyst_expressions src/catalyst/analysis/analysis_exception.cpp src/catalyst/expressions/regexp_expressions.cpp src/catalyst/expressions/datetime_expressions.cpp src/catalyst/expressions/nth_value.cpp src/catalyst/expressions/ranking_window_functions.cpp src/catalyst/expressions/least.cpp src/catalyst/expressions/constraint_expressions.cpp src/catalyst/expressions/normalize_nan_and_zero.cpp src/catalyst/expressions/replicate_rows.cpp src/catalyst/expressions/with.cpp src/catalyst/expressions/map_sort.cpp src/catalyst/expressions/collation_key.cpp src/catalyst/expressions/grouping.cpp src/catalyst/expressions/sub_expr_utils.cpp src/catalyst/expressions/expression_info.cpp src/catalyst/analysis/unresolved_function.cpp src/catalyst/util/string_utils.cpp src/catalyst/expressions/string_expressions.cpp src/catalyst/expressions/higher_order_functions.cpp src/catalyst/expressions/transform_values.cpp  src/catalyst/expressions/lambda_function.cpp src/catalyst/analysis/alias_resolution.cpp src/catalyst/analysis/unresolved_alias.cpp
+lemo_module(lemo_catalyst_expressions
+  src/catalyst/catalog/functions/function.cpp
+  src/catalyst/expressions/transform_expression.cpp
+  src/catalyst/analysis/analysis_exception.cpp src/catalyst/expressions/regexp_expressions.cpp src/catalyst/expressions/datetime_expressions.cpp src/catalyst/expressions/nth_value.cpp src/catalyst/expressions/ranking_window_functions.cpp src/catalyst/expressions/least.cpp src/catalyst/expressions/constraint_expressions.cpp src/catalyst/expressions/normalize_nan_and_zero.cpp src/catalyst/expressions/replicate_rows.cpp src/catalyst/expressions/with.cpp src/catalyst/expressions/map_sort.cpp src/catalyst/expressions/collation_key.cpp src/catalyst/expressions/grouping.cpp src/catalyst/expressions/sub_expr_utils.cpp src/catalyst/expressions/expression_info.cpp src/catalyst/analysis/unresolved_function.cpp src/catalyst/util/string_utils.cpp src/catalyst/expressions/string_expressions.cpp src/catalyst/expressions/higher_order_functions.cpp src/catalyst/expressions/transform_values.cpp  src/catalyst/expressions/lambda_function.cpp src/catalyst/analysis/alias_resolution.cpp src/catalyst/analysis/unresolved_alias.cpp
   src/catalyst/expressions/pretty_attribute.cpp src/catalyst/expressions/objects/assert_not_null.cpp src/catalyst/util/pretty_expression.cpp src/catalyst/expressions/expr_id.cpp
   src/catalyst/expressions/metadata.cpp src/catalyst/expressions/type_annotations.cpp src/catalyst/expressions/metadata_attribute.cpp
   src/catalyst/expressions/attribute_resolution.cpp src/catalyst/expressions/attribute_name_parser.cpp
@@ -182,6 +185,7 @@ lemo_module(lemo_spark_execution
   src/execution/metric/sql_metrics.cpp
   src/execution/datasources/basic_write_job_stats_tracker.cpp
   src/execution/datasources/v1_writes.cpp
+  src/execution/datasources/v2/v2_scan_partitioning_and_ordering.cpp
   src/execution/datasources/insert_into_hadoop_fs_relation_command.cpp
   src/execution/datasources/write_files.cpp
   src/execution/datasources/write_job_description.cpp

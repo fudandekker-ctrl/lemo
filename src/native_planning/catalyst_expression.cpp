@@ -23,6 +23,7 @@
 #include "lemo/native_planning/catalyst_concat.hpp"
 #include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/expressions/transform_expression.hpp"
 #include <duckdb/planner/expression_iterator.hpp>
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/collection_operations.hpp"
@@ -960,6 +961,8 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                     throw std::invalid_argument("native MakeDecimal input slot/type mismatch");
                 node = input->Copy();
             });
+    } else if (auto transform = access.cast<const c::TransformExpression>(expression)) {
+        result = compile_child(transform->resolved_function());
     } else if (auto apply = access.cast<const c::ApplyFunctionExpression>(expression)) {
         if (!apply->resolved()) throw std::invalid_argument("Native scalar arguments require rebinding");
         result = restore_native_scalar_function(connection_,*apply->function());

@@ -18,24 +18,7 @@
 #include "lemo/catalyst/catalog/function_catalog.hpp"
 #include "lemo/catalyst/catalog/catalog_errors.hpp"
 #include "lemo/catalyst/errors/query_compilation_errors.hpp"
-#include <array>
-#include <random>
 namespace lemo::catalyst {
-std::string BoundFunction::canonical_name() const {
-    // Source default UUID is fresh for every call, including the same object.
-    std::random_device random;
-    std::array<unsigned char, 16> bytes;
-    for (auto &byte : bytes) byte = static_cast<unsigned char>(random());
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    const char *digits = "0123456789abcdef";
-    std::string result;
-    for (size_t i = 0; i < bytes.size(); ++i) {
-        if (i == 4 || i == 6 || i == 8 || i == 10) result += '-';
-        result += digits[bytes[i] >> 4]; result += digits[bytes[i] & 0xf];
-    }
-    return result;
-}
 NoSuchFunctionException::NoSuchFunctionException(const Identifier &id)
     : AnalysisException("ROUTINE_NOT_FOUND", "42883", [&] {
         auto parts = id.name_space(); parts.push_back(id.name());

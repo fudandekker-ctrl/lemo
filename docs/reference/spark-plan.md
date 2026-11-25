@@ -406,9 +406,22 @@ C++ 用模板基类表达源 trait 的线性组合：默认 PartitioningPreservi
 <a id="v2-batch-scan"></a>
 ## V2批扫描与完整native Task输入
 
-Catalyst的[SupportsRead](../../include/lemo/catalyst/catalog/supports_read.hpp)、ScanBuilder/Scan/Batch/InputPartition和[DataSourceV2ScanRelation](../../include/lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp)保留原角色、Schema、输出ExprId和独立builder。ScanRelation是原leaf而非MultiInstanceRelation；clone不另分配输出身份。readSchema与输出包括collation/递归类型附件及NULL性核验，普通重命名按位置保留。未知统计保留size-only，未实现的非空keyGrouped/ordering报告拒绝；None/Some(empty)保留原Product区别。原Batch.createReaderFactory的读取职责由完整DuckDB Task适配承担，不引入逐行reader或假factory。
+Catalyst的[SupportsRead](../../include/lemo/catalyst/catalog/supports_read.hpp)、ScanBuilder/Scan/Batch/InputPartition和[DataSourceV2ScanRelation](../../include/lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp)保留原角色、Schema、输出ExprId和独立builder。ScanRelation是原leaf而非MultiInstanceRelation；clone不另分配输出身份。readSchema与输出包括collation/递归类型附件及NULL性核验，普通重命名按位置保留。未知统计保留size-only；LP报告转换见下文，物理BatchScanExec仍拒绝非空keyGrouped/ordering；None/Some(empty)保留原Product区别。原Batch.createReaderFactory的读取职责由完整DuckDB Task适配承担，不引入逐行reader或假factory。
 
 [原无pushdown降低](../../src/execution/datasources/v2/v2_scan_relation_push_down.cpp)每个关系occurrence创建独立builder→build→ScanRelation，保留原Project/Filter及完整Schema；固定PushDownUtils.pruneColumns的无列裁剪分支提供此保守路径依据。实际[DataSourceV2Strategy](../../src/execution/datasources/v2/data_source_v2_strategy.cpp)由默认SparkPlanner在原位置消费ScanRelation，保留残余Project/Filter。[BatchScanExec](../../src/execution/datasources/v2/batch_scan_exec.cpp)按源普通lazy val分别缓存Batch和分片成功值，初始化失败可重试，空集合与失败不混同；不按路径或同Table合并occurrence，不从split数量谎报Hash/Single。非空runtime/DPP/SPJ/ordering、V1/LocalScan/stream/写入尚未承接，不能用回退reader补缺。物理do_execute仍明确等待生产运行图接线。
+
+<a id="v2-scan-reported-properties"></a>
+
+### V2 扫描报告的分区与排序
+
+`V2ScanPartitioningAndOrdering` 按固定源分两次 transformDown：先读取 SupportsReportPartitioning 的 KeyGroupedPartitioning/UnknownPartitioning，再读取 SupportsReportOrdering。转换结果只记录源规则允许的 LP 属性，分区表达式引用必须属于当前扫描输出；未知分区描述保守忽略，ordering 转换错误不能吞成任意无序执行。connector 表达式/分区描述与报告 mixin 保持受管元信息，不改变 Scan 基类或安装数据读取器。
+
+规则所需 resolved V2ExpressionUtils 转换沿实际 FunctionCatalog/UnboundFunction.bind 取得 BoundFunction，TransformExpression 保函数 canonical 身份、bucket 参数和 reducer 兼容关系。实际 ScalarFunction 通过已有 NativeScalarFunction → ApplyFunctionExpression → DuckDB 编译，非 ScalarFunction 不因此获得 eval 能力；不新增 C++ 计算器或 JVM 反射。纯 BoundFunction 默认 canonicalName 实现从 catalog 分析文件原样拆入 expressions 库，避免新表达式反向链接 analyzer。
+
+限定 read profile 中规则接在 V2ScanRelationPushDown 后，完整通用 SparkOptimizer 仍因其他未移植依赖明确拒绝。BatchScanExec 继续拒绝非空 keyGrouped/ordering，storage-partition join、公共分区值下推和实际报告 provider 未接通。本包只完成源码，未编译、未测试、未新增 tests、未 review；不能据 LP 属性转换宣称物理分区布局已成立。
+
+源码证据：固定 `V2ScanPartitioningAndOrdering.scala` 全文 SHA256 `80e963ffb2206ce5f2935278d85302cf40c1096bb1dbac7029c75f5dc8b5ab2e` 与 `TransformExpression.scala` 全文 SHA256 `6b94c5e725cc059070308d40fbf38d2cbb65ae6c693748fa4b9c3b7d0b6ed4d5` 已核 inventory；resolved `V2ExpressionUtils.scala:40–169` 迁入本规则帮助函数，unresolved/general-scalar/math 转换未迁。connector_expressions 仅本包 literal/field/sort/transform 相关段，parser/rewritable/DDL 家族未迁。固定 `BoundFunction.java` 及 DataSourceV2Relation 的 funCatalog 段已实读，不宣称重新核过各自 inventory 摘要；默认 canonicalName 仍每次生成 UUID。测试源码实读 `V2ExpressionUtilsSuite.scala` 全文的 SPARK-39313（已核 inventory），`KeyGroupedPartitioningSuite.scala:68–242` 的函数与 LP 属性主题（固定官方源码，本包未单核该项 inventory）；其后的物理 SPJ 场景未读，所有测试均未运行。未知报告的源 warning 尚未接日志，未新增日志框架。
+
 
 [spark_task/scan](../../include/lemo/spark_task/scan.hpp)在同Task Binder索引域绑定既有metadata proxy，按显式位置映射保列顺序/重复，交compile_native_task_region融合完整本地原生树。复用既有serialize/finalize/restore；路径和范围只在原PlanInput/Worker NativeFileInput，不放入计算payload、不另造codec或文件读取器。Worker原fixed-input读取仍由DuckDB完成。新增cspark_spark_task对纯cspark_duckdb_planning的依赖仅复用该接缝；execution公共层不依赖native/plan或服务角色。
 
@@ -1016,6 +1029,8 @@ CacheStatisticsCounters/CacheScanCounters是专属native工厂产生的typed附�
 命令自身决定 Append、ErrorIfExists、Ignore 和 Overwrite 的分支，options 中 partitionOverwriteMode 优先于 typed SQLConf；动态覆盖仅在 Overwrite 且存在动态分区列时成立。静态覆盖先删除静态前缀及匹配 custom locations，动态覆盖不预删；写后根据真实更新分区添加和删除 catalog 分区，删除元信息保留 retainData=true。完整静态分区即使没有写出路径，也按源登记分区。随后按源顺序刷新 FileIndex、路径缓存及表统计。实际删除与目录操作、路径转义/解析和协议实例化属于 typed adapter，不能借命令将内部 Iceberg 表变成 Hadoop 目录覆盖。
 
 原生适配需在任何删除之前确认真实 driver scope、写运行时及提交能力；缺 provider 先拒绝，不能先删目录再因未接宿主失败。typed SQLConf 保 manageFilesourcePartitions=true、partitionOverwriteMode=STATIC、allowCollationsInMapKeys=false 和固定源 commitProtocolClass 默认；JVM 反射校验由实际 C++ protocol registry/factory 的身份校验适配，不引入 JVM。该命令源码不等于已有 PG 生产者或可用 FS/catalog/文件写入 provider。
+
+源码证据：固定 `InsertIntoHadoopFsRelationCommand.scala` 全文 SHA256 `ad37d67803e6a39e52a981499b1816781f09f2756f3541494558b4fc6b8f8be4` / blob `03d4f09ab3379b49014bb2d40671ecff198f82e9` 已核 inventory；`sources/InsertSuite.scala` 实读约 550–650、2485–2608 的分区登记、动态覆盖/custom locations、空静态 NULL 分区及 rename 失败场景。`SQLInsertTestSuite.scala` 仅检索片段，不算全文阅读；没有运行这些测试。
 
 ## 物理准备：Project、聚合替换与Sort清理
 

@@ -1827,9 +1827,9 @@
       "goal": "保原SaveMode、静态/动态overwrite、匹配分区删除、真实文件写入调用与catalog/FileIndex/cache/stats刷新顺序。",
       "acceptance": "源码与生产adapter分开验收；不改变内部表提交和Attempt权威，缺宿主需在删除前拒绝。待实际命令生产者及FS/catalog/writer适配安装后按另行授权验证。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "源码待提交发布，未编译/测试/review。",
+      "delivery": "a68530a64已推送远端main，仅源码发布，未编译/测试/review。",
       "next": "接具体生产者与兼容FS/catalog/runtime宿主；公共表写协议差异需讨论，当前只写代码。",
       "note": "完整command源码与typed配置已编写；目录覆盖策略保留在command，实际FS/路径转义、catalog增删、protocol factory与writer由受管宿主适配。Native执行域在首次删除前确认运行时能力，不能映射成内部Iceberg表目录覆写。未安装生产宿主，未编译/测试/新增tests/review，不登记端到端写入可用。",
       "documents": [
@@ -1841,6 +1841,35 @@
       "depends_on": [
         "CORE-V1-FILE-WRITES"
       ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-V2-SCAN-REPORTED-PROPERTIES",
+      "title": "翻译V2扫描分区排序报告及必要表达式源码模块",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-V2-SCAN-REPORTED-PROPERTIES",
+      "source": "固定Spark4.0.1：V2ScanPartitioningAndOrdering、必要resolved V2ExpressionUtils、TransformExpression和connector report/expression/function元信息角色。",
+      "goal": "保持两次transformDown、分区引用作用域、ordering转换和实际FunctionCatalog绑定，不将LP报告当成物理布局证明。",
+      "acceptance": "源码与生产Scan报告/物理SPJ支持分开验收；保实际DuckDB表达式编译边界与未支持分支拒绝；按后续授权验证。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "完整源码模块待提交发布；未编译/测试/review。",
+      "next": "继续固定源依赖模块，实际BatchScan/SPJ能力需完整物理实现后再启用。当前只写代码。",
+      "note": "保分区/ordering报告traits、connector描述、resolved converter、TransformExpression身份/兼容/reducer与已有native scalar计算边界。纯BoundFunction默认实现拆至expressions库，避免反向依赖analysis。现BatchScan非空keyGrouped/ordering拒绝仍保留；未安装生产报告provider，未编译/测试/新增tests/review。",
+      "documents": [
+        "docs/reference/spark-plan.md#v2-scan-reported-properties"
+      ],
+      "related_task_ids": [],
+      "depends_on": [],
       "reports": [],
       "updated": "2026-11-26"
     }
