@@ -1,0 +1,45 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// C++ adaptation of Spark 4.0.1 DynamicJoinSelection.scala,
+// commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#pragma once
+#include "lemo/catalyst/rules/rule.hpp"
+#include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/rdd/map_output_statistics.hpp"
+namespace lemo::execution::adaptive {
+class DynamicJoinSelection final : public catalyst::Rule<catalyst::LogicalPlan> {
+    using Defaults = catalyst::ExtractEquiJoinKeys::DefaultLiteralFactory;
+    using StoredDefaults = catalyst::FieldCodec<Defaults>::Stored;
+    struct GCArgs { std::string name; std::tuple<StoredDefaults> fields; };
+    friend struct catalyst::NodeFactory<DynamicJoinSelection>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Defaults defaults = {}) {
+        return {"org.apache.spark.sql.execution.adaptive.DynamicJoinSelection",
+            {catalyst::FieldCodec<Defaults>::store(access, std::move(defaults))}};
+    }
+public:
+    DynamicJoinSelection(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule::Trace(visitor); fields_.Trace(visitor); }
+    Ptr apply(const Ptr &) const override;
+private:
+    bool has_many_empty_partitions(const MapOutputStatistics &) const;
+    bool prefer_shuffled_hash_join(const MapOutputStatistics &) const;
+    std::optional<catalyst::JoinStrategyHint> select_join_strategy(const catalyst::Join &, bool is_left) const;
+    catalyst::PlanningFields<StoredDefaults> fields_;
+};
+} // namespace lemo::execution::adaptive

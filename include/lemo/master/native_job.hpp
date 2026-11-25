@@ -44,6 +44,7 @@ struct NativeCompiledStage {
     std::optional<int32_t> shuffle_id;
     std::shared_ptr<const scheduler::NativeStageProvenance> provenance;
     std::vector<int32_t> parents;
+    bool broadcast = false; // A build collection ResultStage, never a synthetic Shuffle.
 };
 struct NativeJobCompilation {
     int32_t result_stage = 0;

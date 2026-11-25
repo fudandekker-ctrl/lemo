@@ -1,12 +1,13 @@
 #pragma once
 #include "lemo/execution/planning_rdd.hpp"
 #include <stdexcept>
+#include <any>
 #include <vector>
 namespace duckdb { class DataChunk; }
 namespace lemo::rdd { template<class T> class RDD; }
 namespace lemo::execution {
-namespace exchange { class ShuffleExchangeExec; }
-namespace joins { class ShuffledHashJoinExec; }
+namespace exchange { class ShuffleExchangeExec; class BroadcastExchangeExec; }
+namespace joins { class ShuffledHashJoinExec; class BroadcastHashJoinExec; }
 namespace aggregate { class HashAggregateExec; class SortAggregateExec; }
 namespace window { class WindowExec; }
 class ProjectExec;
@@ -54,6 +55,12 @@ public:
     virtual BatchRDDPtr project(PlanningBorrow<const ProjectExec>, BatchRDDPtr parent) const = 0;
     virtual BatchRDDPtr shuffle_exchange(PlanningBorrow<const exchange::ShuffleExchangeExec>, BatchRDDPtr) const {
         throw std::logic_error("ShuffleExchange requires the Stage/Task Shuffle backend");
+    }
+    virtual std::any broadcast_exchange(PlanningBorrow<const exchange::BroadcastExchangeExec>, BatchRDDPtr) const {
+        throw std::logic_error("BroadcastExchange requires its actual native build declaration backend");
+    }
+    virtual BatchRDDPtr broadcast_hash_join(PlanningBorrow<const joins::BroadcastHashJoinExec>, BatchRDDPtr, const std::any &) const {
+        throw std::logic_error("BroadcastHashJoin requires its actual native broadcast backend");
     }
     virtual BatchRDDPtr shuffled_hash_join(PlanningBorrow<const joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const {
         throw std::logic_error("ShuffledHashJoinExec requires the complete DuckDB Task join backend");

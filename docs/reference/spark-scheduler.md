@@ -573,3 +573,12 @@ Native Job B恢复运行记录：17main集中15main及documentation通过，两�
 [测试专用fragment宿主](../../tests/cli/native_job_running_cancel_fragment.cpp)沿现worker_publication_cleanup_fragment的做法，在该测试可执行文件中编译原fragment_execution.cpp，仅以DuckDBShuffleWriter子类于真实非空batch完成append后暂停；[门闩](../../tests/cli/native_job_running_cancel_fault.hpp)精确匹配本次query/resultStage/task0/attempt0输出路径，不持Worker状态锁，取消或异常路径均释放，20秒超时明确失败。正式Worker库没有测试flag、回调或替代停止算法；CMake仅须将该TU加入原native_aqe_rdd_execution测试target。
 
 实际断言入口在[native_aqe_rdd_execution_test](../../tests/cli/native_aqe_rdd_execution_test.cpp)：先等待真正final计算输出batch，再用原RPC确认唯一Worker Attempt=running、无公开result及执行slot仍占用；request_cancel后门闩未放开时不得提前释放/发布；放开后核真实Cancelled、源Job只失败一次、监听器前active_job/job_ids已解除、无finished输出或receipt、observer close保持原失败对象、Worker槽位/查询收尾以及最后测试根撤销后的Job释放。这是实际Task输出流在途取消，不能扩大为所有IO中断、超长算子内部暂停或完整Task.run移植；完整application/mapJob、指标采集及规划图/AQE控制仍为原待办。
+
+<a id="native-broadcast-collection-job"></a>
+### Native Broadcast collection Job（源码接入，未编译/未测试）
+
+Inner/LeftOuter BuildRight BHJ 的广播准备独立于最终 Result Job：`NativeJobBroadcastCapture` 从实际 build RDD、完整 EP Broadcast Exchange 与输出端口建立 collection ResultStage 的不可变 provenance；source Stage 图显式保留该 parent，不伪装为 ShuffleMapStage，也不从相同 Schema 推断依赖。其实现/上游及范围归 [BHJ owner](spark-plan.md#native-broadcast-join-rdd)。原唯一 DAG 仍推进实际 build Task、Attempt 和物化，`NativeJobExecution` 只在原 before_begin 回调登记 collection ActiveJob、观察原 round，在 stage_completed 中核对当前完整选中 Manifest 与原 materialization 后按 dense outputId 标记完成、先解除 Job/Stage backlink 再通知内部 metadata listener。Manifest 是元数据，不是表行；Master 不构建或持有业务哈希表。
+
+build 输出失效时，原 DAG 组织补算，collection Job 按新轮次重新登记；已有 source ResultStage 的 first_job_id 及静态 provenance 保留，不分配另一份 Attempt/ready 状态。失败或取消沿原 post-detach close 清理尚未结束的 collection Job，通知失败后释放引用；最终 Result Job 的 terminal publication 和 action observer 边界保持。与 Spark Driver 收集业务行的必要差异是 collection 只确认 Worker 的完整选中输出，实际数据沿已有 Broadcast 输入合同交给消费 Task。
+
+新增广播网络夹具中的 metadata 子场景定义完整域、提前收尾拒绝、失效后再准备及取消清理，尚未运行。未编译/测试，未声称实际多 Job 生命周期、宽域恢复、广播超时或跨主机性能通过；不改变前述既有 Result Job 的历史证据范围。

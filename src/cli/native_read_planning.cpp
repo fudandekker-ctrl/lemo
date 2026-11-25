@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/native_result_stage.hpp"
 #include "lemo/cli/planning_request_context.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
@@ -230,6 +231,8 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
                 auto rdd = execution->to_rdd();
                 check_cancelled();
                 auto result = lower_native_rdd_execution(rdd, identity, session, storage_output_schema, access.dispatcher());
+                result.query.result_action_factory = make_native_result_action_factory(access, result, rdd,
+                    native_session, request);
                 check_cancelled();
                 return result;
             } catch (const Cancelled &) { throw; }

@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/master/planning.hpp"
@@ -158,17 +159,25 @@ void application_release_keeps_actual_observer_owner() {
             identity(), session_identity(), [] {}, block.output_schema);
         check(artifact.query.adaptive && artifact.query.adaptive->materialization_observer,
             "actual application compile registers its qualified Shuffle observer");
+        check(bool(artifact.query.result_action_factory), "default read compilation installs its actual Result factory");
+        auto first_action = artifact.query.result_action_factory->create();
+        auto second_action = artifact.query.result_action_factory->create();
+        check(first_action && second_action && first_action.get() != second_action.get(),
+            "repeated actions must create independent unconsumed Result stages");
+        first_action.reset(); second_action.reset();
+        // Preserve the original standalone observer lifetime contract separately.
+        artifact.query.result_action_factory.reset();
         auto factory = artifact.query.adaptive->materialization_observer;
         const auto definition = make_plan_snapshot_from_validation(artifact.query, "native-entry-owner-lease",
             artifact.query.validation);
-        auto observer = factory(definition);
+        auto observer = factory(definition, {});
         application.reset();
         runtime.reset();
         context.reset();
         check(!expired_runtime.expired(), "in-flight actual observer retains its original native runtime after App release");
         // Production artifact replay may create another observer after its original
         // application facade has gone. Both use the original host Control owner.
-        auto survivor = factory(definition);
+        auto survivor = factory(definition, {});
         observer->close({});
         observer.reset();
         artifact.query.adaptive.reset();
@@ -233,6 +242,23 @@ void contracts() {
     check(!util::ThreadContext::is_bound(), "foreign request starts unbound");
     auto result = application.compile(query, {{"orders",fixed}}, conf, configuration,
         identity(), session_identity(), check_cancelled, query.native_blocks[0].output_schema);
+    check(bool(result.query.result_action_factory), "actual NativeRead production compile attaches Result action ownership");
+    auto copied_query = result.query;
+    auto definition = std::move(copied_query).bind_execution("default-read-factory");
+    check(definition.result_action_factory == result.query.result_action_factory && !copied_query.result_action_factory &&
+        !definition.adaptive_controller, "binding transfers the factory without inventing a controller on master");
+    auto snapshot = make_plan_snapshot_from_validation(result.query, "controller-source", result.query.validation);
+    std::shared_ptr<const NativeAQEControllerContext> controller;
+    host->invoke([&](e::PlanningOwnerAccess &access) {
+        controller = NativeAQEControllerContext::create(access, result.query.validation);
+        check(controller->next_id(access) == 0 && controller->ids(access, *snapshot)->next_id() == 1 &&
+            controller->next_id(access) == 2, "Result and observer roles consume the exact same controller sequence");
+    });
+    auto wrong_owner = std::make_shared<e::PlanningHeapHost>();
+    rejects<std::logic_error>([&] {
+        wrong_owner->invoke([&](e::PlanningOwnerAccess &access) { (void)controller->ids(access, *snapshot); });
+    });
+    wrong_owner->close();
     check(configurations == 1, "owner configuration executes exactly once per actual compile");
     check(!util::ThreadContext::is_bound() && !NativeReadSession::active_session(),
         "new request restores its foreign thread binding and Session state");

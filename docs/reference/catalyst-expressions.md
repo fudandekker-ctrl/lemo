@@ -338,7 +338,7 @@ UnresolvedAttribute 的 quoted 保留单一原始名称，quoted_string 使用�
 - Metadata JSON 输入/输出、完整诊断字段展示；UnresolvedAttribute 的 quoted/name splitter 已移植，SQL Parser 入口不迁入，PG adapter 继续直接构造 nameParts。
 - [QueryPlan 和通用 PlanExpression](catalyst-query-plan.md)已移植相互引用、子查询遍历与表达式改写的基础合同；[SubqueryExpression/AnalysisHelper](catalyst-logical-plan.md)已有分析基础接口、普通表达式作用域的子查询识别和外部引用辅助方法。[具体 ScalarSubquery](catalyst-logical-plan.md#scalar-integrity) 已接入规划库；其余子查询节点与完整 LogicalPlan、ExpressionSet 长度受限诊断，以及 DuckDB 语义桥接消费仍待补齐。
 
-本页不声明整个 expressions-core 已完成。上述基础合同与 QueryPlan/LogicalPlan 按固定模块依赖推进；不扩展旧 `native_planning/logical.hpp` 的临时 variant 模型。生产入口切换、完整 SQL、分布式失败和恢复验收继续按迁移目标推进。
+本页不声明整个 expressions-core 已完成。上述基础合同与 QueryPlan/LogicalPlan 按固定模块依赖推进；使用永久 Catalyst 树与表达式模型。生产入口切换、完整 SQL、分布式失败和恢复验收继续按迁移目标推进。
 
 
 ## 布尔谓词与交换律规范化

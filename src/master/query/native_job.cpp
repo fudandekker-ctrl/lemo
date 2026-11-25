@@ -95,6 +95,27 @@ private:
     uint32_t stage_;
     std::shared_ptr<const Domain> domain_;
 };
+struct BroadcastBuildReceipt {
+    uint32_t output_id;
+    std::shared_ptr<const ResultManifest> selected;
+};
+class BroadcastBuildListener final : public s::JobListener {
+public:
+    BroadcastBuildListener(AsyncLogFile log,std::string query):log_(std::move(log)),query_(std::move(query)) {}
+    void task_succeeded(int32_t index,const std::any &value) override {
+        const auto &receipt=std::any_cast<const BroadcastBuildReceipt &>(value);
+        require(receipt.output_id==uint32_t(index) && receipt.selected && receipt.selected->identity.query_id==query_,
+            "native broadcast collection receipt mismatch");
+        log_.append(LogRecord("master","native_job","INFO","native_broadcast_build_selected")
+            .field("query",query_).field("output",index));
+    }
+    void job_failed(std::exception_ptr) override {
+        log_.append(LogRecord("master","native_job","INFO","native_broadcast_job_failed").field("query",query_));
+    }
+private:
+    AsyncLogFile log_;
+    std::string query_;
+};
 class LoggingListener final : public s::JobListener {
 public:
     LoggingListener(AsyncLogFile log, std::string query) : log_(std::move(log)), query_(std::move(query)) {}
@@ -136,6 +157,8 @@ struct NativeJobExecution::Impl {
     std::map<int32_t, std::set<int32_t>> job_stages;
     std::map<int32_t, s::ActiveJob::Ptr> jobs;
     s::ActiveJob::Ptr result_job;
+    std::map<int32_t,s::ActiveJob::Ptr> broadcast_jobs;
+    int32_t next_broadcast_job_id = 1;
     std::shared_ptr<const Materialization> prepared;
     std::shared_ptr<const ExecutionPlanSnapshot> prepared_definition;
     std::vector<std::shared_ptr<const ResultManifest>> prepared_results;
@@ -181,10 +204,21 @@ struct NativeJobExecution::Impl {
         auto domain = std::make_shared<Domain>(snapshot, definition.execution_stage);
         auto input = std::make_shared<s::NativeStageInput>(*definition.provenance, domain);
         s::Stage::Ptr stage;
-        if (id == compilation->result_stage) {
+        if (id == compilation->result_stage || definition.broadcast) {
+            if(definition.broadcast) {
+                require(id!=compilation->result_stage && definition.exchange && !definition.shuffle_id,
+                    "native broadcast ResultStage has a result/Shuffle role collision");
+                const auto &planned=stage_definition(*snapshot,definition.execution_stage);
+                const auto exchange=std::find_if(planned.exchanges.begin(),planned.exchanges.end(),[&](const auto &entry) {
+                    return entry.id==*definition.exchange && entry.port==definition.output_port;
+                });
+                require(exchange!=planned.exchanges.end() && exchange->kind==ExchangeKind::Broadcast && exchange->buckets==1,
+                    "native build ResultStage lost its actual Broadcast Exchange");
+            }
             std::vector<int32_t> partitions(domain->partitions().size());
             std::iota(partitions.begin(), partitions.end(), 0);
-            stage = std::make_shared<s::ResultStage>(id, input, std::move(partitions), std::move(parents), 0);
+            stage = std::make_shared<s::ResultStage>(id, input, std::move(partitions), std::move(parents),
+                definition.broadcast ? next_broadcast_job_id : 0);
         } else {
             require(definition.exchange && definition.shuffle_id, "native map Stage missing actual Shuffle mapping");
             const auto &planned = stage_definition(*snapshot, definition.execution_stage);
@@ -238,7 +272,7 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
     }
     require(impl_->definitions.count(impl_->compilation->result_stage), "native Job missing final source Stage");
     const auto &result = *impl_->definitions.at(impl_->compilation->result_stage);
-    require(!result.exchange && !result.shuffle_id && result.execution_stage == impl_->initial->plan().result_stage &&
+    require(!result.broadcast && !result.exchange && !result.shuffle_id && result.execution_stage == impl_->initial->plan().result_stage &&
         result.output_port == impl_->initial->plan().result_port, "native Result Stage mapping differs from execution result");
     if (impl_->compilation->make_result_observer) {
         // Prepare the incomplete-close error before any producer escapes. A
@@ -280,6 +314,15 @@ void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapsho
         auto source = impl_->ensure_stage(definition.id, snapshot, stage, visiting);
         source->observe_native_attempt(next_round, count(missing.size()));
         source->latest_info()->submission_time = now_ms();
+        if(definition.broadcast && !impl_->broadcast_jobs.count(definition.id)) {
+            require(impl_->next_broadcast_job_id<std::numeric_limits<int32_t>::max(),"native broadcast Job id capacity");
+            auto job=std::make_shared<s::ActiveJob>(impl_->next_broadcast_job_id++,source,source->call_site,
+                std::make_shared<BroadcastBuildListener>(impl_->log,impl_->initial->query()),nullptr,
+                impl_->compilation->properties?impl_->compilation->properties->clone():nullptr);
+            try { impl_->register_job(job);impl_->broadcast_jobs.emplace(definition.id,job); }
+            catch (...) { impl_->unlink(job);throw; }
+            impl_->event("native_broadcast_job_registered");
+        }
     }
     const auto &result = *impl_->definitions.at(impl_->compilation->result_stage);
     if (stage != result.execution_stage || impl_->result_job) return;
@@ -308,8 +351,41 @@ void NativeJobExecution::stage_completed(uint32_t stage, uint64_t round) {
             "native Stage completion differs from actual accepted DAG round");
     }
     // All mapped source identities observe this same accepted execution round.
-    for (const auto &definition : impl_->compilation->stages) if (definition.execution_stage == stage)
+    for (const auto &definition : impl_->compilation->stages) if (definition.execution_stage == stage && !definition.broadcast)
         impl_->stages.at(definition.id)->latest_info()->completion_time = now_ms();
+    // This is a receipt of the original DAG's complete selected materialization,
+    // not another readiness flag. No row/hash payload is delivered to Master.
+    for(const auto &definition:impl_->compilation->stages)if(definition.execution_stage==stage && definition.broadcast) {
+        const auto found=impl_->broadcast_jobs.find(definition.id);
+        require(found!=impl_->broadcast_jobs.end(),"native broadcast completed without its collection Job");
+        const auto job=found->second;
+        const auto materialized=impl_->outputs->materialization_snapshot(stage);
+        require(materialized && materialized->generation && impl_->outputs->missing(stage).empty() &&
+            materialized->statistics.query_id==impl_->initial->query() && materialized->statistics.stage_id==stage &&
+            materialized->statistics.plan_sha256==impl_->initial->sha256() &&
+            materialized->blocks.producers.size()==size_t(job->num_partitions),
+            "native broadcast collection requires a complete accepted materialization");
+        std::map<uint32_t,std::shared_ptr<const ResultManifest>> selected;
+        for(const auto &manifest:materialized->blocks.producers) {
+            require(manifest && manifest->identity.query_id==impl_->initial->query() && manifest->identity.stage_id==stage &&
+                !manifest->table_output && selected.emplace(manifest->identity.task_id,manifest).second,
+                "native broadcast has foreign or duplicate selected output");
+            const auto current=impl_->outputs->find(stage,manifest->identity.task_id);
+            require(current && current->local.identity==manifest->identity,"native broadcast selection is no longer current");
+        }
+        const auto &parts=impl_->domains.at(definition.id)->partitions();
+        std::vector<BroadcastBuildReceipt> receipts;
+        for(size_t i=0;i<parts.size();++i) {
+            const auto manifest=selected.find(parts[i].task_id);
+            require(manifest!=selected.end(),"native broadcast lost a selected build partition");
+            receipts.push_back({uint32_t(i),manifest->second});
+        }
+        impl_->stages.at(definition.id)->latest_info()->completion_time=now_ms();
+        std::fill(job->finished.begin(),job->finished.end(),true);job->num_finished=job->num_partitions;
+        impl_->unlink(job);impl_->broadcast_jobs.erase(found);
+        for(size_t i=0;i<receipts.size();++i)job->listener->task_succeeded(int32_t(i),receipts[i]);
+        impl_->event("native_broadcast_job_completed");
+    }
 }
 void NativeJobExecution::prepare_result(std::shared_ptr<const ExecutionPlanSnapshot> snapshot,
     std::shared_ptr<const Materialization> materialization) {
@@ -416,6 +492,7 @@ void NativeJobExecution::close(std::exception_ptr error) noexcept {
     // Only this explicit post-detach fence may release an observer's external
     // planning handles; terminal notification alone is not a drain proof.
     impl_->result_observer.reset();
+    impl_->broadcast_jobs.clear();
     impl_->job_stages.clear();
     impl_->prepared_results.clear(); impl_->prepared.reset(); impl_->prepared_definition.reset();
     impl_->event(error ? "native_job_closed_failure" : "native_job_closed");

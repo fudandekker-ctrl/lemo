@@ -199,6 +199,10 @@ NativeJoinRDDPartition::NativeJoinRDDPartition(int32_t index, std::shared_ptr<co
     require(index_ >= 0 && left_ && right_ && left_->index() == index_ && right_->index() == index_,
         "native Join zipped partition differs from its actual parents");
 }
+NativeBroadcastJoinRDD::NativeBroadcastJoinRDD(std::shared_ptr<NativeBatchRDD> stream, NativeBroadcastBuild build,
+        std::shared_ptr<const NativeRDDPlanningServices> services)
+    : NativeBatchRDD(stream->context(), parent_dependency(stream), std::move(services)),
+      stream_(std::move(stream)), build_(std::move(build)) {}
 NativeJoinRDD::NativeJoinRDD(std::shared_ptr<NativeShuffledRDD> left, std::shared_ptr<NativeShuffledRDD> right,
         std::shared_ptr<const NativeRDDPlanningServices> services)
     : NativeBatchRDD(left ? left->context() : nullptr,

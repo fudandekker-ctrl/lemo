@@ -4,15 +4,15 @@
 
 本文拥有长期规划框架的职责、接口和适配原则；阶段、依赖及验收只在[迁移计划](../../development/roadmap.md#spark-framework-migration)维护。现有生产链路见[规划总览](../planning.md)，模块实际归属见[模块参考](../../reference/modules.md)。
 
-长期方向已明确；下文描述目标合同，具体实现及验证边界见[规划内核参考](../../reference/planning-kernel.md#自有-lp-的首条执行链)。源码核查基线为 b115a500e2c178e6617be7b205e025d1fb1d6df8（2026-11-19）。已有局部语义接口和显式 Scan/Filter/Project 迁移入口；默认生产入口尚未切换，不能据本文宣称目标链路已完成或 Spark 机制已全部迁移。上游测试只读取、未运行。
+长期方向已明确；下文描述目标合同，具体实现及验证边界见[规划内核参考](../../reference/planning-kernel.md#自有-lp-的首条执行链)。默认生产入口仍采用 DuckDB 全局规划；显式 Spark 读入口采用永久 Catalyst LP，覆盖范围由当前参考维护。早期小型 LP 原型已退役，不能据此宣称目标链路已完成或 Spark 机制已全部迁移。
 
 ### 实施方式与当前结构纠偏
 
 实施以 Spark **4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e** 的源码为底稿：先移植分层、抽象、节点定义和机制，再适配 PG 与 DuckDB。框架合同与算子功能覆盖分开；单个函数、重载和复杂类型分支的非阻塞缺口归入现有owner待办，注明影响、归属与完成条件，不要求先全部补齐才推进主干接口；未支持路径明确拒绝。验证按完整批次及模块里程碑组织，迭代保持聚焦，不因每个节点重跑相邻回归；首批只执行部分节点，不授权建立另一套临时树模型、表达式模型或优化器。每个模块动手前须登记固定源码文件、类、关键合同、测试和必要差异；未核对项先核对，不从名称相似推定符合。
 
-当前新增小型 LP 是语义适配与执行验证原型，不是已经完成的 Spark 框架。它的 `variant<Node>`、原生表达式槽、聚合 groups/calls 模型和 LP→DuckDB 关系树→既有 PP 的入口，须按下表替换或收敛；此前 SQL/接口测试只保留其实际适配与执行证据。下一步先对齐永久接口，不继续给该原型追加 RuleExecutor 或扩展算子来逼近 Spark。
+规划框架直接沿永久 Catalyst TreeNode、Expression、LogicalPlan 和 SparkPlan 演进，不再保留早期小型 LP 适配原型。原型退役及行为覆盖边界由[规划内核参考](../../reference/planning-kernel.md#自有-lp-的首条执行链)维护。
 
-固定模块、源码文件、类/声明导航、关键合同、测试与当前候选位置统一维护于[移植对应清单](../../reference/spark-porting.md)，逐文件摘要与完整目录见其 JSON 索引。已知结构差距仍为：小型 LP 缺统一 TreeNode/QueryPlan/Expression 合同，Project 未区分 Attribute/Alias 身份，Aggregate 字段更接近 DuckDB 模型，当前入口先转 DuckDB 关系树再由桥接生成 PP。它们须按永久结构替换；现有 PP 属性、Spec 和运行设施逐项核对后迁入，不因类名相似默认保留。
+固定模块、源码文件、类/声明导航、关键合同、测试与当前候选位置统一维护于[移植对应清单](../../reference/spark-porting.md)，逐文件摘要与完整目录见其 JSON 索引。现有 PP 属性、Spec 和运行设施逐项核对后迁入，不因类名相似默认保留。
 
 ### 首批永久接口与调整顺序
 
@@ -20,12 +20,12 @@
 
 1. **TreeNode<T>**：统一 children、with_new_children、map_children、transform_up/down、find/collect/foreach、fast_equals，保留 Origin/tag 与树形状约束；使用 C++ 显式复制和受控共享替代 Scala 反射及 GC。pattern/pruning 的机制也在对应清单，不因首批不用而换成不兼容遍历。
 2. **Expression / NamedExpression / AttributeReference / Alias / ExprId**：统一表达式树、引用与作用域身份、canonicalized/semantic_equals、类型/NULL/确定性事实；具体计算不落到 C++ eval。DuckDB 语义附件与全局表达式身份分离；绑定环境缺项须补引擎或桥接接口。
-3. **QueryPlan<T> / LogicalPlan / PhysicalPlan**：LP/PP 使用同一树基础；统一 output/expressions/references、表达式改写、完整性与逻辑链接。按 Spark 类定义节点字段和叶/单子/双子节点；当前小型 variant LP 不再作为长期接口。
+3. **QueryPlan<T> / LogicalPlan / PhysicalPlan**：LP/PP 使用同一树基础；统一 output/expressions/references、表达式改写、完整性与逻辑链接。按 Spark 类定义节点字段和叶/单子/双子节点；不建立另一套临时 LP 模型。
 4. **Rule<T> / RuleExecutor<T> / Batch / Once / FixedPoint**：遵循固定源码的执行、终止、校验和观测合同；Analyzer、Optimizer、物理准备规则消费同一基础。Once 与 FixedPoint(1) 不混为一谈。
 5. **QueryPlanner / Strategy / PhysicalPlan 的属性接口**：策略基于自有 LP 选择物理树；required_child_distribution / required_child_ordering 与 output_partitioning / output_ordering 分离，EnsureRequirements 负责必要满足。物理树之后才生成运行图，不能以 DuckDB 全局树作中间规划权威。
 6. **DuckDB 语义服务与 Task backend**：服务只绑定类型、函数/UDF、转换、聚合状态和属性；backend 消费已冻结的本地计算区域，一次构造完整原生 Task 计划。普通 operator 间不增加强制数据边界；原生表达式/状态定义的编译期重建不等于行数据导出导入。
 
-调整先后为：固定源码/测试清单与永久合同 → 通用树/表达式/QueryPlan 和 RuleExecutor 机制 → 按上游节点重建当前 LP、校正 Alias/聚合字段及 adapter → 长期 PP 树/策略/属性准备，并收敛已有端口图为 lowering 表示 → 完整 Task backend 与已有执行用例重新接通 → 真实 PG 验收 → 后续算子/规则/统计/AQE 覆盖。已存在代码仅在对应核对后迁入，替换部分及时退出；不把原型包一层基类就算移植完成。
+调整先后为：固定源码/测试清单与永久合同 → 通用树/表达式/QueryPlan 和 RuleExecutor 机制 → 按上游节点完善永久 LP、Alias/聚合字段及 adapter → 长期 PP 树/策略/属性准备，并收敛已有端口图为 lowering 表示 → 完整 Task backend 与已有执行用例重新接通 → 真实 PG 验收 → 后续算子/规则/统计/AQE 覆盖。已存在代码仅在对应核对后迁入，替换部分及时退出；不把原型包一层基类就算移植完成。
 
 固定源码目录与入口对应已经建立；各模块的合同逐项核对、移植和运行验证仍依[路线图](../../development/roadmap.md#spark-framework-migration)推进。源码/测试的读取不等于迁移或运行验证；完整框架移植与功能覆盖分别验收。确需改变 Spark 核心职责、状态转换或正确性机制时，先列出具体不兼容点、最小适配及影响，再讨论。
 

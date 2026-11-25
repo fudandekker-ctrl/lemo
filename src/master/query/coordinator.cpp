@@ -65,6 +65,7 @@ struct NetworkCoordinator::Impl {
     std::unique_ptr<DAGScheduler> dag_graph;
     std::exception_ptr execution_error;
     std::unique_ptr<AdaptiveMaterializationObserver> materialization_observer;
+    std::shared_ptr<const AdaptiveControllerContext> adaptive_controller;
     ShuffleMetadataRegistry shuffle_metadata;
     fs::path job;
     std::string query = query_token();
@@ -355,7 +356,7 @@ struct NetworkCoordinator::Impl {
             return std::make_shared<StageOutputTracker>(active_plan, query,
             original_sha256, job, scheduling.request_id, scheduling.master_session); }();
         if (policy_plan && policy_plan->materialization_observer) {
-            materialization_observer = policy_plan->materialization_observer(active_plan);
+            materialization_observer = policy_plan->materialization_observer(active_plan, adaptive_controller);
             check(bool(materialization_observer), "null adaptive materialization observer");
         }
         auto find_stage = [&](uint32_t id) -> const PlanStage & {
@@ -1369,6 +1370,9 @@ DeliveredQueryResult NetworkCoordinator::execute_result(std::shared_ptr<const Ex
 }
 DeliveredQueryResult NetworkCoordinator::execute_result(QueryExecutionDefinition definition, QueryResultDelivery delivery) {
     check(bool(definition.plan), "missing execution definition");
+    impl_->adaptive_controller = std::move(definition.adaptive_controller);
+    struct ReleaseController { std::shared_ptr<const AdaptiveControllerContext> &value;
+        ~ReleaseController(){value.reset();} } release_controller{impl_->adaptive_controller};
     impl_->native_job_compilation=std::move(definition.native_job);
     struct ReleaseNativeJob {std::shared_ptr<const NativeJobCompilation> &value;
         ~ReleaseNativeJob(){value.reset();}} release_native_job{impl_->native_job_compilation};

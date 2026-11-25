@@ -54,7 +54,7 @@ Origin 仍在原构造作用域捕获，父 child 校验先于节点自身校验
 
 当前shared_ptr/children/Rule接口仍是已实现合同；下一次整图迁移的Root/内部Member/owner局部Borrow及prepared构造方案统一见[贯穿接口提案](spark-aqe.md#planning-graph-api-proposal)。Borrow 基础已在首批集中记录的 planning_heap 项通过限定场景验证；TreeNode Ptr 仍未切换，不能仅替换Ptr别名或把既有shared图装进GC wrapper便宣称树已迁移。
 
-依赖本树的[规则执行器](catalyst-rules.md)、[表达式与身份](catalyst-expressions.md)和[QueryPlan](catalyst-query-plan.md)独立维护当前范围。LogicalPlan/PhysicalPlan、具体子查询与完整语义绑定等继续按清单依赖推进。当前小型 `native_planning/logical.hpp` 是待替换原型，不作为本模块的树基类。生产切换和完整 SQL、分布式故障验收仍是后续目标的一部分。
+依赖本树的[规则执行器](catalyst-rules.md)、[表达式与身份](catalyst-expressions.md)和[QueryPlan](catalyst-query-plan.md)独立维护当前范围。LogicalPlan/PhysicalPlan、具体子查询与完整语义绑定等继续按清单依赖推进。本模块是永久规划树基础；早期小型 LP 原型已退役。生产切换和完整 SQL、分布式故障验收仍是后续目标的一部分。
 
 `has_own_pattern` 为 C++ 类型匹配提供只读的 intrinsic nodePatterns 检查，与递归 treePatternBits 分开。正式 Project 用它识别当前表达式作用域内的特殊表达式，防止把 PlanExpression 所持子查询的 aggregate/generator/window 分类混入外层；未增加另一份可变 kind 字段。该边界由 `catalyst_project` 的内外层计划反例验证。
 

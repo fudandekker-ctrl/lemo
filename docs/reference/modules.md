@@ -112,7 +112,7 @@ AQE 编译上下文按三方职责交接：`native_planning/adaptive.cpp` 识别
 `plan/native_analysis.hpp` 与 `src/plan/native_analysis.cpp` 归 `lemo_query_plan`，
 拥有 metadata-only request/result、Query18/Composition10 purpose 校验及独立 codec；
 opaque kernel type 和可选 public DataType 都是值，不链接 DuckDB 或角色实现。
-`native_planning/logical.hpp` / `logical.cpp` 归既有 `lemo_duckdb_planning`；`native_planning/semantic.hpp` 仅兼容 include，表达式定义快照/恢复、[原生 lambda 槽位/捕获/索引适配](catalyst-expressions.md#array-transform-native)及局部函数/聚合/转换绑定均归下表的独立 lemo_duckdb_semantics；[LocalRelation 原生列数据前置](planning-kernel.md#native-local-relation-data)也归该库，独占只读本地集合与原生批次比较，不依赖 Catalyst；logical.hpp/.cpp 拥有迁移入口的 Scan/Filter/Project/等值 Inner Join/普通聚合 LP 分析及原生 lowering。原型不增加角色依赖或 wire，现状与限制见[规划内核](planning-kernel.md#自有-lp-的首条执行链)。
+`native_planning/semantic.hpp` 仅兼容 include；表达式定义快照/恢复、[原生 lambda 槽位/捕获/索引适配](catalyst-expressions.md#array-transform-native)、局部函数/聚合/转换绑定及[LocalRelation 原生列数据](planning-kernel.md#native-local-relation-data)归独立 lemo_duckdb_semantics，不依赖 Catalyst。早期小型 LP 原型已退役，当前入口见[规划内核](planning-kernel.md#自有-lp-的首条执行链)。
 `native_planning/analysis.hpp` / `analysis.cpp` 归 `lemo_duckdb_planning`，
 复用内部 `query_internal.hpp` 的来源绑定与 QueryNode builder，只调用原生 Planner 取得类型；
 实例内观察器在绑定后移除，不形成 Stage、Worker 调用或执行状态。
@@ -923,6 +923,8 @@ Native Result Job（B）新增私有依赖 lemo_master→lemo_scheduler_core；s
 
 全图迁移隔离分支的catalyst_rules夹具显式PRIVATE链接既有lemo_catalyst_expressions：夹具with_sql_conf静态配置拒绝路径实际构造并捕获AnalysisException，其运行实现已归expressions owner。基础lemo_catalyst及SQL配置/RDD不增加反向依赖；此为原测试实际错误消费者的直接链接补齐，未移动错误实现或新增权威。collector 5706834fb集中构建发现缺符号，本修正尚未重验。
 `common/query_trace.cpp` 保存无业务状态的线程采样决定，通过 C ABI 供 PG GUC 和 C++ RPC 作用域使用；主工程 common 与独立 metadata foundations 各自以所属工具链编译此源文件，不互相链接 C++ 对象。RPC 父关联的所有权和生命周期仍归 transport。
+
+`NativeBroadcastBuild` / `NativeBroadcastJoinRDD` 及其 owner-local planning view 归 `lemo_spark_task`，只关联既有原生 RDD/Schema，不存 managed plan 于 native value。`SparkPlanRDDBackend` 的进程内广播入口归 execution，具体 provider 在 spark_task；execution 不反向依赖 Task/Worker。entry 的 `NativeJobBroadcastCapture` 将实际 build 与 EP Broadcast Exchange 映射成纯元数据附件，master 在原 DAG 回调复用 scheduler 的 ResultStage/ActiveJob 表达 collection Job；没有新 wire 字段、Stage 推进或输出权威。当前源码接通、未编译/测试，合同与差异归 [BHJ](spark-plan.md#native-broadcast-join-rdd)及[collection Job](spark-scheduler.md#native-broadcast-collection-job)。
 
 零域兼容实现沿原库归属：`NativeEmptyRDD/NativeEmptyPlanningRDD` 在原 `spark_task/native_rdd_core` / `native_rdd_planning` 中，承接 EmptyRelation 的零 partition 和 CollectLimit 的原单空 partition 分支；`SparkPlanRDDBackend.empty_relation` 仍是 execution 定义、spark_task 实现、entry 组合。没有新增链接边。EP/SharedShuffle 校验、原 DAG/OutputTracker 完成权威保持；QueryService 的空结果资格及历史/QueryArtifact 字段见[结果 owner](result-storage.md#sealed-empty-result)。构建配方只对齐现有 LEMO gRPC 参数名，PG 沿最新 Lemo-only 交付合同保留 `lemo_pg` 目标和正式 `lemo_*` 入口，删除同名 target/自指 symlink 及重复兼容包装；物理节点 `.inc` 清单与调用处统一 `LEMO_PHYSICAL_NODE` 宏名，节点编号不变；ResultCursor/WorkerClient 的 protobuf 前置声明归实际 `cspark::wire`，保留 `lemo::wire` 别名及稳定协议包。未升级依赖。
 

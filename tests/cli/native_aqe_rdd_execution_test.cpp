@@ -109,6 +109,7 @@ struct Case {
 };
 struct Observation {
     size_t created=0, closed=0, views=0;
+    std::vector<std::weak_ptr<const AdaptiveControllerContext>> controllers;
     std::exception_ptr close_error;
     // External test roots retain source objects; listeners only weakly observe
     // this state, so no Job/listener/state ownership cycle is introduced.
@@ -233,13 +234,14 @@ struct Built {
 };
 Built compile(const TableDefinition &fixed,Case scenario,
         e::PlanningDispatcher planning_owner = {}, bool owner_call = false,
-        NativeResultStageExecution *result_stage = nullptr) {
+        NativeResultStageExecution *result_stage = nullptr,
+        std::shared_ptr<const ResultActionFactory> *result_factory = nullptr) {
     if (!owner_call) {
         std::unique_ptr<e::PlanningHeapHost> local_host;
         if (!planning_owner) { local_host=std::make_unique<e::PlanningHeapHost>();planning_owner=local_host->dispatcher(); }
         std::optional<Built> result;
         planning_owner.invoke([&](e::PlanningOwnerAccess &) {
-            auto context=util::ThreadContext::bind_root();result.emplace(compile(fixed,scenario,planning_owner,true,result_stage));
+            auto context=util::ThreadContext::bind_root();result.emplace(compile(fixed,scenario,planning_owner,true,result_stage,result_factory));
         });
         if (local_host) {
             local_host->collect();planning_owner={};
@@ -347,11 +349,20 @@ Built compile(const TableDefinition &fixed,Case scenario,
     if(execution.query.adaptive->materialization_observer) {
         auto adaptive=std::make_shared<AdaptivePhysicalPlan>(*execution.query.adaptive);
         const auto factory=adaptive->materialization_observer;
-        adaptive->materialization_observer=[factory,observed](std::shared_ptr<const ExecutionPlanSnapshot> definition) {
-            auto next=factory(definition);
+        adaptive->materialization_observer=[factory,observed](std::shared_ptr<const ExecutionPlanSnapshot> definition,
+                std::shared_ptr<const AdaptiveControllerContext> controller) {
+            if (controller) observed->controllers.emplace_back(controller);
+            auto next=factory(definition, std::move(controller));
             return std::make_unique<RecordingObserver>(std::move(next),observed,std::move(definition));
         };
         execution.query.adaptive=std::move(adaptive);
+    }
+    if (result_factory) {
+        *result_factory = make_native_result_action_factory(access, execution, view, session,
+            PlanningRequestContext::capture(context, conf));
+        auto foreign = execution; foreign.result_plan = {};
+        rejects([&] { (void)make_native_result_action_factory(access, foreign, view, session,
+            PlanningRequestContext::capture(context, conf)); });
     }
     if (result_stage) {
         *result_stage = NativeResultStageExecution::create(access, 0, execution, view, session,
@@ -621,6 +632,33 @@ void run(const Directory &directory) {
         check(live.runtime.expired(), "last external Result owner release must free the real Session/PP Runtime while sealed EP survives");
         live.observed->jobs.clear();
     }
+    // New factory path, separate from every original sealed-artifact and
+    // explicit local/remote/cancellation Stage assertion above.
+    {
+        std::shared_ptr<const ResultActionFactory> factory;
+        auto live = compile(fixed, Case{}, planning_heap->dispatcher(), false, nullptr, &factory);
+        check(factory && !live.runtime.expired(), "external Result factory roots its actual Session/PP");
+        for (size_t action_index = 0; action_index < 2; ++action_index) {
+            test::RegisteredCoordinator coordinator(directory.path/("result-factory-"+std::to_string(action_index)),
+                {first.endpoint(), second.endpoint()});
+            auto query = live.execution.query;
+            auto definition = std::move(query).bind_execution(coordinator.query_id());
+            auto action = factory->create();
+            auto delivered = action->execute(coordinator, std::move(definition), QueryResultDelivery::LocalFile);
+            const auto actual = "SELECT * FROM read_parquet("+sql_string(delivered.artifact.string())+")";
+            const auto expected = "SELECT key,count(value),count(*) FROM "+source+" GROUP BY key";
+            check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
+                "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e))").rows == 0,
+                "fresh factory action preserves the independent complete NULL/duplicate result bag");
+        }
+        check(live.observed->controllers.size() == 2 &&
+            !live.observed->controllers[0].owner_before(live.observed->controllers[1]) &&
+            !live.observed->controllers[1].owner_before(live.observed->controllers[0]),
+            "fresh per-action observers receive the same explicit controller ownership");
+        factory.reset(); planning_heap->collect();
+        check(live.runtime.expired(), "last Result factory/action release frees Runtime while the sealed artifact survives");
+        live.observed->jobs.clear();
+    }
     size_t selected_total=0;
     for(size_t iteration=0;iteration<plans.size()+1;++iteration) {
         const auto &built=plans[iteration%plans.size()];const auto &scenario=built.scenario;
@@ -687,8 +725,8 @@ void run(const Directory &directory) {
     // Metadata-only boundary probes use an actual completed selected snapshot
     // captured above. No fabricated PP or synthetic positive completion source.
     auto factory=plans.front().execution.query.adaptive->materialization_observer;
-    rejects([&] { (void)factory({}); });
-    auto host=factory(observed->definitions.front());
+    rejects([&] { (void)factory({}, {}); });
+    auto host=factory(observed->definitions.front(), {});
     host->completed(selected_source->statistics.stage_id,selected_source);
     host->completed(selected_source->statistics.stage_id,selected_source); // duplicate is idempotent
     const auto duplicate=host->shuffle_statistics(selected_source,port);
@@ -700,19 +738,19 @@ void run(const Directory &directory) {
     host->invalidated(selected_source->statistics.selected.front(),"selected producer invalidated");
     rejects([&]{host->shuffle_statistics(selected_source,port);});
     host->close({});host.reset();
-    auto pending=factory(observed->definitions.front());
+    auto pending=factory(observed->definitions.front(), {});
     planning_heap->collect(); // The pending source Outcome is retained by the real producer guard.
     pending->close(std::make_exception_ptr(std::runtime_error("query cancelled before Shuffle completion")));
     rejects([&]{pending->completed(selected_source->statistics.stage_id,selected_source);});
     rejects([&]{pending->shuffle_statistics(selected_source,port);});
     pending.reset();
-    auto cancelled_pending = factory(observed->definitions.front());
+    auto cancelled_pending = factory(observed->definitions.front(), {});
     const auto cancelled_error = std::make_exception_ptr(Cancelled());
     cancelled_pending->close(cancelled_error); // Direct call proves settlement does not hide a capture failure.
     cancelled_pending->close(cancelled_error);
     rejects([&] { cancelled_pending->completed(selected_source->statistics.stage_id, selected_source); });
     cancelled_pending.reset();
-    auto survivor = factory(observed->definitions.front());
+    auto survivor = factory(observed->definitions.front(), {});
     // Factory and each observer retain the same actual managed Exchange independently.
     std::vector<std::weak_ptr<NativePlanningRuntime>> runtimes;
     for(const auto &plan:plans)runtimes.push_back(plan.runtime);

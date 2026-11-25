@@ -6,15 +6,15 @@
 
 ### 自有 LP 的局部语义绑定基础
 
-长期规划目标见 [Spark 框架与 DuckDB 语义](../design/planning/spark-framework.md)。当前生产查询仍采用下文的 QueryNode/Planner 链路；局部绑定服务归独立 [duckdb/semantic.hpp](../../include/lemo/duckdb/semantic.hpp) 与 [实现](../../src/duckdb/semantic.cpp)，构建为 `cspark_duckdb_semantics`，不调用 Parser 或全局 Planner/Optimizer，也尚未接管生产查询。表达式定义快照/恢复已归独立 [duckdb/expression_definition.hpp](../../include/lemo/duckdb/expression_definition.hpp) 与 [实现](../../src/duckdb/expression_definition.cpp)，同属该语义库；原型 [native_planning/semantic.hpp](../../include/lemo/native_planning/semantic.hpp) 只保留兼容 include，不再持有绑定或快照实现。原生 build 身份归 SDK 无关的 common/native_engine_identity.hpp，旧 fragment 常量别名保持相同字节；未更改 wire 版本。
+长期规划目标见 [Spark 框架与 DuckDB 语义](../design/planning/spark-framework.md)。当前生产查询仍采用下文的 QueryNode/Planner 链路；局部绑定服务归独立 [duckdb/semantic.hpp](../../include/lemo/duckdb/semantic.hpp) 与 [实现](../../src/duckdb/semantic.cpp)，构建为 `cspark_duckdb_semantics`，不调用 Parser 或全局 Planner/Optimizer，也尚未接管生产查询。表达式定义快照/恢复已归独立 [duckdb/expression_definition.hpp](../../include/lemo/duckdb/expression_definition.hpp) 与 [实现](../../src/duckdb/expression_definition.cpp)，同属该语义库；兼容头 [native_planning/semantic.hpp](../../include/lemo/native_planning/semantic.hpp) 只保留兼容 include，不再持有绑定或快照实现。原生 build 身份归 SDK 无关的 common/native_engine_identity.hpp，旧 fragment 常量别名保持相同字节；未更改 wire 版本。
 
 标量重载由固定 DuckDB FunctionBinder 选择，隐式转换保留在原生表达式；CAST/TRY_CAST 使用原生绑定，聚合使用原生 AggregateFunctionCatalogEntry/FunctionBinder，状态导出使用 ExportAggregateFunction。cspark 只取得类型、foldable/consistent/volatile/can_throw 等事实，NULL 性证明仍单独处理。常量计算交 ExpressionExecutor，拒绝输入依赖、非一致或易变表达式，原生转换/溢出异常向上传播。
 
-语义库仅依赖既有 `cspark_duckdb_types` 和固定 DuckDB，禁止反向依赖 Catalyst 规划树、旧原生 planner、executor 或角色实现。它接收 DuckDB 原生表达式参数并返回原生定义，不消费小型 LP；永久 Catalyst→DuckDB 接线必须在上层适配，不能把旧全局规划库挂到新框架基础下。当前没有完整 BindingEnvironment/函数目录身份或全种类 Catalyst 表达式转换。
+语义库仅依赖既有 `cspark_duckdb_types` 和固定 DuckDB，禁止反向依赖 Catalyst 规划树、旧原生 planner、executor 或角色实现。它接收 DuckDB 原生表达式参数并返回原生定义，不消费关系 LP；永久 Catalyst→DuckDB 接线必须在上层适配，不能把旧全局规划库挂到新框架基础下。当前没有完整 BindingEnvironment/函数目录身份或全种类 Catalyst 表达式转换。
 
 [array_item.cpp](../../src/duckdb/array_item.cpp) 同属该库，只构造原生表达式，不接触 Catalyst 或实现计算 kernel。
 
-新增 `duckdb_semantics` 只链接该独立库，检查标量重载/返回类型、输入相关与 random/now 提前求值拒绝、CAST/TRY_CAST、原生聚合与状态定义及绑定错误。`native_semantic` 继续验证下述原型快照/恢复交接。原生函数定义和 bind data 的生存期仍受调用者引擎上下文约束，独立链接不等于任意对象可无条件跨实例移动。
+新增 `duckdb_semantics` 只链接该独立库，检查标量重载/返回类型、输入相关与 random/now 提前求值拒绝、CAST/TRY_CAST、原生聚合与状态定义及绑定错误。`native_semantic` 继续验证独立表达式定义的快照/恢复交接。原生函数定义和 bind data 的生存期仍受调用者引擎上下文约束，独立链接不等于任意对象可无条件跨实例移动。
 
 NativeExpressionSnapshot 是内部编译值，不是新 Task 线上格式，也不是行数据 codec。内部 v2 保留固定引擎构建、dialect_compatibility_mode、原生表达式载荷及精确返回类型/求值属性；新实例通过原生 FunctionSerializer 恢复必要绑定数据，重证属性并拒绝版本、构建、dialect、类型/属性不符和尾随字节；旧 v1 拒绝。调用者保持编译/snapshot/执行期间上下文稳定。它不迁移原实例的执行内存。尚未接入完整 BindingEnvironment、扩展/UDF 部署身份和跨进程信封，不能将这一接口单独当作任意函数跨 Worker 的完整能力。
 
@@ -48,7 +48,7 @@ NativeExpressionSnapshot 是内部编译值，不是新 Task 线上格式，也�
 
 ### 永久表达式的局部原生编译
 
-[接口](../../include/lemo/native_planning/catalyst_expression.hpp)与[实现](../../src/native_planning/catalyst_expression.cpp)归独立 `cspark_catalyst_duckdb`，仅链接永久表达式库和独立 DuckDB 语义库，CMake 禁止其反向依赖旧全局 planner、executor 或角色实现。源码位于 native_planning 适配目录，不消费 `native_planning/logical.hpp` 原型；include 所有者因此允许该适配目录引用 catalyst，树与纯 DuckDB 语义库的依赖方向不变。
+[接口](../../include/lemo/native_planning/catalyst_expression.hpp)与[实现](../../src/native_planning/catalyst_expression.cpp)归独立 `cspark_catalyst_duckdb`，仅链接永久表达式库和独立 DuckDB 语义库，CMake 禁止其反向依赖旧全局 planner、executor 或角色实现。源码位于 native_planning 适配目录，不消费旧全局关系规划器；include 所有者因此允许该适配目录引用 catalyst，树与纯 DuckDB 语义库的依赖方向不变。
 
 CatalystExpressionCompiler 借用调用者的 DuckDB Connection，并持有固定 AttributeSeq 输入快照。compile 要求表达式已解析，先按 [BindReferences](catalyst-expressions.md#boundreference-与局部槽位绑定) 冻结槽位，再递归生成一棵 DuckDB 原生表达式。当前 Literal→BoundConstantExpression、BoundReference→BoundReferenceExpression、Alias→子表达式加原生别名、And/Or→BoundConjunctionExpression、IsNull/IsNotNull→BoundOperatorExpression、Coalesce→原生 OPERATOR_COALESCE，If/CaseWhen→BoundCaseExpression（缺省 ELSE 为同类型原生 NULL），GetStructField→局部绑定的 struct_extract_at，GetArrayStructFields→直接构造的原生 list_transform/lambda，ArrayTransform→[逐层捕获与索引适配的原生 list_transform/lambda](catalyst-expressions.md#array-transform-native)，GetMapValue→局部绑定的 map_extract_value，Empty2Null→原生单次求值 invoke/strlen/CASE，EqualTo/EqualNullSafe/LessThan/LessThanOrEqual/GreaterThan/GreaterThanOrEqual/Not→带原生 collation 准备的比较与原生 OPERATOR_NOT，Cast→经原生事实验收的 CAST/TRY_CAST，GetArrayItem→独立语义库的原生 invoke/lambda/CASE/list_extract 组合，详见[数组索引适配及限制](catalyst-expressions.md#普通数组索引的原生差距)。检查槽位范围、输入/声明类型及原生返回类型的一致性，不把类型不符修成隐式 Cast，不调用 SQL Parser 或全局关系 Planner。
 
@@ -60,27 +60,12 @@ evaluate_constant 先执行同一编译，再复用独立语义服务的 foldabl
 
 [三类排名窗口的独立原生出口](catalyst-expressions.md#ranking-window-functions)返回带完整partition/order/required ROWS frame的slot-based BoundWindowExpression，实际调用FunctionBinder并核验固定builtin；它不进入scalar compile/evaluate_constant，调用方须按child bindings重定位后接原生Window。限定LogicalWindow夹具已有，生产WindowExec/Task与其它窗口族仍未接。
 
-### 自有 LP 的首条执行链
+<a id="自有-lp-的首条执行链"></a>
+### 规划入口与原型退役
 
-本节描述已有适配原型及其实际验证边界，不是长期 Spark LP 框架。原型须按[固定模块清单](spark-porting.md)和[永久接口](../design/planning/spark-framework.md#首批永久接口与调整顺序)替换，不继续在其上扩展框架。
+早期小型 LP 原型及其专用开关、编译分支和三项专属测试已移除。默认 QueryNode/Planner 链路保留；显式 Spark 读入口直接构建永久 Catalyst LP，见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。删除原型不表示默认入口已切换，也不表示 Spark 已承接原型的全部 SQL 组合。
 
-[logical.hpp](../../include/lemo/native_planning/logical.hpp) / [logical.cpp](../../src/native_planning/logical.cpp) 归既有 `cspark_duckdb_planning`，提供显式 `owned_logical` 迁移入口。当前默认入口仍使用下文的全局 QueryNode/Planner；迁移入口覆盖固定来源的 Scan、WHERE Filter、SELECT Project、等值 Inner Join 树和普通分组/全局聚合，未覆盖关系形状明确拒绝，不能自动转旧 Planner。公开 PG 配置尚未接入该选择，尚未完成 P1。
-
-LP 使用独立 query scope 和 ExprId；Filter 保留字段身份，Project 别名产生新身份。PG 关系/列 ID 先映射为内部唯一名称；展示名不参与重新解析。单个表达式由 DuckDB ExpressionBinder 在已知输入域中绑定，原生引用归一为带属性身份表的局部槽；lowering 按 ExprId 映射到当前原生 ColumnBinding，拒绝作用域或类型不符。类型、隐式转换、NULL 和计算仍归 DuckDB。公开结果类型目前要求精确匹配，类型交接扩展未完成，不以类型保护插入 Gather。
-
-来源叶子复用当前注册的 source/layout 绑定；只对来源描述使用 Binder，Filter/Project/Inner Join/Aggregate 由自有 LP 直接构造原生执行节点，不调用完整业务查询 Binder、Planner 或 DuckDB Optimizer。随后复用现有 PP、分布准备、RDD、Stage/Task、片段编码和 Worker 执行。当前这仍是迁移期间的原生 operator lowering，不代表所有 PP 策略或完整自有表达式规则已经迁移。
-
-Inner Join 将左右输入及完整条件保留在独立 LP 节点；列绑定按各关系 occurrence 的列 ID 映射到独立 ExprId，Join 输出按左、右顺序保留身份。lowering 按各侧实际字段域提取确定、一致、非空引用的等值键，可翻转左右操作数；剩余条件完整保留在原生 Join 中，不在桥接处下推过滤器或交换关系。无受支持等值键或未覆盖 Join 类型明确拒绝。NULL-safe 等值使用 DuckDB 原生 NOT DISTINCT FROM，不复制 Spark 的 coalesce/default+isNull 编码；混合类型与计算键由 DuckDB 绑定转换，不能因此生成整体 Gather。现有 PP 负责 Shuffle/Broadcast 选择和 Exchange 准备，尚未把全部 Spark Join 策略迁到新 LP。可能报错的探测侧计算键保留现有求值保护，使用并行 PartitionedNestedLoopJoin；这是保留空构建侧跳过探测求值的机制，不能为了 Hash 结构而提前求值，也不产生整体单 Task。
-
-本增量核对 Spark 固定提交的 [ExtractEquiJoinKeys](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/planning/patterns.scala)、[JoinSelection](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala) 和 [JoinSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/JoinSuite.scala)，采用各侧键域、残余条件和实现选择分离的机制；DuckDB v2.0.0 的 plan_joinref.cpp、LogicalComparisonJoin/JoinCondition 与 BoundComparisonExpression 用于原生适配。`owned_logical_join` 覆盖 Shuffle/Broadcast、混合 INTEGER/BIGINT、反向/计算/NULL-safe 键、剩余条件、空构建侧、计算键的空侧/溢出边界、三表同名列身份及拒绝边界，并检查两个结果 Task 和双 Worker 注册环境下的 DuckDB 结果对照。上游测试只读取未运行。
-
-Aggregate LP 持有独立分组表达式、原生聚合定义及新输出身份。参数/FILTER 逐表达式绑定，聚合重载调用同一个局部语义服务；HAVING/SELECT 将分组表达式与聚合 occurrence 映射到聚合输出属性，不再调用整个 SELECT Binder。非分组列引用明确拒绝，未接通 DISTINCT/GroupingSets。保留原生中间 SUM 类型，裸整数 SUM 在 SELECT 边界复用既有公共 DECIMAL(38,0) 转换规则；不在 HAVING 或复合表达式中提前窄化。
-
-lowering 直接构造 LogicalAggregate；既有 PP 提供 Partial/Final 原生状态分解及分组 Hash Exchange，关闭状态分解时分组聚合保留 Complete+Clustered 的保守方案。全局聚合以并行 Partial 输入和单 Final 收尾；尚未解决所有可选规则关闭组合，不据此宣布新规则框架已完成。采用 Spark 固定提交 [AggUtils](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggUtils.scala) 的 Partial/Final 分阶段与 FILTER 只在输入阶段使用的约束，并读取 [DataFrameAggregateSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/DataFrameAggregateSuite.scala)；原生状态、SUM/COUNT/空集语义取固定 DuckDB 的 FunctionBinder、logical_aggregate.cpp 和 test_sum.test，未复制 Spark 聚合缓冲与计算。
-
-`owned_logical_aggregate` 覆盖两文件分组/全局 SUM、COUNT、COUNT(*)、NULL 组、全 NULL 组、空输入、FILTER、HAVING、计算分组键、超 BIGINT 范围整数 SUM 及 Join→Aggregate 组合。检查 Partial/Final、分组两个 Final Task、全局一个 Final Task及关闭状态优化的分组保守路径，并在双 Worker 注册环境与 DuckDB 对照。状态类型和执行复用现有合同，真实 PG 及完整自有 RuleExecutor 仍未接通。
-
-依据为 Spark 4.0.1 固定提交的 basicLogicalOperators.scala（Project.output、Filter.output）、namedExpressions.scala（ExprId/Attribute/Alias）与 ExpressionSetSuite（同名不同身份、同身份不同展示名）；保留机制身份约束，计算语义不迁用 Spark。DuckDB v2.0.0 的 Binder::Bind(TableRef)、ExpressionBinder、BindContext 和 BoundColumnRefExpression 用于局部适配。`owned_logical` 用例核对两文件两 Task、双 Worker 注册执行、NULL/重复、投影顺序/类型及非法形状/字段引用；不证明真实 PG、新优化器或完整 BindingEnvironment 已接通。
+退役测试中的 NULL/重复/空输入、混合类型与可失败 Join 键、Partial/Final 与关闭状态优化、HAVING、计算分组键及 Join→Aggregate 场景仍是后续迁移验收的行为依据；各能力的当前支持和验证范围归对应 Spark 参考及[能力矩阵](../development/capabilities.md)。原型历史结果不计入永久框架的验证证据。共享来源绑定、DuckDB 语义服务、原生片段与既有分布式执行基础继续保留。
 
 <a id="3-pg-入口及多前端"></a>
 ### PG 入口及多前端
@@ -355,7 +340,7 @@ Worker 的 [native_plan.cpp](../../src/executor/native_plan.cpp) 通过 `Logical
 <a id="catalyst-query-ingress"></a>
 ## PG owned描述直接进入永久Catalyst LP
 
-[build_catalyst_query](../../include/lemo/native_planning/catalyst_query.hpp)及[实现](../../src/native_planning/catalyst_query.cpp)归独立backend adapter库cspark_catalyst_ingress：消费PG现有NativeQuery，直接返回catalyst::LogicalPlan::Ptr，不构造cspark::logical::Plan或DuckDB全局LogicalOperator。默认生产入口保留旧链；显式coordinator --planning-engine spark已消费此入口并完成限定read真实PG/Worker验证，见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。owned_logical仍指旧小LP，不能把旧开关当本入口。PG前端不链接DuckDB/Catalyst，描述仍通过既有owned边界交给backend。
+[build_catalyst_query](../../include/lemo/native_planning/catalyst_query.hpp)及[实现](../../src/native_planning/catalyst_query.cpp)归独立backend adapter库cspark_catalyst_ingress：消费PG现有NativeQuery，直接返回catalyst::LogicalPlan::Ptr，不构造DuckDB全局LogicalOperator。默认生产入口保留旧链；显式coordinator --planning-engine spark已消费此入口并完成限定read真实PG/Worker验证，见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)。PG前端不链接DuckDB/Catalyst，描述仍通过既有owned边界交给backend。
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`依据：已核读basicLogicalOperators.scala的Project/Filter/Join/SubqueryAlias合同、LogicalPlanSuite的真实节点遍历/流标记、DataSourceV2Relation.scala:43–65及Table.java:43–85。此处是PG适配，未移植Spark parser；AstBuilder的查询结果/关系包装入口仅作分层参照，不宣称已搬完整parser或其suite。复用已有永久节点及DuckDB类型/比较绑定，不另造operator树。
 

@@ -127,7 +127,7 @@ JoinHint 的左右 Option 独立，NONE 两侧均不存在；`Some(HintInfo(None
 - Origin/tags、条件与 known/unknown RuleId 剪枝、空规则结果拒绝。
 - 输出改写跳过已分析子树、未解析输出不强读、子查询 outerAttrs/joinCond 区分、只进入 SubqueryExpression、已分析子查询跳过和外部引用更新许可。
 
-没有执行 Spark JVM suite，没有 SQL/PG、统计/CBO、约束推导、完整 CheckAnalysis 或 Task 运行证明。旧 `native_planning/logical.hpp` 仍是待替换原型；本批未扩展或切换它。下一步继续补齐其余节点及真实 Analyzer/CheckAnalysis 消费，不能用分析标记或接口测试通过宣布整个模块已完成。
+没有执行 Spark JVM suite，没有 SQL/PG、统计/CBO、约束推导、完整 CheckAnalysis 或 Task 运行证明。早期小型 LP 原型已退役，不计为本模块的实现或验证。下一步继续补齐其余节点及真实 Analyzer/CheckAnalysis 消费，不能用分析标记或接口测试通过宣布整个模块已完成。
 
 <a id="query-plan-constraints"></a>
 ## QueryPlanConstraints 与 ConstraintHelper
@@ -149,7 +149,7 @@ Scala 的 validConstraints lazy val 也有自己的发布/重试状态。C++ 以
 <a id="logical-plan-main"></a>
 ## 正式 LogicalPlan 主类与节点形状
 
-已核读固定 LogicalPlan.scala 主类、三种形状、UnaryNode 别名辅助和 ExposesMetadataColumns，以及 LogicalPlanSuite 的普通改写、streaming、惰性表达式与 maxRows 场景。主类复用此前移植的组成，形成实际 `TreeNode<LogicalPlan>` 家族，不扩展旧 `native_planning/logical.hpp` 原型；当前仍没有生产消费者。
+已核读固定 LogicalPlan.scala 主类、三种形状、UnaryNode 别名辅助和 ExposesMetadataColumns，以及 LogicalPlanSuite 的普通改写、streaming、惰性表达式与 maxRows 场景。主类复用此前移植的组成，形成实际 `TreeNode<LogicalPlan>` 家族，不依赖已退役的小型 LP 原型；当前仍没有生产消费者。
 
 resolved 是惰性的全部普通 expressions 已解析且全部普通 children 已解析；analyzed 继续由 AnalysisHelper 独立维护。resolved 不检查游离引用或聚合合法性，不能替代尚未完整迁入的 LogicalPlanIntegrity/CheckAnalysis。状态前缀先检查 unresolved（`'`），然后保留 QueryPlan 的非法输入标记（`!`），无祖先标记且普通孩子传播 streaming 时才显示 `~`。streaming 只保留源计划元信息，不增加流计算支持；表达式所持子查询不是普通孩子。
 

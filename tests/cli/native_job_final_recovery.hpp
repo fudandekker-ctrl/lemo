@@ -81,8 +81,9 @@ void final_result_recovery(const Directory &directory,QueryResultDelivery delive
     auto adaptive=std::make_shared<AdaptivePhysicalPlan>(*built.execution.query.adaptive);
     const auto original=adaptive->materialization_observer;
     check(bool(original),"final-result recovery lacks original concrete-stage observer");
-    adaptive->materialization_observer=[original,loss](std::shared_ptr<const ExecutionPlanSnapshot> definition) {
-        return std::make_unique<FinalResultLossObserver>(original(std::move(definition)),loss);
+    adaptive->materialization_observer=[original,loss](std::shared_ptr<const ExecutionPlanSnapshot> definition,
+            std::shared_ptr<const AdaptiveControllerContext> controller) {
+        return std::make_unique<FinalResultLossObserver>(original(std::move(definition), std::move(controller)),loss);
     };
     built.execution.query.adaptive=std::move(adaptive);
     const auto job_path=directory.path/("final-result-recovery-"+suffix);

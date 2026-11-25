@@ -356,6 +356,27 @@ private:
 };
 } // namespace lemo::native_aqe_detail
 namespace lemo {
+struct NativeAQEControllerContext::Impl {
+    execution::PlanningRoot<const execution::adaptive::QueryStageIdGenerator> ids;
+    std::shared_ptr<const ExecutionPlanValidation> definition;
+};
+std::shared_ptr<const NativeAQEControllerContext> NativeAQEControllerContext::create(
+        execution::PlanningOwnerAccess &access, std::shared_ptr<const ExecutionPlanValidation> definition) {
+    if (!definition) throw std::invalid_argument("native controller requires its original lowering proof");
+    auto state = std::make_shared<Impl>();
+    state->ids = access.export_root(catalyst::NodeFactory<execution::adaptive::QueryStageIdGenerator>::make(access));
+    state->definition = std::move(definition);
+    return std::shared_ptr<const NativeAQEControllerContext>(new NativeAQEControllerContext(std::move(state)));
+}
+int32_t NativeAQEControllerContext::next_id(execution::PlanningOwnerAccess &access) const {
+    return access.borrow(impl_->ids)->next_id();
+}
+execution::adaptive::QueryStageIdGenerator::Ptr NativeAQEControllerContext::ids(
+        execution::PlanningOwnerAccess &access, const ExecutionPlanSnapshot &definition) const {
+    if (!execution_plan_matches_validation(definition.plan(), impl_->definition))
+        throw std::invalid_argument("native controller belongs to a different lowered definition");
+    return access.borrow(impl_->ids); // Also verifies the actual planning heap.
+}
 NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(std::vector<NativeShuffleQueryStageBinding> bindings) {
     return make_native_shuffle_query_stage_observer(std::move(bindings), execution::CurrentAccess::get().dispatcher());
 }
@@ -368,12 +389,22 @@ NativeMaterializationObserverFactory make_native_shuffle_query_stage_observer(
     auto envelope = std::make_shared<FactoryEnvelope>();
     envelope->owner = std::move(owner);
     envelope->root = access.export_root(catalyst::NodeFactory<Factory>::make(access, bindings));
-    return [envelope](std::shared_ptr<const ExecutionPlanSnapshot> definition) {
+    return [envelope](std::shared_ptr<const ExecutionPlanSnapshot> definition,
+            std::shared_ptr<const AdaptiveControllerContext> controller) {
         auto observer = std::make_shared<ObserverEnvelope>();
         observer->owner = envelope->owner;
         observer->runtime.definition = std::move(definition);
         observer->owner.invoke([&](execution::PlanningOwnerAccess &local) {
-            auto state = catalyst::NodeFactory<ObserverState>::make(local, local.borrow(envelope->root));
+            execution::adaptive::QueryStageIdGenerator::Ptr ids;
+            if (controller) {
+                const auto native = std::dynamic_pointer_cast<const NativeAQEControllerContext>(controller);
+                require(bool(native), "foreign native AQE controller role");
+                require(bool(observer->runtime.definition), "native AQE missing query definition");
+                ids = native->ids(local, *observer->runtime.definition);
+            }
+            // Standalone executions without a Result factory retain the original
+            // per-observer controller. A supplied controller is never replaced.
+            auto state = catalyst::NodeFactory<ObserverState>::make(local, local.borrow(envelope->root), ids);
             observer->root = local.export_root(state);
             state->initialize(observer->runtime);
         });

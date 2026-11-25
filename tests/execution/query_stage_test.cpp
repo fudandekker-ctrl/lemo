@@ -25,6 +25,8 @@
 #include "lemo/execution/adaptive/logical_query_stage.hpp"
 #include "lemo/execution/adaptive/logical_query_stage_strategy.hpp"
 #include "lemo/execution/adaptive/aqe_propagate_empty_relation.hpp"
+#include "lemo/execution/adaptive/dynamic_join_selection.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
 #include "lemo/catalyst/plans/logical/empty_relation.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
@@ -545,6 +547,86 @@ void concrete_broadcast_stage() {
         "Broadcast metadata contract must not execute its child or change canonical identity");
 }
 
+// Upstream AdaptiveQueryExecSuite: empty-partition broadcast, SPARK-37753,
+// SPARK-35264. These are rule-level fixtures, not an adaptive execution oracle.
+void dynamic_join_selection() {
+    lemo::test::initialize_planner_conf();
+    auto conf = lemo::sql::internal::SQLConf::create_native_safe();
+    lemo::sql::internal::SQLConf::ExistingScope scope(conf);
+    conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes", "64");
+    auto a = attribute(); auto b = make<c::AttributeReference>("b", duckdb::LogicalType::INTEGER);
+    auto left = make<c::LocalRelation>(c::LogicalPlan::Attributes{a});
+    auto right = make<c::LocalRelation>(c::LogicalPlan::Attributes{b});
+    auto physical = [&](c::AttributePtr key) {
+        return make<e::exchange::ShuffleExchangeExec>(make<c::HashPartitioning>(c::Expression::Children{key}, 10),
+            make<Input>(e::SparkPlan::Attributes{key}), e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS, 64);
+    };
+    auto sl = physical(a), sr = physical(b);
+    int id = 100;
+    auto published = [&](LP logical, decltype(sl) shuffle, std::vector<uint64_t> bytes) -> LP {
+        ShuffleSource source(id++, shuffle, shuffle->canonicalized());
+        source.stage->materialize();
+        const auto stats = aq::NativeMaterializationMapStats::create(shuffle->id(), std::move(bytes));
+        source.finish(stats); aq::ShuffleQueryStageCompletion::success(*source.stage, stats);
+        return make<aq::LogicalQueryStage>(logical, source.stage);
+    };
+    auto sparse_l = published(left, sl, {1,0,0,0,0,0,0,0,0,0});
+    auto sparse_r = published(right, sr, {1,0,0,0,0,0,0,0,0,0});
+    auto dense_l = published(left, sl, {1,1}); auto dense_r = published(right, sr, {1,1});
+    c::NativeComparisonBinding binding; binding.input_type = duckdb::LogicalType::INTEGER;
+    binding.consistent = true; binding.volatile_expression = false; binding.can_throw = false;
+    binding.null_intolerant = true; binding.substitution_safe = true;
+    auto equal = make<c::EqualTo>(a, b, binding);
+    auto rule = make<aq::DynamicJoinSelection>();
+    auto hint_for = [&](LP l, LP r, c::JoinType::Ptr type, c::JoinHint hint = c::JoinHint::NONE) {
+        return cast<c::Join>(rule->apply(make<c::Join>(l, r, type, equal, hint)))->hint();
+    };
+    auto strategy = [](const std::optional<c::HintInfo> &hint) { return hint ? hint->strategy : std::optional<c::JoinStrategyHint>{}; };
+    check(strategy(hint_for(sparse_l, dense_r, make<c::Inner>()).left_hint) == c::NO_BROADCAST_HASH,
+        "sparse published inner build side demotes broadcast");
+    check(!strategy(hint_for(dense_l, sparse_r, make<c::LeftOuter>()).right_hint),
+        "outer null-filled sparse build side does not demote");
+    check(strategy(hint_for(sparse_l, dense_r, make<c::LeftOuter>()).right_hint) == c::NO_BROADCAST_HASH,
+        "outer sparse preserved side demotes the other build side");
+    check(!strategy(hint_for(sparse_l, sparse_r, make<c::LeftOuter>()).right_hint),
+        "own-side sparse branch precedes other-side sparse branch");
+    check(strategy(hint_for(dense_l, sparse_r, make<c::RightOuter>()).left_hint) == c::NO_BROADCAST_HASH,
+        "right outer preserves asymmetric source branch");
+    check(strategy(hint_for(sparse_l, dense_r, make<c::LeftAnti>()).right_hint) == c::NO_BROADCAST_HASH,
+        "left anti sparse probe side demotes broadcast build");
+    check(!strategy(hint_for(sparse_l, dense_r, make<c::FullOuter>()).left_hint),
+        "broadcast eligibility must precede demotion");
+    auto zero_l = published(left, sl, {0,0}); auto empty_l = published(left, sl, {});
+    auto boundary_l = published(left, sl, {1,0,0,0,0});
+    for (auto l : {zero_l, empty_l, boundary_l})
+        check(!strategy(hint_for(l, dense_r, make<c::Inner>()).left_hint), "zero/empty/exact ratio are not sparse");
+    ShuffleSource pending(id++, sl, sl->canonicalized());
+    auto pending_l = make<aq::LogicalQueryStage>(left, pending.stage);
+    check(!strategy(hint_for(pending_l, dense_r, make<c::Inner>()).left_hint), "pending stage has no published mapStats");
+    ShuffleSource null_source(id++, sl, sl->canonicalized()); null_source.stage->materialize();
+    auto absent = aq::NativeMaterializationMapStats::null(); null_source.finish(absent);
+    aq::ShuffleQueryStageCompletion::success(*null_source.stage, absent);
+    check(!strategy(hint_for(make<aq::LogicalQueryStage>(left, null_source.stage), dense_r, make<c::Inner>()).left_hint),
+        "published None mapStats remains distinct from sparse statistics");
+    conf->set_conf_string("spark.sql.adaptive.maxShuffledHashJoinLocalMapThreshold", "64");
+    check(strategy(hint_for(sparse_l, dense_r, make<c::Inner>()).left_hint) == c::SHUFFLE_HASH,
+        "demote plus prefer produces SHUFFLE_HASH first");
+    check(strategy(hint_for(dense_l, dense_r, make<c::Inner>()).left_hint) == c::PREFER_SHUFFLE_HASH,
+        "all partitions fit and advisory equals threshold");
+    auto oversized = published(left, sl, {65});
+    check(!strategy(hint_for(oversized, dense_r, make<c::Inner>()).left_hint), "every partition must fit threshold");
+    conf->set_conf_string("spark.sql.adaptive.maxShuffledHashJoinLocalMapThreshold", "63");
+    check(!strategy(hint_for(dense_l, dense_r, make<c::Inner>()).left_hint), "advisory must not exceed threshold");
+    c::JoinHint user; user.left_hint = c::HintInfo{}; user.left_hint->strategy = c::SHUFFLE_MERGE;
+    check(strategy(hint_for(sparse_l, dense_r, make<c::Inner>(), user).left_hint) == c::SHUFFLE_MERGE,
+        "existing user strategy is retained per side");
+    auto non_equi = make<c::Join>(sparse_l, dense_r, make<c::Inner>(), std::nullopt, c::JoinHint::NONE);
+    check(rule->apply(non_equi) == non_equi, "non-equi join is untouched");
+    conf->set_conf_string("spark.sql.adaptive.nonEmptyPartitionRatioForBroadcastJoin", "2");
+    check(conf->non_empty_partition_ratio_for_broadcast_join() == 2, "source ratio has no upper bound");
+    rejects([&] { conf->set_conf_string("spark.sql.adaptive.nonEmptyPartitionRatioForBroadcastJoin", "-1"); });
+}
+
 void logical_stage_strategy() {
     auto access = e::CurrentAccess::get();
     const auto defaults = c::ExtractEquiJoinKeys::DefaultLiteralFactory::make(access, std::tuple<>{},
@@ -900,7 +982,7 @@ void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::vali
 int main() {
     try {
         lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
+        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
         host.collect();host.close();
         stage_fixture::query_stage_id_scope();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

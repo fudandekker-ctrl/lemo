@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include <typeinfo>
 namespace lemo::execution::exchange {
 BroadcastExchangeExec::Prepared BroadcastExchangeExec::prepare(PlanningOwnerAccess &access,
@@ -65,6 +66,8 @@ PlanningRDD::Ptr BroadcastExchangeExec::do_execute() const {
     throw std::logic_error("BroadcastExchange does not support ordinary RDD execution");
 }
 std::any BroadcastExchangeExec::do_execute_broadcast() const {
-    throw std::logic_error("BroadcastExchange requires the Stage/Task broadcast backend");
+    auto input = child()->execute();
+    return rdd_backend()->broadcast_exchange(
+        catalyst::CurrentAccess::get().cast<const BroadcastExchangeExec>(self()), std::move(input));
 }
 } // namespace lemo::execution::exchange

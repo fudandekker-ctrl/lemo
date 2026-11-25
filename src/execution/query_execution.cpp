@@ -23,6 +23,8 @@
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
@@ -236,6 +238,15 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             if(!node->children().empty())throw UnsupportedQueryExecutionPath("native LocalTableScan must retain its actual leaf shape");
             return;
         }
+        if (const auto join = plan_cast<const joins::BroadcastHashJoinExec>(node)) {
+            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->right());
+            if ((plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type())) &&
+                    join->build_side()==c::BuildRight &&
+                    !join->is_null_aware_anti_join() && build) {
+                visit(join->left());visit(build->child());return;
+            }
+        }
+
         if (plan_cast<const EmptyRelationExec>(node) || plan_cast<const RDDScanExec>(node)) return;
         if (const auto join = plan_cast<const joins::ShuffledHashJoinExec>(node)) {
             if (!join->is_skew_join() && (plan_cast<const c::Inner>(join->join_type()) ||

@@ -2,6 +2,9 @@
 #include <unistd.h>
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
+#include "../selected_output_fixture.hpp"
+#include "lemo/master/stage_outputs.hpp"
+#include "lemo/common/cancelled.hpp"
 #include "../execution/native_query_services_fixture.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/cli/native_read_planning.hpp"
@@ -11,6 +14,11 @@
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
+#include "lemo/master/native_job.hpp"
+#include "lemo/scheduler/active_job.hpp"
+#include "lemo/scheduler/result_stage.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
@@ -278,6 +286,7 @@ struct JoinCase {
     bool filter_unmatched=false;
     bool build_left=false;
     unsigned existence=0; // 1: ordinary LeftSemi, 2: ordinary LeftAnti
+    bool broadcast=false;
 };
 Built compile_join(const TableDefinition &left, const TableDefinition &right, bool projected,
         JoinCase options_join={},bool owner_call=false) {
@@ -339,6 +348,7 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         if(const auto join=cast<c::Join>(node))
             return make<c::Join>(join->left(),join->right(),options_join.existence==1?c::JoinType::Ptr(make<c::LeftSemi>()):
                 options_join.existence==2?c::JoinType::Ptr(make<c::LeftAnti>()):join->join_type(),join->condition(),
+                options_join.broadcast?c::JoinHint{{},c::HintInfo{c::BROADCAST}}:
                 options_join.build_left?c::JoinHint{c::HintInfo{c::SHUFFLE_HASH},{}}:c::JoinHint{{},c::HintInfo{c::SHUFFLE_HASH}});
         return node;
     });
@@ -371,7 +381,7 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         });
         check(selected_joins==1,"existence Join did not select one SHJ");
     }
-    if(options_join.outer) {
+    if(options_join.outer && !options_join.broadcast) {
         size_t selected_joins=0;
         qe->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
             if(const auto join=cast<e::joins::ShuffledHashJoinExec>(node)) {
@@ -389,15 +399,83 @@ Built compile_join(const TableDefinition &left, const TableDefinition &right, bo
         });
         check(selected_joins==1,"LeftOuter did not use one actual SHJ");
     }
+    if(options_join.broadcast) {
+        size_t joins=0,exchanges=0,shuffles=0;
+        qe->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
+            if(const auto join=cast<e::joins::BroadcastHashJoinExec>(node)) {
+                ++joins;check(join->build_side()==c::BuildRight &&
+                    (options_join.outer?bool(cast<c::LeftOuter>(join->join_type())):bool(cast<c::Inner>(join->join_type()))) &&
+                    !join->is_null_aware_anti_join(),"native BHJ lost selected Inner/LeftOuter BuildRight");
+                if(options_join.outer) {
+                    check(*join->output_partitioning()==*join->left()->output_partitioning(),
+                        "LeftOuter BHJ must retain only the preserved left partitioning");
+                    const auto output=join->output(),lhs=join->left()->output(),rhs=join->right()->output();
+                    check(output.size()==lhs.size()+rhs.size(),"LeftOuter BHJ changed output width");
+                    for(size_t i=0;i<lhs.size();++i)check(output[i]->fast_equals(*lhs[i]),"LeftOuter BHJ changed left attributes");
+                    for(size_t i=0;i<rhs.size();++i)check(output[lhs.size()+i]->fast_equals(*rhs[i]->with_nullability(true)),
+                        "LeftOuter BHJ lost right identity/type/NULL extension");
+                }
+            }
+            if(cast<e::exchange::BroadcastExchangeExec>(node))++exchanges;
+            if(cast<e::exchange::ShuffleExchangeExec>(node))++shuffles;
+        });
+        check(joins==1 && exchanges==1 && shuffles==0,"BHJ must broadcast only the build, without a probe Shuffle");
+    }
     const auto before_export=services->compilations;
     const auto wrapper=e::export_execution_rdd(view);
     check(services->compilations==before_export,"Shuffle/Join export fabricated supported direct Task compilation");
     const auto managed=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
     check(bool(wrapper),"Join did not pass through original QueryExecution/SQLExecutionRDD");
     auto native=managed;
-    check(native && native->get_num_partitions()==4 && splits->value==2,"Join changed true source/reducer domains");
+    check(native && native->get_num_partitions()==(options_join.broadcast?int32_t(std::max(size_t(1),left.files.size())):4) && splits->value==2,"Join changed true source/reducer domains");
     rejects([&]{native->scan_boundary();});rejects([&]{native->source_rdd();});
     auto compiled=lower_native_rdd_execution(view,{p::PlanId(90),0},p::SessionId(91));
+    if(options_join.broadcast) {
+        if(options_join.outer) {
+            const auto &fields=compiled.public_schema.fields;
+            if(projected)check(fields.size()==3 && fields[1].nullable,"projected LeftOuter BHJ lost public right nullable");
+            else check(fields.size()==4 && fields[2].nullable && fields[3].nullable,"bare LeftOuter BHJ lost public right nullable");
+        }
+        check(compiled.query.validation && validate_plan(compiled.query).size()==2 && compiled.query.stages.size()==2,
+            "BHJ must have one build stage and one streamed stage, with local consumers fused");
+        const PlanStage *build_stage=nullptr,*probe_stage=nullptr;
+        for(const auto &stage:compiled.query.stages) {
+            if(stage.id==compiled.query.result_stage)probe_stage=&stage;
+            else build_stage=&stage;
+        }
+        check(build_stage && probe_stage && build_stage->tasks.size()==std::max(size_t(1),right.files.size()) &&
+            probe_stage->tasks.size()==std::max(size_t(1),left.files.size()) && build_stage->exchanges.size()==1 &&
+            build_stage->exchanges[0].kind==ExchangeKind::Broadcast && build_stage->exchanges[0].buckets==1 &&
+            probe_stage->exchanges.empty(),"BHJ changed the real fixed-source/build domain");
+        for(const auto &task:probe_stage->tasks) {
+            const auto port=std::find_if(task.input_ports.begin(),task.input_ports.end(),[](const auto &port) {
+                return port.kind==PartitionReadKind::Broadcast;
+            });
+            check(port!=task.input_ports.end() && port->exchange==build_stage->exchanges[0].id && port->inputs.size()==1,
+                "BHJ task lost its explicit complete broadcast input");
+            const auto &input=task.inputs.at(port->inputs[0]);
+            check(input.producer && input.producer->stage_id==build_stage->id && input.shuffle &&
+                input.shuffle->map_begin==0 && input.shuffle->map_end==build_stage->tasks.size() && input.shuffle->bucket_end==1,
+                "BHJ task did not read every build map exactly once");
+        }
+        check(compiled.query.native_job && compiled.query.native_job->stages.size()==2,
+            "BHJ lost its actual build collection Job provenance");
+        unsigned builds=0;
+        for(const auto &stage:compiled.query.native_job->stages)if(stage.broadcast) {
+            ++builds;check(stage.exchange && !stage.shuffle_id && stage.execution_stage==build_stage->id,
+                "broadcast collection Job was disguised as a ShuffleMapStage");
+        }
+        check(builds==1,"BHJ needs exactly one build collection ResultStage");
+        auto compilation=std::make_shared<NativeJobCompilation>(*compiled.query.native_job);
+        compilation->registered=[](const auto &job) {
+            check(job->final_stage->parents.size()==1,"BHJ result Job lost its build parent");
+            const auto build=std::dynamic_pointer_cast<scheduler::ResultStage>(job->final_stage->parents[0]);
+            check(build && !build->active_job() && build->latest_info()->completion_time,
+                "BHJ consumer started before its build ResultStage completed and unlinked");
+        };
+        compiled.query.native_job=std::move(compilation);
+        return {std::move(compiled),false,runtime};
+    }
     check(compiled.query.validation && validate_plan(compiled.query).size()==3 && compiled.query.stages.size()==3,
         "Join readers/local projection acquired extra materialization stages");
     check(services->compilations==((projected || options_join.filter_unmatched)?4:3),"Join/local selected computations were recompiled or duplicated");
@@ -664,7 +742,63 @@ void run_join(const Directory &directory) {
 }
 // Expected bags come from independent SQL, following Spark OuterJoinSuite's
 // NULL/duplicate/residual-ON contract. Ordinary nodes remain in one Join Task.
-void run_left_join(const Directory &directory,unsigned existence=0) {
+void check_broadcast_job_lifecycle(const NativeRDDExecution &execution,const fs::path &directory) {
+    const auto snapshot=make_plan_snapshot(execution.query,"broadcast-build-lifecycle");
+    const auto build=std::find_if(execution.query.native_job->stages.begin(),execution.query.native_job->stages.end(),
+        [](const auto &stage){return stage.broadcast;});
+    check(build!=execution.query.native_job->stages.end(),"broadcast lifecycle needs actual build provenance");
+    const auto planned=std::find_if(snapshot->plan().stages.begin(),snapshot->plan().stages.end(),
+        [&](const auto &stage){return stage.id==build->execution_stage;});
+    std::vector<uint32_t> missing;for(const auto &task:planned->tasks)missing.push_back(task.id);
+    for(bool cancel:{false,true}) {
+        const auto path=directory/(cancel?"cancel":"complete");fs::create_directories(path);
+        auto outputs=std::make_shared<StageOutputTracker>(snapshot,snapshot->query(),snapshot->sha256(),path);
+        AsyncLogFile log(path/"events.log");
+        NativeJobExecution owner(execution.query.native_job,snapshot,outputs,log);
+        std::shared_ptr<const scheduler::ActiveJob> final_job;
+        try {
+            owner.before_begin(snapshot,planned->id,1,missing);
+            rejects([&]{owner.stage_completed(planned->id,1);});
+            check(!owner.job(),"build preparation must not publish/register the final Result Job");
+            if(!cancel) {
+                const auto select=[&](uint32_t task,uint32_t attempt) {
+                    ResultManifest manifest;manifest.identity={snapshot->query(),planned->id,task,attempt};
+                    manifest.outputs.push_back({0,"/metadata/build-"+std::to_string(task),0,32});
+                    outputs->register_selected(test::selected_output(manifest));
+                };
+                for(auto task:missing)select(task,0);
+                outputs->commit(planned->id,1);owner.stage_completed(planned->id,1);
+                const auto selected=outputs->find(planned->id,missing[0])->local.identity;
+                check(outputs->invalidate(selected),"broadcast lifecycle did not invalidate the actual selected Attempt");
+                owner.before_begin(snapshot,planned->id,2,{missing[0]});
+                select(missing[0],1);outputs->commit(planned->id,2);owner.stage_completed(planned->id,2);
+                const auto result=std::find_if(snapshot->plan().stages.begin(),snapshot->plan().stages.end(),
+                    [&](const auto &stage){return stage.id==snapshot->plan().result_stage;});
+                std::vector<uint32_t> tasks;for(const auto &task:result->tasks)tasks.push_back(task.id);
+                owner.before_begin(snapshot,result->id,1,tasks);
+                const auto job=owner.job();final_job=job;
+                check(job && job->final_stage->parents.size()==1,"broadcast lifecycle lost final Job parent");
+                const auto collection=std::dynamic_pointer_cast<scheduler::ResultStage>(job->final_stage->parents[0]);
+                check(collection && !collection->active_job() && collection->native_round()==std::optional<uint64_t>(2) &&
+                    collection->latest_info()->completion_time,"broadcast rebuild did not finish/unlink its collection Job");
+            }
+            outputs->retire();owner.close(std::make_exception_ptr(Cancelled()));owner.close({});
+            if(final_job) {
+                const auto result=std::dynamic_pointer_cast<scheduler::ResultStage>(final_job->final_stage);
+                const auto collection=std::dynamic_pointer_cast<scheduler::ResultStage>(result->parents[0]);
+                check(result && collection && !result->active_job() && !collection->active_job() &&
+                    result->job_ids.empty() && collection->job_ids.empty(),"broadcast cancellation retained Job/Stage backlinks");
+            }
+            drain_logging();
+            const auto events=log.tail(1U<<20);const std::string failure="native_broadcast_job_failed";
+            const auto first=events.find(failure);
+            check(cancel?(first!=std::string::npos && events.find(failure,first+failure.size())==std::string::npos):
+                first==std::string::npos,"broadcast collection failure notification was lost or repeated after close");
+            outputs->release();
+        } catch (...) {outputs->retire();owner.close(std::current_exception());throw;}
+    }
+}
+void run_left_join(const Directory &directory,unsigned existence=0,bool broadcast=false,bool broadcast_outer=false) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"left-a.parquet",b=directory.path/"left-b.parquet";
     const auto cfile=directory.path/"right-a.parquet",dfile=directory.path/"right-b.parquet";
@@ -691,10 +825,14 @@ void run_left_join(const Directory &directory,unsigned existence=0) {
         {{true,true},true},{{true,true,true},true},{{true,false,true,true},true},
         {{true},true,false,true},{{true},true,true,false},{{true},true,true,true},{{true},false,false,false,true}
     };
-    if(existence) {
+    if(existence || broadcast) {
         scenarios={{{},false},{{false,false,true},true},{{false,true},true},{{false,true,true},true},
             {{false,false,true,true},true},{{},true,false,true},{{},true,true,false},{{},true,true,true},{{},false,false,false,true}};
-        for(auto &scenario:scenarios)scenario.join.existence=existence;
+        for(auto &scenario:scenarios) {
+            scenario.join.existence=existence;scenario.join.broadcast=broadcast;scenario.join.outer=broadcast_outer;
+        }
+        if(broadcast && !broadcast_outer)scenarios[4].join.residual=false; // A meaningful upper IS NULL, not a statically false ON/WHERE.
+
     }
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
@@ -703,6 +841,7 @@ void run_left_join(const Directory &directory,unsigned existence=0) {
         auto plan=compile_join(scenario.empty_left?empty_left:left,scenario.nonnull_right?nonnull_right:scenario.empty_right?empty_right:right,
             scenario.projected,scenario.join);
         check(plan.owner_closed && plan.runtime.expired(),"LeftOuter EP retained the compilation graph/runtime");
+        if(broadcast && index==0)check_broadcast_job_lifecycle(plan.execution,directory.path/"build-lifecycle");
         std::string condition="l.key=r.key";
         if(scenario.join.composite)condition+=" AND l.value=r.value";
         if(scenario.join.residual)condition+=scenario.join.composite?" AND l.key<r.value":" AND l.value<r.value";
@@ -710,7 +849,7 @@ void run_left_join(const Directory &directory,unsigned existence=0) {
         const auto right_sql=scenario.nonnull_right?"read_parquet("+sql_string(nonnull_file.string())+")":scenario.empty_right?"(SELECT * FROM "+r+" WHERE false)":r;
         const auto expected=std::string("SELECT ")+(existence?(scenario.projected?"l.value,l.key":"l.key,l.value"):
             (scenario.projected?"l.value,r.value,l.key":"l.key,l.value,r.key,r.value"))+
-            " FROM "+left_sql+" l "+(existence==1?"SEMI JOIN ":existence==2?"ANTI JOIN ":"LEFT JOIN ")+right_sql+" r ON "+condition+
+            " FROM "+left_sql+" l "+(broadcast && !broadcast_outer?"JOIN ":existence==1?"SEMI JOIN ":existence==2?"ANTI JOIN ":"LEFT JOIN ")+right_sql+" r ON "+condition+
             (scenario.join.filter_unmatched?(existence?" WHERE l.value IS NULL":" WHERE r.value IS NULL"):"");
         for(unsigned replay=0;replay<(index==0?2U:1U);++replay) {
             test::RegisteredCoordinator coordinator(directory.path/("left-join-"+std::to_string(index)+"-"+std::to_string(replay)),
@@ -721,9 +860,9 @@ void run_left_join(const Directory &directory,unsigned existence=0) {
                 "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
                 "LeftOuter network result differs from independent SQL bag (NULL/duplicates/ON/WHERE/empty side)");
             unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected;
-            check(selected==(scenario.empty_left?1U:3U)+((scenario.empty_right || scenario.nonnull_right)?1U:2U)+4U,
+            check(selected==(scenario.empty_left?1U:3U)+((scenario.empty_right || scenario.nonnull_right)?1U:2U)+(broadcast?0U:4U),
                 "LeftOuter changed actual map/reducer coverage");
-            std::cout<<(existence==1?"LeftSemi":existence==2?"LeftAnti":"LeftOuter")<<" case="<<index<<" replay="<<replay<<" selected="<<selected<<'\n';
+            std::cout<<(broadcast_outer?"BroadcastLeftOuter":broadcast?"BroadcastInner":existence==1?"LeftSemi":existence==2?"LeftAnti":"LeftOuter")<<" case="<<index<<" replay="<<replay<<" selected="<<selected<<'\n';
         }
     }
 }
@@ -864,13 +1003,15 @@ int main(int argc,char **argv) {
         auto binding=util::ThreadContext::bind_root();
         const bool hash=argc==2 && std::string(argv[1])=="--hash";
         const bool join=argc==2 && std::string(argv[1])=="--join";
+        const bool broadcast_left_join=argc==2 && std::string(argv[1])=="--broadcast-left-join";
+        const bool broadcast_join=argc==2 && std::string(argv[1])=="--broadcast-join";
         const bool semi_join=argc==2 && std::string(argv[1])=="--semi-join";
         const bool anti_join=argc==2 && std::string(argv[1])=="--anti-join";
         const bool left_join=argc==2 && std::string(argv[1])=="--left-join";
         const bool global_sort=argc==2 && std::string(argv[1])=="--sort";
         const bool local_sort=argc==2 && std::string(argv[1])=="--local-sort";
-        if(argc!=1 && !hash && !join && !left_join && !semi_join && !anti_join && !global_sort && !local_sort)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash|--join|--left-join|--semi-join|--anti-join|--sort|--local-sort]");
-        Directory directory;if(semi_join || anti_join)run_left_join(directory,semi_join?1:2);else if(left_join)run_left_join(directory);else if(join)run_join(directory);else if(global_sort || local_sort)run_sort(directory,global_sort);else run(directory,hash);directory.success=true;
-        std::cout<<"Native QueryExecution "<<(semi_join?"LeftSemiJoin":anti_join?"LeftAntiJoin":left_join?"LeftOuterJoin":join?"ShuffledJoin":global_sort?"SingleSort":local_sort?"LocalSort":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
+        if(argc!=1 && !hash && !join && !left_join && !broadcast_join && !broadcast_left_join && !semi_join && !anti_join && !global_sort && !local_sort)throw std::invalid_argument("usage: native_gather_rdd_execution [--hash|--join|--left-join|--broadcast-join|--broadcast-left-join|--semi-join|--anti-join|--sort|--local-sort]");
+        Directory directory;if(broadcast_left_join)run_left_join(directory,0,true,true);else if(broadcast_join)run_left_join(directory,0,true);else if(semi_join || anti_join)run_left_join(directory,semi_join?1:2);else if(left_join)run_left_join(directory);else if(join)run_join(directory);else if(global_sort || local_sort)run_sort(directory,global_sort);else run(directory,hash);directory.success=true;
+        std::cout<<"Native QueryExecution "<<(broadcast_left_join?"BroadcastLeftOuterJoin":broadcast_join?"BroadcastInnerJoin":semi_join?"LeftSemiJoin":anti_join?"LeftAntiJoin":left_join?"LeftOuterJoin":join?"ShuffledJoin":global_sort?"SingleSort":local_sort?"LocalSort":hash?"Hash":"Gather")<<" EP and two-Worker network replay passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

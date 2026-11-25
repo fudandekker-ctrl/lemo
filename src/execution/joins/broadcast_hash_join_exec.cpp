@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/joins/broadcast_hash_join_exec.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/catalyst/expressions/bound_attribute.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
 #include "lemo/catalyst/expressions/expression_set.hpp"
@@ -183,6 +184,14 @@ SparkPlan::JsonFields BroadcastHashJoinExec::json_fields() const {
     return fields;
 }
 PlanningRDD::Ptr BroadcastHashJoinExec::do_execute() const {
-    throw std::logic_error("BroadcastHashJoinExec requires the complete DuckDB Task join backend");
+    if (!(c::CurrentAccess::get().cast<const c::Inner>(join_type()) ||
+            c::CurrentAccess::get().cast<const c::LeftOuter>(join_type())) || !(build_side() == c::BuildRight) || is_null_aware_anti_join())
+        throw std::invalid_argument("native BroadcastHashJoin requires ordinary Inner/LeftOuter BuildRight");
+    // Source evaluates executeBroadcast before the streamed execute. The native
+    // value declares a complete build job; only the DAG materializes its data.
+    auto build = right()->execute_broadcast_value();
+    auto stream = left()->execute();
+    return rdd_backend()->broadcast_hash_join(c::CurrentAccess::get().cast<const BroadcastHashJoinExec>(self()),
+        std::move(stream), build);
 }
 } // namespace lemo::execution::joins

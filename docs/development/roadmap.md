@@ -2,9 +2,9 @@
 
 目标职责和不变量以[标准设计](../design/README.md)为准；本页维护阶段、依赖与验收条件，[研发入口](README.md)提供活动问题导航，[能力矩阵](capabilities.md)维护当前支持范围。具体实现顺序由用户指定范围和源码差距确定，候选项不自动构成实施授权。
 
-Result action 同链/远端寿命与 controller ID 的限定验证范围以原 AQE owner 为准；[AQE 空关系传播](../reference/spark-aqe.md#aqe-propagate-empty-relation)已补齐 DeserializeToObject 根重分区保护并取得限定规则及 PG 代表读验证。最新远端整合版按用户要求跳过编译和测试，不将既有局部证据外推为整合验收。默认 Result factory 仍是未确认、未实现的提案；完整 AQE 重规划/回链、原三个注册失败及最终集成验收尚未关闭。
+Result action 同链/远端寿命与 controller ID 的限定验证范围以原 AQE owner 为准；[AQE 空关系传播](../reference/spark-aqe.md#aqe-propagate-empty-relation)已补齐 DeserializeToObject 根重分区保护并取得限定规则及 PG 代表读验证。最新远端整合版按用户要求跳过编译和测试，不将既有局部证据外推为整合验收。默认 Result factory 已按批准范围接入原生读路径，尚未编译测试；完整 AQE 重规划/回链、原三个注册失败及最终集成验收尚未关闭。
 
-发布整合：`develop-spark` 合并已更新 `origin/main` 的 `d078f17a6` 与本迁移提交（含 `40e26cf2a`）。保留 main 的 Lemo 命名/配置、运行时过滤、类型化分区等改动，同时迁移新增头文件/命名空间/构建目标；protobuf `cspark.wire`、native 私有标识/计算 ABI 和独立 cppgc 包目标维持各自原合同。冲突中保留原迁移修正的调度旧 Attempt/容量阈值等断言及 main 的新增独立测试，不以选一侧覆盖实现。正式 模块边界检查通过，Python 入口静态语法核对通过；**未构建最终 C++ 整合版、未跑完整回归、未作新增独立审查**。此前 collector 报告只证明对应历史制品，不能推导命名整合后通过。默认 factory 仍为待确认提案，接续从原 AQE owner 和本表剩余关闭条件继续。
+发布整合：`develop-spark` 合并已更新 `origin/main` 的 `d078f17a6` 与本迁移提交（含 `40e26cf2a`）。保留 main 的 Lemo 命名/配置、运行时过滤、类型化分区等改动，同时迁移新增头文件/命名空间/构建目标；protobuf `cspark.wire`、native 私有标识/计算 ABI 和独立 cppgc 包目标维持各自原合同。冲突中保留原迁移修正的调度旧 Attempt/容量阈值等断言及 main 的新增独立测试，不以选一侧覆盖实现。正式 模块边界检查通过，Python 入口静态语法核对通过；**未构建最终 C++ 整合版、未跑完整回归、未作新增独立审查**。此前 collector 报告只证明对应历史制品，不能推导命名整合后通过。默认 factory 基础接线已实现但未编译测试，接续从原 AQE owner 和本表剩余关闭条件继续。
 
 本轮独立接续原浮点归一化WIP `6971196fe`：LIST/MAP与原三份夹具适配owner/Member/显式Root；generic STRUCT、固定ARRAY、完整聚合代表值及DISTINCT生产证明仍按[原owner](../reference/catalyst-rules.md#normalize-floating-numbers)界定，未构建验证，不升级模块完成状态。未触及其他聊天工作区。
 
@@ -140,7 +140,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 2026-11-25 当前状态：主分支保留已验证legacy图版本；全图迁移只在隔离 `codex/planning-graph-migration` 继续，尚未最终集成。依用户最新要求，原模块负责人及其子代理已交付收口，不再新增或续派，后续实现、接口裁决和集成均由主线程处理。以下为当前状态；源码接入、局部运行和最终集成分别判断，不能将分段证据拼成当前全仓通过。
 
-当前关键路径：Result action公共合同已批准，保持单owner规划访问和DuckDB Task并发，不开/续派subagent。native终态observer、受管Outcome桥、真实Coordinator handler、ResultQueryStage逐次Future/事件句柄、captured上下文及NativeResultStageExecution同链driver已提交；lowering私有非保活PP→validation绑定和外部Session/Stage根保留已接。r1为raw shared_ptr未显式资格化的源码编译错误、零执行；r2新网络oracle漏GROUP BY，仅补原完整聚合语义后通过，未放宽字段/来源/输入域保护。真实双Worker新增成功/预取消的Stage→handler→原DAG/Task→Future→Publication、原异常身份和最后显式owner释放Runtime已通过；原sealed-artifact Runtime释放、完整NULL/重复行袋、54 Attempts及恢复断言保留。后续e00d5c047按固定Spark实际源码核正ID归属：counter在每个AdaptiveSparkPlanExec控制器，不属于共享AdaptiveExecutionContext缓存；已迁QueryStageIdGenerator并令observer用可注入Member来源，删局部Runtime计数器，新增跨frame/GC与4 caller owner串行ID夹具；collector9df63a0d9的remote/ID里程碑module/Stage/真实AQE三项目标构建及执行全部通过，含64 ID唯一、local/remote成功与预取消、释放规划owner后下载核bytes/SHA/完整行袋并由外部consumer释放Worker租约。未改默认服务接口，不代表Result/Shuffle已默认共用同一controller来源。下一主干关闭条件为默认NativeRead/QueryService组合安装、同controller ID来源显式交接、完整AQE事件循环/共享缓存及图回链和最终主分支集成。原AQE owner的default-result-action-factory-proposal已写入具体公共工厂/observer上下文提案并请求确认；已批准终态接口不重复审批，默认主路径变更尚未实施。remote driver已获上述限定同链证据；全部fail-stop death及新独立审查仍未完成；原三个注册全范围失败保各owner，不能以本里程碑宣布全LP→EP完成。 产品src/include/CMake相对dd974fed2无差异，复用r2的Context/Stage/Job/module五项通过，不称r2全绿。
+当前关键路径：AQEOptimizer 与 DynamicJoinSelection 已按固定源组装真实规则批次，未编译测试、未接默认重规划；范围及后续依赖见[AQE optimizer owner](../reference/spark-aqe.md#aqe-optimizer-translation)。Result action 公共合同及本切片已批准，原生读的 Result factory/共享 controller ID 基础接线已实现，尚未编译测试，实际职责和适配边界见[AQE owner](../reference/spark-aqe.md#default-result-action-factory-proposal)。保持单 owner 规划访问与 DuckDB Task 并发；完整 Stage 就绪创建顺序、AQE 事件重规划、共享缓存与图回链仍待后续实现，既有 Result driver 的局部证据不能认证本包新接口。
 
 | 模块组 / 当前负责人 | 已有必要合同与证据边界 | 当前推进 / 关闭条件 |
 |---|---|---|
