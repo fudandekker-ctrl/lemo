@@ -1535,7 +1535,9 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     request.kind=p::PhysicalNodeKind::PartitionedNestedLoopJoin;
                     request.broadcast=p::PhysicalBroadcastPorts{1,0};
                     const auto physical=e::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(broadcast->region());
-                    const auto type=e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())?p::JoinType::Left:p::JoinType::Inner;
+                    const auto type=e::CurrentAccess::get().cast<const c::LeftSemi>(physical->join_type())?p::JoinType::LeftSemi:
+                        e::CurrentAccess::get().cast<const c::LeftAnti>(physical->join_type())?p::JoinType::LeftAnti:
+                        e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())?p::JoinType::Left:p::JoinType::Inner;
                     request.selected_node=std::make_shared<p::PartitionedNestedLoopJoinNode>(description,
                         p::PartitionedNestedLoopJoinSpec{type,predicate,0,1,false});
                 } else {

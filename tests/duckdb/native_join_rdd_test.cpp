@@ -320,16 +320,34 @@ void exercise(const TableDefinition &fixed) {
             left_fragment.partitioning.keys.empty() && left_fragment.partitioning.broadcast &&
             left_fragment.partitioning.broadcast->build_port==2 && left_fragment.partitioning.broadcast->probe_port==1,
             "LeftOuter BNLJ changed existing extended non-equi codec/roles");
+        for(const auto type:{c::JoinType::Ptr(test::native_rdd::make<c::LeftSemi>()),c::JoinType::Ptr(test::native_rdd::make<c::LeftAnti>())}) for(bool with_condition:{false,true}) {
+            std::optional<c::Expression::Ptr> predicate;
+            if(with_condition)predicate=condition;
+            auto selected=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(probe_scan,identity,c::BuildRight,type,predicate);
+            selected->bind_rdd_backend(backend);
+            auto rdd=test::native_rdd::cast<NativeBroadcastJoinPlanningRDD>(selected->execute());rdd->validate();
+            const auto output=selected->output(),input=selected->left()->output();
+            check(output.size()==input.size() && *selected->output_partitioning()==*selected->left()->output_partitioning(),
+                "existence BNLJ lost left-only output/partitioning");
+            for(size_t i=0;i<output.size();++i)check(output[i]->fast_equals(*input[i]),"existence BNLJ changed left metadata");
+            const auto fragment=compile_native_rdd_region(*rdd).computation->fragment();
+            check(fragment.format_version==34 && fragment.partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin &&
+                fragment.partitioning.keys.empty() && fragment.partitioning.broadcast &&
+                fragment.partitioning.broadcast->build_port==2 && fragment.partitioning.broadcast->probe_port==1 &&
+                fragment.output_schema.size()==input.size(),"existence BNLJ changed codec/roles or leaked right output");
+            auto unsupported=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(identity,probe_scan,c::BuildLeft,type,condition);
+            unsupported->bind_rdd_backend(backend);rejects([&]{unsupported->execute();},"BuildRight");
+        }
         auto outer_build_left=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(identity,probe_scan,c::BuildLeft,
             test::native_rdd::make<c::LeftOuter>(),condition);
         outer_build_left->bind_rdd_backend(backend);rejects([&]{outer_build_left->execute();},"BuildRight");
         for(const auto type:{c::JoinType::Ptr(test::native_rdd::make<c::RightOuter>()),c::JoinType::Ptr(test::native_rdd::make<c::FullOuter>())}) {
             auto unsupported=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(probe_scan,identity,c::BuildRight,type,condition);
-            unsupported->bind_rdd_backend(backend);rejects([&]{unsupported->execute();},"ordinary Inner/LeftOuter BuildRight");
+            unsupported->bind_rdd_backend(backend);rejects([&]{unsupported->execute();},"ordinary Inner/LeftOuter/LeftSemi/LeftAnti BuildRight");
         }
         auto build_left=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(identity,probe_scan,c::BuildLeft,
             test::native_rdd::make<c::Inner>(),condition);
-        build_left->bind_rdd_backend(backend);rejects([&]{build_left->execute();},"ordinary Inner/LeftOuter BuildRight");
+        build_left->bind_rdd_backend(backend);rejects([&]{build_left->execute();},"ordinary Inner/LeftOuter/LeftSemi/LeftAnti BuildRight");
         auto core=test::native_rdd::export_core<NativeJoinRDD>(join);
         native_actions.push_back([core,services] {
             const auto compiled_count=services->compilations;
