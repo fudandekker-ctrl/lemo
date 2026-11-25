@@ -418,6 +418,34 @@ void unwrap_integral_comparisons(Fixture &f) {
                 check(uses==size_t(op==1 && (threshold<0 || threshold>1)?0:1),"Boolean rewrite does not duplicate source evaluation");
                 check(boolean_rule->apply(rewritten)->fast_equals(*rewritten),"Boolean rewrite converges");
             }
+        const auto v=[&](int n){return d::Value::INTEGER(n).DefaultCastAs(target);};
+        const d::Value missing(target);
+        const std::vector<std::vector<d::Value>> lists{{},{missing},{missing,missing},{v(0)},{v(1)},{v(0),v(1)},
+            {v(-1),v(2)},{missing,v(2)},{v(-1),v(0),v(1),v(2)},{v(0),v(0),v(1)},{v(-128),v(127)}};
+        const auto make_membership=[&](const std::vector<d::Value> &items,bool hashed,bool legacy) -> Expr {
+            if(hashed)return f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items),legacy));
+            c::Expression::Children values;for(const auto &item:items)values.push_back(literal(item));
+            return f.compiler.bind_in(planning_node<c::In>(conversion,values,legacy));
+        };
+        for(size_t shape=0;shape<lists.size();++shape)for(bool hashed:{false,true})for(bool legacy:{false,true})for(bool negate:{false,true}) {
+            const Expr membership=make_membership(lists[shape],hashed,legacy);
+            const Expr before=negate?Expr(planning_node<c::Not>(membership)):membership;
+            const auto original=project(before,local);const auto rewritten=boolean_rule->apply(original);const auto after=value(rewritten);
+            check(original->same_output(*rewritten) && after->resolved(),"Boolean membership retains output identity and native binding");
+            check(shape==0?after==before:!after->fast_equals(*before),"nonempty Boolean membership actually removes integral Cast");
+            const Expr result=negate?planning_cast<const c::Not>(after)->child():after;
+            if(shape==6 || shape==10)check(result->node_name()=="And","all out-of-range Boolean items retain NULL via falseIfNotNull");
+            const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size(),"Boolean membership cardinality");
+            for(size_t row=0;row<4;++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
+                "Boolean IN/INSET/NOT preserves NULL/false/true, duplicates and legacy semantics");
+            size_t uses=0;after->foreach([&](const Expr &item){if(item->fast_equals(*column))++uses;});
+            check(uses==1,"Boolean membership retains a single static source evaluation site");
+            check(boolean_rule->apply(rewritten)->fast_equals(*rewritten),"Boolean membership is stable");
+        }
+        for(bool hashed:{false,true}) {
+            const auto original=project(make_membership({v(0),v(1)},hashed,false),local);
+            check(endpoint_rule->apply(original)==original,"Boolean membership without qualification remains unchanged");
+        }
         const auto null_plan=project(comparison(0,conversion,literal(d::Value(target))),local);
         check(boolean_rule->apply(null_plan)==null_plan,"Boolean cast versus NULL literal remains on original NULL path");
         const auto no_service=project(comparison(0,conversion,literal(d::Value::INTEGER(1).DefaultCastAs(target))),local);
@@ -426,6 +454,13 @@ void unwrap_integral_comparisons(Fixture &f) {
             [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>) -> bool {throw std::runtime_error("boolean-proof-failure");});
         const auto fresh=project(comparison(0,conversion,literal(d::Value::INTEGER(1).DefaultCastAs(target))),local);
         rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,failed_boolean)->apply(fresh);},"boolean-proof-failure");
+        for(bool hashed:{false,true}) {
+            const auto input=project(make_membership({missing},hashed,false),local);
+            rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,failed_boolean)->apply(input);},"boolean-proof-failure");
+        }
+        const auto nonliteral=project(f.compiler.bind_in(planning_node<c::In>(conversion,c::Expression::Children{
+            cast(f,literal(d::Value::BOOLEAN(true)),target)})),local);
+        check(boolean_rule->apply(nonliteral)==nonliteral,"Boolean membership retains nonliteral list items even if foldable");
     }
     {
         Fixture custom;auto column=attr("b",true,d::LogicalType::BOOLEAN);auto conversion=cast(custom,column,d::LogicalType::INTEGER);

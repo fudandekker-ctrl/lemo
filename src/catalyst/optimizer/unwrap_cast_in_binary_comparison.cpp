@@ -190,7 +190,10 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     const auto source = conversion->child();
     const int width = signed_width(source->data_type());
     const bool floating = conversion->data_type().id() == Id::FLOAT || conversion->data_type().id() == Id::DOUBLE;
-    if (!floating && (!width || signed_width(conversion->data_type()) <= width ||
+    const bool boolean_source = source->data_type() == duckdb::LogicalType::BOOLEAN;
+    if (boolean_source) {
+        if (!signed_width(conversion->data_type())) return expression;
+    } else if (!floating && (!width || signed_width(conversion->data_type()) <= width ||
             !conversion->native_binding()->safe_numeric_widening)) return expression;
     std::vector<duckdb::Value> values;
     if (in) {
@@ -200,6 +203,10 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
             values.push_back(literal->value());
         }
     } else for (const auto &item : set->hset()) values.push_back(item);
+    if (boolean_source) {
+        const auto qualification = FieldRead<BooleanStored>::read(access, fields_.get<7>());
+        if (!qualification || !qualification(conversion)) return expression;
+    }
     const auto proof = FieldRead<FloatingStored>::read(access, fields_.get<3>());
     if (floating) {
         const auto qualification = FieldRead<QualificationStored>::read(access, fields_.get<4>());
@@ -218,9 +225,10 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
                 throw std::logic_error("UnwrapCastInBinaryComparison received incompatible floating literal proof");
             narrowed.push_back(*inverse);
         } else {
-            const auto bounds = range(width);
+            const auto bounds = boolean_source ? std::make_pair(int64_t(0), int64_t(1)) : range(width);
             const int64_t integer = value.GetValue<int64_t>();
-            if (integer >= bounds.first && integer <= bounds.second) narrowed.push_back(narrow_literal(integer, width));
+            if (integer >= bounds.first && integer <= bounds.second)
+                narrowed.push_back(boolean_source ? duckdb::Value::BOOLEAN(integer != 0) : narrow_literal(integer, width));
         }
     }
     nulls.insert(nulls.end(), narrowed.begin(), narrowed.end());
