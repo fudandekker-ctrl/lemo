@@ -56,6 +56,11 @@ NativeReadCachePolicy require_policy(NativeReadCachePolicy policy) {
 NativeReadSessionOptions require_options(NativeReadSessionOptions options) {
     for (const auto &rule : options.normalization_rules)
         if (!rule) throw std::invalid_argument("NativeReadSession normalization rule is null");
+    for (const auto *rules : {&options.resolution_rules, &options.hint_resolution_rules, &options.post_hoc_resolution_rules})
+        for (const auto &rule : *rules)
+            if (!rule) throw std::invalid_argument("NativeReadSession Analyzer extension rule is null");
+    for (const auto &check : options.extended_check_rules)
+        if (!bool(check.state())) throw std::invalid_argument("NativeReadSession Analyzer extension check is empty");
     if (options.warning && !bool(options.warning->state()))
         throw std::invalid_argument("NativeReadSession graph-warning callback is empty");
     return options;
@@ -63,12 +68,40 @@ NativeReadSessionOptions require_options(NativeReadSessionOptions options) {
 class ReadAnalyzer final : public c::Analyzer {
 private:
     friend struct c::NodeFactory<ReadAnalyzer>;
-    using GCArgs = c::Analyzer::BaseGCArgs;
+    using StoredRules = NativeReadSessionOptions::StoredRules;
+    using StoredChecks = NativeReadSessionOptions::StoredChecks;
+    struct GCArgs {
+        c::Analyzer::BaseGCArgs base;
+        std::tuple<StoredRules, StoredRules, StoredRules, StoredChecks> extensions;
+    };
     static GCArgs prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const c::CatalogManager> catalog,
-            c::AnalyzerSettings settings) { return c::Analyzer::prepare_base(access, catalog, std::move(settings)); }
+            c::AnalyzerSettings settings, const NativeReadSessionOptions &options) {
+        return {c::Analyzer::prepare_base(access, catalog, std::move(settings)), {
+            c::FieldCodec<NativeReadSessionOptions::LogicalRules>::store(access, options.resolution_rules),
+            c::FieldCodec<NativeReadSessionOptions::LogicalRules>::store(access, options.hint_resolution_rules),
+            c::FieldCodec<NativeReadSessionOptions::LogicalRules>::store(access, options.post_hoc_resolution_rules),
+            c::FieldCodec<NativeReadSessionOptions::ExtendedChecks>::store(access, options.extended_check_rules)}};
+    }
 public:
-    ReadAnalyzer(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::Analyzer(access, std::move(args)) {}
-    void Trace(cppgc::Visitor *visitor) const override { c::Analyzer::Trace(visitor); }
+    ReadAnalyzer(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : c::Analyzer(access, std::move(args.base)), extensions_(std::move(args.extensions)) {}
+    void Trace(cppgc::Visitor *visitor) const override {
+        c::Analyzer::Trace(visitor); extensions_.Trace(visitor);
+    }
+    NativeReadSessionOptions::LogicalRules extended_resolution_rules() const override {
+        auto access = e::CurrentAccess::get(); return c::FieldRead<StoredRules>::read(access, extensions_.get<0>());
+    }
+    NativeReadSessionOptions::LogicalRules hint_resolution_rules() const override {
+        auto access = e::CurrentAccess::get(); return c::FieldRead<StoredRules>::read(access, extensions_.get<1>());
+    }
+    NativeReadSessionOptions::LogicalRules post_hoc_resolution_rules() const override {
+        auto access = e::CurrentAccess::get(); return c::FieldRead<StoredRules>::read(access, extensions_.get<2>());
+    }
+    NativeReadSessionOptions::ExtendedChecks extended_check_rules() const override {
+        auto access = e::CurrentAccess::get(); return c::FieldRead<StoredChecks>::read(access, extensions_.get<3>());
+    }
+private:
+    c::PlanningFields<StoredRules, StoredRules, StoredRules, StoredChecks> extensions_;
 protected:
     bool is_view(const std::vector<std::string> &) const override {
         throw c::UnsupportedAnalysisPath("native bound read does not provide View catalog lookup");
@@ -139,7 +172,7 @@ public:
         }
         if (!keys_only && !request.aggregate_expressions.front())
             throw e::UnsupportedQueryExecutionPath("null native read aggregate phase");
-        const bool mixed = request.aggregate_expressions.size() == 2 && request.grouping_expressions.size() == 1 &&
+        const bool mixed = request.aggregate_expressions.size() == 2 && request.grouping_expressions.size() <= 1 &&
             request.aggregate_expressions[0] && request.aggregate_expressions[1] &&
             request.aggregate_expressions[0]->mode() == c::AggregateMode::PartialMerge && !request.aggregate_expressions[0]->is_distinct() &&
             request.aggregate_expressions[1]->mode() == c::AggregateMode::Partial && request.aggregate_expressions[1]->is_distinct();
@@ -223,14 +256,22 @@ void NativeReadSession::Trace(cppgc::Visitor *visitor) const {
 }
 NativeReadSessionOptions::Stored NativeReadSessionOptions::store(e::PlanningOwnerAccess &access) const {
     return {e::SparkPlannerSettings::store(access, planner), e::NativeBatchPreparationOptions::store(access, preparations), c::FieldCodec<e::QueryExecutionSession::LogicalRules>::store(access, normalization_rules),
-        c::FieldCodec<std::optional<Warning>>::store(access, warning), access.member(adaptive_rules)};
+        c::FieldCodec<std::optional<Warning>>::store(access, warning), access.member(adaptive_rules),
+        c::FieldCodec<LogicalRules>::store(access, resolution_rules),
+        c::FieldCodec<LogicalRules>::store(access, hint_resolution_rules),
+        c::FieldCodec<LogicalRules>::store(access, post_hoc_resolution_rules),
+        c::FieldCodec<ExtendedChecks>::store(access, extended_check_rules)};
 }
 NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &access, const Stored &stored) {
     return {e::SparkPlannerSettings::read(access, std::get<0>(stored)),
         e::NativeBatchPreparationOptions::read(access, std::get<1>(stored)),
         c::FieldRead<std::decay_t<decltype(std::get<2>(stored))>>::read(access, std::get<2>(stored)),
         c::FieldRead<std::decay_t<decltype(std::get<3>(stored))>>::read(access, std::get<3>(stored)),
-        access.local(std::get<4>(stored))};
+        access.local(std::get<4>(stored)),
+        c::FieldRead<StoredRules>::read(access, std::get<5>(stored)),
+        c::FieldRead<StoredRules>::read(access, std::get<6>(stored)),
+        c::FieldRead<StoredRules>::read(access, std::get<7>(stored)),
+        c::FieldRead<StoredChecks>::read(access, std::get<8>(stored))};
 }
 e::PlanningBorrow<const e::adaptive::AdaptiveRulesHolder> NativeReadSession::adaptive_rules_holder() const {
     auto holder = c::CurrentAccess::get().local(std::get<4>(fields_.get<7>()));
@@ -273,7 +314,7 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
     required(experimental, "ExperimentalMethods"); required(backend, "NativeRDD backend"); required(diagnostics, "analysis diagnostics");
     require_policy(policy); require_options(options);
     auto analyzer = c::NodeFactory<ReadAnalyzer>::make(access, catalog,
-        analyzer_settings(connection, catalog, hints, conf));
+        analyzer_settings(connection, catalog, hints, conf), options);
     auto optimizer = c::NodeFactory<e::SparkOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
         make_native_read_optimizer_settings(access, connection, catalog, hints, conf));
     auto planner_backend = c::NodeFactory<NativeReadPlannerBackend>::make(access, connection, hints);

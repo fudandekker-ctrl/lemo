@@ -1603,7 +1603,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
                 "reclaim object changed");
         storage->remove(object.path);
     }
-    Response execute(const Command &call) {
+    Response execute(const Command &call, const std::function<void()> &cancelled = {}) {
         MetadataPhase phase(call.action.c_str(),call.write.operation);
         auto valid_text=[](const std::string &value,size_t maximum=1048576) {
             require(value.size()<=maximum && value.find('\0')==std::string::npos,"invalid metadata text");
@@ -1635,13 +1635,27 @@ struct Service::Impl : wire::Metadata::CallbackService {
         const bool writing = verb=="begin" || verb=="seal" || verb=="status" ||
                              verb=="commit" || verb=="abort" || verb=="reclaim" || verb=="write-attempt" || verb=="abort-unsealed-rewrite";
         const bool describing = verb=="table-describe" || verb=="table-exists" || verb=="table-layout";
+        const bool observing = describing || verb=="catalogs" || verb=="catalog-describe" ||
+                               verb=="namespaces" || verb=="namespace-describe" || verb=="tables";
+        // Only observational calls may abandon lock acquisition. Writes retain
+        // their original publication and result-unknown semantics.
+        const auto check = [&] { if (observing && cancelled) cancelled(); };
+        const auto acquire = [&](auto &lock) {
+            if (!observing || !cancelled) { lock.lock(); return; }
+            check();
+            while (!lock.try_lock()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                check();
+            }
+            check();
+        };
         const bool table_operation = reading || writing || verb=="create" || describing;
         std::unique_lock<std::shared_mutex> catalog_write(catalog_changes, std::defer_lock);
         std::shared_lock<std::shared_mutex> catalog_read(catalog_changes, std::defer_lock);
         if (verb=="manage" || verb=="catalog-attach" || verb=="catalog-detach")
             catalog_write.lock();
         else
-            catalog_read.lock();
+            acquire(catalog_read);
         const auto &target=writing ? call.write.table : call.table;
         if (describing) {
             table_identifier(target);
@@ -1652,11 +1666,15 @@ struct Service::Impl : wire::Metadata::CallbackService {
         std::shared_lock<std::shared_mutex> table_read;
         std::unique_lock<std::shared_mutex> table_write;
         if (table_mutex) {
-            if (internal_description && manager->get(target.catalog).managed)
-                table_read = std::shared_lock(*table_mutex);
-            else
-                table_write = std::unique_lock(*table_mutex);
+            if (internal_description && manager->get(target.catalog).managed) {
+                table_read = std::shared_lock(*table_mutex, std::defer_lock);
+                acquire(table_read);
+            } else {
+                table_write = std::unique_lock(*table_mutex, std::defer_lock);
+                acquire(table_write);
+            }
         }
+        check();
         Response response;
         if(verb=="catalogs"){response.catalogs=router->catalogs();return response;}
         if(verb=="catalog-describe"){identifier(call.name);response.catalog=router->catalog(call.name);return response;}
@@ -1664,7 +1682,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
         if(verb=="namespace-describe"){identifier(call.name);identifier(call.ns);response.database=router->database(call.name,call.ns);return response;}
         if(verb=="tables"){identifier(call.name);identifier(call.ns);response.tables=router->tables(call.name,call.ns);return response;}
         if (verb=="table-describe") {
-            response.table = internal_description ? provider->table(target,call.root) : router->table(target,call.root);
+            response.table = internal_description ? provider->table(target,call.root,check) : router->table(target,call.root);
             return response;
         }
         if (verb=="table-exists") {
@@ -1672,7 +1690,7 @@ struct Service::Impl : wire::Metadata::CallbackService {
             return response;
         }
         if (verb=="table-layout") {
-            response.table = internal_description ? provider->table_layout(target,call.root) : router->table_layout(target,call.root);
+            response.table = internal_description ? provider->table_layout(target,call.root,check) : router->table_layout(target,call.root);
             return response;
         }
         if(verb=="manage") {
@@ -2907,11 +2925,17 @@ struct Service::Impl : wire::Metadata::CallbackService {
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *DescribeLayout(grpc::CallbackServerContext *context,const wire::MetadataLayoutRequest *request,wire::MetadataTableDescription *response) override {
-        return rpc_server->dispatch(context,[this,request,response]{checked([&]{
+        return rpc_server->dispatch(context,[this,context,request,response]{checked([&]{
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");
             Command call;call.action="table-layout";call.table=protobuf::from_wire(request->table());call.root=request->metadata_uri();
-            *response=protobuf::to_wire(execute(call).table);
+            *response=protobuf::to_wire(execute(call, observation_check(context)).table);
         });});
+    }
+    static std::function<void()> observation_check(grpc::CallbackServerContext *context) {
+        return [context] {
+            if (context->IsCancelled())
+                throw RpcStatusError({grpc::StatusCode::CANCELLED, "metadata observation cancelled"});
+        };
     }
     static RpcStatusError rpc_error(const MetadataError &error) {
         grpc::StatusCode code=grpc::StatusCode::FAILED_PRECONDITION;
@@ -2935,53 +2959,53 @@ struct Service::Impl : wire::Metadata::CallbackService {
     }
 
     grpc::ServerUnaryReactor *ListCatalogs(grpc::CallbackServerContext *context,const wire::Empty *request,wire::CatalogsResponse *response) override {
-        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+        return rpc_server->dispatch(context,[this,context,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="catalogs";
-            const auto value=execute(call);for(const auto &item:value.catalogs)*response->add_catalogs()=protobuf::to_wire(item);
+            const auto value=execute(call, observation_check(context));for(const auto &item:value.catalogs)*response->add_catalogs()=protobuf::to_wire(item);
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *DescribeCatalog(grpc::CallbackServerContext *context,const wire::MetadataName *request,wire::MetadataCatalogDescription *response) override {
-        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+        return rpc_server->dispatch(context,[this,context,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="catalog-describe";call.name=request->name();
-            const auto value=execute(call);*response=protobuf::to_wire(value.catalog);
+            const auto value=execute(call, observation_check(context));*response=protobuf::to_wire(value.catalog);
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *ListNamespaces(grpc::CallbackServerContext *context,const wire::MetadataName *request,wire::NamespacesResponse *response) override {
-        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+        return rpc_server->dispatch(context,[this,context,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="namespaces";call.name=request->name();
-            const auto value=execute(call);for(const auto &item:value.namespaces)*response->add_namespaces()=protobuf::to_wire(item);
+            const auto value=execute(call, observation_check(context));for(const auto &item:value.namespaces)*response->add_namespaces()=protobuf::to_wire(item);
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *DescribeNamespace(grpc::CallbackServerContext *context,const wire::MetadataNamespaceRequest *request,wire::MetadataNamespace *response) override {
-        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+        return rpc_server->dispatch(context,[this,context,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="namespace-describe";call.name=request->catalog();call.ns=request->ns();
-            const auto value=execute(call);*response=protobuf::to_wire(value.database);
+            const auto value=execute(call, observation_check(context));*response=protobuf::to_wire(value.database);
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *ListTables(grpc::CallbackServerContext *context,const wire::MetadataNamespaceRequest *request,wire::TablesResponse *response) override {
-        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+        return rpc_server->dispatch(context,[this,context,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="tables";call.name=request->catalog();call.ns=request->ns();
-            const auto value=execute(call);for(const auto &item:value.tables)*response->add_tables()=protobuf::to_wire(item);
+            const auto value=execute(call, observation_check(context));for(const auto &item:value.tables)*response->add_tables()=protobuf::to_wire(item);
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *DescribeTable(grpc::CallbackServerContext *context,const wire::MetadataTable *request,wire::MetadataTableDescription *response) override {
-        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+        return rpc_server->dispatch(context,[this,context,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="table-describe";call.table=protobuf::from_wire(*request);
-            const auto value=execute(call);*response=protobuf::to_wire(value.table);
+            const auto value=execute(call, observation_check(context));*response=protobuf::to_wire(value.table);
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *DescribeTableVersion(grpc::CallbackServerContext *context,const wire::MetadataDescribeVersionRequest *request,wire::MetadataTableDescription *response) override {
-        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+        return rpc_server->dispatch(context,[this,context,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");
             require(!request->metadata_uri().empty(),"missing description metadata URI");
             Command call;call.action="table-describe";call.table=protobuf::from_wire(request->table());call.root=request->metadata_uri();
-            *response=protobuf::to_wire(execute(call).table);
+            *response=protobuf::to_wire(execute(call, observation_check(context)).table);
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *TableExists(grpc::CallbackServerContext *context,const wire::MetadataTable *request,wire::BoolResponse *response) override {
-        return rpc_server->dispatch(context,[this,request,response] {checked([&] {
+        return rpc_server->dispatch(context,[this,context,request,response] {checked([&] {
             require(request->ByteSizeLong()<=8*1024*1024,"metadata request too large");Command call;call.action="table-exists";call.table=protobuf::from_wire(*request);
-            const auto value=execute(call);response->set_value(value.exists);
+            const auto value=execute(call, observation_check(context));response->set_value(value.exists);
         });},RpcDispatch::Control);
     }
     grpc::ServerUnaryReactor *CreateCatalog(grpc::CallbackServerContext *context,const wire::MetadataCatalogOperation *request,wire::Empty *) override {

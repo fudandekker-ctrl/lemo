@@ -577,6 +577,58 @@ int main() {
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
             range_external_roundtrip(task,identity);
             {
+                // Transport-only capability fixture. Native ordered-candidate
+                // graph proof is independently checked by the native codec.
+                auto ordered=identity;ordered.format_version=89;ordered.window=true;
+                const auto port=ordered.sources.front().port;
+                ordered.partitioning={NativePartitionScope::PartialWindow,{{port,ordered.sources.front().schema.front().id}}};
+                check_fragment_size(ordered);
+                require(native_task_protocol(ordered)==100,"ordered Window candidate lost Task100");
+                for (const bool regional : {false,true}) for (const bool cached : {false,true}) {
+                    auto selected=task;
+                    if(regional) {
+                        NativeTaskRegion program{{{1,ordered,{{port,0,port,{}}}}},{{0,1}}};
+                        program.version=4;
+                        selected.native_fragment=make_native_region_base(std::move(program),ordered.sources)->fragment();
+                    } else selected.native_fragment=ordered;
+                    TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{port,{0}}};
+                    if(cached) {
+                        selected.computation_base=make_task_computation_base(*selected.native_fragment);
+                        selected.native_fragment.reset();
+                    }
+                    require(required_task_protocol(selected)==100 && !task_protocol_compatible(selected,99) &&
+                        task_protocol_compatible(selected,100),"ordered candidate or Region admitted old Worker");
+                    sparse_roundtrip(selected);result_port_roundtrip(selected);
+                    const auto wire=encode_task_spec(selected);
+                    require(encode_task_spec(decode_task_spec(wire))==wire &&
+                        encode_task_spec(protobuf::from_wire(protobuf::to_wire(selected)))==wire &&
+                        encode_task_spec(make_task_spec_snapshot(selected))==wire,"ordered candidate Task roundtrip changed capability");
+                    auto old=wire;const auto at=old.find("LEMO_TASK 100");
+                    require(at!=std::string::npos,"ordered candidate lacks Task100 header");
+                    old.replace(at,std::string("LEMO_TASK 100").size(),"LEMO_TASK 99");
+                    rejects([&] { decode_task_spec(old); });
+                    auto forged=wire;const auto marker=forged.find("computation_task_protocol 100");
+                    require(marker!=std::string::npos,"ordered candidate lacks exact capability marker");
+                    forged.replace(marker,std::string("computation_task_protocol 100").size(),"computation_task_protocol 99");
+                    rejects([&] { decode_task_spec(forged); });
+                }
+                auto wrong=ordered;wrong.composition=true;
+                rejects([&] { validate_native_task_fragment(wrong); });
+                wrong=ordered;wrong.window=false;rejects([&] { validate_native_task_fragment(wrong); });
+                wrong=ordered;wrong.partitioning.scope=NativePartitionScope::Single;
+                rejects([&] { validate_native_task_fragment(wrong); });
+                wrong=ordered;wrong.partitioning.broadcast=NativeBroadcastJoin{port,port};
+                rejects([&] { validate_native_task_fragment(wrong); });
+                wrong=ordered;wrong.collection_partitions=1;rejects([&] { validate_native_task_fragment(wrong); });
+                wrong=ordered;wrong.partitioning.keys.clear();rejects([&] { validate_native_task_fragment(wrong); });
+                wrong=ordered;wrong.partitioning.keys.push_back(wrong.partitioning.keys.front());
+                rejects([&] { validate_native_task_fragment(wrong); });
+                auto legacy=ordered;legacy.format_version=25;legacy.partitioning.keys.clear();
+                validate_native_task_fragment(legacy);
+                require(native_task_protocol(legacy)==35,"ordered qualification changed legacy format25 capability");
+            }
+
+            {
                 auto input = identity;
                 input.output_schema = input.sources.front().schema;
                 auto tail = make_native_tail(input, 3, false);

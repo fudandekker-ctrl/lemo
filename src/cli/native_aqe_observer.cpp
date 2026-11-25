@@ -99,8 +99,8 @@ class Factory final : public e::PlanningHeapObject {
     using GCArgs = std::tuple<std::vector<StoredBinding>>;
     struct Prepared { GCArgs args; };
     friend struct c::NodeFactory<Factory>;
-    static Prepared prepare(e::PlanningOwnerAccess &access, const std::vector<Binding> &bindings) {
-        require(!bindings.empty(), "native AQE empty actual Exchange mapping");
+    static Prepared prepare(e::PlanningOwnerAccess &access, const std::vector<Binding> &bindings, bool allow_empty = false) {
+        require(allow_empty || !bindings.empty(), "native AQE empty actual Exchange mapping");
         std::set<uint32_t> ids;
         std::set<std::pair<uint32_t, uint32_t>> ports;
         std::vector<StoredBinding> stored;
@@ -471,7 +471,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
     static GCArgs prepare(e::PlanningOwnerAccess &access, std::shared_ptr<const ExecutionPlanSnapshot> definition,
             const std::vector<NativeShuffleQueryStageBinding> &bindings) {
         nd::require(bool(definition), "source registry requires an actual execution definition");
-        auto factory = c::NodeFactory<nd::Factory>::make(access, bindings);
+        auto factory = c::NodeFactory<nd::Factory>::make(access, bindings, true);
         Maps maps;
         for (const auto &binding : bindings) {
             const auto &stages = definition->plan().stages;
@@ -800,7 +800,9 @@ NativeMaterializationObserverFactory make_native_source_shuffle_query_stage_obse
     return [source](std::shared_ptr<const ExecutionPlanSnapshot> definition, std::shared_ptr<const AdaptiveControllerContext> context)
             -> std::unique_ptr<AdaptiveMaterializationObserver> {
         auto observer = std::make_shared<nd::SourceObserverEnvelope>();
-        observer->owner = source->owner; observer->root = source->registry; observer->runtime.definition = std::move(definition);
+        observer->owner = source->owner;
+        observer->owner.invoke([&](e::PlanningOwnerAccess &access) { observer->root = access.export_root(access.borrow(source->registry)); });
+        observer->runtime.definition = std::move(definition);
         if (!observer->runtime.definition) throw std::invalid_argument("source observer requires actual EP definition");
         try {
             observer->claim();

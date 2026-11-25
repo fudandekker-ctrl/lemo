@@ -71,12 +71,22 @@ MetadataTableDescription InternalIcebergProvider::table(const MetadataTable &t, 
 MetadataTableDescription InternalIcebergProvider::table_layout(const MetadataTable &t, const std::string &version) const {
     return load(t, version, false);
 }
-MetadataTableDescription InternalIcebergProvider::load(const MetadataTable &t, const std::string &version, bool schema) const {
+MetadataTableDescription InternalIcebergProvider::table(const MetadataTable &t, const std::string &version,
+                                                       const std::function<void()> &cancelled) const {
+    return load(t, version, true, cancelled);
+}
+MetadataTableDescription InternalIcebergProvider::table_layout(const MetadataTable &t, const std::string &version,
+                                                              const std::function<void()> &cancelled) const {
+    return load(t, version, false, cancelled);
+}
+MetadataTableDescription InternalIcebergProvider::load(const MetadataTable &t, const std::string &version, bool schema,
+                                                      const std::function<void()> &cancelled) const {
     auto source = store(t);
     auto location = version.empty() ? take(source->GetTableMetadataLocation(t.ns, t.name)) : std::optional<std::string>(version);
     if (!location) throw MetadataError(MetadataErrorCode::NotFound, "table not found");
     if(!version.empty() && !take(source->version_readable(version)))throw MetadataError(MetadataErrorCode::NotFound,"table version expired");
     auto io = io_(source);
+    if (cancelled) cancelled();
     auto md = take(iceberg::TableMetadataUtil::Read(*io, *location));
     MetadataTableDescription result;
     auto &info = result.table;

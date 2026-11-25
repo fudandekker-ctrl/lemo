@@ -235,7 +235,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | StreamingGlobalLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/streamingLimits.scala:40 | UnaryExecNode, StateStoreWriter | **范围外：用户明确streaming不翻译**；保留固定源身份与原核查，不计活动、未完成或验收分母；OPERATOR-StreamingGlobalLimitExec |
 | StreamingLocalLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/streamingLimits.scala:124 | LimitExec | **范围外：用户明确streaming不翻译**；保留固定源身份与原核查，不计活动、未完成或验收分母；OPERATOR-StreamingLocalLimitExec |
 | WindowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExec.scala:87 | WindowExecBase | 永久 Window/分区排序合同、native Window binding、Single/完整 Hash 分区域的 ranking RDD/EP/Worker 已接通；具名网络及 PG ranking 场景通过。 确认缺口：QE 首域只接受已绑定 ranking、明确 ROWS UNBOUNDED PRECEDING→CURRENT ROW 和直接 partition/order；普通窗口聚合、lag/其它 frame 仍拒绝。 待核：完整窗口函数/frame、任意上层算子及取消恢复未核实；WindowGroupLimit 的拒绝不等于普通 Window 未实现。；OPERATOR-WindowExec |
-| WindowGroupLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowGroupLimitExec.scala:44 | UnaryExecNode | Partial/Final 节点、required distribution/ordering、WindowGroupLimit 策略及冗余阶段清理消费者已有实现。 确认缺口：do_execute 明确抛出 complete DuckDB Task backend；typed backend 尚无 WindowGroupLimit 分支。 待核：rank/dense_rank/row_number 的边界组、partial/final 合成与真实 Worker 输出仍待核实。；OPERATOR-WindowGroupLimitExec |
+| WindowGroupLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowGroupLimitExec.scala:44 | UnaryExecNode | Partial/Final 节点、required distribution/ordering、WindowGroupLimit 策略及冗余阶段清理消费者已有实现。 源码新增单键直接列 ROW_NUMBER 的 typed backend、真实 Partial/Final RDD 和有序候选资格；未编译或运行。Rank/DenseRank、其它输入域及真实 Worker/恢复验收不在本批已验证范围。；OPERATOR-WindowGroupLimitExec |
 | HiveScriptTransformationExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveScriptTransformationExec.scala:50 | BaseScriptTransformationExec | **已有底座，算子主链未接**；已有ScriptTransformation逻辑节点和身份去重消费者；没有把逻辑描述算成脚本进程执行。 确认缺口：生产SparkPlanner的完整策略列表未装配本节点；Analyzer表达式白名单和closed native Task region均无该调用/执行角色，未发现可达的原生等价rewrite。Python/R/脚本运行环境或对象iterator/group执行定义未安装；此为当前固定入口/制品的缺口，不宣称底层DuckDB永远不支持。 待核：跨语言必做目标不变。需按本节点合同确定原生扩展或受控桥接，固定函数/类型/实现版本、分组/排序/Schema、异常/取消/资源释放；具体方案未定，不自动授权实现。；OPERATOR-HiveScriptTransformationExec |
 | HiveTableScanExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveTableScanExec.scala:55 | LeafExecNode, CastSupport | **已有底座，算子主链未接**；项目有固定文件与Iceberg/Hudi目录适配；Parquet读取可承接实际文件计算子集。 确认缺口：当前BoundCatalogManager不提供Hive catalog/relation，固定Scan仅接受已绑定来源；native parquet输入显式hive_partitioning=false。未建立metastore分区/SerDe身份的等价消费者。 待核：区分Hive目录/SerDe与已支持Parquet文件；依据实际连接器接口核首域，不自动引入JVM Hive生产链。；OPERATOR-HiveTableScanExec |
 
@@ -308,7 +308,7 @@ Epic `EPIC-OPERATORS`（Spark 批处理算子完善）：覆盖固定 Spark 4.0.
 | OP-INVENTORY | 157 具体节点名单已建立，本轮逐卡补实现/消费者/报告/未知边界；53 抽象基础仅保留导航 | 继续核特殊域的等价映射、辅助机制与失败路径；未知不算未实现，逐卡回填不等于全部机制审阅完成 |
 | OP-EXPAND | 首域真实 RDD/Task 与版本化资格源码已接入，未编译/未测试；见[执行资格](#native-expand-codec-decision) | 验收根 Expand/固定来源首域，限定 P/F 消费者源码见[组合接缝](#native-expand-consumers)，仍需验收，并逐项闭合其它消费者、零域及完整分组集/Distinct 组合，不据源码接线关闭父项 |
 | OP-CARTESIAN | 源码接入固定 Source/P/F 的双 Shuffle 准备、M×N 配对及纯表达式完整 ON；未编译/未运行测试 | 验证真实 M×N Worker 行袋与恢复；验证零分区空结果；有副作用/易变 ON 仍不在资格内 |
-| OP-WINDOW-GROUP-LIMIT | Partial/Final 分布排序合同、策略和冗余清理已接；do_execute 仍明确拒绝 | 接通排名组边界及 Partial/Final 的真实执行；普通 WindowExec 已有 ranking 网络/PG 证据，两者分别判断 |
+| OP-WINDOW-GROUP-LIMIT | Partial/Final 分布排序合同、策略和冗余清理已有；单键直接列 ROW_NUMBER 的有序候选/RDD/Task 接线已写入源码，未编译或测试 | 验收单键 ROW_NUMBER 首域；其它函数/分组键/输入域保持单独资格，普通 WindowExec 历史证据不代替本批验证 |
 | OP-COLLECT-TAIL | SpecialLimits 已选择永久 Tail 节点；do_execute 明确要求 distributed native collection/Task lowering | 按固定源 takeRight→Single→takeRight 及零域/顺序合同接通；现有 CollectLimit/TopK 不等价于 Tail |
 | OP-ADAPTATION-GAPS | Generate 逻辑 producer、Subquery 结果状态/provider、通用原生聚合均已有；Sample 专用映射、Generate 物理消费、具体 Subquery 收集与 ObjectHash 等价尚未闭合 | 四项分别沿现有消费者补证；不要求复制 JVM 对象内核，也不以无同名类或未对齐专项报告判全部能力缺失 |
 
@@ -1048,15 +1048,24 @@ SortAggregateExec新增typed `with_aggregate_expressions_and_child`对应源case
 | WindowExecBase/WindowExec | 输出为child输出追加windowExpression.toAttribute；空partitionSpec要求AllTuples，否则ClusteredDistribution(partitionSpec)。所需排序为partitionSpec各键ASC再接orderSpec；输出分布及排序透传。不会因函数或类型未支持创建额外Single回退 |
 | WindowGroupLimit策略及PP | LP选择Final(Partial(planLater(child)))；Partial要求Unspecified，Final按空/非空分组要求AllTuples/Clustered；两阶段均要求partition ASC＋orderSpec，输出/schema/属性透传，保留limit/mode和rank表达式的复制、改写、结构身份 |
 | 清理冗余Partial | 只匹配Final直接包Partial且原child满足outer分布；保留源不额外比较两层rank/limit字段的条件。遵循本项目可选规则合同提供独立enabled快照，关闭不影响必要EnsureRequirements；不把清理规则当必要分布修复 |
-| DuckDB执行边界 | WindowExec首global排名域已接真实native backend且限定验证通过，WindowGroupLimit仍拒绝；完整函数/frame域未闭合；[Hash排名首域](rdd-core.md#native-hash-window-rdd)兼容实现已接入且限定默认Session网络/独立复审完成。未移植JVM窗口frame/排序/逐行rank循环，不增加C++值计算、逐算子物化或全查询Gather兜底 |
+| DuckDB执行边界 | WindowExec首global排名域已接真实native backend且限定验证通过，WindowGroupLimit 的单键 ROW_NUMBER 首域执行接线见[有序候选](#native-window-group-limit)，未编译/未运行测试；完整函数/frame域未闭合；[Hash排名首域](rdd-core.md#native-hash-window-rdd)兼容实现已接入且限定默认Session网络/独立复审完成。未移植JVM窗口frame/排序/逐行rank循环，不增加C++值计算、逐算子物化或全查询Gather兜底 |
+
+<a id="native-window-group-limit"></a>
+### 单键 ROW_NUMBER 有序候选执行
+
+本批为源码接线，未编译、未运行测试。范围限定正分区域的固定 Source/确定性 Project/Filter、一个直接分组键、直接列排序和 `1 <= N <= 1000` 的 ROW_NUMBER（沿现有候选预算）。保留实际 WindowGroupLimitExec 的 Partial/Final 身份、输入/输出属性和真实 RDD 依赖；Partial 在各来源分区选候选，原 Hash Shuffle 将完整组交给 Final，后续普通 Window/Filter 仍按原输出布局计算排名与筛选，不暴露内部候选排名列。闭合范围不扩为 Rank/DenseRank、多键、无分组全局域、任意父算子或故障恢复验收。
+
+机制依据为固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `WindowGroupLimitExec.scala`、`WindowGroupLimitEvaluatorFactory.scala` 和 `RemoveRedundantWindowGroupLimitsSuite.scala`：Partial 不要求完整分组，Final 要求 Clustered/AllTuples，两者均消费分组键前缀与原 orderSpec 的有序输入。保留其候选/完整组阶段约束及冗余规则关闭时合法的执行链；不迁入 JVM 的 SimpleLimitIterator/GroupedLimitIterator。
+
+核读 DuckDB 2.0.0 `src/function/window/window_rownumber_function.cpp` 与 `test/sql/window/test_rownumber_orderby.test`；后者的参数内排序及其它 frame 只作边界参考，本首域未开放。排名、NULL/并列、原生批次与内存均由 DuckDB 执行，现有 `compile_native_ranking_window_expression` 只构造原生表达式。候选 native body 为 Window → `rank <= N` → 原列 Projection → 完整输出 Order；临时排名只存在 native tree 中，不进入 Shuffle schema。输出排序恢复采用 DuckDB Order，不能从分组 Window 的 NO_ORDER 结果推断 Spark 的保序承诺。有序候选资格的协议与两端重证归[Task 合同](protocols/task.md#ordered-window-group-limit)，不放宽旧 format25，不新增 C++ 行循环、状态合并或第二套中间传输。
 
 [spark_window_planning](../../tests/execution/window_planning_test.cpp)覆盖真实QueryPlanner递归解析PlanLater、LP/PP身份与表达式改写、分布/排序属性、EnsureRequirements与ValidateRequirements交接，以及固定清理suite的分组删除/全局保留合同。叶节点和rank函数为明确的只描述夹具，不能证明行结果、实际Shuffle、跨Worker、AQE或PG入口；上游JVM套件未运行。源WindowGroupLimit迭代器和EvaluatorFactory已读取，但未移植；WindowEvaluatorFactory及完整frame执行尚未核对，不据类名声明等价。
 
 | 所属模块 / 待办 | 影响与完成条件 |
 |---|---|
-| catalyst/optimizer：InferWindowGroupLimit及窗口优化规则 | [三条Window结构规则](catalyst-rules.md#window-structure-rules)已有独立入口；[InferWindowGroupLimit源匹配及原五规则Once组](catalyst-rules.md#infer-window-group-limit)已接，native BIGINT谓词限界资格、真实WindowGroupLimit backend及默认装配仍缺，不能从源形状测试推导任意native rank谓词支持；保持关闭优化时普通Window合法 |
+| catalyst/optimizer：InferWindowGroupLimit及窗口优化规则 | [三条Window结构规则](catalyst-rules.md#window-structure-rules)已有独立入口；[InferWindowGroupLimit源匹配及原五规则Once组](catalyst-rules.md#infer-window-group-limit)已接，native BIGINT谓词限界资格、WindowGroupLimit 的首域 backend 接线见[有序候选](#native-window-group-limit)，默认优化 producer/完整安装仍须分别核验，不能从源形状测试推导任意native rank谓词支持；保持关闭优化时普通Window合法 |
 | catalyst表达式/analysis：具体函数和Python分类 | [RowNumber/Rank/DenseRank永久节点及native表达式绑定/编译](catalyst-expressions.md#ranking-window-functions)已有；生产函数解析安装与Python描述仍缺；WindowExec/Task首global排名域已沿[RDD owner](rdd-core.md#native-window-rdd)限定闭合，其余域未完成；未支持明确拒绝。原生类型与frame细节由DuckDB提供；不阻塞已建立PP字段/分布接口 |
-| spark_task/DuckDB：完整窗口Task lowering | 需要在同一原生计划中构造窗口及两阶段rank候选限制，保证NULL/并列值/frame/分组排序/空输入及spill语义；global排名WindowExec已有actual RDD/WindowNode/原生Task兼容实现且限定验证通过，见[RDD owner](rdd-core.md#native-window-rdd)；其余窗口域及WindowGroupLimit仍为执行缺口 |
+| spark_task/DuckDB：完整窗口Task lowering | 需要在同一原生计划中构造窗口及两阶段rank候选限制，保证NULL/并列值/frame/分组排序/空输入及spill语义；global排名WindowExec已有actual RDD/WindowNode/原生Task兼容实现且限定验证通过，见[RDD owner](rdd-core.md#native-window-rdd)；WindowGroupLimit 首域范围见[有序候选](#native-window-group-limit)，其余窗口域仍为执行缺口 |
 | execution：默认策略与preparations | Window、WindowGroupLimit及清理规则已有独立入口，完整默认安装仍未完成；RemoveRedundantProjects的Window透传分支仍保守保留待补，影响清理机会而非正确性。默认QueryExecution和AQE生命周期边界仍按原待办推进 |
 
 

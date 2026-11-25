@@ -1139,6 +1139,7 @@ struct GroupedUnionProof {
         return true;
     }
 };
+bool hash_window_order_wrapper(d::LogicalOperator &);
 #include "fragment_window_limit.inc"
 NativePartitionContract ordinary_aggregate_partition(d::LogicalOperator &root) {
     auto *op=&root;
@@ -2303,6 +2304,17 @@ NativeFragment serialize_native_window_group_limit_fragment(d::Connection &conne
     result.partitioning=NativePartitionContract{NativePartitionScope::PartialWindow,{}};
     return result;
 }
+NativeFragment serialize_native_ordered_window_group_limit_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
+    require(window_candidate_graph(*plan.root,true),"invalid ordered window candidate graph");
+    auto result=serialize_native_fragment(connection,plan);
+    require(result.window && !result.state_codec && !result.composition && !result.topn && !result.range &&
+        !result.values && !result.subqueries && !result.generators && !result.window_values && !result.window_ranges &&
+        !result.any_join && !result.set_operations && result.output_lineage.empty(),
+        "ordered window candidate mixed capability");
+    result.partitioning=ordered_window_candidate_contract(*plan.root);
+    result.ordered_window_candidates=true;
+    return result;
+}
 NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &connection,NativeLogicalPlan &plan) {
     auto result=serialize_native_fragment(connection,plan);
     if(result.partitioning && result.partitioning->scope==NativePartitionScope::PartialAggregate) {
@@ -2605,6 +2617,9 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
     std::map<d::TableIndex,uint32_t> *shared_references) {
     check_version();
     if(fragment.offset || fragment.rank)register_native_offset_functions(connection);
+    require(!fragment.ordered_window_candidates || (fragment.window && fragment.partitioning &&
+        fragment.partitioning->scope==NativePartitionScope::PartialWindow && fragment.partitioning->keys.size()==1),
+        "ordered window candidate missing its dedicated domain");
     require(fragment.format_version == 1 && fragment.engine_version == d::DuckDB::LibraryVersion(),
         "native fragment version mismatch");
     require(!fragment.topn_codec_candidate || (fragment.topn && fragment.topn->role==NativeTopNRole::Local &&
@@ -2680,7 +2695,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         const auto rank_proof=fragment.rank?std::optional<NativePartitionContract>(rank_partition(*root,*fragment.rank,*rank_canonical.root)):std::nullopt;
         require((rank_proof && fragment.partitioning && *rank_proof==*fragment.partitioning) || bool(subquery_map) || !fragment.window || (fragment.partitioning && !fragment.topn &&
             ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
-             (fragment.partitioning->scope==NativePartitionScope::PartialWindow && window_candidate_graph(*root)) ||
+             (fragment.partitioning->scope==NativePartitionScope::PartialWindow && window_candidate_graph(*root,fragment.ordered_window_candidates)) ||
              (fragment.partitioning->scope==NativePartitionScope::HashWindow && (fragment.composite_window_keys?fragment.partitioning->keys.size()>1:fragment.partitioning->keys.size()==1) && !fragment.composition))),"native window domain contract");
         require(bool(subquery_map) || !fragment.composition || (fragment.partitioning && ((fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty()) ||
             (fragment.partitioning->scope==NativePartitionScope::HashDistinct && (fragment.composite_distinct_keys?fragment.partitioning->keys.size()>1:fragment.partitioning->keys.size()==1)) ||
@@ -2781,8 +2796,9 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         // Existing complete-Gather grouped fragments declared Single before keyed aggregation existed.
         // Single remains the stronger complete-domain requirement; other mismatches still fail.
         if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialWindow) {
-            require(window_candidate_graph(*root),"local window candidate proof mismatch");
-            actual_partition=NativePartitionContract{NativePartitionScope::PartialWindow,{}};
+            require(window_candidate_graph(*root,fragment.ordered_window_candidates),"local window candidate proof mismatch");
+            actual_partition=fragment.ordered_window_candidates ? ordered_window_candidate_contract(*root) :
+                NativePartitionContract{NativePartitionScope::PartialWindow,{}};
         }
         if(fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartialGroups) {
             require(partial_groups_graph(*root),"invalid local grouping graph");

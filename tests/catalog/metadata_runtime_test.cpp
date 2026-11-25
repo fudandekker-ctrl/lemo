@@ -7,10 +7,14 @@
 #include "../../src/catalog/metadata_wire.hpp"
 #include <filesystem>
 #include <transport.grpc.pb.h>
+#include <grpcpp/create_channel.h>
+#include <grpcpp/security/credentials.h>
+#include "../../src/catalog/iceberg/provider.hpp"
 #include <iostream>
 #include <sqlite3.h>
 #include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <thread>
 #include <future>
 #include <chrono>
@@ -107,6 +111,124 @@ template <class F> void rejects(MetadataErrorCode code, F fn) {
     catch (const MetadataError &e) { check(e.code == code, e.what()); return; }
     throw std::runtime_error("request unexpectedly accepted");
 }
+int64_t scalar(const fs::path &root, const std::string &statement);
+
+// Hold an actual table publication lock, then fill the remaining control
+// thread with an observation. A peer must progress BEFORE publication resumes.
+void metadata_observation_cancellation_contract(const fs::path &root) {
+    using namespace std::chrono_literals;
+    fs::create_directories(root);
+    std::atomic<bool> armed{false}, publication_released{false};
+    std::promise<void> entered, resume;
+    auto resumed = resume.get_future().share();
+    metadata::Service service(root, [&](bool published) {
+        if (!published && armed.exchange(false)) {
+            entered.set_value();
+            if (resumed.wait_for(20s) != std::future_status::ready)
+                throw std::runtime_error("publication fixture release expired");
+            publication_released = true;
+        }
+    });
+    ServerOptions options; options.rpc_threads = 2;
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root,options);
+    service.install_rpc(server); server.start();
+    MetadataClient client(server.endpoint());
+    const Schema schema{{1,"x",{TypeKind::BigInt},true}};
+    const MetadataTable blocked{"local","default","blocked"};
+    const MetadataTable peer{"local","default","peer"};
+    client.create(peer,"cancel-peer",schema);
+    auto stub = wire::Metadata::NewStub(grpc::CreateChannel(server.endpoint().str(), grpc::InsecureChannelCredentials()));
+    std::vector<std::future<grpc::Status>> observations;
+    std::vector<std::future<bool>> peers;
+    armed = true;
+    auto publisher = std::async(std::launch::async,[&] {return client.create(blocked,"cancel-publisher",schema);});
+    // Declared after futures so failure always unblocks them before destruction.
+    struct Release {
+        std::promise<void> &resume;
+        bool released = false;
+        void release() { if (!released) { released=true; resume.set_value(); } }
+        ~Release() { release(); }
+    } release{resume};
+    check(entered.get_future().wait_for(2s)==std::future_status::ready,"publisher did not hold table lock");
+    for (int kind=0; kind<5; ++kind) {
+        auto context = std::make_shared<grpc::ClientContext>();
+        context->set_deadline(std::chrono::system_clock::now() + (kind==4 ? 2s : 10s));
+        observations.push_back(std::async(std::launch::async,[&,context,kind] {
+            wire::MetadataTable table=protobuf::to_wire(blocked);
+            wire::MetadataTableDescription response;
+            if (kind==1) {
+                wire::MetadataDescribeVersionRequest request; *request.mutable_table()=table;
+                request.set_metadata_uri("unread-version.metadata.json");
+                return stub->DescribeTableVersion(context.get(),request,&response);
+            }
+            if (kind==2) {
+                wire::MetadataLayoutRequest request; *request.mutable_table()=table;
+                request.set_metadata_uri("unread-layout.metadata.json");
+                return stub->DescribeLayout(context.get(),request,&response);
+            }
+            if (kind==3) { wire::BoolResponse exists; return stub->TableExists(context.get(),table,&exists); }
+            return stub->DescribeTable(context.get(),table,&response);
+        }));
+        const auto started_by = std::chrono::steady_clock::now()+1s;
+        while (server.connection_stats().active != 2 && std::chrono::steady_clock::now()<started_by)
+            std::this_thread::sleep_for(1ms);
+        check(server.connection_stats().active==2,"observation did not occupy second control thread");
+        peers.push_back(std::async(std::launch::async,[&] {return client.table_exists(peer);}));
+        check(peers.back().wait_for(100ms)==std::future_status::timeout,"peer bypassed saturated control pool");
+        if (kind!=4) context->TryCancel();
+        check(observations.back().wait_for(3s)==std::future_status::ready,"cancelled observation did not complete");
+        const auto status=observations.back().get();
+        check(status.error_code()==(kind==4 ? grpc::StatusCode::DEADLINE_EXCEEDED : grpc::StatusCode::CANCELLED),
+              "observation cancellation changed RPC status");
+        check(peers.back().wait_for(2s)==std::future_status::ready && peers.back().get(),
+              "cancelled lock waiter retained control thread");
+        check(!publication_released,"peer progress depended on releasing the table writer");
+    }
+    release.release(); publisher.get();
+    check(client.table_exists(blocked),"cancelling observations disturbed publication");
+    check(scalar(root,"SELECT count(*) FROM ice_reads")==0,"observations created durable read pins");
+    server.stop(); server.join();
+    std::cout << "PASS metadata observations: current/history/layout/exists cancellation and deadline free lock waiters before writer release\n";
+}
+
+// The IO factory marks a cancellation that arrives after catalog lookup.
+// The callback must run before TableMetadataUtil can start physical IO.
+void metadata_observation_before_io_contract(const fs::path &root) {
+    struct CountIO final : iceberg::FileIO {
+        int reads = 0;
+        iceberg::Result<std::string> ReadFile(const std::string &, std::optional<size_t>) override {
+            ++reads; return iceberg::IOError("unexpected observation IO");
+        }
+        iceberg::Status WriteFile(const std::string &, std::string_view) override {
+            return iceberg::NotAllowed("read fixture");
+        }
+        iceberg::Status DeleteFile(const std::string &) override { return iceberg::NotAllowed("read fixture"); }
+    };
+    struct ObservationCancelled {};
+    fs::create_directories(root);
+    metadata::Service service(root);
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+    service.install_rpc(server); server.start();
+    MetadataClient client(server.endpoint());
+    const MetadataTable table{"local","default","before_io"};
+    const auto created=client.create(table,"before-io-create",{{1,"x",{TypeKind::BigInt},true}});
+    metadata::CatalogManager manager(root/"catalog.db");
+    auto io=std::make_shared<CountIO>();
+    bool pending=false;
+    metadata::InternalIcebergProvider provider(manager,root,[&](auto) {pending=true;return io;});
+    const auto cancelled=[&] {if(pending) throw ObservationCancelled{};};
+    for (int kind=0;kind<3;++kind) {
+        pending=false;bool rejected=false;
+        try {
+            if(kind==2) (void)provider.table_layout(table,created.metadata,cancelled);
+            else (void)provider.table(table,kind==1?created.metadata:"",cancelled);
+        } catch(const ObservationCancelled &) {rejected=true;}
+        check(rejected && io->reads==0,"cancelled description entered metadata file IO");
+    }
+    check(client.describe_table(table).table_id==created.table_id,"before-IO cancellation affected ordinary reads");
+    server.stop();server.join();
+}
+
 void metadata_observation_write_lock_contract(const fs::path &root) {
     fs::create_directories(root);
     metadata::Service service(root);
@@ -917,6 +1039,8 @@ int main(int argc, char **argv) {
         fs::create_directories(root);
         catalog_reload_contract(root);
         metadata_observation_write_lock_contract(root / "observation-write-lock");
+        metadata_observation_cancellation_contract(root / "observation-cancellation");
+        metadata_observation_before_io_contract(root / "observation-before-io");
         drop_contract(root / "drop-contract");
         schema_contract(root / "schema-contract");
         seal_budget_contract(root / "seal-budget-contract");

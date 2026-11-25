@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/cli/native_read_attachments.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
@@ -35,17 +36,27 @@ protected:
     explicit NativeReadAnalysisDiagnostics(execution::PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };
 struct NativeReadSessionOptions {
+    using LogicalRules = execution::QueryExecutionSession::LogicalRules;
+    using ExtendedChecks = std::vector<catalyst::CheckAnalysis::ExtendedCheck>;
     execution::SparkPlannerSettings planner;
     execution::NativeBatchPreparationOptions preparations;
     execution::QueryExecutionSession::LogicalRules normalization_rules;
     using Warning = catalyst::PlanningClosure<void(const std::string &)>;
     std::optional<Warning> warning;
     execution::PlanningBorrow<const execution::adaptive::AdaptiveRulesHolder> adaptive_rules;
+    // Query-owned SessionState Analyzer extensions, in source batch order.
+    LogicalRules resolution_rules;
+    LogicalRules hint_resolution_rules;
+    LogicalRules post_hoc_resolution_rules;
+    ExtendedChecks extended_check_rules;
+    using StoredRules = typename catalyst::FieldCodec<LogicalRules>::Stored;
+    using StoredChecks = typename catalyst::FieldCodec<ExtendedChecks>::Stored;
     using Stored = std::tuple<execution::SparkPlannerSettings::Stored,
         execution::NativeBatchPreparationOptions::Stored,
         std::vector<cppgc::Member<const catalyst::Rule<catalyst::LogicalPlan>>>,
         typename catalyst::FieldCodec<std::optional<Warning>>::Stored,
-        cppgc::Member<const execution::adaptive::AdaptiveRulesHolder>>;
+        cppgc::Member<const execution::adaptive::AdaptiveRulesHolder>,
+        StoredRules, StoredRules, StoredRules, StoredChecks>;
     Stored store(execution::PlanningOwnerAccess &) const;
     static NativeReadSessionOptions read(execution::PlanningOwnerAccess &, const Stored &);
 };

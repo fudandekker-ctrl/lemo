@@ -304,9 +304,9 @@ private:
         for (const auto &call:block.aggregates) {
             require(!call.filter, "Catalyst ingress aggregate FILTER is not yet supported");
             if (call.distinct) require(call.function == "count" && block.groups.size() <= 1 && block.grouping_sets.empty() &&
-                (block.aggregates.size() == 1 || (block.groups.size() == 1 && block.aggregates.size() == 2 &&
+                (block.aggregates.size() == 1 || (block.aggregates.size() == 2 &&
                     std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &value){return value.distinct;}) == 1)),
-                "native DISTINCT requires one COUNT and optionally one ordinary COUNT with one grouping key");
+                "native DISTINCT requires one COUNT and optionally one ordinary COUNT with at most one grouping key");
             execution::PlanningBorrow<const c::NativeAggregateFunction> function;
             if (call.function=="count") {
                 require(call.arguments.size()==1 && call.arguments[0] && call.arguments[0]->kind==ExpressionKind::Column &&

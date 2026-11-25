@@ -449,6 +449,13 @@ Builder 只给该固定来源 WHERE 及其 AND/OR 后代开启比较操作数接
 
 ### Native read Analyzer 与固定 Scan 的查询装配
 
+<a id="native-read-analyzer-extensions"></a>
+#### 查询级 Analyzer 扩展供给
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `BaseSessionStateBuilder.scala:212–279` 将 resolution、hint、post-hoc resolution 和 check 扩展交给同一 Analyzer；本项目沿现有 `Analyzer` / `CheckAnalysis` 扩展点适配，不另建分析执行器或替换原默认批次。[NativeReadSessionOptions](../../include/lemo/cli/native_read_session.hpp) 已将四类列表交给真实 Session 的 ReadAnalyzer，规则与检查闭包按现有 Member/Trace、store/read 合同持有，调用方退出后仍由该查询保活。这里采用显式 C++ 列表，不迁入 JVM 插件加载或反射。
+
+扩展规则不取得新的类型、目录或调度权威，不绕过原生输入资格与 CheckAnalysis。空扩展保持现有默认链；扩展异常沿原分析失败边界传播。实际读取固定 `SparkSessionExtensionSuite.scala:88–104,133–184` 的规则/检查注入及 hint 执行主题，两个上游文件的 SHA256 和 Git blob 均与固定移植索引一致；未运行上游测试。[native_read_session](../../tests/execution/native_read_session_test.cpp) 增加真实 Session→QueryExecution→Analyzer 的阶段与注册顺序、空扩展隔离、四阶段失败及作用域恢复、错误扩展输出的资格拒绝、跨 GC 保活及末根释放断言。实现及断言已写入，尚未构建或运行本批测试。完整入口、目录/View、缓存与子查询组合仍按各自 owner 推进，不能以这一供给接口关闭完整 Analyzer 模块。进度关联 `CORE-ANALYZER-EXTENSIONS` / `T20`。
+
 [make_native_read_analyzer_settings](../../include/lemo/native_planning/catalyst_analyzer_settings.hpp)接收同一真实SQLConf、CatalogManager、hint handler、名称resolver及共享Connection，返回原AnalyzerSettings；不替换Analyzer/Hybrid/CheckAnalysis。RuleExecutor沿真实SQLConf工厂，scope身份及case/ANSI配置漂移强制拒绝。每个native helper闭包各自强持Connection，包括被单独取出的coercion/cast/checker回调；不用无类型owner附件。首read域无time-travel/unresolved source，未提供假timezone；扩该域前须补真实策略。Session激活、namespace/视图与查询缓存仍缺生产owner，不以测试metadata host证明接通。
 
 [make_native_fixed_read_builder](../../include/lemo/native_planning/fixed_scan.hpp)按值取得entry已固定且pin住的TableCatalog，内部共享不可变目录；每个occurrence独立builder/Scan/Batch，NativeFixedInput/Partition保持该owner及原PhysicalSourcePartition。batch消费分片时先完成原policy和覆盖校验再发布，失败沿BatchScanExec懒初始化重试，成功保持身份；不会提前分配SourceId/ValueId/port、重新发现latest、读取数据或取得read pin。schema/snapshot事实仍只有固定目录一份权威；read pin仍由entry生命周期持有。完整SparkPlan执行构图、Stage/Task调度尚未接通。

@@ -10,7 +10,7 @@ namespace lemo::execution {
 namespace exchange { class ShuffleExchangeExec; class BroadcastExchangeExec; }
 namespace joins { class CartesianProductExec; class BroadcastNestedLoopJoinExec; class SortMergeJoinExec; class ShuffledHashJoinExec; class BroadcastHashJoinExec; }
 namespace aggregate { class HashAggregateExec; class SortAggregateExec; }
-namespace window { class WindowExec; }
+namespace window { class WindowExec; class WindowGroupLimitExec; }
 class ExpandExec;
 class ProjectExec;
 class UnionExec;
@@ -97,6 +97,9 @@ public:
     }
     virtual BatchRDDPtr shuffled_hash_join(PlanningBorrow<const joins::ShuffledHashJoinExec>, BatchRDDPtr, BatchRDDPtr) const {
         throw std::logic_error("ShuffledHashJoinExec requires the complete DuckDB Task join backend");
+    }
+    virtual BatchRDDPtr window_group_limit(PlanningBorrow<const ::lemo::execution::window::WindowGroupLimitExec>, BatchRDDPtr) const {
+        throw std::logic_error("WindowGroupLimit requires its native candidate Task backend");
     }
     virtual BatchRDDPtr window(PlanningBorrow<const ::lemo::execution::window::WindowExec>, BatchRDDPtr) const {
         throw std::logic_error("Window requires the actual native Window RDD backend");
