@@ -1169,3 +1169,13 @@ LIKE_FAMLIY原枚举、ExprId引用、结构/语义比较及hash、with_new_chil
 
 
 全图迁移集中注册构建的剩余描述消费者配套（隔离分支，尚未重验）：Round Origin.sql_text继续使用原native不可变字符串，不能把std::u16string当规划节点分配；原Origin资格快照与诊断预期不变。ScriptTransformation表达式观察通过现有成员视图快照；浮点构造/规则Task Input的拒绝出口返回现有PlanningRDD合同，完整Optimizer派生夹具直接包含其owner头。NativeReadSession夹具补SQLExecutionRDD完整声明、显式使用托管LocalRelationData句柄而非私有便捷别名。全部原断言字符串及数量保留，未改产品计算/命名/类型/分布机制。固定collector 4e8556c99仍在424项构建收集阶段，未执行测试，本配套不作为运行通过证据。
+
+
+<a id="element-at-native"></a>
+## ElementAt 源节点与原生计算
+
+固定 Spark 4.0.1 `collectionOperations.scala:2598–2795` 的 ElementAt 源 AST 已接入：保 left/right、非 children 的可选 default Literal、failOnError 和查询上下文，默认 ANSI 来自现 SQLConf。数组 ordinal 为准备后的 INTEGER，MAP key 需已由实际 analyzer 完成类型转换；输出 native type/annotations、default 身份和复制保持。literal/CreateArray/struct 的可证明 nullable 分支已接，非 literal foldable ordinal 未安装常量证明时保守返回 nullable=true，不增加第二份绑定状态或 C++ eval。
+
+原生编译复用固定 DuckDB 2.0.0 的 invoke/CASE、list_extract、map_extract_value。双层 invoke 保 left 一次求值、仅非 NULL 时求 right 一次；NULL、索引 0、负索引、越界、默认值和 MAP 缺键按源区分，源 INT_MIN abs 溢出后的错误也未改成默认值。native 错误文本沿现 array-item 适配，未实现 JVM 结构化错误的完整兼容。没有逐行 C++ 索引器、map比较器、SQL evaluator 或 codec。
+
+源码已实读固定 ElementAt 及 CollectionExpressionsSuite 的数组/MAP、NULL/nullable、ANSI/default/缺键相关场景；DuckDB 固定 tar 的 invoke.cpp/list_extract.cpp 和 core_functions/scalar/map/map_extract.cpp 已核读。没有运行任何测试。本包仅写代码，未编译、测试、新增 tests 或 review；混合 MAP key 最紧公共类型仍交实际原生 coercion provider，未准备输入明确拒绝。此节点供 SchemaPruning/SelectedField/ProjectionOverSchema 原机制消费，不等于普通 PG 表达式入口已全量开放。

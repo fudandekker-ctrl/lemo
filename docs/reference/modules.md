@@ -14,6 +14,8 @@ V1 `LogicalRelation/HadoopFsRelation/FileIndex/BaseRelation/FileRelation` 源角
 
 DPP 逻辑 `PartitionPruning/CleanupDynamicPruningFilters` 归 `lemo_spark_execution`；HiveTableRelation 与 plan-aware lineage 归 Catalyst plans，表达式选择性分类归 expressions，V2 runtime-filter trait 只报告元信息，见[DPP owner](spark-aqe.md#logical-partition-pruning)。
 
+`ElementAt` 源 AST 归 Catalyst expressions，`catalyst_element_at` 原生适配归 `lemo_catalyst_duckdb`，计算交 DuckDB 并保 operand 求值顺序，见[表达式 owner](catalyst-expressions.md#element-at-native)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

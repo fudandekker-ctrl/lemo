@@ -22,6 +22,7 @@
 #include "lemo/native_planning/catalyst_case_conversion.hpp"
 #include "lemo/native_planning/catalyst_concat.hpp"
 #include "lemo/native_planning/catalyst_least.hpp"
+#include "lemo/native_planning/catalyst_element_at.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
 #include "lemo/catalyst/expressions/transform_expression.hpp"
 #include <duckdb/planner/expression_iterator.hpp>
@@ -1238,6 +1239,10 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         if (!(rebound->native_binding() == cast->native_binding()))
             throw std::invalid_argument("Native cast properties changed since analysis");
         result = bind_native_cast(connection_, compile_child(cast->child()), cast->data_type(), cast->is_try_cast());
+    } else if (auto element = access.cast<const c::ElementAt>(expression)) {
+        auto collection = compile_child(element->left());
+        auto extraction = compile_child(element->right());
+        result = bind_native_element_at(connection_, *element, std::move(collection), std::move(extraction), scope.slots);
     } else if (auto item = access.cast<const c::GetArrayItem>(expression)) {
         auto child = compile_child(item->child());
         auto ordinal = compile_child(item->ordinal());
