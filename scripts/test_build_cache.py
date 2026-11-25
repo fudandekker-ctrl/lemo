@@ -286,7 +286,11 @@ class Contracts(unittest.TestCase):
                 if prefix.startswith('duckdb-'):
                     for name in ('src/include/duckdb.h', 'src/include/duckdb.hpp',
                                  'third_party/yyjson/include/yyjson.hpp',
-                                 'extension/core_functions/include/core_functions/scalar/generic_functions.hpp'):
+                                 'third_party/yyjson/include/yyjson_memory.hpp',
+                                 'extension/core_functions/include/core_functions/scalar/generic_functions.hpp',
+                                 'extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp',
+                                 'extension/json/include/json_functions.hpp',
+                                 'extension/json/include/json_common.hpp'):
                         path = destination / name
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_text('fixed header')
