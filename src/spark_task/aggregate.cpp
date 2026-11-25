@@ -107,8 +107,8 @@ bool native_mixed_two_count_distinct_phase(d::Connection &connection,
     const auto global = access.cast<const Hash>(request.child);
     const auto local = global ? access.cast<const Hash>(unwrap(global->child())) : execution::PlanningBorrow<const Hash>{};
     const auto expand = local ? access.cast<const execution::ExpandExec>(local->child()) : execution::PlanningBorrow<const execution::ExpandExec>{};
-    if (!expand || expand->output().size() != groups + 3 ||
-            !native_mixed_two_count_distinct_expansion(expand->projections(),expand->output(),expand->child()->output())) return false;
+    const auto keys = expand ? native_mixed_two_count_distinct_keys(expand->projections(),expand->output(),expand->child()->output()) : std::optional<size_t>{};
+    if (!keys || *keys != groups + 3) return false;
     for (const auto &phase : {local,global}) {
         if (phase->grouping_expressions().size() != groups + 3 || phase->aggregate_expressions().size() != 1 ||
                 phase->output().size() != groups + 4) return false;
@@ -118,7 +118,7 @@ bool native_mixed_two_count_distinct_phase(d::Connection &connection,
         const auto star = phase->aggregate_expressions()[0];
         if (!star || star->is_distinct() || star->filter() ||
                 star->mode() != (phase == local ? c::AggregateMode::Partial : c::AggregateMode::Final) ||
-                native_count_role(*star->aggregate_function()) != NativeCountRole::Star) return false;
+                !native_mixed_two_count_distinct_regular(*star,expand->projections(),expand->output(),expand->child()->output())) return false;
     }
     return global->required_child_distribution_expressions() && global->required_child_distribution_expressions()->size() == groups + 3;
 }

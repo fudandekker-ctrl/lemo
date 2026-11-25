@@ -9,17 +9,6 @@ namespace {
 namespace e = execution;
 namespace a = execution::adaptive;
 void require(bool value, const char *message) { if (!value) throw std::logic_error(message); }
-e::SparkPlan::Ptr unwrap_stages(e::PlanningOwnerAccess &access, e::SparkPlan::Ptr plan) {
-    return plan->transform_down([&](const e::SparkPlan::Ptr &node) -> e::SparkPlan::Ptr {
-        if (auto read = access.cast<const a::AQEShuffleReadExec>(node)) {
-            auto stage = access.cast<const a::ShuffleQueryStageExec>(read->child());
-            require(bool(stage),"native coalescing requires a source Shuffle Stage child");
-            return stage->plan();
-        }
-        if (auto stage = access.cast<const a::ShuffleQueryStageExec>(node)) return stage->plan();
-        return node;
-    });
-}
 class CoalescedRevisionDriver final : public NativeAdaptiveRevisionDriver {
 public:
     CoalescedRevisionDriver(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
@@ -63,8 +52,8 @@ public:
         });
         fallback_ = access.export_root(fallback);
         auto reject = [&]() -> std::unique_ptr<SourceAdaptiveRevision> { installed_ = false; receipt_ = false; return {}; };
-        if (!enabled_ || !unwrap_stages(access,before)->fast_equals(*original) ||
-                !unwrap_stages(access,provisional)->fast_equals(*original)) return reject();
+        if (!enabled_ || !native_adaptive_task_plan(access,before)->fast_equals(*original) ||
+                !native_adaptive_task_plan(access,provisional)->fast_equals(*original)) return reject();
         std::vector<e::PlanningBorrow<const a::AQEShuffleReadExec>> reads;
         provisional->foreach([&](const auto &node) {
             if (auto read = access.cast<const a::AQEShuffleReadExec>(node)) reads.push_back(read);
@@ -128,7 +117,7 @@ public:
         else {
             bool has_read = false;
             plan->foreach([&](const auto &node) { has_read |= bool(access.cast<const a::AQEShuffleReadExec>(node)); });
-            require(!has_read && unwrap_stages(access,plan)->fast_equals(*access.borrow(original_)),
+            require(!has_read && native_adaptive_task_plan(access,plan)->fast_equals(*access.borrow(original_)),
                 "rejected source candidate did not preserve the original native computation");
         }
     }

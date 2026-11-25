@@ -1465,5 +1465,9 @@ ShuffleMetadataPage NetworkCoordinator::shuffle_metadata(const ShuffleMetadataRe
 }
 const std::string &NetworkCoordinator::query_id() const { return impl_->query; }
 bool NetworkCoordinator::adaptive_replanning_enabled() const { return impl_->options.aqe_enabled; }
+uint32_t NetworkCoordinator::adaptive_default_parallelism() const {
+    auto lock = impl_->task_scheduler->lock_state();
+    return impl_->task_scheduler->default_parallelism_locked();
+}
 const std::vector<RemoteAttempt> &NetworkCoordinator::attempts() const { return impl_->task_scheduler->attempts(); }
 } // namespace lemo

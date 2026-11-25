@@ -425,25 +425,62 @@ bool native_mixed_two_count_distinct_input(const c::Aggregate &node) {
         const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(result);
         if (!call || call->mode() != c::AggregateMode::Complete || call->filter()) return false;
         if (call->is_distinct()) distinct.push_back(named);
-        else if (native_count_role(*call->aggregate_function()) == NativeCountRole::Star) ++stars;
+        else if (native_count_role(*call->aggregate_function()) == NativeCountRole::Star || count_result(call)) ++stars;
         else return false;
     }
     if (stars != 1 || distinct.size() != 2) return false;
     const auto first = count_result(distinct[0]), second = count_result(distinct[1]);
     return first && second && !first->aggregate_function()->children()[0]->semantic_equals(*second->aggregate_function()->children()[0]);
 }
+std::optional<size_t> native_mixed_two_count_distinct_keys(const c::Expand::Projections &rows,
+        const c::LogicalPlan::Attributes &output, const c::LogicalPlan::Attributes &input) {
+    if (rows.size() != 3) return {};
+    for (const auto &row : rows) if (row.size() != output.size()) return {};
+    auto access = c::CurrentAccess::get();
+    for (size_t groups = 0; groups <= 1; ++groups) {
+        const size_t keys = groups + 3;
+        if ((output.size() != keys && output.size() != keys + 1) || !integer_literal(rows[0][keys-1],0)) continue;
+        if (groups && (!rows[0][0] || !output[0] || !rows[0][0]->fast_equals(*output[0]))) continue;
+        bool valid = true;
+        for (size_t i = groups; i < groups + 2; ++i) {
+            const auto nil = access.cast<const c::Literal>(rows[0][i]);
+            valid &= nil && nil->value().IsNull() && output[i] && nil->data_type().EqualsIncludingCollation(output[i]->data_type());
+        }
+        c::Expand::Projections distinct_rows;
+        for (size_t row = 1; row < 3; ++row) distinct_rows.emplace_back(rows[row].begin(),rows[row].begin()+keys);
+        const c::LogicalPlan::Attributes key_output(output.begin(),output.begin()+keys);
+        if (!valid || !native_two_count_distinct_expansion(distinct_rows,key_output,input)) continue;
+        if (output.size() == keys + 1) {
+            const auto arg = access.cast<const c::AttributeReference>(rows[0][keys]);
+            if (!arg || !distinct_integer(arg) || !distinct_integer(output[keys]) || !output[keys]->nullable() ||
+                    !arg->data_type().EqualsIncludingCollation(output[keys]->data_type()) ||
+                    std::none_of(input.begin(),input.end(),[&](const auto &field) {
+                        return distinct_integer(field) && field->expr_id() == arg->expr_id() &&
+                            field->data_type().EqualsIncludingCollation(arg->data_type()) && (!field->nullable() || arg->nullable());
+                    })) continue;
+            for (size_t i = 0; i < keys; ++i) valid &= output[i]->expr_id() != output[keys]->expr_id();
+            for (size_t row = 1; row < 3; ++row) {
+                const auto nil = access.cast<const c::Literal>(rows[row][keys]);
+                valid &= nil && nil->value().IsNull() && nil->data_type().EqualsIncludingCollation(output[keys]->data_type());
+            }
+        }
+        if (valid) return keys;
+    }
+    return {};
+}
 bool native_mixed_two_count_distinct_expansion(const c::Expand::Projections &rows,
         const c::LogicalPlan::Attributes &output, const c::LogicalPlan::Attributes &input) {
-    if (rows.size() != 3 || (output.size() != 3 && output.size() != 4) || rows[0].size() != output.size()) return false;
-    const size_t groups = output.size() - 3;
-    if (!integer_literal(rows[0][groups+2],0) ||
-            (groups && (!rows[0][0] || !output[0] || !rows[0][0]->fast_equals(*output[0])))) return false;
-    for (size_t i = 0; i < 2; ++i) {
-        const auto nil = c::CurrentAccess::get().cast<const c::Literal>(rows[0][groups+i]);
-        if (!nil || !nil->value().IsNull() || !output[groups+i] ||
-                !nil->data_type().EqualsIncludingCollation(output[groups+i]->data_type())) return false;
-    }
-    return native_two_count_distinct_expansion({rows[1],rows[2]},output,input);
+    return native_mixed_two_count_distinct_keys(rows,output,input).has_value();
+}
+bool native_mixed_two_count_distinct_regular(const c::AggregateExpression &call, const c::Expand::Projections &rows,
+        const c::LogicalPlan::Attributes &output, const c::LogicalPlan::Attributes &input) {
+    const auto keys = native_mixed_two_count_distinct_keys(rows,output,input);
+    if (!keys || call.is_distinct() || call.filter()) return false;
+    const auto function = call.aggregate_function();
+    if (output.size() == *keys) return native_count_role(*function) == NativeCountRole::Star;
+    const auto args = function->children();
+    return native_count_role(*function) == NativeCountRole::Arguments && args.size() == 1 &&
+        args[0]->fast_equals(*output.back());
 }
 bool native_mixed_two_count_distinct_filters(d::Connection &connection,
         const std::vector<c::PlanningBorrow<const c::AggregateExpression>> &calls, const c::LogicalPlan::Attributes &input) {
@@ -472,16 +509,16 @@ bool native_mixed_two_count_distinct_filters(d::Connection &connection,
 bool native_mixed_two_count_distinct_inner(const c::Aggregate &inner) {
     auto access = c::CurrentAccess::get();
     const auto expand = access.cast<const c::Expand>(inner.child());
-    if (!expand || !native_mixed_two_count_distinct_expansion(expand->projections(),expand->output(),expand->child()->output()) ||
-            inner.grouping_expressions().size() != expand->output().size() || inner.aggregate_expressions().size() != expand->output().size() + 1) return false;
-    for (size_t i = 0; i < expand->output().size(); ++i)
+    const auto keys = expand ? native_mixed_two_count_distinct_keys(expand->projections(),expand->output(),expand->child()->output()) : std::optional<size_t>{};
+    if (!keys || inner.grouping_expressions().size() != *keys || inner.aggregate_expressions().size() != *keys + 1) return false;
+    for (size_t i = 0; i < *keys; ++i)
         if (!inner.grouping_expressions()[i]->fast_equals(*expand->output()[i]) ||
                 !inner.aggregate_expressions()[i]->fast_equals(*expand->output()[i])) return false;
     c::Expression::Ptr regular = inner.aggregate_expressions().back();
     while (const auto alias = access.cast<const c::Alias>(regular)) regular = alias->child();
     const auto star = access.cast<const c::AggregateExpression>(regular);
-    if (!star || star->mode() != c::AggregateMode::Complete || star->is_distinct() || star->filter() ||
-            native_count_role(*star->aggregate_function()) != NativeCountRole::Star) return false;
+    if (!star || star->mode() != c::AggregateMode::Complete ||
+            !native_mixed_two_count_distinct_regular(*star,expand->projections(),expand->output(),expand->child()->output())) return false;
     return true;
 }
 bool native_mixed_two_count_distinct_rewrite(d::Connection &connection, const c::Aggregate &outer) {

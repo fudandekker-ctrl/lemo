@@ -27,10 +27,12 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_un
 // Arguments is the unary builtin Count; Star is never Spark legacy Count(empty).
 enum class NativeCountRole { None, Arguments, Star };
 NativeCountRole native_count_role(const catalyst::AggregateFunction &);
-// Exact two-set COUNT DISTINCT closure: two integer columns, no SQL FILTER,
-// regular aggregates, at most one integer grouping key. Uses identities, never names.
-// Exact two-DISTINCT plus one COUNT(*) rewrite with at most one integer group, including gid=0.
+// Exact two-DISTINCT plus one ordinary COUNT rewrite with at most one integer group, including gid=0.
 bool native_mixed_two_count_distinct_input(const catalyst::Aggregate &);
+std::optional<size_t> native_mixed_two_count_distinct_keys(const catalyst::Expand::Projections &,
+    const catalyst::LogicalPlan::Attributes &, const catalyst::LogicalPlan::Attributes &);
+bool native_mixed_two_count_distinct_regular(const catalyst::AggregateExpression &,
+    const catalyst::Expand::Projections &, const catalyst::LogicalPlan::Attributes &, const catalyst::LogicalPlan::Attributes &);
 bool native_mixed_two_count_distinct_expansion(const catalyst::Expand::Projections &,
     const catalyst::LogicalPlan::Attributes &, const catalyst::LogicalPlan::Attributes &);
 bool native_mixed_two_count_distinct_filters(duckdb::Connection &,
@@ -38,6 +40,8 @@ bool native_mixed_two_count_distinct_filters(duckdb::Connection &,
     const catalyst::LogicalPlan::Attributes &);
 bool native_mixed_two_count_distinct_inner(const catalyst::Aggregate &);
 bool native_mixed_two_count_distinct_rewrite(duckdb::Connection &, const catalyst::Aggregate &);
+// Exact two-set COUNT DISTINCT closure: two integer columns, no SQL FILTER,
+// regular aggregates, at most one integer grouping key. Uses identities, never names.
 bool native_two_count_distinct_input(const catalyst::Aggregate &);
 bool native_two_count_distinct_expansion(const catalyst::Expand::Projections &,
     const catalyst::LogicalPlan::Attributes &, const catalyst::LogicalPlan::Attributes &);

@@ -306,7 +306,8 @@ private:
             std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
                 return call.distinct && call.function == "count" && !call.filter && call.arguments.size() == 1;
             }) == 2 && std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
-                return !call.distinct && call.function == "count_star" && !call.filter && call.arguments.empty();
+                return !call.distinct && !call.filter && ((call.function == "count_star" && call.arguments.empty()) ||
+                    (call.function == "count" && call.arguments.size() == 1));
             }) == 1;
         if (mixed_two_distinct) {
             std::vector<c::Expression::Ptr> arguments;
@@ -331,7 +332,7 @@ private:
                     call.arguments[0]->children.empty(),"Catalyst ingress COUNT requires one actual attribute argument");
                 auto argument=access.cast<const c::AttributeReference>(scalar(call.arguments[0],input));
                 require(bool(argument),"Catalyst ingress COUNT requires an actual attribute argument");
-                if (call.distinct) require(!argument->data_type().HasAlias() && !argument->type_annotations() &&
+                if (call.distinct || mixed_two_distinct) require(!argument->data_type().HasAlias() && !argument->type_annotations() &&
                     (argument->data_type() == d::LogicalType::INTEGER || argument->data_type() == d::LogicalType::BIGINT),
                     "native COUNT DISTINCT requires an unannotated INTEGER/BIGINT column");
                 function=bind_native_count(connection_,argument);

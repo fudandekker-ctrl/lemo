@@ -11,6 +11,7 @@ class NativeAdaptivePlanServices : public execution::PlanningHeapObject {
 public:
     using Ptr = execution::PlanningBorrow<const NativeAdaptivePlanServices>;
     using Rules = std::vector<execution::PlanningBorrow<const catalyst::Rule<execution::SparkPlan>>>;
+    virtual int32_t runtime_default_parallelism() const { throw std::logic_error("actual native scheduler parallelism unavailable"); }
     virtual Rules preprocessing_rules(execution::adaptive::AdaptiveExecutionContext::Ptr) const = 0;
     virtual execution::SparkPlan::Ptr post_stage_creation(execution::SparkPlan::Ptr, bool outputs_columnar) const = 0;
     struct BroadcastRuntime {
@@ -22,6 +23,13 @@ public:
 protected:
     explicit NativeAdaptivePlanServices(execution::PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 };
+
+// Native equivalent of JVM-local post-stage transitions/codegen: validate the
+// actual row-mode Task domain and its physical requirements; execution remains
+// in the existing DuckDB Task compiler. Only source wrappers are normalized.
+execution::SparkPlan::Ptr native_adaptive_task_plan(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr);
+NativeAdaptivePlanServices::Ptr make_native_row_adaptive_plan_services(
+    execution::PlanningOwnerAccess &, execution::QueryExecution::Ptr);
 
 // Concrete source controller. Only runtime and non-JVM execution adaptation
 // differ from AdaptiveSparkPlanExec; stage creation/reuse, source rules, cost
@@ -57,6 +65,7 @@ public:
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *) const override;
 protected:
+    int32_t runtime_default_parallelism() const override;
     bool defer_result_stage(execution::SparkPlan::Ptr, execution::SparkPlan::Ptr) const override;
     PhysicalRules preprocessing_rules() const override;
     execution::SparkPlan::Ptr apply_post_stage_creation_rules(execution::SparkPlan::Ptr, bool) const override;

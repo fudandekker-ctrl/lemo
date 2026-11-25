@@ -143,6 +143,7 @@ protected:
     // Return the retained source val assembled at controller construction:
     // the complete default list + Session extensions, never a reduced default.
     // Default preparation and optimizer lists are retained by this controller.
+    virtual int32_t runtime_default_parallelism() const { return context()->session()->adaptive_default_parallelism(); }
     virtual PhysicalRules query_stage_optimizer_rules() const;
     virtual PhysicalRules query_post_planner_strategy_rules() const;
     virtual PhysicalRules preprocessing_rules() const { throw std::logic_error("AQE preprocessing rules unavailable"); }

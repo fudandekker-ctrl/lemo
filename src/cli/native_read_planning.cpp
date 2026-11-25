@@ -313,12 +313,12 @@ struct PendingRangeInput {
 class NativeReadConstruction final : public e::PlanningHeapObject {
     using Stored=std::tuple<cppgc::Member<const NativeReadSession>,cppgc::Member<const e::QueryExecution>,
         cppgc::Member<const NativeSparkPlanRDDBackend>,cppgc::Member<const e::exchange::ShuffleExchangeExec>,
-        cppgc::Member<const e::SortExec>,cppgc::Member<const NativeBatchPlanningRDD>>;
+        cppgc::Member<const e::SortExec>,cppgc::Member<const NativeBatchPlanningRDD>,bool>;
     struct GCArgs { Stored fields; };
     friend struct c::NodeFactory<NativeReadConstruction>;
     static GCArgs prepare(e::PlanningOwnerAccess &access,NativeReadSession::Ptr session,e::QueryExecution::Ptr query,
-            e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend) {
-        return {{access.member(session),access.member(query),access.member(backend),{},{},{}}};
+            e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend,bool source_aqe) {
+        return {{access.member(session),access.member(query),access.member(backend),{},{},{},source_aqe}};
     }
 public:
     NativeReadConstruction(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept
@@ -326,6 +326,7 @@ public:
     NativeReadSession::Ptr session() const {return e::CurrentAccess::get().local(std::get<0>(fields_.get<0>()));}
     e::QueryExecution::Ptr query() const {return e::CurrentAccess::get().local(std::get<1>(fields_.get<0>()));}
     e::PlanningBorrow<const NativeSparkPlanRDDBackend> backend() const {return e::CurrentAccess::get().local(std::get<2>(fields_.get<0>()));}
+    bool source_coalesced_aqe() const { return std::get<6>(fields_.get<0>()); }
     void next(e::PlanningOwnerAccess &access,const sql::internal::SQLConf &conf,std::optional<PendingRangeInput> &pending) const {
         auto plan=query()->executed_plan();plan->bind_rdd_backend(backend());
         std::function<bool(e::SparkPlan::Ptr,e::PlanningBorrow<const e::SortExec>)> visit;
@@ -481,7 +482,7 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
                 auto native_session=NativeReadSession::create(access,connection,access.borrow(roots_.catalog),access.borrow(roots_.hints),
                     NativeReadSQLConfAttachment::acquire(query_conf),access.borrow(roots_.experimental),backend,
                     access.borrow(roots_.diagnostics),NativeReadCachePolicy::DisabledRegistration,std::move(configuration.session));
-                return c::NodeFactory<NativeReadConstruction>::make(access,native_session,native_session->execute_plan(logical),backend);
+                return c::NodeFactory<NativeReadConstruction>::make(access,native_session,native_session->execute_plan(logical),backend,configuration.source_coalesced_aqe);
             });
         });
         const PlanningCheck check_execution=[&] {
@@ -522,7 +523,9 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
                 auto state=access.borrow(construction);auto rdd=state->query()->to_rdd();
                 check_cancelled();
                 auto result=lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher());
-                result.query.result_action_factory=make_native_result_action_factory(access,result,rdd,state->session(),request);
+                result.query.result_action_factory=state->source_coalesced_aqe() ?
+                    state->session()->make_source_coalesced_result_action(result,state->query(),request) :
+                    make_native_result_action_factory(access,result,rdd,state->session(),request);
                 check_cancelled();return result;
             });
         });

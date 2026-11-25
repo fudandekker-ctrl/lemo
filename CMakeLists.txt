@@ -274,7 +274,7 @@ lemo_module(lemo_transaction src/transaction/internal.cpp src/transaction/file_p
 target_link_libraries(lemo_transaction PUBLIC lemo_table)
 
 # Current cross-role convenience entry points, not role-owned services.
-lemo_module(lemo_entry src/cli/planning_request_context.cpp src/cli/native_job_compilation.cpp src/cli/native_read_planning.cpp src/cli/native_rdd_execution.cpp src/cli/native_aqe_observer.cpp src/cli/native_aqe_shuffle_read.cpp src/cli/native_adaptive_spark_plan.cpp src/cli/native_adaptive_result_action.cpp src/cli/native_coalesced_revision.cpp src/cli/native_result_action.cpp src/cli/native_result_stage.cpp src/cli/native_materialization_failure.cpp src/cli/native_read_session.cpp src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
+lemo_module(lemo_entry src/cli/planning_request_context.cpp src/cli/native_job_compilation.cpp src/cli/native_read_planning.cpp src/cli/native_rdd_execution.cpp src/cli/native_aqe_observer.cpp src/cli/native_aqe_shuffle_read.cpp src/cli/native_adaptive_spark_plan.cpp src/cli/native_adaptive_result_action.cpp src/cli/native_coalesced_revision.cpp src/cli/native_adaptive_plan_services.cpp src/cli/native_result_action.cpp src/cli/native_result_stage.cpp src/cli/native_materialization_failure.cpp src/cli/native_read_session.cpp src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
   src/cli/metadata_execution.cpp src/cli/metadata_read_scope.cpp src/cli/open_table_execution.cpp)
 target_link_libraries(lemo_entry PRIVATE lemo_runtime_filter ${CMAKE_DL_LIBS})
 target_compile_definitions(lemo_entry PRIVATE LEMO_HUDI_BRIDGE="${LEMO_HUDI_BRIDGE}")
