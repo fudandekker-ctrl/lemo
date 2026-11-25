@@ -2454,9 +2454,9 @@
       "goal": "保函数/结果身份、canonical、跨侧引用、conjunct/OR、非InnerLike拒绝与笛卡尔积检查。",
       "acceptance": "整规则和scalar描述接线；完整Python提取及物理绑定分别验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "fdd03b566已推送main；仅源码发布，未编译/测试/review。",
       "next": "按固定源继续Aggregate/Grouping/UDF/UDTF提取完整模块及其必要逻辑依赖。",
       "note": "函数元数据复用NativeScalarFunction；无Python进程或计算实现。仅read-profile加入完整规则，full批次仍拒绝未装模块。",
       "documents": [

@@ -160,7 +160,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 PythonUDF scalar 表达式依赖及 ExtractPythonUDFFromJoinCondition 整规则已按固定源写入，保跨侧判定、AND/OR、非 InnerLike 拒绝与后继笛卡尔积检查，见[原 owner](../reference/optimizer-framework.md#python-join-condition-extraction)。原生函数复用既有描述符；完整 Python aggregate/grouping/UDF/UDTF 提取和物理执行未闭合。本轮不编译/测试/review。
+2026-11-26 PythonUDF scalar 表达式依赖及 ExtractPythonUDFFromJoinCondition 整规则已按固定源写入并以 `fdd03b566` 推送 main，保跨侧判定、AND/OR、非 InnerLike 拒绝与后继笛卡尔积检查，见[原 owner](../reference/optimizer-framework.md#python-join-condition-extraction)。原生函数复用既有描述符；完整 Python aggregate/grouping/UDF/UDTF 提取和物理执行未闭合。本轮不编译/测试/review。
 
 2026-11-26 MergeScalarSubqueries 整规则、临时引用、缓存/递归合并/CTE 两遍改写已按固定源写入并以 `894462702` 推送 main，原 Once 批次装入源两条规则，见[原 owner](../reference/optimizer-framework.md#scalar-subquery-merging)。复用既有 native struct 绑定，聚合实现分类未获资格不假定 Sort；实际分类 provider/collection 未验收。本轮不编译/测试/review。
 
