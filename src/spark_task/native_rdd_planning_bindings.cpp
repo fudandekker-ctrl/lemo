@@ -370,8 +370,42 @@ void require_collect_child(const e::CollectLimitExec &node,const NativeBatchPlan
     auto access=e::CurrentAccess::get();
     auto current=parent.self();
     while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current))current=narrow->parent();
-    require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)) || bool(find_native_partition_input(parent)),
-        "native Collect requires its actual fixed-source or partition-input chain");
+    if(access.cast<const NativeDataSourcePlanningRDD>(current) || find_native_partition_input(parent))return;
+    const auto reader=access.cast<const NativeShuffledPlanningRDD>(current);
+    require(reader && reader->range_binding(),
+        "native Collect requires its actual fixed-source or partition-input chain or prepared Range Sort");
+    reader->range_binding()->validate();
+    reader->handle()->validate(reader->dependency());
+    // A final Project can hide all ordering keys. Authenticate the real global
+    // Sort and Range reader rather than inferring order from public columns.
+    current=parent.self();
+    while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current)) {
+        if(const auto sort=access.cast<const e::SortExec>(narrow->region())) {
+            require(sort->global() && narrow->parent()==reader && narrow->sort_binding(),
+                "native Collect requires its actual global Range Sort");
+            narrow->sort_binding()->validate(*sort,reader->region()->output(),native_rdd_task_output_schema(*reader));
+            const auto range=access.cast<const c::RangePartitioning>(reader->region()->output_partitioning());
+            require(range && range->ordering().size()==sort->sort_order().size(),"native Collect Range ordering width differs");
+            for(size_t i=0;i<range->ordering().size();++i)
+                require(range->ordering()[i]->fast_equals(*sort->sort_order()[i]),"native Collect Range ordering differs from Sort");
+            break;
+        }
+        require(bool(access.cast<const e::ProjectExec>(narrow->region())),
+            "native Collect Range Sort permits its final Project chain only");
+        for(const auto &expression:narrow->region()->expressions())
+            require(expression && expression->deterministic(),"native Collect Range Sort requires deterministic final Project");
+        current=narrow->parent();
+    }
+    require(bool(access.cast<const e::SortExec>(current->region())),"native Collect Range reader has no actual global Sort");
+    auto source=reader->parent();
+    while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(source)) {
+        require(access.cast<const e::ProjectExec>(narrow->region()) || access.cast<const e::FilterExec>(narrow->region()),
+            "native Collect Range input requires its fixed Project/Filter chain");
+        for(const auto &expression:narrow->region()->expressions())
+            require(expression && expression->deterministic(),"native Collect Range input requires deterministic Project/Filter");
+        source=narrow->parent();
+    }
+    require(bool(access.cast<const NativeDataSourcePlanningRDD>(source)),"native Collect Range Sort requires its actual fixed source");
 }
 
 void require_take_ordered_child(const e::TakeOrderedAndProjectExec &node,const NativeBatchPlanningRDD &parent) {

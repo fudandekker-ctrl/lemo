@@ -141,7 +141,6 @@ private:
                     if(reference && reference->expr_id()==source->expr_id()) { selected=output[i];break; }
                 }
                 if(!selected) {
-                    require(!block.has_slice,"Catalyst ingress hidden ORDER BY with LIMIT is not yet supported");
                     selected=source;missing=true;
                 }
                 // PG has already resolved its source occurrence/column ID. Resolve

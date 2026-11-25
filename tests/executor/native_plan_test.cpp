@@ -8,6 +8,7 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
+#include <duckdb/main/client_context.hpp>
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -174,6 +175,52 @@ lemo::DuckDBPlan union_plan(std::vector<std::string> paths, unsigned shape, bool
         auto sorted = make_uniq<LogicalOrder>(std::move(orders));sorted->children.push_back(std::move(projected));
         return unique_ptr<LogicalOperator>(std::move(sorted));
     }};
+}
+void ordered_scan_slice_contract(const std::filesystem::path &directory) {
+    auto instance=std::make_shared<lemo::DuckDBInstance>((directory/"slice-spill").string(),lemo::ExecutorResources{});
+    lemo::DuckDBExecutor executor(instance),observer(instance);
+    std::string paths="[";
+    for(int part=0;part<2;++part) {
+        const auto file=(directory/("slice-"+std::to_string(part)+".parquet")).string();
+        executor.query("COPY (SELECT (90000-i-"+std::to_string(part*12000)+")::BIGINT k FROM range(12000) t(i) ORDER BY i) TO "+
+            lemo::sql_string(file)+" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)");
+        if(part)paths+=",";paths+=lemo::sql_string(file);
+    }
+    paths+="]";
+    const auto preserves_order=[](lemo::DuckDBExecutor &owner) {
+        bool result=false;owner.query("SELECT current_setting('preserve_insertion_order')",[&](duckdb_data_chunk chunk) {
+            result=reinterpret_cast<duckdb::DataChunk *>(chunk)->GetValue(0,0).GetValue<bool>();return true;
+        });return result;
+    };
+    executor.query("SET SESSION preserve_insertion_order=false");
+    observer.query("SET SESSION preserve_insertion_order=false");
+    duckdb::Connection *active=nullptr;
+    // Cross a physical file boundary and several row groups. The independent
+    // expected sequence comes from the fixture's explicit COPY ordering.
+    lemo::DuckDBPlan sliced{[&](duckdb::Connection &connection) {
+        active=&connection;return connection.ExtractPlan("SELECT k FROM read_parquet("+paths+") LIMIT 3000 OFFSET 11000");
+    }};
+    std::vector<int64_t> actual;
+    executor.query(sliced,[&](duckdb_data_chunk chunk) {
+        duckdb::Value setting;active->context->TryGetCurrentSetting("preserve_insertion_order",setting);
+        require(setting.GetValue<bool>() && !preserves_order(observer),"native slice must preserve only its own connection's iterator order");
+        auto &batch=*reinterpret_cast<duckdb::DataChunk *>(chunk);
+        for(idx_t i=0;i<batch.size();++i)actual.push_back(batch.GetValue(0,i).GetValue<int64_t>());
+        return true;
+    });
+    require(actual.size()==3000,"ordered native slice changed cardinality");
+    for(size_t i=0;i<actual.size();++i)require(actual[i]==90000-11000-int64_t(i),"native slice changed file/row-group iterator order");
+    require(!preserves_order(executor) && !preserves_order(observer),"native slice did not restore the explicit false setting");
+    bool failed=false;
+    try {executor.query(sliced,[](duckdb_data_chunk)->bool {throw std::runtime_error("slice consumer failure");});}
+    catch(const std::runtime_error &error){failed=std::string(error.what())=="slice consumer failure";}
+    require(failed && !preserves_order(executor),"native slice failure leaked connection order settings");
+    bool cancelled=false;
+    try {executor.query(sliced,[&](duckdb_data_chunk){executor.request_cancel();return true;});}
+    catch(const lemo::Cancelled &){cancelled=true;}
+    require(cancelled && !preserves_order(executor),"native slice cancellation leaked connection order settings");
+    executor.query("RESET SESSION preserve_insertion_order");
+    require(executor.query(sliced).rows==3000 && preserves_order(executor),"native slice failed to restore the inherited default setting");
 }
 void streaming_union_contract(const std::filesystem::path &directory) {
     auto instance = std::make_shared<lemo::DuckDBInstance>((directory/"union-spill").string(),lemo::ExecutorResources{});
@@ -369,6 +416,7 @@ int main() {
                 std::string(e.what()).find("expected BIGINT") != std::string::npos;
         }
         require(failed && executor.query(scan(input, 10000)).rows == 0, "native wrong input type cleanup");
+        ordered_scan_slice_contract(directory);
         streaming_union_contract(directory);
         executor.request_stop(); cancelled = false;
         try { executor.query(scan(input, 0)); } catch (const lemo::Cancelled &) { cancelled = true; }

@@ -38,6 +38,22 @@ bool contains_union(const duckdb::LogicalOperator &node) {
     for (const auto &child : node.children) if (contains_union(*child)) return true;
     return false;
 }
+bool row_local_scan(const duckdb::LogicalOperator &node) {
+    using Type=duckdb::LogicalOperatorType;
+    if(node.type==Type::LOGICAL_GET)return node.children.empty();
+    if(node.type!=Type::LOGICAL_PROJECTION && node.type!=Type::LOGICAL_FILTER && node.type!=Type::LOGICAL_ORDER)return false;
+    return node.children.size()==1 && row_local_scan(*node.children[0]);
+}
+bool contains_scan_slice(const duckdb::LogicalOperator &node) {
+    if(node.type==duckdb::LogicalOperatorType::LOGICAL_LIMIT && node.children.size()==1 && row_local_scan(*node.children[0]))return true;
+    for(const auto &child:node.children)if(contains_scan_slice(*child))return true;
+    return false;
+}
+bool contains_branching_union(const duckdb::LogicalOperator &node) {
+    if(node.type==duckdb::LogicalOperatorType::LOGICAL_UNION && node.children.size()>1)return true;
+    for(const auto &child:node.children)if(contains_branching_union(*child))return true;
+    return false;
+}
 // SQL SELECT planning keeps a final projection above operators whose local
 // rewrites may add internal columns (e.g. WindowSelfJoinOptimizer). A Task may
 // instead supply that operator as its root. Keep its exported bindings just as
@@ -76,12 +92,13 @@ duckdb::unique_ptr<duckdb::LogicalOperator> preserve_output_bindings(
 // that subtree. Optimizers can expose such a shape through Filter/Project, so
 // reassociating the incoming logical tree alone is insufficient.
 // These partition results have bag semantics, not implicit insertion order.
-// Select the ordinary streaming collector with a connection-local override;
-// never SET the shared database option or materialize the entire result.
-class UnionResultOrder {
+// Retain that bag collector workaround, while iterator-based scan slices need
+// insertion order even when the session disables it. Both overrides are local
+// to this active query and restored on success, error and cancellation.
+class NativeResultOrder {
 public:
-    UnionResultOrder(duckdb::Connection &connection, bool enabled)
-        : config_(enabled ? &duckdb::ClientConfig::GetConfig(*connection.context) : nullptr) {
+    NativeResultOrder(duckdb::Connection &connection, std::optional<bool> setting)
+        : config_(setting ? &duckdb::ClientConfig::GetConfig(*connection.context) : nullptr) {
         if (!config_) return;
         const auto index = duckdb::PreserveInsertionOrderSetting::SettingIndex;
         if (config_->user_settings.IsSet(index)) {
@@ -89,9 +106,9 @@ public:
             connection.context->TryGetCurrentSetting("preserve_insertion_order", value);
             prior_ = std::move(value);
         }
-        config_->user_settings.SetUserSetting(index, duckdb::Value::BOOLEAN(false));
+        config_->user_settings.SetUserSetting(index, duckdb::Value::BOOLEAN(*setting));
     }
-    ~UnionResultOrder() {
+    ~NativeResultOrder() {
         if (!config_) return;
         const auto index = duckdb::PreserveInsertionOrderSetting::SettingIndex;
         if (prior_) config_->user_settings.SetUserSetting(index, std::move(*prior_));
@@ -193,13 +210,19 @@ public:
         auto &connection = *reinterpret_cast<duckdb::Connection *>(owner_.connection_);
         duckdb::unique_ptr<duckdb::LogicalOperator> root;
         duckdb::unique_ptr<duckdb::SQLStatement> statement;
-        bool unordered = false;
+        std::optional<bool> preserve_order;
         try {
             root = plan.bind(connection);
             if (!root) throw std::invalid_argument("native plan binder returned no root");
             root->ResolveOperatorTypes();
             root = preserve_output_bindings(std::move(root));
-            unordered = contains_union(*root);
+            // Spark's take/slice consumes its input iterator in order. The
+            // source proxy has no batch-index callback: pinned DuckDB selects
+            // a non-parallel streaming LIMIT when insertion order is required.
+            // A one-tail Shuffle sink UNION is transparent; retain the old bag
+            // collector workaround for actual branching UNION programs.
+            if(contains_scan_slice(*root) && !contains_branching_union(*root))preserve_order=true;
+            else if(contains_union(*root))preserve_order=false;
             if (plan.statement) {
                 statement = plan.statement(connection, std::move(root));
                 if (!statement) throw std::invalid_argument("missing native write statement");
@@ -211,7 +234,7 @@ public:
             fail(error.what(), DuckDBQueryPhase::Prepare, native_error_type(duckdb::ErrorData(error).Type()));
         } catch (const std::exception &error) { fail(error.what(), DuckDBQueryPhase::Prepare); }
         check();
-        order_ = std::make_unique<UnionResultOrder>(connection, unordered);
+        order_ = std::make_unique<NativeResultOrder>(connection, preserve_order);
         auto handle = connection.Submit(std::move(statement));
         if (handle->HasError())
             fail(handle->GetError(), DuckDBQueryPhase::Pending, native_error_type(handle->GetErrorType()));
@@ -273,7 +296,7 @@ private:
     ActiveGuard guard_;
     // Reverse destruction closes result, restores settings, then releases the
     // one-query guard. The owning cursor keeps the executor alive throughout.
-    std::unique_ptr<UnionResultOrder> order_;
+    std::unique_ptr<NativeResultOrder> order_;
     duckdb::unique_ptr<duckdb::QueryResultStream<>> result_;
     QueryStats stats_;
     bool finished_ = false;
