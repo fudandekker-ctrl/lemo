@@ -124,7 +124,7 @@ void check_attribute(const c::AttributeReference &attribute, const Attributes &v
     }
     require(found, "native optimizer attribute escapes its input scope");
 }
-void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false, bool sort_key_scope = false) {
+void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false, bool column_offset_scope = false) {
     require(bool(expression), "null native optimizer expression");
     if (const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression)) {
         const auto function=c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
@@ -173,7 +173,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
             "native Limit/Offset Add requires its bound INTEGER native definition");
-    } else if (sort_key_scope && c::is_bound_bigint_column_offset(*expression)) {
+    } else if (column_offset_scope && c::is_bound_bigint_column_offset(*expression)) {
         (void)restore_native_binary_arithmetic(connection, static_cast<const c::BinaryArithmetic &>(*expression));
     } else if (exact<c::JsonToStructs>(*expression) || exact<c::StructsToJson>(*expression)) {
         const auto parser = c::CurrentAccess::get().cast<const c::FormatExpression>(expression);
@@ -219,9 +219,29 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else unsupported("native read optimizer expression family is not yet supported");
     // Validate descendants explicitly: a resolved parent must not hide a UDF,
     // object expression, subquery, Cast, or stale reference inside its children.
-    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope,sort_key_scope || exact<c::SortOrder>(*expression));
+    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope,column_offset_scope || exact<c::SortOrder>(*expression));
     require(expression->resolved(), "native optimizer expression is unresolved");
     require(!expression->check_input_data_types().is_failure(), "native optimizer expression input type mismatch");
+}
+void check_window_group_limit(const c::WindowGroupLimit &node, duckdb::Connection &connection) {
+    auto access=c::CurrentAccess::get();
+    const auto function=access.cast<const c::RankingWindowFunction>(node.rank_like_function());
+    require(!node.is_streaming() && node.limit()>0 && node.limit()<=1000 && node.partition_spec().size()==1 &&
+        !node.order_spec().empty() && function && function->kind()==c::RankingWindowKind::RowNumber &&
+        function->binding_matches_input() && function->data_type()==duckdb::LogicalType::BIGINT && !function->nullable(),
+        "native WindowGroupLimit requires single-key bound ROW_NUMBER and N in [1,1000]");
+    const auto rebound=bind_native_ranking_window(connection,function);
+    require(rebound->definition()->equals(*function->definition()),"native WindowGroupLimit native function identity differs");
+    const auto input=node.child()->output();
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(input));
+    for(const auto &key:node.partition_spec()) {
+        require(bool(access.cast<const c::AttributeReference>(key)),"native WindowGroupLimit requires direct partition keys");
+        check_expression(key,input,compiler,connection);
+    }
+    for(const auto &order:node.order_spec()) {
+        require(order && access.cast<const c::AttributeReference>(order->child()),"native WindowGroupLimit requires direct order keys");
+        check_expression(order,input,compiler,connection);
+    }
 }
 void check_window(const c::Window &node, const LP &root, duckdb::Connection &connection, c::OptimizerReadPhase phase) {
     auto consumer=root;
@@ -245,6 +265,15 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
         unsupported("native read Window requires its bound-ranking domain");
     const bool partitioned=!node.partition_spec().empty();
     auto leaf=node.child();
+    const auto candidate=c::CurrentAccess::get().cast<const c::WindowGroupLimit>(leaf);
+    if(candidate) {
+        check_window_group_limit(*candidate,connection);
+        require(node.partition_spec().size()==1 && candidate->partition_spec()[0]->fast_equals(*node.partition_spec()[0]) &&
+            candidate->order_spec().size()==node.order_spec().size(),"native WindowGroupLimit differs from its Window specification");
+        for(size_t i=0;i<node.order_spec().size();++i)
+            require(candidate->order_spec()[i]->fast_equals(*node.order_spec()[i]),"native WindowGroupLimit ORDER differs from Window");
+        leaf=candidate->child();
+    }
     const auto hash_input=[&](const LP &input) {
         const auto hash=c::CurrentAccess::get().cast<const c::RepartitionByExpression>(input);
         require(hash && hash->shuffle() && hash->num_partitions()>0 &&
@@ -313,6 +342,9 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
         const auto function=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
         if(!function || !function->binding_matches_input())
             unsupported("native read Window requires an actual bound native ranking definition");
+        if(candidate)require(function->kind()==c::RankingWindowKind::RowNumber &&
+            function->definition()->equals(*c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->definition()),
+            "native WindowGroupLimit function differs from Window");
         for(const auto &argument:function->children()) check_expression(argument,input,compiler,connection);
         // The original native owner validates the private builtin definition,
         // environment, required frame, internal rank ORDER and every slot.
@@ -405,6 +437,10 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                 }
             }
             return; // Declared output attributes are not references to seed columns.
+        }
+        if (const auto candidate=c::CurrentAccess::get().cast<const c::WindowGroupLimit>(node)) {
+            check_window_group_limit(*candidate,connection);
+            visit(candidate->child());return;
         }
         if (const auto window=c::CurrentAccess::get().cast<const c::Window>(node)) {
             check_window(*window,plan,connection,phase);
@@ -519,9 +555,9 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                     ++calls; if (call->is_distinct()) ++distinct_calls;
                 }
             });
-            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && (calls == 1 || (calls == 2 && aggregate->grouping_expressions().size() == 1)) &&
+            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && (calls == 1 || calls == 2) &&
                 aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + calls,
-                "native DISTINCT requires one DISTINCT COUNT and optionally one ordinary COUNT with one grouping key");
+                "native DISTINCT requires one DISTINCT COUNT and optionally one ordinary COUNT with at most one grouping key");
             if (distinct_calls && calls == 2) for (const auto &result : aggregate->aggregate_expressions())
                 result->foreach([&](const Expr &value) {
                     if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
@@ -559,8 +595,10 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         }
         CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
         for (const auto &expression : node->expressions()) {
+            const auto alias=c::CurrentAccess::get().cast<const c::Alias>(expression);
+            const bool projected_offset=exact<c::Project>(*node) && alias && c::is_bound_bigint_column_offset(*alias->child());
             check_expression(expression, visible, compiler,connection,bool(aggregate),
-                exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node));
+                exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node),projected_offset);
             if (aggregate && c::AggregateExpression::contains_aggregate(*expression)) continue;
             if (const auto order=c::CurrentAccess::get().cast<const c::SortOrder>(expression))
                 (void)compiler.compile_order(*order);

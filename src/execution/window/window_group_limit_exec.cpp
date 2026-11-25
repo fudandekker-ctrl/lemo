@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/window/window_group_limit_exec.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
 namespace lemo::execution::window {
 namespace {
@@ -110,6 +111,9 @@ SparkPlan::JsonFields WindowGroupLimitExec::json_fields() const {
         {"mode", '"' + std::string(mode_name(mode())) + '"'}};
 }
 PlanningRDD::Ptr WindowGroupLimitExec::do_execute() const {
-    throw std::logic_error("WindowGroupLimit requires the complete DuckDB Task backend");
+    auto input = child()->execute();
+    auto result = rdd_backend()->window_group_limit(catalyst::CurrentAccess::get().cast<const WindowGroupLimitExec>(self()), std::move(input));
+    if (!result) throw std::logic_error("WindowGroupLimit backend returned null");
+    return result;
 }
 } // namespace lemo::execution::window

@@ -10,6 +10,7 @@
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
+#include "lemo/native_planning/catalyst_analyzer_read.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
@@ -125,7 +126,7 @@ void scan_filter_project(d::Connection &connection) {
     auto malformed=query;auto changed=std::make_shared<BoundExpression>(*text);changed->column_id=999;test::query_outputs(malformed,{{"bad",changed}});rejects([&] { build_catalyst_query(connection,malformed); },"column");
     auto duplicates=query;test::query_outputs(duplicates,{{"duplicate",text},{"duplicate",key}});rejects([&] { build_catalyst_query(connection,duplicates); },"invalid/duplicate column");
     auto nary=query;auto conjunction=std::make_shared<BoundExpression>(*query.native_blocks[0].filter);conjunction->kind=ExpressionKind::And;conjunction->name.clear();conjunction->children={query.native_blocks[0].filter,query.native_blocks[0].filter,query.native_blocks[0].filter};nary.native_blocks[0].filter=conjunction;rejects([&] { build_catalyst_query(connection,nary); },"boolean arity");
-    auto scalar_query=query;test::query_outputs(scalar_query,{{"sum",arithmetic_expression(ExpressionKind::Add,key,integer_expression(1))}});rejects([&] { build_catalyst_query(connection,scalar_query); },"scalar family");
+    auto scalar_query=query;test::query_outputs(scalar_query,{{"product",arithmetic_expression(ExpressionKind::Multiply,key,integer_expression(2))}});rejects([&] { build_catalyst_query(connection,scalar_query); },"scalar family");
     auto ordered=query;ordered.native_blocks[0].order.push_back({key,false,false});
     const auto sort=planning_cast<const c::Sort>(build_catalyst_query(connection,ordered));
     check(sort && sort->global() && sort->resolved() && planning_cast<const c::Project>(sort->child()),
@@ -227,6 +228,7 @@ void arithmetic_terminal_order(d::Connection &connection) {
         }
         query.native_blocks[0].order={{arithmetic,true,true},{value,false,false}};
         auto plan=build_catalyst_query(connection,query);
+        validate_native_analyzer_read_plan(connection,plan);
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
         const auto public_project=planning_cast<const c::Project>(plan);
         const auto sort=public_project?planning_cast<const c::Sort>(public_project->child()):planning_cast<const c::Sort>(plan);
@@ -247,6 +249,68 @@ void arithmetic_terminal_order(d::Connection &connection) {
         bad=query;bad.native_blocks[0].order[0].expression=arithmetic_expression(kind,
             arithmetic_expression(kind,key,integer_expression(1)),integer_expression(1));
         rejects([&]{build_catalyst_query(connection,bad);},"direct projected attribute");
+    }
+}
+void arithmetic_project(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},false}};
+    for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract})for(bool int4:{false,true})
+            for(int order_shape:{0,1,2})for(bool limited:{false,true}) {
+        auto query=test::scan_query_fixture("computed_projection",TableDefinition({},schema));
+        const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+        auto computed=std::make_shared<BoundExpression>(*arithmetic_expression(kind,key,integer_expression(-1)));
+        if(int4) {
+            auto literal=std::make_shared<BoundExpression>(*computed->children[1]);literal->type={TypeKind::Integer};
+            computed->children[1]=literal;
+        }
+        // Misleading names and repeated values must not replace expression identity.
+        test::query_outputs(query,{{"v",computed},{"k",value},{"again",computed}});
+        auto &block=query.native_blocks[0];
+        if(order_shape)block.order={{order_shape==1?Expression(computed):arithmetic_expression(kind,key,integer_expression(2)),true,true},{value,false,false}};
+        if(limited){block.has_slice=true;block.limit=3;block.offset=1;}
+        const auto plan=build_catalyst_query(connection,query);
+        validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+        auto node=plan;
+        while(!planning_cast<const c::Sort>(node) && node->children().size()==1)node=node->children()[0];
+        const auto sort=planning_cast<const c::Sort>(node);
+        if(order_shape) {
+            check(sort && sort->resolved(),"computed Project must feed a bound global Sort");
+            const auto input=planning_cast<const c::Project>(sort->child());
+            check(input && input->output().size()==size_t(order_shape==1?3:4),
+                "projected arithmetic binds its real slot; a different hidden expression retains its source");
+            if(order_shape==1) {
+                const auto attribute=planning_cast<const c::AttributeReference>(sort->order()[0]->child());
+                check(attribute && attribute->expr_id()==input->output()[0]->expr_id() &&
+                    attribute->expr_id()!=input->output()[2]->expr_id(),
+                    "ORDER BY computed alias uses the first actual computed output identity");
+            } else check(c::is_bound_bigint_column_offset(*sort->order()[0]->child()),
+                "different constants must not match the visible computed alias");
+        }
+        const auto output=plan->output();
+        check(output.size()==3 && output[0]->name()=="v" && output[1]->name()=="k" &&
+            output[0]->expr_id()!=output[2]->expr_id() && output[0]->nullable() &&
+            output[0]->data_type()==d::LogicalType::BIGINT,"computed Project preserves public aliases/types/NULLs");
+        if(!order_shape && !limited && !int4) {
+            const auto project=planning_cast<const c::Project>(plan);
+            const auto alias=planning_cast<const c::Alias>(project->project_list()[0]);
+            CatalystExpressionCompiler compiler(connection,c::AttributeSeq(project->child()->output()));
+            auto condition=compiler.bind_comparison(planning_node<c::GreaterThan>(alias->child(),
+                planning_node<c::Literal>(d::Value::BIGINT(0))));
+            auto filter=planning_node<c::Filter>(condition,project->child());
+            rejects([&]{validate_native_analyzer_read_plan(connection,filter);},"expression family");
+            rejects([&]{validate_native_optimizer_read_plan(connection,filter,c::OptimizerReadPhase::Before);},"expression family");
+            const auto original=planning_cast<const c::BinaryArithmetic>(alias->child());
+            auto unbound=planning_node<c::Add>(original->left(),original->right());
+            auto invalid=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(unbound,"bad")},project->child());
+            rejects([&]{validate_native_analyzer_read_plan(connection,invalid);},"expression family");
+            rejects([&]{validate_native_optimizer_read_plan(connection,invalid,c::OptimizerReadPhase::Before);},"expression family");
+        }
+        auto bad=query;test::query_outputs(bad,{{"bad",arithmetic_expression(ExpressionKind::Add,computed,integer_expression(1))}});
+        rejects([&]{build_catalyst_query(connection,bad);},"direct projected attribute");
+        bad=query;test::query_outputs(bad,{{"bad",arithmetic_expression(ExpressionKind::Subtract,integer_expression(1),key)}});
+        rejects([&]{build_catalyst_query(connection,bad);},"BIGINT column");
+        bad=query;bad.native_blocks[0].filter=comparison_expression(">",computed,integer_expression(0));
+        rejects([&]{build_catalyst_query(connection,bad);},"scalar family");
     }
 }
 void arithmetic_sort_preparation(d::Connection &connection) {
@@ -713,7 +777,8 @@ void ranking_window_ingress(d::Connection &connection) {
             // This is the production application's pre-Session proof, not a
             // probe Analyzer or a promise of later frame/order resolution.
             check(!plan->analyzed() && !window->analyzed(),"typed ingress incorrectly marked its LP analyzed");
-            validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+            validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
             check(!plan->analyzed() && !window->analyzed(),"Before proof incorrectly marked its LP analyzed");
         }
     const auto reject_query=[&](const auto &change) {
@@ -842,7 +907,8 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
                     window->order_spec()[0]->direction().is_ascending()==!descending &&
                     window->order_spec()[0]->null_ordering().is_nulls_first()==nulls_first,
                     "partitioned Window changed actual ORDER identity/direction/NULL policy");
-                validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+                validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
                 check(plan->resolved() && !plan->analyzed() && !window->analyzed() && splits->value()==0,
                     "partitioned Window typed ingress/Before proof executed source policy or impersonated Analyzer authority");
             }
@@ -879,6 +945,6 @@ void source_free(d::Connection &connection) {
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {prepared_fixed_projection_closure(connection);scan_filter_project(connection);terminal_clauses(connection);arithmetic_terminal_order(connection);arithmetic_sort_preparation(connection);hidden_terminal_order(connection);joins(connection);aggregates(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);source_free(connection); }); read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+    try { d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {prepared_fixed_projection_closure(connection);scan_filter_project(connection);terminal_clauses(connection);arithmetic_terminal_order(connection);arithmetic_project(connection);arithmetic_sort_preparation(connection);hidden_terminal_order(connection);joins(connection);aggregates(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);source_free(connection); }); read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

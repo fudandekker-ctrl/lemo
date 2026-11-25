@@ -2,6 +2,7 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/spark_task/region.hpp"
+#include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/spark_task/native_window_rdd.hpp"
 #include "lemo/spark_task/unary.hpp"
 #include "lemo/spark_task/expand.hpp"
@@ -113,6 +114,15 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
                 const auto mark=allocate();const auto projection=allocate();join_indexes=NativeJoinIndexes{mark,projection};
             }
             auto native=compile_native_shuffled_join(connection,join,std::move(left),std::move(right),join_indexes);
+            validate_layout(*node,*native);return native;
+        }
+        if(const auto candidate=c::CurrentAccess::get().cast<const e::window::WindowGroupLimitExec>(node)) {
+            require(e::exchange::ValidateRequirements::validate_node(*candidate),
+                "Native WindowGroupLimit has unmet distribution or ordering requirements");
+            auto child=compile(candidate->child());
+            const auto window_index=allocate();
+            const auto projection_index=allocate();
+            auto native=compile_native_window_group_limit(connection,*candidate,std::move(child),window_index,projection_index);
             validate_layout(*node,*native);return native;
         }
         if(const auto window=c::CurrentAccess::get().cast<const e::window::WindowExec>(node)) {

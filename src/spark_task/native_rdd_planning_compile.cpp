@@ -1,3 +1,7 @@
+#include "lemo/execution/window/window_group_limit_exec.hpp"
+#include <duckdb/planner/operator/logical_filter.hpp>
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include "lemo/spark_task/tail.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
@@ -143,9 +147,16 @@ void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD
             collect_correspondence(union_rdd->parents()[i],node->children()[i],result,leaves_only);
         return;
     }
+    if (const auto candidate=e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(rdd)) {
+        candidate->validate();
+        const auto reader=candidate->hash_reader();
+        if(reader)collect_correspondence(candidate->parent(),node->children()[0],result,leaves_only);
+        else result.push_back({node->children()[0],candidate->parent()});
+        return;
+    }
     if (const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(rdd)) {
         window->validate();
-        if(window->window_binding()->hash_binding())
+        if(window->window_binding()->hash_binding() && !e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent()))
             collect_correspondence(window->parent(),node->children()[0],result,leaves_only);
         else result.push_back({node->children()[0],window->parent()});
         return;
@@ -829,9 +840,18 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         "native region selection requires its actual root and declared cutoffs");
     const auto &rdd=*selection.root;
     const auto window=dynamic_cast<const NativeWindowPlanningRDD *>(&rdd);
+    const auto candidate=dynamic_cast<const NativeWindowGroupLimitPlanningRDD *>(&rdd);
+    if(candidate) {
+        candidate->validate();
+        const auto expected=candidate->task_inputs();
+        require(expected.size()==1 && selection.inputs.size()==1 && selection.inputs[0].owner==expected[0].owner &&
+            selection.inputs[0].boundary==expected[0].boundary && selection.inputs[0].storage_schema &&
+            *selection.inputs[0].storage_schema==native_rdd_task_output_schema(*expected[0].owner),
+            "WindowGroupLimit requires its authenticated complete Task cutoff");
+    }
     if(window) {
         window->validate();
-        if(window->window_binding()->hash_binding()) {
+        if(window->window_binding()->hash_binding() && !e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent())) {
             const auto sorted=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(window->parent());
             const auto shuffle=sorted?e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(sorted->parent()):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
             require(shuffle && selection.inputs.size()==1 && selection.inputs[0].owner==shuffle &&
@@ -1009,7 +1029,10 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             if(cartesian_input)require(input.storage_schema && *input.storage_schema==
                 e::CurrentAccess::get().cast<const NativeCartesianMapPlanningRDD>(input.owner)->typed_core()->input_schema(),
                 "Cartesian cutoff changed its complete map output schema");
-            require(cartesian_input || e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(input.owner) ||
+            const bool candidate_parent=candidate && candidate->parent()==input.owner &&
+                rdd.region()->children()[0]==input.boundary;
+            require(candidate_parent || e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(input.owner) ||
+                cartesian_input || e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(input.owner) ||
                 e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(input.owner) ||
                 e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(input.owner) || broadcast_input || immediate_sort_parent || local_above_sort ||
                 immediate_aggregate_parent || local_above_aggregate || immediate_limit_parent || local_above_limit || immediate_local_parent || local_above_topk ||
@@ -1211,7 +1234,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     const auto broadcast_roles=broadcast?NativeBroadcastJoin{broadcast->sides().build_index+1,broadcast->sides().stream_index+1}:NativeBroadcastJoin{};
     const auto cartesian=dynamic_cast<const NativeCartesianPlanningRDD *>(&rdd);
     if(cartesian)require(selection.inputs.size()==2 && sources.size()==2,"Cartesian requires both authenticated map inputs");
-    auto fragment=cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
+    auto fragment=candidate ? serialize_native_ordered_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
         serialize_native_broadcast_fragment(connection,plan,broadcast_roles)) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
@@ -1608,6 +1631,13 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             "native TopK Final requires actual P/F or a bound Limit/Sort consumer");
         qualify_take_ordered_final_output(*topk);
     }
+    if(parent && access.cast<const NativeWindowGroupLimitPlanningRDD>(parent)) {
+        require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node) ||
+            (access.cast<const e::SortExec>(node) && sort_binding)) && !limit_binding,
+            "WindowGroupLimit consumers require deterministic P/F or an authenticated Sort");
+        for(const auto &expression:node->expressions())require(expression && expression->deterministic(),
+            "WindowGroupLimit requires deterministic local consumers");
+    }
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
     if(partition_input)if(const auto sort=access.cast<const e::SortExec>(node)) {
         require(!sort->sort_order().empty() && sort->test_spill_frequency()<=0 &&
@@ -1636,7 +1666,7 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             "Cartesian consumers support Project/Filter only");
     require(node && parent &&
         (e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(parent) ||
-         e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(parent) ||
+         e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(parent) ||
          (e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(parent)) || e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(parent) || topk || coalesced || union_rdd || window) &&
@@ -1701,3 +1731,65 @@ e::PlanningBorrow<const NativeWindowPlanningRDD> native_window_input(const Nativ
     auto access = e::CurrentAccess::get(); return access.cast<const NativeWindowPlanningRDD>(found->self());
 }
 } // namespace lemo
+
+namespace lemo {
+duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_window_group_limit(duckdb::Connection &connection,
+        const execution::window::WindowGroupLimitExec &node, duckdb::unique_ptr<duckdb::LogicalOperator> child,
+        duckdb::TableIndex window_index, duckdb::TableIndex projection_index) {
+    namespace d = duckdb;
+    namespace c = catalyst;
+    auto access = execution::CurrentAccess::get();
+    const auto function = access.cast<const c::RankingWindowFunction>(node.rank_like_function());
+    require(function && function->kind() == c::RankingWindowKind::RowNumber && node.limit() > 0 &&
+        node.partition_spec().size() == 1 && !node.order_spec().empty(),
+        "WindowGroupLimit first domain requires single-key ROW_NUMBER with positive N and ordering");
+    require(bool(child) && window_index != projection_index, "WindowGroupLimit requires distinct native indexes and input");
+    const auto input = node.child()->output();
+    child->ResolveOperatorTypes();
+    require(child->types.size() == input.size(), "WindowGroupLimit native input width differs");
+    for (size_t i = 0; i < input.size(); ++i)
+        require(child->types[i].EqualsIncludingCollation(input[i]->data_type()), "WindowGroupLimit native input type differs");
+    require(bool(access.cast<const c::AttributeReference>(node.partition_spec()[0])),
+        "WindowGroupLimit first domain requires a direct partition key");
+    for (const auto &order : node.order_spec())
+        require(bool(access.cast<const c::AttributeReference>(order->child())), "WindowGroupLimit first domain requires direct order keys");
+    auto frame = c::NodeFactory<c::SpecifiedWindowFrame>::make(access, c::RowFrame,
+        c::NodeFactory<c::UnboundedPreceding>::make(access), c::NodeFactory<c::CurrentRow>::make(access));
+    auto spec = c::NodeFactory<c::WindowSpecDefinition>::make(access, node.partition_spec(), node.order_spec(), frame);
+    auto expression = c::NodeFactory<c::WindowExpression>::make(access, bind_native_ranking_window(connection, function), spec);
+    d::unique_ptr<d::Expression> rank = compile_native_ranking_window_expression(connection, *expression, c::AttributeSeq(input));
+    const auto bindings = child->GetColumnBindings();
+    d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(rank, [&](auto &reference, auto &value) {
+        require(reference.Index() < bindings.size(), "WindowGroupLimit rank escaped its input slots");
+        value = d::make_uniq<d::BoundColumnRefExpression>(reference.GetReturnType(), bindings[reference.Index()]);
+    });
+    auto window = d::make_uniq<d::LogicalWindow>(window_index);
+    window->expressions.push_back(std::move(rank));window->children.push_back(std::move(child));window->ResolveOperatorTypes();
+    const auto outputs = window->GetColumnBindings();
+    auto predicate = d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_LESSTHANOREQUALTO,
+        d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT, outputs.at(input.size())),
+        d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(node.limit())));
+    auto filter = d::make_uniq<d::LogicalFilter>(std::move(predicate));filter->children.push_back(std::move(window));
+    d::vector<d::unique_ptr<d::Expression>> columns;
+    for (size_t i = 0; i < input.size(); ++i)
+        columns.push_back(d::make_uniq<d::BoundColumnRefExpression>(input[i]->data_type(), outputs[i]));
+    auto projection = d::make_uniq<d::LogicalProjection>(projection_index, std::move(columns));
+    projection->children.push_back(std::move(filter));projection->ResolveOperatorTypes();
+    CatalystExpressionCompiler compiler(connection, c::AttributeSeq(input));
+    const auto projected = projection->GetColumnBindings();
+    d::vector<d::BoundOrderByNode> orders;
+    for (const auto &key : node.output_ordering()) {
+        require(bool(access.cast<const c::AttributeReference>(key->child())),
+            "WindowGroupLimit ordered candidate requires direct output order keys");
+        auto order = compiler.compile_order(*compiler.bind_order(key));
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(order.expression, [&](auto &reference, auto &value) {
+            require(reference.Index() < projected.size(), "WindowGroupLimit ordering escaped its output slots");
+            value = d::make_uniq<d::BoundColumnRefExpression>(reference.GetReturnType(), projected[reference.Index()]);
+        });
+        orders.push_back(std::move(order));
+    }
+    require(!orders.empty(), "WindowGroupLimit requires its declared input ordering");
+    auto ordered = d::make_uniq<d::LogicalOrder>(std::move(orders));ordered->children.push_back(std::move(projection));
+    ordered->ResolveOperatorTypes();return std::move(ordered);
+}
+}
