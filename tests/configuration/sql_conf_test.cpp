@@ -125,6 +125,13 @@ void adaptive_query_policy() {
         conf.coalesce_partitions_parallelism_first() && conf.adaptive_apply_final_stage_shuffle_optimizations(), "fixed Spark AQE/coalesce defaults");
     check(!conf.adaptive_force_optimize_skewed_join() && !conf.adaptive_custom_cost_evaluator_class(),
         "fixed Spark default cost configuration");
+    check(conf.skew_join_enabled() && conf.skew_join_skewed_partition_factor() == 5.0 &&
+        conf.skew_join_skewed_partition_threshold() == 256LL*1024*1024, "fixed Spark skew-join defaults");
+    conf.set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "0");
+    conf.set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes", "-1");
+    check(conf.skew_join_skewed_partition_factor() == 0 && conf.skew_join_skewed_partition_threshold() == -1,
+        "skew threshold preserves source unrestricted Long bytes and nonnegative factor");
+    rejects([&] { conf.set_conf_string("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "-1"); }, "cannot be negative");
     conf.set_conf_string("spark.sql.adaptive.forceOptimizeSkewedJoin", "true");
     conf.set_conf_string("spark.sql.adaptive.customCostEvaluatorClass", "example.CostEvaluator");
     check(conf.adaptive_force_optimize_skewed_join() &&

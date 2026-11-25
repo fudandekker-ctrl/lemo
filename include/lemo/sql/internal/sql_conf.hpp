@@ -118,6 +118,9 @@ public:
     bool adaptive_execution_enabled() const;
     bool adaptive_apply_final_stage_shuffle_optimizations() const;
     bool adaptive_force_optimize_skewed_join() const;
+    bool skew_join_enabled() const;
+    double skew_join_skewed_partition_factor() const;
+    int64_t skew_join_skewed_partition_threshold() const;
     bool require_all_cluster_keys_for_distribution() const;
     std::optional<std::string> adaptive_custom_cost_evaluator_class() const;
     bool coalesce_shuffle_partitions_enabled() const;

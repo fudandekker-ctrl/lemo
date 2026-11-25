@@ -49,6 +49,8 @@ private:
 public:
     EnsureRequirements(PlanningOwnerAccess &, GCArgs &&) noexcept;
     SparkPlan::Ptr apply(const SparkPlan::Ptr &) const override;
+    // Source case-class parameter, shared with OptimizeSkewedJoin validation.
+    DistributionPtr required_distribution() const { return catalyst::CurrentAccess::get().local(std::get<1>(fields_.get<0>())); }
     void Trace(cppgc::Visitor *v) const override { Rule<SparkPlan>::Trace(v); fields_.Trace(v); }
 private:
     SparkPlan::Ptr reorder_join_predicates(const SparkPlan::Ptr &) const;
@@ -56,7 +58,6 @@ private:
         const SparkPlan::Children &, const std::vector<DistributionPtr> &,
         const std::vector<catalyst::SortOrder::Ordering> &, ShuffleOrigin) const;
     bool optimize_out_repartition() const { return std::get<0>(fields_.get<0>()); }
-    DistributionPtr required_distribution() const { return catalyst::CurrentAccess::get().local(std::get<1>(fields_.get<0>())); }
     EnsureRequirementsOptions options() const {
         auto access = catalyst::CurrentAccess::get(); return read_options(access, std::get<2>(fields_.get<0>()));
     }

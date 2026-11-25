@@ -51,6 +51,9 @@ public:
     const Entry<bool> adaptive_execution_enabled;
     const Entry<bool> adaptive_apply_final_stage_shuffle_optimizations;
     const Entry<bool> adaptive_force_optimize_skewed_join;
+    const Entry<bool> skew_join_enabled;
+    const Entry<double> skew_join_skewed_partition_factor;
+    const Entry<int64_t> skew_join_skewed_partition_threshold;
     const Entry<bool> require_all_cluster_keys_for_distribution;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> adaptive_custom_cost_evaluator_class;
     const Entry<int64_t> advisory_partition_size_in_bytes;

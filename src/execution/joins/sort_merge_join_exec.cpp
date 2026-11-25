@@ -46,6 +46,13 @@ SparkPlan::Ptr SortMergeJoinExec::copy_with_children(Children children) const {
     if (children.size() != 2) throw std::invalid_argument("SortMergeJoinExec requires two children");
     return c::NodeFactory<SortMergeJoinExec>::make(access, left_keys(), right_keys(), join_type(),  condition(), children[0], children[1], is_skew_join(), require_all_cluster_keys_for_distribution());
 }
+PlanningBorrow<const SortMergeJoinExec> SortMergeJoinExec::with_skew_join_children(Ptr left, Ptr right, bool skew) const {
+    auto access = c::CurrentAccess::get();
+    auto result = c::NodeFactory<SortMergeJoinExec>::make(access, left_keys(), right_keys(), join_type(),
+        condition(), left, right, skew, require_all_cluster_keys_for_distribution());
+    result->copy_tags_from(*this);
+    return result;
+}
 SparkPlan::Ptr SortMergeJoinExec::copy_with_expressions(Expressions expressions) const {
     auto access = c::CurrentAccess::get();
     c::ExpressionFieldRewriter r(expressions);
