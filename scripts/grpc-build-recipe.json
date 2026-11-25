@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "project": "cmake_minimum_required(VERSION 3.20)\nproject(cspark_grpc LANGUAGES C CXX)\nset(CMAKE_CXX_STANDARD 17)\nset(CMAKE_POSITION_INDEPENDENT_CODE ON)\nset(CSPARK_GRPC_INSTALL ON)\ninclude(\"{root}/cmake/GrpcSource.cmake\")\n",
+  "project": "cmake_minimum_required(VERSION 3.20)\nproject(lemo_grpc LANGUAGES C CXX)\nset(CMAKE_CXX_STANDARD 17)\nset(CMAKE_POSITION_INDEPENDENT_CODE ON)\nset(LEMO_GRPC_INSTALL ON)\ninclude(\"{root}/cmake/GrpcSource.cmake\")\n",
   "configure": [
     "cmake",
     "-S",
@@ -11,7 +11,7 @@
     "Ninja",
     "-DCMAKE_BUILD_TYPE={build_type}",
     "-DCMAKE_INSTALL_PREFIX={prefix}",
-    "-DCSPARK_GRPC_SOURCE={source}",
+    "-DLEMO_GRPC_SOURCE={source}",
     "-DCMAKE_C_COMPILER={cc}",
     "-DCMAKE_CXX_COMPILER={cxx}",
     "-DCMAKE_C_COMPILER_LAUNCHER={launcher}",

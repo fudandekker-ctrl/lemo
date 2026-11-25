@@ -8,7 +8,7 @@
 #include <set>
 #include <chrono>
 
-namespace lemo::wire { class ResultBatch; class ArchivedResultRecord; }
+namespace cspark::wire { class ResultBatch; class ArchivedResultRecord; }
 namespace lemo {
 struct TaskDefinitionState;
 class WorkerCapabilityError : public std::runtime_error {

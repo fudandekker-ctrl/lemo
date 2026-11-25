@@ -687,8 +687,17 @@ void inner_join_profile(Fixture &f) {
         return join && bool(cast_node<const c::Inner>(join->join_type())) && !join->hint().is_empty();
     }),"default Optimizer lost ordinary Inner Join output or permanent strategy hint");
     const auto outer=node<c::Join>(left,right,node<c::LeftOuter>(),equality);
+    validate_native_optimizer_read_plan(*f.connection,outer,c::OptimizerReadPhase::Before);
+    const auto optimized_outer=optimizer->execute(outer);
+    validate_native_optimizer_read_plan(*f.connection,optimized_outer,c::OptimizerReadPhase::After);
+    const auto outer_output=outer->output(), optimized_output=optimized_outer->output();
+    check(outer_output.size()==optimized_output.size(),"LeftOuter optimizer changed output width");
+    for(size_t i=0;i<outer_output.size();++i)
+        check(outer_output[i]->with_qualifier({})->fast_equals(*optimized_output[i]->with_qualifier({})),
+            "LeftOuter optimizer changed public identity/type/nullable beyond alias qualification");
+    const auto unsupported_outer=node<c::Join>(left,right,node<c::FullOuter>(),equality);
     for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After})
-        rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,outer,phase);});
+        rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,unsupported_outer,phase);});
     rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,
         node<c::Join>(left,left,node<c::Inner>(),equality),c::OptimizerReadPhase::Before);});
     check(f.splits->value()==0,"Inner Join optimizer qualification read or split source data");
