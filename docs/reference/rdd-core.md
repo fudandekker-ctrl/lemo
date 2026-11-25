@@ -6,8 +6,8 @@
 
 | 固定源码/类 | C++ 实现 | 关键合同 |
 |---|---|---|
-| core/Partition.scala：Partition | [partition.hpp](../../include/cspark/rdd/partition.hpp)、[实现](../../src/rdd/partition.cpp) | index 为 Int；默认 hashCode=index，但 equals 仍为对象身份；同 index 的不同对象不会自动相等；具体分区子类可覆盖 equals/hash，不额外发明全局分区编号 |
-| core/Dependency.scala：Dependency[T] | [dependency.hpp](../../include/cspark/rdd/dependency.hpp) | 抽象强类型 rdd 访问；RDD[T] 与异构遍历桥已进入下述元数据主类实现 |
+| core/Partition.scala：Partition | [partition.hpp](../../include/lemo/rdd/partition.hpp)、[实现](../../src/rdd/partition.cpp) | index 为 Int；默认 hashCode=index，但 equals 仍为对象身份；同 index 的不同对象不会自动相等；具体分区子类可覆盖 equals/hash，不额外发明全局分区编号 |
+| core/Dependency.scala：Dependency[T] | [dependency.hpp](../../include/lemo/rdd/dependency.hpp) | 抽象强类型 rdd 访问；RDD[T] 与异构遍历桥已进入下述元数据主类实现 |
 | NarrowDependency[T] | 同上 | 持有 parent，返回父 RDD 与抽象 getParents(childPartitionId)；没有 Shuffle、序列化或物化行为 |
 | OneToOneDependency[T] | 同上 | 返回原 partitionId 的单项序列，不在此处增加父/子域检查或把未知编号改成 0 |
 | RangeDependency[T] | 同上 | 以 outStart/length 判断半开子区间，范围内映射 partitionId-outStart+inStart，范围外返回空；保持 JVM Int 环绕而不触发 C++ 有符号溢出；不额外禁止源构造允许的空/负 length |
@@ -22,16 +22,16 @@
 
 | 固定方法/字段 | 必须保留的合同 | 当前结构/必要适配与剩余实施 |
 |---|---|---|
-| RDD(sc,deps)/id | context.newRddId 的上下文内身份，构造的一对一父依赖；依赖类型允许异构元素类型 | [RDDNode/RDD[T]](../../include/cspark/rdd/rdd.hpp) 与 [元数据基类](../../include/cspark/rdd/rdd_base.hpp)已实现；RDDNode/DependencyNode/NarrowDependencyNode 只适配源码中的异构类型擦除；上下文负责分配 ID；不把 PhysicalRDDGraph 当返回对象 |
+| RDD(sc,deps)/id | context.newRddId 的上下文内身份，构造的一对一父依赖；依赖类型允许异构元素类型 | [RDDNode/RDD[T]](../../include/lemo/rdd/rdd.hpp) 与 [元数据基类](../../include/lemo/rdd/rdd_base.hpp)已实现；RDDNode/DependencyNode/NarrowDependencyNode 只适配源码中的异构类型擦除；上下文负责分配 ID；不把 PhysicalRDDGraph 当返回对象 |
 | dependencies/dependencies_/getDependencies | 无检查点时受 stateLock 保护缓存，空序列是已初始化值；检查点存在时返回到 checkpoint RDD 的新 OneToOneDependency | [rdd.cpp](../../src/rdd/rdd.cpp)用不可变 shared 快照、原子读写与可重入 stateLock；空序列是成功缓存，getter 抛错不发布成功；检查点路径每次创建新的真实 OneToOneDependency[T] |
 | partitions/partitions_/getPartitions | 检查点优先；普通 getter 在锁下发布并检查每个 partition.index==ordinal；getNumPartitions 使用该入口 | 已实现零分区、稳定快照和源赋缓存后检查索引的顺序；getter 抛错可重试，返回非法数组时首次报错而后续读已赋缓存。没有把未知/空域改成单分区；非法子类不等于合法计划能力 |
 | preferredLocations | 有检查点时调用 checkpoint RDD 的 getPreferredLocations；无检查点调用本身 getter | 已按源码委托 checkpoint RDD 的原始 getter，不由未知 locality 推导 Gather；尚未接入实际 Task 放置 |
 | getNarrowAncestors | 只沿 NarrowDependency DFS、按对象去重，循环输入时不返回 root；Shuffle 不属于该遍历 | 已使用窄依赖擦除标记按对象身份 DFS，保留跨上下文相同 id 的不同 RDD，去重并排除循环 root；非窄依赖阻断遍历。ShuffleDependency控制注册已接；按真实依赖形成生产Stage边界仍未接入 |
 | iterator / computeOrReadCheckpoint / getOrCompute | storageLevel 决定缓存路径；已物化检查点委托 firstParent.iterator，否则 compute；缓存命中指标与 InterruptibleIterator 独立处理 | compute 对接原生完整 Task；不把每个普通物理算子都编译成整图作业，缓存数据与内存/IO 的所有权仍由原生引擎/既有对应设施承接；非缓存/已物化检查点选择已按[选择合同](#rdd-iterator-selection)接入；getOrCompute仍明确拒绝未接后端 |
 | markCheckpointed/clearDependencies/internalDependencies | 保留旧依赖弱引用，清除原依赖/分区缓存及构造 parent 引用，再由检查点路径提供 lineage；子类必须释放自己持有的父引用 | 已实现弱 legacy 快照、虚拟 clearDependencies、原始缓存/构造父依赖释放；外部消费者保留快照时 legacy 可见，最后释放后父引用可回收。原生恢复/Attempt 仍须独立接线 |
-| RDDCheckpointData | 全局检查点锁：Initialized→CheckpointingInProgress；锁外 doCheckpoint；成功后 cpRDD、Checkpointed，再 markCheckpointed；doCheckpoint 抛错不会自动恢复 Initialized | [RDDCheckpointData[T]/CheckpointDataState](../../include/cspark/rdd/checkpoint.hpp)已实现同一跨类型全局锁与源状态转换；失败停在进行中，不自动重试。CheckpointRDD[T]/CheckpointRDDPartition 是真实抽象类/分区类；存储与动作 API 仍未实现 |
+| RDDCheckpointData | 全局检查点锁：Initialized→CheckpointingInProgress；锁外 doCheckpoint；成功后 cpRDD、Checkpointed，再 markCheckpointed；doCheckpoint 抛错不会自动恢复 Initialized | [RDDCheckpointData[T]/CheckpointDataState](../../include/lemo/rdd/checkpoint.hpp)已实现同一跨类型全局锁与源状态转换；失败停在进行中，不自动重试。CheckpointRDD[T]/CheckpointRDDPartition 是真实抽象类/分区类；存储与动作 API 仍未实现 |
 
-旧 [plan/rdd.hpp](../../include/cspark/plan/rdd.hpp) 与 [physical_rdd.cpp](../../src/plan/physical_rdd.cpp)按端口图派生读域：Narrow 分别处理普通、Union、Cartesian 输入域；Exchange/Gather/Broadcast 具有明确读域校验。这些是当前生产设施，不证明新的 RDD 类、Checkpoint 或 Spark 调度机制已迁完；本次没有改动其行为。
+旧 [plan/rdd.hpp](../../include/lemo/plan/rdd.hpp) 与 [physical_rdd.cpp](../../src/plan/physical_rdd.cpp)按端口图派生读域：Narrow 分别处理普通、Union、Cartesian 输入域；Exchange/Gather/Broadcast 具有明确读域校验。这些是当前生产设施，不证明新的 RDD 类、Checkpoint 或 Spark 调度机制已迁完；本次没有改动其行为。
 
 ShuffleDependency 的注册句柄接线、清理、push-merge 状态/代数，以及Hash/Range/defaultPartitioner、缓存/检查点存储、生产compute provider 和 Stage/Task 消费仍待按固定源码继续；非缓存/已物化检查点iterator选择已按[选择合同](#rdd-iterator-selection)接入；Partitioner基础与SQL直通/常量实现及抽象ShuffleHandle见下节。TaskContext 已移植下述生命周期部分，指标对象及来源查询委托已接，完整Task runner尚未接通。当前不能登记整个 runtime-rdd 模块完成，也没有新增 Task wire、数据 codec 或生产入口切换。
 
@@ -49,7 +49,7 @@ RDD 持有检查点状态对象，状态对象弱引用原 RDD，避免 C++ 强�
 
 ## TaskContext 生命周期与可中断迭代器
 
-固定来源为 `core/src/main/scala/org/apache/spark/TaskContext.scala`、`TaskContextImpl.scala`、`TaskKilledException.scala`、`InterruptibleIterator.scala` 与 `util/taskListeners.scala`，上述文件已核读全文。对应实现为 [task_context.hpp](../../include/cspark/rdd/task_context.hpp)、[task_context.cpp](../../src/rdd/task_context.cpp) 和 [iterator.hpp](../../include/cspark/rdd/iterator.hpp)，仍归标准库 `cspark_rdd`，不链接旧 Worker、Catalyst 或 DuckDB 实现。
+固定来源为 `core/src/main/scala/org/apache/spark/TaskContext.scala`、`TaskContextImpl.scala`、`TaskKilledException.scala`、`InterruptibleIterator.scala` 与 `util/taskListeners.scala`，上述文件已核读全文。对应实现为 [task_context.hpp](../../include/lemo/rdd/task_context.hpp)、[task_context.cpp](../../src/rdd/task_context.cpp) 和 [iterator.hpp](../../include/lemo/rdd/iterator.hpp)，仍归标准库 `cspark_rdd`，不链接旧 Worker、Catalyst 或 DuckDB 实现。
 
 | 源码合同 | 当前实现及明确边界 |
 |---|---|
@@ -76,12 +76,12 @@ TaskContextImpl的getMetricsSources已委托实际[MetricsSystem来源查询](sp
 
 | Spark原模块 / 实际核读入口 | 必须保留的长期合同 | 当前结构与必要适配 |
 |---|---|---|
-| `Dependency.scala:79–227`，ShuffleDependency[K,V,C]全文 | 七个构造角色：父RDD、partitioner、serializer、keyOrdering、aggregator、mapSideCombine、shuffleWriterProcessor；combine要求aggregator存在。context分配shuffleId后由env.shuffleManager注册handle，再初始化输入分区/merge状态，最后登记cleaner和driver components | [shuffle_dependency.hpp](../../include/cspark/rdd/shuffle_dependency.hpp)已加入七角色及控制注册工厂；[SparkContext](../../include/cspark/rdd/rdd_base.hpp)增加源运行角色接缝，未提供真实实现时明确抛错。工厂在共享对象构造后注册同一对象，避免构造器内shared_from_this；不是两次注册或另一套ID权威 |
-| `SparkContext.scala:2883–2890`、`ShuffleManager.scala:38–99`及`ShuffleHandle.scala`全文 | shuffle身份由context产生；manager拥有register/getWriter/getReader/unregister/stop后端角色；handle是跨Task传递的不透明描述，不是输出位置事实 | [旧ShuffleManager](../../include/cspark/master/shuffle_manager.hpp)只登记整份ExecutionPlan的布局。新源角色应位于对应shuffle命名空间并通过后端适配消费既有设施，不能只因同名就合并职责；分配域需映射到query/Exchange复合身份，不能用局部同号当同一shuffle |
+| `Dependency.scala:79–227`，ShuffleDependency[K,V,C]全文 | 七个构造角色：父RDD、partitioner、serializer、keyOrdering、aggregator、mapSideCombine、shuffleWriterProcessor；combine要求aggregator存在。context分配shuffleId后由env.shuffleManager注册handle，再初始化输入分区/merge状态，最后登记cleaner和driver components | [shuffle_dependency.hpp](../../include/lemo/rdd/shuffle_dependency.hpp)已加入七角色及控制注册工厂；[SparkContext](../../include/lemo/rdd/rdd_base.hpp)增加源运行角色接缝，未提供真实实现时明确抛错。工厂在共享对象构造后注册同一对象，避免构造器内shared_from_this；不是两次注册或另一套ID权威 |
+| `SparkContext.scala:2883–2890`、`ShuffleManager.scala:38–99`及`ShuffleHandle.scala`全文 | shuffle身份由context产生；manager拥有register/getWriter/getReader/unregister/stop后端角色；handle是跨Task传递的不透明描述，不是输出位置事实 | [旧ShuffleManager](../../include/lemo/master/shuffle_manager.hpp)只登记整份ExecutionPlan的布局。新源角色应位于对应shuffle命名空间并通过后端适配消费既有设施，不能只因同名就合并职责；分配域需映射到query/Exchange复合身份，不能用局部同号当同一shuffle |
 | `SortShuffleManager.scala:90–109,179–191`及`BaseShuffleHandle.scala`全文 | 注册按实际能力选择handle；BaseShuffleHandle保留同一个dependency；unregister负责后端数据移除而非自行发布/撤销MapStatus | 不照搬JVM逐行序列化/外部排序/聚合内核。serializer角色必须绑定既有Shuffle原生批次传输格式；aggregator角色由DuckDB原生聚合定义承担，不能加入通用row/value codec或C++聚合状态。未支持组合明确拒绝，不能改成Gather |
 | `ShuffleExchangeExec.scala:334–481` | SQL先产生合法bucket id，再创建以PartitionIdPassthrough(part.numPartitions)为partitioner的ShuffleDependency；Hash直接消费partitionIdExpression，Range先采样，RoundRobin保留源顺序敏感性标志 | [新ShuffleExchangeExec描述](spark-plan.md#shuffle-exchange-plan)已存在；尚无源prepareShuffleDependency到新RDD的数据交接。计算键由DuckDB，Shuffle消费原生批次执行路由；不能套Java key.hashCode或C++值计算，更不能在普通算子间导出/导入 |
 | `DAGScheduler.scala:470–491,516–544,715–736` | 只沿窄链寻找直接Shuffle父依赖，遇Shuffle停止该方向；按shuffleId复用map stage；创建Stage时登记numMaps/numReduces到MapOutputTracker | [旧RDD构造](../../src/master/planning/physical_rdd.cpp)与[读域派生](../../src/plan/physical_rdd.cpp)是两条不同职责；新RDD不能仅封装旧图而宣称完成。旧DAGScheduler从PlanTask.inputs取父Stage，新结构还需从真实ShuffleDependency接线 |
-| `MapOutputTracker.scala:817–853,927–932`；`DAGScheduler.scala:2007–2038` | tracker登记map状态并在失效时推进epoch；scheduler验证stage确定性和executor failure epoch后发布。shuffle注册与map输出发布是两个时机 | [OutputTracker](../../include/cspark/master/output_tracker.hpp)继续保存唯一已选输出事实；新MapOutputTracker角色须消费其受控视图/适配，不另建一个能选择或替换Attempt的账本 |
+| `MapOutputTracker.scala:817–853,927–932`；`DAGScheduler.scala:2007–2038` | tracker登记map状态并在失效时推进epoch；scheduler验证stage确定性和executor failure epoch后发布。shuffle注册与map输出发布是两个时机 | [OutputTracker](../../include/lemo/master/output_tracker.hpp)继续保存唯一已选输出事实；新MapOutputTracker角色须消费其受控视图/适配，不另建一个能选择或替换Attempt的账本 |
 | `ShuffleMapTask.scala:82–111`；`ShuffleWriteProcessor.scala`全文 | Task取得完整输入计算，再由processor取得writer、write、stop(true)得到MapStatus；失败时stop(false)，清理错误不替代原始错误。push启动在成功输出之后 | Task输入为完整DuckDB原生计划/批次，不移植JVM InternalRow迭代计算。当前Task-local编译接口不代表ShuffleMapTask或writer生命周期已接通；不得省略成功/失败终态或提前发布位置 |
 | `ContextCleaner.scala:161–185,234–250`；`ShuffleDriverComponents.java`及`LocalDiskShuffleDriverComponents.java`全文 | cleaner登记弱可达性清理任务；有tracker登记时先removeShuffle数据，再unregister tracker；显式清理后源RDD可重算 | 当前是Query关闭Worker的清理边界，不是逐shuffle GC清理。必须保留读租约/缓存/异步任务寿命与源清理顺序，不能把query结束直接当shuffle最后引用消失 |
 
@@ -121,11 +121,11 @@ TaskContextImpl的getMetricsSources已委托实际[MetricsSystem来源查询](sp
 
 | 固定源合同 | 当前C++实现与适配 |
 |---|---|
-| Partitioner抽象numPartitions/getPartition(Any) | [partitioner.hpp](../../include/cspark/rdd/partitioner.hpp)及[实现](../../src/rdd/partitioner.cpp)，归cspark_rdd，无DuckDB/规划/角色依赖。Any在控制接口用std::any，不定义数据行/值编码，不安装逐行回调或路由循环 |
+| Partitioner抽象numPartitions/getPartition(Any) | [partitioner.hpp](../../include/lemo/rdd/partitioner.hpp)及[实现](../../src/rdd/partitioner.cpp)，归cspark_rdd，无DuckDB/规划/角色依赖。Any在控制接口用std::any，不定义数据行/值编码，不安装逐行回调或路由循环 |
 | PartitionIdPassthrough只保存numPartitions，getPartition直接拆箱Int | 不增加构造正数断言、取模或夹取；非法bucket必须由实际Shuffle输入边界校验，不能靠该类修正。仅int32_t成功，错误boxed类型抛std::bad_any_cast。空any及nullptr_t对应源null拆箱为0，非数据NULL表达式计算 |
 | ConstantPartitioner为1分区/getPartition恒0；两具体类继承对象身份equals/hashCode | 保留不同同参数对象不自动相等；C++身份hash只作进程内控制查找，非数据哈希、wire身份或跨实例稳定值。没有用“分区数相同”推断布局等价 |
-| RDD.partitioner默认为None，子类可override | [RDDNode::partitioner](../../include/cspark/rdd/rdd_base.hpp)保留可选强描述，通过异构RDD视图也能取回相同对象；不自动从parent继承或填ConstantPartitioner，不从描述虚构实际partitions |
-| shuffle.ShuffleHandle抽象类只有shuffleId | [shuffle_handle.hpp](../../include/cspark/rdd/shuffle_handle.hpp)保留cspark::shuffle命名空间，基础声明归cspark_rdd。无注册动作、位置账本、dependency反向边或codec；具体原生backend描述/租约仍未实现 |
+| RDD.partitioner默认为None，子类可override | [RDDNode::partitioner](../../include/lemo/rdd/rdd_base.hpp)保留可选强描述，通过异构RDD视图也能取回相同对象；不自动从parent继承或填ConstantPartitioner，不从描述虚构实际partitions |
+| shuffle.ShuffleHandle抽象类只有shuffleId | [shuffle_handle.hpp](../../include/lemo/rdd/shuffle_handle.hpp)保留cspark::shuffle命名空间，基础声明归cspark_rdd。无注册动作、位置账本、dependency反向边或codec；具体原生backend描述/租约仍未实现 |
 
 NULL及错误类型的语言适配另核对Spark固定`pom.xml`的Scala **2.13.16**，以及其[BoxesRunTime.java:91–93](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/runtime/BoxesRunTime.java#L91-L93)：null拆Int为0，非Integer对象拒绝。不引入Scala/JVM生产依赖，也不扩写成DuckDB类型转换能力。
 
@@ -137,13 +137,13 @@ NULL及错误类型的语言适配另核对Spark固定`pom.xml`的Scala **2.13.1
 <a id="shuffle-dependency-registration"></a>
 ## ShuffleDependency七角色与控制注册工厂
 
-[ShuffleDependency<K,V,C>](../../include/cspark/rdd/shuffle_dependency.hpp)保留父RDD、partitioner、serializer、keyOrdering、aggregator、mapSideCombine和shuffleWriterProcessor。`std::pair<K,V>`只适配源Product2类型，不定义wire/行值编码，也不在这里产生数据。`ShuffleDependencyNode`是源泛型依赖的C++异构桥，可取回同一父RDD和注册对象，不替代Dependency/窄依赖，不成为第二套计划。Serializer/Ordering/Aggregator/reader、BlockManagerId及ScheduledFuture仍为前置角色；writer、reporter和MapStatus抽象及processor非push控制链见[writer生命周期](#shuffle-write-processor)。这些接口不放行未接入的native IO。
+[ShuffleDependency<K,V,C>](../../include/lemo/rdd/shuffle_dependency.hpp)保留父RDD、partitioner、serializer、keyOrdering、aggregator、mapSideCombine和shuffleWriterProcessor。`std::pair<K,V>`只适配源Product2类型，不定义wire/行值编码，也不在这里产生数据。`ShuffleDependencyNode`是源泛型依赖的C++异构桥，可取回同一父RDD和注册对象，不替代Dependency/窄依赖，不成为第二套计划。Serializer/Ordering/Aggregator/reader、BlockManagerId及ScheduledFuture仍为前置角色；writer、reporter和MapStatus抽象及processor非push控制链见[writer生命周期](#shuffle-write-processor)。这些接口不放行未接入的native IO。
 
-[运行角色接口](../../include/cspark/rdd/shuffle_services.hpp)归cspark_rdd，保持标准库核心：SparkEnv提供绑定及ShuffleManager，ContextCleaner提供源注册入口；shuffle::ShuffleManager保留register/getWriter/getReader/unregister/resolver/stop，简化getReader按源委托map域[0,Int.MaxValue)。ShuffleDriverComponents保留初始化/清理、可选注册/移除及reliable-storage角色；可选hook的默认空操作来自固定Java SPI，不据此声称外部服务已经登记。当前接口没有已部署provider，不链接旧master/worker，也不新增输出选择账本。
+[运行角色接口](../../include/lemo/rdd/shuffle_services.hpp)归cspark_rdd，保持标准库核心：SparkEnv提供绑定及ShuffleManager，ContextCleaner提供源注册入口；shuffle::ShuffleManager保留register/getWriter/getReader/unregister/resolver/stop，简化getReader按源委托map域[0,Int.MaxValue)。ShuffleDriverComponents保留初始化/清理、可选注册/移除及reliable-storage角色；可选hook的默认空操作来自固定Java SPI，不据此声称外部服务已经登记。当前接口没有已部署provider，不链接旧master/worker，也不新增输出选择账本。
 
 **构造及失败顺序：** C++静态create先按源默认参数职责解析缺省serializer/processor，再构造七字段、检查combine必须有aggregator；禁止运行对象隐式复制/移动，避免相同ID/handle绕过登记或分叉merge状态；共享句柄复制仍保留同一对象。在对象可共享后，按源执行newShuffleId→manager.registerShuffle(同一对象)→父partitions→push资格→可选cleaner→driver.registerShuffle。默认绑定须由真正native provider提供，缺失或返回空默认值时明确拒绝；显式传null保留源参数语义，实际backend仍必须拒绝不合格的IO绑定。parent/partitioner空值及manager空/错ID handle也拒绝，避免C++空解引用或假成功。注册后的后续步骤失败保持源顺序，不自行复用ID或加入源中没有的全局rollback；具体backend资源生命周期须在接线时验证。
 
-[Source SparkContext角色](../../include/cspark/rdd/rdd_base.hpp)增加new_shuffle_id、env、cleaner、shuffle_driver_components及push配置访问；未迁移的metadata-only context调用这些方法会明确抛错，不猜测默认环境/关闭配置/无cleaner。Env的new_shuffle_write_processor是源构造默认processor的native工厂接缝，不是执行器或空writer。shuffle ID仍归实际context，不另建counter或运行图；源SparkEnv进程slot见[工厂接缝](#rdd-info-factory)。
+[Source SparkContext角色](../../include/lemo/rdd/rdd_base.hpp)增加new_shuffle_id、env、cleaner、shuffle_driver_components及push配置访问；未迁移的metadata-only context调用这些方法会明确抛错，不猜测默认环境/关闭配置/无cleaner。Env的new_shuffle_write_processor是源构造默认processor的native工厂接缝，不是执行器或空writer。shuffle ID仍归实际context，不另建counter或运行图；源SparkEnv进程slot见[工厂接缝](#rdd-info-factory)。
 
 **Merge控制与差异：** allowed、locations、finalized-mark、mergeId、push-completed及finalizeTask均保留独立字段。enabled=allowed且locations非空；未enabled时finalized为true，不等于finalized-mark为true；newShuffleMergeState只重置源列出的字段，保留allowed，不擅自取消scheduled future；重复mapIndex只计一次。JVM RoaringBitmap在此以原始int32集合保留去重/基数/重置，mergeId按32位环绕，未宣称相同压缩内存成本或规模性能。配置启用native push路径仍明确拒绝，尚未迁入RDD barrier资格、push后台及实际merge IO。
 
@@ -165,9 +165,9 @@ Executor的[owned原生拉取接口](spark-plan.md#native-query-stream)已通过
 
 | 固定源码 / 已核读测试 | 当前结构 / 必要适配 |
 |---|---|
-| shuffle/ShuffleWriter.scala:27–36全文 | [ShuffleWriter](../../include/cspark/rdd/shuffle_writer.hpp)保留write、stop(success)可选MapStatus、getPartitionLengths；IteratorNode只提供源Iterator[_]的C++擦除视图，具体backend须检查Iterator<T>，不产生值或wire编码 |
-| scheduler/MapStatus.scala:35–60 | [ShuffleOutputStatus/MapStatus](../../include/cspark/rdd/map_status.hpp)保留marker、location/updateLocation/getSizeForBlock/mapId；非空块大小不能报0。仅抽象接口，无压缩状态或后端候选实现，不参与Attempt选择 |
-| shuffle/metrics.scala全文；executor/ShuffleWriteMetrics.scala与TaskMetrics.scala:194–197 | [read/write reporter](../../include/cspark/rdd/shuffle_metrics.hpp)保留17/5个方法，归源shuffle命名空间。manager参数以shared_ptr保留JVM对象引用寿命，backend可持有同一reporter；TaskMetrics已按[完整指标结构](#task-metrics)接入，缺失实际provider不以空实现替代 |
+| shuffle/ShuffleWriter.scala:27–36全文 | [ShuffleWriter](../../include/lemo/rdd/shuffle_writer.hpp)保留write、stop(success)可选MapStatus、getPartitionLengths；IteratorNode只提供源Iterator[_]的C++擦除视图，具体backend须检查Iterator<T>，不产生值或wire编码 |
+| scheduler/MapStatus.scala:35–60 | [ShuffleOutputStatus/MapStatus](../../include/lemo/rdd/map_status.hpp)保留marker、location/updateLocation/getSizeForBlock/mapId；非空块大小不能报0。仅抽象接口，无压缩状态或后端候选实现，不参与Attempt选择 |
+| shuffle/metrics.scala全文；executor/ShuffleWriteMetrics.scala与TaskMetrics.scala:194–197 | [read/write reporter](../../include/lemo/rdd/shuffle_metrics.hpp)保留17/5个方法，归源shuffle命名空间。manager参数以shared_ptr保留JVM对象引用寿命，backend可持有同一reporter；TaskMetrics已按[完整指标结构](#task-metrics)接入，缺失实际provider不以空实现替代 |
 | shuffle/ShuffleWriteProcessor.scala全文；sort/SortShuffleWriter.scala:76–98 | [processor](../../src/rdd/shuffle_write_processor.cpp)非push路径按manager→可覆写reporter→getWriter→write→stop(true)返回同一MapStatus；None抛错。取得writer后，write/成功停止异常及None均尝试stop(false)，清理异常不替换原始异常。C++捕获全部异常用于RAII清理，比源Exception捕获域宽，不声明涵盖进程故障 |
 | scheduler/ShuffleMapTask.scala:82–111 | write保留独立mapId/mapIndex/context和dependency；环境显式注入为所属Task环境，不新增进程单例。尚未迁入Task二进制导入和RDD.iterator运行消费 |
 | executor/TaskMetricsSuite.scala:121–142；shuffle/sort/SortShuffleWriterSuite.scala:82–114 | 已核读计数及空/非空输出oracle；本地有控制生命周期与[指标合同测试](#task-metrics)，不将完整源suite或磁盘writer验证称为已移植。固定tree未找到专名ShuffleWriteProcessorSuite，未证明不存在间接覆盖 |
@@ -184,9 +184,9 @@ Executor的[owned原生拉取接口](spark-plan.md#native-query-stream)已通过
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`对应：common/utils的StorageLevel.scala全文、StorageLevelMapper.java全文、MemoryMode.java完整枚举；RDD.scala:334–339、369–408；BlockManagerSuite.scala:436–453的factory对象缓存及序列化身份oracle已核读。未运行JVM suite，也未移植其BlockManager/Java序列化数据路径。
 
-[StorageLevel](../../include/cspark/rdd/storage_level.hpp)保留五字段、13个常量、两类工厂、flags、validity、hash、memoryMode、equals/clone、description/toString及精确名称Mapper。强intern cache以mutex维护同值工厂对象身份，clone仍为独立对象，常量独立于factory cache。源只限制replication<40；非正值仍可描述，由isValid另判。C++采用不可变owned元信息；JVM Externalizable、公开反序列化构造及readResolve不引入本地wire，from_flags是native factory重建而非Java流解码。MemoryMode仅为源存储描述，不实现C++内存管理或替代DuckDB预算。
+[StorageLevel](../../include/lemo/rdd/storage_level.hpp)保留五字段、13个常量、两类工厂、flags、validity、hash、memoryMode、equals/clone、description/toString及精确名称Mapper。强intern cache以mutex维护同值工厂对象身份，clone仍为独立对象，常量独立于factory cache。源只限制replication<40；非正值仍可描述，由isValid另判。C++采用不可变owned元信息；JVM Externalizable、公开反序列化构造及readResolve不引入本地wire，from_flags是native factory重建而非Java流解码。MemoryMode仅为源存储描述，不实现C++内存管理或替代DuckDB预算。
 
-[RDD<T>](../../include/cspark/rdd/rdd.hpp)增加源final iterator入口、StorageLevel.NONE字段与getStorageLevel、computeOrReadCheckpoint和getOrCompute接缝。非缓存调用computeOrReadCheckpoint：未物化检查点调用原compute；物化后通过firstParent<T>().iterator传递同一split/context，原计算的错误不触发回退。默认storageLevel是NONE；[persist/cache/unpersist控制](#rdd-persistence-control)已可标记存储意图，非NONE选择实际进入getOrCompute。该接缝明确拒绝未接通的native BlockManager/TaskMetrics，不做C++值缓存、不忽略存储要求或生成Gather；已测试拒绝分支，不宣称缓存数据命中/写入已完成。
+[RDD<T>](../../include/lemo/rdd/rdd.hpp)增加源final iterator入口、StorageLevel.NONE字段与getStorageLevel、computeOrReadCheckpoint和getOrCompute接缝。非缓存调用computeOrReadCheckpoint：未物化检查点调用原compute；物化后通过firstParent<T>().iterator传递同一split/context，原计算的错误不触发回退。默认storageLevel是NONE；[persist/cache/unpersist控制](#rdd-persistence-control)已可标记存储意图，非NONE选择实际进入getOrCompute。该接缝明确拒绝未接通的native BlockManager/TaskMetrics，不做C++值缓存、不忽略存储要求或生成Gather；已测试拒绝分支，不宣称缓存数据命中/写入已完成。
 
 [storage_level](../../tests/rdd/storage_level_test.cpp)覆盖固定常量literal oracle、factory缓存身份、clone、并发intern、flags/hash/validity/名称及复制数边界；[rdd_core](../../tests/rdd/rdd_test.cpp)覆盖非缓存/检查点分支的原始split/context身份与错误传播，并验证未接缓存接缝拒绝而不进入compute。[真实Shuffle IT](spark-plan.md#native-task-shuffle-handoff)用一个有3个真实Partition的RDD，经生产RDD.iterator选择完整DuckDB Task provider，3个独立engine输出保持原完整行袋/桶域oracle。该RDD子类和provider由fixture组合，不是已安装的生产TaskRDD或调度器。
 
@@ -198,9 +198,9 @@ Executor的[owned原生拉取接口](spark-plan.md#native-query-stream)已通过
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`对应为RDD.scala:166–205及213–226，SparkContext.scala:313–315、2141–2151，ContextCleaner.scala:153–155。已核读ContextCleanerSuite.scala:119–129、154–170与DistributedSuite.scala:175–190、323–344的真实缓存/清理oracle；本批只完成调用控制，不移植这些集群/块存储测试的数据路径。
 
-[RDD<T>](../../include/cspark/rdd/rdd.hpp)保留persist(level)、persist()、cache()、unpersist(blocking=false)与私有allowOverride helper。默认级别MEMORY_ONLY；返回同一个RDD引用；按值相等而非指针判断已设级别。同值重复persist不重复注册，非NONE改成不同级别先抛错。首次NONE→任何级别按源先可选cleaner.registerRDDForCleanup，再context.persistRDD，最后原子发布StorageLevel；NONE本身允许作为参数，重复persist(NONE)因此会再次登记。isValid不被额外当作此方法的源外门禁；实际缓存后端仍须资格校验，不能因登记意图就声称存储成功。
+[RDD<T>](../../include/lemo/rdd/rdd.hpp)保留persist(level)、persist()、cache()、unpersist(blocking=false)与私有allowOverride helper。默认级别MEMORY_ONLY；返回同一个RDD引用；按值相等而非指针判断已设级别。同值重复persist不重复注册，非NONE改成不同级别先抛错。首次NONE→任何级别按源先可选cleaner.registerRDDForCleanup，再context.persistRDD，最后原子发布StorageLevel；NONE本身允许作为参数，重复persist(NONE)因此会再次登记。isValid不被额外当作此方法的源外门禁；实际缓存后端仍须资格校验，不能因登记意图就声称存储成功。
 
-[SparkContext角色](../../include/cspark/rdd/rdd_base.hpp)增加persist_rdd/unpersist_rdd；[ContextCleaner角色](../../include/cspark/rdd/shuffle_services.hpp)增加register_rdd_for_cleanup。默认未安装实现明确抛错，不伪造空provider成功。源SparkContext的持久化表是弱值，cleaner也是弱注册；接口本身不实现另一张数据/输出账本。provider须保持同一对象、ID域及弱可达性，并在unpersist回调内完成原生removeRdd→移除登记→通知的所属职责；当前没有生产provider，不能把测试替身的删除当作真实块删除。
+[SparkContext角色](../../include/lemo/rdd/rdd_base.hpp)增加persist_rdd/unpersist_rdd；[ContextCleaner角色](../../include/lemo/rdd/shuffle_services.hpp)增加register_rdd_for_cleanup。默认未安装实现明确抛错，不伪造空provider成功。源SparkContext的持久化表是弱值，cleaner也是弱注册；接口本身不实现另一张数据/输出账本。provider须保持同一对象、ID域及弱可达性，并在unpersist回调内完成原生removeRdd→移除登记→通知的所属职责；当前没有生产provider，不能把测试替身的删除当作真实块删除。
 
 unpersist不论当前级别是否NONE都交context(id,blocking)，成功后才写NONE；移除回调失败保持原级别。cleaner/context登记失败时不发布新级别，不加入源外回滚：若provider已部分登记后抛错，修复归其自身状态/清理合同。StorageLevel引用采用C++原子shared_ptr承接源volatile字段，不额外发明全局锁或并发事务保证。
 
@@ -212,7 +212,7 @@ unpersist不论当前级别是否NONE都交context(id,blocking)，成功后才�
 <a id="rdd-properties"></a>
 ## RDD确定性与barrier资格传播
 
-固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读RDD.scala:2072–2135、MapPartitionsRDD.scala:59–67、RDDBarrierSuite.scala:24–50及DAGSchedulerSuite.scala:3477–3486。新方法归[标准RDDNode](../../include/cspark/rdd/rdd_base.hpp)及[rdd.cpp](../../src/rdd/rdd.cpp)，仅规划/运行元数据；不执行SQL、抽样、聚合、排序或gang scheduling。
+固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读RDD.scala:2072–2135、MapPartitionsRDD.scala:59–67、RDDBarrierSuite.scala:24–50及DAGSchedulerSuite.scala:3477–3486。新方法归[标准RDDNode](../../include/lemo/rdd/rdd_base.hpp)及[rdd.cpp](../../src/rdd/rdd.cpp)，仅规划/运行元数据；不执行SQL、抽样、聚合、排序或gang scheduling。
 
 **确定性：** final output_deterministic_level以源lazy字段缓存protected get_output_deterministic_level结果。无父依赖按源默认DETERMINATE；普通依赖传递父资格；ShuffleDependency通过现有擦除视图识别。父partitioner与目标按equals相等时不把它当真实shuffle改变资格；否则父INDETERMINATE保持，父非indeterminate且同时有keyOrdering/aggregator为DETERMINATE，剩余为UNORDERED。所有父候选均求值再取最大枚举id，不能见第一个INDETERMINATE就掩盖后续getter错误。父partitioner、目标及ordering/aggregator查询保留源短路/失败顺序，无失败降级成默认级别。
 
@@ -230,7 +230,7 @@ C++通过每个RDD独立的recursive properties_lock_与optional字段发布源l
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读util/AccumulatorV2.scala全文（本批实现Metadata/Context/V2/LongAccumulator部分）、scheduler/AccumulableInfo.scala、InternalAccumulator.scala、executor/TaskMetrics.scala及TaskContextImpl.scala:296–298；测试核读AccumulatorV2Suite、AccumulatorSuite、InternalAccumulatorSuite。后三者的Stage/真实序列化集成未执行或移植，不以基础类覆盖代替。
 
-永久接口见[accumulator.hpp](../../include/cspark/rdd/accumulator.hpp)、[accumulable_info.hpp](../../include/cspark/rdd/accumulable_info.hpp)及[实现](../../src/rdd/accumulator.cpp)。源泛型以AccumulatorV2<In,Out>保留；既有TaskContext擦除角色AccumulatorV2Node用于metric身份与异构收集。AccumulableInfo保持源scheduler命名空间，物理头文件归标准库cspark_rdd以供累加器返回观察值，scheduler_core单向依赖它，不新增反向依赖。optional<any>只承接源观察记录Option[Any]，不用于DuckDB行、函数、聚合状态或业务批次，也不是通用serde。
+永久接口见[accumulator.hpp](../../include/lemo/rdd/accumulator.hpp)、[accumulable_info.hpp](../../include/lemo/rdd/accumulable_info.hpp)及[实现](../../src/rdd/accumulator.cpp)。源泛型以AccumulatorV2<In,Out>保留；既有TaskContext擦除角色AccumulatorV2Node用于metric身份与异构收集。AccumulableInfo保持源scheduler命名空间，物理头文件归标准库cspark_rdd以供累加器返回观察值，scheduler_core单向依赖它，不新增反向依赖。optional<any>只承接源观察记录Option[Any]，不用于DuckDB行、函数、聚合状态或业务批次，也不是通用serde。
 
 **注册与失败：** metadata初始缺失，id/name/countFailedValues必须先有metadata；注册先拒绝重复metadata，再分配全局ID、发布metadata、进入原对象弱表，最后调用cleaner。cleaner/getter失败保留已生效注册，不能擅自回滚。对象需由shared_ptr持有才可注册或执行对象传送钩子。Context按源putIfAbsent登记，同ID不覆盖（包括已过期槽）；get过期返回空但不删槽，numAccums包含这些槽；remove幂等，测试clear不重置ID。弱表不延长业务/查询对象寿命；生产cleaner注册/移除仍待真实provider。未移植过期告警日志，不能将不告警解释成已自动清理。
 
@@ -246,7 +246,7 @@ C++通过每个RDD独立的recursive properties_lock_与optional字段发布源l
 <a id="task-metrics"></a>
 ## TaskMetrics：指标身份、采集对象与重建
 
-固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读executor/TaskMetrics.scala全文、InputMetrics.scala、OutputMetrics.scala、ShuffleReadMetrics.scala、ShuffleWriteMetrics.scala、InternalAccumulator.scala、AccumulatorV2.scala的CollectionAccumulator、TaskContextImpl.scala:296–298、ShuffleWriteProcessor.scala:35–37以及TaskMetricsSuite全文。对应[TaskMetrics及四组指标](../../include/cspark/rdd/task_metrics.hpp)、[实现](../../src/rdd/task_metrics.cpp)、[完整名称常量](../../include/cspark/rdd/internal_accumulator.hpp)归标准库cspark_rdd；仍不依赖引擎或scheduler执行模块。
+固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读executor/TaskMetrics.scala全文、InputMetrics.scala、OutputMetrics.scala、ShuffleReadMetrics.scala、ShuffleWriteMetrics.scala、InternalAccumulator.scala、AccumulatorV2.scala的CollectionAccumulator、TaskContextImpl.scala:296–298、ShuffleWriteProcessor.scala:35–37以及TaskMetricsSuite全文。对应[TaskMetrics及四组指标](../../include/lemo/rdd/task_metrics.hpp)、[实现](../../src/rdd/task_metrics.cpp)、[完整名称常量](../../include/lemo/rdd/internal_accumulator.hpp)归标准库cspark_rdd；仍不依赖引擎或scheduler执行模块。
 
 **结构与身份：** 四组指标始终构造，保留源37项内部累加器及LinkedHashMap的插入顺序；C++以只读有序条目表及名称查找保存同一批引用，不按字段名排序或换对象。测试属性“存在”由native配置adapter注入include_test_accumulator，启用时在末尾追加第38项；当前没有生产配置接线，不解析真假字符串冒充源presence。name表以call_once承接源lazy，异常后可重试。nonZeroInternalAccums过滤zero但总保留resultSize。
 
@@ -272,8 +272,8 @@ CollectionAccumulator<T>按源同步追加/合并、copy/reset及返回值快照
 
 | 源结构 / 机制 | C++已接合同与差异 |
 |---|---|
-| CallSite case class及SHORT_FORM/LONG_FORM/empty | [call_site.hpp](../../include/cspark/rdd/call_site.hpp)保留util命名空间、两个不可变独立文本值、精确property keys与empty；原生值相等/哈希保持一致，不承诺Scala Product反射或JVM hash数值 |
-| RDDOperationScope(name,parent=None,id=nextScopeId.toString) | [operation_scope.hpp](../../include/cspark/rdd/operation_scope.hpp)和[实现](../../src/rdd/operation_scope.cpp)保留name/parent/id全部不可变字段、字符串ID、进程级AtomicInteger从0递增，显式ID不消费counter；uint32运算映射源Int环绕，非新ID分配权威。无整数ID或非空名称门禁 |
+| CallSite case class及SHORT_FORM/LONG_FORM/empty | [call_site.hpp](../../include/lemo/rdd/call_site.hpp)保留util命名空间、两个不可变独立文本值、精确property keys与empty；原生值相等/哈希保持一致，不承诺Scala Product反射或JVM hash数值 |
+| RDDOperationScope(name,parent=None,id=nextScopeId.toString) | [operation_scope.hpp](../../include/lemo/rdd/operation_scope.hpp)和[实现](../../src/rdd/operation_scope.cpp)保留name/parent/id全部不可变字段、字符串ID、进程级AtomicInteger从0递增，显式ID不消费counter；uint32运算映射源Int环绕，非新ID分配权威。无整数ID或非空名称门禁 |
 | getAllScopes、equals/hashCode | 祖先从最外层至自身，保留同一对象引用；值相等比较全部id/name/parent，不是仅ID或父指针。None与Some(null)独立；后者的祖先访问明确报错。get_all_scopes需shared_ptr保活，与其它native引用图一致；迭代收集避免源递归调用栈依赖。native hash只保证相等一致，不作跨语言wire键 |
 | RDDInfo.scope | 由前置声明改为实际永久scope类型，仍为optional shared reference，不克隆成Stage/Job身份；Scope与Stage/Job没有固定一对一关系 |
 
@@ -292,17 +292,17 @@ CollectionAccumulator<T>按源同步追加/合并、copy/reset及返回值快照
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`源码证据：SparkContext.scala:377–385、799–831、2425–2456，Utils.scala:2996–3003。实际读取这些段和SparkContextSuite.scala:592–603的子线程继承用例；未读取/移植整份SparkContextSuite，未运行JVM测试。
 
-[LocalProperties](../../include/cspark/rdd/local_properties.hpp)从既有TaskContext嵌套实现移为同一标准库字符串属性类型，TaskContext::LocalProperties保留为别名；get/set及传入对象共享身份不变。新增remove及锁内clone，clone形成独立属性对象，空文本/缺失保留；util::clone_properties(null)返回null，与源Utils一致。这里只覆盖既有字符串属性投影，不引入Java Properties非字符串值/defaults链或数据行编码。
+[LocalProperties](../../include/lemo/rdd/local_properties.hpp)从既有TaskContext嵌套实现移为同一标准库字符串属性类型，TaskContext::LocalProperties保留为别名；get/set及传入对象共享身份不变。新增remove及锁内clone，clone形成独立属性对象，空文本/缺失保留；util::clone_properties(null)返回null，与源Utils一致。这里只覆盖既有字符串属性投影，不引入Java Properties非字符串值/defaults链或数据行编码。
 
-[SparkContext helpers](../../src/rdd/spark_context.cpp)位于既有[rdd_base角色](../../include/cspark/rdd/rdd_base.hpp)：
+[SparkContext helpers](../../src/rdd/spark_context.cpp)位于既有[rdd_base角色](../../include/lemo/rdd/rdd_base.hpp)：
 
 - get_local_property从当前宿主绑定读取，null Properties返回缺失；set_local_property的nullopt删除键，空文本保存，null Properties写入明确报错（native invalid_argument对应源null对象失败）。get/set_local_properties为宿主角色，合同要求交接原属性对象引用；实际线程属性provider尚未安装时默认拒绝，不制造全局共享属性表。
 - set_call_site(String)只写短式；CallSite重载分别写两式，clear删除两键。get_call_site按源从左到右分别读短式和长式override；仅缺失字段才用一次惰性capture，空文本override有效。两override都在时不调用capture；采集失败保留原异常，不换空来源。
 - capture_call_site是源Utils.getCallSite的native绑定边界；默认明确拒绝。实际PG/宿主采集与诊断formatter尚未安装，不能将测试中的显式来源当生产栈采集实现。
 
-**native 属性继承与 Context：** [NativeSparkContext](../../include/cspark/rdd/native_spark_context.hpp)每应用实例拥有原 atomic RDD ID 序列，必须注入真实 CallSite 捕获。它复用原 helpers 的惰性覆盖规则；stop/env/persist/shuffle/resource-profile 等未接服务仍沿原接口明确拒绝，不制造另一应用或集群权威。
+**native 属性继承与 Context：** [NativeSparkContext](../../include/lemo/rdd/native_spark_context.hpp)每应用实例拥有原 atomic RDD ID 序列，必须注入真实 CallSite 捕获。它复用原 helpers 的惰性覆盖规则；stop/env/persist/shuffle/resource-profile 等未接服务仍沿原接口明确拒绝，不制造另一应用或集群权威。
 
-[InheritableLocalProperties](../../include/cspark/rdd/inheritable_local_properties.hpp)复用原 ThreadContext Key/Slot，每 Context 一个私有 typed key；独立 root 首次访问创建独立属性，显式 set/null 保留身份和值。capture 在父线程冻结属性，bind 为每个 consumer 再 clone，因此同一不可变 snapshot 可交多个子线程而不共享可变 Properties。普通 DynamicVariable key 无 clone hook，原引用身份不变。clone/初始化先完成再发布；失败不安装半个 binding，已有父值保持。NativeDaemonThread 仍在构造时 capture，实际子线程 bind，孙线程继承其直接父线程。
+[InheritableLocalProperties](../../include/lemo/rdd/inheritable_local_properties.hpp)复用原 ThreadContext Key/Slot，每 Context 一个私有 typed key；独立 root 首次访问创建独立属性，显式 set/null 保留身份和值。capture 在父线程冻结属性，bind 为每个 consumer 再 clone，因此同一不可变 snapshot 可交多个子线程而不共享可变 Properties。普通 DynamicVariable key 无 clone hook，原引用身份不变。clone/初始化先完成再发布；失败不安装半个 binding，已有父值保持。NativeDaemonThread 仍在构造时 capture，实际子线程 bind，孙线程继承其直接父线程。
 
 这对应固定 SparkContext.scala:378–385/799–803/2451–2456/2887–2890、Utils.scala:2996–3003，及 SparkContextSuite.scala:592–618 的继承边界。C++ snapshot 重用需 capture+bind 两次 clone，属于语言适配；不声称 std::thread 自动继承或 JVM 栈采集已实现。限定read已有真实application Context共享、request bootstrap与native stack owner，见[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)；完整应用生命周期/其它域仍待组合；JSON/withScope仍归[原待办](#rdd-provenance)。
 
@@ -314,7 +314,7 @@ CollectionAccumulator<T>按源同步追加/合并、copy/reset及返回值快照
 
 固定Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`证据：实际核读RDD.scala:1876–1889、storage/RDDInfo.scala:59–71、SparkEnv.scala:236–251、SparkContext.scala:3132–3133、internal/config/package.scala:292–296，以及SparkClassUtils.scala:74–75。fromRdd没有找到直接上游专用测试，断言按实际源字段和失败顺序建立；未运行JVM suite。
 
-[RDDNode](../../include/cspark/rdd/rdd_base.hpp)及[构造](../../src/rdd/rdd.cpp)在分配原RDD ID、保存构造依赖后，从实际context.get_call_site捕获来源，再读取精确`spark.rdd.scope`属性；缺失才为None，存在（包括空文本）调用RDDOperationScope.from_json。JSON映射尚未安装时构造失败，不生成空scope替代。字段为不可变值/原scope引用，后续属性变化不重新采集。get_storage_level加入原擦除视图，RDD<T>继续返回同一实际持久化level引用，不创建新存储事实。
+[RDDNode](../../include/lemo/rdd/rdd_base.hpp)及[构造](../../src/rdd/rdd.cpp)在分配原RDD ID、保存构造依赖后，从实际context.get_call_site捕获来源，再读取精确`spark.rdd.scope`属性；缺失才为None，存在（包括空文本）调用RDDOperationScope.from_json。JSON映射尚未安装时构造失败，不生成空scope替代。字段为不可变值/原scope引用，后续属性变化不重新采集。get_storage_level加入原擦除视图，RDD<T>继续返回同一实际持久化level引用，不创建新存储事实。
 
 [工厂](../../src/rdd/rdd_info.cpp)按源先取name（仅缺失才走格式化类名角色，显式空名称保留），持有当前dependencies的完整shared快照再保留父ID顺序与重复（物化检查点会返回临时独占快照，不能仅解引用临时shared_ptr遍历），再读当前全局SparkEnv配置选构造期来源的长/短式。随后显式按源顺序读取partitions、storage、barrier、scope及determinism，避免C++函数实参顺序差异；异常原样传播，null依赖/父RDD明确报错。返回观察快照不填缓存字节，也不是新输出选择权威。
 
@@ -333,12 +333,12 @@ CollectionAccumulator<T>按源同步追加/合并、copy/reset及返回值快照
 
 | 原合同 | 当前C++实现与消费者 |
 |---|---|
-| ExecutorResourceRequest / TaskResourceRequest | [executor request](../../include/cspark/rdd/executor_resource_request.hpp)、[task request](../../include/cspark/rdd/task_resource_request.hpp)保存原名称/数量/脚本/vendor；请求相等含运行时类和所有字段。Task请求校验`amount <= 1 || amount % 1 == 0`，不额外加正数约束；非法数值不因Release关闭assert而放行 |
-| ResourceProfile / TaskResourceProfile | [永久描述](../../include/cspark/rdd/resource_profile.hpp)及[实现](../../src/rdd/resource_profile.cpp)保留两张资源map、唯一ID、普通profile的`<=0.5或整数`校验；TaskResourceProfile保留原请求的`<=1或整数`域。校验成功后才分配ID；C++用显式受保护构造参数表达TaskProfile覆盖validate的构造语义，不依赖基类构造期virtual dispatch |
+| ExecutorResourceRequest / TaskResourceRequest | [executor request](../../include/lemo/rdd/executor_resource_request.hpp)、[task request](../../include/lemo/rdd/task_resource_request.hpp)保存原名称/数量/脚本/vendor；请求相等含运行时类和所有字段。Task请求校验`amount <= 1 || amount % 1 == 0`，不额外加正数约束；非法数值不因Release关闭assert而放行 |
+| ResourceProfile / TaskResourceProfile | [永久描述](../../include/lemo/rdd/resource_profile.hpp)及[实现](../../src/rdd/resource_profile.cpp)保留两张资源map、唯一ID、普通profile的`<=0.5或整数`校验；TaskResourceProfile保留原请求的`<=1或整数`域。校验成功后才分配ID；C++用显式受保护构造参数表达TaskProfile覆盖validate的构造语义，不依赖基类构造期virtual dispatch |
 | equals / resourcesEqual / hashCode | equals比较运行时类、ID及资源内容；resourcesEqual忽略ID但仍比较类/内容；hash仅依赖两张资源map，请求按字段而非shared_ptr地址比较。hash为C++容器本地值，不承诺Scala数值、跨进程或持久编码一致；profile按原对象共享而非C++值拷贝。源内部ID重建和测试默认标记已保留，不以标记生成应用默认资源 |
 | metadata getters | 缺值保留optional；memory原Long及单位不变；cores的Long→Int保留低32位，cpus的Double→Int保留饱和/截断，避免native越界转换。窄化规则对应[JLS 5.1.3](https://docs.oracle.com/javase/specs/jls/se17/html/jls-5.html#jls-5.1.3)。custom资源按map key过滤：task仅排除cpus，executor排除原五种内建key。scheduler amount对`<1`返回1，缺key拒绝；它不替代原始fraction |
-| RDD.withResources / getResourceProfile | [RDDNode](../../include/cspark/rdd/rdd_base.hpp)持原profile，初始空；[关联实现](../../src/rdd/rdd.cpp)先替换字段，再向原Context的manager登记；getter和manager收到原对象。manager getter/add抛错均不回滚关联；null先清字段，再评估manager并拒绝空参数。对外调用不持RDD锁，支持回调观察已发布字段；不承诺并发修改同一RDD的事务性 |
-| SparkContext.resourceProfileManager | [真实manager](../../include/cspark/rdd/resource_profile_manager.hpp)已实现默认登记、支持门禁、索引/等价查询及调度匹配；详见[manager合同](#resource-profile-manager)。永久RDD关联已有真实manager夹具，生产Context尚未安装；缺provider仍拒绝，不新增集群接纳账本 |
+| RDD.withResources / getResourceProfile | [RDDNode](../../include/lemo/rdd/rdd_base.hpp)持原profile，初始空；[关联实现](../../src/rdd/rdd.cpp)先替换字段，再向原Context的manager登记；getter和manager收到原对象。manager getter/add抛错均不回滚关联；null先清字段，再评估manager并拒绝空参数。对外调用不持RDD锁，支持回调观察已发布字段；不承诺并发修改同一RDD的事务性 |
+| SparkContext.resourceProfileManager | [真实manager](../../include/lemo/rdd/resource_profile_manager.hpp)已实现默认登记、支持门禁、索引/等价查询及调度匹配；详见[manager合同](#resource-profile-manager)。永久RDD关联已有真实manager夹具，生产Context尚未安装；缺provider仍拒绝，不新增集群接纳账本 |
 
 [resource_profile验证](../../tests/rdd/resource_profile_test.cpp)以ResourceProfileSuite:286–319、339–419的身份、过滤及SPARK-45527为依据，覆盖0.7两类profile差异、失败不消耗ID、请求原值/类型、不同ID等资源同hash、原对象关联、manager异常/缺失/null发布顺序及并发ID唯一性。RDD异常后字段、null求值顺序及整数边界来自原实现顺序，未在所读上游suite中找到对应直接断言；未运行JVM suite，不据此宣称资源调度/Stage创建已验证。
 
@@ -346,35 +346,35 @@ CollectionAccumulator<T>按源同步追加/合并、copy/reset及返回值快照
 
 **可暂缓细节及完成条件：** 请求toString、ResourceProfileBuilder/Java便捷重载、事件重建/序列化、配置/资源类型分支留在本owner；补齐时须有固定源对应及直接消费者/范围验证。TaskResourceProfile.getCustomExecutorResources的无Env/静态/动态分支已接下方slots合同；缺SparkEnv配置provider仍明确拒绝，不能用空map掩盖来源缺失。这些限制不阻断本节元数据/关联合同，但最终目标仍须补齐必要消费者。
 
-本批全文核对固定 `TaskResourceRequests.scala:35–88`、`ExecutorResourceRequests.scala:36–150`，以及默认 profile 的真实上游消费者 `ResourceProfile.scala:367–438`。两个[请求容器](../../include/cspark/rdd/task_resource_requests.hpp)及[executor 容器](../../include/cspark/rdd/executor_resource_requests.hpp)由[同一实现](../../src/rdd/resource_requests.cpp)迁入；`requests()` 返回独立 map，保留原 request 对象，旧快照与已构造 profile 不受后续同名替换影响。Task 的 `add_request` 保存传入原对象；空指针明确拒绝，不修改 map。每次更新先解析/构造，再加锁替换，解析/数量校验失败保留旧值。C++ 用 shared_mutex 保护源 ConcurrentHashMap 对应容器及快照；不承诺复现源弱一致迭代的具体交错顺序，不赋予多个方法组成事务的语义。
+本批全文核对固定 `TaskResourceRequests.scala:35–88`、`ExecutorResourceRequests.scala:36–150`，以及默认 profile 的真实上游消费者 `ResourceProfile.scala:367–438`。两个[请求容器](../../include/lemo/rdd/task_resource_requests.hpp)及[executor 容器](../../include/lemo/rdd/executor_resource_requests.hpp)由[同一实现](../../src/rdd/resource_requests.cpp)迁入；`requests()` 返回独立 map，保留原 request 对象，旧快照与已构造 profile 不受后续同名替换影响。Task 的 `add_request` 保存传入原对象；空指针明确拒绝，不修改 map。每次更新先解析/构造，再加锁替换，解析/数量校验失败保留旧值。C++ 用 shared_mutex 保护源 ConcurrentHashMap 对应容器及快照；不承诺复现源弱一致迭代的具体交错顺序，不赋予多个方法组成事务的语义。
 
 CPU/core/custom 的合法值域继承已有 request 类，不额外加入正数约束；Task 容器允许 0.7，普通 ResourceProfile 仍拒绝，TaskResourceProfile 保留源区别。四种 executor memory helper 直接调用 JavaUtils MiB 解析（无后缀为 MiB），不误用 ConfigHelpers 的负号支持。当前真实 C++ 消费者为永久 ResourceProfile/TaskResourceProfile 组合夹具；默认工厂、slots和manager的内部进展见下节，生产Context/Stage装配尚未接，不能据此声称调度接纳非法配置。资源名/脚本/vendor 原样保留；Java map 包装/显示及序列化仍按上方原 owner 待办补齐，不新增第二份台账。
 
-本批[请求容器/Profile、模块边界及文档报告](../../runs/test-runner/20261122-resource-requests/report.json)对应 ResourceProfileSuite:240–284、322–337 的构造及四种 memory 断言；直接消费永久 profile 验证，不冒充尚未迁入的 ResourceProfileBuilder。另由已核源码推导旧快照对象身份、失败不替换、null 拒绝、0.7 两类 profile 边界及并发不同 key 不丢失；未运行 JVM suite，不覆盖默认工厂/生产 manager。
+对应 ResourceProfileSuite:240–284、322–337 的构造及四种 memory 断言；直接消费永久 profile 验证，不冒充尚未迁入的 ResourceProfileBuilder。另由已核源码推导旧快照对象身份、失败不替换、null 拒绝、0.7 两类 profile 边界及并发不同 key 不丢失；未运行 JVM suite，不覆盖默认工厂/生产 manager。
 
-本合同的具名聚焦结果见[resource_profile/RDD/Stage及模块边界报告](../../runs/test-runner/20261122T031837Z-8c4820d3/report.json)，范围仅为所列选择，不证明生产manager或完整调度。
+不证明生产manager或完整调度。
 
 <a id="resource-configuration"></a>
 ## ResourceUtils 配置与需求链
 
-固定 Spark `ResourceUtils.scala:41–128,133–242` 核读 ResourceID/ResourceRequest/ResourceRequirement、list/parse/addTask、fraction/requirements 及容量判断；`ResourceProfile.scala:393–438` 是后继默认profile消费者。实现见[资源配置](../../include/cspark/rdd/resource_utils.hpp)与[实现](../../src/rdd/resource_utils.cpp)，当前真实消费者为 SparkConf→解析→TaskResourceRequests→永久TaskResourceProfile/ResourceProfile 组合夹具；[默认工厂](#default-resource-profile)及[manager](#resource-profile-manager)已内部消费这条链，生产Context/Stage尚未安装；不标整个resource模块闭合。
+固定 Spark `ResourceUtils.scala:41–128,133–242` 核读 ResourceID/ResourceRequest/ResourceRequirement、list/parse/addTask、fraction/requirements 及容量判断；`ResourceProfile.scala:393–438` 是后继默认profile消费者。实现见[资源配置](../../include/lemo/rdd/resource_utils.hpp)与[实现](../../src/rdd/resource_utils.cpp)，当前真实消费者为 SparkConf→解析→TaskResourceRequests→永久TaskResourceProfile/ResourceProfile 组合夹具；[默认工厂](#default-resource-profile)及[manager](#resource-profile-manager)已内部消费这条链，生产Context/Stage尚未安装；不标整个resource模块闭合。
 
 - 配置前缀大小写敏感，按第一个点划资源名，先完成ID发现再解析；不额外拒空名，不承诺map/错误遍历排序。amount必填；整数入口用原Int32解析再扩为Long，无trim；脚本/vendor保留缺失与present-empty区别。parseAll先解析全部，再过滤非正值。
 - Task配置先全部parseDouble，再过滤 `>0`，然后逐项构造/写入原请求容器。数字解析失败不修改调用方；后续request校验失败可能保留已写入项，未擅自增加事务/回滚。NaN/负Infinity/±0被过滤，正Infinity进入后续合法性检查后拒绝。
 - requirements先全部解析再过滤/分类；task分类忽略大小写但不改变前缀扫描。fraction保留floor(1/amount)、ceil及JVM Double→Int饱和；executor request的Long→Int保留低32位。容量判断只用amount和缺失默认0，不把numParts当新的接纳策略。C++ ResourceRequirement按源字段比较，ResourceID/Request含运行时类；hash只供native容器，不承诺Scala数值/跨进程格式。
 
-必要语言接缝为[Java数字解析](../../include/cspark/configuration/java_number_parsing.hpp)；ConfigHelpers与资源解析复用整数原语，前者仍先trim/包配置错误，后者保持raw解析。实际核本地Scala2.13.16 StringOps:910/951与官方OpenJDK jdk17u `jdk-17.0.13+11` Integer:628–687/785–786、Double:451–605/650–651、FloatingDecimal:1368–1373/1830–2067；JDK patch仅为明确选择的语言运行时参考，不声称Spark锁定它。来源URL/hash保存在[源码证据](../../runs/spark-porting-source/resource-numeric-audit/sources.json)，不是第二份进度台账。
+必要语言接缝为[Java数字解析](../../include/lemo/configuration/java_number_parsing.hpp)；ConfigHelpers与资源解析复用整数原语，前者仍先trim/包配置错误，后者保持raw解析。实际核本地Scala2.13.16 StringOps:910/951与官方OpenJDK jdk17u `jdk-17.0.13+11` Integer:628–687/785–786、Double:451–605/650–651、FloatingDecimal:1368–1373/1830–2067；JDK patch仅为明确选择的语言运行时参考，不声称Spark锁定它。
 
 Double用线性Java语法扫描后调用独立C numeric locale的POSIX strtod_l，保留原ASCII trim、精确NaN/Infinity、十进制/hex p指数、fFdD后缀、signed zero/subnormal/overflow/underflow；f不经float再舍入。非nearest舍入环境明确unsupported，不改变调用线程模式。IEEE binary64为编译前提；未做JVM全域差分或证明所有libc版本数值等价，当前只认本批代表边界与目标平台验证。Int的Unicode Character.digit仍明确拒绝，沿本owner待办，完成条件为固定字符语义及范围/错误验证。非ASCII component的equalsIgnoreCase分支也明确拒绝，完成条件为源Unicode比较/前缀组合验证。DoubleBuilder/stringConverter仍未启用，不因有parseDouble就冒称完整Double配置类型；分数错误诊断的有限数值用C locale独立的native round-trip精度显示，完整Java Double.toString格式仍属原显示待办。
 
-`SparkException.scala:27–38` 的message/cause入口迁为[异常角色](../../include/cspark/configuration/spark_exception.hpp)，配置结构错误与NumberFormatError保留不同类型，cause由exception_ptr保存；structured errorClass/参数/QueryContext与其它异常类尚未迁入，未提供静默退化入口，留配置owner后补。ResourceUtils的文件/JSON/发现plugin/分配/告警函数尚未提供，接现有集群时按真实调用方逐项核对，不新建资源分配权威。
+`SparkException.scala:27–38` 的message/cause入口迁为[异常角色](../../include/lemo/configuration/spark_exception.hpp)，配置结构错误与NumberFormatError保留不同类型，cause由exception_ptr保存；structured errorClass/参数/QueryContext与其它异常类尚未迁入，未提供静默退化入口，留配置owner后补。ResourceUtils的文件/JSON/发现plugin/分配/告警函数尚未提供，接现有集群时按真实调用方逐项核对，不新建资源分配权威。
 
-固定测试实际核读 ResourceUtilsSuite:179–219、SparkConfSuite:418–501；本批[聚焦报告](../../runs/test-runner/20261122-resource-configuration-final/report.json)覆盖ID/请求、缺失/无效/非正过滤、真实Task容器交接、分数需求和非task拒绝，另按源码推导错误前无修改、原值保留、Int窄化、精确浮点语法、ties-even/极值/长输入及舍入环境拒绝。未运行JVM suite，未验证生产默认配置/manager/真实Stage接纳。
+固定测试实际核读 ResourceUtilsSuite:179–219、SparkConfSuite:418–501；本批聚焦记录覆盖ID/请求、缺失/无效/非正过滤、真实Task容器交接、分数需求和非task拒绝，另按源码推导错误前无修改、原值保留、Int窄化、精确浮点语法、ties-even/极值/长输入及舍入环境拒绝。未运行JVM suite，未验证生产默认配置/manager/真实Stage接纳。
 
 <a id="default-resource-profile"></a>
 ## 默认 ResourceProfile 与应用配置声明
 
-固定Spark4.0.1 commit同本文；实际核读 `ResourceProfile.scala:356–487`、`SparkContext.scala:3248–3260`、`Utils.scala:1129–1132,3032–3047`，以及 `internal/config/package.scala:38–42,396–412,448–465,681–682`、`Python.scala:23,54–57`。`SparkLauncher.java:73,87`仅提供executor key原常量的证据，不迁launcher职责。实现为[原package module](../../include/cspark/configuration/internal_config.hpp)、[Python module](../../include/cspark/configuration/python_config.hpp)、[声明实现](../../src/configuration/internal_config.cpp)和[默认工厂](../../src/rdd/default_resource_profile.cpp)。
+固定Spark4.0.1 commit同本文；实际核读 `ResourceProfile.scala:356–487`、`SparkContext.scala:3248–3260`、`Utils.scala:1129–1132,3032–3047`，以及 `internal/config/package.scala:38–42,396–412,448–465,681–682`、`Python.scala:23,54–57`。`SparkLauncher.java:73,87`仅提供executor key原常量的证据，不迁launcher职责。实现为[原package module](../../include/lemo/configuration/internal_config.hpp)、[Python module](../../include/lemo/configuration/python_config.hpp)、[声明实现](../../src/configuration/internal_config.cpp)和[默认工厂](../../src/rdd/default_resource_profile.cpp)。
 
 - Package一次初始化当前八个typed声明：cores/1、memory/MiB/defaultString 1g、overhead/optional MiB、offheap.enabled/false与旧key alternative、offheap.size/BYTE/非负0、task.cpus/1及dynamic enabled/testing两个false；Python为独立module，仅迁pyspark memory optional MiB。类型、单位、元数据、校验与原Builder/Entry registry一致。模块getter返回稳定原对象，一次初始化整个已迁移集合，不按调用key懒造默认值。失败初始化保存原exception_ptr，重读不重建已经注册的部分字段；不是C++局部static默认重试，也不撤销源registry强根。native重抛原异常而非JVM模块初始化包装异常，错误结构包装留语言诊断待办。
 - 默认创建先Task配置/请求，再Executor配置/请求，先写immutable summary，再构造/验证profile、消费ID、改默认ID0，最后发布profile。summary与profile均持原request对象，不能原子化成一起成功/失败。0.7任务资源可在summary已写后被普通profile拒绝，后续summary getter仍可取旧summary，default getter会重新读取配置重试；不消耗失败构造ID。
@@ -384,14 +384,14 @@ Double用线性Java语法扫描后调用独立C numeric locale的POSIX strtod_l�
 
 当前消费者为真实默认工厂内的SparkConf→声明/解析→请求→ResourceProfile/summary及框架夹具；生产Context/Stage还未安装此默认来源；[manager](#resource-profile-manager)内部已消费。`TaskResourceProfile.getCustomExecutorResources`与slots进展见下节；不能由默认工厂通过推导manager已闭合。
 
-固定测试依据为 `ResourceProfileSuite:46–93,107–163`、`UtilsSuite:269–287,1516–1540`；新增[module夹具](../../tests/configuration/config_module_test.cpp)以独立进程验证正常/Package失败/Python失败，含并发单例、全声明registry/替换默认消费、初始化失败不重试及模块独立性。扩展[profile夹具](../../tests/rdd/resource_profile_test.cpp)验证源默认/应用配置、raw-vs-typed单位、环境优先级、offheap/整数窄化、失败summary遗留/重试、clear后ID单调、回调可重入及并发同一profile。失败窗口、重入、ID、冲突key与溢出边界来自已核源码，不冒称全部为上游直接测试；未运行JVM suite。证据见[默认profile/module/依赖与文档聚焦](../../runs/test-runner/20261122-default-resource-profile-final/report.json)。
+固定测试依据为 `ResourceProfileSuite:46–93,107–163`、`UtilsSuite:269–287,1516–1540`；新增[module夹具](../../tests/configuration/config_module_test.cpp)以独立进程验证正常/Package失败/Python失败，含并发单例、全声明registry/替换默认消费、初始化失败不重试及模块独立性。扩展[profile夹具](../../tests/rdd/resource_profile_test.cpp)验证源默认/应用配置、raw-vs-typed单位、环境优先级、offheap/整数窄化、失败summary遗留/重试、clear后ID单调、回调可重入及并发同一profile。失败窗口、重入、ID、冲突key与溢出边界来自已核源码，不冒称全部为上游直接测试；未运行JVM suite。
 
 **必要后继与非阻塞待办：** manager的isSupported、注册/等价复用、post消费已在下节迁入；完整listener bus的生产Context接线仍是主干，沿同一来源推进。其余package/Python声明与资源类型按真实调用方扩充原module，不能临时填默认或偷偷复用旧全局配置；native system-property来源仍未接。logInfo默认创建及SPARK_MEM弃用warning的日志桥未迁入，仅省略诊断，不改变来源优先级；完整日志/异常包装和case-class便利接口留本owner，完成条件为固定源对应与实际consumer/错误验证。这里的Spark资源描述只服务分布式计划/设施交接，不治理DuckDB Task内计算、内存或spill。
 
 <a id="resource-slots"></a>
 ## ResourceProfile slots、limiting 与动态环境
 
-固定 `ResourceProfile.scala:133–242,300–314`、`ResourceUtils.scala:410–497`、`Utils.scala:2525–2527,2609–2612`、`package.scala:684–694`及`Tests.scala:65–68`已核读；实现沿原[profile](../../src/rdd/resource_profile.cpp)、[ResourceUtils](../../src/rdd/resource_utils.cpp)、[Utils](../../src/rdd/utils.cpp)，不另造资源调度器。原Package补dynamic两个typed bool，独立[Tests module](../../include/cspark/configuration/tests_config.hpp)补warning-testing声明，仍共用原Builder/registry及失败初始化合同。
+固定 `ResourceProfile.scala:133–242,300–314`、`ResourceUtils.scala:410–497`、`Utils.scala:2525–2527,2609–2612`、`package.scala:684–694`及`Tests.scala:65–68`已核读；实现沿原[profile](../../src/rdd/resource_profile.cpp)、[ResourceUtils](../../src/rdd/resource_utils.cpp)、[Utils](../../src/rdd/utils.cpp)，不另造资源调度器。原Package补dynamic两个typed bool，独立[Tests module](../../include/lemo/configuration/tests_config.hpp)补warning-testing声明，仍共用原Builder/registry及失败初始化合同。
 
 - shouldCheck只看显式executor cores配置，或master为yarn(ignore-case)/k8s前缀；profile自身有cores不会自行开启。profile task CPU优先，再取typed fallback；正数检查先于cores读取，coresKnown先于可容纳CPU校验写入。后续custom资源检查失败不发布slots/max/limiting，但可以留下coresKnown=true。
 - slots初始为cores→1；每个custom executor资源都写入slot，正task需求才参与限制/移除待核集合。先检查executor数量足够，再算分数parts；Long乘法先回绕、有符号整除再Int窄化，不改成饱和或夹到正数。相同限制保留先前值；未配cores且无其它限制为max=1/limiting空。缺custom executor的task仍整体拒绝。
@@ -401,24 +401,24 @@ Double用线性Java语法扫描后调用独立C numeric locale的POSIX strtod_l�
 
 当前真实消费者为profile getter→计算→ResourceUtils校验/递归告警与TaskProfile→实际SparkEnv slot→默认工厂；[manager](#resource-profile-manager)也已调用真实limiting；生产Context/完整异步bus/Stage接线未完成，不把此子合同标为完整资源模块或生产调度闭合。
 
-固定测试核读 `ResourceProfileSuite:165–237`、`ResourceUtilsSuite:341–509`、`UtilsSuite:970–985`、`SparkContextSuite:957–1001`。ResourceUtilsSuite的task-only告警采用FakedTaskResourceProfile，不作为真实Env分支证据。本批扩展[profile夹具](../../tests/rdd/resource_profile_test.cpp)覆盖CPU/custom/缺失/分数、未知cores、缓存随配置不再重算、早期known失败/重试、testing异常保留缓存和递归、显式cores局部值、原Long回绕、真实null/static/dynamic/missing-provider环境及并发。真实Env分支/失败状态/回绕/并发为按已核源码新增断言，不声称均来自上游直接测试；未运行JVM suite。证据见[slots/module/依赖与文档聚焦](../../runs/test-runner/20261122-resource-slots-final/report.json)。
+固定测试核读 `ResourceProfileSuite:165–237`、`ResourceUtilsSuite:341–509`、`UtilsSuite:970–985`、`SparkContextSuite:957–1001`。ResourceUtilsSuite的task-only告警采用FakedTaskResourceProfile，不作为真实Env分支证据。本批扩展[profile夹具](../../tests/rdd/resource_profile_test.cpp)覆盖CPU/custom/缺失/分数、未知cores、缓存随配置不再重算、早期known失败/重试、testing异常保留缓存和递归、显式cores局部值、原Long回绕、真实null/static/dynamic/missing-provider环境及并发。真实Env分支/失败状态/回绕/并发为按已核源码新增断言，不声称均来自上游直接测试；未运行JVM suite。
 
 **必要后继：** ResourceProfileManager的isSupported、按ID注册/等价查询及锁外limiting/post已在下节迁入；listener bus的生产Context/Stage接缝仍是主干，不用dummy计算代替。Tests其余声明、其它配置、日志/显示与额外资源家族分支沿原owner按必要依赖继续扩展。
 
 <a id="resource-profile-manager"></a>
 ## ResourceProfileManager 登记与事件接缝
 
-固定Spark4.0.1 `ResourceProfileManager.scala:1–178`及`ResourceProfileManagerSuite.scala:1–223`全文核读；另核 `SparkEnvUtils.scala:19–32`、`Utils.scala:99–102`、`Tests.scala:70–74`、`SparkListenerEvent.scala`全文、`SparkListener.scala:293–296`、`LiveListenerBus.scala:39–44,126–159`。实际类/实现为[ResourceProfileManager](../../include/cspark/rdd/resource_profile_manager.hpp)与[源码](../../src/rdd/resource_profile_manager.cpp)，沿原默认profile/limiting/请求身份，不复制集群资源分配或OutputTracker事实。
+固定Spark4.0.1 `ResourceProfileManager.scala:1–178`及`ResourceProfileManagerSuite.scala:1–223`全文核读；另核 `SparkEnvUtils.scala:19–32`、`Utils.scala:99–102`、`Tests.scala:70–74`、`SparkListenerEvent.scala`全文、`SparkListener.scala:293–296`、`LiveListenerBus.scala:39–44,126–159`。实际类/实现为[ResourceProfileManager](../../include/lemo/rdd/resource_profile_manager.hpp)与[源码](../../src/rdd/resource_profile_manager.cpp)，沿原默认profile/limiting/请求身份，不复制集群资源分配或OutputTracker事实。
 
 - 构造保留effective dynamic→master/mode快照→进程isTesting→typed manager-testing开关→默认profile→add的顺序。mode匹配为精确yarn、k8s://、spark://、local-cluster前缀；default按ID0例外，static TaskResourceProfile有单独支持规则；跳过测试异常仅受源进程测试身份与对应flag控制，不存在always-true生产manager。
-- [SparkEnvUtils](../../include/cspark/configuration/spark_env_utils.hpp)保留SPARK_TESTING存在即真并短路，再查进程系统属性spark.testing存在性。native构造允许显式注入现有SystemProvider；默认未绑定且环境不短路时拒绝，不能用查询SparkConf的spark.testing代替进程源。provider只在构造时读取，模式/测试标记与原类一样固定；生产宿主仍须绑定真实来源。
+- [SparkEnvUtils](../../include/lemo/configuration/spark_env_utils.hpp)保留SPARK_TESTING存在即真并短路，再查进程系统属性spark.testing存在性。native构造允许显式注入现有SystemProvider；默认未绑定且环境不短路时拒绝，不能用查询SparkConf的spark.testing代替进程源。provider只在构造时读取，模式/测试标记与原类一样固定；生产宿主仍须绑定真实来源。
 - add先支持性检查，写锁内仅按ID插入原对象，解锁后调用原profile.limiting再post原ResourceProfileAdded事件；不保证两个不同ID事件顺序等于插入顺序。重复ID不覆盖旧对象、也不重算/重投，但仍先检查本次输入支持性。limiting/post失败保留索引，重复add不补投失败事件；无自创rollback或事务。
 - lookup未知ID抛原SparkException，不能按注释误实现成返回default。equivalent忽略ID但保留精确class、全部资源字段，只查询已登记对象，多个匹配不承诺最早项；不存在原子查等价并插入或自动按资源去重。canBeScheduled先确认两ID已登记，effective dynamic时只接受相同ID；static task-only按原代码可匹配任意已登记executor ID，不擅自缩成仅ID0。
 - native使用shared_mutex保护原索引，并用栈绑定读guard/线程内深度保留源可重入读锁（等价比较中的资源equals可以重入查询）；最外层guard持唯一底层读锁，异常/退出即解除深度，不新增profile索引或对象强根；把源canBeScheduled未加锁的contains也纳入只读锁以避免C++数据竞争，实际profile lookup仍保留独立步骤。limiting/post均锁外，回调可观察已发布索引。ID仍为源测试/历史重建可变字段，不支持与正常登记并发改ID。保留受保护UninitializedForTest构造表达原Mockito跳过构造的测试double；普通方法在无真实配置/bus时拒绝，生产只走完整构造，未证明任意Scala子类构造期virtual调用等价。
 
-[事件](../../include/cspark/rdd/spark_listener.hpp)保留SparkListenerEvent/logEvent默认true及ResourceProfileAdded持原profile；[LiveListenerBus](../../include/cspark/rdd/live_listener_bus.hpp)已实现完整内部buffer/COW多队列/start/stop（见[scheduler owner](spark-scheduler.md#live-listener-bus)），生产Context仍须安装同一原bus实例。原manager角色夹具只覆盖producer投递边界，不能用该历史证据替代完整bus。本批新增真实manager→buffer→AsyncEventQueue→SparkListenerResourceProfileAdded组合，见[bus owner与具名报告](spark-scheduler.md#live-listener-bus)；同步分发现在由同一实际bus的queue消费。相关实现归cspark_rdd并保留scheduler命名空间，避免rdd→scheduler-core→rdd反向依赖；生产Context安装、真实停服和Stage调度仍未验证。
+[事件](../../include/lemo/rdd/spark_listener.hpp)保留SparkListenerEvent/logEvent默认true及ResourceProfileAdded持原profile；[LiveListenerBus](../../include/lemo/rdd/live_listener_bus.hpp)已实现完整内部buffer/COW多队列/start/stop（见[scheduler owner](spark-scheduler.md#live-listener-bus)），生产Context仍须安装同一原bus实例。原manager角色夹具只覆盖producer投递边界，不能用该历史证据替代完整bus。本批新增真实manager→buffer→AsyncEventQueue→SparkListenerResourceProfileAdded组合，见[bus owner与具名报告](spark-scheduler.md#live-listener-bus)；同步分发现在由同一实际bus的queue消费。相关实现归cspark_rdd并保留scheduler命名空间，避免rdd→scheduler-core→rdd反向依赖；生产Context安装、真实停服和Stage调度仍未验证。
 
-[manager夹具](../../tests/rdd/resource_profile_manager_test.cpp)覆盖源Suite的模式门禁及1000对象等价查询，另核真实RDD.withResources→manager/事件：原对象、同ID不同内容不覆盖、不同ID等价仍分别登记、limiting/post异常不回滚/不重试、锁外观察、pending计算时索引可见、并发同ID只一次post、缺ID、进程env/system存在/短路及构造快照。producer bus为明确元数据夹具，不冒称LiveListenerBus异步机制或生产安装已完成。额外失败/并发/isTesting/canBeScheduled边界来自已核源码，不声称均为源Suite直接断言；未运行JVM suite。源码/制品证据见[manager/RDD/module聚焦](../../runs/test-runner/20261122-resource-manager/report.json)；旧描述纠正后的最终文档检查见[文档报告](../../runs/test-runner/20261122-resource-manager-docs/report.json)。
+[manager夹具](../../tests/rdd/resource_profile_manager_test.cpp)覆盖源Suite的模式门禁及1000对象等价查询，另核真实RDD.withResources→manager/事件：原对象、同ID不同内容不覆盖、不同ID等价仍分别登记、limiting/post异常不回滚/不重试、锁外观察、pending计算时索引可见、并发同ID只一次post、缺ID、进程env/system存在/短路及构造快照。producer bus为明确元数据夹具，不冒称LiveListenerBus异步机制或生产安装已完成。额外失败/并发/isTesting/canBeScheduled边界来自已核源码，不声称均为源Suite直接断言；未运行JVM suite。源码/制品证据见manager/RDD/module聚焦；旧描述纠正后的最终文档检查见文档记录。
 
 **必要后继与非阻塞项：** 完整LiveListenerBus的生产安装、宿主系统属性与Context安装、DAGScheduler资源收集/合并和生产Stage消费仍未闭合；ResourceProfileBuilder及源后续依赖按原模块推进。manager登记/缺cores日志桥、完整结构化事件序列化及显示便利接口留本owner，按实际consumer与固定源验证补齐；不以这些诊断细节阻塞下一主干，也不以本批证明集群接纳或调度完成。
 
@@ -427,7 +427,7 @@ Double用线性Java语法扫描后调用独立C numeric locale的POSIX strtod_l�
 
 资源manager所需的应用配置继续使用固定Spark的`SparkConf / ReadOnlySparkConf`，不在ResourceProfileManager里另造配置模型。实际核读Spark4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`SparkConf.scala:38–56、278–325、399–424、461–529、723–857`及`SparkConfSuite:57–129、174–192、243–281`；alternatives中的命名key逐项回查固定`internal/config/package.scala`、`History.scala`、`Kryo.scala`，索引只新增实际核对范围；reader与Entry的后续合同见[下节](#config-reader-entry)，未核整个配置家族。
 
-[ReadOnlySparkConf / SparkConf](../../include/cspark/configuration/spark_conf.hpp)与[实现](../../src/configuration/spark_conf.cpp)归独立标准库leaf `cspark_configuration`。原类拥有settings，ReadOnly只提供读取；C++用拥有的字符串和shared_mutex表达原ConcurrentHashMap，不依赖RDD、Catalyst、DuckDB或集群角色。当前真实消费者包括[spark_conf合同夹具](../../tests/configuration/spark_conf_test.cpp)及[默认profile工厂](#default-resource-profile)，尚未装入生产Context/资源manager或Session；已有进程部署配置不因此被替换。
+[ReadOnlySparkConf / SparkConf](../../include/lemo/configuration/spark_conf.hpp)与[实现](../../src/configuration/spark_conf.cpp)归独立标准库leaf `cspark_configuration`。原类拥有settings，ReadOnly只提供读取；C++用拥有的字符串和shared_mutex表达原ConcurrentHashMap，不依赖RDD、Catalyst、DuckDB或集群角色。当前真实消费者包括[spark_conf合同夹具](../../tests/configuration/spark_conf_test.cpp)及[默认profile工厂](#default-resource-profile)，尚未装入生产Context/资源manager或Session；已有进程部署配置不因此被替换。
 
 | 原机制 | 当前合同及边界 |
 |---|---|
@@ -444,7 +444,7 @@ Double用线性Java语法扫描后调用独立C numeric locale的POSIX strtod_l�
 
 **可暂缓细节及完成条件：** 两项旧值转换、数值/单位便利getter、setJars/Kryo/Avro/Java重载、弃用警告/Logging、validateSettings与序列化仍由本owner维护；未提供的API不能视为已支持。补齐须核固定源码转换、错误与真实调用方；尤其typed缺值/default与alias转换错误须分开验证。诊断日志缺口不改变已迁settings合同，但最终必要配置能力仍须闭合。
 
-该配置核心的具名聚焦报告见[SparkConf与模块边界](../../runs/test-runner/20261122T032816Z-586fdc19/report.json)；该历史结果不覆盖随后接入的reader/Entry、原生默认属性或资源manager。
+该配置核心的具名聚焦报告见SparkConf与模块边界；该历史结果不覆盖随后接入的reader/Entry、原生默认属性或资源manager。
 
 <a id="config-reader-entry"></a>
 ## ConfigProvider、ConfigReader 与 typed ConfigEntry 核心
@@ -453,10 +453,10 @@ Double用线性Java语法扫描后调用独立C numeric locale的POSIX strtod_l�
 
 | 原职责/机制 | C++实现与真实消费者 |
 |---|---|
-| ConfigProvider / Map / Env / System / Spark provider | [provider接口](../../include/cspark/configuration/config_provider.hpp)及[实现](../../src/configuration/config_provider.cpp)归同一`cspark_configuration`。MapProvider强持原map，保留顺序修改可见性；FunctionProvider为Scala SAM的native桥，不增加配置事实。EnvProvider读实际进程环境并返回拥有字符串；SystemProvider须实际宿主property lookup，缺失明确拒绝，不拿环境或空map代替。SparkConfigProvider只读spark.*，复用同一SparkConf旧键helper |
-| ConfigReader / bindings | [reader](../../include/cspark/configuration/config_reader.hpp)及[实现](../../src/configuration/config_reader.cpp)保留构造conf和按prefix的provider绑定。bind在并发读取前完成；get仍读构造conf，即使无prefix的替换binding被重绑。缺值get为None，不自动补注册默认值；provider异常不伪装缺值 |
+| ConfigProvider / Map / Env / System / Spark provider | [provider接口](../../include/lemo/configuration/config_provider.hpp)及[实现](../../src/configuration/config_provider.cpp)归同一`cspark_configuration`。MapProvider强持原map，保留顺序修改可见性；FunctionProvider为Scala SAM的native桥，不增加配置事实。EnvProvider读实际进程环境并返回拥有字符串；SystemProvider须实际宿主property lookup，缺失明确拒绝，不拿环境或空map代替。SparkConfigProvider只读spark.*，复用同一SparkConf旧键helper |
+| ConfigReader / bindings | [reader](../../include/lemo/configuration/config_reader.hpp)及[实现](../../src/configuration/config_reader.cpp)保留构造conf和按prefix的provider绑定。bind在并发读取前完成；get仍读构造conf，即使无prefix的替换binding被重绑。缺值get为None，不自动补注册默认值；provider异常不伪装缺值 |
 | 变量替换 | 原regex、无`${`快路、按递归路径检测循环、缺失/未知prefix保留原文；replacement字面追加，`$`和反斜杠不重解释。native null输入用std::nullopt表达。替换getOrDefault在同一绑定provider缺值后查唯一Entry registry；三个默认类取默认字符串，fallback沿原provider递归，optional不展开为undefined；未知prefix不查registry |
-| ConfigEntry元数据与五种Entry | [typed节点](../../include/cspark/configuration/config_entry.hpp)保留key/prepend/separator/alternatives、转换函数、doc/public/version；Default/DefaultFunction/DefaultString/Optional/Fallback分开。readString先读prepend，再主键与按序懒读alternatives；只有都存在才拼接。普通typed default直接返回、字符串default缺值时替换、函数default按需重新求值；转换失败不改走默认值 |
+| ConfigEntry元数据与五种Entry | [typed节点](../../include/lemo/configuration/config_entry.hpp)保留key/prepend/separator/alternatives、转换函数、doc/public/version；Default/DefaultFunction/DefaultString/Optional/Fallback分开。readString先读prepend，再主键与按序懒读alternatives；只有都存在才拼接。普通typed default直接返回、字符串default缺值时替换、函数default按需重新求值；转换失败不改走默认值 |
 | 单一强registry / C++构造适配 | [注册实现](../../src/configuration/config_entry.cpp)保留全局强持有、原对象查询、putIfAbsent式重复键拒绝，不提供源没有的remove。C++不能在构造器安全取得拥有的shared_ptr，固定五种具体节点只能经factory完整构造后、返回前登记；后续Builder须在登记后才onCreate，onCreate失败不撤回。源码这五类没有super后的可执行构造语句；任意自定义子类构造期查registry的时序等价性未证明，不列为已支持扩展路径 |
 | SparkConf / ReadOnly消费者 | SparkConf拥有唯一lazy reader，借用provider不逸出其生命周期，析构先于settings；并发首次读取以call_once发布，失败允许重试。ReadOnly泛型get经protected reader桥分派，SparkConf typed set/setIfMissing调用原converter；optional raw重载保留，null转换在写入前拒绝。读取当前settings与getEnv覆写，不复制配置或创建第二个reader权威 |
 
@@ -466,7 +466,7 @@ Double用线性Java语法扫描后调用独立C numeric locale的POSIX strtod_l�
 
 **可暂缓细节与完成条件：** 单项内建转换/配置键、便利getter、entry.toString/日志与序列化继续由本owner登记；补齐须有固定源函数、直接消费者及错误边界验证。两项旧值转换仍在上节明确拒绝；未接native system属性的引用也明确拒绝，不能与源未找到值的保留原文混淆。非阻塞细节不拦后继模块，但属于最终目标的必要能力最终仍须完成。
 
-本合同具名聚焦结果见[ConfigReader/Entry、SparkConf及模块边界](../../runs/test-runner/20261122T033937Z-f4e4c1fd/report.json)，不证明默认属性、内建转换全集或生产资源manager闭合。
+本合同具名聚焦结果见ConfigReader/Entry、SparkConf及模块边界，不证明默认属性、内建转换全集或生产资源manager闭合。
 
 <a id="config-builder"></a>
 ## ConfigBuilder 与 TypedConfigBuilder 装配
@@ -475,36 +475,34 @@ Double用线性Java语法扫描后调用独立C numeric locale的POSIX strtod_l�
 
 | 原职责/机制 | 当前实现与范围 |
 |---|---|
-| ConfigBuilder父对象 | [builder](../../include/cspark/configuration/config_builder.hpp)与[实现](../../src/configuration/config_builder.cpp)归既有`cspark_configuration`。保留key、prepend/separator、public/doc/version、onCreate、顺序alternatives；以factory/shared_ptr表示源拥有的父引用，禁止用栈对象构造后留下借用。TypedBuilder持原parent，后续父字段变更在create时读取，不提前冻结副本；未承诺并发修改builder |
+| ConfigBuilder父对象 | [builder](../../include/lemo/configuration/config_builder.hpp)与[实现](../../src/configuration/config_builder.cpp)归既有`cspark_configuration`。保留key、prepend/separator、public/doc/version、onCreate、顺序alternatives；以factory/shared_ptr表示源拥有的父引用，禁止用栈对象构造后留下借用。TypedBuilder持原parent，后续父字段变更在create时读取，不提前冻结副本；未承诺并发修改builder |
 | transform/checkValue/checkValues | transform产生新typed builder，仅包装converter，旧builder及stringConverter不变；checker对读取生效，typed set只存串。普通错误保留key/值与允许集合；native集合显示顺序不承诺Scala哈希迭代次序。structured错误类/参数重载目前整体明确拒绝，不降成普通错误，也不发布假checked entry |
 | createWithDefault / String / Function | 非String默认值先经过converter(stringConverter(default))，失败先于登记/重复键检测/onCreate；String特判DefaultString，创建时不提前转换。DefaultFunction直接传入Entry，缺值调用不擅自套converter/validator。defaultString保持读取时转换，保留源String替换合同 |
 | createOptional / fallback / onCreate | 均消费既有五种永久Entry和唯一registry；onCreate在真实登记后才调用，抛错不撤回原对象。调用前快照原callback，reentrant替换不会销毁当前函数状态；不另造callback或配置登记台账 |
 | 类型选择与prepend | Int/Long/Boolean、Double入口先检查prepend；String允许prepend。检查发生在选择非String typed builder时，不在后续create加第二次检查；已有typed builder随后被父对象加prepend，仍按源Entry读取/转换规则处理 |
-| ConfigHelpers与Sequence | [helpers](../../include/cspark/configuration/config_helpers.hpp)支持ASCII int32/int64的符号、全串十进制及范围检查，ASCII boolean忽略大小写的true/false，字符串原值；数字/布尔错误保留原始未trim输入，unsupported能力错误不伪装NumberFormat。toSequence按原逗号拆分、逐项trim/过滤空项、保留顺序和重复；串化逐项用原stringConverter，以逗号连接，无额外转义 |
+| ConfigHelpers与Sequence | [helpers](../../include/lemo/configuration/config_helpers.hpp)支持ASCII int32/int64的符号、全串十进制及范围检查，ASCII boolean忽略大小写的true/false，字符串原值；数字/布尔错误保留原始未trim输入，unsupported能力错误不伪装NumberFormat。toSequence按原逗号拆分、逐项trim/过滤空项、保留顺序和重复；串化逐项用原stringConverter，以逗号连接，无额外转义 |
 
 [config_builder夹具](../../tests/configuration/config_builder_test.cpp)复用固定suite的transform/校验/序列/prepend/fallback/onCreate主题，另以真实registry与SparkConf读取验证：原parent变更可见、typed对象离开局部scope仍可create、非String默认值登记前转换、String/defaultString懒转换、默认函数不额外验证、onCreate失败后登记仍在、callback自替换时持有边界，以及非ASCII/structured重载拒绝；Double 已按下述必要配套接入，原整体拒绝断言由数值合同测试替代。当前消费者包括框架夹具、[默认声明/工厂](#default-resource-profile)及[manager](#resource-profile-manager)；生产Context/Session安装尚未完成；没有以这些局部通过宣称完整配置家族或Session闭合。
 
 **必要后继与非阻塞缺口：** 默认资源所需应用声明已接下节；下一步按实际后继消费者迁入其余声明及必要数字/单位分支，不用裸常数绕开Builder；native system属性及生产Context/Session接线仍属主干。首批Int/Long/Boolean仅支持ASCII域；源Java解析与大小写规则还包含Unicode情况，当前非ASCII明确报unsupported，不声称源输入非法。Double入口已有下述配套；timeConf已补下述必要域，其余正则API、structured INVALID_CONF_VALUE错误类与参数映射、复杂/序列值显示、Scala Product/copy/序列化便利功能留本owner；补齐须对应固定源函数、真实调用方与格式/错误边界验证。不以补完所有这些分支作为推进后继结构的前提，但最终必要能力仍须完成。
 
-CBO 的两个 double typed 声明现经唯一 `double_conf()` 入口创建，补齐此前明确拒绝的数字转换与显示。固定 Spark `ConfigBuilder.scala:31–36,96–97,159–168,260–262` 使用 toNumber/toDouble，非 String 默认值须 stringify→converter；本项目复用既有 `JavaNumberParsing::double_value` 的完整 Java 词法检查、C-locale 转换及 whole-string 校验，不以裸 `stod` 接受尾垃圾。NaN/Infinity、hex/suffix、overflow/underflow 与 signed zero 沿原 parser；权重等范围校验仍由各 Entry 拥有。native double formatter 使用 classic locale 与 `max_digits10` 的可移植 C++17 roundtrip 表示，保精度、负零和特殊值；不要求 shortest，十进制尾数及指数文本不承诺与 JVM `Double.toString` 逐字节一致，也不依赖仅较新 Darwin deployment 提供的浮点 `to_chars`。generic double 显示同时供默认值及 checkValue 错误路径消费，不能用六位小数截断合法默认值。新增[builder 测试](../../tests/configuration/config_builder_test.cpp)及[CBO typed 消费者](catalyst-rules.md#cost-based-join-reorder)已在[CBO集中报告](../../runs/test-runner/20261124-cbo-query-configuration-r2/report.json)通过；受支持macOS deployment的float to_chars编译问题已改portable classic-locale/max_digits10，隔离复审关闭，不升级整个配置模块。
+CBO 的两个 double typed 声明现经唯一 `double_conf()` 入口创建，补齐此前明确拒绝的数字转换与显示。固定 Spark `ConfigBuilder.scala:31–36,96–97,159–168,260–262` 使用 toNumber/toDouble，非 String 默认值须 stringify→converter；本项目复用既有 `JavaNumberParsing::double_value` 的完整 Java 词法检查、C-locale 转换及 whole-string 校验，不以裸 `stod` 接受尾垃圾。NaN/Infinity、hex/suffix、overflow/underflow 与 signed zero 沿原 parser；权重等范围校验仍由各 Entry 拥有。native double formatter 使用 classic locale 与 `max_digits10` 的可移植 C++17 roundtrip 表示，保精度、负零和特殊值；不要求 shortest，十进制尾数及指数文本不承诺与 JVM `Double.toString` 逐字节一致，也不依赖仅较新 Darwin deployment 提供的浮点 `to_chars`。generic double 显示同时供默认值及 checkValue 错误路径消费，不能用六位小数截断合法默认值。新增[builder 测试](../../tests/configuration/config_builder_test.cpp)及[CBO typed 消费者](catalyst-rules.md#cost-based-join-reorder)已在CBO集中记录通过；受支持macOS deployment的float to_chars编译问题已改portable classic-locale/max_digits10，隔离复审关闭，不升级整个配置模块。
 
 Builder/Entry的默认函数、converter及onCreate均可持有其它对象；这里只验证所述native消费者，未证明任意用户闭包成环后的JVM GC等价回收。不得全局weak化源parent/entry或把局部弱句柄夹具写成所有图已回收；生产引入新的闭包持有须按实际生命周期核对。
 
-本批[Builder最终聚焦](../../runs/test-runner/20261122-config-builder-final/report.json)验证包括配置key的prepend诊断；未受该诊断调整影响的Reader/SparkConf/模块边界复用[组合报告](../../runs/test-runner/20261122-config-builder/report.json)。不覆盖生产默认配置、内建转换全集或资源调度接线。
+不覆盖生产默认配置、内建转换全集或资源调度接线。
 
 本批补齐固定 `ByteUnit.java:19–67`、`JavaUtils.java:229–240,293–374` 的字节路径及 `ConfigBuilder.scala:61–71,279–282`，由真实 `bytes_conf` → Entry → SparkConf 夹具消费。六单位直接缩放/向零整除，放大仅保护正溢出；负数放大和 `to_bytes` 正溢出按 Java long 环绕（C++ 无有符号溢出）；`to_bytes` 单独拒负，不能替换成 `convert_to(BYTE)`。解析保持源后缀表、ASCII 全串模式、先整数范围后后缀、仅 NumberFormat 错误加帮助前缀；转换溢出不被改类。ConfigHelpers 在 trim 前剥负号，typed 输出转换为 bytes 加 `b`，默认转换溢出先于登记；prepend 仍先拒绝。NumberFormatError 独立叶头维持原类型身份，无高层依赖倒置。
 
-固定测试依据为 `UtilsSuite.scala:100–192` 与 `ConfigEntrySuite.scala:90–99,363–365`；前者是实际字节测试，network `JavaUtilsSuite` 仅目录权限测试，不列为字节证据。负溢出、符号空白顺序、错误类别及登记前失败的补充断言来自已核源码，不声称全部为上游测试。本批[字节合同及文档/模块边界验证](../../runs/test-runner/20261122-config-bytes/report.json)；默认工厂/必要内建配置/manager的内部合同已迁入，生产Context/Stage接线未完成；后继进展见本页资源 owner。Unicode ROOT 小写（如 Kelvin sign）仍明确拒绝，列入本 owner 后补：影响非 ASCII 后缀，完成条件为对应源大小写语义及输入/错误验证；不可当作源非法输入。JavaUtils 其他方法未迁入，不妨碍沿必要依赖继续；其范围须按真实调用方另核。
+固定测试依据为 `UtilsSuite.scala:100–192` 与 `ConfigEntrySuite.scala:90–99,363–365`；前者是实际字节测试，network `JavaUtilsSuite` 仅目录权限测试，不列为字节证据。负溢出、符号空白顺序、错误类别及登记前失败的补充断言来自已核源码，不声称全部为上游测试。本批字节合同及文档/模块边界验证；默认工厂/必要内建配置/manager的内部合同已迁入，生产Context/Stage接线未完成；后继进展见本页资源 owner。Unicode ROOT 小写（如 Kelvin sign）仍明确拒绝，列入本 owner 后补：影响非 ASCII 后缀，完成条件为对应源大小写语义及输入/错误验证；不可当作源非法输入。JavaUtils 其他方法未迁入，不妨碍沿必要依赖继续；其范围须按真实调用方另核。
 
-本批请求容器的代码/模块边界证据见[聚焦报告](../../runs/test-runner/20261122-resource-requests/report.json)；依赖描述纠正后的最终文档检查见[文档报告](../../runs/test-runner/20261122-resource-requests-docs-final/report.json)。仅文档变更未重复运行代码测试。
+本批请求容器的代码/模块边界证据见聚焦记录；依赖描述纠正后的最终文档检查见文档记录。仅文档变更未重复运行代码测试。
 
-资源配置首轮[构建报告](../../runs/test-runner/20261122-resource-configuration/report.json)未执行测试：本批源码遗漏Darwin xlocale声明且使用当前目标不提供的浮点to_chars。已按目标SDK声明修复，诊断格式改用classic locale/round-trip精度；有效验证只认上方最终报告，不将首轮environment-failure分类写成外部bootstrap故障。
+资源配置首轮构建记录未执行测试：本批源码遗漏Darwin xlocale声明且使用当前目标不提供的浮点to_chars。已按目标SDK声明修复，诊断格式改用classic locale/round-trip精度；有效验证只认上方最终报告，不将首轮environment-failure分类写成外部bootstrap故障。
 
+**ListenerBus所需时间配置依赖：** 固定 `JavaUtils.java:220–291`、`ConfigBuilder.scala:57–59,274–276`、`config/package.scala:1071–1088` 与 `ConfigEntrySuite.scala:81–88`、`UtilsSuite.scala:53–98` 已核；[TimeUnit](../../include/lemo/configuration/time_unit.hpp)与[转换](../../src/configuration/time_unit.cpp)原生表达JDK公开的向零除法/双向饱和合同，不搬JVM线程或执行设施。JDK17u `jdk-17.0.13+11` TimeUnit仅为语言库参考，不声称Spark固定该补丁版。timeConf保留prepend先拒绝、完整有符号整数和us/ms/s/m/min/h/d表（不接受ns）、整数范围错误先于后缀、仅NumberFormat加帮助前缀；非ASCII大小写明确拒绝。typed串化必须转换成ms，因此纳秒typed默认1经原round-trip变0；字符串默认1s读取为10^9纳秒，不“修正”源行为。Package新增原internal慢日志enabled=true/threshold=1s；[ListenerBus](spark-scheduler.md#listener-bus)消费真实声明，未关闭默认功能绕过缺口。当前只补必要时间分支，不宣称Utils/配置全集移植；Unicode等非阻塞分支沿本owner补齐固定源及实际消费者验证。
 
-**ListenerBus所需时间配置依赖：** 固定 `JavaUtils.java:220–291`、`ConfigBuilder.scala:57–59,274–276`、`config/package.scala:1071–1088` 与 `ConfigEntrySuite.scala:81–88`、`UtilsSuite.scala:53–98` 已核；[TimeUnit](../../include/cspark/configuration/time_unit.hpp)与[转换](../../src/configuration/time_unit.cpp)原生表达JDK公开的向零除法/双向饱和合同，不搬JVM线程或执行设施。JDK17u `jdk-17.0.13+11` TimeUnit仅为语言库参考，不声称Spark固定该补丁版。timeConf保留prepend先拒绝、完整有符号整数和us/ms/s/m/min/h/d表（不接受ns）、整数范围错误先于后缀、仅NumberFormat加帮助前缀；非ASCII大小写明确拒绝。typed串化必须转换成ms，因此纳秒typed默认1经原round-trip变0；字符串默认1s读取为10^9纳秒，不“修正”源行为。Package新增原internal慢日志enabled=true/threshold=1s；[ListenerBus](spark-scheduler.md#listener-bus)消费真实声明，未关闭默认功能绕过缺口。当前只补必要时间分支，不宣称Utils/配置全集移植；Unicode等非阻塞分支沿本owner补齐固定源及实际消费者验证。聚焦证据见[timeConf/module/ListenerBus/EventLoop](../../runs/test-runner/20261122-listener-bus/report.json)。
-
-
-ListenerBus的类计时继续消费同一Package声明：固定`package.scala:1060–1069`的maxListenerClassesTimed保留internal/version2.3.0、默认128及>=−1校验（源错误文案仍为larger than -1）。真实[Source/类计时消费者](spark-scheduler.md#listener-metrics-registry)每次读取当前typed值，不能用裸常数或缓存旧配置绕开校验；其同对象默认/校验及module失败边界见[registry/module聚焦报告](../../runs/test-runner/20261122-listener-metrics-registry/report.json)。其它尚未迁入声明仍按原owner/实际依赖推进，不把本项写成Package全集完成。
+ListenerBus的类计时继续消费同一Package声明：固定`package.scala:1060–1069`的maxListenerClassesTimed保留internal/version2.3.0、默认128及>=−1校验（源错误文案仍为larger than -1）。真实[Source/类计时消费者](spark-scheduler.md#listener-metrics-registry)每次读取当前typed值，不能用裸常数或缓存旧配置绕开校验；其同对象默认/校验及module失败边界见registry/module聚焦记录。其它尚未迁入声明仍按原owner/实际依赖推进，不把本项写成Package全集完成。
 
 
 SparkContext原`stop_in_new_thread`已由同一Context的native daemon实现，logger/rethrow及实际bus consumer见[唯一退出owner](spark-scheduler.md#context-stop-thread)。这没有安装完整stop/exitCode/marker guard，也不证明本页未安装的localProperties宿主、Context生产构造和组件退出已经完成。
@@ -517,7 +515,7 @@ TaskContext为[SQLConf只读配置](catalyst-catalog.md#sqlconf-core-port-map)�
 
 LocalProperties的原Java Properties monitor按[SQLConf批量set合同](catalyst-catalog.md#sqlconf-core-port-map)提供with_lock桥，逐项访问与批量scope共用可重入锁，保证校验回调期间同线程属性读取及其它线程排他；不是新增属性副本或执行/取消权威。
 
-NativeSparkContext 本批[七项聚焦](../../runs/test-runner/20261123-native-session-context-r3/report.json)覆盖实际 RDD 构造、四线程128个ID、独立Context、惰性CallSite错误身份、父子/兄弟/孙线程及snapshot多次绑定、null和真实bad_alloc后可重试；同时复验原ThreadContext、Context helpers、SQLConf scope和模块边界。限定read生产采集/request bootstrap已由[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)承接；该历史七项本身不证明PG。
+NativeSparkContext 本批七项聚焦覆盖实际 RDD 构造、四线程128个ID、独立Context、惰性CallSite错误身份、父子/兄弟/孙线程及snapshot多次绑定、null和真实bad_alloc后可重试；同时复验原ThreadContext、Context helpers、SQLConf scope和模块边界。限定read生产采集/request bootstrap已由[应用入口](catalyst-catalog.md#应用级固定-native-read-规划入口)承接；该历史七项本身不证明PG。
 
 ### Native carrier 与窄 Shuffle 注册能力
 
@@ -525,7 +523,7 @@ NativeSparkContext 本批[七项聚焦](../../runs/test-runner/20261123-native-s
 
 ShuffleRegistration只暴露原register_shuffle；完整ShuffleManager继承该能力并保reader/writer/resolver等合同。SparkContext默认shuffle_registration仍取原env/manager，错误与顺序不变；只在原initialize注册位置消费窄角色，id→register→parent partitions→push→cleaner/driver仍同一个代码体，不增加注册表、输出选择、codec或另一状态机。C++模板实例需重编译，不承诺旧二进制ABI；wire不变。
 
-固定Spark4.0.1 Dependency.scala注册/merge与原suite为依据；第四个carrier和能力拆分是native batch适配，未搬JVM行机制。[本批五项](../../runs/test-runner/20261123-native-shuffle-foundation/report.json)通过，包含原pair/default/异常顺序、前置声明DataChunk的真实typed依赖、仅注册能力的宿主、弱寿命、注册失败未进入后续hook，以及原writer/context/RDD依赖与模块边界。该fixture不构造batch值、不持reader/writer或假成功codec。Native Context声明宿主见下节；后继Single/Gather与普通Hash RDD及EP实现见[Shuffle接缝](#native-single-shuffled-rdd)。该foundation报告不证明后继执行、真实Shuffle或恢复。
+固定Spark4.0.1 Dependency.scala注册/merge与原suite为依据；第四个carrier和能力拆分是native batch适配，未搬JVM行机制。本批五项通过，包含原pair/default/异常顺序、前置声明DataChunk的真实typed依赖、仅注册能力的宿主、弱寿命、注册失败未进入后续hook，以及原writer/context/RDD依赖与模块边界。该fixture不构造batch值、不持reader/writer或假成功codec。Native Context声明宿主见下节；后继Single/Gather与普通Hash RDD及EP实现见[Shuffle接缝](#native-single-shuffled-rdd)。该foundation报告不证明后继执行、真实Shuffle或恢复。
 
 ### Native Context 的 Shuffle 声明宿主
 
@@ -535,73 +533,73 @@ NativeShuffleHostOptions显式选择实际push配置、NoExternalDriverRegistrat
 
 注册发生在parent partitions之前；后继partitions/push/cleaner/driver失败仍消费ID、不复用、不新增unregister补偿。host本身不初始化外部driver、不提前登记运行布局；外部副作用归注入owner。源码依据固定Spark4.0.1 Context AtomicInteger/cleaner可选、BaseShuffleHandle、SortShuffleManager.registerShuffle、SPI及LocalDisk类和ShuffleDriverComponentsSuite；weak ownership/窄hook是C++适配，不移入JVM服务。
 
-[本批五项](../../runs/test-runner/20261123-native-shuffle-host/report.json)中host、原注册/writer及模块4项通过；旧Context只因拒绝诊断文字更新未匹配，修订断言后[原Context补验](../../runs/test-runner/20261123-native-shuffle-host-context-r2/report.json)通过。覆盖nativecarrier、跨Context/id/重复publishedhandle拒绝、弱寿命、push提前拒绝、实际driver/cleaner次序与失败ID消费。生产显式Spark规划入口现已安装该声明host，具体范围见下节；该注册报告本身不证明后继IO能力或完整Shuffle迁移。
+覆盖nativecarrier、跨Context/id/重复publishedhandle拒绝、弱寿命、push提前拒绝、实际driver/cleaner次序与失败ID消费。生产显式Spark规划入口现已安装该声明host，具体范围见下节；该注册报告本身不证明后继IO能力或完整Shuffle迁移。
 
 
 <a id="native-single-shuffled-rdd"></a>
 ### SinglePartition 与普通 Hash 的 native shuffled RDD 接缝
 
-[NativeShuffledRDD](../../include/cspark/spark_task/native_rdd.hpp)与[实现](../../src/spark_task/native_rdd.cpp)沿原SparkPlan backend消费已选的 `ShuffleExchangeExec(SinglePartition)` 或已资格的 `HashPartitioning`，只接同Context、同服务、同物理child的真实native父RDD。宽依赖是实际 `ShuffleDependency<int32_t, DataChunk, void, DataChunk>`，typed/erased父身份一致，取得并校验同一已发布NativeShuffleHandle；Single使用原ConstantPartitioner，Hash使用原PartitionIdPassthrough(n)。serializer、writer processor明确传入空角色，不取默认JVM IO能力；无key ordering、aggregator或map-side combine，不把空角色解释为可执行codec。
+[NativeShuffledRDD](../../include/lemo/spark_task/native_rdd.hpp)与[实现](../../src/spark_task/native_rdd.cpp)沿原SparkPlan backend消费已选的 `ShuffleExchangeExec(SinglePartition)` 或已资格的 `HashPartitioning`，只接同Context、同服务、同物理child的真实native父RDD。宽依赖是实际 `ShuffleDependency<int32_t, DataChunk, void, DataChunk>`，typed/erased父身份一致，取得并校验同一已发布NativeShuffleHandle；Single使用原ConstantPartitioner，Hash使用原PartitionIdPassthrough(n)。serializer、writer processor明确传入空角色，不取默认JVM IO能力；无key ordering、aggregator或map-side combine，不把空角色解释为可执行codec。
 
 Single保存一个原 `CoalescedPartitionSpec(0,1)`、index 0的真实分区，以及 `CoalescedPartitioner(parent,{0})`；普通Hash按全部原reducer构造 `CoalescedPartitionSpec(i,i+1)`，index与原bucket一致，`CoalescedPartitioner`保存完整 `0..n-1` starts。尚不接受任意coalesced、partial或mapper spec。固定Spark4.0.1 `ShuffledRowRDD.scala:33–42,82–106,147–165`的spec/partitioner/依赖与分区构造、`ShuffleExchangeExec.scala:368,399`的SinglePartition→ConstantPartitioner及原identity路径已核读。采用其依赖和partition描述；DataChunk carrier、声明host及交原Worker EP是本项目适配，不迁入JVM逐行配key、Spark reader/writer或新的IO服务。输入Schema在构造时封存为实际父Task的storage输出，后继native编译及EP引用同一封存合同；完整交接归[SQLExecutionRDD→EP owner](spark-plan.md#真实-sqlexecutionrdd--ep)。
 
-**Hash键与family合同：** [NativeHashShuffleBinding](../../include/cspark/spark_task/native_rdd.hpp)在注册前资格化并保存不可变输入、storage Schema、分区数、键ordinal/ExprId及原生规划层的 `NativeHashContract`。只接受确定性的实际AttributeReference；按原AttributeSeq的first-ExprId定位并封存完整实际input occurrence；键引用允许已消除SubqueryAlias的qualifier及保守nullable差异，其余事实仍核对，不按名字合并，不丢键顺序或重复。构造与EP消费分别复验输入身份、类型、NULL资格、Schema和分区数。键仅允许当前已资格的native binary scalar；非binary collation、未资格annotations、opaque/native编码类型及复杂键表达式明确拒绝，不由C++重新求值或计算hash。
+**Hash键与family合同：** [NativeHashShuffleBinding](../../include/lemo/spark_task/native_rdd.hpp)在注册前资格化并保存不可变输入、storage Schema、分区数、键ordinal/ExprId及原生规划层的 `NativeHashContract`。只接受确定性的实际AttributeReference；按原AttributeSeq的first-ExprId定位并封存完整实际input occurrence；键引用允许已消除SubqueryAlias的qualifier及保守nullable差异，其余事实仍核对，不按名字合并，不丢键顺序或重复。构造与EP消费分别复验输入身份、类型、NULL资格、Schema和分区数。键仅允许当前已资格的native binary scalar；非binary collation、未资格annotations、opaque/native编码类型及复杂键表达式明确拒绝，不由C++重新求值或计算hash。
 
-HashContract绑定实际DuckDB引擎版本、`duckdb_hash`、`unsigned_hash_modulo`、有序键类型和逐键comparison事实。[NativeHashContract](../../include/cspark/native_planning/hash_contract.hpp)由原生规划层构造和比较，复用原native physical builder的同一[comparison实现](../../src/native_planning/physical_builder_common.cpp)；Task适配只绑定键，CLI才导出只读physical描述，未复制类型/比较policy或建立family registry。Hash键绑定由EP映射为实际sealed storage field IDs，保序且保留重复；map输出及reader全map/bucket域继续交原Worker Shuffle批路由和原Stage输出权威。固定Spark `partitioning.scala:271–321,693–731`、`ShuffleExchangeExec.scala:343–346`与`EnsureRequirements.scala`兼容/重分区规则是键语义、原PartitionIdPassthrough和两侧兼容的依据；数值hash采用上述native family，不要求逐值等于Spark Murmur3。
+HashContract绑定实际DuckDB引擎版本、`duckdb_hash`、`unsigned_hash_modulo`、有序键类型和逐键comparison事实。[NativeHashContract](../../include/lemo/native_planning/hash_contract.hpp)由原生规划层构造和比较，复用原native physical builder的同一[comparison实现](../../src/native_planning/physical_builder_common.cpp)；Task适配只绑定键，CLI才导出只读physical描述，未复制类型/比较policy或建立family registry。Hash键绑定由EP映射为实际sealed storage field IDs，保序且保留重复；map输出及reader全map/bucket域继续交原Worker Shuffle批路由和原Stage输出权威。固定Spark `partitioning.scala:271–321,693–731`、`ShuffleExchangeExec.scala:343–346`与`EnsureRequirements.scala`兼容/重分区规则是键语义、原PartitionIdPassthrough和两侧兼容的依据；数值hash采用上述native family，不要求逐值等于Spark Murmur3。
 
 原Spark的HashShuffleSpec/EnsureRequirements隐含统一hash实现。现封闭native profile仅接已资格的native Hash与不发布外来Hash属性的固定源，故统一family可由实际输入边界及RDD→EP proof证明；这不授权任意来源的Hash属性兼容。以后接混合family、source partition属性或partition reuse时，必须把family/键比较身份带入EnsureRequirements之前的兼容证明，不能只在writer附标记或根据相同键数/桶数认定可复用。
 
 `get_preferred_locations`缺真实MapOutputTracker时明确拒绝；Shuffle边界的本地 `RDD.compute`同样明确要求实际local Shuffle IO，当前不安装。声明对象不维护Attempt、选中输出、位置或runtime布局；实际发布、读取、重试与清理仍沿原Stage/Task/Shuffle权威。[生产显式Spark规划入口](../../src/cli/cluster.cpp)已安装声明host：push=false、`NoExternalDriverRegistration{}`、可选cleaner为空；实际IO仍交原Worker，未安装本地RDD Shuffle IO或外部driver。现PG实证仍为窄读；普通Hash实现不代表生产宽域闭合；PG宽域、RoundRobin、复杂键表达式、其它partition spec、混family/source partition reuse、宽域恢复、AQE、source-free零分区及完整Session仍缺。
 
-Single/Gather历史增量的[日常构建](../../runs/dev-prepare/20261123-native-gather-lineage-r3/report.json)完成；[11项集中检查](../../runs/test-runner/20261123-native-gather-lineage-r2/report.json)对应10项通过，剩余旧Scan缺backend错误文字断言修正后[单项补验](../../runs/test-runner/20261123-native-gather-scan-r3/report.json)通过。新单测证明typed宽依赖/handle/spec/封存Schema和未安装IO的明确拒绝；真实双Worker测试证明3map→1reducer、NULL/重复输出、独立DuckDB结果及EP重放。它不证明Hash、AQE或生产宽域已闭合；58fba90f固定快照独立静态审查未发现可操作问题；未重跑测试，多Gather链仅静态核查。
+Single/Gather历史增量的日常构建完成；11项集中检查对应10项通过，剩余旧Scan缺backend错误文字断言修正后单项补验通过。新单测证明typed宽依赖/handle/spec/封存Schema和未安装IO的明确拒绝；真实双Worker测试证明3map→1reducer、NULL/重复输出、独立DuckDB结果及EP重放。它不证明Hash、AQE或生产宽域已闭合；58fba90f固定快照独立静态审查未发现可操作问题；未重跑测试，多Gather链仅静态核查。
 
-普通Hash增量的[11项集中检查](../../runs/test-runner/20261123-native-hash-lineage/report.json)对应9项通过；两项分别暴露Task层直依赖EP类型及夹具错误固定优化前Alias身份。Hash合同封装回原生规划层，保原模块边界；夹具按真实优化后键、selected物理Hash及actual parent输出独立推导ordinal/字段ID，保键名序/重复/nullable/完整rowbag。受影响[四项补验](../../runs/test-runner/20261123-native-hash-lineage-r2/report.json)通过，含真实双Worker 3map→16reducer、必有空桶、复合重复nullable键、bare Exchange及重放；其余本批证据复用。a5ca095d固定快照独立审查未发现可操作问题，该Hash审查已闭合；不登记生产PG Hash或整个Shuffle模块闭合。
+普通Hash增量的11项集中检查对应9项通过；两项分别暴露Task层直依赖EP类型及夹具错误固定优化前Alias身份。Hash合同封装回原生规划层，保原模块边界；夹具按真实优化后键、selected物理Hash及actual parent输出独立推导ordinal/字段ID，保键名序/重复/nullable/完整rowbag。a5ca095d固定快照独立审查未发现可操作问题，该Hash审查已闭合；不登记生产PG Hash或整个Shuffle模块闭合。
 
 
 <a id="native-inner-shuffled-join-rdd"></a>
 ### 双输入 ShuffledHashJoin 的 native RDD 与编译边界
 
-[NativeJoinRDD](../../include/cspark/spark_task/native_rdd.hpp)承接实际已准备的普通 Inner/LeftOuter `ShuffledHashJoinExec`，不接 BHJ、SMJ、skew 或其它 Join 类型；LeftOuter 的本批接通与验证状态见 [LeftOuter 交接](spark-plan.md#native-left-outer-shuffled-join)。左右父对象必须是真实 `NativeShuffledRDD`，同 Context、同查询服务、同 reducer 数；两端不可变 HashBinding 必须属于同一 native family，完整有序 Hash 键与实际 Join 两侧 AttributeReference 逐项对应，保留重复键。物理 child、完整 attribute occurrence、原 handle/typed dependency、普通 `[i,i+1)` spec 和必要物理要求在[实现](../../src/spark_task/native_rdd.cpp)复验，不按相同 schema 或桶数认定可组合。
+[NativeJoinRDD](../../include/lemo/spark_task/native_rdd.hpp)承接实际已准备的普通 Inner/LeftOuter `ShuffledHashJoinExec`，不接 BHJ、SMJ、skew 或其它 Join 类型；LeftOuter 的本批接通与验证状态见 [LeftOuter 交接](spark-plan.md#native-left-outer-shuffled-join)。左右父对象必须是真实 `NativeShuffledRDD`，同 Context、同查询服务、同 reducer 数；两端不可变 HashBinding 必须属于同一 native family，完整有序 Hash 键与实际 Join 两侧 AttributeReference 逐项对应，保留重复键。物理 child、完整 attribute occurrence、原 handle/typed dependency、普通 `[i,i+1)` spec 和必要物理要求在[实现](../../src/spark_task/native_rdd.cpp)复验，不按相同 schema 或桶数认定可组合。
 
 RDD 保存左右实际父对象和两个真正的 `OneToOneDependency<DataChunk>`。`NativeJoinRDDPartition(index,left,right)`保存同 index 的两个原父分区；`get_partitions`拒绝不等长域，并交原 RDD 分区缓存管理。它适配固定 Spark 4.0.1 `ShuffledHashJoinExec.scala:103–137` 和 `ZippedPartitionsRDD.scala:45–89` 的 zip 控制语义；[SHJ do_execute](../../src/execution/joins/shuffled_hash_join_exec.cpp)保留 streamed 先于 build 的初始化/失败顺序，逻辑左右端口不随 build side 改名。原 `ZippedPartitionsSuite.scala:28–39`、`JoinSuite.scala:209–213,1177–1210`、`EnsureRequirementsSuite.scala:308–329,362–383`及原生 Join 测试已核读。JVM HashedRelation、逐行 join 函数、zip iterator 求值和 TaskMetrics 不迁入 C++；局部 Join、内存与 spill 由现 DuckDB 完整 Task 树承担，未运行 JVM suites。
 
 **多输入身份与生命周期：** `task_inputs()`返回实际 detached 物理叶边界及其真实 RDD owner，Source/Shuffle 各一叶，Join 两叶，Project/Filter 沿真实父链重定位到本 detached 树的边界指针。临时返回 vector 强持 owner，自身不缓存含 self 的 vector；RDD 只持 detached 计划及实际父 RDD，避免原 SparkPlan 执行 LazyTry 与自身 RDD 形成环。多叶的 `input_boundary`、`boundary_rdd`、`scan_boundary`、`source_rdd`单值访问明确拒绝，不能任选一侧冒充 Source。Join 缺 MapOutputTracker 的位置查询、本地 compute 缺实际 Shuffle IO 均明确拒绝，未通过逐父 iterator 或空成功实现计算。
 
-**CBO 与显式 SHJ 策略的组合见证：** [原网络测试](../../tests/cli/native_gather_rdd_execution_test.cpp)新增真实三 fixed Scan 的已知 footer 行数→[默认 CBO 配置/DP 批次](catalyst-rules.md#cost-based-join-reorder)→Planner/RDD/EP/双 Worker 对照，保留原两表场景。测试只在原 `ExperimentalMethods.extra_optimizations` 的 User Provided Optimizers 批次为已完成 DP 的 Join 附加现有 SHUFFLE_HASH hint；对应固定 Spark `SparkOptimizer.scala:98` 的公开扩展位置，不前置 hint 令 DP 跳过，也不替换默认规则或手造优化后物理计划。不同键链 `A.key=B.key`、`B.value=C.key` 使上层 Hash 为真实分布要求；若上层直接满足下层 Join 的已有分布，当前 backend 仍要求两端实际 Shuffle RDD，不为本见证额外插 Exchange 或放宽父类型。默认 CBO 仍 off；仅设 preferSortMergeJoin=false 不能把 fixed Scan 的未知 size 证明成可建本地 Hash 表，固定 `joins.scala:314–336,530–543` 另要求 local-size 与 muchSmaller，测试不以 stored bytes 伪造该资格。新增 off/on/unknown 三制品及 on 制品重放独立计为四执行，代码按真实三来源 3+2+1 map 与两个 4-reducer Join 检查每执行 14 selected Tasks、完整读取域及 schema/NULL/重复袋；上述四执行/56 selected已由[CBO网络组合报告](../../runs/test-runner/20261124-cbo-shuffled-join-handoff/report.json)通过，原两表场景保持；隔离独立静态审查无可操作问题。不声明默认 Join 策略、任意三表 Join、星型/列统计或恢复已闭合。
+**CBO 与显式 SHJ 策略的组合见证：** [原网络测试](../../tests/cli/native_gather_rdd_execution_test.cpp)新增真实三 fixed Scan 的已知 footer 行数→[默认 CBO 配置/DP 批次](catalyst-rules.md#cost-based-join-reorder)→Planner/RDD/EP/双 Worker 对照，保留原两表场景。测试只在原 `ExperimentalMethods.extra_optimizations` 的 User Provided Optimizers 批次为已完成 DP 的 Join 附加现有 SHUFFLE_HASH hint；对应固定 Spark `SparkOptimizer.scala:98` 的公开扩展位置，不前置 hint 令 DP 跳过，也不替换默认规则或手造优化后物理计划。不同键链 `A.key=B.key`、`B.value=C.key` 使上层 Hash 为真实分布要求；若上层直接满足下层 Join 的已有分布，当前 backend 仍要求两端实际 Shuffle RDD，不为本见证额外插 Exchange 或放宽父类型。默认 CBO 仍 off；仅设 preferSortMergeJoin=false 不能把 fixed Scan 的未知 size 证明成可建本地 Hash 表，固定 `joins.scala:314–336,530–543` 另要求 local-size 与 muchSmaller，测试不以 stored bytes 伪造该资格。新增 off/on/unknown 三制品及 on 制品重放独立计为四执行，代码按真实三来源 3+2+1 map 与两个 4-reducer Join 检查每执行 14 selected Tasks、完整读取域及 schema/NULL/重复袋；上述四执行/56 selected已由CBO网络组合记录通过，原两表场景保持；隔离独立静态审查无可操作问题。不声明默认 Join 策略、任意三表 Join、星型/列统计或恢复已闭合。
 
 **已选区域的纯编译：** `NativeRDDRegionSelection`只接受实际共享 RDD 根，以其 `region()`为物理根；每个 cutoff 携带实际子树指针和真实 owner。编译器沿已知 Source/Narrow/Join RDD 与 detached 物理子树对应，核对完整输出与查询 Context/服务，在 Shuffle 处停止，拒绝跨 wide 切入源、外来同 schema owner、无关物理克隆或未使用边界。Source 的固定 schema/列映射、Shuffle 的 sealed producer schema 不可替换；实际 Join cutoff 可使用调用方选定的完整 storage 输出 Schema，但必须保宽度、类型、可空性资格和合法唯一 storage 名字。它只提供计算描述，不解析最新快照、不重新 split、不打开文件或创建 Task。
 
 每次编译持独占真实 compile session；所有 metadata proxy 与原 `compile_native_task_region`共享同一 Binder 索引域，端口按实际输入 occurrence 显式分配并返回 `NativeRDDTaskPortBinding`。单输入保留旧 `source_port`兼容值，多输入为零；调用方消费完整 port map。普通 Join 复用原 `serialize_native_fragment`，复合 Join 复用原 `serialize_native_composite_join_fragment`，经同一 finalize 得到 checked Task；未增加协议、行 codec 或第二套输出权威。上层 Local 只绑定实际 Join 输出 cutoff，不能再次把整个 Join 编入 Local。真实 JoinSpec 与后继单输入 LocalRegionSpec 交[原 region assembler](../../src/master/planning/physical_regions.cpp)合成既有 native region IR，再沿原 Worker restore 执行；两端 Shuffle reader 是 Join Task 的外部输入，不另造两个 reader consumer Stage。EP 选择、端口/结果 metadata 的完整合同归 [SQLExecutionRDD→EP owner](spark-plan.md#真实-sqlexecutionrdd--ep)。
 
-[native_join_rdd_test](../../tests/duckdb/native_join_rdd_test.cpp)定义双依赖/zip 分区、原 SHJ 委托、双端口 checked 编译、实际 Join cutoff、外来 owner/Schema 拒绝、本地 IO 缺失和 weak 释放断言；[网络测试的 Join 模式](../../tests/cli/native_gather_rdd_execution_test.cpp)定义原 NativeReadSession/QE、两 Hash map 域、双 Worker 与独立 DuckDB 行袋/重放对照。[13项集中检查](../../runs/test-runner/20261123-native-shuffled-join-lineage/report.json)对应11项通过；Optimizer资格夹具在[两项补验](../../runs/test-runner/20261123-native-shuffled-join-lineage-r2/report.json)通过，网络绑定修订后[受影响四项](../../runs/test-runner/20261123-native-shuffled-join-lineage-r4/report.json)全部通过，含上述单测与真实3Stage/9Task网络Join及重放。[生产PG read补验](../../runs/test-runner/20261123-native-shuffled-join-pg-read/report.json)通过，保原四读查询/三Task、5s预算和0A000拒绝后继续读；不证明PG无hint Join。09daa24f固定快照独立审查未发现可操作问题，该Join审查已闭合。BHJ 的 executeBroadcast/广播对象角色、SMJ 的双父视图/实际do_execute/orderability、无 hint 的 PG Join 入口、外部 family/partition reuse、AQE、宽域恢复及未测空输入组合仍未由本接缝闭合；不把已迁单机 Join lowering 扩称这些分布式能力。
+[native_join_rdd_test](../../tests/duckdb/native_join_rdd_test.cpp)定义双依赖/zip 分区、原 SHJ 委托、双端口 checked 编译、实际 Join cutoff、外来 owner/Schema 拒绝、本地 IO 缺失和 weak 释放断言；[网络测试的 Join 模式](../../tests/cli/native_gather_rdd_execution_test.cpp)定义原 NativeReadSession/QE、两 Hash map 域、双 Worker 与独立 DuckDB 行袋/重放对照。13项集中检查对应11项通过；Optimizer资格夹具在两项补验通过，网络绑定修订后受影响四项全部通过，含上述单测与真实3Stage/9Task网络Join及重放。生产PG read补验通过，保原四读查询/三Task、5s预算和0A000拒绝后继续读；不证明PG无hint Join。09daa24f固定快照独立审查未发现可操作问题，该Join审查已闭合。BHJ 的 executeBroadcast/广播对象角色、SMJ 的双父视图/实际do_execute/orderability、无 hint 的 PG Join 入口、外部 family/partition reuse、AQE、宽域恢复及未测空输入组合仍未由本接缝闭合；不把已迁单机 Join lowering 扩称这些分布式能力。
 
-Join接续实测发现键引用qualifier可保留已消除的SubqueryAlias，而实际输入已无该qualifier。固定 `BoundAttribute.scala:68–90`和本项目BindReferences按ExprId绑定；HashBinding的matches_key因此规范去除引用/输入qualifier，并以实际input nullability核保守nullable引用；实际输入可NULL而引用声称非NULL仍拒绝。actual input封存与Schema/类型/metadata检查仍严格。诊断另确认FilterExec按原basicPhysicalOperators.scala:220–244把IsNotNull输入强化为非NULL，引用可仍保守nullable；原BindReferences使用实际input nullability。对应合法qualifier/保守NULL反例与真实Join链已在上述四项通过；先前[诊断报告](../../runs/test-runner/20261123-native-shuffled-join-binding-diagnostic/report.json)保留实际差异，未把测试预期放宽为仅schema相同。
+Join接续实测发现键引用qualifier可保留已消除的SubqueryAlias，而实际输入已无该qualifier。固定 `BoundAttribute.scala:68–90`和本项目BindReferences按ExprId绑定；HashBinding的matches_key因此规范去除引用/输入qualifier，并以实际input nullability核保守nullable引用；实际输入可NULL而引用声称非NULL仍拒绝。actual input封存与Schema/类型/metadata检查仍严格。诊断另确认FilterExec按原basicPhysicalOperators.scala:220–244把IsNotNull输入强化为非NULL，引用可仍保守nullable；原BindReferences使用实际input nullability。对应合法qualifier/保守NULL反例与真实Join链已在上述四项通过；先前诊断记录保留实际差异，未把测试预期放宽为仅schema相同。
 
 
 <a id="native-sort-rdd"></a>
 ### Sort 的 native narrow RDD 与不可变排序证书
 
-[SortExec.do_execute](../../src/execution/sort_exec.cpp)通过 typed backend.sort 返回实际 `NativeNarrowRDD`；复用原 `OneToOneDependency<DataChunk>`、父分区对象和多叶 `task_inputs`，不建立 Sort 专用运行时或新的物化边界。固定 Spark 4.0.1 `SortExec.scala:107–126` 调用 `mapPartitionsInternal`，未传 `preservesPartitioning`；`RDD.scala:896–902` 的默认值为 false。因此该 native narrow RDD 不继承父 RDD.partitioner；物理 `SortExec.output_partitioning()`仍按[原节点](../../include/cspark/execution/sort_exec.hpp)保留 child 属性，这两个合同分开。局部排序、内存与 spill 继续归 DuckDB，不迁入 Spark UnsafeExternalRowSorter、JVM逐行 iterator 或 TaskMetrics。
+[SortExec.do_execute](../../src/execution/sort_exec.cpp)通过 typed backend.sort 返回实际 `NativeNarrowRDD`；复用原 `OneToOneDependency<DataChunk>`、父分区对象和多叶 `task_inputs`，不建立 Sort 专用运行时或新的物化边界。固定 Spark 4.0.1 `SortExec.scala:107–126` 调用 `mapPartitionsInternal`，未传 `preservesPartitioning`；`RDD.scala:896–902` 的默认值为 false。因此该 native narrow RDD 不继承父 RDD.partitioner；物理 `SortExec.output_partitioning()`仍按[原节点](../../include/lemo/execution/sort_exec.hpp)保留 child 属性，这两个合同分开。局部排序、内存与 spill 继续归 DuckDB，不迁入 Spark UnsafeExternalRowSorter、JVM逐行 iterator 或 TaskMetrics。
 
-**排序事实与原计划身份：** [NativeSortBinding](../../include/cspark/spark_task/native_rdd.hpp)只挂在实际 Sort narrow RDD。backend.sort 先核真实同查询 parent/child，再从实际 planning services 打开独占 metadata compile session，以原 `CatalystExpressionCompiler.bind_order`及 `compile_order`取零行排序事实，封存 bound orders、方向/NULL位置、原键描述、完整实际 child attributes、canonical child storage Schema、global 与 spill-hook字段；不修改原 prepared SortExec 或原表达式。直接 AttributeReference 的 ordinal 按既有 ExprId/键引用身份规则取得；合法复杂表达式的 ordinal 为 None，由 EP 当前直接属性域明确拒绝，未用猜测的字段替代。metadata 绑定与后继 whole-Task 编译分别打开 session、分别计数；证书不持 Connection、Binder、文件 reader 或另一份执行状态，也不另建 SQLConf Scope。metadata 调用沿查询已有 scope，EP 编译沿原 SQLExecutionRDD captured conf scope。
+**排序事实与原计划身份：** [NativeSortBinding](../../include/lemo/spark_task/native_rdd.hpp)只挂在实际 Sort narrow RDD。backend.sort 先核真实同查询 parent/child，再从实际 planning services 打开独占 metadata compile session，以原 `CatalystExpressionCompiler.bind_order`及 `compile_order`取零行排序事实，封存 bound orders、方向/NULL位置、原键描述、完整实际 child attributes、canonical child storage Schema、global 与 spill-hook字段；不修改原 prepared SortExec 或原表达式。直接 AttributeReference 的 ordinal 按既有 ExprId/键引用身份规则取得；合法复杂表达式的 ordinal 为 None，由 EP 当前直接属性域明确拒绝，未用猜测的字段替代。metadata 绑定与后继 whole-Task 编译分别打开 session、分别计数；证书不持 Connection、Binder、文件 reader 或另一份执行状态，也不另建 SQLConf Scope。metadata 调用沿查询已有 scope，EP 编译沿原 SQLExecutionRDD captured conf scope。
 
 [编译入口](../../src/spark_task/native_rdd.cpp)在实际 Task compile session 中对区域内各 Sort 的 certificate 做完整 child/Schema/原描述身份校验，再重新 bind/compile_order 比较冻结事实；实际计算仍调用原 [compile_native_sort](../../src/spark_task/unary.cpp)，保留当前 context 的 ordering 校验及 forced-spill-hook 拒绝。`NativeOrderingBinding`仅有 input/prepared type，不能单凭两者相等认定 binary 槽位排序。[prepare_native_order_key](../../src/duckdb/order.cpp)先实际 PushCollation 再返回 key，同型 VARCHAR 也可能被 lower 等函数包装。当前直接属性域在 metadata 绑定及 revalidate 的共用路径都检查实际 compiled expression 必须为同 ordinal/type 的直接 BoundReference；隐藏 collation/function 改写明确拒绝。它证明当前直接 slot 资格，不声称完整 collation/comparison family 已迁移。
 
 **选中区域与分布边界：** 在既有强 owner/实际物理子树指针/Schema 对应之外，computed cutoff 按实际Join/Sort/Aggregate/Limit角色接受对应真实immediate parent或已支持的上层Project/Filter输出；computed self cutoff、任意其它 Narrow ancestor 均拒绝。Source/Shuffle 自身仍是合法输入边界，其固定/封存 Schema 不可替换。Sort 与相邻 Local、Join computation 通过既有 Narrow 依赖交原 native region assembler 融合，whole-Task 默认编译仍包含实际父计算，显式 cutoff 编译不重复父计算；不因 Sort 新增 Stage 或中间文件。global Sort 当前要求实际 child 的物理 SinglePartition 且真实 parent RDD 恰为一分区，并满足原 required distribution；未接 Range Shuffle，不能由任务数恰为一或缺少分布证明替代。
 
-固定源 `SortSuite.scala:37–55,60–88` 的基础顺序、NULL及spill相关场景和现 [spark_unary_test](../../tests/duckdb/spark_unary_test.cpp)的 local/global distribution、NULL方向、连续 native 树与 forced-spill边界已核读；没有运行 JVM suite。[native_sort_rdd_test](../../tests/duckdb/native_sort_rdd_test.cpp)定义实际 narrow 依赖/原分片、不继承 RDD.partitioner、未bound原键与独立 certificate、两次不同用途 compile session、原 codec/restore 后逐分片 DESC/NULLS FIRST、Single global、Sort/Join cutoff及非法 ancestor/self 拒绝，并以真实 default_collation=nocase 见证同型改写及创建/复验拒绝。[Sort RDD与网络/物理合同四项终态](../../runs/test-runner/20261123-native-sort-lineage-r6/report.json)全部通过；早期未受影响项与角色补验证据见[SparkPlan owner](spark-plan.md#真实-sort-窄依赖与已选-orderspec)。SMJ 仍缺双父视图、实际 do_execute 与生产 orderability 接入；本节只记录 Sort 接缝实现，不证明 SMJ、Range、完整排序语义家族或无 hint PG Join 已接通。
+固定源 `SortSuite.scala:37–55,60–88` 的基础顺序、NULL及spill相关场景和现 [spark_unary_test](../../tests/duckdb/spark_unary_test.cpp)的 local/global distribution、NULL方向、连续 native 树与 forced-spill边界已核读；没有运行 JVM suite。[native_sort_rdd_test](../../tests/duckdb/native_sort_rdd_test.cpp)定义实际 narrow 依赖/原分片、不继承 RDD.partitioner、未bound原键与独立 certificate、两次不同用途 compile session、原 codec/restore 后逐分片 DESC/NULLS FIRST、Single global、Sort/Join cutoff及非法 ancestor/self 拒绝，并以真实 default_collation=nocase 见证同型改写及创建/复验拒绝。Sort RDD与网络/物理合同四项终态全部通过；早期未受影响项与角色补验证据见[SparkPlan owner](spark-plan.md#真实-sort-窄依赖与已选-orderspec)。SMJ 仍缺双父视图、实际 do_execute 与生产 orderability 接入；本节只记录 Sort 接缝实现，不证明 SMJ、Range、完整排序语义家族或无 hint PG Join 已接通。
 
 
 <a id="native-aggregate-rdd"></a>
 ## 真实聚合 RDD 与 phase 证明
 
-[NativeAggregateRDD / NativeAggregatePhaseBinding](../../include/cspark/spark_task/native_rdd.hpp)由原HashAggregateExec/SortAggregateExec.do_execute交各自typed backend构造，保实际parent、OneToOne依赖和同一分片对象；分区对应不表示保行数。不可变phase证明来自实际AggUtils字段、实际父PP/完整schema、grouping ExprId/ordinal、有序buffer输入输出槽和[owner签发的state binding](catalyst-expressions.md#native-aggregate-state-binding)，metadata资格与Task编译重证分开。Hash 路径保非stream、非DISTINCT、非空且uniform、顺序无关的Partial/Final；SortAggregate typed backend 已按[生产交接合同](spark-plan.md#sort-aggregate-native-handoff-proposal)接入单标量 grouping 的 Partial/Final/Complete，尚未构建或运行验证。PartialMerge、混合 mode、grouping-only及零分区域仍拒绝。分布式Final要求实际Partial producer经实际Hash或Single ShuffledRDD进入，保完整state类型/producer occurrence与源input-buffer重绑定，不按名字或相同carrier推测。Hash/Sort Final 均可沿原实际 SortExec-only 窄链定位该输入，逐层要求相同 attributes/ExprId、storage schema、分布及真实 OneToOne partition 对象映射；排序仍为真实 computation，不剥离 Project/Filter 或把排序当纯 metadata 删除。Complete融合关闭时的原相邻Partial→Final另以实际prepared Single及同一partition映射认证local窄域，逐state/buffer/ExprId/offset校验保持；分区数为1本身不构成该资格。
+[NativeAggregateRDD / NativeAggregatePhaseBinding](../../include/lemo/spark_task/native_rdd.hpp)由原HashAggregateExec/SortAggregateExec.do_execute交各自typed backend构造，保实际parent、OneToOne依赖和同一分片对象；分区对应不表示保行数。不可变phase证明来自实际AggUtils字段、实际父PP/完整schema、grouping ExprId/ordinal、有序buffer输入输出槽和[owner签发的state binding](catalyst-expressions.md#native-aggregate-state-binding)，metadata资格与Task编译重证分开。Hash 路径保非stream、非DISTINCT、非空且uniform、顺序无关的Partial/Final；SortAggregate typed backend 已按[生产交接合同](spark-plan.md#sort-aggregate-native-handoff-proposal)接入单标量 grouping 的 Partial/Final/Complete，尚未构建或运行验证。PartialMerge、混合 mode、grouping-only及零分区域仍拒绝。分布式Final要求实际Partial producer经实际Hash或Single ShuffledRDD进入，保完整state类型/producer occurrence与源input-buffer重绑定，不按名字或相同carrier推测。Hash/Sort Final 均可沿原实际 SortExec-only 窄链定位该输入，逐层要求相同 attributes/ExprId、storage schema、分布及真实 OneToOne partition 对象映射；排序仍为真实 computation，不剥离 Project/Filter 或把排序当纯 metadata 删除。Complete融合关闭时的原相邻Partial→Final另以实际prepared Single及同一partition映射认证local窄域，逐state/buffer/ExprId/offset校验保持；分区数为1本身不构成该资格。
 
 固定Spark 4.0.1 `AggUtils.scala:126–172`、`BaseAggregateExec.scala:51–76,96–114`、`HashAggregateExec.scala:92–136`是两阶段、buffer offset、mapPartitions和空输入合同的依据，相关Planner/Aggregation suites已核读而未运行JVM。状态初始化/export/combine/finalize、内存/spill仍归DuckDB，RDD不计算状态、不补默认行。global Final必须已有实际Single；grouped Final重证原Hash键及family。真正source-free/零分区域不因本节开放。
 
 Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边界保持fixed/sealed输入schema；新增显式`SourceComputationOutput`只允许实际Sort/Aggregate/Limit的真实immediate Source父输出，要求完整canonical positional schema、同context/services、实际PP child/owner，按输出槽identity映射，禁止替换物理Scan schema、伪造owner或把Source自身作为输出代理。它描述既有region融合的计算边，不新增文件/Stage；普通Source.compute继续原fixed-input映射。Join/Sort/Aggregate/Limit上方Local及真实immediate-parent cutoff仍按各实际对象证明。中间private/state输出沿原native boundary carrier，公开结果资格另归[结果owner](result-storage.md#原生私有载体与公开结果类型)。
 
-[聚合RDD单测](../../tests/duckdb/native_aggregate_rdd_test.cpp)以真实AggUtils/EnsureRequirements、Source/Partial/Hash或Gather/Final核分片、状态/槽、codec及非法mode/顺序函数/owner/输入布局拒绝；[双Worker交接](../../tests/cli/native_aggregate_rdd_execution_test.cpp)定义默认Session链、global/单group、空输入/重复labels和重放。[聚合RDD与双Worker最终两项](../../runs/test-runner/20261123-native-aggregate-lineage-r5/report.json)通过；显式Source输出角色的聚合/Sort及模块检查见[同批r4](../../runs/test-runner/20261123-native-aggregate-lineage-r4/report.json)中的三项通过，先前其它检查按SparkPlan owner复用。global/单group COUNT(v)+COUNTSTAR的8种空/非空、projection/bare组合及一次同EP重放实测48个selected Tasks；编译session/runtime释放后执行。b7babb54固定快照独立静态审查未发现可操作问题（未自行运行测试）；PG Aggregate、复合Final、PartialMerge/DISTINCT或故障恢复未闭合。
+[聚合RDD单测](../../tests/duckdb/native_aggregate_rdd_test.cpp)以真实AggUtils/EnsureRequirements、Source/Partial/Hash或Gather/Final核分片、状态/槽、codec及非法mode/顺序函数/owner/输入布局拒绝；[双Worker交接](../../tests/cli/native_aggregate_rdd_execution_test.cpp)定义默认Session链、global/单group、空输入/重复labels和重放。global/单group COUNT(v)+COUNTSTAR的8种空/非空、projection/bare组合及一次同EP重放实测48个selected Tasks；编译session/runtime释放后执行。b7babb54固定快照独立静态审查未发现可操作问题（未自行运行测试）；PG Aggregate、复合Final、PartialMerge/DISTINCT或故障恢复未闭合。
 
 
 <a id="native-zero-column-row-domain"></a>
@@ -613,7 +611,7 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 固定Spark 4.0.1 `Optimizer.scala:990–993,1072–1078`、`ProjectEvaluatorFactory.scala:32–38`及`InternalRow.scala:114`支持真实零字段行而不改变行袋。固定DuckDB 2.0.0 `PhysicalProjection::Execute`/`ExpressionExecutor::Execute`的cardinality与非空表达式约束、`remove_unused_columns.cpp:761–765`的常量projection，以及原项目row-domain helper共同决定native lifting适配；没有引入C++逐行求值、业务SQL重规划或第二套codec。既有helper其它算子族不因此成为新RDD资格。
 
-首交付验证域为固定source经真实空Project→普通global Partial COUNTSTAR→Gather→Final；接口仍由实际phase/state/表达式资格决定，不另设按函数名的EP policy。公开零列结果保持拒绝，carrier不是分组键、聚合state或公开结果值。[八项集中检查](../../runs/test-runner/20261123-native-zero-column-r3/report.json)全部通过，新unit核typed identity零/一宽拒绝、显式零投影0/1/17行与原native COUNTSTAR、owner/schema/native-root proof拒绝及原duplicate mapping；原Source/Narrow、Sort、state输入和聚合单测同时通过。网络保原8组合，新增global COUNTSTAR-only的空/非空、bare/重复公开Projection四组合，加同EP重放共13次执行、64个selected Tasks；COUNTSTAR四组合均实际Project(empty)与2Stage/3map+1reducer。[真实PG补验](../../runs/test-runner/20261123-native-zero-column-pg/report.json)亦通过，范围见[应用owner](catalyst-catalog.md#pg-count-到原两阶段聚合的交接)。首两轮在新fixture SDK签名编译失败，未执行测试；补显式count_t/NoDistinct及async返回标记后通过，未放宽产品资格。e56c5471固定快照独立静态审查未发现可操作问题（未自行运行测试），未将borrowedroot proof扩展为持久认证。
+首交付验证域为固定source经真实空Project→普通global Partial COUNTSTAR→Gather→Final；接口仍由实际phase/state/表达式资格决定，不另设按函数名的EP policy。公开零列结果保持拒绝，carrier不是分组键、聚合state或公开结果值。八项集中检查全部通过，新unit核typed identity零/一宽拒绝、显式零投影0/1/17行与原native COUNTSTAR、owner/schema/native-root proof拒绝及原duplicate mapping；原Source/Narrow、Sort、state输入和聚合单测同时通过。网络保原8组合，新增global COUNTSTAR-only的空/非空、bare/重复公开Projection四组合，加同EP重放共13次执行、64个selected Tasks；COUNTSTAR四组合均实际Project(empty)与2Stage/3map+1reducer。真实PG补验亦通过，范围见[应用owner](catalyst-catalog.md#pg-count-到原两阶段聚合的交接)。首两轮在新fixture SDK签名编译失败，未执行测试；补显式count_t/NoDistinct及async返回标记后通过，未放宽产品资格。e56c5471固定快照独立静态审查未发现可操作问题（未自行运行测试），未将borrowedroot proof扩展为持久认证。
 
 
 <a id="native-limit-rdd"></a>
@@ -625,7 +623,7 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 独立LocalCandidate编码使用已有local-pipeline 39/40（正constant count、offset0、单source及至多一个local Limit）；不能因实际只有一分区就冒充Single角色。真正Global完整region已有AllTuples/一分区证明时，原generic Single可含其真实LocalLimit/Sort/其它Global子链。其它不满足local-pipeline形状的local消费者须按真实computed cutoff编译，由原region selector组合；不造物化输入/假PP。SourceComputationOutput只扩到实际Limit的真实immediate Source，fixed Scan schema合同不变。
 
-原BaseLimit批的默认根LIMIT由SpecialLimits选择CollectLimit；后继[Collect内部RDD](#native-collect-limit-rdd)已有独立验证；[TopK首域](#native-take-ordered-rdd)已接入并通过构建/聚焦运行，bb60c433独立固定快照审查未发现可操作问题，二者与本节BaseLimit证据分开。真实默认Session验收使用Limit外的实际global Sort；Local多partition场景在LocalLimit后显式逻辑Repartition(1)以满足外Sort，不把未接Range伪装成Single。关闭可选ConstantFolding/LimitPushDown仍保原必要准备与受检路径。[Alias修订后最终网络](../../runs/test-runner/20261124-native-limit-alias-duplicates-r2/report.json)通过13个默认Session场景加同EP重放，均2Stage/3map+1reducer，共56selected；覆盖Local、Global、limit+offset、offset-only、已有Single/多partition、重复labels、可选优化关闭，以及外层仅排序另一列时的直接Alias、多层Alias和同值重复Alias。无序LIMIT及被原EliminateSorts合法移除内层local Sort的Local-only仅验数量/袋成员/最终顺序；GlobalLimit/Offset屏障下的有序Single另与独立DuckDB slice精确比对。编译Session/runtime/source owner均已释放再执行；未测取消/故障恢复。b6cc6058独立审查发现Alias交接P2，2d15eb87修订快照独立复审确认原P2关闭、未发现新增可操作问题（未自行运行测试）；nullable refinement等保守拒绝按源码核查，未新增专项运行证据。
+原BaseLimit批的默认根LIMIT由SpecialLimits选择CollectLimit；后继[Collect内部RDD](#native-collect-limit-rdd)已有独立验证；[TopK首域](#native-take-ordered-rdd)已接入并通过构建/聚焦运行，bb60c433独立固定快照审查未发现可操作问题，二者与本节BaseLimit证据分开。真实默认Session验收使用Limit外的实际global Sort；Local多partition场景在LocalLimit后显式逻辑Repartition(1)以满足外Sort，不把未接Range伪装成Single。关闭可选ConstantFolding/LimitPushDown仍保原必要准备与受检路径。Alias修订后最终网络通过13个默认Session场景加同EP重放，均2Stage/3map+1reducer，共56selected；覆盖Local、Global、limit+offset、offset-only、已有Single/多partition、重复labels、可选优化关闭，以及外层仅排序另一列时的直接Alias、多层Alias和同值重复Alias。无序LIMIT及被原EliminateSorts合法移除内层local Sort的Local-only仅验数量/袋成员/最终顺序；GlobalLimit/Offset屏障下的有序Single另与独立DuckDB slice精确比对。编译Session/runtime/source owner均已释放再执行；未测取消/故障恢复。b6cc6058独立审查发现Alias交接P2，2d15eb87修订快照独立复审确认原P2关闭、未发现新增可操作问题（未自行运行测试）；nullable refinement等保守拒绝按源码核查，未新增专项运行证据。
 
 
 有序P/F的直接引用资格共用`native_ordered_local_input_mapping`：核实际parent/可见ExprId、完整type/annotations/nullable及完整排序键保留。已资格节点分别形成真实单步computation，直接Alias继承整个父PhysicalColumn/ValueId并传播原比较事实；重复值槽仍有各自公开ExprId和ordinal。显式`OrderedLocalInput`只在该实际immediate parent、schema与资格一致时恢复native LogicalOrder并使用原39/40，不因为看见parent ordering就改变普通P/F codec。丢键/复杂键、metadata改变及nullable refinement不借此授予排序事实；原same_value/same_column、单步和wire检查保持。旧桥接`physical.cpp:853–919,2991–3004`及固定Spark `basicPhysicalOperators.scala:42–48,236` / `AliasAwareOutputExpression.scala:70–80,106–120`为该交接依据；未调用旧全局关系规划器。
@@ -640,7 +638,7 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 Session Analyzer仅允许真实native-owned LocalRelation，Optimizer沿原LocalRelation证明；QE保持物理结构门禁、backend重核真实data/类型/分片域。首批只处理独立非空非零业务leaf，空集合零partition、零字段OneRow、多slice、上方Narrow/Shuffle/聚合组合及PG ingress不因此开放。EP采用已有Values Independent角色、template_rows=N及唯一真实Task，不增加协议、Stage类型或输出选择权威。原生局部计算及collection存储仍归DuckDB，原JVM UnsafeRow/driver收集及SQL metrics不移植为C++行实现。
 
-[产品构建](../../runs/dev-prepare/20261124-native-local-table-single/report.json)通过；[首13项](../../runs/test-runner/20261124-native-local-table-single/report.json)10项通过，新Local RDD、原native scan、Analyzer/Optimizer/Session编排、普通RDD/聚合网络、native物理合同及模块均通过。另两旧夹具期待原统一LocalTableScan拒绝，改核真实empty/zero-partition拒绝后在[两项补验](../../runs/test-runner/20261124-native-local-table-single-r2/report.json)通过；该报告网络项仍失败，不能称全绿。新网络夹具误期望组合到EP时才拒绝，实际原narrow/Gather backend已先拒绝；按实际阶段与精确消息修订后[网络收尾](../../runs/test-runner/20261124-native-local-table-single-r3/report.json)通过。未改产品资格或放宽异常捕获；固定13项按影响复用，不写成最终全量重跑。
+不能称全绿。未改产品资格或放宽异常捕获；固定13项按影响复用，不写成最终全量重跑。
 
 网络为N1/P3与N3/P1，保NULL/重复值、重复公开标签和非连续storage IDs；Session/RDD/native snapshot连接全部释放后，各执行与重放一次，共四次/四个selected Tasks，均真实1Stage/1Task、零external inputs。单测另核源数据库释放后的原生restore、foreign partition/TaskContext、规划服务拒compute、预取消及编译/执行器失败、消费完成与始终零lease。中途取消/提前完成、完整恢复/PG/多slice未据此验证。
 
@@ -648,7 +646,7 @@ Session Analyzer仅允许真实native-owned LocalRelation，Optimizer沿原Local
 <a id="native-range-rdd"></a>
 ## 显式单 slice 的 Range RDD
 
-2026-11-24 已集成并通过[产品构建](../../runs/dev-prepare/20261124-native-range-single/report.json)，聚焦验证及5ba9a2fb身份/Sort角色修订独立复审已完成，未发现可操作问题（reviewer未自行运行测试）。原RangeExec.do_execute交typed backend→实际NativeRangeRDD/唯一partition0；首域限非空batch、LP显式numSlices=1且PP实际slice数为1。PP沿原RangeExec的SinglePartition及正负step ordering，不用LocalRelation、文件Source或fake Sort替代。缺省并行度、多slice与零partition沿原owner待办，不借单Task内FORCE_SINGLE_THREADED改写全局分片。
+2026-11-24 已集成并通过产品构建，聚焦验证及5ba9a2fb身份/Sort角色修订独立复审已完成，未发现可操作问题（reviewer未自行运行测试）。原RangeExec.do_execute交typed backend→实际NativeRangeRDD/唯一partition0；首域限非空batch、LP显式numSlices=1且PP实际slice数为1。PP沿原RangeExec的SinglePartition及正负step ordering，不用LocalRelation、文件Source或fake Sort替代。缺省并行度、多slice与零partition沿原owner待办，不借单Task内FORCE_SINGLE_THREADED改写全局分片。
 
 任务编译使用实际RangeExec与共享TableIndex分配器，显式slice0交原compile_native_range，保持原BigInt边界/饱和margin、原DuckDB整数range in/out函数及完整LogicalOrder。EP复用已有SingleRegion SourceFree/source_free_ordered资格；没有新增codec/Stage类型、C++逐行生成器或参数行serde。Range与Local集合共享原NativeTaskIterator/TaskContext的无外部输入compute生命周期，零文件/lease；实际primitive BIGINT输出、类型annotations及原private native函数身份仍受检。Session Analyzer/Optimizer proof与QE保真实leaf字段，不把声明身份当运行证明。
 
@@ -656,17 +654,17 @@ Session Analyzer仅允许真实native-owned LocalRelation，Optimizer沿原Local
 
 Range封存首轮暴露原builtin身份快照只有inclusive generate_series，不能证明exclusive range。现沿同一低层builtin identity owner捕获固定DuckDB2.0两个实际定义，fragment仍逐一核name、bind/in-out/init/function/cardinality/parallelism/return-type及3个BIGINT参数，不按名字放行。固定`range.cpp:493–529`明确其bind与in-out分别为模板false/true；原native序列/序列化实现保持，未新增codec。新增exclusive身份与同名篡改callback拒绝已验证，原inclusive身份由后述boundary及Task协议回归覆盖。
 
-当前证据：[首13项](../../runs/test-runner/20261124-native-range-single-r3/report.json)11通过、2项Range封存因缺exclusive身份失败；更早两轮新unit头文件编译失败未执行测试。补齐固定身份与单测直接声明后，[五项中的四项](../../runs/test-runner/20261124-native-range-identity-r2/report.json)通过，含Range RDD、9个默认Session网络场景各执行/重放一次共18selected、原Task协议与模块。网络保原输出顺序、NULL资格、极值/正负步长、owner全部释放及精确拒绝。此报告旧native physical pipeline仍因前述Sort旧消费者角色缺口失败；已补受影响工厂与RangeSort角色分义，完整流水线及含原inclusive identity/篡改callback拒绝的boundary检查在后述三项收尾通过，未把此前失败报告写成全绿。首次identity补验单测缺声明亦在构建阶段停止，报告保留；产品构建见[身份修订](../../runs/dev-prepare/20261124-native-range-identity/report.json)及[Sort角色修订](../../runs/dev-prepare/20261124-native-range-sort-role/report.json)。
+网络保原输出顺序、NULL资格、极值/正负步长、owner全部释放及精确拒绝。此报告旧native physical pipeline仍因前述Sort旧消费者角色缺口失败；已补受影响工厂与RangeSort角色分义，完整流水线及含原inclusive identity/篡改callback拒绝的boundary检查在后述三项收尾通过，未把此前失败报告写成全绿。
 
-[Sort/Range角色三项收尾](../../runs/test-runner/20261124-native-sort-range-role/report.json)全部通过：完整原生pipeline、边界（含旧inclusive generator身份/NULL及伪造回调）和公共region审计。RangeSort与普通local Sort按实际selected角色分开，新增factory篡改bucket必须被精确合同拒绝。未变的Range两项/协议/模块沿上述identity-r2复用；原13项未变的11通过亦保留原范围，不称最终全仓或最终13项重跑。初始096b487a静态审查的不存在头文件和旧owner文字已修，5ba9a2fb身份与角色修订固定快照独立复审未发现可操作问题（reviewer未自行运行测试）。
+RangeSort与普通local Sort按实际selected角色分开，新增factory篡改bucket必须被精确合同拒绝。初始096b487a静态审查的不存在头文件和旧owner文字已修，5ba9a2fb身份与角色修订固定快照独立复审未发现可操作问题（reviewer未自行运行测试）。
 
-Range批收尾时最后产品构建为[实际Sort/Range角色修订](../../runs/dev-prepare/20261124-native-sort-range-role/report.json)，已重新编译最后guard/factory并链接C++/PG制品；其后仅测试反例/文档改变，产品文件未变。该批收尾时cspark与cspark_pg.so的SHA256与该回执逐一相同（后继Collect/TopK/PG已重新链接，不指当前制品）；whole-source digest不同，不声称所有源码哈希相同，也未为提交重复引擎回归。
+Range批收尾时最后产品构建为实际Sort/Range角色修订，已重新编译最后guard/factory并链接C++/PG制品；其后仅测试反例/文档改变，产品文件未变。该批收尾时cspark与cspark_pg.so的SHA256与该回执逐一相同（后继Collect/TopK/PG已重新链接，不指当前制品）；whole-source digest不同，不声称所有源码哈希相同，也未为提交重复引擎回归。
 
 
 <a id="native-collect-limit-rdd"></a>
 ## CollectLimit 的真实内部 RDD
 
-2026-11-24 已集成并通过[产品构建](../../runs/dev-prepare/20261124-native-collect-limit-r2/report.json)、聚焦验证及ca109cae固定快照独立静态审查，未发现可操作问题（reviewer未自行运行测试）。实际CollectLimitExec.do_execute将同一实际节点及child.execute交backend；首域为非空partition/非零业务、真实fixed-source unary链，upper>0且0≤offset≤upper，或upper=-1且offset>0。Single parent直接Final；多个parent partitions的正upper先每part Candidate.take(upper)→原ConstantPartitioner/NativeBatchShuffleDependency/NativeShuffleHandle的Single Shuffle→Final；offset-only跳过Candidate。Final count=upper-offset/skip=offset，不第二次加offset。保原SpecialLimits/ReturnAnswer选择、上界和sentinel，不合成LocalLimit/GlobalLimit/ShuffleExchange PP。
+2026-11-24 已集成并通过产品构建、聚焦验证及ca109cae固定快照独立静态审查，未发现可操作问题（reviewer未自行运行测试）。实际CollectLimitExec.do_execute将同一实际节点及child.execute交backend；首域为非空partition/非零业务、真实fixed-source unary链，upper>0且0≤offset≤upper，或upper=-1且offset>0。Single parent直接Final；多个parent partitions的正upper先每part Candidate.take(upper)→原ConstantPartitioner/NativeBatchShuffleDependency/NativeShuffleHandle的Single Shuffle→Final；offset-only跳过Candidate。Final count=upper-offset/skip=offset，不第二次加offset。保原SpecialLimits/ReturnAnswer选择、上界和sentinel，不合成LocalLimit/GlobalLimit/ShuffleExchange PP。
 
 NativeCollectLimitBinding封存actual Collect、Candidate/Final角色、真实parent output layout及规范bounds。每个实际phase RDD通过独立编译分支消费真实parent计算输出；actual Collect.child表示原输入槽，内部parent可能是actual Collect来源的Shuffle，必须由typed phase/origin证明对应，不能递归原PP child或凭同schema替代parent。其它RDD的原physical-child对应规则不放宽。每phase的NativeRDDOutputLayout及borrowed native row-domain proof归实际phase owner，输出业务ExprId/ordinal保持。
 
@@ -674,15 +672,13 @@ EP Candidate用现SliceSpec LocalCandidate/PerPartition及39/40；Final消费真
 
 固定Spark4.0.1 29434ea `limit.scala:48–113`、`SparkStrategies.scala:85–137`、`ShuffleExchangeExec.scala:334–369`与`ShuffledRowRDD.scala`为实际核读依据。源0partition/limit0返回一个partition的空RDD，与普通emptyRDD0part分义；本批尚不开放该分支。多slice Local/Range、Aggregate/Join父域、offset>upper、Tail、driver executeCollect及完整恢复按原owner后继处理；TopK独立首域见[对应实现](#native-take-ordered-rdd)，不扩大Collect父域；真实非零partition输入在offset超过实际行数时应产生零行，不混淆为零partition来源。缺省optimizer可能将equal-bound空slice消除成未接的空叶子，直接phase资格不代表该默认Session形状已贯通。
 
-[首11项](../../runs/test-runner/20261124-native-collect-limit/report.json)9通过，含真实Collect网络、原BaseLimit/聚合/普通RDD/QE、策略/物理合同及模块；新Collect unit错误比较partition vector地址、旧Shuffle寿命unit未释放强owner output-layout证明，两项夹具按原实际partition对象/证明寿命合同修订，产品保强owner与weak Shuffle handle，在[两项补验](../../runs/test-runner/20261124-native-collect-limit-r2/report.json)均通过。首轮产品SDK Identifier显式构造编译错误已修，不冒称测试失败或通过。
-
 网络覆盖21个默认Session场景加同EP重放一次，共22次执行/43个selected Tasks：single的14场景各真实1Stage/1Task，multi的7场景各真实2Stage/3map+1reducer，重放首个single。含两种Limit/Offset次序、offset-only及超过实际行数、重复公开标签、NULL/重复行、optional rules关闭，Session/runtime/fixed-source owner释放后再执行。有序single核独立DuckDB精确slice行袋，不宣称Collect新增公开ordering；unordered核计数及输入袋包含。首11项其余9项有效证据复用，未重跑最终11项全量，也未新增取消/输出丢失/恢复运行实证。旧root Collect拒绝由本独立网络正例接替，旧Shuffle生命周期测试增验强证明持有期间存活、释放全部layout后dependency/handle无环。
 
 
 <a id="native-take-ordered-rdd"></a>
 ## TakeOrderedAndProject 的真实候选与最终投影
 
-2026-11-24 已验证的TopK首域通过[最终产品构建](../../runs/dev-prepare/20261124-native-take-ordered-direct-gather/report.json)及[最终网络补验](../../runs/test-runner/20261124-native-take-ordered-direct-gather/report.json)，**bb60c433独立固定快照审查未发现可操作问题**；只证明下述限定首域，不构成完整TopK/生产会话已贯通的声明。实际TakeOrderedAndProjectExec.do_execute消费真实child.execute，并将同一actual PP交typed backend；首域为非零partition/非零业务的fixed-source unary链，upper>0且0≤offset<upper，排序键须是经原native binder资格核验的直接AttributeReference。LocalTable/Range/Collect/Aggregate/Join父域、复杂排序键、零partition/零upper/offset≥upper及AQE未开放。本C++批证据不含PG；后继[PG terminal限定接入](catalyst-catalog.md#pg-terminal-到现有-topkcollectlimit-执行链)另有正式入口证据。原SpecialLimits六形状、严格阈值和Collect fallback保持。actual Final上方Project/Filter的计算交接已接入并通过限定构建/运行，0eab9ebc完整7文件独立固定快照审查未发现可操作问题，见[Final消费者](#native-topk-final-consumers)；其它上方算子仍未开放。
+2026-11-24 已验证的TopK首域通过最终产品构建及最终网络补验，**bb60c433独立固定快照审查未发现可操作问题**；只证明下述限定首域，不构成完整TopK/生产会话已贯通的声明。实际TakeOrderedAndProjectExec.do_execute消费真实child.execute，并将同一actual PP交typed backend；首域为非零partition/非零业务的fixed-source unary链，upper>0且0≤offset<upper，排序键须是经原native binder资格核验的直接AttributeReference。LocalTable/Range/Collect/Aggregate/Join父域、复杂排序键、零partition/零upper/offset≥upper及AQE未开放。本C++批证据不含PG；后继[PG terminal限定接入](catalyst-catalog.md#pg-terminal-到现有-topkcollectlimit-执行链)另有正式入口证据。原SpecialLimits六形状、严格阈值和Collect fallback保持。actual Final上方Project/Filter的计算交接已接入并通过限定构建/运行，0eab9ebc完整7文件独立固定快照审查未发现可操作问题，见[Final消费者](#native-topk-final-consumers)；其它上方算子仍未开放。
 
 单个实际parent partition直接Final；多个partition先建立NativeTakeOrderedRDD Candidate，每分区native LogicalTopN(upper, offset=0)保留**完整actual child输出**，经原ConstantPartitioner/NativeBatchShuffleDependency/NativeShuffleHandle内部Single Shuffle后，Final执行native LogicalTopN(count=upper-offset, offset=offset)，最后才执行actual projectList。Candidate不编译或执行最终投影，隐藏排序键不会被过早丢弃，未来非确定投影也不能因本地候选阶段重复求值；当前非确定表达式资格与执行尚未验证。RDD不维护C++候选堆或逐行比较，计算、内存与spill仍归DuckDB。
 
@@ -692,17 +688,17 @@ EP沿已有TopNSpec与native TopN codec：Candidate为PartitionLocal/LocalCandid
 
 固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`的`limit.scala:310–384`实际核读：317–319的最终project输出、347–373的零/单/多partition及完整child输出Shuffle、374–384的最终take/drop后投影；`TakeOrderedAndProjectSuite.scala:63–162`覆盖零/单/多partition、丢首排序列、已有local order和SPARK-47104非确定投影；`collection/Utils.scala:34–42`采用Guava leastOf并保持顺序。C++适配复用现有DuckDB LogicalTopN/LogicalProjection及原serializer/executor，未移植Guava/UnsafeRow或driver数组；已排序child的take快路径暂不采用，始终交native TopN。DuckDB侧本轮只核读LogicalTopN描述及既有项目codec合同，未核读其物理heap/spill实现，未运行Spark JVM suites。Spark零partition返回单partition空RDD的分支仍待[零域合同](spark-plan.md#source-free-zero-partition-boundary)确认，不能用假源行替代。
 
-[首轮16项](../../runs/test-runner/20261124-native-take-ordered/report.json)中TopK unit、原Collect/BaseLimit网络、普通Shuffle/Sort/零列RDD、native物理合同/QE/SpecialLimits、模块和文档共15项通过；该首轮TopK网络未通过，不能将其计入场景或重放成功。失败定位为EP将binding持有的actual clone.child充作编译边界，而原compiler要求实际phase region.child的对象身份；选择端已改回真实region child，compiler精确pointer identity不放宽，新unit增验结构相同clone boundary仍须拒绝。[边界补验](../../runs/test-runner/20261124-native-take-ordered-boundary/report.json)unit通过、网络仍失败；此时网络夹具错误地把Stage的region envelope当作TopN，已改经plan_native_fragment→native_output_fragment按权威输出port取实际片段，不更改产品资格。随后[输出port补验](../../runs/test-runner/20261124-native-take-ordered-output-port/report.json)揭示真实EP配对失败：local Top-N requires paired global consumer。已按上文保真实RDD parent、直接Gather连接Candidate与Global Final，不放松typed_execution原配对保护或改变Stage/wire；[该修订产品构建](../../runs/dev-prepare/20261124-native-take-ordered-direct-gather/report.json)及[最终网络补验](../../runs/test-runner/20261124-native-take-ordered-direct-gather/report.json)均通过。未变的相邻主项及文档按首轮各自范围复用，TopK新增clone边界断言由boundary unit通过证明，最终网络由direct-gather报告证明；没有把不同阶段的证据写成最终整仓一次全绿。未新增取消/故障/恢复实证。
+不能将其计入场景或重放成功。失败定位为EP将binding持有的actual clone.child充作编译边界，而原compiler要求实际phase region.child的对象身份；选择端已改回真实region child，compiler精确pointer identity不放宽，新unit增验结构相同clone boundary仍须拒绝。未新增取消/故障/恢复实证。
 
 最终网络保留全部24场景并重放同一EP一次，共25次执行、61个selected Tasks：13次single各1Stage/1Task，12次multi各2Stage/3map+1Final。覆盖ASC NULLS FIRST/DESC NULLS LAST、两种Limit/Offset逻辑次序、完整输出/重排重复label Alias/隐藏排序键及IsNull最终投影、NULL/重复payload；每次与独立DuckDB order/slice/project的完整结果和发布序列比对，等排序键的完整payload相同。Session/runtime/fixed-source owners全部释放后才网络执行，实际Task/Attempt域亦核对；single不虚构候选或Shuffle。此为本地双Worker网络证据，不扩展PG、AQE、零域、其它父域或完整恢复能力。
 
-bb60c433完整17文件在独立源码worktree由未参与实现的agent审查，未发现可操作问题；实际核读固定Spark与TopN codec/typed配对、实际owner/输出身份、生命周期及报告适用范围，未重新运行测试。未新增全可选优化关闭、实际求值错误/非确定投影、空结果实执行、取消/重试/FetchFailed或spill压力专项证据；无finding不证明这些能力。收尾[文档检查](../../runs/test-runner/20261124-native-topk-closure-documentation-r2/report.json)通过；3份已闭合失败夹具经runner锁及lsof核对后回收24,576B，[清理记录](../../runs/cleanup/20261124-closed-topk-fixtures/report.json)保留原日志/报告，不删除源码包、依赖或有效构建。
+bb60c433完整17文件在独立源码worktree由未参与实现的agent审查，未发现可操作问题；实际核读固定Spark与TopN codec/typed配对、实际owner/输出身份、生命周期及报告适用范围，未重新运行测试。未新增全可选优化关闭、实际求值错误/非确定投影、空结果实执行、取消/重试/FetchFailed或spill压力专项证据；无finding不证明这些能力。收尾文档检查通过；3份已闭合失败夹具经runner锁及lsof核对后回收24,576B，清理记录保留原日志/报告，不删除源码包、依赖或有效构建。
 
 
 <a id="native-topk-final-consumers"></a>
 ### TopK Final 的 Project/Filter 消费边界
 
-实际Final的Project/Filter消费者已接入，[产品构建](../../runs/dev-prepare/20261124-native-topk-consumers/report.json)已通过，[最终unit](../../runs/test-runner/20261124-native-topk-consumers-ordered-contract/report.json)及[网络补验](../../runs/test-runner/20261124-native-topk-consumers-fixture/report.json)中的network通过，**0eab9ebc完整7文件独立固定快照审查未发现可操作问题**。NativeSparkPlanRDDBackend::narrow只为这两类节点认证真实NativeTakeOrderedRDD Final：复核actual PP、immutable phase binding、同一query/services及实际output layout与PP.output相同。Candidate即使采用identity project、输出宽度和属性恰好相同，也不能成为公开P/F输入；其数据仍是各partition候选，不能被误作已经完成全局选择的结果。Sort/BaseLimit及其它上方算子不随此扩展开放。
+实际Final的Project/Filter消费者已接入，产品构建已通过，最终unit及网络补验中的network通过，**0eab9ebc完整7文件独立固定快照审查未发现可操作问题**。NativeSparkPlanRDDBackend::narrow只为这两类节点认证真实NativeTakeOrderedRDD Final：复核actual PP、immutable phase binding、同一query/services及实际output layout与PP.output相同。Candidate即使采用identity project、输出宽度和属性恰好相同，也不能成为公开P/F输入；其数据仍是各partition候选，不能被误作已经完成全局选择的结果。Sort/BaseLimit及其它上方算子不随此扩展开放。
 
 EP沿原Aggregate/Join的cutoff方式在实际Final停下，单独访问已完成的Final计算，上方普通P/F链消费其输出；Candidate→原Gather→Global Final仍直接配对。通用native compiler只接受沿真实P/F链抵达的认证Final边界，复用NativeTaskRegion优先绑定输入的机制，不递归重算TopK。普通PP/layout、独立native row-domain proof及原TopN codec/typed配对保护不放宽，没有新增Stage、物化、协议或状态权威。
 
@@ -710,14 +706,13 @@ P/F无公开output ordering时走原普通native region。需要保序时复用n
 
 固定Spark4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`实际核读`TakeOrderedAndProjectSuite.scala:63–95`的noOpFilter(TopK)、`limit.scala:347–384`的完整候选/Single Shuffle/最终take-drop-project，以及`basicPhysicalOperators.scala:42–48,219–240,275–289`的Project alias-aware属性、Filter nullable refinement及窄执行/分区排序继承。C++适配使用既有DuckDB原生P/F/Order及Task region，不引入JVM行求值或第二套比较/内存管理；上述未资格排序组合仍保守拒绝，未声称完整移植Filter属性域。
 
-[unit](../../tests/duckdb/native_take_ordered_rdd_test.cpp)新增Final普通/有序cutoff、无递归TopN、clone/其它owner/foreign services/错误role/schema、identity Candidate及未资格排序反例；[网络场景](../../tests/cli/native_take_ordered_rdd_execution_test.cpp)保留原24场景和原重放，追加Filter、别名/重排/重复值Project、多层P/F、丢键计算投影和正bounds但offset超过实际行数的空结果。[网络补验](../../runs/test-runner/20261124-native-topk-consumers-fixture/report.json)的network已通过全部34场景及原始/consumer EP各一次重放，共36次执行、87个selected Tasks：19次single各1Task，17次multi各3map+1Final，仍为原1/2Stage。两个offset100场景在真实正分区域上实际产生零行，不等于零partition来源；按声明排序核完整序列、无序输出核精确行袋，owner释放、实际Task域及两类EP重放亦通过。多层Chain另显式关闭ConstantFolding/LimitPushDown/CollapseProject/RemoveRedundantAliases/RemoveNoopOperators，以upper=9/offset=1的原直接LimitAndOffset形状保留实际P/F链；可选关闭下另一种未规范化OffsetAndLimit的fallback限制归[原规划owner](spark-plan.md#special-limits)，不把本场景写成全部可选优化关闭组合已贯通的证明。
+[unit](../../tests/duckdb/native_take_ordered_rdd_test.cpp)新增Final普通/有序cutoff、无递归TopN、clone/其它owner/foreign services/错误role/schema、identity Candidate及未资格排序反例；[网络场景](../../tests/cli/native_take_ordered_rdd_execution_test.cpp)保留原24场景和原重放，追加Filter、别名/重排/重复值Project、多层P/F、丢键计算投影和正bounds但offset超过实际行数的空结果。两个offset100场景在真实正分区域上实际产生零行，不等于零partition来源；按声明排序核完整序列、无序输出核精确行袋，owner释放、实际Task域及两类EP重放亦通过。多层Chain另显式关闭ConstantFolding/LimitPushDown/CollapseProject/RemoveRedundantAliases/RemoveNoopOperators，以upper=9/offset=1的原直接LimitAndOffset形状保留实际P/F链；可选关闭下另一种未规范化OffsetAndLimit的fallback限制归[原规划owner](spark-plan.md#special-limits)，不把本场景写成全部可选优化关闭组合已贯通的证明。
 
 本扩展不开放Candidate公共消费、其它TopK父域/上方算子、零业务/零分区、direct Shuffle compute或新PG嵌套消费者。既有[PG terminal限定支持](catalyst-catalog.md#pg-terminal-到现有-topkcollectlimit-执行链)保持；PG上方嵌套P/F、多block、AQE、取消/故障/重试/FetchFailed和spill压力仍无本扩展验证，原首域报告不能替代消费者交接实证。
 
+unit在同一Compile连接先恢复TopK port1 `__native_take_ordered_computed_input`，再恢复generic cutoff的port1 `__native_rdd_region_input`，违反原连接内source identity不可变合同；已为upper/ordered restore各用独立Compile连接，不改task.cpp注册或fragment.cpp的identity校验。网络Chain最初在关闭LimitPushDown时保留LocalLimit(Offset(Sort))，未命中原OffsetAndLimit extractor而沿旧fallback停在未资格Sort，尚未进入新增P/F交接；已改用同upper9/offset1语义的直接LimitAndOffset形状，保原可选关闭与全部24+10场景。产品从上述build至今未变，仅修订夹具；未变七项沿首轮各自范围复用，网络与unit由各自最终报告证明，不声称最终整仓一次全绿。
 
-[首轮九项](../../runs/test-runner/20261124-native-topk-consumers/report.json)七项通过，TopK unit/network未通过；普通Sort/BaseLimit/Collect/零列RDD、物理边界、模块及文档各自通过，不计为消费者网络成功。unit在同一Compile连接先恢复TopK port1 `__native_take_ordered_computed_input`，再恢复generic cutoff的port1 `__native_rdd_region_input`，违反原连接内source identity不可变合同；已为upper/ordered restore各用独立Compile连接，不改task.cpp注册或fragment.cpp的identity校验。网络Chain最初在关闭LimitPushDown时保留LocalLimit(Offset(Sort))，未命中原OffsetAndLimit extractor而沿旧fallback停在未资格Sort，尚未进入新增P/F交接；已改用同upper9/offset1语义的直接LimitAndOffset形状，保原可选关闭与全部24+10场景。两项[夹具补验](../../runs/test-runner/20261124-native-topk-consumers-fixture/report.json)中network通过、unit仍失败，失败断言误要求有序consumer的root第一child直接是Order；[树诊断](../../runs/test-runner/20261124-native-topk-consumers-ordered-tree/report.json)仍失败并显示实际为Projection→Projection→Order→输入projection/proxy，整树无TopN。最终unit按既有输出命名/类型projection合同剥离上方Projection，首个非Projection必须LogicalOrder，逐一核完整两键的实际input binding、方向和NULL顺序，并保无TopN及Candidate/错误owner/role/schema/partial-key/refinement/Sort/Limit拒绝，已在[最终单项](../../runs/test-runner/20261124-native-topk-consumers-ordered-contract/report.json)通过。产品从上述build至今未变，仅修订夹具；未变七项沿首轮各自范围复用，网络与unit由各自最终报告证明，不声称最终整仓一次全绿。
-
-0eab9ebc相对25b474da完整7文件在独立源码worktree由未参与本批实现的agent审查，核Final-only资格、实际owner/role/schema、native cutoff、排序/ValueId及原Gather配对、固定Spark源码和原始报告，未发现可操作问题；未自行运行测试，源码隔离不等于机器隔离。新PG嵌套P/F、全部optional-off fallback、取消/恢复/AQE、其它父域及零分区仍未验证。[文档检查](../../runs/test-runner/20261124-native-topk-consumers-reviewed-documentation/report.json)仅证明静态范围。闭合的网络失败夹具经runner锁/lsof核对回收8,192B，[清理记录](../../runs/cleanup/20261124-closed-topk-consumer-fixtures/report.json)保留原日志/报告；此前unit未输出精确临时目录，未按模糊前缀删除不明现场，已补失败路径日志。
+0eab9ebc相对25b474da完整7文件在独立源码worktree由未参与本批实现的agent审查，核Final-only资格、实际owner/role/schema、native cutoff、排序/ValueId及原Gather配对、固定Spark源码和原始报告，未发现可操作问题；未自行运行测试，源码隔离不等于机器隔离。新PG嵌套P/F、全部optional-off fallback、取消/恢复/AQE、其它父域及零分区仍未验证。文档检查仅证明静态范围。闭合的网络失败夹具经runner锁/lsof核对回收8,192B，清理记录保留原日志/报告；此前unit未输出精确临时目录，未按模糊前缀删除不明现场，已补失败路径日志。
 
 
 <a id="native-union-rdd"></a>
@@ -725,7 +720,7 @@ P/F无公开output ordering时走原普通native region。需要保序时复用n
 
 当前源码已接入 actual UnionExec→NativeUnionRDD→既有 UnionAll BranchProjection/Concatenate→原 TaskVariants/Worker 的限定路径，**产品构建及限定运行通过，98a31c3d修订快照独立静态复审未发现可操作问题**。首域为根 Union、2..128 个实际 fixed-source 或 deterministic Project/Filter 分支、每父实际分区数为正、无 partitioner、非零业务输出及按位置精确对齐的 native 类型；PP 仍为 UnknownPartitioning/空 ordering，不从实际分区和推造物理分布保证。原根Union首批不含上方消费者；后继确定性P/F已接入且限定运行通过，见[消费者合同](#native-union-consumers)。嵌套Union、其它父族和非P/F消费者仍不在该限定域。
 
-[NativeUnionRDD](../../include/cspark/spark_task/native_rdd.hpp)由真实 backend 签发并保存 actual PP/parent/services/Context。每个分支 occurrence 独立拥有 RangeDependency，实际输出分区按分支次序拼接，NativeUnionRDDPartition 保存全局 index、parent_index 和原 const parent partition；相同父指针的重复 occurrence 不去重。validate 重证父身份、精确布局、真实窄依赖、RangeDependency 范围及分区指针/位置；preferred locations 委托原父分区。普通 UnionRDD 与同分区域逐分区合并的 UnionLocal 不混用。
+[NativeUnionRDD](../../include/lemo/spark_task/native_rdd.hpp)由真实 backend 签发并保存 actual PP/parent/services/Context。每个分支 occurrence 独立拥有 RangeDependency，实际输出分区按分支次序拼接，NativeUnionRDDPartition 保存全局 index、parent_index 和原 const parent partition；相同父指针的重复 occurrence 不去重。validate 重证父身份、精确布局、真实窄依赖、RangeDependency 范围及分区指针/位置；preferred locations 委托原父分区。普通 UnionRDD 与同分区域逐分区合并的 UnionLocal 不混用。
 
 [EP 交接](../../src/cli/native_rdd_execution.cpp)复用原 UnionAll 选择/编译合同：每个分支以真实 producer columns、source_columns、SlotBinding 和 schema 编译 BranchProjection，Concatenate 按 actual Union 分区映射并保 occurrence read_group。私有 evaluation scope 只区分每次分支求值，completed/gray 以 scope+实际 RDD 指针为键；对应 Spark 未 persist 父在每个 UnionPartition 独立重算，而非把重复 metadata 父当共享物化计算。actual PP/RDD owner 不复制成假节点；原 selector 决定窄依赖融合，不增加 Stage、物化、wire、通用 serde 或状态权威，局部计算仍由 DuckDB 承担。
 
@@ -733,33 +728,33 @@ Spark 输出的首侧 ExprId 不等于跨分支物理值身份。EP 为每个 Un
 
 **保留差异：** Spark UnionRDD.compute 把原 TaskContext 传给 parent.iterator；本项目 Source compute 原保护要求 TaskContext.partition_id 等于父分区 index，而 Union 全局编号可与父编号不同。当前 direct Union.compute 明确拒绝，保留 Source guard，不通过 TLS、新 Context 或改写父身份绕过；实际数据执行交给 EP/Worker。Union 的 columnar 入口沿原孩子 execute_columnar 委托，当前 BatchScan child 仍明确拒绝，不能称 columnar 已通。Worker Task 的 partition_id 亦未完成任意上下文相关表达式适配，故分支 P/F 限定 deterministic。零分区过滤/全零输出、PartitionerAwareUnionRDD、并行 partition listing、clearDependencies 完整父释放、非确定表达式及取消/恢复/AQE仍为后继项；零行且正分区域不等于零分区。
 
-固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实际依据为 UnionRDD.scala:1–118、basicPhysicalOperators.scala:686–715、RDDSuite.scala:130–209；采用 occurrence/RangeDependency/位置委托及未持久化父求值语义，未运行 JVM suites。三份已应用源码包清单为 [foundation](../../runs/spark-porting-source/native-union-foundation-next/manifest.json)、[EP](../../runs/spark-porting-source/native-union-ep-next/manifest.json)、[Session](../../runs/spark-porting-source/native-union-session-next/manifest.json)，patch SHA256 分别 `9d9b18bc7df80e35986ee87f3160c67510d71b96648c50a697a82dd015f217e2`、`e4c37d0111a475d814e00c3f249c96a6cf5e5204a5714ffccf9fee95bdb5d72f`、`0fa980cd74b6cf4972cb61bbb3277a04b40e9928c2b8fb6f0c48c56a78f84246`；清单的 isolated draft 状态描述打包时刻，不代表当前正式源码尚未应用。
+固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实际依据为 UnionRDD.scala:1–118、basicPhysicalOperators.scala:686–715、RDDSuite.scala:130–209；采用 occurrence/RangeDependency/位置委托及未持久化父求值语义，未运行 JVM suites。
 
 [新 unit](../../tests/duckdb/native_union_rdd_test.cpp)包含真实 backend 的重复首 ExprId `{k,k}` 对 `{v,k}`，恢复 branch/concat 原生树追到 LogicalGet 源 ordinal `{0,1}`，不把第二列绑回 ordinal0；另断言重复父 occurrence、nullable、真实 P/F/RangeDependency 与拒绝边界。[网络夹具](../../tests/cli/native_union_rdd_execution_test.cpp)走默认 Session/Analyzer/Optimizer/Planner/准备及双 Worker，设计覆盖 6 场景+首次 EP 重放共 7 次、预期 25 selected Tasks，**6场景及首次EP重放共7次/25 selected已实际通过**。它核 unequal 2+1 分区、NULL/重复袋、空行正分区域、位置重排/公开重复标签、owner 释放及独立 DuckDB UNION ALL 袋 oracle；同 LP 指针可被 Analyzer 合法改写，按 distinct actual SourceRDD 统计发现次数。重复 ExprId 场景区分初始 logical duplicate 与 actual first-PP 身份观测，并核物理 ValueId 分离；不得将初始 logical duplicate 自动宣称为运行时 first-PP duplicate。
 
-本批[初版产品构建](../../runs/dev-prepare/20261124-native-union-rdd-final/report.json)与[Analyzer修订构建](../../runs/dev-prepare/20261124-native-union-analyzer/report.json)通过。[首24项集中检查](../../runs/test-runner/20261124-native-union-rdd/report.json)中22项执行检查及documentation通过，Union网络在CheckAnalysis缺类型兼容provider处失败；原factory装配后[五项补验](../../runs/test-runner/20261124-native-union-analyzer/report.json)全部通过，包括真实默认Session到双Worker的Union、两Analyzer合同、module/documentation。网络重复ExprId场景实际first-PP duplicate=0，物理两列ValueId仍分离；原生unit另真实覆盖first-PP重复身份。77da600a全20文件独立固定快照审查发现上述P1，98a31c3d完整6文件delta及交互复审确认P1关闭、未发现新增可操作问题（未重新执行测试）；源码隔离不等于机器隔离。其它未变执行链按首轮证据复用，不声称最终全仓一次全绿。
+网络重复ExprId场景实际first-PP duplicate=0，物理两列ValueId仍分离；原生unit另真实覆盖first-PP重复身份。77da600a全20文件独立固定快照审查发现上述P1，98a31c3d完整6文件delta及交互复审确认P1关闭、未发现新增可操作问题（未重新执行测试）；源码隔离不等于机器隔离。其它未变执行链按首轮证据复用，不声称最终全仓一次全绿。
 
-[正式PG spark-read相邻补验](../../runs/test-runner/20261124-native-union-pg/report.json)通过现有Source/PF/COUNT/TopK/Collect范围，验证共用列来源处理的消费者；不代表PG UNION ingress已接。
+不代表PG UNION ingress已接。
 
 
 <a id="native-union-consumers"></a>
 ### ordinary Union 上方 Project/Filter 的整 Task 交接
 
-当前兼容实现已接入正式源码，**[产品构建](../../runs/dev-prepare/20261124-native-union-consumers/report.json)通过，限定运行与最终独立复审完成**。首域为实际确定性P/F→ordinary Union，分支沿上一节fixed Source/确定性P/F、正分区域、无partitioner、位置精确类型及非零业务输出；保原Unknown分布/空ordering，不穿越其它算子、第二Union或Coalesce。根Union已验证证据不认证本组合。
+当前兼容实现已接入正式源码，**产品构建通过，限定运行与最终独立复审完成**。首域为实际确定性P/F→ordinary Union，分支沿上一节fixed Source/确定性P/F、正分区域、无partitioner、位置精确类型及非零业务输出；保原Unknown分布/空ordering，不穿越其它算子、第二Union或Coalesce。根Union已验证证据不认证本组合。
 
 只读native_union_input先定位actual Union，无Union时返回空而不拒绝其它既有家族；命中后核actual children/output、同context/services、真实OneToOneDependency和完整occurrence分区域/父索引。whole-root native编译在最终root clone中找到actual Union cutoff，输入保持完整common storage schema，复用原binder/原生输入和P/F计算；输出layout及row-domain proof归actual上方root。direct compute与columnar仍沿原拒绝边界，不放松Source TaskContext检查。
 
 EP保留真实Union common NodeDescription及BranchProjection/Concat的width/type/nullable/identity合同，另以既有LocalUnary computation表达上方P/F，由原narrow selector按完整同一分区域融合，不新增Stage、物化、wire、row/value serde或状态权威。common各ordinal持独立ValueId，不能把末端输出schema反填Union；内部表达式provenance保存已核producer PhysicalColumn，非Union输入仍先经过原严格ColumnScope。仅认证的Union cut按完整ordinal供给列；上方AttributeReference沿实际AttributeSeq/BindReferences首匹配，Filter保完整位置，computed输出freshperordinal，不能按同名/同ExprId猜物理值。
 
-重复first-PP ExprId的原Union common/Concat保{0,1}，上方Attribute投影则按固定源首匹配为{0,0}；两者合同不同。Filter按ExprId强化非空而native谓词绑定首slot，现有native layout/row-domain guards仅核owner/bindings/type/行域，不独立证明各位置nullable。资格helper因此逐actualFilter比较input/output：nullable→NOT NULL仅接纳该ExprId的首匹配slot，其它尚未证明的跨slot强化明确拒绝，不改PP或全局nullable策略；已独立nonnullable sibling不误拒。即使某些重复slot经先前Project已等价，未取得逐位置证明时仍保守拒绝，后继可在该资格边界补等价证明，不把同ExprId当现成物理事实。新增[nullable delta来源](../../runs/spark-porting-source/native-union-consumers-nullability-next/manifest.json)已应用（patch SHA256 512c52a7da94c00d0bc572b881444e61863a3aa80cc9c47386af75c4932301f5），实际NULL文件反例、IsNull正例和真实branch Filter保证的已nonnullable sibling正例已由本批foundation unit实际通过。
+重复first-PP ExprId的原Union common/Concat保{0,1}，上方Attribute投影则按固定源首匹配为{0,0}；两者合同不同。Filter按ExprId强化非空而native谓词绑定首slot，现有native layout/row-domain guards仅核owner/bindings/type/行域，不独立证明各位置nullable。资格helper因此逐actualFilter比较input/output：nullable→NOT NULL仅接纳该ExprId的首匹配slot，其它尚未证明的跨slot强化明确拒绝，不改PP或全局nullable策略；已独立nonnullable sibling不误拒。即使某些重复slot经先前Project已等价，未取得逐位置证明时仍保守拒绝，后继可在该资格边界补等价证明，不把同ExprId当现成物理事实。
 
 LP/PP profile保相同确定性P/F root资格；优化前透明SubqueryAlias保原Before支持，由真实FinishAnalysis去除后再按After/PP资格核对，不拿raw Alias当优化后计划。默认Session网络对真实upper PP/RDD形状做断言；为留住这些实际消费者，只在相应测试中排除可选PushProjectionThroughUnion及早期CombineUnions内部的独立投影下推入口、ColumnPruning，Filter另排除PushDownPredicates及Extract Python UDFs批次独立PushPredicateThroughNonJoin，Chain再排除CollapseProject。必要Analyzer、proof、Planner/准备链不关闭。
 
-固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`实读UnionRDD.scala:77–112、basicPhysicalOperators.scala:68–103/274–287/686–715、RDDSuite.scala:130–181，以及BoundAttribute.scala/AttributeSeq的首ordinal绑定；未运行JVM suites。采用源occurrence/RangeDependency和逐分区P/F消费，局部表达式/计算仍归DuckDB。已应用[foundation](../../runs/spark-porting-source/native-union-consumers-foundation-next/manifest.json)、[EP](../../runs/spark-porting-source/native-union-consumers-ep-next/manifest.json)、[Session](../../runs/spark-porting-source/native-union-consumers-session-next/manifest.json)三个包，patch SHA256分别1c75dc8aeb433f5f7739390d17ec7c58242c82ea99586b4f57f8b4e3ec69d562、1d491fa85e491add5205871d4e86dfb8cc4c83e1d9e404121f6fadf808d3eb2c、1280cfe66fea31bd32dd207e928c205588e01589d3cb7f783557774c503cd2e1；manifest草稿状态描述打包时刻，不代替当前验证。
+固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`实读UnionRDD.scala:77–112、basicPhysicalOperators.scala:68–103/274–287/686–715、RDDSuite.scala:130–181，以及BoundAttribute.scala/AttributeSeq的首ordinal绑定；未运行JVM suites。采用源occurrence/RangeDependency和逐分区P/F消费，局部表达式/计算仍归DuckDB。
 
 验证范围：原6场景+root重放7执行/25selected保持；新增5形态×普通/重复occurrence两域及upper重放，共16场景/18执行/68selected；修正Rand拒绝层次后该矩阵已实际通过，以实际shape、1Stage/分区和selected、混合nullable、正分区空行、owner释放、重放及独立DuckDB完整袋断言为准。foundation另核actual重复ExprId native cut；既有native_rdd_execution夹具中的实际PP→EP低层case绕过Analyzer保重复first-PP ExprId，独立核两common ValueId、upper首ordinal绑定及Filter位置并执行Worker袋oracle，不把它写成默认Session网络。零域、其它父族/消费者、direct compute/columnar、PG新ingress、取消恢复与AQE不由本批闭合。
 
-[首13项main及documentation检查](../../runs/test-runner/20261124-native-union-consumers/report.json)中12项main和documentation通过：foundation含实际NULL/重复身份拒绝与正例、低层重复first-PP PP→EP及Worker袋、Optimizer/QueryExecution及相邻Coalesce/TopK/聚合均通过；默认Session Union网络在新增Rand负例处失败，尚未进入本轮网络执行。实际read Analyzer表达式域未支持Rand，会先于Union profile拒绝；修正测试要求的错误拒绝层次，保精确诊断和split未执行断言，不扩产品表达式域。[Rand拒绝层次修正后网络及documentation补验](../../runs/test-runner/20261124-native-union-consumers-analysis-boundary/report.json)通过全部16场景/18执行/68selected；原失败报告保留，产品未因fixture修正改变，相邻12项main按首轮同产品代码证据复用，不声称集中检查一次全绿。0e8c51be完整14文件独立固定快照审查未发现可操作问题（未自行运行测试），6cc5dff2完整3文件delta复审未发现产品/fixture缺陷，指出owner阶段状态P2；daccf178五owner修订及359db9c3残留导航修订经独立复审确认P2闭合、未发现新增可操作问题，均未自行运行测试。
+尚未进入本轮网络执行。实际read Analyzer表达式域未支持Rand，会先于Union profile拒绝；修正测试要求的错误拒绝层次，保精确诊断和split未执行断言，不扩产品表达式域。0e8c51be完整14文件独立固定快照审查未发现可操作问题（未自行运行测试），6cc5dff2完整3文件delta复审未发现产品/fixture缺陷，指出owner阶段状态P2；daccf178五owner修订及359db9c3残留导航修订经独立复审确认P2闭合、未发现新增可操作问题，均未自行运行测试。
 
 <a id="native-coalesced-rdd"></a>
 ### narrow Coalesce 的真实分组与固定输入交接
@@ -774,11 +769,11 @@ EP 先用既有 source_splits 校验完整原始固定 source domain，再按 ac
 
 **保留差异：** Spark CoalescedRDD.compute 将同一输出 TaskContext 委托给多父 iterator，本项目 Source direct compute 原保护要求 context partition_id 与当前父 partition index 相等。当前仅走真实 EP/Worker，direct Coalesce.compute 明确不支持；不以 TLS、新 Context 或放松 Source guard 掩盖差异。零父分区且请求1时的 EmptyRDDWithPartitions 归既有零域待办；零行且正分区的输入不等于该零域。列式执行、locality、其它父/上方组合、完整 clearDependencies 释放、取消/故障/重试/恢复与 AQE 均未由本批闭合。
 
-固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的实际依据为 CoalescedRDD.scala:37–124/333–344/391–397、basicPhysicalOperators.scala:717–768、RDDSuite.scala:401–445；分别约束 actual group/dependency/委托、无 locality 分组、PP 请求计数与空父例外、降分区/不扩宽的行为。未运行 JVM suites。当前 [EP 草稿清单](../../runs/spark-porting-source/native-coalesce-ep-next/manifest.json)记录打包时的 isolated draft 状态；三包均已应用；[foundation清单](../../runs/spark-porting-source/native-coalesce-foundation-next/manifest.json)的patch SHA256为8ee246fe645ea444a1ba5a02c62db5a07d5f386a4ce3a1df3fe44bf889f31a9d，[EP清单](../../runs/spark-porting-source/native-coalesce-ep-next/manifest.json)为473e317e3204253004641b9692afa236818152ec6ae4ebff64049fa56a749fcb，[Session清单](../../runs/spark-porting-source/native-coalesce-session-next/manifest.json)为3e1bacc0538a0a40f856a3978a6fd1ef520b11f4553763ba26ad9d734f3ef004，打包时状态不代表运行证据。
+固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的实际依据为 CoalescedRDD.scala:37–124/333–344/391–397、basicPhysicalOperators.scala:717–768、RDDSuite.scala:401–445；分别约束 actual group/dependency/委托、无 locality 分组、PP 请求计数与空父例外、降分区/不扩宽的行为。未运行 JVM suites。
 
 [真实RDD单元](../../tests/duckdb/native_coalesced_rdd_test.cpp)与[默认Session网络测试](../../tests/cli/native_coalesced_rdd_execution_test.cpp)已实际执行通过。网络走默认Session/Analyzer/Optimizer/Planner/准备→双Worker，7场景加首次EP重放共8执行/15selected：5→2 Source、5→1、2→5、5→2 P/F、5→1过滤空行、同文件5个真实rowgroup→2 P/F、包含同URI重复occurrence的5输入→3 P/F；核实际一Stage/K Tasks、owners释放与独立DuckDB完整袋。单元核10→1/2/3/10/20精确grouping/dependency及实际父指针、PP请求与实际域分义、schema/owner/services/TaskContext/foreign partition和重复策略输出、零业务/非确定/LocalLimit父拒绝。未据此声明零partition/locality/完整恢复已经实测。
 
-Coalesce本批[产品构建](../../runs/dev-prepare/20261124-native-coalesced-rdd/report.json)通过；[首16项集中检查](../../runs/test-runner/20261124-native-coalesced-rdd/report.json)中13项执行检查及documentation通过，新增unit/网络均通过，网络7场景+重放共8执行/15selected。Optimizer新断言错误固定原SubqueryAlias qualifier，已按原FinishAnalysis消除资格调整为只忽略qualifier并严格保持其余属性；旧Gather负例错误拒绝新增Source/PF能力，改为仍不支持的Coalesce over Shuffle。[两项聚焦补验](../../runs/test-runner/20261124-native-coalesced-fixtures/report.json)全部通过，产品未因此改变；5ddbe30c完整21文件独立静态审查未发现可操作问题（未自行运行测试），8d2c3f85测试delta独立复审未发现产品/测试问题，同时指出本owner旧“未运行”段与新证据冲突；cc1f6f04五owner修订复审确认冲突关闭、未发现新增可操作问题（未自行运行测试），[文档检查](../../runs/test-runner/20261124-native-coalesced-reviewed-documentation/report.json)通过；未改变的13项执行检查按首轮范围复用，不声称最终整仓一次全绿。
+Optimizer新断言错误固定原SubqueryAlias qualifier，已按原FinishAnalysis消除资格调整为只忽略qualifier并严格保持其余属性；旧Gather负例错误拒绝新增Source/PF能力，改为仍不支持的Coalesce over Shuffle。两项聚焦补验全部通过，产品未因此改变；5ddbe30c完整21文件独立静态审查未发现可操作问题（未自行运行测试），8d2c3f85测试delta独立复审未发现产品/测试问题，同时指出本owner旧“未运行”段与新证据冲突；cc1f6f04五owner修订复审确认冲突关闭、未发现新增可操作问题（未自行运行测试），文档检查通过；未改变的13项执行检查按首轮范围复用，不声称最终整仓一次全绿。
 
 
 <a id="native-coalesced-consumers"></a>
@@ -790,20 +785,20 @@ Coalesce本批[产品构建](../../runs/dev-prepare/20261124-native-coalesced-rd
 
 EP在同一Source region保存嵌入的actual Coalesced owner，上下两侧仅记录实际P/F步骤并保持执行顺序；Coalesce.output等于child.output，因此原producer-local表达式来源可连续追踪，计算Alias fresh ValueId、直接Alias身份和Filter nullable refinement规则保持。原完整source domain校验与grouped source_splits复用嵌入owner，不把Coalesce或其父建成独立computation；保持一Stage/K Tasks、K=min(request,N)与PP请求数分义，不新增物化、Shuffle、codec、通用serde或状态权威。含Coalesce的direct compute链仍明确不支持，不放松Source guard。
 
-固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`实际读取basicPhysicalOperators.scala:42–111/218–253/717–768与CoalescedRDD.scala:98–108；采用上方P/F对实际Coalesce输出分区执行、Coalesce仅组合真实父分区的边界，局部计算仍复用原DuckDB P/F树与既有codec。未运行JVM suites。[EP草稿清单](../../runs/spark-porting-source/native-coalesce-consumers-ep-next/manifest.json)描述打包时状态；三包均已应用，[foundation清单](../../runs/spark-porting-source/native-coalesce-consumers-foundation-next/manifest.json)patch SHA256为807b11c6e8895741d87f24521aafa4431e843a639e3af40b58d23a9a9bf548fc，[EP清单](../../runs/spark-porting-source/native-coalesce-consumers-ep-next/manifest.json)为7602dda5a9e0dab7173e8f0e3dda154ede2223d913093ffb52d6a99789439840，[Session清单](../../runs/spark-porting-source/native-coalesce-consumers-session-next/manifest.json)为7ad9bd8c5752947ca151f191e885180011a5bebb35008260908d8f0d46167217；两unit另补直接null_expressions声明。未作为构建或运行证据。
+固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`实际读取basicPhysicalOperators.scala:42–111/218–253/717–768与CoalescedRDD.scala:98–108；采用上方P/F对实际Coalesce输出分区执行、Coalesce仅组合真实父分区的边界，局部计算仍复用原DuckDB P/F树与既有codec。未运行JVM suites。未作为构建或运行证据。
 
 现有单元及默认Session双Worker网络已扩展并通过：直接/计算/重复Alias、重排、nullable refinement、多层P/F及过滤空行，释放owners后执行并按独立DuckDB完整袋与一Stage/K selected核对。保原7加新10共17场景，加base与consumer两次EP重放共19执行/32selected已实际通过。为保留真实上方Filter，相关场景同时排除默认wrapper PushDownPredicates与后续Extract Python UDFs批次独立注册的PushPredicateThroughNonJoin；单关任一入口仍可能发生下推，Chain再排除CollapseProject/ColumnPruning；必要read proof、Planner准备和输出校验不关闭。零域/locality、其它父及上方算子、PG ingress、列式执行、完整释放/取消/恢复和AQE仍未由本增量闭合。
 
-本批[产品构建](../../runs/dev-prepare/20261124-native-coalesced-consumers/report.json)通过；[首13项](../../runs/test-runner/20261124-native-coalesced-consumers/report.json)10项执行检查及documentation通过，Optimizer和网络两个新断言失败。原始LP含SubqueryAlias误交After verifier，修为先执行真实Optimizer再核After，[诊断补验](../../runs/test-runner/20261124-native-coalesced-consumers-diagnostic/report.json)Optimizer通过；该网络报告定位实际Filter仍被后续Extract Python UDFs批次的独立PushPredicateThroughNonJoin下推。夹具同时关闭wrapper与该独立可选入口后，[网络补验](../../runs/test-runner/20261124-native-coalesced-consumers-predicate-entry/report.json)通过全部17场景+两次重放/19执行/32selected。保真实upperFilter/Chain及必要proof/preparations，产品未因这两次夹具修订改变；相邻未变十项执行检查按首轮范围复用，不声称最终整仓一次全绿。1aacf2e9全14文件独立固定快照审查未发现可操作问题（未自行运行测试）；6e5d4fac完整6文件fixture/文档delta独立复审未发现可操作问题，并只读核实实际报告终态（未自行运行测试）。CTest XML输出截断不作为逐行计数依据，17矩阵/两次重放/每轮selected强断言及实际通过共同支持19执行/32selected；原始报告与日志保留。
+保真实upperFilter/Chain及必要proof/preparations，产品未因这两次夹具修订改变；相邻未变十项执行检查按首轮范围复用，不声称最终整仓一次全绿。1aacf2e9全14文件独立固定快照审查未发现可操作问题（未自行运行测试）；6e5d4fac完整6文件fixture/文档delta独立复审未发现可操作问题，并只读核实实际报告终态（未自行运行测试）。CTest XML输出截断不作为逐行计数依据，17矩阵/两次重放/每轮selected强断言及实际通过共同支持19执行/32selected；原始报告与日志保留。
 
 原NativeRDD的静态Shuffle执行证据不代表AQE已启用；首个actual Origin/SQLConf/完整read-domain→原Coordinator候选安装的兼容实现与当前状态统一归[AQE owner](spark-aqe.md#native-rdd-read-coalesce)，已接入且限定运行通过，当前完整证据及复审状态归该owner；未打开完整QueryStage/LP重规划。后继[真实ShuffleQueryStage observer](spark-aqe.md#native-shuffle-query-stage-observer)已接入且限定验证通过：MapOutputStatistics为低层不可变metadata，实际selected snapshot与向量进入原数值内核；factory保留actual detached PP及input metadata直到末根释放，编译runtime沿既有clone边界先释放，不新增输出权威或LP回链。
 
 <a id="native-window-rdd"></a>
 ### global Window 的真实 RDD 与原生 Task 交接
 
-当前兼容实现已接入正式源码，**[最终产品构建](../../runs/dev-prepare/20261124-native-window-key-occurrence/report.json)通过，限定运行及独立修订复审完成**。首域为global Window（空partitionSpec）、已由实际query连接绑定的row_number/rank/dense_rank及required ROWS UNBOUNDED PRECEDING/CURRENT ROW frame；输入限原正分区fixed Source/确定性P/F→实际Single Shuffle→已资格Sort。该已验证首批以Window为实际根；后继确定性P/F消费者按[独立增量](#native-window-consumers)记录当前状态，Hash兼容增量按[后继合同](#native-hash-window-rdd)记录状态，WindowGroupLimit或其它父族仍拒绝。零行正分区域沿原真实输入，不以零partition或假Single替代。
+当前兼容实现已接入正式源码，**最终产品构建通过，限定运行及独立修订复审完成**。首域为global Window（空partitionSpec）、已由实际query连接绑定的row_number/rank/dense_rank及required ROWS UNBOUNDED PRECEDING/CURRENT ROW frame；输入限原正分区fixed Source/确定性P/F→实际Single Shuffle→已资格Sort。该已验证首批以Window为实际根；后继确定性P/F消费者按[独立增量](#native-window-consumers)记录当前状态，Hash兼容增量按[后继合同](#native-hash-window-rdd)记录状态，WindowGroupLimit或其它父族仍拒绝。零行正分区域沿原真实输入，不以零partition或假Single替代。
 
-[NativeWindowRDD/Binding](../../include/cspark/spark_task/native_window_rdd.hpp)保存actual Window clone及完整actual Sort-parent输出layout，重证同context/services、Single一分区、原Shuffle handle与正source域、真实OneToOne依赖和父分区。WindowExec.do_execute沿原typedbackend返回该RDD；函数、frame、order和native builtin snapshot在实际compile连接重证，input/result ExprIds须唯一、排序键是actual直接属性。普通metadata clone不拷回执行缓存；binding不保存窗口计数或另建任务/输出状态。
+[NativeWindowRDD/Binding](../../include/lemo/spark_task/native_window_rdd.hpp)保存actual Window clone及完整actual Sort-parent输出layout，重证同context/services、Single一分区、原Shuffle handle与正source域、真实OneToOne依赖和父分区。WindowExec.do_execute沿原typedbackend返回该RDD；函数、frame、order和native builtin snapshot在实际compile连接重证，input/result ExprIds须唯一、排序键是actual直接属性。普通metadata clone不拷回执行缓存；binding不保存窗口计数或另建任务/输出状态。
 
 已native-bound typed LP仍走原Analyzer/Optimizer/Planner/必要准备。Analyzer的同一read verifier在原规则前后运行，允许原UnspecifiedFrame与Rank内部尚为空的ORDER；通过现bind_native_ranking_window重新绑定，再由新private Definition的equals核原provider/snapshot。它不修改LP、不造probe、不重复运行规则；真正ResolveWindowFrame/Order/CheckAnalysis保持原权威。Optimizer对actual完整spec调用现窗口bridge，QE只作execution层结构/分布检查，backend再在actual连接严格恢复。未绑定raw函数和伪definition拒绝；未解析函数名的registry安装留后继，不把空definition当resolved。当前返回native BIGINT，保留既有[类型差异](catalyst-expressions.md#ranking-window-functions)，不压窄伪装Spark INTEGER。
 
@@ -813,13 +808,13 @@ EP在同一Source region保存嵌入的actual Coalesced owner，上下两侧仅�
 
 RDD serializer显式选择既有Single Window出口，不能因区域含Sort而误走禁止Window的local-pipeline serializer。对Project/Order/LogicalWindow/Get，现composition_graph只识别Union/Set/Distinct/CTE，required ranking ROWS不触发extended frame，故flags为window=true/window_frames=false/composition=false、Single，沿原format8。原encoder/decoder、restore flags和partition contract均已接受该形状；Single声明仍不能代替actual AllTuples/EnsureRequirements/RDD完整域证明。
 
-固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`实读WindowExecBase.scala:27–51、WindowExec.scala:87–118、WindowGroupLimitExec.scala:44–95、SparkStrategies.scala:665–688及DataFrameWindowFunctionsSuite.scala:47–78；DuckDB2.0固定source `69850c5f1e805a54663c6e6eeb15762f2d3c8a8b`实读physical_window.cpp:1239–1251、physical_window.hpp/plan_window.cpp。未运行JVM suites。[foundation](../../runs/spark-porting-source/native-window-rdd-foundation-next/manifest.json)、[EP](../../runs/spark-porting-source/native-window-rdd-ep-next/manifest.json)、[Session](../../runs/spark-porting-source/native-window-rdd-session-next/manifest.json)三包已应用，patch SHA256分别cc0cd774a0d8cade19424db30b25bb7d92104f355740a79e857497d1cfa4f078、28b2c9158a1830d6f838fe66484e2ec41cc35e6738f24a7985401bd6e08587c5、cd90564d2c4a06672f1e9d3a521ba3a42e9baab3e2be5c979e187402cd9355a0；清单描述打包时草稿状态，不代替当前验收。
+固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`实读WindowExecBase.scala:27–51、WindowExec.scala:87–118、WindowGroupLimitExec.scala:44–95、SparkStrategies.scala:665–688及DataFrameWindowFunctionsSuite.scala:47–78；DuckDB2.0固定source `69850c5f1e805a54663c6e6eeb15762f2d3c8a8b`实读physical_window.cpp:1239–1251、physical_window.hpp/plan_window.cpp。未运行JVM suites。
 
-限定证据：[foundation UT](../../tests/duckdb/native_window_rdd_test.cpp)六种排名/方向矩阵在旧限定名键下通过，覆盖format8 roundtrip、真实PP→RDD、完整Single/OneToOne、强尾排序与袋oracle、wrong cut/schema/role/frame/provider/domain/services及末根释放；foreign ExprId/type/不安全nullable负例可由ValidateRequirements提前拒绝，不单独宣称direct_orders每条分支。其[键修订补验](../../runs/test-runner/20261124-native-window-key-occurrence/report.json)UT及documentation通过。[最终默认Session双Worker网络与documentation](../../runs/test-runner/20261124-native-window-order-oracle/report.json)通过12场景+2次重放，共14执行/54selected，核actual Analyzer填frame/Rank内部ORDER、3map→原Gather→1Window Task、多函数、ASC/DESC/NULL、peer gaps、两种强尾顺序、空行正域/单map源、owners释放/原制品不变。RowNumber不同payload的peers使用唯一tie-breaker；仅跨query/制品重放证明排名重置，不称Hash分组内reset。取消/FetchFailed/admission/安装失败、大规模spill、完整frame/函数/HashWindow及PG新入口仍未证明。
+限定证据：[foundation UT](../../tests/duckdb/native_window_rdd_test.cpp)六种排名/方向矩阵在旧限定名键下通过，覆盖format8 roundtrip、真实PP→RDD、完整Single/OneToOne、强尾排序与袋oracle、wrong cut/schema/role/frame/provider/domain/services及末根释放；foreign ExprId/type/不安全nullable负例可由ValidateRequirements提前拒绝，不单独宣称direct_orders每条分支。最终默认Session双Worker网络与documentation通过12场景+2次重放，共14执行/54selected，核actual Analyzer填frame/Rank内部ORDER、3map→原Gather→1Window Task、多函数、ASC/DESC/NULL、peer gaps、两种强尾顺序、空行正域/单map源、owners释放/原制品不变。RowNumber不同payload的peers使用唯一tie-breaker；仅跨query/制品重放证明排名重置，不称Hash分组内reset。取消/FetchFailed/admission/安装失败、大规模spill、完整frame/函数/HashWindow及PG新入口仍未证明。
 
-默认Analyzer衔接沿固定CollationTypeCoercion.scala:95的case other，仅透传WindowSpec/frame/boundary非scalar角色，并用当前private Definition作equals receiver认证native ranking及WindowExpression；childrenResolved门禁、未知拒绝与原Frame/Order权威保持。[限定来源](../../runs/spark-porting-source/native-window-collation-dispatch-next/manifest.json)已应用。[Collation补验](../../runs/test-runner/20261124-native-window-collation/report.json)三UT及documentation通过，网络越过该阻塞后发现额外qualifier门禁；[诊断报告](../../runs/test-runner/20261124-native-window-attribute-diagnostic/report.json)确认合法键s.key/s.value与FinishAnalysis后的actual key/value限定名不同，类型/nullable一致。按固定BoundAttribute.scala:68–85及现有same_key_reference机制，仅移除qualifier相等要求，仍以ExprId实际序号核精确类型/metadata/annotations/保守nullable。最终产品build及相关UT证据如上；相邻未变执行检查按[首运行轮](../../runs/test-runner/20261124-native-window-rdd-runtime/report.json)12main复用，不称最终全仓一次全绿。
+默认Analyzer衔接沿固定CollationTypeCoercion.scala:95的case other，仅透传WindowSpec/frame/boundary非scalar角色，并用当前private Definition作equals receiver认证native ranking及WindowExpression；childrenResolved门禁、未知拒绝与原Frame/Order权威保持。Collation补验三UT及documentation通过，网络越过该阻塞后发现额外qualifier门禁；诊断记录确认合法键s.key/s.value与FinishAnalysis后的actual key/value限定名不同，类型/nullable一致。按固定BoundAttribute.scala:68–85及现有same_key_reference机制，仅移除qualifier相等要求，仍以ExprId实际序号核精确类型/metadata/annotations/保守nullable。最终产品build及相关UT证据如上；相邻未变执行检查按首运行轮12main复用，不称最终全仓一次全绿。
 
-历史失败保留：[首准备](../../runs/test-runner/20261124-native-window-rdd/report.json)及[SDK补准备](../../runs/test-runner/20261124-native-window-rdd-sdk/report.json)均results为空，分别为新测试SDK枚举/完整头文件错误和缺必需SessionOptions；伪definition临时引用亦修为自有LogicalType。随后实际运行发现必经Collation分派缺口、再发现合法key qualifier过严拒绝，按上述固定源作兼容修订。[键补验](../../runs/test-runner/20261124-native-window-key-occurrence/report.json)网络完成前六场景，第七Worker执行及袋校验通过后，顺序oracle误用禁文件访问planning DB失败；只改独立普通DuckDB oracle后最终网络通过，生产planning DB安全配置未变。032afc08完整23文件独立审查发现测试构建P1；e791b415完整8文件delta、26b20c6b完整4文件键修订、7f382dfd完整3文件oracle修订均经独立固定源码快照复审，未发现新增可操作问题，review未自行运行测试；最终终态由主线程核实。原失败日志/报告保留。
+随后实际运行发现必经Collation分派缺口、再发现合法key qualifier过严拒绝，按上述固定源作兼容修订。032afc08完整23文件独立审查发现测试构建P1；e791b415完整8文件delta、26b20c6b完整4文件键修订、7f382dfd完整3文件oracle修订均经独立固定源码快照复审，未发现新增可操作问题，review未自行运行测试；最终终态由主线程核实。原失败日志/报告保留。
 
 <a id="native-window-consumers"></a>
 ### global Window 上方的确定性 Project/Filter
@@ -830,13 +825,13 @@ RDD serializer显式选择既有Single Window出口，不能因区域含Sort而�
 
 EP为共同Window保留完整child+ranking输出，上层用原PartitionLocal/LocalUnary与实际表达式逐ordinal provenance，原selector窄融合到同一Task。对该合格Window upper跳过ordered-local shortcut及相应alias推导；WindowNode仍只发布Single，不凭实际PP继承排序伪造EP ordering证书。原Window native body恢复完整child排序，上方P/F的真实顺序保持须由保留强尾键的独立网络oracle验证；删排序键也须实际执行，不以早cut或source重扫替代。
 
-[foundation来源](../../runs/spark-porting-source/native-window-consumers-foundation-next/manifest.json)与[EP来源](../../runs/spark-porting-source/native-window-consumers-ep-next/manifest.json)已应用，patch SHA256分别2d7df8735d0296760c6534a7a485b0496f2af311d36d6ddf0ce4fab412b3a2c3、a5e1392848b9f5f0539c12aa247c375685e9a97a790c4a58331c7bfaa273ad70；清单保留打包时草稿状态。固定Spark4.0.1原Window完整输出/AllTuples/child ordering及basicPhysicalOperators的P/F分区局部机制保留；计算/state/memory/spill仍归DuckDB，无新wire/Stage/状态authority。[Session来源](../../runs/spark-porting-source/native-window-consumers-session-next/manifest.json)已应用（patch SHA256 f2ff977ad4c6a4f97a57bf4fa0d1dd836a526d043c39dfcb196e1c6f6c3d3fd5）：Analyzer与Optimizer Before保原透明SubqueryAlias，After不放行残留Alias；QE只拓展actual unary P/F路径，普通逐child表达式可见域/native proof继续原位运行。真实双Worker矩阵限定验证通过，证据见下；PG ingress及取消恢复不在本批验收内。
+固定Spark4.0.1原Window完整输出/AllTuples/child ordering及basicPhysicalOperators的P/F分区局部机制保留；计算/state/memory/spill仍归DuckDB，无新wire/Stage/状态authority。真实双Worker矩阵限定验证通过，证据见下；PG ingress及取消恢复不在本批验收内。
 
-[最终网络及documentation](../../runs/test-runner/20261124-native-window-consumers-filter-output/report.json)通过原12场景+2重放/14执行54selected与新增六场景+两次upper制品重放/8执行32selected，总22执行86selected。覆盖保留/删除排序键、完整三ranking common输出、多层PFPF别名、实际Filter nullable强化（外层Alias可保守nullable）、rank过滤/实际空行正域、ASC/DESC/NULL、强尾全序独立oracle及每次冻结encode_plan不变。每次actual 2Worker、2Stage、3map+1final（原single例外沿原1map），source只split一次；不重扫/重算common Window。新增upper为typed完整canonical frame/实际Rank ORDER输入；原14/54单独保留原Analyzer补raw frame/internal ORDER证据，不把两者混成未解析upper名字解析支持。
+覆盖保留/删除排序键、完整三ranking common输出、多层PFPF别名、实际Filter nullable强化（外层Alias可保守nullable）、rank过滤/实际空行正域、ASC/DESC/NULL、强尾全序独立oracle及每次冻结encode_plan不变。每次actual 2Worker、2Stage、3map+1final（原single例外沿原1map），source只split一次；不重扫/重算common Window。新增upper为typed完整canonical frame/实际Rank ORDER输入；原14/54单独保留原Analyzer补raw frame/internal ORDER证据，不把两者混成未解析upper名字解析支持。
 
 追加Multi为观察actual PFPF/中间alias布局仅排除两处predicate入口与ColumnPruning；rank-filter几例关闭InferWindowGroupLimit验证保守路径，mandatory规则保持。native BIGINT literal不命中当前INTEGER-only limit extractor，不称已触发group-limit重写。实际Window RDD/Task为Single；最终普通P/F kernel沿原partition_contract发布RowLocal，common Window kernel仍Single。布局/完整域/重复ExprId unsafe nullable强化负例与独立结果oracle分别验证，不将kernel capability当EP分布证明。
 
-[产品构建](../../runs/dev-prepare/20261124-native-window-consumers/report.json)prepared；[首集中12main及documentation](../../runs/test-runner/20261124-native-window-consumers/report.json)10main及documentation通过（含new Window upper UT、Optimizer、实际Sort/TopK/Union），Analyzer/network新fixture误用raw Window Alias导出属性而失败。固定namedExpressions.scala:195–200与本项目Alias::to_attribute对unresolved child返回UnresolvedAttribute；父P/F的AttributeSeq读取qualifier抛错。只改新增typed upper fixture提供canonical ROWS/actual Rank ORDER，原raw根矩阵保留，不修改产品、不造identity或shadow Analyzer。[typed首补准备](../../runs/test-runner/20261124-native-window-consumers-typed-input/report.json)因root新测试frame指针误用Expression基类停止、results为空，按WindowFrame原接口修订；非依赖/bootstrap故障。[typed-frame补验](../../runs/test-runner/20261124-native-window-consumers-typed-frame/report.json)Analyzer及documentation通过，网络新断言误要求P/F kernel Single；按fragment.cpp:1028–1030改为RowLocal，保actual Single域与common/final schema断言。[RowLocal补验](../../runs/test-runner/20261124-native-window-consumers-row-local/report.json)又发现新增断言误要求外层Alias nonnullable，按原Project/Filter不同output合同改核actual Filter强化，最终public metadata仍逐字段对照root。以上网络失败均在全部plans编译阶段、Worker未启动；最终网络才证明完整22/86。仅fixture修订，10项未变main按首轮产品证据复用，Analyzer按typed-frame补验，不称最终全仓一次全绿。
+固定namedExpressions.scala:195–200与本项目Alias::to_attribute对unresolved child返回UnresolvedAttribute；父P/F的AttributeSeq读取qualifier抛错。只改新增typed upper fixture提供canonical ROWS/actual Rank ORDER，原raw根矩阵保留，不修改产品、不造identity或shadow Analyzer。以上网络失败均在全部plans编译阶段、Worker未启动；最终网络才证明完整22/86。仅fixture修订，10项未变main按首轮产品证据复用，Analyzer按typed-frame补验，不称最终全仓一次全绿。
 
 d36bf9eb完整13文件独立固定源码快照审查未发现可操作问题；20970a0b完整4文件fixture/docs复审确认frame指针构建P1，71d353bf完整3文件复审确认闭合；5ce8b41d完整3文件RowLocal断言及50fc4c12完整3文件Filter输出断言修订复审未发现新增可操作问题，均未自行运行测试。源码隔离不代表机器隔离；最终报告终态由主线程核实。PG新入口、未解析upper引用、Hash/其它Window families与取消恢复未由本批证明，原失败日志/报告保留。
 
@@ -845,7 +840,7 @@ d36bf9eb完整13文件独立固定源码快照审查未发现可操作问题；2
 <a id="native-hash-window-rdd"></a>
 ### partitioned ranking Window 的 Hash 主干衔接
 
-当前codec/RDD/EP/Session兼容实现已接入，[产品构建](../../runs/dev-prepare/20261124-native-hash-window/report.json)prepared、限定集中运行及独立修订复审完成；既有PG global验收不认证PG PARTITION BY入口。首范围为原正fixed Source/PF→实际完整direct tuple Hash Shuffle→local Sort→三种native ranking Window→deterministic upper P/F，canonical ROWS不变；本RDD批不开放Join、coalesced/split read、其它frame/function或新的复用策略；PG direct PARTITION BY入口的独立实证归[入口owner](planning-kernel.md#native-pg-hash-ranking-window)。沿原ClusteredDistribution/EnsureRequirements选择实际Hash，不增加Gather、Stage或hash/output状态权威。
+当前codec/RDD/EP/Session兼容实现已接入，产品构建prepared、限定集中运行及独立修订复审完成；既有PG global验收不认证PG PARTITION BY入口。首范围为原正fixed Source/PF→实际完整direct tuple Hash Shuffle→local Sort→三种native ranking Window→deterministic upper P/F，canonical ROWS不变；本RDD批不开放Join、coalesced/split read、其它frame/function或新的复用策略；PG direct PARTITION BY入口的独立实证归[入口owner](planning-kernel.md#native-pg-hash-ranking-window)。沿原ClusteredDistribution/EnsureRequirements选择实际Hash，不增加Gather、Stage或hash/output状态权威。
 
 必要native图为恢复完整child排序的outer Order→Window→actual inner Sort→真实HashShuffle cutoff。固定DuckDB partitioned PhysicalWindow::SourceOrder为NO_ORDER，不能只在PP声明排序。现Task verifier把NativeRegion展开为虚拟Stage，HashWindow keyed输入要求真实Shuffle（typed_execution.cpp:474–548/1047–1075）；若照global路径在独立Sort片段后切Window，runtime输入会成为未被允许的Narrow，EP父Hash ValueId也不能代替该证明。因此Hash专属一个native Window computation编译actual Sort+Window+outer恢复Order，精确cut到final root clone内Sort.child及actual HashShuffle owner；EP直接使用原map producer/Shuffle read。原Sort PP/RDD/binding保留并在native compiler严格验证/执行，Single原路径与Window上方common cut不变，不改Task validator或打开Narrow例外。
 
@@ -855,17 +850,17 @@ Codec双端只在精确actual Window图中认证Order保持完整schema/type/col
 
 本批集中验证覆盖双Order Window实际图跨DB codec恢复及伪造tuple/source/schema/wrapper反例、生产ParquetOutputWriter真实hash路由后的逐bucket native结果/强尾顺序、真实Session双Worker的完整map覆盖/空bucket/多个groups同bucket/tuple/NULL/upper/replay，以及HashWindow native-region input必须external Shuffle而不是internal Sort。原单机计算、状态/内存/spill仍归DuckDB；性能、Hash故障/AQE/跨query复用不由静态核查证明。
 
-[Hash codec源包](../../runs/spark-porting-source/native-hash-window-codec-next/manifest.json)与[RDD源包](../../runs/spark-porting-source/native-hash-window-rdd-next/manifest.json)已应用，patch SHA256分别10edf7d690682b5a70911b8a3924646d350273b270469316c9b697c1bd6fbde1、56e02bb1104deff7ce9bb8f8654c0f94a92e8e2f0af8dd79e6481606150555ec；清单保留打包时草稿状态。RDD partition key沿固定BindReferences身份机制允许FinishAnalysis留下的旧qualifier，仍核actual ordinal/name/type/metadata/annotations及保守nullable，六个Hash UT构造相应旧qualified keys/真实unqualified input反例，已在首轮实际执行通过。
+RDD partition key沿固定BindReferences身份机制允许FinishAnalysis留下的旧qualifier，仍核actual ordinal/name/type/metadata/annotations及保守nullable，六个Hash UT构造相应旧qualified keys/真实unqualified input反例，已在首轮实际执行通过。
 
-[EP/Session源包](../../runs/spark-porting-source/native-hash-window-session-ep-next/manifest.json)已应用，patch SHA256 bb27596ad4e5d88978ac7b0bf61695778eda2a8a63abdde3010bbe96315b79ca；原22执行/86selected矩阵保持，新增Hash10场景+2重放12执行/86selected，合计34/172已在[最终网络](../../runs/test-runner/20261124-native-hash-window-result-selection/report.json)通过。Hash网络按actual RemotePartitions下载每bucket最终结果，核bytes/SHA、完整storage schema、独立袋oracle、single partition的grp/key/value三列真实强尾顺序；2bucket观察多个实际groups同bucket，8bucket空域按独立oracle及全部Task selected核实，远程只交非空文件（全空保一份schema文件），保3map全覆盖/selected身份/immutable制品。原After SubqueryAlias guard保留，新增After正例仅喂真实Optimizer输出。coalescible资格仍严格FinalAggregate，不顺带开放Window AQE；默认adaptive-on额外场景未新增，单独标未验。
+Hash网络按actual RemotePartitions下载每bucket最终结果，核bytes/SHA、完整storage schema、独立袋oracle、single partition的grp/key/value三列真实强尾顺序；2bucket观察多个实际groups同bucket，8bucket空域按独立oracle及全部Task selected核实，远程只交非空文件（全空保一份schema文件），保3map全覆盖/selected身份/immutable制品。原After SubqueryAlias guard保留，新增After正例仅喂真实Optimizer输出。coalescible资格仍严格FinalAggregate，不顺带开放Window AQE；默认adaptive-on额外场景未新增，单独标未验。
 
-旧generic全局Order反证链已核：可用时physical.cpp先走原Range builder，独立建立RangeRoute/Exchange与PartitionLocal Sort；否则relational建立Complete/Global Sort，由原准备满足Single/Complete资格，不具资格仍明确拒绝。两条路径均先选分布后编码；generic Sort的cut_region在编码前把即时Window整个替换proxy GET，Sort factory收到Order→cutGet，codec不回流重选需求。不能把compile_fragment仅在非空partition_keys时核scope夸成任意自定义factory的全局Order保护。[专门回归草稿](../../runs/spark-porting-source/native-hash-window-global-order-test-next/manifest.json)已应用（patch SHA256 59be4c244bb04b889ffa139cf1919f1021c61ade1510f3d8a791c5ff2b27af22）：现native_partitioned_window保原三场景，另加tuple rank+SQL根全局ORDER默认Range路径，独立HashWindow7Task/RangeSort7Task/完整四键/7桶RangeExchange与真实双Worker严格行序oracle；country固定CN，剩余ties公开行相同，不用std::sort掩盖桶序。该额外回归已在[合同补验](../../runs/test-runner/20261124-native-hash-window-contract-fixtures/report.json)通过；实际range.keys完整四键，terminal无Offset/GlobalRank消费者时output_keys应为空。
+旧generic全局Order反证链已核：可用时physical.cpp先走原Range builder，独立建立RangeRoute/Exchange与PartitionLocal Sort；否则relational建立Complete/Global Sort，由原准备满足Single/Complete资格，不具资格仍明确拒绝。两条路径均先选分布后编码；generic Sort的cut_region在编码前把即时Window整个替换proxy GET，Sort factory收到Order→cutGet，codec不回流重选需求。不能把compile_fragment仅在非空partition_keys时核scope夸成任意自定义factory的全局Order保护。测试边界：现native_partitioned_window保原三场景，另加tuple rank+SQL根全局ORDER默认Range路径，独立HashWindow7Task/RangeSort7Task/完整四键/7桶RangeExchange与真实双Worker严格行序oracle；country固定CN，剩余ties公开行相同，不用std::sort掩盖桶序。该额外回归已在合同补验通过；实际range.keys完整四键，terminal无Offset/GlobalRank消费者时output_keys应为空。
 
-验证范围与修订：首轮[准备失败](../../runs/test-runner/20261124-native-hash-window/report.json)为新网络fixture字符串拼接编译错误、results为空；改std::string后[集中运行](../../runs/test-runner/20261124-native-hash-window-string-fixture/report.json)11main及documentation通过，三个fixture失败。codec负例修为既有native I/O schema诊断；Hash Session沿原显式planner/preparations选项设置bucket数，单改SQLConf不会改变默认200；terminal Range按实际keys核四键，不把后继输出身份当本身排序合同。[三项补验](../../runs/test-runner/20261124-native-hash-window-contract-fixtures/report.json)codec/组合全局序及documentation通过，网络又误期望remote_files包含空桶。原coordinator::prepare_remote_results省略零行文件，仅全空结果保一份schema文件；fixture改为独立oracle枚举全部非空bucket，与remote receipt数量/任务集合及逐袋精确比较，同时保全部Task selected/完整Shuffle证明，产品不变。[网络及documentation收尾](../../runs/test-runner/20261124-native-hash-window-result-selection/report.json)通过34执行/172selected。11项未变检查复用首轮同产品证据，不称最后整仓一次全绿。
+codec负例修为既有native I/O schema诊断；Hash Session沿原显式planner/preparations选项设置bucket数，单改SQLConf不会改变默认200；terminal Range按实际keys核四键，不把后继输出身份当本身排序合同。原coordinator::prepare_remote_results省略零行文件，仅全空结果保一份schema文件；fixture改为独立oracle枚举全部非空bucket，与remote receipt数量/任务集合及逐袋精确比较，同时保全部Task selected/完整Shuffle证明，产品不变。11项未变检查复用首轮同产品证据，不称最后整仓一次全绿。
 
 3d8b6a1f完整19文件独立固定源码审查未发现可操作问题；58b55991/13afc8b3完整回归与字符串修订复审关闭Range预选描述P3，d48f7267完整5文件复审确认三处fixture依据，55783925完整3文件复审确认remote集合未掩盖非空桶遗漏，指出旧空文件描述P3已在本段直接修正。均未自行构建或运行测试，最终报告终态由主线程核对。Hash AQE/coalescing、故障恢复及其余父族/函数/frame不在本次实证范围；PG PARTITION BY由[后继入口](planning-kernel.md#native-pg-hash-ranking-window)独立承接，本RDD批不认证该PG验收，后继真实PG 32正例/23拒绝已独立通过。
 
-修复后的三份精确失败fixture已核无活动open引用，回收Parquet共87995B；保原报告/失败日志/selected统计，[清理回执](../../runs/cleanup/20261124-native-hash-window-fixtures/report.json)。
+修复后的三份精确失败fixture已核无活动open引用，回收Parquet共87995B；保原报告/失败日志/selected统计，清理回执。
 
 Native Result Job B增量为NativeSparkContext增加真实SparkConf(false)/源default ResourceProfile观察（无Spark资源覆盖的native host，源进程首次默认配置仍权威）；cleaner可表达实际absence，未安装Shuffle/driver保护保持。SQLExecutionRDD同时捕获原Context LocalProperties深快照，不在异步执行线程重读ambient属性。入口从actual RDD/dependencies采集readonly Stage provenance及metrics registration Context，不保planningDB；本增量尚待集中构建/运行，完整合同归[调度owner](spark-scheduler.md#native-result-job-handoff)。
 
@@ -878,8 +873,7 @@ Native Result Job B增量为NativeSparkContext增加真实SparkConf(false)/源de
 
 r5崩溃栈与夹具寿命补齐（未重验）：query ingress在ranking_window_ingress复制SortOrder区间时SIGBUS，原Window.order_spec按值返回却分两次取begin/end；现保存同一original_orders并复用于四种非法Window拒绝夹具。TakeOrdered SIGSEGV栈在预期SortOrder Borrow读取，原const引用绑定到临时sort_order vector的元素；现保存同一expected_orders用于原方向/NULL/ordinal核对。两处只修夹具容器寿命，原输入、身份和所有断言字符串不变，未放宽图owner或把崩溃视为可接受拒绝。诊断来源为2026-11-25的macOS同名测试ips及正式r5失败记录，下一与Like/ReplaceOperators已定位寿命修正集中验证。
 
-
-上述ingress/TakeOrdered夹具快照修正在collector b1274c931的[四项寿命报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-runtime-lifetimes-r1/report.json)中构建及原完整场景运行通过，包含原非法Window拒绝、实际SortOrder方向/NULL/ordinal及TopK计算/恢复检查；原r5失败证据保留。该报告不关闭CollectLimit/TakeOrdered EP消费者断言或Worker清理崩溃。
+上述ingress/TakeOrdered夹具快照修正在collector b1274c931的四项寿命记录中构建及原完整场景运行通过，包含原非法Window拒绝、实际SortOrder方向/NULL/ordinal及TopK计算/恢复检查；原r5失败证据保留。该报告不关闭CollectLimit/TakeOrdered EP消费者断言或Worker清理崩溃。
 
 ### 全图迁移直接计算封装的固定源资格
 
@@ -887,19 +881,19 @@ r5 CollectLimit/TakeOrdered 实际执行失败已定位 `seal_for_execution`：�
 
 旧 physical_layout_contract 的容量诊断夹具仍按 1000000 entries/101 个节点构造越界，而现 `plan/capacity.hpp` 为 4000000，故原输入实际未越界。夹具现用实际容量常量构造 crossing_node（当前401），保每节点10000分区、低于阈值正例、首次越界拒绝、累计前后值/跨越节点/top贡献者全部原断言与消息；没有修改生产容量或校验。此独立配套包未构建/运行，待后续集中验证。
 
-collector 0663d74e0 的[七项固定源边界报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-direct-source-boundary-r1/report.json)全部构建，直接RDD/Limit/聚合/Union/Window 五项通过；Collect/TopK 两项越过原source_rdd拒绝，停在 export compilation count 夹具，尚未关闭。原夹具假设source_parts==1时为计算阶段额外编译文件源capsule，与该阶段既有 computed-output/Worker-only direct契约冲突；现收紧为 export 不增加任何直接文件源编译，保原断言字符串、调用数和全部后续真实Worker SQL/排序/offset/重放检查。修订待同两项补验，相邻五项产品制品无变化可复用，不额外重跑。
+原夹具假设source_parts==1时为计算阶段额外编译文件源capsule，与该阶段既有 computed-output/Worker-only direct契约冲突；现收紧为 export 不增加任何直接文件源编译，保原断言字符串、调用数和全部后续真实Worker SQL/排序/offset/重放检查。修订待同两项补验，相邻五项产品制品无变化可复用，不额外重跑。 Collect/TopK 两项越过原source_rdd拒绝，停在 export compilation count 夹具，尚未关闭。
 
-collector a7e429ba0 的[三项集中补验](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-computed-limit-boundaries-r2/report.json)全部构建及运行通过：CollectLimit 17.64s、TakeOrdered 31.23s、physical_layout_contract 2.93s。原真实Worker SQL/offset/排序/输出与重放场景通过，容量夹具实际覆盖400万阈值与401节点首次越界诊断；原七项中的五项相邻执行按未变产品制品复用。关闭这三项已定位触发，不宣称不同快照拼成全424通过；整图生产默认装配、最终集成与审查状态仍开放，未新增独立审查。
+原真实Worker SQL/offset/排序/输出与重放场景通过，容量夹具实际覆盖400万阈值与401节点首次越界诊断；原七项中的五项相邻执行按未变产品制品复用。关闭这三项已定位触发，不宣称不同快照拼成全424通过；整图生产默认装配、最终集成与审查状态仍开放，未新增独立审查。
 
 ### 全图迁移旧拒绝夹具的合同对齐
 
 r5 native_shuffle_host 的 unsupported_without_host 仍要求 cleaner() 抛错，但既有 NativeSparkContext::cleaner 为metadata-only host返回真实缺失值；native_spark_context 原测试已有相同空值合同。现明确 check 空cleaner，其余ID/注册/环境/driver/push拒绝不变。r5 spark_aggregate_exec 仍匹配 SortAggregate 接入前的“complete DuckDB Task backend”，现 do_execute 已调用实际 backend->sort_aggregate，缺backend在统一SparkPlan::rdd_backend处拒绝；夹具保真实execute调用和拒绝检查，匹配该确切错误。两项仅改夹具，不改生产实现/可用能力，不借此宣称完整环境或聚合执行通过；尚未集中重验。
 
-metadata host/aggregate拒绝夹具对齐已在 collector f4465f6fd 的[三项报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-refusal-terminal-diagnostics-r1/report.json)中构建及运行通过（native_shuffle_host 0.56s、spark_aggregate_exec 0.94s）；同报告远程诊断失败及后续补验归Worker owner，不合并成该报告全绿。仅关闭两项旧预期，不外推为新增生产能力，未新增独立审查。
+metadata host/aggregate拒绝夹具对齐已在 collector f4465f6fd 的三项记录中构建及运行通过（native_shuffle_host 0.56s、spark_aggregate_exec 0.94s）；同报告远程诊断失败及后续补验归Worker owner，不合并成该报告全绿。仅关闭两项旧预期，不外推为新增生产能力，未新增独立审查。
 
 全图r5 native_physical_distribution_contract 在 ordered_local_contract 准备阶段插入分区内 Sort 后，协议-only mock encoder 仍固定 format2；生产 physical_fragment 的 local-role guard 因 expected_local=1/format2 拒绝。夹具现仅对实际选中的 PartitionLocal Sort（无Range角色）标注已有format39；原RowLocal单输入、端口与schema合同保留，未关闭生产guard、不执行伪payload、不据此称原生排序已验证。原有完整排序/隐藏key/输入域/多余Sort拒绝断言保留；此包未重验，拟集中核三组physical contract共用mock消费者。
 
-collector 82adc6e8c 的[三组physical contract集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-physical-local-role-fixture-r1/report.json)全部构建及运行通过：core 1.11s、layout 2.90s、distribution 0.18s。仅关闭协议mock的local Sort角色缺口；生产codec/执行与Shuffle权威未改，不由不执行的payload推出真实Task排序能力，未新增独立审查。
+仅关闭协议mock的local Sort角色缺口；生产codec/执行与Shuffle权威未改，不由不执行的payload推出真实Task排序能力，未新增独立审查。
 
 剩余 Join choice audit 原复用断言未满足：固定三层explicit Shuffle决定已保留，但 estimates/decisions不能定位布局丢失边。原audit新增 layouts.tsv，逐case记录prepared节点/输入producer/输出port、实际partitioning/buckets/ValueId+ordinal键，并在原断言前flush；不改选择、分区或原reused_inputs>=2/网络结果断言。此为原owner问题的聚焦证据补强，未运行、未证明产品根因，不建立第二台账。
 
@@ -909,4 +903,4 @@ collector 5bdd3bcde 的Join布局取证r2构建成功、原复用断言仍失败
 
 Join取证r3的 `runs/join-choice-audit/23462-2262754286564458/logical-plans.txt` 确认小范围键经BIGINT→INTEGER→BIGINT及SMALLINT类型缩减；布局丢失处为真实值表示变换，不是直接列投影。重读固定DuckDB compressed_materialization.cpp:235–248,289–310，统计range决定offset width，min/max决定value-preserving cast；不能把跨类型Hash当相同Hash。原“相同键表示复用”审计现用注入式BIGINT键 i*4294967297，连1024行子域也超过32位，保原所有行数、查询等值关系、footer阈值正负例、oracle1024行及>=2布局复用断言；报告记录key_stride，原历史耗时不与新输入作收益比较。生产血缘/Hash资格及优化器开关未改，修正待原完整审计验证；不因此声称跨类型Hash复用支持。
 
-collector b21e9070d 的[稳定键域完整Join审计](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-join-stable-key-domain-r1/report.json)构建及运行通过（5.67s）。原证据目录 `runs/join-choice-audit/23645-2262863863819750` 的layouts显示Shuffle模式Join7直接消费Join5、Join10直接消费Join7（三桶BIGINT同ValueId）；实际footer/rows-only阈值对照、>=2复用断言与Auto一处Broadcast条件均通过。measurements共8次真实双Worker执行，2次预热+每模式3次观测，全部1024行且matched=1，零fetch_failed/failed；只属单机loopback诊断，不比较历史不同键域耗时。首轮新增输出编译失败、r2/r3取证仍失败报告均保留；生产Hash资格/布局保护未改，未运行JVM suite或新增独立审查。
+原证据目录 `runs/join-choice-audit/23645-2262863863819750` 的layouts显示Shuffle模式Join7直接消费Join5、Join10直接消费Join7（三桶BIGINT同ValueId）；实际footer/rows-only阈值对照、>=2复用断言与Auto一处Broadcast条件均通过。measurements共8次真实双Worker执行，2次预热+每模式3次观测，全部1024行且matched=1，零fetch_failed/failed；只属单机loopback诊断，不比较历史不同键域耗时。首轮新增输出编译失败、r2/r3取证仍失败报告均保留；生产Hash资格/布局保护未改，未运行JVM suite或新增独立审查。

@@ -82,7 +82,7 @@ UUID 载体只需要保证相同 HUGEINT/UHUGEINT 值（包括 NULL）共同定�
 
 多参数 COUNT/REGR_COUNT 的 DISTINCT 先构造原生 `create_sort_key(arg1, ASC NULLS FIRST, …)`，避免把含浮点字段的私有 STRUCT 送到当前明确不支持它的分布边界。固定类型上的键保留联合相等关系；已有非 NULL 参数 FILTER 仍决定 COUNT 是否接纳该元组，交换仍使用既有普通标量列，未添加通用行编码器。原生键有构造和分配成本，不把本次正确性修复称作去除数据转换或性能优化。
 
-实际读取 DuckDB 2.0.0 `create_sort_key.cpp::CreateSortKeyBind/CreateSortKeyInternal`、`radix.hpp::EncodeFloat/EncodeDouble` 的 NaN/正负零归一，以及 `create_sort_key.test`、`create_sort_key_blob_escapes.test`；未运行上游套件。`native_analysis` 独立比较原生 STRUCT 联合去重与比较键，覆盖 NaN、正负零、无穷、NULL 及 BLOB 字段分界；`pg_native_query_counts` 仍以原生 STRUCT oracle 验证生产多参数 DISTINCT。测试专用 `LEMO_COUNT_KEY_COST_PROBE=1` 在同一私有 DuckDB、单线程、10 万预置 DOUBLE 元组/1.7 万 distinct 上，分开 R0 与交替顺序 R1–R3，记录两种原生查询的 parse/plan/execute/fetch 墙钟；不包含准备、Shuffle、PG 或分布式执行，也不作为稳定收益或容量证明。本机该次 R1–R3 原始结果为 STRUCT 1.890/1.526/1.966 ms、比较键 2.223/2.127/2.283 ms，后者在该微型场景中更慢；见[该次聚焦报告](../../runs/lemo-sql-repair-focus2/report.json)及同目录 main-results.xml。数据不代表 PG 端到端或生产性能。
+源码核对基线为 DuckDB 2.0.0 的 `create_sort_key.cpp::CreateSortKeyBind/CreateSortKeyInternal`、`radix.hpp::EncodeFloat/EncodeDouble` 及 `create_sort_key.test`、`create_sort_key_blob_escapes.test`；未运行上游套件。`native_analysis` 比较原生 STRUCT 联合去重与比较键，覆盖 NaN、正负零、无穷、NULL 及 BLOB 字段分界；`pg_native_query_counts` 使用原生 STRUCT oracle 验证生产多参数 DISTINCT。测试专用 `LEMO_COUNT_KEY_COST_PROBE=1` 在同一私有 DuckDB、单线程、10 万预置 DOUBLE 元组/1.7 万 distinct 上，分开 R0 与交替顺序 R1–R3，记录两种原生查询的 parse/plan/execute/fetch 墙钟；不包含准备、Shuffle、PG 或分布式执行。未归档的本机计时不作为当前收益或容量依据。
 
 当前生产源码没有注册 `cspark_native_state_pack_v1/unpack_v1` 或 `cspark_native_value_pack_v1/unpack_v1`；测试中的旧函数拒绝断言不代表生产仍存在这些函数。普通 Parquet 写出、Shuffle 文件打包与 PG 结果编码属于各自实际交接边界，不能仅因出现 encode/decode 就移除，也不能借此把编码塞回原生计算图。
 

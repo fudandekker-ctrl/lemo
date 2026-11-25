@@ -501,6 +501,6 @@ X/Y 的键语义与布局相容时，分区 Join 可消费相应桶；若 Join �
 
 ### 真 RDD 的共用 region 装配接缝
 
-[execution_regions.hpp](../../../include/cspark/master/execution_regions.hpp)公开原compiler-only computation/partition描述及固定`ExecutionRegionProofs`，不携带DuckDB对象、策略回调或Attempt状态。新增`lower_execution_regions`仅组合原region selection→native compile→Task expansion→正式plan validation；新入口返回原拥有fragment与validation的LoweringResult。旧PreparedPP wrapper提取相同identity/session、native求值依赖和shared边界事实后共用selector，保留旧shuffle注释后的最终验证位置及次数，不再选一套策略。
+[execution_regions.hpp](../../../include/lemo/master/execution_regions.hpp)公开原compiler-only computation/partition描述及固定`ExecutionRegionProofs`，不携带DuckDB对象、策略回调或Attempt状态。新增`lower_execution_regions`仅组合原region selection→native compile→Task expansion→正式plan validation；新入口返回原拥有fragment与validation的LoweringResult。旧PreparedPP wrapper提取相同identity/session、native求值依赖和shared边界事实后共用selector，保留旧shuffle注释后的最终验证位置及次数，不再选一套策略。
 
 新public graph要求request归属及trace.stage引用在factory前合法；core compiler实际读取的Generator/Limit/PartitionLocal/ClosedSubquery四种Spec也须在factory前是正确动态类型，Source/Empty不强制旧PP节点。任意旧native factory的全算子输入资格不由此推导；原窄依赖一对一完整映射、多个sink、shared/offset/rank与native求值边界保护保持。固定Spark4.0.1 Dependency.scala:51–57/235–257、DAGScheduler.scala:715–735/764–794及DAGSchedulerSuite:2884–2905/2537–2555已核读。保留native更严格的完整owner映射边界，未宣称全部Spark narrow族或新的Shuffle/AQE入口已经贯通。后续entry消费真实RDD lineage，不在已完成EnsureRequirements的SparkPlan之后调用旧prepare_physical_plan重新选择Exchange/Sort。

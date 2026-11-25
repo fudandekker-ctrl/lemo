@@ -6,12 +6,12 @@
 
 | 实际核读固定源码 | 当前C++接口/归属 | 合同与差异 |
 |---|---|---|
-| sql/api/.../connector/catalog/Identifier.java、IdentifierImpl.java全文，QuotingUtils.quoteIfNeeded/needQuote | [Identifier](../../include/cspark/catalyst/catalog/identifier.hpp) / cspark_catalyst_analysis | 有序namespace与name、工厂、具体实现结构相等、quoteIfNeeded和hash；namespace是C++关键字，getter适配为name_space。拥有不可变副本，不暴露源Java数组可变别名；hash保持相等合同，不承诺JVM数值或跨进程稳定编码 |
-| sql/catalyst/.../connector/catalog/CatalogPlugin.java、SupportsNamespaces.java全文 | [CatalogPlugin](../../include/cspark/catalyst/catalog/catalog_plugin.hpp)、[SupportsNamespaces](../../include/cspark/catalyst/catalog/supports_namespaces.hpp) | initialize/name/defaultNamespace及完整namespace接口；namespace_exists默认只捕获NoSuchNamespaceException，不吞其他错误。DDL方法仍为抽象接口，NamespaceChange仅typed前置声明，不代表已实现DDL |
-| Catalogs.scala全文、QueryExecutionErrors.catalogNotFoundError，CatalogNotFoundException.scala及noSuchItemsExceptions.scala对应构造 | [Catalogs/配置适配](../../include/cspark/catalyst/catalog/catalogs.hpp)、[错误类型](../../include/cspark/catalyst/catalog/catalog_errors.hpp) | 每次load创建并initialize，不缓存；先检查配置存在，再拒绝已配置的带点目录名（SPARK-39079）。JVM class loader改为typed C++工厂与已剥除配置前缀的只读options；构造/初始化失败原样传播。CatalogNotFoundException保留runtime错误域，非AnalysisException；整图失败record仅接受该精确已核leaf的原native异常。NoSuchTable/Function/Database/Namespace沿唯一AnalysisException继承链以精确typed adapter重放，保父catch与原字段/原因身份，未知derived仍拒绝；此迁移未构建运行；错误身份CATALOG_NOT_FOUND/42P08、SCHEMA_NOT_FOUND/42704按固定error-conditions.json核对 |
-| CatalogManager.scala全文 | [CatalogManager](../../include/cspark/catalyst/catalog/catalog_manager.hpp)及[实现](../../src/catalyst/catalog/catalog_manager.cpp) | lazy插件cache、currentCatalog/currentNamespace、切换/重置及V1 session namespace交接；规划owner串行访问表达源可重入synchronized，真实字段以Member/closed Stored追踪。V2非builtin session实现、listCatalogs pattern路径明确拒绝；已拥有下节会话变量manager，qualify已按下节接入system/session定位，未声明完整CatalogManager功能覆盖 |
-| LookupCatalog.scala全文，CatalogV2Util.isSessionCatalog对应判定 | [LookupCatalog](../../include/cspark/catalyst/catalog/lookup_catalog.hpp)及[实现](../../src/catalyst/catalog/lookup_catalog.cpp) | catalog/object/namespace优先级、global temp保留名、session/non-session分类；仅CatalogNotFoundException允许尝试当前目录。AsTableIdentifier保留typed长期入口但明确拒绝，TableIdentifier尚未移植 |
-| SessionCatalog.scala的setCurrentDatabase/getCurrentDatabase/setCurrentDatabaseWithNameCheck | [SessionCatalog接缝](../../include/cspark/catalyst/catalog/session_catalog.hpp) | namespace三方法仍为抽象接缝，scalar builtin/temp metadata新增真实[函数元信息合同](#function-metadata)；namespace部分由native/PG适配实现格式检查、保留名检查、存在性及发布顺序；不是完整SessionCatalog源码移植，也没有独立存储一个current database替代实现 |
+| sql/api/.../connector/catalog/Identifier.java、IdentifierImpl.java全文，QuotingUtils.quoteIfNeeded/needQuote | [Identifier](../../include/lemo/catalyst/catalog/identifier.hpp) / cspark_catalyst_analysis | 有序namespace与name、工厂、具体实现结构相等、quoteIfNeeded和hash；namespace是C++关键字，getter适配为name_space。拥有不可变副本，不暴露源Java数组可变别名；hash保持相等合同，不承诺JVM数值或跨进程稳定编码 |
+| sql/catalyst/.../connector/catalog/CatalogPlugin.java、SupportsNamespaces.java全文 | [CatalogPlugin](../../include/lemo/catalyst/catalog/catalog_plugin.hpp)、[SupportsNamespaces](../../include/lemo/catalyst/catalog/supports_namespaces.hpp) | initialize/name/defaultNamespace及完整namespace接口；namespace_exists默认只捕获NoSuchNamespaceException，不吞其他错误。DDL方法仍为抽象接口，NamespaceChange仅typed前置声明，不代表已实现DDL |
+| Catalogs.scala全文、QueryExecutionErrors.catalogNotFoundError，CatalogNotFoundException.scala及noSuchItemsExceptions.scala对应构造 | [Catalogs/配置适配](../../include/lemo/catalyst/catalog/catalogs.hpp)、[错误类型](../../include/lemo/catalyst/catalog/catalog_errors.hpp) | 每次load创建并initialize，不缓存；先检查配置存在，再拒绝已配置的带点目录名（SPARK-39079）。JVM class loader改为typed C++工厂与已剥除配置前缀的只读options；构造/初始化失败原样传播。CatalogNotFoundException保留runtime错误域，非AnalysisException；整图失败record仅接受该精确已核leaf的原native异常。NoSuchTable/Function/Database/Namespace沿唯一AnalysisException继承链以精确typed adapter重放，保父catch与原字段/原因身份，未知derived仍拒绝；此迁移未构建运行；错误身份CATALOG_NOT_FOUND/42P08、SCHEMA_NOT_FOUND/42704按固定error-conditions.json核对 |
+| CatalogManager.scala全文 | [CatalogManager](../../include/lemo/catalyst/catalog/catalog_manager.hpp)及[实现](../../src/catalyst/catalog/catalog_manager.cpp) | lazy插件cache、currentCatalog/currentNamespace、切换/重置及V1 session namespace交接；规划owner串行访问表达源可重入synchronized，真实字段以Member/closed Stored追踪。V2非builtin session实现、listCatalogs pattern路径明确拒绝；已拥有下节会话变量manager，qualify已按下节接入system/session定位，未声明完整CatalogManager功能覆盖 |
+| LookupCatalog.scala全文，CatalogV2Util.isSessionCatalog对应判定 | [LookupCatalog](../../include/lemo/catalyst/catalog/lookup_catalog.hpp)及[实现](../../src/catalyst/catalog/lookup_catalog.cpp) | catalog/object/namespace优先级、global temp保留名、session/non-session分类；仅CatalogNotFoundException允许尝试当前目录。AsTableIdentifier保留typed长期入口但明确拒绝，TableIdentifier尚未移植 |
+| SessionCatalog.scala的setCurrentDatabase/getCurrentDatabase/setCurrentDatabaseWithNameCheck | [SessionCatalog接缝](../../include/lemo/catalyst/catalog/session_catalog.hpp) | namespace三方法仍为抽象接缝，scalar builtin/temp metadata新增真实[函数元信息合同](#function-metadata)；namespace部分由native/PG适配实现格式检查、保留名检查、存在性及发布顺序；不是完整SessionCatalog源码移植，也没有独立存储一个current database替代实现 |
 
 CatalogRegistration/CatalogManagerSettings是JVM反射/SQLConf的C++适配：目录名称到工厂和options的配置，不是关系LP缓存或任意metadata callback。CatalogManager只在插件完整初始化后缓存；失败不发布部分对象，后续调用重新load。Settings是独立managed实例，manager以Member保同一配置身份，保留源“未显式选择时读取当前DEFAULT_CATALOG”的行为；配置变更与查找都由同一规划owner串行提供。注册项仅持真实typed PlanningClosure Stored与内部拥有的options值；插件cache、变量manager及current状态都在实际tuple字段内，不保存外来shared控制块或未追踪工厂。默认省略settings时在prepare阶段创建，显式空依赖继续拒绝。此整图隔离源码尚未构建或运行，历史组件结果不认证该迁移。
 
@@ -41,13 +41,13 @@ CatalogRegistration/CatalogManagerSettings是JVM反射/SQLConf的C++适配：目
 <a id="variable-manager"></a>
 ## SQL 变量状态与局部变量 context
 
-[VariableManager / VariableDefinition / TempVariableManager](../../include/cspark/catalyst/catalog/variable_manager.hpp)及[实现](../../src/catalyst/catalog/variable_manager.cpp)对应固定源`sql/catalyst/.../catalog/VariableManager.scala`全文。接口保留create/set/get/remove/qualify/clear/isEmpty；定义包含Identifier、defaultValueSQL及原生Literal。Literal由DuckDB类型/值承载，本层只保存和替换owned定义，不绑定、转换或计算值。
+[VariableManager / VariableDefinition / TempVariableManager](../../include/lemo/catalyst/catalog/variable_manager.hpp)及[实现](../../src/catalyst/catalog/variable_manager.cpp)对应固定源`sql/catalyst/.../catalog/VariableManager.scala`全文。接口保留create/set/get/remove/qualify/clear/isEmpty；定义包含Identifier、defaultValueSQL及原生Literal。Literal由DuckDB类型/值承载，本层只保存和替换owned定义，不绑定、转换或计算值。
 
 CatalogManager按源持有唯一TempVariableManager，getter始终返回同一个实例；不同CatalogManager不共享状态。catalog reset只重置原目录/namespace状态，不额外清空变量（固定源reset已核对）。PG会话销毁/重置与该实例的生产交接尚未接入，不能由组件实例隔离推导真实会话生命周期完成。
 
 TempVariableManager每次操作在同一规划owner内完成，实际map的定义以Identifier受控副本、SQL字符串和Literal Member存储：以nameParts最后一段作case-sensitive key；调用方负责配置相关大小写归一和限定名有效性，manager不重新验证namespace。create的检查与写入原子，重复且不允许覆盖时抛VARIABLE_ALREADY_EXISTS/42723；set仅能替换已有名称，否则UNRESOLVED_VARIABLE/42883，保留完整输入名称与SYSTEM.SESSION searchPath。get返回可选定义快照，remove返回是否存在，clear删除全部变量。空nameParts从源Seq.last失败适配为invalid_argument，不能导致C++未定义行为。
 
-[SqlScriptingLocalVariableManager](../../include/cspark/catalyst/sql_scripting_local_variable_manager.hpp)对应Catalyst同名singleton及`common/utils/.../LexicalThreadLocal.scala`全文：create只构造Handle，不立即安装；run_with在当前线程安装可选manager，并在正常返回或任何异常后恢复原值，嵌套null handle可临时清空，handle可复用。C++将源trait私有thread-local适配为同一规划Host的managed service槽（owner串行运行），Handle为实际managed对象并以Member保持manager；create不安装，run_with只在活帧以RAII恢复之前的真实依赖。不同Host互不共享槽，跨帧保存Handle须显式Root，不以TLS shared_ptr隐含保活图。保留嵌套null清空与异常恢复，不暴露任意set入口，不宣称已移植通用LexicalThreadLocal工具或`sql/core`的脚本执行上下文/变量查找实现。该存储迁移未构建或运行。
+[SqlScriptingLocalVariableManager](../../include/lemo/catalyst/sql_scripting_local_variable_manager.hpp)对应Catalyst同名singleton及`common/utils/.../LexicalThreadLocal.scala`全文：create只构造Handle，不立即安装；run_with在当前线程安装可选manager，并在正常返回或任何异常后恢复原值，嵌套null handle可临时清空，handle可复用。C++将源trait私有thread-local适配为同一规划Host的managed service槽（owner串行运行），Handle为实际managed对象并以Member保持manager；create不安装，run_with只在活帧以RAII恢复之前的真实依赖。不同Host互不共享槽，跨帧保存Handle须显式Root，不以TLS shared_ptr隐含保活图。保留嵌套null清空与异常恢复，不暴露任意set入口，不宣称已移植通用LexicalThreadLocal工具或`sql/core`的脚本执行上下文/变量查找实现。该存储迁移未构建或运行。
 
 `qualify`按固定VariableManager.scala:139–142返回真实ResolvedIdentifier(FakeSystemCatalog, Identifier.of(["session"], name))。永久节点、无统计leaf和placeholder身份已按[目录定位合同](#resolve-catalogs)接入；不解析/规范化输入name，不检查变量存在性，不读取或修改变量值。Create/Drop变量的完整解析及脚本规则仍明确拒绝，不能由qualify可用推导变量SQL已接通。
 
@@ -63,7 +63,7 @@ r5变量管理器夹具跨owner拒绝来自原测试在一个owner帧同步进�
 <a id="metadata-provider"></a>
 ## RelationId、metadata 遍历与 bridge 复用
 
-本层按固定源移植[RelationId](../../include/cspark/catalyst/analysis/resolver/relation_id.hpp)、[RelationMetadataProvider](../../include/cspark/catalyst/analysis/resolver/relation_metadata_provider.hpp)、[BridgedRelationMetadataProvider](../../include/cspark/catalyst/analysis/resolver/bridged_relation_metadata_provider.hpp)、[MetadataResolver](../../include/cspark/catalyst/analysis/resolver/metadata_resolver.hpp)、[ProhibitedResolver](../../include/cspark/catalyst/analysis/resolver/prohibited_resolver.hpp)，对应源码全文已核读。[RelationResolution](../../include/cspark/catalyst/analysis/relation_resolution.hpp)已移植expandIdentifier及下节[永久batch加载/cache合同](#relation-resolution)；lookupTempView先执行view引用保护再交真实typed SessionCatalog入口。临时View展开、timestamp选项绑定、V1与streaming仍未移植，不宣称完整关系查询能力。
+本层按固定源移植[RelationId](../../include/lemo/catalyst/analysis/resolver/relation_id.hpp)、[RelationMetadataProvider](../../include/lemo/catalyst/analysis/resolver/relation_metadata_provider.hpp)、[BridgedRelationMetadataProvider](../../include/lemo/catalyst/analysis/resolver/bridged_relation_metadata_provider.hpp)、[MetadataResolver](../../include/lemo/catalyst/analysis/resolver/metadata_resolver.hpp)、[ProhibitedResolver](../../include/lemo/catalyst/analysis/resolver/prohibited_resolver.hpp)，对应源码全文已核读。[RelationResolution](../../include/lemo/catalyst/analysis/relation_resolution.hpp)已移植expandIdentifier及下节[永久batch加载/cache合同](#relation-resolution)；lookupTempView先执行view引用保护再交真实typed SessionCatalog入口。临时View展开、timestamp选项绑定、V1与streaming仍未移植，不宣称完整关系查询能力。
 
 RelationId由RelationResolution.expand_identifier之后的LookupCatalog定位结果构造：catalog.name + namespace + name，另含原options和isStreaming。名字保留分量和大小写，不额外全局lowercase；options沿既有只读CaseInsensitiveStringMap的key等价；C++ hash遵循相等合同而非JVM数值编码。Provider的get将不存在或null元信息值视为None，和源Option(HashMap.get)相同。元信息map为每个provider独占，不是第二个可发布目录或结果缓存。
 
@@ -101,7 +101,7 @@ resolve_relation先查可见CTE；命中走既有definition/ref解析，优先�
 <a id="function-metadata"></a>
 ## SessionCatalog 与 FunctionResolution 函数元信息
 
-[SessionCatalog](../../include/cspark/catalyst/catalog/session_catalog.hpp)及[实现](../../src/catalyst/catalog/session_catalog.cpp)对应固定Spark4.0.1 `catalog/SessionCatalog.scala:1995–1999、2044–2072`；[FunctionResolution](../../include/cspark/catalyst/analysis/function_resolution.hpp)及[实现](../../src/catalyst/analysis/function_resolution.cpp)对应`FunctionResolution.scala:42–90`的目录依赖、metadata分流和lambda参数形状辅助。只闭合元信息查询，未移植resolveFunction/validateFunction、V1/V2函数绑定、完整SessionCatalog或PG函数入口。
+[SessionCatalog](../../include/lemo/catalyst/catalog/session_catalog.hpp)及[实现](../../src/catalyst/catalog/session_catalog.cpp)对应固定Spark4.0.1 `catalog/SessionCatalog.scala:1995–1999、2044–2072`；[FunctionResolution](../../include/lemo/catalyst/analysis/function_resolution.hpp)及[实现](../../src/catalyst/analysis/function_resolution.cpp)对应`FunctionResolution.scala:42–90`的目录依赖、metadata分流和lambda参数形状辅助。只闭合元信息查询，未移植resolveFunction/validateFunction、V1/V2函数绑定、完整SessionCatalog或PG函数入口。
 
 | 合同 | 采用机制与边界 |
 |---|---|
@@ -131,11 +131,11 @@ resolve_relation先查可见CTE；命中走既有definition/ref解析，优先�
 <a id="function-catalog"></a>
 ## FunctionCatalog 与函数描述接口
 
-[FunctionCatalog](../../include/cspark/catalyst/catalog/function_catalog.hpp)及[实现](../../src/catalyst/catalog/function_catalog.cpp)对应固定Spark4.0.1 `connector/catalog/FunctionCatalog.java`全文：保留listFunctions(namespace)、loadFunction(Identifier)和默认functionExists。默认exists调用load，**只捕获NoSuchFunctionException返回false**；namespace、权限/插件故障、unsupported、普通AnalysisException（即使condition同为ROUTINE_NOT_FOUND）全部透传。不存在负缓存。as_function_catalog按CatalogV2Implicits.scala:123–128检测真实能力，缺失抛源QueryCompilationErrors.scala:2172–2177的`_LEGACY_ERROR_TEMP_1184`，不伪装为找不到函数。
+[FunctionCatalog](../../include/lemo/catalyst/catalog/function_catalog.hpp)及[实现](../../src/catalyst/catalog/function_catalog.cpp)对应固定Spark4.0.1 `connector/catalog/FunctionCatalog.java`全文：保留listFunctions(namespace)、loadFunction(Identifier)和默认functionExists。默认exists调用load，**只捕获NoSuchFunctionException返回false**；namespace、权限/插件故障、unsupported、普通AnalysisException（即使condition同为ROUTINE_NOT_FOUND）全部透传。不存在负缓存。as_function_catalog按CatalogV2Implicits.scala:123–128检测真实能力，缺失抛源QueryCompilationErrors.scala:2172–2177的`_LEGACY_ERROR_TEMP_1184`，不伪装为找不到函数。
 
 NoSuchFunctionException对应`sql/api/.../analysis/noSuchItemsExceptions.scala:152–180`，保留AnalysisException身份及db/function、Identifier构造，ROUTINE_NOT_FOUND/42883和分段routineName已核对固定错误资源。通用原错误字段/cause可通过继承的明确参数构造器传入；尚无动态错误资源到SQLSTATE的自动解析入口。它与普通同名condition或NoSuchNamespaceException不是同一异常类型。
 
-[Function/UnboundFunction/BoundFunction](../../include/cspark/catalyst/catalog/functions/function.hpp)逐接口对应同目录`functions/*.java`三个源文件：名称、description、bind输入schema到bound描述、inputTypes/resultType和两个默认true属性；canonicalName默认每次产生fresh UUID，避免无意判为等价。C++以既有PlanSchema替代StructType，以DuckDB AnnotatedType承载计算类型及规划注解；bind由后端实现，接口没有C++行求值、JVM类加载或通用数据codec。Serializable不引入Java运行依赖。这里不是现有NativeScalarFunction的第二套执行器；后续Scalar/Aggregate connector适配须转交既有DuckDB原生计算定义。
+[Function/UnboundFunction/BoundFunction](../../include/lemo/catalyst/catalog/functions/function.hpp)逐接口对应同目录`functions/*.java`三个源文件：名称、description、bind输入schema到bound描述、inputTypes/resultType和两个默认true属性；canonicalName默认每次产生fresh UUID，避免无意判为等价。C++以既有PlanSchema替代StructType，以DuckDB AnnotatedType承载计算类型及规划注解；bind由后端实现，接口没有C++行求值、JVM类加载或通用数据codec。Serializable不引入Java运行依赖。这里不是现有NativeScalarFunction的第二套执行器；后续Scalar/Aggregate connector适配须转交既有DuckDB原生计算定义。
 
 本片只提供永久目录协议及预查消费者，生产目录/UDF加载和真实DuckDB bind尚未接通。真实函数“存在”与“支持这组参数绑定”仍为两个阶段，预查不调用bind。所读上游测试为LookupFunctionsSuite全文、InMemoryCatalog.scala:29–64的list/load/typed缺失，以及DataSourceV2FunctionSuite:143–167的undefined/capability错误；未运行JVM或PG目录函数SQL。[本地合同测试](../../tests/catalyst/lookup_functions_test.cpp)使用真实FunctionCatalog默认exists和完整fixture对象验证load/list、异常过滤、native类型接口及canonical默认值；fixture bind只检查描述类型，不作为原生引擎绑定/执行证据。
 
@@ -145,7 +145,7 @@ NoSuchFunctionException对应`sql/api/.../analysis/noSuchItemsExceptions.scala:1
 <a id="resolve-catalogs"></a>
 ## ResolveCatalogs 与目录定位叶节点
 
-[ResolveCatalogs](../../include/cspark/catalyst/analysis/resolve_catalogs.hpp)及[实现](../../src/catalyst/analysis/resolve_catalogs.cpp)依据固定Spark4.0.1 `ResolveCatalogs.scala:1–141`全文。当前移植generic identifier/namespace分支；原变量专用分支尚未迁移完整行为，因此在真实CreateVariable/DropVariable父节点遇到UnresolvedIdentifier时先明确抛UnsupportedAnalysisPath，阻止top-down递归误把变量名解析成普通catalog对象。不是删除变量case后直接放行孩子。
+[ResolveCatalogs](../../include/lemo/catalyst/analysis/resolve_catalogs.hpp)及[实现](../../src/catalyst/analysis/resolve_catalogs.cpp)依据固定Spark4.0.1 `ResolveCatalogs.scala:1–141`全文。当前移植generic identifier/namespace分支；原变量专用分支尚未迁移完整行为，因此在真实CreateVariable/DropVariable父节点遇到UnresolvedIdentifier时先明确抛UnsupportedAnalysisPath，阻止top-down递归误把变量名解析成普通catalog对象。不是删除变量case后直接放行孩子。
 
 | 源合同 | 当前采用与边界 |
 |---|---|
@@ -155,7 +155,7 @@ NoSuchFunctionException对应`sql/api/.../analysis/noSuchItemsExceptions.scala:1
 | UnresolvedNamespace空/非空 | 空名称表示current catalog的root空namespace，不补currentNamespace；非空沿CatalogAndNamespace。只捕获原catalog-not-found回落，其他插件错误透传 |
 | fetchMetadata | 仅catalog实现SupportsNamespaces且fetchMetadata=true才load；其他情况metadata为空，即使fetchMetadata=true但无能力也由后续命令决定是否拒绝。metadata复制为owned map；loader异常不吞 |
 
-[永久节点及实现](../../include/cspark/catalyst/plans/logical/v2_resolution_plans.hpp)（[cpp](../../src/catalyst/plans/logical/v2_resolution_plans.cpp)）对应源`analysis/v2ResolutionPlans.scala:42–50、136–137、149–163、253–263`：保留UnresolvedNamespace/UnresolvedIdentifier完整字段及false默认值、CurrentNamespace singleton、LeafNodeWithoutStats、ResolvedNamespace的catalog/namespace/metadata、ResolvedIdentifier的catalog/Identifier。未解析节点保持UnresolvedNode身份与false resolved；解析叶节点无行输出，stats直接DUMMY绕过cache。catalog按对象身份、Identifier按原结构语义参与比较/hash，不以catalog名字字符串替代对象；复制保留所有字段。FakeSystemCatalog仅有name=system和源空initialize，不提供table/function/namespace能力，不成为真实系统目录。
+[永久节点及实现](../../include/lemo/catalyst/plans/logical/v2_resolution_plans.hpp)（[cpp](../../src/catalyst/plans/logical/v2_resolution_plans.cpp)）对应源`analysis/v2ResolutionPlans.scala:42–50、136–137、149–163、253–263`：保留UnresolvedNamespace/UnresolvedIdentifier完整字段及false默认值、CurrentNamespace singleton、LeafNodeWithoutStats、ResolvedNamespace的catalog/namespace/metadata、ResolvedIdentifier的catalog/Identifier。未解析节点保持UnresolvedNode身份与false resolved；解析叶节点无行输出，stats直接DUMMY绕过cache。catalog按对象身份、Identifier按原结构语义参与比较/hash，不以catalog名字字符串替代对象；复制保留所有字段。FakeSystemCatalog仅有name=system和源空initialize，不提供table/function/namespace能力，不成为真实系统目录。
 
 为保留变量父节点保护，同时按源v2Commands.scala:1585–1603定义CreateVariable/DropVariable，保留name/defaultExpr/replace/ifExists、完整表达式与孩子重建，以及源SupportsSubquery标记。DefaultValueExpression按ColumnDefinition.scala:197–210保留child/originalSQL、原生类型/注解委托及Unevaluable；V2 ColumnDefaultValue转换仍明确拒绝，不在C++计算默认值。这些是永久描述和保护，未开放变量执行；TempVariableManager.qualify仅补独立的无状态定位返回。
 
@@ -174,7 +174,7 @@ NoSuchFunctionException对应`sql/api/.../analysis/noSuchItemsExceptions.scala:1
 <a id="table-metadata"></a>
 ## Table 与 Column 元数据接口
 
-[Table / TableCapability](../../include/cspark/catalyst/catalog/table.hpp)、[Column / ColumnImpl](../../include/cspark/catalyst/catalog/column.hpp)及[实现](../../src/catalyst/catalog/table.cpp)按固定 Spark 4.0.1 的 `connector/catalog/Table.java`、`TableCapability.java`、`Column.java` 和 `internal/connector/ColumnImpl.scala` 移植接口。保留 name/schema/columns/partitioning/properties/capabilities 的职责和全部十个能力枚举；能力声明不代表已经绑定读写实现。Column 的普通/default/generation/identity 工厂分别保存八个源字段；native AnnotatedType 保留 DuckDB 类型和嵌套规划注解，optional string 区分 null 与空字符串。metadata JSON、注释和生成表达式仅原样保存，不解析、绑定或计算，也不在工厂增加源实现没有的冲突检查。ColumnImpl 的 Scala case-class 结构相等/hash/copy 尚未移植，不宣称值对象合同完整。
+[Table / TableCapability](../../include/lemo/catalyst/catalog/table.hpp)、[Column / ColumnImpl](../../include/lemo/catalyst/catalog/column.hpp)及[实现](../../src/catalyst/catalog/table.cpp)按固定 Spark 4.0.1 的 `connector/catalog/Table.java`、`TableCapability.java`、`Column.java` 和 `internal/connector/ColumnImpl.scala` 移植接口。保留 name/schema/columns/partitioning/properties/capabilities 的职责和全部十个能力枚举；能力声明不代表已经绑定读写实现。Column 的普通/default/generation/identity 工厂分别保存八个源字段；native AnnotatedType 保留 DuckDB 类型和嵌套规划注解，optional string 区分 null 与空字符串。metadata JSON、注释和生成表达式仅原样保存，不解析、绑定或计算，也不在工厂增加源实现没有的冲突检查。ColumnImpl 的 Scala case-class 结构相等/hash/copy 尚未移植，不宣称值对象合同完整。
 
 Table 默认 partitioning/properties 为空；schema 空时默认 columns 为空。**非空 schema 的默认 columns 明确抛 UnsupportedAnalysisPath**：源 `CatalogV2Util.scala:567–648` 涉及 default 分析与 DuckDB 原生常量、metadata JSON、generation/identity 分离，尚未移植，不能通过直接拷贝 StructField 静默丢失元信息。实现者可按源覆盖 columns 返回完整 Column 描述；不是绕过列绑定的生产能力。Transform、ColumnDefaultValue、IdentityColumnSpec 目前只保留 typed 前置声明和只读所有权，尚不可据此构造具体高级对象。
 
@@ -191,11 +191,11 @@ Table 默认 partitioning/properties 为空；schema 空时默认 columns 为空
 <a id="table-catalog"></a>
 ## TableCatalog 与表加载分派
 
-[TableCatalog](../../include/cspark/catalyst/catalog/table_catalog.hpp)及[实现](../../src/catalyst/catalog/table_catalog.cpp)按固定 Spark 4.0.1 `connector/catalog/TableCatalog.java` 全文移植永久接口：list/load（普通、写权限、version、UTC epoch 微秒 timestamp）、invalidate/exists、schema/Column 两种 create、alter/drop/purge/rename、nullable query schema，八个属性常量和 TableCatalogCapability/TableWritePrivilege 全枚举。DDL alter 的按序、整批拒绝原子性由插件负责；接口存在不代表已有生产DDL实现。TableChange 与 Transform 仍为 typed 前置声明。
+[TableCatalog](../../include/lemo/catalyst/catalog/table_catalog.hpp)及[实现](../../src/catalyst/catalog/table_catalog.cpp)按固定 Spark 4.0.1 `connector/catalog/TableCatalog.java` 全文移植永久接口：list/load（普通、写权限、version、UTC epoch 微秒 timestamp）、invalidate/exists、schema/Column 两种 create、alter/drop/purge/rename、nullable query schema，八个属性常量和 TableCatalogCapability/TableWritePrivilege 全枚举。DDL alter 的按序、整批拒绝原子性由插件负责；接口存在不代表已有生产DDL实现。TableChange 与 Transform 仍为 typed 前置声明。
 
 默认 capabilities 为空、use_nullable_query_schema 为 true、invalidate 无操作；带写权限 load 默认按源委托普通 load，这只描述插件默认协议，不证明权限已经校验。version/timestamp 默认抛真实 NoSuchTableException，不能回退最新表。NoSuchTableException 保留 AnalysisException 继承身份、分段名称及 `TABLE_OR_VIEW_NOT_FOUND/42P01`，源 `noSuchItemsExceptions.scala:92–136` 和错误资源已核读。table_exists 调用普通 load，null 或 typed NoSuchTableException 返回 false；namespace/database/普通同 condition 错误、unsupported、插件故障不被吞掉。
 
-[CatalogV2Util](../../include/cspark/catalyst/catalog/catalog_v2_util.hpp)及[实现](../../src/catalyst/catalog/catalog_v2_util.cpp)移植源 `CatalogV2Util.scala:407–441` 的 getTable/loadTable：先拒绝 time travel 与任意已定义写权限选项同时出现（含空串），再按 frozen TimeTravelSpec 分派到历史读取；否则按源逗号 split、Java trim、精确枚举名、set 去重后传插件，或普通读取。Java split 的尾空项丢弃与 sole empty input 保留已对应，权限错误在调用插件之前抛出。time travel 与写同时出现从 Scala assertion 适配为始终有效的 C++ invalid_argument，不依赖 release assert。这里不解析 SQL timestamp 或获取新的 snapshot。load_table 仅将 null、typed NoSuchTableException、typed NoSuchDatabaseException 转为无表；**NoSuchNamespaceException 继承自 NoSuchDatabaseException，所以也转为无表**。get_table 不过滤异常。as_table_catalog 依真实接口能力检测，缺失以既有 `_LEGACY_ERROR_TEMP_1184` 的 ability=tables 拒绝；没有布尔探测替代插件。
+[CatalogV2Util](../../include/lemo/catalyst/catalog/catalog_v2_util.hpp)及[实现](../../src/catalyst/catalog/catalog_v2_util.cpp)移植源 `CatalogV2Util.scala:407–441` 的 getTable/loadTable：先拒绝 time travel 与任意已定义写权限选项同时出现（含空串），再按 frozen TimeTravelSpec 分派到历史读取；否则按源逗号 split、Java trim、精确枚举名、set 去重后传插件，或普通读取。Java split 的尾空项丢弃与 sole empty input 保留已对应，权限错误在调用插件之前抛出。time travel 与写同时出现从 Scala assertion 适配为始终有效的 C++ invalid_argument，不依赖 release assert。这里不解析 SQL timestamp 或获取新的 snapshot。load_table 仅将 null、typed NoSuchTableException、typed NoSuchDatabaseException 转为无表；**NoSuchNamespaceException 继承自 NoSuchDatabaseException，所以也转为无表**。get_table 不过滤异常。as_table_catalog 依真实接口能力检测，缺失以既有 `_LEGACY_ERROR_TEMP_1184` 的 ability=tables 拒绝；没有布尔探测替代插件。
 
 上述 CatalogV2Util 的 catalog 入参与 TableCatalog 返回值已沿当前规划 owner 接口使用帧内 `PlanningBorrow`，能力转换委托既有 `as_table_catalog`；调用方须在同一有效 owner 帧内消费，不保留外部 `shared_ptr<CatalogPlugin>`。此接口迁移未改变权限解析、历史读取分派及异常过滤顺序，尚未构建或运行验证。纯原生 CatalogTable/CatalogStatistics 继续保留值描述；`CatalogStatistics::to_plan_stats` 的属性输入改为帧内 `std::vector<AttributePtr>`，现有明确拒绝保持，统计转换范围仍归[目录统计合同](catalyst-rules.md#eliminate-view)。
 
@@ -214,7 +214,7 @@ Table 默认 partitioning/properties 为空；schema 空时默认 columns 为空
 <a id="data-source-v2-relation"></a>
 ## DataSourceV2Relation 批处理关系描述
 
-[DataSourceV2RelationBase / DataSourceV2Relation](../../include/cspark/catalyst/plans/logical/data_source_v2_relation.hpp)及[实现](../../src/catalyst/plans/logical/data_source_v2_relation.cpp)对应固定 Spark 4.0.1 `execution/datasources/v2/DataSourceV2Relation.scala:43–129,235–252`。节点仍为 LeafNode + MultiInstanceRelation + NamedRelation，具体 batch 类组合 ExposesMetadataColumns；持有真实 Table、AttributeReference 输出、可选 catalog/identifier 及只读 options。这个 catalog 依赖节点编译归 cspark_catalyst_analysis，基础 plans 模块不反向依赖 catalog 加载实现。不是 LocalRelation，也不包含原生行、scan 构造或执行器。
+[DataSourceV2RelationBase / DataSourceV2Relation](../../include/lemo/catalyst/plans/logical/data_source_v2_relation.hpp)及[实现](../../src/catalyst/plans/logical/data_source_v2_relation.cpp)对应固定 Spark 4.0.1 `execution/datasources/v2/DataSourceV2Relation.scala:43–129,235–252`。节点仍为 LeafNode + MultiInstanceRelation + NamedRelation，具体 batch 类组合 ExposesMetadataColumns；持有真实 Table、AttributeReference 输出、可选 catalog/identifier 及只读 options。这个 catalog 依赖节点编译归 cspark_catalyst_analysis，基础 plans 模块不反向依赖 catalog 加载实现。不是 LocalRelation，也不包含原生行、scan 构造或执行器。
 
 隔离全图切换中，create 显式接收 Access，关系通过真实 NodeFactory/private GCArgs 构造；base prepare 保留 Origin、Leaf children、options 准备及 table/output 校验的原次序，nothrow 父链仅消费已准备值。Table、catalog 与输出属性是 Member；Identifier 只接受固定 IdentifierImpl 元数据值并由 prepare 重建内部控制块；options 为内部独占的 native 字符串 map，公开 options() 仍返回 const&。table/catalog 的实际对象身份、输出 ExprId、大小写及逐值 options 相等/hash 不变。ScanRelation 同样保留真实 relation/Scan Member 及可空的描述序列，不把 relation 改成普通 child；原无资格的非空 key-grouped/order 报告仍拒绝。
 
@@ -224,7 +224,7 @@ create 从 Table.columns 经源 CatalogV2Util.v2ColumnsToStructType 机制产生
 
 name 按源选择完整 catalog.identifier（QuotingUtils.scala 的 ASCII 标识符判断/反引号转义）或 table.name；fun_catalog 仅在 catalog 真实具备 FunctionCatalog 接口时返回。skip_schema_resolution 只反映 TableCapability.ACCEPT_ANY_SCHEMA。new_instance 只刷新输出 ExprId，保留 Table/catalog/identifier/options、native 类型及全部属性注解；clone 不刷新 ExprId。表达式改写必须保持 AttributeReference，树复制、相等/hash 与诊断输出包含关系 payload，table/catalog 以同 owner 的实际对象身份适配 JVM 引用。options 按 CaseInsensitiveStringMap 的标准化 entries 比较，诊断保留原始拼写。
 
-无 SupportsMetadataColumns 能力时 metadata_output 为空，with_metadata_columns 返回自身。[SupportsMetadataColumns](../../include/cspark/catalyst/catalog/supports_metadata_columns.hpp)接口按上游同名 Java 文件移植，MetadataColumn 仍 typed 前置声明；具备该能力时当前明确拒绝未移植的 toAttributes/冲突处理，不能伪造空成功。统计保留源 testing 模式的下推前 internal error；下推前非 testing 模式的关系级统计仍明确拒绝，不返回虚构估计，不表示源的正式统计链已移植。simpleString/code/JSON 为 C++ 诊断，不承诺 JVM 文本完全一致或计划反序列化。
+无 SupportsMetadataColumns 能力时 metadata_output 为空，with_metadata_columns 返回自身。[SupportsMetadataColumns](../../include/lemo/catalyst/catalog/supports_metadata_columns.hpp)接口按上游同名 Java 文件移植，MetadataColumn 仍 typed 前置声明；具备该能力时当前明确拒绝未移植的 toAttributes/冲突处理，不能伪造空成功。统计保留源 testing 模式的下推前 internal error；下推前非 testing 模式的关系级统计仍明确拒绝，不返回虚构估计，不表示源的正式统计链已移植。simpleString/code/JSON 为 C++ 诊断，不承诺 JVM 文本完全一致或计划反序列化。
 
 源码依据包括上述节点、CatalogV2Util、SupportsMetadataColumns 和 QuotingUtils 实现。已实际核读 CatalogV2UtilSuite:26–40 的 relation factory 用例，以及 MetadataColumnSuite 中 metadata 自连接/去重案例；后者对应尚未支持的 metadata 分支，仅作后续验收依据，未运行 JVM。[本地合同测试](../../tests/catalyst/data_source_v2_relation_test.cpp)验证真实 Table.columns 到关系属性、复杂 native 注解/comment、名称/能力/options、clone/newInstance、表达式重建及未支持路径拒绝；不读取数据，也不证明 PG SQL、权限、真实目录、扫描统计或 Task 计划闭合。
 
@@ -242,11 +242,11 @@ name 按源选择完整 catalog.identifier（QuotingUtils.scala 的 ASCII 标识
 <a id="relation-resolution"></a>
 ## RelationResolution 永久 batch 表加载与缓存
 
-[RelationResolution](../../include/cspark/catalyst/analysis/relation_resolution.hpp)及[实现](../../src/catalyst/analysis/relation_resolution.cpp)按固定 Spark 4.0.1 `RelationResolution.scala:73–245` 闭合永久 V2 batch 表的加载主干。既有 expandIdentifier 保留 view 捕获的 catalog/namespace 规则；lookup_temp_view 在解析已有 view 且该名字未记录为 temp 引用时提前返回 None，否则交 SessionCatalog.get_raw_local_or_global_temp_view。后者是源 typed 接口，目前默认明确拒绝未绑定的生产 temp registry，不能从名字形状或前缀伪造不存在。SessionCatalog.is_temp_view 默认消费同一个 raw lookup 的存在性；原 namespace 与函数元信息职责不变。
+[RelationResolution](../../include/lemo/catalyst/analysis/relation_resolution.hpp)及[实现](../../src/catalyst/analysis/relation_resolution.cpp)按固定 Spark 4.0.1 `RelationResolution.scala:73–245` 闭合永久 V2 batch 表的加载主干。既有 expandIdentifier 保留 view 捕获的 catalog/namespace 规则；lookup_temp_view 在解析已有 view 且该名字未记录为 temp 引用时提前返回 None，否则交 SessionCatalog.get_raw_local_or_global_temp_view。后者是源 typed 接口，目前默认明确拒绝未绑定的生产 temp registry，不能从名字形状或前缀伪造不存在。SessionCatalog.is_temp_view 默认消费同一个 raw lookup 的存在性；原 namespace 与函数元信息职责不变。
 
 永久表路径沿 LookupCatalog 定位，以 `(catalog.name + namespace + name, optional TimeTravelSpec)` 为 AnalysisContext.relation_cache 唯一 key。命中按源 transform 刷新每个 MultiInstanceRelation 的属性身份，并 copy_tags_from；原 cache LP 保持不变。miss 经 CatalogV2Util.load_table，先处理写权限再从清除内部写权限选项的 options 构造 DataSourceV2Relation，外包完整限定名 SubqueryAlias。仅成功 LP 写 cache；不存在不负缓存，加载或schema转换失败不写 cache。cache key 按源不含 options、isStreaming 或权限，复用发生在同一 analysis context；不是跨查询/业务表结果缓存。后续模块不得为便利擅自把它扩为另一个元数据权威。
 
-UnresolvedRelation 的 PLAN_ID_TAG（含0）仅设置在返回的 clone 上，不污染 cache；命中时保留MultiInstance节点已有 tags。TableWritePrivilege 已从 UnresolvedRelation/TableCatalog 重复枚举收敛到[唯一永久接口](../../include/cspark/catalyst/catalog/table_write_privilege.hpp)，描述和加载共用该类型。
+UnresolvedRelation 的 PLAN_ID_TAG（含0）仅设置在返回的 clone 上，不污染 cache；命中时保留MultiInstance节点已有 tags。TableWritePrivilege 已从 UnresolvedRelation/TableCatalog 重复枚举收敛到[唯一永久接口](../../include/lemo/catalyst/catalog/table_write_privilege.hpp)，描述和加载共用该类型。
 
 [TimeTravelSpec options](../../src/catalyst/analysis/time_travel_spec.cpp)只完成 version 字符串原样冻结及双选项冲突；timestamp 选项依赖 DuckDB Cast/会话时区，当前明确拒绝。显式 spec 与 options spec 同时出现抛 `MULTIPLE_TIME_TRAVEL_SPEC/42K0E`，双选项抛 `INVALID_TIME_TRAVEL_SPEC/42K0E`，已核对固定 QueryCompilationErrors/错误资源。显式 frozen timestamp/version 可参与历史load分派；不由此推导SQL timestamp表达式绑定、真实快照或跨实例恢复完成。RelationResolutionSettings 是源SQLConf的查询配置快照，默认key为timestampAsOf/versionAsOf，timezone字段留给原生timestamp绑定，不在C++解析时间。
 
@@ -269,7 +269,7 @@ Streaming 在入口明确拒绝；实际存在的临时View也明确拒绝尚未
 
 **2026-11-23：SQLConf注册表与实例读写核心已实施并有真实配置夹具；ReadOnlySQLConf、get/线程作用域与SQLConfHelper已按限定宿主合同接入；SqlApiConf/DefaultSqlApiConf/Helper与17项typed声明/getter已接入SQLConf；真实会话/调度宿主仍未接入；SQLExecutionRDD限定配置交接见物理执行owner。** 本节是query-context配置合同的正文owner，不另建进度台账。[总表](../development/roadmap.md#spark-module-progress)仍为移植中，现有各Analyzer/Optimizer Options只表示显式输入的配置快照，不表示已完成动态会话配置权威。
 
-固定Spark 4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；实际核读下表范围、对应getter/Task测试及SQLExecutionRDD全文。SqlApiConf及其Helper全文也已核读：Helper隔离互相初始化的getter，不能令C++静态初始化重入或锁内调用外部getter。源码副本、精确路径、SHA256及与完整Git tree匹配的blob见[冻结来源清单](../../runs/spark-porting-source/sqlconf-core-20261123/manifest.json)。未运行JVM suites，未将数千行typed声明全部语义审读或移植。
+固定Spark 4.0.1提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；实际核读下表范围、对应getter/Task测试及SQLExecutionRDD全文。SqlApiConf及其Helper全文也已核读：Helper隔离互相初始化的getter，不能令C++静态初始化重入或锁内调用外部getter。源码副本、精确路径、SHA256及与完整Git tree匹配的blob。未运行JVM suites，未将数千行typed声明全部语义审读或移植。
 
 | 固定结构 / 已核源码 | 当前结构 | 必须保留的合同与必要适配 |
 |---|---|---|
@@ -299,13 +299,13 @@ Streaming 在入口明确拒绝；实际存在的临时View也明确拒绝尚未
 
 ### SQLConf 注册表与实例核心：本批已实现的限定合同
 
-[SQLConf永久接口](../../include/cspark/sql/internal/sql_conf.hpp)、[实现](../../src/sql/internal/sql_conf.cpp)归独立`cspark_sql_configuration`，初批只依赖`cspark_configuration`；本批已按下节接RDD TaskContext，仍无配置/RDD到Catalyst或引擎的反向依赖。保留源companion静态API及实例职责，后续继续在同一类增加源机制，不建立替代配置模型。当前真实消费者为[sql_conf配置夹具](../../tests/configuration/sql_conf_test.cpp)，尚非PG会话或默认Analyzer/Optimizer消费者。
+[SQLConf永久接口](../../include/lemo/sql/internal/sql_conf.hpp)、[实现](../../src/sql/internal/sql_conf.cpp)归独立`cspark_sql_configuration`，初批只依赖`cspark_configuration`；本批已按下节接RDD TaskContext，仍无配置/RDD到Catalyst或引擎的反向依赖。保留源companion静态API及实例职责，后续继续在同一类增加源机制，不建立替代配置模型。当前真实消费者为[sql_conf配置夹具](../../tests/configuration/sql_conf_test.cpp)，尚非PG会话或默认Analyzer/Optimizer消费者。
 
 - SQL registry与static-key集合分别受锁copy-on-write发布、读取持有不可变快照；比较注册对象身份，buildConf/onCreate、static先登记/再SQL登记、test-only unregister只移除SQL键。原全局ConfigEntry registry及默认值仍唯一持有原entry，不复制默认值；静态配置合并和SparkConf显式合并按源区分。
 - 实例以拥有的同步settings和同一live provider/reader保存显式值；未知用户键仍可写，四类get与typed/string setter差异按上述原合同实现。`ConfigEntryNode::validate_value/read_as_string`只擦除原valueConverter/readFrom/stringConverter的泛型调用，五种typed Entry仍执行各自已有方法，不重做解析。set(all)同源持递归monitor，失败前已写入项不承诺回滚。
 - 字符串getter用optional<string>保留原String可空返回：已注册optional未设置返回None，只有未知键才抛SQL_CONF_NOT_FOUND，不把两者混同。getAllConfs是拥有快照；unset/clear、clone/copy及isModifiable按当前字符串域实现，clone逐项重走string setter，copy保留有序覆盖序列与重复键。源13条deprecated与16条removed元数据已从固定SQLConf及StaticSQLConf对应键解析核对，C++静态字段保存于原实现旁的`sql_conf_metadata.inc`；弃用set/unset真实告警，removed非原默认值写入前拒绝。配置值未交给C++做业务计算。
 
-[最终聚焦报告](../../runs/test-runner/20261123-sqlconf-core-final3/report.json)覆盖sql_conf、ConfigReader、ConfigBuilder、SparkConf及module_boundaries共5项；[日常构建准备](../../runs/dev-prepare/20261123-sqlconf-core/report.json)prepared，属于测试及后续读取修订前的准备制品，不能代替最终聚焦源码指纹。首次准备为测试文件多余token编译失败，未进入产品断言；后续独立审查核实已注册optional未设置时原getter返回NULL而非not-found，已修正接口/断言并复核，最终上述5项通过。测试覆盖SQL/global registry分离、同键不同对象拒绝、copy重复键顺序及失败不被后项覆盖、typed/optional/default/fallback重载差异、raw string与live substitution、failed set无修改、typed setter不额外验证、复制隔离、static普通set可用但merge过滤、deprecated/removed、并发发布/读取/拥有快照及test-only unregister。未运行JVM suite、完整默认配置或PG/Task链。
+覆盖sql_conf、ConfigReader、ConfigBuilder、SparkConf及module_boundaries共5项；日常构建准备prepared，属于测试及后续读取修订前的准备制品，不能代替最终聚焦源码指纹。测试覆盖SQL/global registry分离、同键不同对象拒绝、copy重复键顺序及失败不被后项覆盖、typed/optional/default/fallback重载差异、raw string与live substitution、failed set无修改、typed setter不额外验证、复制隔离、static普通set可用但merge过滤、deprecated/removed、并发发布/读取/拥有快照及test-only unregister。未运行JVM suite、完整默认配置或PG/Task链。
 
 | 原owner后续项 | 影响与退出条件 |
 |---|---|
@@ -319,31 +319,31 @@ SQLConf.get现已有真实获取分支，但缺非Task宿主时明确拒绝，�
 
 ### Task 只读配置、线程作用域与获取机制
 
-[ReadOnlySQLConf/TaskContextConfigProvider](../../include/cspark/sql/internal/read_only_sql_conf.hpp)、[实现](../../src/sql/internal/read_only_sql_conf.cpp)、[get/scope实现](../../src/sql/internal/sql_conf_scope.cpp)保留固定SQLConf.scala:146–241和ReadOnlySQLConf.scala全文的分支顺序。Task路径先检查existingConf，缺失才每次构造新的只读对象；raw settings读取构造时捕获的同一LocalProperties，typed reader实际调用原TaskContext的virtual get_local_property，均不是复制配置。set/unset/clear与clone/copy均拒绝，空集合set不产生写入；现有NULL typed写入缺口仍按原owner明确拒绝。只读对象可在TLS退出后继续保留真实Context和属性，最后释放无环。 批量set保留源settings.synchronized：with_settings_lock桥接实际settings monitor，Readonly锁同一Task LocalProperties，而非未使用的base map；LocalProperties用可重入monitor支持converter在锁内读取属性，校验仍先于只读拒绝，空批量仍可返回。
+[ReadOnlySQLConf/TaskContextConfigProvider](../../include/lemo/sql/internal/read_only_sql_conf.hpp)、[实现](../../src/sql/internal/read_only_sql_conf.cpp)、[get/scope实现](../../src/sql/internal/sql_conf_scope.cpp)保留固定SQLConf.scala:146–241和ReadOnlySQLConf.scala全文的分支顺序。Task路径先检查existingConf，缺失才每次构造新的只读对象；raw settings读取构造时捕获的同一LocalProperties，typed reader实际调用原TaskContext的virtual get_local_property，均不是复制配置。set/unset/clear与clone/copy均拒绝，空集合set不产生写入；现有NULL typed写入缺口仍按原owner明确拒绝。只读对象可在TLS退出后继续保留真实Context和属性，最后释放无环。 批量set保留源settings.synchronized：with_settings_lock桥接实际settings monitor，Readonly锁同一Task LocalProperties，而非未使用的base map；LocalProperties用可重入monitor支持converter在锁内读取属性，校验仍先于只读拒绝，空批量仍可返回。
 
 必要C++生命周期适配：TaskContext增加enable_shared_from_this，复用现有Task::context的shared_ptr持有方式；TaskContextConfigProvider强持Context，对应原JVM闭包引用。只有需要构造只读对象而当前Context未被shared_ptr拥有时才拒绝，不借裸指针或复制属性冒充安全；既有栈上TaskContext本身仍可使用，已有existingConf的路径不要求额外持有Context。此限定入口不是Task.run/序列化/恢复已接通的证据。
 
 非Task路径保留先探测scheduler事件线程、再existingConf、最后testing/会话getter的源顺序。SQLConfRuntime只观察真实宿主的事件线程身份/进程testing，不产生调度事实；未绑定时明确拒绝该非Task获取路径。线程fallback独立惰性创建；with_existing_conf通过RAII恢复嵌套/NULL/异常状态。会话getter可替换，每次获取调用最新getter，getter及其捕获对象释放均在发布锁外，避免C++析构/重入死锁。真实PG活动session、停服状态及scheduler探测尚未提供，不以手工bool fixture冒充生产接线。
 
-[SQLConfHelper](../../include/cspark/catalyst/sql_conf_helper.hpp)保留可override的conf访问器；with_sql_conf自身按源直接SQLConf.get，不使用override后的conf。先收集所有显式旧值，再按原序设置，设置失败不运行finally；body正常/异常都恢复旧存在性与值，重复键也按原序恢复。恢复失败只执行一次并替换body失败，不能用抛错析构引起C++terminate。static修改保留AnalysisException条件_LEGACY_ERROR_TEMP_3050及k参数，源错误资源没有SQLState；完整ReadOnly/scheduler结构化错误资源仍待补。void与值/移动返回已支持，C++引用返回在编译期明确拒绝；NULL显式值的恢复仍明确拒绝，归原NULL配置待办。
+[SQLConfHelper](../../include/lemo/catalyst/sql_conf_helper.hpp)保留可override的conf访问器；with_sql_conf自身按源直接SQLConf.get，不使用override后的conf。先收集所有显式旧值，再按原序设置，设置失败不运行finally；body正常/异常都恢复旧存在性与值，重复键也按原序恢复。恢复失败只执行一次并替换body失败，不能用抛错析构引起C++terminate。static修改保留AnalysisException条件_LEGACY_ERROR_TEMP_3050及k参数，源错误资源没有SQLState；完整ReadOnly/scheduler结构化错误资源仍待补。void与值/移动返回已支持，C++引用返回在编译期明确拒绝；NULL显式值的恢复仍明确拒绝，归原NULL配置待办。
 
-原固定TaskContext.scala:38/307、TaskContextImpl.scala:291/306、Task.scala:105及现有Task::context持有链已核，补充[来源blob证据](../../runs/spark-porting-source/sqlconf-scope-20261123/manifest.json)，未改变其监听器、取消或metrics权威。`cspark_sql_configuration → cspark_rdd → cspark_configuration`及`cspark_catalyst → cspark_sql_configuration`为本批有向边，SQL/RDD仍禁止反向依赖Catalyst/执行引擎，模块检查覆盖该边界。
+原固定TaskContext.scala:38/307、TaskContextImpl.scala:291/306、Task.scala:105及现有Task::context持有链已核；未改变其监听器、取消或metrics权威。`cspark_sql_configuration → cspark_rdd → cspark_configuration`及`cspark_catalyst → cspark_sql_configuration`为本批有向边，SQL/RDD仍禁止反向依赖Catalyst/执行引擎，模块检查覆盖该边界。
 
-[本批最终聚焦](../../runs/test-runner/20261123-sqlconf-scope-final4/report.json)为sql_conf_scope、sql_conf、task_context、task_core、thread_context、module_boundaries共6项；[日常准备](../../runs/dev-prepare/20261123-sqlconf-scope/report.json)prepared，属于后续helper限定修订前的准备证据。初始scope测试因预期异常文本与实际拒绝文本不同而失败，修订断言后通过；最终又补conf override与静态get区别的源断言。收尾自审修正Readonly批量set错锁base settings的差异，新增有界并发写入/校验回调的实际Task属性monitor断言，thread_context仅作线程框架回归；直接属性/clone消费者另选spark_context_properties补验。测试包括真实Context/provider实时读取、跨TLS存活/最后释放、未拥有Context拒绝、只读各出口、两种线程配置、scope异常、scheduler/testing短路、fixture动态会话停止、getter重入/析构重入、helper重复键/设置中失败/返回所有权/finally错误覆盖。原TaskContext与Task取消/回链夹具也按当前头文件重建并通过；[SparkContext属性/clone直接消费者补验](../../runs/test-runner/20261123-sqlconf-scope-properties/report.json)单独填补LocalProperties helper交接证据，未重复前述6项；未运行真实Worker/SQLExecutionRDD/PG、并发生产会话/停服或JVM cluster suite。
+收尾自审修正Readonly批量set错锁base settings的差异，新增有界并发写入/校验回调的实际Task属性monitor断言，thread_context仅作线程框架回归；直接属性/clone消费者另选spark_context_properties补验。测试包括真实Context/provider实时读取、跨TLS存活/最后释放、未拥有Context拒绝、只读各出口、两种线程配置、scope异常、scheduler/testing短路、fixture动态会话停止、getter重入/析构重入、helper重复键/设置中失败/返回所有权/finally错误覆盖。未运行真实Worker/SQLExecutionRDD/PG、并发生产会话/停服或JVM cluster suite。
 
 SQLExecutionRDD/QueryExecution.to_rdd本批已按当前SQLConf原语完成[创建时捕获与父iterator scope](spark-plan.md#sql-execution-rdd)限定交接，详细合同/测试只归该owner。此项不闭合SQLConf API或真实Session；生产scheduler宿主接入见下方native host，也不证明配置经Task codec跨实例传播。
 
 
 ### SQL API 配置层次与 typed 声明
 
-固定源 `SqlApiConf.scala:32–91`、`SqlApiConfHelper.scala:29–49`、`LegacyBehaviorPolicy.scala:20–22`全文，以及 `SQLConf.scala:185–187` 的桥安装、17项声明及对应getter已核读。[补充固定来源](../../runs/spark-porting-source/sql-api-conf-20261123/manifest.json)与上面的SQLConf来源清单共同定位实际源码；新增枚举文件已逐blob核对固定Git tree并加入原索引。采用原Api/Default/Helper/SQLConf层次，不由generic map或默认值副本替代SQLConf。永久头见[SqlApiConf](../../include/cspark/sql/internal/sql_api_conf.hpp)、[独立Helper](../../include/cspark/sql/internal/sql_api_conf_helper.hpp)、[typed模块](../../include/cspark/sql/internal/sql_conf_module.hpp)。SQL内部层是LegacyBehaviorPolicy唯一枚举owner，原Catalyst头只保留同一类型别名，ResolverGuard/CTESubstitution消费者身份不变。
+固定源 `SqlApiConf.scala:32–91`、`SqlApiConfHelper.scala:29–49`、`LegacyBehaviorPolicy.scala:20–22`全文，以及 `SQLConf.scala:185–187` 的桥安装、17项声明及对应getter已核读。采用原Api/Default/Helper/SQLConf层次，不由generic map或默认值副本替代SQLConf。永久头见[SqlApiConf](../../include/lemo/sql/internal/sql_api_conf.hpp)、[独立Helper](../../include/lemo/sql/internal/sql_api_conf_helper.hpp)、[typed模块](../../include/lemo/sql/internal/sql_conf_module.hpp)。SQL内部层是LegacyBehaviorPolicy唯一枚举owner，原Catalyst头只保留同一类型别名，ResolverGuard/CTESubstitution消费者身份不变。
 
 - Helper单独拥有可替换getter。API.get先确保SQLConf companion初始化，再调用最新getter；SQLConf继承API角色，桥动态调用SQLConf.get，仍服从原Task/existing/session分支。初始化先安装桥、再按源顺序声明配置；加载失败永久传播，已登记前缀不重试。当前静态链接core，不实现API-only/classloader/Connect分支，也不将core加载失败伪装成独立Default成功。
 - 发布锁只保护拥有的getter引用，调用及捕获对象释放在锁外。C++首次初始化替换旧getter时，保留旧引用直到模块初始化guard退出，再释放，允许析构回调重入API；失败亦在guard外释放并重抛同一错误。此为原初始化防环机制的C++生命周期适配，不新增配置权威。
 - 17项typed声明沿原顺序保留key、doc、version、public/internal、converter/default/check；复用既有Builder/Entry/Reader。SQLConf默认ANSI取环境变量，仅精确`false`关闭，`FALSE`不关闭；maxToStringFields默认25且不增正数限制。独立Default的ANSI=false、max=50保留，不能冒充SQLConf默认。reserved keywords/double quotes沿源ANSI短路后读取子项；setops legacy布尔不反转。stack traces默认1且须正数、DataFrame context默认true，policy默认CORRECTED并按源枚举顺序映射。
 - timestamp声明保留LTZ/NTZ可选字符串及ROOT大写资格，但返回类型为拥有的真实DuckDB LogicalType引用，当前native映射明确拒绝；不定义另一套计算类型。时区default/显式值资格均明确拒绝，未用猜测的UTC或JVM validator顶替DuckDB。配置描述存在不表示PG parser、Scala UDF、Java8外部类型或DuckDB ANSI计算行为已实现。
 
-[最终12项聚焦报告](../../runs/test-runner/20261123-sql-api-conf-final/report.json)覆盖API/SQL先启动、并发首次初始化、后续getter替换、初始化失败同一异常传播、捕获释放重入、typed默认/转换/资格与ANSI短路、Task只读API获取、原SQLConf/scope、两个枚举消费者及模块边界。[构建准备](../../runs/dev-prepare/20261123-sql-api-conf/report.json)在最终重入修订之前，只作准备证据。上游实际核对DefaultANSIValueSuite环境默认、PlanParserSuite setops、ExpressionParserSuite指数/保留字、DataTypeParserSuite两类timestamp、QueryContextSuite trace/context，以及原SQLConfGetter/ExecutorSide suites；未运行JVM suites。这些上游用例涉及真实SQL/外部类型，本批C++只验证配置合同，不能视作对应SQL行为通过。未找到API/Helper专属suite，不虚构上游初始化并发断言。
+覆盖API/SQL先启动、并发首次初始化、后续getter替换、初始化失败同一异常传播、捕获释放重入、typed默认/转换/资格与ANSI短路、Task只读API获取、原SQLConf/scope、两个枚举消费者及模块边界。上游实际核对DefaultANSIValueSuite环境默认、PlanParserSuite setops、ExpressionParserSuite指数/保留字、DataTypeParserSuite两类timestamp、QueryContextSuite trace/context，以及原SQLConfGetter/ExecutorSide suites；未运行JVM suites。这些上游用例涉及真实SQL/外部类型，本批C++只验证配置合同，不能视作对应SQL行为通过。未找到API/Helper专属suite，不虚构上游初始化并发断言。
 
 | 原owner后续项 | 影响及完成条件 |
 |---|---|
@@ -354,22 +354,22 @@ SQLExecutionRDD/QueryExecution.to_rdd本批已按当前SQLConf原语完成[创�
 
 ### SessionState / Builder 装配的依赖核对
 
-固定`SessionState.scala`（204行）、`BaseSessionStateBuilder.scala`（483行）及`SessionStateSuite.scala`（242行）全文已读，[来源证据](../../runs/spark-porting-source/session-state-20261123/manifest.json)。SessionState持有会话专属配置、函数/表函数注册、目录/parser、analyzer/optimizer/planner、listener、columnar/AQE/normalization规则、资源/artifact等协作者；catalog/analyzer/optimizer/resourceLoader/streaming/artifact按源惰性构造，不能用QueryExecution测试facade宣称已迁该容器。Builder配置在无父时合并shared conf→新增SparkConf非static→初始session options，有父时clone并按legacy配置决定是否覆盖；各注册表/experimental/listener/目录状态克隆分工不同，不用一个map浅拷贝替代。
+固定`SessionState.scala`（204行）、`BaseSessionStateBuilder.scala`（483行）及`SessionStateSuite.scala`（242行）全文已读。SessionState持有会话专属配置、函数/表函数注册、目录/parser、analyzer/optimizer/planner、listener、columnar/AQE/normalization规则、资源/artifact等协作者；catalog/analyzer/optimizer/resourceLoader/streaming/artifact按源惰性构造，不能用QueryExecution测试facade宣称已迁该容器。Builder配置在无父时合并shared conf→新增SparkConf非static→初始session options，有父时clone并按legacy配置决定是否覆盖；各注册表/experimental/listener/目录状态克隆分工不同，不用一个map浅拷贝替代。
 
 必要依赖核对中的独立[SparkOptimizer/ExperimentalMethods](catalyst-rules.md#spark-optimizer)原结构、扩展消费者及限定批次已有，通用默认扫描/core批次仍明确拒绝，限定 native read 默认批次已由 [原优化器合同](catalyst-rules.md#native-read-optimizer)承接；Builder原137–138、301起optimizer、357起planner的协作者依赖保留，不将Catalyst Optimizer直接充当SparkOptimizer。当前尚无正式SessionState/Builder、SharedState及真实PG活动session宿主；QueryExecutionSession是现有typed适配面，不是它们的完成证明。后续按原结构补SharedState/注册表/扩展/资源及cache/listener生命周期协作者，再装配长期SessionState；Streaming/JVM专属职责逐项排除或适配，不能在批处理必要组合处放空对象。该核查不改变PG负责parser、DuckDB负责计算的职责，不新增替代会话或临时计划模型。
 
 
 ### RuleExecutor配置族
 
-[SQLConfModule](../../include/cspark/sql/internal/sql_conf_module.hpp)在上述17项SQL API声明之外，已补5条原RuleExecutor typed声明；[配置工厂、初始化捕获、懒读取和验证边界](catalyst-rules.md#rule-executor-sql-conf)统一归规则owner。SQL内部层只提供配置和原宿主事实，不依赖Catalyst执行器；现有cspark_catalyst单向消费cspark_sql_configuration。正式PG/Session与默认Analyzer/Optimizer安装仍缺，不能把配置族已有等同query-context模块闭合。
+[SQLConfModule](../../include/lemo/sql/internal/sql_conf_module.hpp)在上述17项SQL API声明之外，已补5条原RuleExecutor typed声明；[配置工厂、初始化捕获、懒读取和验证边界](catalyst-rules.md#rule-executor-sql-conf)统一归规则owner。SQL内部层只提供配置和原宿主事实，不依赖Catalyst执行器；现有cspark_catalyst单向消费cspark_sql_configuration。正式PG/Session与默认Analyzer/Optimizer安装仍缺，不能把配置族已有等同query-context模块闭合。
 
-Analyzer/Optimizer迭代配置的前置声明已按固定SQLConf.scala:243–248、339–344补入SQLConfModule：两个int项默认100，保留internal/version及源未附正数check的合同。typed注册、公开getter与Rule/Analyzer/Optimizer共享conf访问已经[本批十三项集中验证](../../runs/test-runner/20261123-shared-planner-conf-final/report.json)通过；后继fixedPoint实现已移除maximum_iterations副本并改为当前conf读取，已由本批37项相关检查核验（36通过，1项为原PushFoldable语义失败），完整默认链仍缺。后续需与每次execute配置供给一起接入并集中验证，不以声明存在视为消费者接通。
+Analyzer/Optimizer迭代配置的前置声明已按固定SQLConf.scala:243–248、339–344补入SQLConfModule：两个int项默认100，保留internal/version及源未附正数check的合同。typed注册、公开getter与Rule/Analyzer/Optimizer共享conf访问已经本批十三项集中验证通过；后继fixedPoint实现已移除maximum_iterations副本并改为当前conf读取，已由本批37项相关检查核验（36通过，1项为原PushFoldable语义失败），完整默认链仍缺。后续需与每次execute配置供给一起接入并集中验证，不以声明存在视为消费者接通。
 
 迭代配置的接线时机已核明：固定Analyzer.scala:348–352和Optimizer.scala:71–74的fixedPoint均在组装批次时读取当前conf，Optimizer.scala:482起每次batches还读取排除配置。不能仅在Analyzer/Optimizer构造时把两个getter拷入现有maximum_iterations就宣称完成：同一会话分析器跨查询会观察后续配置变化。后续公共接缝须保留每次execute/批次构造的查询配置作用域，并同时供给RuleExecutor设置；尚未装配的默认规则组继续明确拒绝。typed getter可独立补齐，动态fixedPoint消费者及相关验证现已补入；完整默认配置/会话装配仍未完成。
 
 Optimizer排除配置已按固定SQLConf.scala:330–337/5760增加public optional string声明与直接getter；原CSV解释仍由Optimizer拥有，每次batches读取当前作用域配置，不在SQLConf中解析或缓存。真实消费者与本批验证见[规则owner](catalyst-rules.md#optimizer-framework)，不代表正式会话安装完成。
 
-SQLConfModule 已增加[原 CBO 六项 typed 声明及默认工厂消费者](catalyst-rules.md#cost-based-join-reorder)。默认 off 与原配置校验保持，数值转换沿[ConfigBuilder double 合同](rdd-core.md#config-builder)的唯一入口；查询工厂冻结统计/DP 选项并拒绝漂移，不新增 SQLConf 权威或全局动态 provider。本增量已由[CBO集中报告](../../runs/test-runner/20261124-cbo-query-configuration-r2/report.json)的SQLConf/默认Optimizer检查验证，隔离独立复审无剩余可操作问题；其余声明、完整目录统计及正式会话配置范围继续保留。
+SQLConfModule 已增加[原 CBO 六项 typed 声明及默认工厂消费者](catalyst-rules.md#cost-based-join-reorder)。默认 off 与原配置校验保持，数值转换沿[ConfigBuilder double 合同](rdd-core.md#config-builder)的唯一入口；查询工厂冻结统计/DP 选项并拒绝漂移，不新增 SQLConf 权威或全局动态 provider。本增量已由CBO集中记录的SQLConf/默认Optimizer检查验证，隔离独立复审无剩余可操作问题；其余声明、完整目录统计及正式会话配置范围继续保留。
 
 ### 可拥有的 SQLConf scope 与真实 native host
 
@@ -379,33 +379,33 @@ SQLConfModule 已增加[原 CBO 六项 typed 声明及默认工厂消费者](cat
 
 ### NativeReadSession 的真实角色组合
 
-[NativeReadSession](../../include/cspark/cli/native_read_session.hpp)是入口层的限定 batch 组合，复用原 QueryExecutionSession、Analyzer、SparkOptimizer、七策略 SparkPlanner、安全准备和真实 Native RDD backend。不是完整 SessionState/Builder/SharedState 已迁完的声明。create 强制真实 native Connection、CatalogManager、HintErrorHandler、SQLConf、ExperimentalMethods、规划服务（真实Context/compile session）和 typed diagnostic owner；不安装默认 namespace、builtin registry、is_view=false、SQLConf runtime/getter 或 application Context。缺失角色拒绝，View lookup 显式不支持。
+[NativeReadSession](../../include/lemo/cli/native_read_session.hpp)是入口层的限定 batch 组合，复用原 QueryExecutionSession、Analyzer、SparkOptimizer、七策略 SparkPlanner、安全准备和真实 Native RDD backend。不是完整 SessionState/Builder/SharedState 已迁完的声明。create 强制真实 native Connection、CatalogManager、HintErrorHandler、SQLConf、ExperimentalMethods、规划服务（真实Context/compile session）和 typed diagnostic owner；不安装默认 namespace、builtin registry、is_view=false、SQLConf runtime/getter 或 application Context。缺失角色拒绝，View lookup 显式不支持。
 
 源依据为前述固定 SessionState.executePlan、BaseSessionStateBuilder 的实际协作者，SparkSession.withActive 的 try/finally 恢复及 CacheManager.scala:357 起的 transformDown/cache miss。activate 使用原 ThreadContext/DynamicVariable 活动绑定及 SQLConf::ExistingScope；强持 Session，嵌套/异常恢复，要求真正入口提前 bootstrap 当前线程，foreign thread 不自动注册。execute_plan 返回原 QueryExecution，不覆盖各阶段。
 
-CachePolicy 必须显式选择 DisabledRegistration：此 Session 不提供注册入口，严格 read proof 排除 cache/subquery producer，因此逐片缓存查找均 miss，保留原 normalized 对象。固定源没有显式 empty-registry 快路径；这里是限定无注册/无递归 producer 域的适配，不宣称完整 CacheManager 或中间结果复用。batch checker 真正检查 streaming 标记并执行限定 read proof；尚无永久 WatermarkDeduplicate 类，不按名称模拟。normalization 可为源合法的空注册列表，非 identity rule；diagnostics 委托实际 owner 时重新激活出错查询的真实 Session 与 SQLConf，正常返回或回调抛出均恢复外层作用域，原异常不被吞掉。该作用域沿固定 SQLExecution.scala 的 withNewExecutionIdOnError→withNewExecutionId0→sparkSession.withActive；没有据此补造 execution ID 或声称完整 SQLExecution/listener 生命周期。新增真实 QueryExecution 非 Boolean Filter 分析失败、重复 assert 通知及诊断回调异常恢复断言，[集中r2](../../runs/test-runner/20261124-module-rollup-r2/report.json)中native_read_session通过；不认证完整SQLExecution事件生命周期。
+CachePolicy 必须显式选择 DisabledRegistration：此 Session 不提供注册入口，严格 read proof 排除 cache/subquery producer，因此逐片缓存查找均 miss，保留原 normalized 对象。固定源没有显式 empty-registry 快路径；这里是限定无注册/无递归 producer 域的适配，不宣称完整 CacheManager 或中间结果复用。batch checker 真正检查 streaming 标记并执行限定 read proof；尚无永久 WatermarkDeduplicate 类，不按名称模拟。normalization 可为源合法的空注册列表，非 identity rule；diagnostics 委托实际 owner 时重新激活出错查询的真实 Session 与 SQLConf，正常返回或回调抛出均恢复外层作用域，原异常不被吞掉。该作用域沿固定 SQLExecution.scala 的 withNewExecutionIdOnError→withNewExecutionId0→sparkSession.withActive；没有据此补造 execution ID 或声称完整 SQLExecution/listener 生命周期。新增真实 QueryExecution 非 Boolean Filter 分析失败、重复 assert 通知及诊断回调异常恢复断言，集中r2中native_read_session通过；不认证完整SQLExecution事件生命周期。
 
-[七项聚焦](../../runs/test-runner/20261123-native-session-context-r3/report.json)中新增真实 Session 测试无 QueryExecution 阶段覆盖，执行三分片、重复文件/列及 NULL，并验证嵌套 scope、异常恢复、强 owner、foreign-thread拒绝、cache policy/domain与诊断转交。Context/catalog metadata仍有显式夹具；生产 PG 调用、application Context/request bootstrap、真实目录与诊断供给、RDD→EP/Worker、取消恢复和AQE未验证。前两轮仅构建准备失败（公开类型依赖传递、夹具直接include），第三轮七项通过。
+覆盖，执行三分片、重复文件/列及 NULL，并验证嵌套 scope、异常恢复、强 owner、foreign-thread拒绝、cache policy/domain与诊断转交。Context/catalog metadata仍有显式夹具；生产 PG 调用、application Context/request bootstrap、真实目录与诊断供给、RDD→EP/Worker、取消恢复和AQE未验证。
 
 ### 应用级固定 native read 规划入口
 
-[NativeReadPlanningApplication](../../include/cspark/cli/native_read_planning.hpp)每应用共享实际 NativePlanningRuntime/NativeSparkContext，request与Task编译各取该同一runtime的独立Connection。内部只实现真实NativeRDDPlanningServices，不携Worker executor/lease回调。显式compile消费PG已绑定NativeQuery，构造永久LP、强制read proof，再经NativeReadSession/原QueryExecution/RDD→EP；没有旧全局planner的异常回退。编译identity沿原唯一atomic allocator的窄公开声明，非新counter。
+[NativeReadPlanningApplication](../../include/lemo/cli/native_read_planning.hpp)每应用共享实际 NativePlanningRuntime/NativeSparkContext，request与Task编译各取该同一runtime的独立Connection。内部只实现真实NativeRDDPlanningServices，不携Worker executor/lease回调。显式compile消费PG已绑定NativeQuery，构造永久LP、强制read proof，再经NativeReadSession/原QueryExecution/RDD→EP；没有旧全局planner的异常回退。编译identity沿原唯一atomic allocator的窄公开声明，非新counter。
 
 request未绑定时仅在调用范围内bind_root，已有ThreadContext/属性/SQLConf不重建；应用只用实际传入query SQLConf。取消检查包围绑定/规划/EP，Cancelled不改写；已知能力拒绝映射0A000，AnalysisException保原sqlstate，未知引擎/内部异常不混为能力失败。原调用方仍附MetadataReadScope/ExecutionLifecycle，应用不创建/完成read pin。
 
 BoundCatalog是明确受限角色：元信息/namespace/View/function lookup全部拒绝，默认registry仍缺失；只因strict永久bound-read域排除这些producer才可使用，不提供假database/空builtin成功。诊断真正写现日志并用QueryExecution真实ID，不伪造coordinator query ID；CallSite真正capture native stack/dladdr，有地址无symbol也保留实际来源，不承诺SQL/JVM栈格式。系统设施不可用时明确拒绝。
 
-[本批七项选择](../../runs/test-runner/20261123-native-rdd-ep-entry-r2/report.json)中应用入口测试通过，使用main相同真实SQLConf runtime与原配置、真实NativePlanningRuntime/Context、BoundCatalog/stack/log；覆盖foreign std::thread与已有binding恢复、取消、0A000、分片仅在toRDD消费及公共/存储metadata。测试刻意给不可读取文件名而只编译，证明规划不读数据，不把它写成PG/Worker数据验收；真实Worker数据证据归[RDD→EP合同](spark-plan.md#真实-sqlexecutionrdd--ep)。[日常C++/PG准备](../../runs/dev-prepare/20261123-native-read-ep-entry-r2/report.json)已完成。cluster SELECT resolver已在后续显式spark模式接入；真实PG验证状态见下段。完整SessionState/Builder、必要其它算子/零域及AQE仍缺。
+覆盖foreign std::thread与已有binding恢复、取消、0A000、分片仅在toRDD消费及公共/存储metadata。测试刻意给不可读取文件名而只编译，证明规划不读数据，不把它写成PG/Worker数据验收；真实Worker数据证据归[RDD→EP合同](spark-plan.md#真实-sqlexecutionrdd--ep)。cluster SELECT resolver已在后续显式spark模式接入；真实PG验证状态见下段。完整SessionState/Builder、必要其它算子/零域及AQE仍缺。
 
 Coordinator `--planning-engine spark` 已将读SELECT resolver接到上述应用；默认duckdb与所有写/COW/rewrite/maintenance显式保原链，不以异常回退选择。query SQLConf由coordinator实际创建并显式配置限定七排除，partitions沿原1..4096预算；source分片复用原fixed/parquet/packing，runtime文件排除优化无consumer时不请求selector，保守读完整已固定域且保留逻辑Filter。原parquet_read_schema/read pin不清空、不新建，成功附原lifecycle、异常原finish(false)。source_layout callback尚无消费者，显式拒绝；不据路径scheme一律拒绝已准入存储。
 
-[本批C++/PG构建](../../runs/dev-prepare/20261123-spark-read-cluster-entry/report.json)完成；正式 `pg_resident --case spark-read` 已通过[最终报告](../../runs/test-runner/20261123-pg-spark-read-qualified/report.json)。它从真实PG wire进入新应用/原阶段/真实RDD/EP/网络Coordinator与Worker并回PG；四条分别11/3/9/0行，涵盖三源分片、重复文件、NULL、投影ordinal/quoted labels、非constant NULL组合零结果。Explain逐条证明真实SQLExecutionRDD和3 Task；跨整数宽度比较、Join/Agg均0A000，拒绝后再次读成功。当前实证是共享本地Parquet限定域，不升级Iceberg pin恢复、Shuffle、完整Session或AQE。
+它从真实PG wire进入新应用/原阶段/真实RDD/EP/网络Coordinator与Worker并回PG；四条分别11/3/9/0行，涵盖三源分片、重复文件、NULL、投影ordinal/quoted labels、非constant NULL组合零结果。Explain逐条证明真实SQLExecutionRDD和3 Task；跨整数宽度比较、Join/Agg均0A000，拒绝后再次读成功。当前实证是共享本地Parquet限定域，不升级Iceberg pin恢复、Shuffle、完整Session或AQE。
 
-本场景显式使用既有 `CSPARK_PG_RPC_TIMEOUT_MS=5000` runtime预算（保留用户override、suite总超时与数据强度）；产品默认500ms不变。原500ms下[首次失败](../../runs/test-runner/20261123-pg-spark-read/report.json)及[同条件RPC trace](../../runs/test-runner/20261123-pg-spark-read-trace/report.json)保留：同Explain client约507ms/status4、server约690ms/status0，证实同步规划超过deadline；不是死锁或500ms性能已修复。5秒配置的[中间检查](../../runs/test-runner/20261123-pg-spark-read-rpc5000/report.json)前三条成功，第四条被现同型比较资格拒绝；最终零行场景改用受支持NULL条件，并把原跨宽度比较保为0A000负例，没有补类型/UDF策略或隐藏失败。
+本场景显式使用既有 `CSPARK_PG_RPC_TIMEOUT_MS=5000` runtime预算（保留用户override、suite总超时与数据强度）；产品默认500ms不变。原500ms下首次失败及同条件RPC trace保留：同Explain client约507ms/status4、server约690ms/status0，证实同步规划超过deadline；不是死锁或500ms性能已修复。5秒配置的中间检查前三条成功，第四条被现同型比较资格拒绝；最终零行场景改用受支持NULL条件，并把原跨宽度比较保为0A000负例，没有补类型/UDF策略或隐藏失败。
 
 NativeReadSession现为真实Inner SHJ装配强持同Connection的hash资格服务：actual deterministic AttributeReference、现scalar/annotations域、真实比较绑定及原零行grouping Hash检查；未知错误不吞成false，default literal/orderable尚未安装且仅实际消费分支拒绝，不填假provider。cluster的显式Spark Context已启原声明host（push=false/NoExternalDriverRegistration/optional cleaner空），不接管Worker IO。限定SHUFFLE_HASH永久Hint、双输入RDD/EP及当前证据归[SparkPlan owner](spark-plan.md#真实-inner-shuffledhashjoin-与多输入-task)；它不改变上述PG窄读历史报告的范围，也不证明无hint PG、BHJ/SMJ、完整Session或AQE。
 
-本次Session hash装配与Context声明host变化后的[生产PG read补验](../../runs/test-runner/20261123-native-shuffled-join-pg-read/report.json)通过，保原共享本地Parquet、四查询/三Task及拒绝后可继续读合同；5s RPC配置与默认500ms历史限制不变。没有用该窄读测试替代上述双Worker Hint SHJ检查，也不因此升级完整Session。
+本次Session hash装配与Context声明host变化后的生产PG read补验通过，保原共享本地Parquet、四查询/三Task及拒绝后可继续读合同；5s RPC配置与默认500ms历史限制不变。没有用该窄读测试替代上述双Worker Hint SHJ检查，也不因此升级完整Session。
 
 
 NativeReadSession的原Aggregation现在有实际强Connection的factory与按真实native grouping/hash资格运行的normalize_key：uniform普通Partial/Final构造受检HashAggregateExec，保原七策略/AggUtils/默认阶段。真正状态身份与Task/EP证明见[聚合owner](spark-plan.md#普通两阶段聚合的-rddep-交接)；缺失能力仍明确拒绝，未使用无条件identity/provider，未增加Session阶段override。这项限定C++LP/Worker证据不代表PG Aggregate adapter或完整SessionState已接。
@@ -417,10 +417,9 @@ NativeReadSession的原Aggregation现在有实际强Connection的factory与按�
 
 函数来源仍由[原PG Aggref适配](../../src/frontend/pg/plan_adapter.c)核实际aggfnoid、pg_catalog namespace、ordinary kind/split/level及原ACL/cache依赖；NativeQuery只携canonical指令，不携可独立复核OID。永久LP适配器再经原native COUNT binder资格固定kernel，不能把指令字符串当OID证明，未扩展UDF/类型对齐或PG前端。DISTINCT/FILTER/HAVING、Join+Aggregate、复合分组、复杂参数/公开标量和其它函数仍拒绝。全局COUNTSTAR-only现沿[真实零列行域](rdd-core.md#native-zero-column-row-domain)交接；未使用的COUNT(v)描述不会被人为公开引用以阻止默认ColumnPruning。COUNT(literal)仍不在当前实际属性参数入口域；分组COUNTSTAR-only保留真实group引用。
 
-[六项C++聚焦](../../runs/test-runner/20261123-pg-native-count-cpp/report.json)与[真实PG spark-read](../../runs/test-runner/20261123-pg-native-count/report.json)通过；原四条窄读保留，新增六条聚合与独立DuckDB行袋比较：global/grouped COUNT(v)+COUNTSTAR、过滤后空global/grouped、重复公开列名和grouped COUNTSTAR-only，结果行数依次1/4/1/0/1/4。每条Explain证实实际2Stage、3map及global1/grouped3reducers；空global为一行两个0，空grouped无行。该基线的跨宽度比较、无hint Join及global COUNTSTAR/COUNT(1)/SUM拒绝后原窄读仍可继续。原5s RPC配置与默认500ms限制不变；[逐查询证据](../../runs/pg-resident-czlw0g2q/spark-read-acceptance.json)与[正式夹具清理记录](../../runs/pg-resident-czlw0g2q/frontend/fixture-cleanup.json)保留。不据此升级完整Aggregate/SessionState；68d87cf8固定快照独立静态审查未发现可操作问题（未自行运行测试）。
+每条Explain证实实际2Stage、3map及global1/grouped3reducers；空global为一行两个0，空grouped无行。该基线的跨宽度比较、无hint Join及global COUNTSTAR/COUNT(1)/SUM拒绝后原窄读仍可继续。不据此升级完整Aggregate/SessionState；68d87cf8固定快照独立静态审查未发现可操作问题（未自行运行测试）。
 
-
-零列行域接入后的[真实PG补验](../../runs/test-runner/20261123-native-zero-column-pg/report.json)保原四窄读和六聚合，另加pure global COUNTSTAR及同一输入相关空过滤；结果分别为实际11行计数和0，两条Explain均2Stage/3map+1reducer。底层真实Project(empty)未用COUNT(v)伪引用替代；原COUNT(1)/SUM、跨宽度比较及无hint Join的0A000与拒绝后恢复保持。[逐查询证据](../../runs/pg-resident-s464y63h/spark-read-acceptance.json)及[正式夹具清理](../../runs/pg-resident-s464y63h/frontend/fixture-cleanup.json)保留；5s RPC配置与默认500ms已知限制不变。e56c5471固定快照独立静态审查未发现可操作问题（未自行运行测试），未将borrowedroot proof扩展为持久认证。
+底层真实Project(empty)未用COUNT(v)伪引用替代；原COUNT(1)/SUM、跨宽度比较及无hint Join的0A000与拒绝后恢复保持。逐查询证据及正式夹具清理保留；5s RPC配置与默认500ms已知限制不变。e56c5471固定快照独立静态审查未发现可操作问题（未自行运行测试），未将borrowedroot proof扩展为持久认证。
 
 
 <a id="pg-terminal-到现有-topkcollectlimit-执行链"></a>
@@ -428,12 +427,11 @@ NativeReadSession的原Aggregation现在有实际强Connection的factory与按�
 
 当前永久LP adapter已接单固定源正LIMIT/OFFSET及直接投影属性排序，身份映射、构造次序、固定Spark依据和拒绝域统一见[terminal owner](planning-kernel.md#native-pg-terminal-clauses)。这是现有PG NativeQuery描述进入原NativeReadPlanningApplication/Session/QueryExecution的兼容适配；不新增前端、协议、Stage、Attempt或结果权威，也不切换生产默认duckdb路径。原显式--planning-engine spark及拒绝无旧链回退保持；TopK/CollectLimit的限定RDD/EP执行证据按各自owner保留，本次PG运行只补以下正式交接，不升级这些owner的未覆盖域。
 
-[正式spark-read夹具](../../scripts/pg_spark_read.py)增加三条有序切片及一条无序Collect切片，[本次产品构建](../../runs/dev-prepare/20261124-native-pg-terminal/report.json)、[五项C++/工程聚焦](../../runs/test-runner/20261124-native-pg-terminal/report.json)及[正式PG spark-read](../../runs/test-runner/20261124-native-pg-terminal-entry/report.json)均通过，**d2bd3990完整6文件独立固定快照审查未发现可操作问题**。新增查询覆盖多键方向/NULL顺序、输出重排与刻意交错的公开标签、同值重复公开user_id标签、NULL过滤及LIMIT/OFFSET；有序结果与独立DuckDB完整序列比较，无序只断言合法数量和输入子袋，不把oracle任意行序当合同。逐条核PG RowDescription标签/顺序、native/fallback-disabled及实际规划3map+1Final域；隐藏键/复杂键/WITH TIES实际均0A000，全部拒绝后有序读再次通过。复用原输入/双Worker/资源和RPC预算，不新增trace或把EXPLAIN等同selected Attempt证据。取消/故障/恢复、物理多机及AQE仍无本次实证。
+[正式spark-read夹具](../../scripts/pg_spark_read.py)增加三条有序切片及一条无序Collect切片，本次产品构建、五项C++/工程聚焦及正式PG spark-read均通过，**d2bd3990完整6文件独立固定快照审查未发现可操作问题**。新增查询覆盖多键方向/NULL顺序、输出重排与刻意交错的公开标签、同值重复公开user_id标签、NULL过滤及LIMIT/OFFSET；有序结果与独立DuckDB完整序列比较，无序只断言合法数量和输入子袋，不把oracle任意行序当合同。逐条核PG RowDescription标签/顺序、native/fallback-disabled及实际规划3map+1Final域；隐藏键/复杂键/WITH TIES实际均0A000，全部拒绝后有序读再次通过。复用原输入/双Worker/资源和RPC预算，不新增trace或把EXPLAIN等同selected Attempt证据。取消/故障/恢复、物理多机及AQE仍无本次实证。
 
+正式PG新增terminal case1/2/3的有序结果分别4/5/2行，完整序列与独立DuckDB oracle相同；case2的公开标签按user_id/amount/user_id原序交付，源列身份没有被刻意交错的显示名或重复标签改写。case4无序结果4行，只核合法输入子袋和计数；四条EXPLAIN均为native/Spark SQLExecutionRDD/fallback-disabled、2Stage/3map+1Final。这里EXPLAIN只证明本次编译的任务域，没有新增selected Attempt trace；[TopK下层网络](rdd-core.md#native-take-ordered-rdd)的selected证明不混称为PG trace。成功PG frontend的data/modules沿原夹具自动清理；关闭进程及核runner锁/lsof后，另回收本批11个可重建Parquet输入及临时口令文件共53,248B，见清理记录，原验收/日志/配置保留；本地双Worker不代表物理多机，也不等于默认生产规划入口切换。原5s测试RPC预算和默认500ms已知限制保持。
 
-正式PG新增terminal case1/2/3的有序结果分别4/5/2行，完整序列与独立DuckDB oracle相同；case2的公开标签按user_id/amount/user_id原序交付，源列身份没有被刻意交错的显示名或重复标签改写。case4无序结果4行，只核合法输入子袋和计数；四条EXPLAIN均为native/Spark SQLExecutionRDD/fallback-disabled、2Stage/3map+1Final。这里EXPLAIN只证明本次编译的任务域，没有新增selected Attempt trace；[TopK下层网络](rdd-core.md#native-take-ordered-rdd)的selected证明不混称为PG trace。成功PG frontend的data/modules沿原夹具自动清理；关闭进程及核runner锁/lsof后，另回收本批11个可重建Parquet输入及临时口令文件共53,248B，见[清理记录](../../runs/cleanup/20261124-native-pg-terminal-fixture/report.json)，原验收/日志/配置保留；本地双Worker不代表物理多机，也不等于默认生产规划入口切换。原5s测试RPC预算和默认500ms已知限制保持。
-
-d2bd3990相对a3cc4ab7的完整6文件由未参与本批实现的agent在独立源码worktree审查，实际核PG身份/别名、LP次序、整数边界、原策略与拒绝域、固定Spark源码和原始报告，未发现可操作问题；未自行运行测试，源码隔离不等于机器隔离。真实PG阈值fallback专项、取消/恢复、AQE及其它类型/复杂表达式仍未验证；[该批文档检查](../../runs/test-runner/20261124-native-pg-terminal-reviewed-documentation/report.json)仅证明其静态范围。
+d2bd3990相对a3cc4ab7的完整6文件由未参与本批实现的agent在独立源码worktree审查，实际核PG身份/别名、LP次序、整数边界、原策略与拒绝域、固定Spark源码和原始报告，未发现可操作问题；未自行运行测试，源码隔离不等于机器隔离。真实PG阈值fallback专项、取消/恢复、AQE及其它类型/复杂表达式仍未验证；该批文档检查仅证明其静态范围。
 
 
 <a id="native-read-union"></a>
@@ -467,6 +465,6 @@ NativeRDD lowering沿SQLExecutionRDD捕获的真实SQLConf scope读取typed adap
 
 后继[PG direct PARTITION BY入口](planning-kernel.md#native-pg-hash-ranking-window)兼容增量已接入且限定C++/真实PG运行及独立源码审查完成：沿现owned tuple→actual Window→同一原默认阶段及Hash RDD，不改Session配置/服务权威；typed Hash 34/172与本批真实PG 32正例/23拒绝分别认证，全部报告与剩余范围归入口owner。
 
-固定Scan限定统计桥在d0fe6b14经[集中报告](../../runs/test-runner/20261124-planning-owner-milestone/report.json)验证：ScanRelation与真实fixed Scan/CBO测试通过，独立审查未发现可操作问题。此前“未验证”描述为该包交付时状态；当前bytes/列统计和默认生产CBO整体闭合限制保持。
+固定Scan限定统计桥在d0fe6b14经集中记录验证：ScanRelation与真实fixed Scan/CBO测试通过，独立审查未发现可操作问题。此前“未验证”描述为该包交付时状态；当前bytes/列统计和默认生产CBO整体闭合限制保持。
 
-跨 owner 夹具采用 native 调用方协调两个真实 Host 的重叠作用域，不在活跃规划 frame 内同步 invoke 另一 owner；保留 37 个原 check、上下文恢复及并发创建场景。collector 8df95a2eb 的[两项夹具集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-owner-key-fixtures-r1/report.json)中 catalyst_variable_manager 与 catalyst_equi_join_keys 构建及运行均通过；仅关闭对应原失败触发，未新增独立审查。
+跨 owner 夹具采用 native 调用方协调两个真实 Host 的重叠作用域，不在活跃规划 frame 内同步 invoke 另一 owner；保留 37 个原 check、上下文恢复及并发创建场景。 仅关闭对应原失败触发，未新增独立审查。

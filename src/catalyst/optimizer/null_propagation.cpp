@@ -40,15 +40,17 @@ Expression::Ptr NullPropagation::zero(const Expr &expression) const { return cas
 std::optional<Expression::Ptr> NullPropagation::propagate(const Expr &expression) const {
     if (const auto *window = dynamic_cast<const WindowExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
         if (const auto *conversion = dynamic_cast<const Cast *>([&] { const auto planning_checked_borrow = window->window_function(); return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
-            if (long_zero(conversion->child()) && !window->window_spec()->throwable()) return zero(expression);
+            if (long_zero(conversion->child()) && window->window_spec()->deterministic() &&
+                    !window->window_spec()->throwable()) return zero(expression);
     if (const auto *aggregate = dynamic_cast<const AggregateExpression *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) {
         const auto &function = aggregate->aggregate_function();
         if (!bindings().is_count && function->tree_pattern_bits().contains_pattern(TreePattern::COUNT))
             throw std::logic_error("native Count identity adapter is not configured");
         if (bindings().is_count && bindings().is_count(*function)) {
             const auto &args = function->children();
-            if (std::all_of(args.begin(), args.end(), null_literal) && (!aggregate->filter() || !(*aggregate->filter())->throwable())) return zero(expression);
-            if (!aggregate->is_distinct() && std::none_of(args.begin(), args.end(), [](const Expr &e) { return e->nullable() || e->throwable(); })) {
+            if (std::all_of(args.begin(), args.end(), null_literal) && (!aggregate->filter() ||
+                    ((*aggregate->filter())->deterministic() && !(*aggregate->filter())->throwable()))) return zero(expression);
+            if (!aggregate->is_distinct() && std::none_of(args.begin(), args.end(), [](const Expr &e) { return e->nullable() || !e->deterministic() || e->throwable(); })) {
                 if (!bindings().count) throw std::logic_error("native Count binding is not configured");
                 auto one = [&] { auto access = CurrentAccess::get(); return NodeFactory<Literal>::make(access, duckdb::Value::INTEGER(1)); }(); auto count = bindings().count(one);
                 if (!count || !count->resolved() || !bindings().is_count(*count) || count->children().size() != 1 ||
@@ -107,7 +109,20 @@ LogicalPlan::Ptr NullPropagation::apply(const Ptr &plan) const {
             (bits.contains_pattern(TreePattern::WINDOW_EXPRESSION) && bits.contains_pattern(TreePattern::CAST) && bits.contains_pattern(TreePattern::LITERAL));
     };
     return plan->transform_with_pruning(relevant, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        return node->transform_expressions_up_with_pruning(relevant, rule_id(), [&](const Expr &e) { return propagate(e); });
+        return node->map_expressions([&](const Expr &expression) {
+            return expression->transform_up_with_before_and_after_rule_on_children(
+                [&](const Expr &current) {
+                    if (!relevant(current->tree_pattern_bits())) return false;
+                    const auto window = CurrentAccess::get().cast<const WindowExpression>(current);
+                    // Do not turn Count(NULL) into a scalar inside a Window
+                    // whose specification prevents eliminating the wrapper.
+                    return !window || (window->window_spec()->deterministic() &&
+                        !window->window_spec()->throwable());
+                }, rule_id(), [&](const Expr &before, const Expr &after_children) {
+                    const auto candidate = before->fast_equals(*after_children) ? before : after_children;
+                    return propagate(candidate).value_or(candidate);
+                });
+        });
     });
 }
 } // namespace lemo::catalyst
