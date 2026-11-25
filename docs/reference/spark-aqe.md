@@ -2,17 +2,17 @@
 
 本页维护固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AQE 移植合同与当前证据。[固定目录](spark-porting.md#adaptive)维护来源全集，[框架设计](../design/planning/spark-framework.md)维护长期职责；当前生产仍使用既有 master 运行设施，不以这些独立组件声明完整 AQE 或生产切换完成。
 
-本页区分旧制品证据与隔离全图迁移。当前接口及生产拥有边按迁移快照 `9dcc3a67` 核对；正式入口的 `native_read_planning` 与原 `native_aqe_rdd_execution` 已在collector工作树完成限定构建和运行，见[本次交接报告](/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261124-planning-graph-handoff-clean-r1/report.json)。报告root为该工作树，两个IT均passed；本文只读核报告与日志，未重跑、未把报告迁为另一制品。它不等于全部Catalyst/Spark夹具、heap/失败合同、正式PG复验或完整AQE验收，旧报告亦不认证当前整图。LogicalQueryStage回链保护保留。
+本页按迁移快照 `9dcc3a67` 说明接口及生产拥有边。`native_read_planning` 与 `native_aqe_rdd_execution` 是限定读入口和 AQE 网络交接的复现入口；历史局部构建/运行不能认证当前整图、全部 Catalyst/Spark 夹具、heap/失败合同、正式 PG 或完整 AQE。本文没有重新运行这些测试，LogicalQueryStage 回链保护保留。
 
 ## 来源、结构与当前实现
 
 | 固定源码 / 类 | 当前C++ / 合同 |
 |---|---|
-| `QueryStageExec.scala:47–157` / QueryStageExec | [接口](../../include/cspark/execution/adaptive/query_stage_exec.hpp)、[实现](../../src/execution/adaptive/query_stage_exec.cpp)为真实抽象LeafExecNode：保留query stage id、non-child plan、名字、物化future、独立Outcome/Stage Publication与运行统计。SparkPlan.id保留动态覆盖，以免经基类读取时错用一般physical plan id |
+| `QueryStageExec.scala:47–157` / QueryStageExec | [接口](../../include/lemo/execution/adaptive/query_stage_exec.hpp)、[实现](../../src/execution/adaptive/query_stage_exec.cpp)为真实抽象LeafExecNode：保留query stage id、non-child plan、名字、物化future、独立Outcome/Stage Publication与运行统计。SparkPlan.id保留动态覆盖，以免经基类读取时错用一般physical plan id |
 | 同文件166–185 / ExchangeQueryStageExec | 同一模块真实抽象基类：cancel委托、冻结的pre-optimization canonical plan和new_reuse_instance接口；没有伪造具体Shuffle/Broadcast作业提交 |
-| `LogicalPlan.scala:236–258` / logical.LogicalQueryStage | [Catalyst抽象节点](../../include/cspark/catalyst/plans/logical/logical_query_stage.hpp)：logical_plan、physical_plan、is_materialized/is_direct_stage，保留LOGICAL_QUERY_STAGE pattern；不依赖execution |
-| `LogicalQueryStage.scala:38–85` / execution.adaptive.LogicalQueryStage | [接口](../../include/cspark/execution/adaptive/logical_query_stage.hpp)、[实现](../../src/execution/adaptive/logical_query_stage.cpp)为正式LP叶：持有原LP及PP、复用物理运行统计、全局聚合空输入修正、maxRows及materialized/direct判定；Repartition额外保留REPARTITION_OPERATION pattern |
-| 源`QueryPlan[_]`存在类型 | [QueryPlanNode](../../include/cspark/catalyst/plans/query_plan.hpp)是同一个QueryPlan对象的C++类型视图，as_tree_node返回其原对象；不是第二套树、转换副本或执行器。所有LP/PP继续使用同一QueryPlan模板，Catalyst不反向包含SparkPlan |
+| `LogicalPlan.scala:236–258` / logical.LogicalQueryStage | [Catalyst抽象节点](../../include/lemo/catalyst/plans/logical/logical_query_stage.hpp)：logical_plan、physical_plan、is_materialized/is_direct_stage，保留LOGICAL_QUERY_STAGE pattern；不依赖execution |
+| `LogicalQueryStage.scala:38–85` / execution.adaptive.LogicalQueryStage | [接口](../../include/lemo/execution/adaptive/logical_query_stage.hpp)、[实现](../../src/execution/adaptive/logical_query_stage.cpp)为正式LP叶：持有原LP及PP、复用物理运行统计、全局聚合空输入修正、maxRows及materialized/direct判定；Repartition额外保留REPARTITION_OPERATION pattern |
+| 源`QueryPlan[_]`存在类型 | [QueryPlanNode](../../include/lemo/catalyst/plans/query_plan.hpp)是同一个QueryPlan对象的C++类型视图，as_tree_node返回其原对象；不是第二套树、转换副本或执行器。所有LP/PP继续使用同一QueryPlan模板，Catalyst不反向包含SparkPlan |
 
 隔离迁移中的materialize只委托do_materialize，返回有效的owner-local `MaterializationFuture`，不加once flag，也不自行写Stage完成事实。具体Exchange拥有原提交/取消机制；源AdaptiveSparkPlanExec.scala的future回调先投事件，再由事件消费者发布。当前受限Shuffle适配沿既有DAG完成回调在同owner结算Outcome、再经Completion发布独立Publication，不另起map作业；完整Spark事件循环仍未移植。接口及外部等待边界见[物化Future](#planning-materialization-future-proposal)。
 
@@ -42,11 +42,11 @@ reuse共享同一个Outcome和Publication，并保实际ReusedExchange输出映�
 
 实际核读固定Spark4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的SQLConf.scala:745–841/5909/5918、CoalesceShufflePartitions.scala:30–154、ShufflePartitionsUtil目标公式、ShuffleExchangeExec Origin约束，以及AdaptiveSparkPlanExec/QueryStageExec的物化/失败/取消段。production minimum可大于advisory，保源target=max(minimum,min(advisory,ceil(total/minPartitions)))，不误套testing-only夹取。deprecated minPartitionNum等首域尚未支持策略须显式拒绝或保守静态，不假装完整配置一致。未运行JVM suites。拟验证eligible on减少reducers而全袋不变，Network/规则/各SQLConf off、显式分区数/不合格域静态、重复执行及旧admission/selected/generation保护；首批实现/运行证据与未覆盖范围见本节下方。
 
-本批源包为[policy清单](../../runs/spark-porting-source/native-aqe-policy-next/manifest.json)（patch SHA256870afddb682f605bec602e1a997e6391d9a0552d73d604707ec00d1ccc11b266）和[compilation清单](../../runs/spark-porting-source/native-aqe-compilation-next/manifest.json)（bd7f6cae2ea059d3457f47ea9a84c1fadd02b61dd507bcec343d48af7cc64e84）；均已应用，清单草稿状态描述打包时刻。主线程另将Coordinator改为保活immutable policy owner后借只读指针，避免复制整permission域；Final之上的P/F若有非确定表达式则保守不登记资格。query coalesce的size策略采用捕获SQLConf，Network全局及rule bool为禁止上界；旧DuckDB size策略不变，不把两者混作同一配置权威。
+主线程另将Coordinator改为保活immutable policy owner后借只读指针，避免复制整permission域；Final之上的P/F若有非确定表达式则保守不登记资格。query coalesce的size策略采用捕获SQLConf，Network全局及rule bool为禁止上界；旧DuckDB size策略不变，不把两者混作同一配置权威。
 
 [新网络测试](../../tests/cli/native_aqe_rdd_execution_test.cpp)已注册并运行8场景+首次EP重放共9执行/54selected：eligible on与parallelismFirst分支、Network AQE/rule off、SQLConf adaptive/coalesce/final-stage off、显式REPARTITION_BY_NUM。上述8场景及首次重放共9执行/54selected已实际通过，正常on与parallelismFirst场景3map+1reducer，关闭/显式数保3+4；核完整NULL/重复袋、owners释放和重放原制品不变。原静态聚合suite仅显式adaptive=false，保12场景+重放13执行/64selected；不删原COUNTSTAR-only组合。SQLConf、read-policy/opaque proof匹配及foreign/duplicate/missing/header/payload/shared-read单元反例均已运行通过。
 
-本批[产品构建](../../runs/dev-prepare/20261124-native-aqe-read-policy/report.json)通过；[首17项集中检查](../../runs/test-runner/20261124-native-aqe-read-policy/report.json)中15项执行检查及documentation通过，新AQE网络、原静态聚合13执行/64selected、配置/opaqueproof/typed执行、旧AQE/非等值及Shuffle物化均通过。唯一失败master_control_recovery因旧successful_round_resets_failures夹具缺当前调度接口必需prepare_task回调，在新AQE接线前已有同一缺项；补原make_remote_task_snapshot回调、保全部恢复断言后，[单项恢复补验](../../runs/test-runner/20261124-native-aqe-recovery-fixture/report.json)通过。产品源码未因此改变；未变15项执行按首轮范围复用，不声称首轮或最终整仓一次全绿。75a9c65c完整21文件独立固定快照审查未发现可操作问题（未自行运行测试），6ba3b622完整3文件delta独立复审未发现可操作问题，已只读核对实际report终态（未自行运行测试）。
+产品源码未因此改变；未变15项执行按首轮范围复用，不声称首轮或最终整仓一次全绿。75a9c65c完整21文件独立固定快照审查未发现可操作问题（未自行运行测试），6ba3b622完整3文件delta独立复审未发现可操作问题，已只读核对实际report终态（未自行运行测试）。
 
 保留证据缺口：新policy路径未直接故障注入Worker admission拒绝、安装异常或FetchFailed，相关既有检查不扩成新路径的实证。两种parallelismFirst在小数据均为1 reducer，不直接证明数值效果差异；minimum>advisory、per-Exchange advisory静态、显式minPartitionNum拒绝未在本网络矩阵覆盖。字节按本项目实际存储/传输口径，不声称与Spark UnsafeRow逐值相等；后继QueryStage完成/statistics adapter已接入并通过限定验证，真正LP重规划仍未接。
 
@@ -55,9 +55,9 @@ reuse共享同一个Outcome和Publication，并保实际ReusedExchange输出映�
 
 **受管observer已接入，并通过本次限定生产交接验证。** 上述正式报告仅选择native_read_planning与原native_aqe_rdd_execution，两个目标构建及两个IT通过；不能据此宣布全部Future/Stage单元或全图回归通过。真实AQE保留原袋/NULL/重复、重放、collection后observer复建与统计、selected失效恢复、取消、close及末根操作。下面的旧observer报告仍归各自旧制品，不用于替代当前报告。资格继续限于终端grouped Final/actual ENSURE_REQUIREMENTS Hash，不扩大Broadcast、多输入或完整AQE重规划。
 
-[ShuffleQueryStageExec](../../include/cspark/execution/adaptive/query_stage_exec.hpp)保留actual ShuffleExchangeLike，或actual ReusedExchange内的同一个Shuffle及冻结canonical plan。runtime保持native，signal只唤醒、不存GC引用；创建源时显式生成唯一受管Outcome并交给Stage，不能按signal另查registry或生成另一份Outcome。每次materialize仍委托原runtime；Completion只接受该Outcome已ready的同一typed MapStats来源。pending、错类型、foreign payload及相反晚到完成拒绝，相同结果/同失败记录重复幂等；clone/reuse及typed null合同见上节。
+[ShuffleQueryStageExec](../../include/lemo/execution/adaptive/query_stage_exec.hpp)保留actual ShuffleExchangeLike，或actual ReusedExchange内的同一个Shuffle及冻结canonical plan。runtime保持native，signal只唤醒、不存GC引用；创建源时显式生成唯一受管Outcome并交给Stage，不能按signal另查registry或生成另一份Outcome。每次materialize仍委托原runtime；Completion只接受该Outcome已ready的同一typed MapStats来源。pending、错类型、foreign payload及相反晚到完成拒绝，相同结果/同失败记录重复幂等；clone/reuse及typed null合同见上节。
 
-[MapOutputStatistics](../../include/cspark/rdd/map_output_statistics.hpp)继续是低层不可变shuffle ID/字节向量，不含行值或selected权限。`NativeMaterializationMapStats`封闭工厂同时创建原值与标准控制块；Future结果和Completion核同pointer及同control-block，不能只比数值或any_cast。固定依据仍为Spark QueryStageExec、ShuffleExchangeExec、MapOutputStatistics及AdaptiveSparkPlanExec的显式完成发布；C++受管Outcome与外部Root是寿命适配，不是上游同名API，未声称移植完整Spark事件循环。
+[MapOutputStatistics](../../include/lemo/rdd/map_output_statistics.hpp)继续是低层不可变shuffle ID/字节向量，不含行值或selected权限。`NativeMaterializationMapStats`封闭工厂同时创建原值与标准控制块；Future结果和Completion核同pointer及同control-block，不能只比数值或any_cast。固定依据仍为Spark QueryStageExec、ShuffleExchangeExec、MapOutputStatistics及AdaptiveSparkPlanExec的显式完成发布；C++受管Outcome与外部Root是寿命适配，不是上游同名API，未声称移植完整Spark事件循环。
 
 [入口factory与observer](../../src/cli/native_aqe_observer.cpp)从实际NativeShuffledPlanningRDD的Exchange与同一native core的ShuffleHandle核唯一producer Stage、port和bucket映射。managed Factory持Exchange Member，managed ObserverState持同Factory及Stage Member；外部native envelope显式持Root/dispatcher，producer guard独立保Outcome，内部不反持该envelope。每次Coordinator执行建立独立状态，generation更新新建Submission/Stage/Outcome。原DAG完整selected物化发布后通知，owner依次结算Outcome和发布Stage；不提交map作业、不调用网络或新增调度状态权威。
 
@@ -67,13 +67,13 @@ runtime statistics的rowCount来自Shuffle实际写出行数，Partial聚合时�
 
 managed Factory Root保留实际NativeShuffledPlanningRDD.region中的detached Exchange及必要输入元数据。backend的shuffle_exchange沿原node->clone()构造region；新SparkPlan只复制树和tags，不复制backend/cache，因此不能从原prepared PP有backend推断clone也有。sealed NativeJob metadata不保编译services；当前真实夹具在owner帧退出、collection后要求编译NativePlanningRuntime释放，同时仍能从Factory重新创建observer并消费统计/恢复/取消。测试修订e6193d14纠正了相反的Runtime保活断言，09d8de65撤掉诊断时强制求值lazy的旁路，未给产品另加清链或Runtime保活。外部factory/observer/Outcome根仍保同heap Control及可达元数据直到释放，App facade可先销毁；原NativeRDD core若单独外发并持合法native services，其寿命仍由该native执行持有者决定。
 
-旧observer制品的[产品构建](../../runs/dev-prepare/20261124-native-aqe-query-stage/report.json)通过，首轮7项main及documentation通过、寿命fixture修正后补验通过；d3e262a9完整4文件delta当时独立复审未发现新增可操作问题。该旧版构建与审查不认证当前Member/Future实现。
+该旧版构建与审查不认证当前Member/Future实现。
 
 旧observer制品已运行断言：具体stage的pending/typed-null/foreign/重复/clone/reuse/取消委托与逃逸future寿命；typed_execution的真实数值边界及foreign/stale/value/domain拒绝；原8网络场景+首次重放共9执行/54selected、actual consumer spy、执行间cells/MapStats隔离、真实selected snapshot的重复/foreign/stale/invalidation/close(error)/late边界，以及末根释放。该observer首批未直接注入新generation网络FetchFailed；后继精确文件丢失证据见下段。Worker故障取消/admission/安装失败仍未直接注入，不能由静态代码或负面probe计作验证通过。
 
-旧observer制品首轮集中检查中7项main及documentation通过，native_aqe_rdd_execution在编译后lifetime断言失败、尚未网络执行：[原报告](../../runs/test-runner/20261124-native-aqe-query-stage/report.json)。[单项诊断](../../runs/test-runner/20261124-native-aqe-query-stage-lifetime-diagnostic/report.json)明确首eligible制品factory=1、runtime_expired=1、input_expired=0；结合上述既有clone调用链，原断言错误地要求编译runtime被保留，现修为runtime应释放而qualified input被保留，产品代码未改。[寿命修正后补验](../../runs/test-runner/20261124-native-aqe-query-stage-lifetime/report.json)网络及documentation通过，保原8场景+重放9执行/54selected和各末根释放断言；相邻7项main复用首轮同产品代码证据。失败报告保留，不称首轮全绿。
+失败报告保留，不称首轮全绿。
 
-旧observer后继generation恢复制品已接入且[网络及documentation通过](../../runs/test-runner/20261124-native-aqe-generation-recovery/report.json)，3c1240e9完整5文件delta经独立固定源码快照审查，未发现可操作问题（仅只读核实际报告，未自行运行），产品未改：保原9执行/54selected矩阵，另加一次file-backed真实Shuffle块丢失执行。仅Worker构造时临时设memory=0/direct后恢复环境，在原reserve扩展精确删除一份实际已选中非空块；断言原coalesced reducer FetchFailed、精确map Attempt1、reducer Attempt1、完整NULL/重复袋、当前物化generation增长/新MapStats owner及旧source拒绝。完成回调只做metadata观察；原checked_stages保留，恢复后不二次coalesce，不能把新completed统计probe写成第二轮生产数值决策。原DAG/OutputTracker/Worker正常机制不变；managed-memory介质丢失、物理多机、取消/admission/安装失败仍缺直接新路径证据。草稿来源为[既有故障方法及固定Spark来源清单](../../runs/spark-porting-source/native-aqe-generation-recovery-next/manifest.json)，实际应用patch SHA256 cce9cf031e8d453e6d071dc9ae1e506a06e1ab5f52f02d45ba22ddb34bd703d1，并保留独立寿命fixture修正。
+旧observer后继generation恢复制品已接入且网络及documentation通过，3c1240e9完整5文件delta经独立固定源码快照审查，未发现可操作问题（仅只读核实际报告，未自行运行），产品未改：保原9执行/54selected矩阵，另加一次file-backed真实Shuffle块丢失执行。仅Worker构造时临时设memory=0/direct后恢复环境，在原reserve扩展精确删除一份实际已选中非空块；断言原coalesced reducer FetchFailed、精确map Attempt1、reducer Attempt1、完整NULL/重复袋、当前物化generation增长/新MapStats owner及旧source拒绝。完成回调只做metadata观察；原checked_stages保留，恢复后不二次coalesce，不能把新completed统计probe写成第二轮生产数值决策。原DAG/OutputTracker/Worker正常机制不变；managed-memory介质丢失、物理多机、取消/admission/安装失败仍缺直接新路径证据。
 
 <a id="planning-graph-lifetime"></a>
 ## 规划图生命周期：已核实约束与待决适配
@@ -106,16 +106,16 @@ managed Factory Root保留实际NativeShuffledPlanningRDD.region中的detached E
 
 | 对象 / 字段或容器 | 当前定义与必须保留的语义 | 生命周期适配必须证明 |
 |---|---|---|
-| QueryExecution / logical_及各LazyTry LP/PP缓存 | [C++字段](../../include/cspark/execution/query_execution.hpp)为shared_ptr；查询是阶段权威，缓存持有原计划/优化计划/执行计划 | 明确执行对象、外部plan句柄及缓存保留者的根，不能让内部回指再拥有整个自身query；返回子树/元信息后仍保留需要的寿命 |
-| SparkPlan / LOGICAL_PLAN_TAG、LOGICAL_PLAN_INHERITED_TAG | [C++声明](../../include/cspark/execution/spark_plan.hpp)和[setter](../../src/execution/spark_plan.cpp)保留具体LP身份及inherited停止边界；现在不接受阶段域 | 既保留重规划后可覆盖的当前映射，也可回收互持图；必须覆盖root、inherited传播、复制tag及先前持有的PP句柄 |
+| QueryExecution / logical_及各LazyTry LP/PP缓存 | [C++字段](../../include/lemo/execution/query_execution.hpp)为shared_ptr；查询是阶段权威，缓存持有原计划/优化计划/执行计划 | 明确执行对象、外部plan句柄及缓存保留者的根，不能让内部回指再拥有整个自身query；返回子树/元信息后仍保留需要的寿命 |
+| SparkPlan / LOGICAL_PLAN_TAG、LOGICAL_PLAN_INHERITED_TAG | [C++声明](../../include/lemo/execution/spark_plan.hpp)和[setter](../../src/execution/spark_plan.cpp)保留具体LP身份及inherited停止边界；现在不接受阶段域 | 既保留重规划后可覆盖的当前映射，也可回收互持图；必须覆盖root、inherited传播、复制tag及先前持有的PP句柄 |
 | AdaptiveSparkPlanExec / TEMP_LOGICAL_PLAN_TAG | 固定源828–841,913–920，当前未实现 | TEMP保留被覆盖前的LP映射，删除TEMP不能误删普通link；两种tag均属于规划元信息，不能把TEMP当通用拆环操作 |
-| LogicalQueryStage / logical_、physical_ | [当前C++](../../include/cspark/execution/adaptive/logical_query_stage.hpp)为non-child强引用，physical对象可被多轮规划复用 | 保持同对象、同完成cell的可见性；外部仅保留LP或PP时均不能悬空；内部边不能意外反过来保活所有外部拥有根 |
-| QueryStageExec / plan_、canonicalized_、共享result/error引用 | [当前C++](../../include/cspark/execution/adaptive/query_stage_exec.hpp)保留非普通孩子plan、冻结canonical身份及共享完成事实 | 图寿命与任务/物化句柄寿命分别证明；普通clone与reuse不得混用；future/事件仍存活时不能释放其访问对象 |
+| LogicalQueryStage / logical_、physical_ | [当前C++](../../include/lemo/execution/adaptive/logical_query_stage.hpp)为non-child强引用，physical对象可被多轮规划复用 | 保持同对象、同完成cell的可见性；外部仅保留LP或PP时均不能悬空；内部边不能意外反过来保活所有外部拥有根 |
+| QueryStageExec / plan_、canonicalized_、共享result/error引用 | [当前C++](../../include/lemo/execution/adaptive/query_stage_exec.hpp)保留非普通孩子plan、冻结canonical身份及共享完成事实 | 图寿命与任务/物化句柄寿命分别证明；普通clone与reuse不得混用；future/事件仍存活时不能释放其访问对象 |
 | AdaptiveExecutionContext / session、qe | 固定源949–964，当前未实现 | 处理第二种QE/wrapper/context环，并保留共享子查询及缓存访问主QE/会话元信息的合法期，不能仅用weak消掉边后依赖偶然其它owner |
 | AdaptiveExecutionContext / stageCache、subqueryCache | 固定源strong canonical key和值，跨主/子查询共享；已迁owner内受管缓存并通过限定身份/环寿命测试，生产控制器共享接线仍缺 | cache属于复用而非Attempt状态；保留键/值/复用stage的寿命，明确共享context整体释放条件 |
 | CacheManager.cachedData / relation→CachedRDDBuilder.cachedPlan | 固定源长期根；当前QueryExecutionSession只定义use_cached_data交接，真实缓存尚未接入 | 正确跨越创建缓存的局部QE及后续查询；uncache/RDD unpersist与最后一个plan/reader根释放不是同一个事件 |
 | SubqueryExpression/ExecSubqueryExpression / 内部plan字段 | 现有[PlanExpression桥](catalyst-query-plan.md)跨LP/PP家族而不成为普通child；后续AQE共享执行子查询未完成 | 作用域、异步回调及句柄逃逸均须携带正确寿命，不能只遍历普通children便认定没有持有边 |
-| TreeNode / children、non-child参数、plan-valued tags及缓存 | [当前TreeNode](../../include/cspark/catalyst/trees/tree_node.hpp)以shared_ptr和typed tag/std::any承载，未更换指针模型 | 若选择新的内部边/外部根模型，必须覆盖构造器、clone/map/copy、容器、标签及对外getter；未遍历的字段不能靠“同一query”假设自动安全 |
+| TreeNode / children、non-child参数、plan-valued tags及缓存 | [当前TreeNode](../../include/lemo/catalyst/trees/tree_node.hpp)以shared_ptr和typed tag/std::any承载，未更换指针模型 | 若选择新的内部边/外部根模型，必须覆盖构造器、clone/map/copy、容器、标签及对外getter；未遍历的字段不能靠“同一query”假设自动安全 |
 
 新增固定runtime源证据见[ShuffleDependency注册对应](rdd-core.md#shuffle-dependency-port-map)：`Dependency.scala:103–104`持有shuffleHandle，`BaseShuffleHandle.scala:25–28`反向持有同一dependency，形成另一类强互持环。当前C++尚未实现该对象对；该环不能由现有规划回链保护自动覆盖，也不代表规划heap候选已获准管理运行对象。若移植BaseShuffleHandle，须先明确该环的保活与回收；源抽象ShuffleHandle不要求反向持有dependency，原生后端可沿同一注册机制使用必要不可变描述/租约而避免此环，具体边界见链接。不能把这类可选后端环当作所有Shuffle注册的统一阻塞。
 
@@ -135,7 +135,7 @@ managed Factory Root保留实际NativeShuffledPlanningRDD.region中的detached E
 
 **状态：统一图迁移仍待闭合，独立宿主基础已实现并通过限定验证。** 对象级可达性管理的职责如下，不把一个查询的全部节点永久绑成一个arena。它适配的是JVM对象寿命，不改变Spark的TreeNode、RuleExecutor、AQE或Stage机制。不能据本节将当前shared_ptr合同标成已替换，也不能直接启用阶段回链。
 
-现有接口影响已经核读：[TreeNode](../../include/cspark/catalyst/trees/tree_node.hpp)的Ptr同时用于children、Rule返回值、self/shared_from_this、clone、延迟候选及对外查找；[PlanExpression](../../include/cspark/catalyst/expressions/plan_expression.hpp)另有硬编码shared_ptr与跨家族转换；[QueryExecution](../../include/cspark/execution/query_execution.hpp)的阶段getter返回独立拥有的LP/PP。[QueryPlan](../../include/cspark/catalyst/plans/query_plan.hpp)还持有表达式/子查询/canonical缓存；[Expression](../../src/catalyst/expressions/expression.cpp)目前专门避免canonical self强环。因此仅替换Ptr别名、两个back-link字段或普通children均不是完整适配。
+现有接口影响已经核读：[TreeNode](../../include/lemo/catalyst/trees/tree_node.hpp)的Ptr同时用于children、Rule返回值、self/shared_from_this、clone、延迟候选及对外查找；[PlanExpression](../../include/lemo/catalyst/expressions/plan_expression.hpp)另有硬编码shared_ptr与跨家族转换；[QueryExecution](../../include/lemo/execution/query_execution.hpp)的阶段getter返回独立拥有的LP/PP。[QueryPlan](../../include/lemo/catalyst/plans/query_plan.hpp)还持有表达式/子查询/canonical缓存；[Expression](../../src/catalyst/expressions/expression.cpp)目前专门避免canonical self强环。因此仅替换Ptr别名、两个back-link字段或普通children均不是完整适配。
 
 下表定义完整规划图所需职责；当前已实现的宿主接口和未迁移边界见[heap宿主基础](#planning-heap-host)，不将同名候选视作全部已交付：
 
@@ -166,7 +166,7 @@ managed Factory Root保留实际NativeShuffledPlanningRDD.region中的detached E
 
 上述API取证本身不证明本项目接入闭合。固定cppgc的standalone依赖与单owner宿主基础已实现，构建/运行验收状态见[宿主合同](#planning-heap-host)；不得外推为完整规划图或其它平台/多mutator支持，也不自造只通过局部样例的collector。当前DuckDB LogicalOperator的unique_ptr children/expressions已核读；它表达的独占树不直接满足本处同对象共享与回链，因此不能只照搬其指针类型。
 
-后继已读取固定commit的实际collector/platform实现及测试，证据保存于[manifest](../../runs/spark-porting-source/cppgc-runtime-evidence/manifest.json)。same-thread pointer policies核heap创建线程，cross-thread-persistent.h:434–443明确不支持其它线程沿对象图传递访问且根不阻止heap Terminate；heap-base仅登记owner栈，background concurrent marking不等于多mutator。BUILD.gn cppgc_base仍依赖heap_base/libbase/libplatform及平台task runner，standalone配方与单owner适配的实施状态见[宿主合同](#planning-heap-host)。不能用metadata mutex包装后声称支持多mutator；受管对象仅owner访问、外部opaque根交接，不代替现有TreeNode图迁移及保护门槛。
+固定 commit 的实际 collector/platform 实现及测试已作源码核对。same-thread pointer policies核heap创建线程，cross-thread-persistent.h:434–443明确不支持其它线程沿对象图传递访问且根不阻止heap Terminate；heap-base仅登记owner栈，background concurrent marking不等于多mutator。BUILD.gn cppgc_base仍依赖heap_base/libbase/libplatform及平台task runner，standalone配方与单owner适配的实施状态见[宿主合同](#planning-heap-host)。不能用metadata mutex包装后声称支持多mutator；受管对象仅owner访问、外部opaque根交接，不代替现有TreeNode图迁移及保护门槛。
 
 实际AQE主干的下一依赖也已核实：当前AdaptiveSparkPlanExec只forward/friend，AdaptiveExecutionContext和InsertAdaptiveSparkPlan尚无真实实现。固定ASPE.scala:275–405/875–909的current/final plan和失败取消依赖真实wrapper当前图及阶段事件；InsertAdaptiveSparkPlan.scala:44–157成功出口依赖共享context/subquery和wrapper。三者没有可绕开规划寿命门槛而完整交付的独立helper包，不能拿现受限observer替代新的控制权威。
 
@@ -178,7 +178,7 @@ managed Factory Root保留实际NativeShuffledPlanningRDD.region中的detached E
 | 未决边界 | 具体反例与下一步必须给出的答案 |
 |---|---|
 | heap拓扑及自身寿命 | 查询级heap中，缓存或后续查询的Member可能指向旧heap；共享heap中，又必须处理独立查询并发。Root不能只向会先析构的heap登记。须固定一种允许的拓扑，明确跨heap边是否允许、根怎样保留heap、关闭时怎样排空；不能借合并整个query arena回避对象回收 |
-| 隐藏引用的表示与约束 | 当前[LazySequence](../../include/cspark/catalyst/trees/lazy_sequence.hpp)的producer/cache/error，以及[LazyTry](../../include/cspark/catalyst/util/lazy_try.hpp)的initializer/value/exception_ptr，都可能延长引用寿命。C++无法通用枚举std::function捕获或exception_ptr内容。须具体选择可追踪闭包/负载表示与允许类型，并证明非法内部Root嵌入如何发现；保持原异常身份的既有合同也须兼容，不能吞异常或一律转文字 |
+| 隐藏引用的表示与约束 | 当前[LazySequence](../../include/lemo/catalyst/trees/lazy_sequence.hpp)的producer/cache/error，以及[LazyTry](../../include/lemo/catalyst/util/lazy_try.hpp)的initializer/value/exception_ptr，都可能延长引用寿命。C++无法通用枚举std::function捕获或exception_ptr内容。须具体选择可追踪闭包/负载表示与允许类型，并证明非法内部Root嵌入如何发现；保持原异常身份的既有合同也须兼容，不能吞异常或一律转文字 |
 | 并发、安全点与析构 | 须明确对象构造期间保活、根升级与转移、成员发布、回收触发和析构规则。跨线程根不等于对象并发访问安全；回收与局部metadata_mutex还须有可证明锁序，不允许析构复活/重入回收造成悬空或死锁。线程封闭heap加明确安全点可作较小比较模型，但不能据此擅自串行化现有主执行链 |
 
 另一项需要比较的候选是**受控安全点下保留引用计数、仅回收不可达循环**。它可能少改部分公共返回类型，但尚未证明更小：仍须完整识别内部拥有边及隐藏负载，确保所有根转移、weak升级和成员变化在采样/拆环期间不能竞态。现有std::shared_ptr接口允许未经统一协议的复制与升级，仅一次use_count扫描不是安全点，也不能据此清理一个调用方仍能访问的对象。完整可追踪模型与循环回收模型须以相同源反例比较后再选型，不先认定替换全部shared_ptr是唯一方案。
@@ -232,7 +232,7 @@ PlanningFailure须由真正统一heap提供稳定身份；重复传播比较记�
 
 若采纳候选，须同步修订[框架的首批永久接口](../design/planning/spark-framework.md#首批永久接口与调整顺序)和[当前TreeNode的shared_ptr合同](catalyst-trees.md#c-表达与适配边界)，并明确旧调用接口的迁移批次；当前仍按既有合同执行。
 
-standalone依赖与独立宿主已有有限验证，Tree/Expression/LP/PP/QE及失败缓存已接入隔离迁移源码，正式NativeRead/受限AQE有本页新报告。完整规划图回收、吞吐、暂停、内存峰值及长期cache仍未获本轮验收；不能由“仅元数据”推定成本可忽略。
+standalone依赖与独立宿主已有有限验证，Tree/Expression/LP/PP/QE及失败缓存已接入隔离迁移源码，正式 NativeRead/受限 AQE 的局部验证基线及范围见本页对应合同。完整规划图回收、吞吐、暂停、内存峰值及长期cache仍未获得完整验收；不能由“仅元数据”推定成本可忽略。
 
 <a id="planning-heap-host"></a>
 #### 独立heap宿主基础（已实现并通过限定验证）
@@ -240,21 +240,21 @@ standalone依赖与独立宿主已有有限验证，Tree/Expression/LP/PP/QE及�
 受管图迁移分支的内部查找增量：AccessFrame 仅缓存 `(候选地址, typed matcher) → 已登记 Borrow token`，首次读取仍由原完成对象链认证，命中从同frame原根表取得对象并再次核 Borrow角色与typed地址匹配。缓存不持 managed指针/Persistent、不另发身份，不延长原frame根寿命；frame先失效后统一撤根，foreign/incomplete/finalizer拒绝沿原路径。失配提示删除后走原扫描，native缓存插入仅在真实pin成功后发布。固定cppgc Persistent::Get仍是唯一受管根读取；这项内部优化待同快照heap/失败合同及正式PG复验，不能由源码宣称性能提升。
 
 
-[PlanningHeap](../../include/cspark/execution/planning_heap.hpp)使用固定V8 12.4.254.21的真实cppgc Heap、Persistent、Member与Trace；外部PlanningRoot只持native控制块和opaque token，owner registry保留Persistent，PlanningBorrow为可复制/移动的frame-bound局部lease，副本只共享weak native pin-cell；真实Persistent由最外层同Host帧统一登记并在退出时撤销。工厂、借用、成员提升、回收和销毁均由独立owner串行执行，不以shared_ptr别名承载受管对象。close拒绝仍有准入工作、外部根或借用的状态；最后根撤销后，在独立安全栈边界atomic GC并核受管计数归零，再销毁heap，进程设施寿命覆盖所有heap。
+[PlanningHeap](../../include/lemo/execution/planning_heap.hpp)使用固定V8 12.4.254.21的真实cppgc Heap、Persistent、Member与Trace；外部PlanningRoot只持native控制块和opaque token，owner registry保留Persistent，PlanningBorrow为可复制/移动的frame-bound局部lease，副本只共享weak native pin-cell；真实Persistent由最外层同Host帧统一登记并在退出时撤销。工厂、借用、成员提升、回收和销毁均由独立owner串行执行，不以shared_ptr别名承载受管对象。close拒绝仍有准入工作、外部根或借用的状态；最后根撤销后，在独立安全栈边界atomic GC并核受管计数归零，再销毁heap，进程设施寿命覆盖所有heap。
 
-**受管构造必须不抛异常。** 当前[PlanningHeap 宿主基础](../../include/cspark/execution/planning_heap.hpp)的公开工厂拒绝可能抛出的受管构造及参数移动；payload 复制、校验与 native 记账记录分配在 GC 分配前完成，受管构造只接收 prepared 值的不抛移动，基类记账只链接预分配记录并计数。固定 cppgc `allocation.h:223–226` 在分配后执行 placement new，再标记 fully constructed，没有构造异常撤销；sweeper 仍可将未标记对象交给 finalizer，因此不能靠 catch/rethrow 恢复。`ConstructionScope` 在 GC 前建立独立记录，既有对象的 finalizer 不消费新对象的待构造记录；对象析构只摘除自己的记录。[宿主测试](../../tests/execution/planning_heap_test.cpp)覆盖 throwing constructor/move 的编译期拒绝及 preparation 失败后再创建、回收的场景，已纳入下述真实宿主验证。该宿主合同不表示 TreeNode/LP/PP 已完成迁移；未来节点同样需要先准备再作不抛构造。
+**受管构造必须不抛异常。** 当前[PlanningHeap 宿主基础](../../include/lemo/execution/planning_heap.hpp)的公开工厂拒绝可能抛出的受管构造及参数移动；payload 复制、校验与 native 记账记录分配在 GC 分配前完成，受管构造只接收 prepared 值的不抛移动，基类记账只链接预分配记录并计数。固定 cppgc `allocation.h:223–226` 在分配后执行 placement new，再标记 fully constructed，没有构造异常撤销；sweeper 仍可将未标记对象交给 finalizer，因此不能靠 catch/rethrow 恢复。`ConstructionScope` 在 GC 前建立独立记录，既有对象的 finalizer 不消费新对象的待构造记录；对象析构只摘除自己的记录。[宿主测试](../../tests/execution/planning_heap_test.cpp)覆盖 throwing constructor/move 的编译期拒绝及 preparation 失败后再创建、回收的场景，已纳入下述真实宿主验证。该宿主合同不表示 TreeNode/LP/PP 已完成迁移；未来节点同样需要先准备再作不抛构造。
 
 Expression私有canonical缓存的空态使用`optional<Member<const Expression>>`，在placement中只默认构造disengaged optional；首次成功canonical计算在构造外emplace真实Member，Trace只跟踪engaged结果，保留self/canonical身份和失败重试。固定V8 `member.h:85`默认BasicMember经MemberBase默认RawStorage构造，`internal/member-storage.h:78`的CompressedPointer默认构造未声明noexcept；因此实际编译的Member默认不抛trait为false，不能删除门禁或给上游/包装构造强贴noexcept。标准optional默认构造真不抛、Member move已由固定上游声明noexcept，本适配保原真实Member/屏障，不新增collector机制。该r5编译修复尚未重新编译/执行；原Expression测试已有self cache、重复canonical同identity及GC保活/撤根场景，本次未以实现镜像测试取代这些真实消费者。
 
 **整图切换新增布局门禁（heap范围已验证，全图未验证）。** 固定V8 `8ab91836885699b9ef686c3a30df4778501ef7d1`的`include/cppgc/internal/gc-info.h:110–145`在virtual析构基类且未启object names时折叠GCInfo到ParentMost；`allocation.h:181`实际采用该类型。由于非Mixin Trace/finalizer从payload直接转该类型，Base位于内部偏移的对象不能登记为Persistent<Base>，且在旧配置下placement后拒绝也不能承诺安全回收。现正式配方采用官方`cppgc_enable_object_names=true`（`gni/v8.gni:122`、`BUILD.gn:956`），使GCInfo保留具体T的Trace/finalizer；版本、来源hash、CLT/RTTI和atomic full/non-generational模式均不变。此配置增加类型/名字metadata与具体callback条目，不宣称性能更优，不放行任意offset布局。
 
-`construct<T>`静态要求T*能唯一public无歧义转换PlanningHeapObject*；MakeGarbageCollected正常返回后、native completed及任何Persistent登记前，比较实际T payload起址与该GC基地址，非零偏移在placement之外明确拒绝，不抛穿受管构造、不手动析构。拒绝对象保持native未completed，self/Member升格不可发布；官方具体类型回调允许它在后续正常GC析构并摘除记录。新增真实多态prefix与virtual-GC-base反例及拒绝后正常Mixin创建/collect/close测试，已在固定快照7c3d37a4通过[planning_heap报告](../../runs/test-runner/20261124-cppgc-layout-contract-r2/report.json)。有效类仍须唯一非虚主GC链加officialMixin能力接口，开关只使错误布局拒绝路径可安全终结。
+`construct<T>`静态要求T*能唯一public无歧义转换PlanningHeapObject*；MakeGarbageCollected正常返回后、native completed及任何Persistent登记前，比较实际T payload起址与该GC基地址，非零偏移在placement之外明确拒绝，不抛穿受管构造、不手动析构。拒绝对象保持native未completed，self/Member升格不可发布；官方具体类型回调允许它在后续正常GC析构并摘除记录。新增真实多态prefix与virtual-GC-base反例及拒绝后正常Mixin创建/collect/close测试，已在固定快照7c3d37a4通过planning_heap记录。有效类仍须唯一非虚主GC链加officialMixin能力接口，开关只使错误布局拒绝路径可安全终结。
 
-本门禁依赖[正式environment-only报告](../../runs/test-runner/20261124-cppgc-object-names-environment/report.json)构建的immutable SDK `ac62fd59cfc544565a728ec6`，原d16旧包保留。最初配置因root漏新测试owner标签而停止，未执行任何测试，[原报告](../../runs/test-runner/20261124-cppgc-layout-contract/report.json)保留；r2补登记后单项通过。报告JSON迁入本checkout便于导航，实际root/制品及日志仍在原collector checkout，未冒充本checkout重跑。独立隔离review固定7c3d37a4，检查35b2c4eb七文件及固定V8实际callbacks、完整构造/发布/销毁路径，未发现可操作代码缺陷，未自行运行测试。该有限证据不覆盖Tree/LP/PP全家族或其它平台。
+本门禁依赖正式environment-only记录构建的immutable SDK `ac62fd59cfc544565a728ec6`，原d16旧包保留。最初配置因root漏新测试owner标签而停止，未执行任何测试，原记录保留；r2补登记后单项通过。报告JSON迁入本checkout便于导航，实际root/制品及日志仍在原collector checkout，未冒充本checkout重跑。独立隔离review固定7c3d37a4，检查35b2c4eb七文件及固定V8实际callbacks、完整构造/发布/销毁路径，未发现可操作代码缺陷，未自行运行测试。该有限证据不覆盖Tree/LP/PP全家族或其它平台。
 
 配方identity/ABI key、GN args、逐cppgc translation unit实际命令校验、public CMake定义与manifest回执统一要求object names；不能仅给主工程补-D模拟新库。旧`d16b644f77836e2de9e79381`包保留，下面原基础报告只覆盖其原构建制品，不认证本次新flag或布局门禁。后续准备由主线程沿正式入口在原collector checkout复用既有源码material生成新身份包，不复制build或改其它checkout依赖。
 
-当前[依赖消费测试](../../tests/catalyst/planning_collector_test.cpp)、[宿主测试](../../tests/execution/planning_heap_test.cpp)及owner测试已在macOS arm64 / CLT 14.3.1 / SDK 13.3下通过[真实C++17构建与链接](../../runs/collector-foundation-build-r2/report.json)及[3项合同执行](../../runs/collector-foundation-final/report.json)。固定collector的完整静态闭包使用匹配主工程的RTTI，保留上游禁exceptions约束；配方按实际能力适配CLT SDK探测及一个LLVM backend调优参数，来源、配置、宏和对象摘要归[正式依赖入口](../testing/runner.md)。本次不证明其它平台、完整上游suite或生产LP/PP图回收；没有据底层对象环夹具解除LogicalQueryStage回链保护。typed tag、lazy/Iterator闭包、失败记录及TreeNode全图的生产消费者仍按本节门槛逐批迁移。
+当前[依赖消费测试](../../tests/catalyst/planning_collector_test.cpp)、[宿主测试](../../tests/execution/planning_heap_test.cpp)及owner测试已在macOS arm64 / CLT 14.3.1 / SDK 13.3下通过真实C++17构建与链接及3项合同执行。固定collector的完整静态闭包使用匹配主工程的RTTI，保留上游禁exceptions约束；配方按实际能力适配CLT SDK探测及一个LLVM backend调优参数，来源、配置、宏和对象摘要归[正式依赖入口](../testing/runner.md)。本次不证明其它平台、完整上游suite或生产LP/PP图回收；没有据底层对象环夹具解除LogicalQueryStage回链保护。typed tag、lazy/Iterator闭包、失败记录及TreeNode全图的生产消费者仍按本节门槛逐批迁移。
 
 <a id="planning-graph-api-proposal"></a>
 ### 贯穿迁移：局部句柄、封闭字段与真实消费者（整图验收待完成）
@@ -348,7 +348,7 @@ view/core swap、具体binding、owner compiler/lower、App与observer根消费�
 
 `include/cppgc/internal/write-barrier.h:244–269`对cage外slot返回无barrier，因此上述native backing候选严格限定现Host的atomic full-heap模式，且不开启generational GC；ABI编有`CPPGC_YOUNG_GENERATION`并不等于运行时已开启。`heap-handle.h:39`默认false，`heap.cc:181–188,224–228`只有显式EnableGenerationalGC后才启用；现Host只选atomic marking/sweeping，未调该入口。不能据此承诺增量/并发/分代模式下native容器写屏障正确；若以后改变模式，须先接成熟managed backing/正确barrier协议并验证，不能只沿用本trait。所有store入口仍在release构建显式核同heap，不能依赖上游debug断言；GC前准备期间靠输入帧pins，native中间Member自身不是根。
 
-native叶准入继续逐型取证。[planning_native_values.hpp](../../include/cspark/catalyst/expressions/planning_native_values.hpp)已对固定DuckDB LogicalType、Value、TypeAnnotations及嵌套字段实施精确资格与自有载荷规范化，未知扩展/用户附件不因同type id自动准入；Origin文本/stack亦归自有复制。这里不再把实际已有的资格接口写成尚待首次实现，也不将本次两IT外推为所有native值域运行验收。
+native叶准入继续逐型取证。[planning_native_values.hpp](../../include/lemo/catalyst/expressions/planning_native_values.hpp)已对固定DuckDB LogicalType、Value、TypeAnnotations及嵌套字段实施精确资格与自有载荷规范化，未知扩展/用户附件不因同type id自动准入；Origin文本/stack亦归自有复制。这里不再把实际已有的资格接口写成尚待首次实现，也不将本次两IT外推为所有native值域运行验收。
 
 **children和引用getter。** 建议公共`Ptr=PlanningBorrow<const Base>`、`Children=vector<Ptr>`，`virtual ChildrenView children() const=0`；`copy_with_children(Children)`/Rule仍接受局部Borrow算法值。`PlanningChildrenView<const Base>`只持父Borrow和不可变Member存储地址，提供size/empty/index/begin/end，index与iterator解引用按值返回Borrow。iterator自身保存父Borrow、storage身份和index，不保存view地址；复制/移动/比较/步进/解引用先核活帧，再读storage，比较核同一底层容器（不能比较不同pin token）。同一对象两次`children()`的begin/end可配对，异容器不可配对；临时view析构不影响iterator。采用forward iterator即可覆盖当前any_of/all_of、range-for和vector范围构造，不预先承诺随机访问或可写reference；`operator*`的reference类型就是Borrow值，禁止导出Member引用。`Unary.child/Binary.left/right/Ternary/Quaternary`按Ptr值返回；AnyTreeNode.display_children/inner_children、Alias.child、BaseSubqueryExec.child、QueryStage.plan/canonicalized_plan及LogicalQueryStage两计划getter须同期改为Borrow值或等价稳定view。当前`tree_node.hpp`的contains_child/display_children和`query_plan.hpp`的children_resolved已证明两临时view兼容是实际要求。
 
@@ -484,7 +484,7 @@ owner方法内需要当前Access时用受限CurrentAccess提供的受检按值ac
 
 ## 运行状态权威与尚未接线的边界
 
-当前有两个不同的开关层：显式Spark入口在[cluster](../../src/cli/cluster.cpp)关闭`NativeBatchPreparationOptions.adaptive_execution`，因此尚未安装Spark AQE控制主体；既有[NetworkOptions](../../include/cspark/master/scheduling.hpp)的`aqe_enabled`默认仍开启，[coordinator prepare](../../src/master/query/coordinator.cpp)继续按该选项调用原EP AQE策略。`--aqe off`使这一prepare入口直接保留静态计划。不能把Spark wrapper关闭称为整个运行时AQE关闭，也不能据旧EP策略执行称新Spark AQE已迁入。
+当前有两个不同的开关层：显式Spark入口在[cluster](../../src/cli/cluster.cpp)关闭`NativeBatchPreparationOptions.adaptive_execution`，因此尚未安装Spark AQE控制主体；既有[NetworkOptions](../../include/lemo/master/scheduling.hpp)的`aqe_enabled`默认仍开启，[coordinator prepare](../../src/master/query/coordinator.cpp)继续按该选项调用原EP AQE策略。`--aqe off`使这一prepare入口直接保留静态计划。不能把Spark wrapper关闭称为整个运行时AQE关闭，也不能据旧EP策略执行称新Spark AQE已迁入。
 
 新控制主体接入前须确定唯一策略owner：原运行时继续拥有提交、Attempt选择、失效与安装；不能让新Spark控制器和旧AdaptivePlanState同时自主修改同一计划。现`prepare_revision/commit_revision`及`replace_unstarted_tasks`只支持尚未尝试且父依赖集合不变的安装；同组reader coalesce可作为候选，动态Join/Stage增删不能先行计入。该职责/安装扩大及前述规划图寿命仍须讨论，尚未实现；QueryStage成功引用也不能替代现generation当前有效性检查。
 
@@ -513,14 +513,14 @@ owner方法内需要当前Access时用受限CurrentAccess提供的受检按值ac
 
 固定Spark Stage/ActiveJob另有运行回链，正常DAGScheduler cleanup会解除，但停服/onError不能由该证据推定同样闭合。具体源码、共享map反例及待确认的终态适配归[运行Stage/Job唯一owner](spark-scheduler.md#runtime-job-lifetime)。规划图本页门槛继续保留；运行环既不能随意weak化，也不默认要求由PlanningHeap管理。当前C++未建立该运行图，不以元数据析构样例放行。
 
-`planning_failure_value.hpp`继续只描述原错误结构值与深复制Origin，不持plan/cause/eptr。实际[PlanningFailure](../../include/cspark/catalyst/analysis/planning_failure.hpp)已接入规划缓存及失败出口：actual AnyTreeNode/cause为Member，typed façade只在外部持显式Handle，原native错误仅经精确资格保存。原registered planning_failure_value、failure_record及native_materialization_failure夹具保留各自职责，不能相互替代；当前迁移版均待集中运行。未知派生/native错误不会自动降为分析错误，Task/Worker原协议不变。
+`planning_failure_value.hpp`继续只描述原错误结构值与深复制Origin，不持plan/cause/eptr。实际[PlanningFailure](../../include/lemo/catalyst/analysis/planning_failure.hpp)已接入规划缓存及失败出口：actual AnyTreeNode/cause为Member，typed façade只在外部持显式Handle，原native错误仅经精确资格保存。原registered planning_failure_value、failure_record及native_materialization_failure夹具保留各自职责，不能相互替代；当前迁移版均待集中运行。未知派生/native错误不会自动降为分析错误，Task/Worker原协议不变。
 
-原[payload来源清单](../../runs/spark-porting-source/planning-payload-next/manifest.json)及[当时接线说明](../../runs/spark-porting-source/planning-payload-next/INTEGRATION.md)仅保留其打包基线。当前共享PlanningClosure、PlanningIterator、PlanningSequence及规划LazyTry已接真实Member捕获/失败记录，PP的广播分区扩展也持真实Member映射、保原惰性limit；不再以未消费草稿描述这些源码。QueryPlanner仍使用单次共享Iterator，Sequence保持replay语义，两者没有互换；未知捕获或函数体隐藏全局根仍须逐来源审查，尚未完成全家族运行验收。
+当前共享PlanningClosure、PlanningIterator、PlanningSequence及规划LazyTry已接真实Member捕获/失败记录，PP的广播分区扩展也持真实Member映射、保原惰性limit；不再以未消费草稿描述这些源码。QueryPlanner仍使用单次共享Iterator，Sequence保持replay语义，两者没有互换；未知捕获或函数体隐藏全局根仍须逐来源审查，尚未完成全家族运行验收。
 
 <a id="planning-materialization-future-proposal"></a>
 ### 规划物化 Future 与 Stage 共享单元（已接线，限定生产验证通过）
 
-**状态与必要性。** 已批准合同落实为[MaterializationFuture/Outcome/Publication](../../include/cspark/execution/adaptive/materialization_future.hpp)和[实际observer](../../src/cli/native_aqe_observer.cpp)，接入原Stage/NativeRead消费者；本次两IT验证了其受限生产接线，尚不认证全部Future单元与整图。原native optional<any>/exception_ptr可写cells及promise.set_exception已移除：Coordinator原catch-all可能交出携Root的规划facade，GC内部须存同一PlanningFailure Member，不能把facade塞回native promise或外部Handle。
+**状态与必要性。** 已批准合同落实为[MaterializationFuture/Outcome/Publication](../../include/lemo/execution/adaptive/materialization_future.hpp)和[实际observer](../../src/cli/native_aqe_observer.cpp)，接入原Stage/NativeRead消费者；本次两IT验证了其受限生产接线，尚不认证全部Future单元与整图。原native optional<any>/exception_ptr可写cells及promise.set_exception已移除：Coordinator原catch-all可能交出携Root的规划facade，GC内部须存同一PlanningFailure Member，不能把facade塞回native promise或外部Handle。
 
 **固定源依据与保留差异。** Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `QueryStageExec.materialize/doMaterialize` 仅委托，`ShuffleQueryStageExec.newReuseInstance` 共享原 result/error 单元；`ShuffleExchangeExec` 保留 lazy 提交、同 Promise、提交前后取消；`AdaptiveSparkPlanExec` 的 Future callback 排入 StageSuccess/StageFailure，之后才由事件消费者发布 Stage 单元，失败保原 Throwable，ResultStage 解除 CompletionException cause。root实际读取本地固定tar的三个完整源码并核 Git blob，分别为 `0a5bdefea7bc550e64f654cf51e8e1d379385dc2`、`31a3f53eb7191cc72288dc97eefc2573614e7ed6`、`07d215f8a186f7a9f02c4de1f87ab7b3a63ed254`。现有取证另覆盖 AdaptiveQueryExecSuite 的同步提交失败、提交前取消、reuse结果及真实子查询等待；未发现上游直接证明 C++ Future外逃/GC或Throwable对象身份的测试。C++现有重复幂等/相反晚到拒绝属于本地加强，不声称逐行照搬。显式 owner、Member、外部句柄是C++寿命适配，不是Spark原生API。
 
@@ -567,15 +567,14 @@ observer不再使用legacy native registry、token索引或release_native清理G
 
 固定依据仍为Spark 4.0.1 EventLoop独占线程、SQLExecution上下文捕获与ShuffleQueryStage物化；C++同步调用采用close-drain、owner inline重入及显式根适配。Task/Worker错误和并发执行协议没有迁入GC。下面具名报告认证各自旧切片，不能替代本次view/core、Member/Future与原消费者的集中验证。
 
-上述owner执行切片已在d0fe6b14完成一次集中验证与隔离独立审查：[合同/真实AQE报告](../../runs/test-runner/20261124-planning-owner-milestone/report.json)、[PG spark-read报告](../../runs/test-runner/20261124-planning-owner-pg-r2/report.json)。覆盖请求并发恢复、close排空/重入、observer独立实例/关闭及原恢复场景；不将其外推为成熟GC或完整AQE控制已完成。固定collector取证确认公开atomic marking/sweeping可用，但Heap析构不是全图终结；后续必须先撤所有根/消息捕获，在owner独立teardown安全栈边界回收并确认归零。后继已加入固定依赖配方及正式HeapHost。同Host生产贯穿包已在6f47670f完成[集中验证](../../runs/test-runner/20261124-production-planning-owner-r2/report.json)：planning_heap、planning_collector、planning_owner_executor、native_read_planning、native_aqe_rdd_execution、module_boundaries六主项及runner 71场景、documentation通过；独立隔离审查无剩余可操作finding。首轮测试缺完整类型include导致编译失败，已补头并静态复审；本轮未重跑PG，不沿旧PG报告外推当前制品正式入口全覆盖。
+覆盖请求并发恢复、close排空/重入、observer独立实例/关闭及原恢复场景；不将其外推为成熟GC或完整AQE控制已完成。固定collector取证确认公开atomic marking/sweeping可用，但Heap析构不是全图终结；后续必须先撤所有根/消息捕获，在owner独立teardown安全栈边界回收并确认归零。后继已加入固定依赖配方及正式HeapHost。首轮测试缺完整类型include导致编译失败，已补头并静态复审；本轮未重跑PG，不沿旧PG报告外推当前制品正式入口全覆盖。
 
 <a id="planning-collector-dependency-proposal"></a>
 #### 成熟collector依赖与owner heap宿主（基础已验证，整图未完成验收）
 
 新增固定V8 standalone依赖及终结类型合同已获批准，正式配方、C++17/RTTI/SDK适配、真实库与宿主验证均见[唯一heap-host合同](#planning-heap-host)及其实际collector工作区报告；不再作为待确认或尚未构建的提案。报告仍保留原artifact路径，主线程仅迁移小型证据到main的对应runs路径，不复制build/依赖大制品。后续TreeNode、typed payload、lazy及失败缓存迁移按[贯穿接口提案](#planning-graph-api-proposal)推进，不把基础验证外推为完整规划图回收、生产cache或AQE控制已完成。
 
-
-executor捕获释放合同新增修复（已实现，[集中r2](../../runs/test-runner/20261124-module-rollup-r2/report.json)中planning_owner_executor通过）：packaged_task完成发布不保证其callable已析构，因此invoke将真实请求存一次性unique_ptr，owner执行时移入局部作用域，正常返回/异常展开先销毁捕获，再发布future结果。future共享状态仅余空请求包装及原返回值/错误，不将请求捕获留到caller释放。测试源覆盖move-only捕获的成功/原异常/close期间inline路径与析构线程/完成顺序；不提前认证heap关闭hook。依据固定Spark EventLoop与本机libc++ future的callable/完成共享状态合同，未改Task并发。
+executor捕获释放合同新增修复（已实现，集中r2中planning_owner_executor通过）：packaged_task完成发布不保证其callable已析构，因此invoke将真实请求存一次性unique_ptr，owner执行时移入局部作用域，正常返回/异常展开先销毁捕获，再发布future结果。future共享状态仅余空请求包装及原返回值/错误，不将请求捕获留到caller释放。测试源覆盖move-only捕获的成功/原异常/close期间inline路径与析构线程/完成顺序；不提前认证heap关闭hook。依据固定Spark EventLoop与本机libc++ future的callable/完成共享状态合同，未改Task并发。
 
 
 ### AdaptiveExecutionContext 受管迁移首包
@@ -590,8 +589,7 @@ Context缓存实际对象夹具已补：以原ExchangeQueryStageExec/BaseSubquer
 
 Context/cache集中首轮在源码编译阶段停止、零测试执行（runner标签environment-failure不作为环境归因）：QE.session为私有访问器，context身份校验现通过限定AdaptiveExecutionContext友元保原封装，未公开通用getter；原保留阶段夹具从Context取回基类QE后显式cast原Query派生类型再读原prepare/planner计数。测试构造时用原Session实参核两者身份，不绕过prepare身份检查；原阶段不重算断言保持。首轮报告 `20261125-aqe-context-cache-lifetime-r1/report.json` 保留，待同组选项重验。
 
-
-collector 05f5e801c 的[Context/cache关联四项报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-aqe-context-cache-lifetime-r2/report.json)全部构建及运行通过：spark_query_execution、spark_query_stage、spark_reuse_exchange_and_subquery、module_boundaries。新增实际缓存对象/等价canonical key/首次对象/独立查询/无假publication、Context↔Stage环跨GC/Root交接/末根释放，以及原QE阶段保活和不重算断言通过。首轮新增访问控制/基类fixture编译失败报告保留；本结果只证明受管context基础，不证明生产AQE安装、真正控制器QE环或跨子查询cache接线，未新增独立审查。
+新增实际缓存对象/等价canonical key/首次对象/独立查询/无假publication、Context↔Stage环跨GC/Root交接/末根释放，以及原QE阶段保活和不重算断言通过。首轮新增访问控制/基类fixture编译失败报告保留；本结果只证明受管context基础，不证明生产AQE安装、真正控制器QE环或跨子查询cache接线，未新增独立审查。
 
 下一公共消费者依据已实读固定 LogicalQueryStageStrategy.scala 全文（33–60）：顺序为带Broadcast stage的等值Join、单列null-aware anti、一般Join，最后才是LogicalQueryStage物理计划返回，且须先于普通Join策略。现BroadcastQueryStageExec缺失，BroadcastExchangeLike亦明确缺真实relation/completion/submission/cancel角色。不能只迁普通stage分支并宣称该策略完整；下一工作包先核并接Broadcast stage及其原future/复用/publication交接，再迁完整策略。继续复用已确认的受管outcome/显式外部句柄，新增runtime合同如需扩展原权威或核心方向，按AGENTS先讨论；不默认放开受保护back-link。
 
@@ -615,8 +613,7 @@ Broadcast Stage/完整策略集中首轮 `20261125-aqe-broadcast-stage-strategy-
 
 collector 5a7ba59ad 的六项r2全部构建，QE/JoinSelection/Planner/reuse/module边界五项通过；Stage停新增null-aware断言。BinaryComparison::deterministic在无原生绑定时按合同为false，ExtractSingleColumnNullAwareAntiJoin的semantic_equals因而保守拒绝，不是生产extractor缺陷。夹具现按原join_selection_test的已绑定INTEGER域补consistent/nonvolatile/no-throw等比较事实，并独立核deterministic前置；NULL-safe与ordering绑定各保正确角色，不改原null-aware断言/产品/类型覆盖声明。后续只补验Stage，复用同产品制品的其余五项，不以重复回归填表。
 
-
-Broadcast Stage/完整策略里程碑验证：collector dab273bf3 的[Stage补验r3](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-aqe-broadcast-stage-strategy-r3/report.json)通过；[r2六项](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-aqe-broadcast-stage-strategy-r2/report.json)中QE/JoinSelection/Planner/reuse/module边界五项通过，Stage新夹具未带绑定失败。r3仅测试/文档变化，核src/include/CMakeLists相对r2无差异，复用五项证据；不把r2报告写成全绿。r1新增IsNull头缺失仅编译失败、零执行，报告保留。当前证据覆盖节点真实对象角色、来源/信号/typed payload、submission与publication两层、reuse/clone/取消/失败，以及策略四分支与既有相邻消费者；不覆盖生产Broadcast relation/trigger job、真正物化广播或控制器安装/回链。后继按原owner实际广播source/backend、Result stage/事件推进和完整context环收敛，不新增状态权威。
+Broadcast Stage/完整策略里程碑验证：collector dab273bf3 的Stage补验r3通过；r2六项中QE/JoinSelection/Planner/reuse/module边界五项通过，Stage新夹具未带绑定失败。r3仅测试/文档变化，核src/include/CMakeLists相对r2无差异，复用五项证据；不把r2报告写成全绿。r1新增IsNull头缺失仅编译失败、零执行，报告保留。当前证据覆盖节点真实对象角色、来源/信号/typed payload、submission与publication两层、reuse/clone/取消/失败，以及策略四分支与既有相邻消费者；不覆盖生产Broadcast relation/trigger job、真正物化广播或控制器安装/回链。后继按原owner实际广播source/backend、Result stage/事件推进和完整context环收敛，不新增状态权威。
 
 
 <a id="native-result-query-stage-publication-proposal"></a>
@@ -662,8 +659,7 @@ ResultQueryStageSubmission是外部事件/controller句柄，start仅对实际Re
 
 原Stage夹具新增handler Member捕获实际plan与两个source Outcome，核两次调用及独立就绪、pending事件拒绝、clone/handler身份、ready不等于materialized、跨frame/GC、冲突发布、原failure exception_ptr及最后submission根释放。此为节点/事件句柄合作夹具，不是完整控制器或生产Stage→handler派发证明；第三包双Worker夹具则独立覆盖真实Coordinator handler入口，尚未把两者拼成同一端到端。累计四包已在下述同一组件快照集中构建原native_job、Stage、真实native_aqe_rdd_execution及module边界；之后仍需真实控制器创建与事件推进、线程上下文和默认装配，不得以组件通过关闭整体目标。
 
-
-组件里程碑验证：collector固定41b3a23f2，正式runner [20261125-result-stage-native-handoff-r1](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-result-stage-native-handoff-r1/report.json)全部目标构建、四项通过：module_boundaries 0.47s，native_job 1.68s，spark_query_stage 1.73s，native_aqe_rdd_execution 17.71s。该制品与迁移实现分支当时HEAD一致；使用collector自有受管构建与固定native/cppgc包、4 build jobs/2资源槽，未改变原超时或故障强度。原完整AQE网络入口包含本包实际local handler交接及既有行袋/source Job/恢复边界，Stage/Job组件夹具覆盖前述handler独立Future与原终态顺序；metadata、GC合作及实际网络证据分别成立，未拼成同一默认生产控制器。Observer未close析构的fail-stop未做death验证，remote handler交付与完整SQLExecution线程上下文/metrics仍保留缺口。无新增独立审查；真实Result Stage→handler派发→事件消费、默认装配及最终主分支集成仍开放，不宣称整图/全LP→EP完成。
+该制品与迁移实现分支当时HEAD一致；使用collector自有受管构建与固定native/cppgc包、4 build jobs/2资源槽，未改变原超时或故障强度。原完整AQE网络入口包含本包实际local handler交接及既有行袋/source Job/恢复边界，Stage/Job组件夹具覆盖前述handler独立Future与原终态顺序；metadata、GC合作及实际网络证据分别成立，未拼成同一默认生产控制器。Observer未close析构的fail-stop未做death验证，remote handler交付与完整SQLExecution线程上下文/metrics仍保留缺口。无新增独立审查；真实Result Stage→handler派发→事件消费、默认装配及最终主分支集成仍开放，不宣称整图/全LP→EP完成。
 
 
 Result Stage实际派发的上下文配套已实现：[显式捕获作用域](spark-scheduler.md#captured-thread-context-scope)为已有执行线程增加临时安装/恢复，不改变原严格bind/activate，也不启动线程池。源依据为本次实际核读SQLExecution.scala:291–317；完整Active Session与默认Result控制器接线尚未完成。两原夹具已扩展，当前未构建/运行，不复用前一组件里程碑的绿色结果认证新增ThreadContext行为。下一包继续把实际Stage submission、外部producer、原Coordinator handler和事件Publication接成同一生产交接；native source只存不保活身份/唤醒数据，外部执行owner持Root/dispatcher，禁止将真实执行对象或producer强引用藏进受管闭包。
@@ -675,14 +671,11 @@ Result Stage实际派发的上下文配套已实现：[显式捕获作用域](sp
 
 原native_aqe_rdd_execution另增独立的双Worker成功/预取消场景：实际Session/PP活跃期间Runtime必须被显式owner保留；校验外国lowering证书/编译附件在状态变化前拒绝，实际Result Stage→handler→原DAG/Task→Future→Publication同链、完整NULL/重复行袋、原source Job、取消原异常身份、成功后再次执行在dispatch前拒绝，以及最后外部owner释放后Runtime失效。原全部sealed-artifact编译Runtime立即释放场景和54 selected Attempts总量断言未改，新增执行分开统计，不削弱原oracle。新增场景和captured上下文包已按下述r2/r3获得限定证据；这不是默认装配或全LP→EP闭合。
 
+Result生产同链集中r1固定collector e2333c61d，产品native_result_stage.cpp闭包捕获以raw shared_ptr<Dispatch>交FieldCodec，触发原“explicit closed field codec”编译门禁；keep-going完成其余可构建目标，零测试执行。虽runner标environment-failure，属于真实源码适配错误。现只改为显式QualifiedNative<shared_ptr<Dispatch>>捕获，复用源工厂standard control-block资格与纯native字段核查；不增加共享指针泛化codec或放宽GC门禁，原全部测试/断言及范围不变。首轮记录保留，待同组六项重验。
 
-Result生产同链集中r1固定collector e2333c61d，产品native_result_stage.cpp闭包捕获以raw shared_ptr<Dispatch>交FieldCodec，触发原“explicit closed field codec”编译门禁；keep-going完成其余可构建目标，零测试执行。虽runner标environment-failure，属于真实源码适配错误。现只改为显式QualifiedNative<shared_ptr<Dispatch>>捕获，复用源工厂standard control-block资格与纯native字段核查；不增加共享指针泛化codec或放宽GC门禁，原全部测试/断言及范围不变。首轮[报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-result-stage-production-chain-r1/report.json)保留，待同组六项重验。
+同链r2固定dd974fed2六项全部构建，module_boundaries/native_job/planning_request_context/spark_query_stage/thread_context五项实际通过；native_aqe_rdd_execution已完成新驱动真实map/reducer，新增成功场景的参考SQL漏写GROUP BY key，Binder在行袋比较前拒绝。现仅补原聚合语义必需的GROUP BY，保全部实际结果/完整NULL重复行袋和生命周期断言，不改产品或准入。r2记录保留，后续只补网络入口；相同产品制品的五项证据复用，不称r2全绿。
 
-
-同链r2固定dd974fed2六项全部构建，module_boundaries/native_job/planning_request_context/spark_query_stage/thread_context五项实际通过；native_aqe_rdd_execution已完成新驱动真实map/reducer，新增成功场景的参考SQL漏写GROUP BY key，Binder在行袋比较前拒绝。现仅补原聚合语义必需的GROUP BY，保全部实际结果/完整NULL重复行袋和生命周期断言，不改产品或准入。r2[报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-result-stage-production-chain-r2/report.json)保留，后续只补网络入口；相同产品制品的五项证据复用，不称r2全绿。
-
-
-Result同链里程碑：collector 4a260bf75 的[网络补验r3](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-result-stage-production-chain-r3/report.json)通过。相对r2只有网络oracle/文档变化，核src/include/CMakeLists无差异；复用[r2六项](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-result-stage-production-chain-r2/report.json)中五项通过：module_boundaries、native_job、planning_request_context、spark_query_stage、thread_context，不写r2全绿。r1原共享指针捕获编译错误及r2缺GROUP BY参考SQL均保报告；未放宽GC字段门禁、源身份/输入域保护或结果断言。网络原整项实际包含新增成功/预取消同链、真实Session/PP显式保留和最后owner释放Runtime，以及原全部NULL/重复行袋、54 selected Attempts和恢复/取消场景。首包至驱动的当前产品源码已集中构建；context正常/异常/嵌套恢复和组件事件边界获得上述范围验证。
+相对r2只有网络oracle/文档变化，核src/include/CMakeLists无差异；复用r2六项中五项通过：module_boundaries、native_job、planning_request_context、spark_query_stage、thread_context，不写r2全绿。r1原共享指针捕获编译错误及r2缺GROUP BY参考SQL均保报告；未放宽GC字段门禁、源身份/输入域保护或结果断言。网络原整项实际包含新增成功/预取消同链、真实Session/PP显式保留和最后owner释放Runtime，以及原全部NULL/重复行袋、54 selected Attempts和恢复/取消场景。首包至驱动的当前产品源码已集中构建；context正常/异常/嵌套恢复和组件事件边界获得上述范围验证。
 
 剩余关闭条件仍为默认QueryService/NativeRead组合安装、完整AdaptiveSparkPlanExec重规划/事件循环与共享Context寿命、各QueryStage ID的统一调用方分配及完整图回链，不把外部driver当完整控制器。driver接受调用方给定Result QueryStage ID，不根据EP Stage/RDD ID推导，也不新增分配权威；当前native Shuffle observer的局部metadata ID不能替代后继完整AQE共享身份合同。同链本包实际跑的是local delivery；remote handler/driver、未close和错误线程scope的fail-stop death未补专项验证。无新增独立审查；原三个注册全范围失败及最终主分支集成保原owner，当前绿测不外推到全注册族或完整LP→EP。
 
@@ -705,8 +698,7 @@ QueryStage ID归属核正与首包（已实现，限定验证见下）：本次�
 
 已批准范围内的remote驱动验证补齐（已由下述同链里程碑运行）：原独立Result Stage同链场景扩为local/remote成功和预取消四组，保原全部本地/取消、行袋、54 Attempts和恢复断言。remote成功要求实际Worker descriptors且无Master result文件；核每个descriptor对应原选中source输出，先释放Result owner/GC并确认Session/PP Runtime失效，再由外部consumer续租、下载及核bytes/SHA，完成同一NULL/重复完整行袋，最后沿原RPC释放实际Worker租约。异常路径用test-only RAII回收已取得的remote key；规划层不加入租约管理或新结果编码。此包只扩原fixture，未改默认QueryService；ID生成器首包及remote夹具已由下述同一范围里程碑集中验证，不用前一local绿测替代remote证据。默认factory提案仍待确认。
 
-
-Remote/ID组件里程碑：collector固定9df63a0d9，正式runner [20261125-result-stage-remote-ids-r1](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-result-stage-remote-ids-r1/report.json)全部目标构建及三项通过：module_boundaries 0.50s、spark_query_stage 0.57s、native_aqe_rdd_execution 22.05s。后者保原整项并实际执行local/remote成功与预取消，remote在真实规划owner释放后仍能续租、下载、核SHA及完整行袋，并由原消费者RPC释放租约；原54 Attempts/恢复及sealed-artifact释放断言保持。前者Stage实际核每controller ID跨frame/GC、64 owner排队分配唯一及新controller从0独立开始。此证据不包含默认Result factory/observer新签名（尚未实施）、统一Result+Shuffle创建上下文、全局事件重规划或跨子查询共享缓存；不以ID原语通过认证这些尚无消费者的合同。无新增独立审查，默认factory确认仍是其对应主路径的前置决定，其他已批准范围可继续。
+后者保原整项并实际执行local/remote成功与预取消，remote在真实规划owner释放后仍能续租、下载、核SHA及完整行袋，并由原消费者RPC释放租约；原54 Attempts/恢复及sealed-artifact释放断言保持。前者Stage实际核每controller ID跨frame/GC、64 owner排队分配唯一及新controller从0独立开始。此证据不包含默认Result factory/observer新签名（尚未实施）、统一Result+Shuffle创建上下文、全局事件重规划或跨子查询共享缓存；不以ID原语通过认证这些尚无消费者的合同。无新增独立审查，默认factory确认仍是其对应主路径的前置决定，其他已批准范围可继续。
 
 
 <a id="aqe-propagate-empty-relation"></a>
