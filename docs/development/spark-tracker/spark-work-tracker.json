@@ -2328,7 +2328,7 @@
       "published": true,
       "accepted": false,
       "delivery": "9e922f316已推送main；仅源码发布，未编译/测试/review。",
-      "next": "继续PushVariantIntoScan及native聚合映射/AVG provider，generic与物理执行缺口保持明确。",
+      "next": "PushVariant源码与early八规则组装已补齐；实际native聚合/AVG provider及其他默认批次继续。",
       "note": "七阶段主体及受管状态完整写入，Session可选适配已接；当前实际native聚合映射/AVG provider未装。无新Task/wire/状态权威，不登记生产下推闭合。",
       "documents": [
         "docs/reference/spark-plan.md#v2-scan-pushdown-driver"
@@ -2338,6 +2338,40 @@
         "CORE-V2-CONNECTOR-AGGREGATES",
         "CORE-V2-PUSH-DOWN-UTILS",
         "CORE-NESTED-SCHEMA-PRUNING"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-VARIANT-SCAN-PUSHDOWN",
+      "title": "翻译 PushVariantIntoScan 整模块并补齐 early 八规则组装",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-VARIANT-SCAN-PUSHDOWN",
+      "source": "固定Spark4.0.1 PushVariantIntoScan全文、VariantGet/PathParser、ResolveDefaultColumns相关依赖与SparkOptimizer37-47。",
+      "goal": "保请求/ordinal映射、默认值/整struct/NULL/动态路径分支、属性身份及源规则顺序。",
+      "acceptance": "默认关闭与实际native host资格分开；不以格式名、空规则或未命中路径声称reader成功。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "按固定源继续其余SparkOptimizer批次，native函数/reader provider按现有边界后续接入。",
+      "note": "完整early八规则现无条件按源组装；实际VariantScanHost/PG producer/native编译未装，默认false。仅源码，非完整默认优化器或生产读写闭合。",
+      "documents": [
+        "docs/reference/spark-plan.md#variant-scan-pushdown",
+        "docs/reference/catalyst-expressions.md#variant-get-planning"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-V2-SCAN-PUSHDOWN-DRIVER",
+        "CORE-NESTED-SCHEMA-PRUNING",
+        "CORE-V1-FILE-RELATION"
       ],
       "reports": [],
       "updated": "2026-11-26"

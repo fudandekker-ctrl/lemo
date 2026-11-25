@@ -35,6 +35,7 @@
 #include "lemo/execution/datasources/v2/v2_scan_partitioning_and_ordering.hpp"
 #include "lemo/execution/datasources/v1_writes.hpp"
 #include "lemo/execution/datasources/schema_pruning.hpp"
+#include "lemo/execution/datasources/push_variant_into_scan.hpp"
 #include "lemo/execution/datasources/prune_file_source_partitions.hpp"
 #include "lemo/execution/optimize_metadata_only_query.hpp"
 #include "lemo/execution/datasources/v2/v2_writes.hpp"
@@ -57,26 +58,24 @@ SparkOptimizer::SparkOptimizer(PlanningOwnerAccess &access, GCBase &&args) noexc
     : Optimizer(access, std::move(args.base)), fields_(std::move(args.fields)) {}
 SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
     auto access = catalyst::CurrentAccess::get();
-    if (has_read_profile()) {
-        // The source V1 rule precedes V2 scan pushdown. In the qualified read
-        // domain it has no write command to transform; it is the real rule,
-        // not a substitute identity. Other missing source rules remain excluded
-        // only by this exact read proof, never by a general write fallback.
-        const auto session = QueryExecutionSession::active_session();
-        return {catalyst::NodeFactory<datasources::SchemaPruning>::make(access),
-            catalyst::NodeFactory<datasources::v2::GroupBasedRowLevelOperationScanPlanning>::make(access, services().collapse_project,
-                session ? session->legacy_scan_filter_translation() : datasources::v2::LegacyFilterTranslation::Ptr{}),
-            catalyst::NodeFactory<datasources::V1Writes>::make(access),
-            catalyst::NodeFactory<datasources::v2::V2ScanRelationPushDown>::make(access, services().collapse_project,
-                session ? session->scan_aggregate_pushdown_resolution() : datasources::v2::ScanAggregatePushdownResolution::Ptr{},
-                session ? session->legacy_scan_filter_translation() : datasources::v2::LegacyFilterTranslation::Ptr{}),
-            catalyst::NodeFactory<datasources::v2::V2ScanPartitioningAndOrdering>::make(access),
-            catalyst::NodeFactory<datasources::v2::V2Writes>::make(access,
-                session ? session->write_distribution_resolution() : datasources::v2::DistributionAndOrderingResolution::Ptr{}),
-            catalyst::NodeFactory<datasources::PruneFileSourcePartitions>::make(access,
-                services().collapse_project, services().statistics)};
-    }
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Early Filter and Projection Push-Down: PushVariantIntoScan is not assembled");
+    const auto session = QueryExecutionSession::active_session();
+    // Full source group: all eight real rules retain their fixed order.
+    // Optional native adapters decide qualification inside their own boundary;
+    // this list is not conditional on the earlier conservative read proof.
+    return {catalyst::NodeFactory<datasources::SchemaPruning>::make(access),
+        catalyst::NodeFactory<datasources::v2::GroupBasedRowLevelOperationScanPlanning>::make(access, services().collapse_project,
+            session ? session->legacy_scan_filter_translation() : datasources::v2::LegacyFilterTranslation::Ptr{}),
+        catalyst::NodeFactory<datasources::V1Writes>::make(access),
+        catalyst::NodeFactory<datasources::v2::V2ScanRelationPushDown>::make(access, services().collapse_project,
+            session ? session->scan_aggregate_pushdown_resolution() : datasources::v2::ScanAggregatePushdownResolution::Ptr{},
+            session ? session->legacy_scan_filter_translation() : datasources::v2::LegacyFilterTranslation::Ptr{}),
+        catalyst::NodeFactory<datasources::v2::V2ScanPartitioningAndOrdering>::make(access),
+        catalyst::NodeFactory<datasources::v2::V2Writes>::make(access,
+            session ? session->write_distribution_resolution() : datasources::v2::DistributionAndOrderingResolution::Ptr{}),
+        catalyst::NodeFactory<datasources::PruneFileSourcePartitions>::make(access,
+            services().collapse_project, services().statistics),
+        catalyst::NodeFactory<datasources::PushVariantIntoScan>::make(access, services().collapse_project,
+            session ? session->variant_scan_host() : datasources::VariantScanHost::Ptr{})};
 }
 SparkOptimizer::RuleList SparkOptimizer::pre_cbo_rules() const {
     auto access = catalyst::CurrentAccess::get();

@@ -127,6 +127,8 @@ lemo_module(lemo_catalyst_expressions
   src/catalyst/expressions/transform_expression.cpp
   src/catalyst/expressions/element_at.cpp
   src/catalyst/expressions/v2_expression_builder.cpp
+  src/catalyst/expressions/variant/variant_path.cpp
+  src/catalyst/expressions/variant/variant_get.cpp
   src/catalyst/expressions/schema_pruning.cpp
   src/catalyst/expressions/selected_field.cpp
   src/catalyst/expressions/projection_over_schema.cpp
@@ -223,6 +225,7 @@ lemo_module(lemo_spark_execution
   src/execution/datasources/hadoop_fs_relation.cpp
   src/execution/datasources/logical_relation.cpp
   src/execution/datasources/schema_pruning.cpp
+  src/execution/datasources/push_variant_into_scan.cpp
   src/execution/datasources/file_format_data_writer.cpp
   src/execution/command/executed_command_exec.cpp
   src/execution/command/data_writing_command.cpp

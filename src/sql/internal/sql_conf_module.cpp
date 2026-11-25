@@ -104,6 +104,7 @@ SQLConfModule::SQLConfModule()
       dynamic_partition_pruning_fallback_filter_ratio(declaration("spark.sql.optimizer.dynamicPartitionPruning.fallbackFilterRatio", "Fallback retained-data estimate when pruning statistics are unavailable or disabled.", "3.0.0", true)->double_conf().create_with_default(0.5)),
       dynamic_partition_pruning_reuse_broadcast_only(declaration("spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly", "Apply dynamic partition pruning only when its broadcast exchange can be reused.", "3.0.0", true)->boolean_conf().create_with_default(true)),
       nested_schema_pruning_enabled(declaration("spark.sql.optimizer.nestedSchemaPruning.enabled", "Prune unneeded nested fields for supporting Parquet and ORC file sources.", "2.4.1", true)->boolean_conf().create_with_default(true)),
+      push_variant_into_scan(declaration("spark.sql.variant.pushVariantIntoScan", "Replace variant type in a scan schema with a struct containing requested fields.", "4.0.0", true)->boolean_conf().create_with_default(false)),
       optimizer_metadata_only(declaration("spark.sql.optimizer.metadataOnly", "Enable the deprecated source metadata-only partition query optimization.", "2.1.1", true)->boolean_conf().create_with_default(false)),
       data_source_dont_assert_on_predicate(declaration("spark.sql.dataSource.skipAssertOnPredicatePushdown", "Skip source assertions when an expression cannot be translated to a predicate.", "", true)->boolean_conf().create_with_default(!SQLConf::testing_mode())),
       metastore_partition_pruning(declaration("spark.sql.hive.metastorePartitionPruning", "Push eligible partition predicates to the actual metastore.", "1.5.0", false)->boolean_conf().create_with_default(true)),
@@ -218,6 +219,7 @@ bool SQLConf::dynamic_partition_pruning_use_stats() const { return get_conf(*SQL
 double SQLConf::dynamic_partition_pruning_fallback_filter_ratio() const { return get_conf(*SQLConfModule::get().dynamic_partition_pruning_fallback_filter_ratio); }
 bool SQLConf::dynamic_partition_pruning_reuse_broadcast_only() const { return get_conf(*SQLConfModule::get().dynamic_partition_pruning_reuse_broadcast_only); }
 bool SQLConf::nested_schema_pruning_enabled() const { return get_conf(*SQLConfModule::get().nested_schema_pruning_enabled); }
+bool SQLConf::push_variant_into_scan() const { return get_conf(*SQLConfModule::get().push_variant_into_scan); }
 bool SQLConf::optimizer_metadata_only() const { return get_conf(*SQLConfModule::get().optimizer_metadata_only); }
 bool SQLConf::data_source_dont_assert_on_predicate() const { return get_conf(*SQLConfModule::get().data_source_dont_assert_on_predicate); }
 bool SQLConf::metastore_partition_pruning() const { return get_conf(*SQLConfModule::get().metastore_partition_pruning); }

@@ -125,6 +125,7 @@ public:
     double dynamic_partition_pruning_fallback_filter_ratio() const;
     bool dynamic_partition_pruning_reuse_broadcast_only() const;
     bool nested_schema_pruning_enabled() const;
+    bool push_variant_into_scan() const;
     bool optimizer_metadata_only() const;
     bool data_source_dont_assert_on_predicate() const;
     bool metastore_partition_pruning() const;

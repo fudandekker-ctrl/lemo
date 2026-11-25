@@ -1024,7 +1024,7 @@ CatalogTablePartition 元信息与 CatalogTable.normalize 为源关系的配套�
 
 数据嵌套裁剪受 typed nestedSchemaPruning 开关及实际 FileFormat::Kind::Parquet/Orc 资格约束；文件 metadata 可以在其它格式下继续按源裁剪，不能把所有 MetadataAttribute 当文件 metadata。SelectedField 覆盖数组/MAP/ElementAt 提取链，null-check 可选根和复杂 key 保留源资格；ProjectionOverSchema 只使用原输出集，子查询只按外部 references 识别。零字段 SubqueryExpressionMarker 识别模板家族，不让纯表达式库引用 LogicalPlan，schema 帮助模块不构造第二计算类型或 evaluator。
 
-early rules 在限定 read profile 保 SchemaPruning → GroupBasedRowLevelOperationScanPlanning → V1Writes → V2ScanRelationPushDown → V2ScanPartitioningAndOrdering 的固定相对顺序；完整通用组仍因 PushVariantIntoScan 未组装而拒绝；后续 group-based scan 与 V2Writes 源码接入见本页对应 owner。新元信息不自动提供真实文件 reader/列投影后端，现物理资格未放开。
+early rules 已按固定源组装八条真实规则，保 SchemaPruning → GroupBasedRowLevelOperationScanPlanning → V1Writes → V2ScanRelationPushDown → V2ScanPartitioningAndOrdering → V2Writes → PruneFileSourcePartitions → PushVariantIntoScan 顺序，见[完整组装 owner](#variant-scan-pushdown)；后续 group-based scan 与 V2Writes 源码接入见本页对应 owner。新元信息不自动提供真实文件 reader/列投影后端，现物理资格未放开。
 
 实读固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 execution SchemaPruning 210 行（SHA256 `a1101ba02061b6f285d944e661af5ee77d8fcd94b7c11416ba022ed61863e630`）、表达式 SchemaPruning 173 行、ProjectionOverSchema 85 行和 SelectedField 157 行全文并核 inventory。SchemaUtils.restoreOriginalOutputNames 复用既有实现。测试源码实读 Catalyst SchemaPruningSuite 25–146、SelectedFieldSuite 62–118/140–167/302–346/437–491、execution SchemaPruningSuite 110–180/305–368/919–1009/1080–1165，覆盖关闭优化、metadata/顺序/大小写、相关子查询、ElementAt 与多个过滤器等主题；未遍读其余 reader fixture，也未运行这些测试。本包只写源码，未编译、测试、新增 tests 或 review，不能登记真实生产扫描裁剪已通过。
 
@@ -1092,7 +1092,7 @@ QueryExecutionSession/NativeReadSessionOptions 向实际 V2Writes 提供受管 D
 | `WriteFiles` / `WriteFilesExec` | 保留六个源字段、逻辑输出与物理空输出、普通 doExecute 拒绝和专用 executeWrite。先封闭 child 原生 RDD，再建立真正的写 Task RDD 与 OneToOneDependency；零分区替换为实际单分区空输入，每 Task 返回一个实际 WriterCommitMessage。Task 只持原生值和已封闭输入，不持受管计划、owner 回调或行序列化层。 |
 | `FileFormatWriter` / `WriteJobDescription` | 保准备/schema与字段校验、原桶和排序、最终 AQE plan、planned/legacy 两条源分支、逐分区 onTaskCommit、commitJob、统计转置与失败 abortJob 时序。原 OutputTracker 选择的实际结果在同一 driver owner 栈同步消费；不能先由旧 Coordinator 提交元信息再回放源 commitJob。 |
 | `FileFormatDataWriter` | 保 EmptyDirectory、SingleDirectory、动态单 writer 与有界并发 writer/排序回退、maxRecordsPerFile、分区/桶文件计数、custom locations、实际 Task stats、commit/abort/close。数据投影、分区路由、文件编码、排序及 spill 仍委托 DuckDB/native host；C++ 管理批次范围和 writer 元信息。 |
-| 配置与策略 | typed plannedWrite 默认 true、maxConcurrentOutputFileWriters 默认 0；BasicOperators 接 WriteFiles。限定 read profile 中 V1Writes 位于 V2ScanRelationPushDown 之前，完整通用 early-pushdown group 仍有其他未移植依赖并明确拒绝，不能把规则注册等同完整写入口。 |
+| 配置与策略 | typed plannedWrite 默认 true、maxConcurrentOutputFileWriters 默认 0；BasicOperators 接 WriteFiles。完整 early-pushdown group 已按源组装，V1Writes 位于 V2ScanRelationPushDown 之前；其他默认优化器/实际写 provider 仍有缺口，不能把规则注册等同完整写入口。 |
 
 **未接入的生产边界：**具体 V1 写命令生产者、FileFormat/OutputWriterFactory、Spark/Hive 桶表达式 factory、driver FileFormatWriterRuntime、与现有 TaskSpec/Attempt 身份认证一致的 FileWriteTaskHost 和延迟最终元信息提交的 scheduler adapter 尚未安装。NativeFileWriteProgram 仅保存原生 recipe 身份/定义及完整输入输出 schema；解析、恢复和实际 Task 校验属于原生适配层。TaskCommitMessage 仅携带候选引用/摘要及可选原生执行身份，不新增传输 wire、Attempt 选择器或 snapshot 提交权威。
 
@@ -1809,7 +1809,7 @@ LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力
 
 扫描规划从操作原 condition 提取表内引用，归一属性，排除子查询后调用实际 PushDownUtils；从 post-scan ExpressionSet 判断完整计算，不能从 pushed 推断。builder 只构建一次，UPDATE 的 UNION 两支共享同一 Scan，各支按自身原属性恢复 ExprId。MERGE 只从目标表左侧 join 条件中移除数据源已完整计算的谓词，空条件恢复 TRUE。原重写残余过滤保留。
 
-限定 read profile 的 early rules 在 SchemaPruning 与 V1Writes 之间装入真实规则，保固定源相对次序；通用组仍因全量 V2 pushdown/PushVariant 等未组装而拒绝，不以本规则存在放开 DML 执行。固定 tests 源码实读 GroupBasedDeleteFromTableSuite 的 IN/subquery runtime group filtering 及 DPP/AQE 开关主题，未执行。本包未编译、测试、新增测试或独立 review；实际 row-level provider、DML 生产者、写入/提交运行时仍未接通。
+完整 early rules 在 SchemaPruning 与 V1Writes 之间装入真实规则，保固定源相对次序，八规则组装见[当前 owner](#variant-scan-pushdown)；不以本规则存在放开 DML 执行。固定 tests 源码实读 GroupBasedDeleteFromTableSuite 的 IN/subquery runtime group filtering 及 DPP/AQE 开关主题，未执行。本包未编译、测试、新增测试或独立 review；实际 row-level provider、DML 生产者、写入/提交运行时仍未接通。
 
 <a id="v2-scan-pushdown-driver"></a>
 ### V2ScanRelationPushDown 七阶段主体与状态对象（仅源码）
@@ -1829,6 +1829,27 @@ PushedDownOperators、TableSampleInfo 和 V1ScanWrapper 同包翻译，保 sortV
 
 C++ 聚合 AST 由 DuckDB 实际绑定，故 V2AggregateTranslation 只承接函数身份/参数到 connector 描述的原生边界，V2ExpressionBuilder 保 Complete/无 FILTER 的源资格；ScanAggregatePushdownResolution 只提供已绑定的 AVG parts、函数重绑定及 Cast。规则自身拥有关系改写及完整/部分下推决策，不交给回调另造优化器。COUNT 的 merge SUM 等 DuckDB 宽化结果通过真实 Cast 恢复原公开类型；原生 NULL、溢出、时区和 UDF 映射仍归对应 provider，不复制 JVM 单机计算。Session 的这两个适配服务为明确可选项；当前生产 native 聚合映射/AVG provider 尚未安装，缺映射时保原 Aggregate。provider 一旦声明翻译或下推成功，就必须提供匹配绑定；错误不吞成普通优化不适用。
 
-限定 read profile 按现有位置消费实际七阶段规则及同一 CollapseProject 服务；generic early group 仍因 PushVariantIntoScan 缺失拒绝，其他完整默认优化器缺口也未因此消失。无新增 Task/wire、调度/提交或 AQE 权威。原 ec00d62b 保守扫描的七项历史结果不验证本次新源码。
+完整 early group 按源位置消费实际七阶段规则及同一 CollapseProject 服务，最后的 PushVariantIntoScan 亦已按源组装，见[当前 owner](#variant-scan-pushdown)；其他完整默认优化器缺口未因此消失。无新增 Task/wire、调度/提交或 AQE 权威。原 ec00d62b 保守扫描的七项历史结果不验证本次新源码。
 
 本次实际核读固定 V2ScanRelationPushDown 全文、PushDownUtils、PushedDownOperators、TableSampleInfo、V1Scan.java、sources/interfaces.scala 中 TableScan、DataSourceStrategy.translateAggregation/translateSortOrders 及 V2ExpressionBuilder 聚合分派。测试源码核读 JDBCV2Suite 970–1003、1938–2021、2064–2115、2222–2258 的 aggregate+TopN+offset、AVG/COUNT/DISTINCT/分区与别名组合。仅源码对照，未编译、测试、新增测试或独立 review；实际 native provider、普通 PG/Worker 运行、可选优化关闭及失败/GC 组合均未验证，不登记生产下推闭合。
+
+<a id="variant-scan-pushdown"></a>
+### PushVariantIntoScan 与完整 early-scan 组装（仅源码）
+
+按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 PushVariantIntoScan.scala 全文翻译 VariantMetadata、RequestedVariantField、StructPath、VariantInRelation 和最终规则。ExprId → struct ordinal path → requested field ordinal 的三层映射属于当前调用 frame；路径/target type/failOnError/timeZoneId 决定请求去重和顺序，不按字段显示名字或 SQL 字符串特判。
+
+| 源机制 | 当前源码 |
+|---|---|
+| 候选 | 仅真实 FileFormat::Kind::Parquet；只处理根或 struct 内的 VARIANT，数组/map 中的 VARIANT 不递归；非 NULL existence default 排除该叶子 |
+| 请求收集 | foldable VariantGet、Cast、整 variant 各自记录源请求；直接使用含 variant 的父 struct 时删除其路径前缀下的候选；IsNull/IsNotNull 不请求字段 |
+| Schema 改写 | 请求字段按首次出现 ordinal 生成带 __VARIANT_METADATA_KEY 的 struct；空请求用源占位 Boolean 字段；保嵌套字段名字、nullable、metadata 与 native annotations |
+| 表达式改写 | 先替换根属性，再生成 GetStructField，避免重复改写；动态 VariantGet 保留表达式并从 struct 取完整 variant；NULL 检查只替换属性；受影响根用新 ExprId，公开 Project 必要时 Alias 恢复原 ID/qualifier |
+| 规则边界 | 顶层 correlated Subquery 保留；typed `spark.sql.variant.pushVariantIntoScan` 为源 4.0.0/internal/default false；完整规则不主动打开配置 |
+
+VariantMetadata 的 parser 复用[源 VariantPathParser](catalyst-expressions.md#variant-get-planning)，保非法路径 condition 与对象键/索引区分。全 variant 请求使用源 `$`/true/UTC；native VARIANT 的实际物理类型与注释从原叶子承接，不伪造另一种 variant 编码。
+
+Spark 内置 Parquet reader 原生理解这些字段注释；本项目的格式名不能证明 DuckDB reader 已具该能力。因此 Session 的可选 VariantScanHost 必须证明实际 reader 支持投影，并提供已由原引擎求值的 existence defaults 和非 literal foldable path。无 host 或 reader 不具资格保原计划，不伪造 projected schema/读取成功。defaults 数量错误、已收集请求缺失或非法路径属于实际错误，不吞成优化不适用。原生 Cast AST 无 JVM per-node timezone 字段，此边界使用查询实际 SQLConf 时区；完整逐节点时区/类型/函数策略继续作为语义适配项，不在此复制 JVM VariantCast/Parquet reader。
+
+SparkOptimizer.early_scan_push_down_rules 现无条件按源返回八条真实规则：SchemaPruning、GroupBasedRowLevelOperationScanPlanning、V1Writes、V2ScanRelationPushDown、V2ScanPartitioningAndOrdering、V2Writes、PruneFileSourcePartitions、PushVariantIntoScan。移除因本模块未迁移而仅允许 read profile 的组装拒绝；各规则自己的资格/缺 provider 处理保持。此组装闭合不是整个默认优化器或 PG/DML 执行闭合；InjectRuntimeFilter、MergeScalarSubqueries、Python 等既有缺口仍明确存在。
+
+来源实读固定 PushVariantIntoScan.scala 全文、variantExpressions.scala 的 path/VariantGet AST 与数据类型检查、ResolveDefaultColumnsUtil 的 364–387/501–512/567–570、SparkOptimizer.scala 37–47 和 SQLConf 4757–4765。测试源实读 PushVariantIntoScanSuite 全文的 metadata、占位、嵌套、整 struct/数组/默认值/动态路径/JSON 拒绝，以及 VariantExpressionSuite 446–477/667–731 的路径和 Cast 主题；未执行。没有构建、测试、新增 tests 或独立 review。本轮尚无实际 native VariantScanHost、PG VariantGet producer/原生编译或真实 Parquet/Worker 读取证明；不据源算法/默认关闭/未命中场景登记生产能力通过。

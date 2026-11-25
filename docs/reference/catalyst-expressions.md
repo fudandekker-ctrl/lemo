@@ -1204,3 +1204,14 @@ SupportsPushDownAggregates 保 source 默认 supportCompletePushDown=false 和�
 已实读固定 aggregate Java 全部上述类、SupportsPushDownAggregates、expressions.scala 的 LiteralValue/FieldReference/SortValue、GeneralScalarExpression/Predicate，以及 V2ExpressionBuilder 的完整聚合分派、V2ScanRelationPushDown 全文和 SQLBuilder 对这些节点的诊断分支。测试源核读 JDBCV2Suite 1938–1986、2002–2021、2064–2115 的 MAX/AVG、COUNT、DISTINCT/部分下推与 GROUP BY 主题，未执行。此包是全量扫描下推所需的完整 connector 依赖；该描述包不独立声明 aggregate AST 转换或生产下推完成；后续七阶段 driver/AVG 改写/scan holder 源码及尚未安装的 native 映射归[扫描规则 owner](spark-plan.md#v2-scan-pushdown-driver)。本轮只写代码，未编译、测试、新增测试或独立 review。
 
 V2ExpressionBuilder 新增 Complete/无 FILTER 的 AggregateExpression 分派入口，通过受管 V2AggregateTranslation 对接真实 DuckDB 函数身份，不按 pretty_name 猜测 builtin，也不由缺 provider 生成假描述；接口只在调用者当前 frame 使用。原生 family/参数映射的实际 provider 仍待安装，关系侧聚合去重、AVG 改写和部分聚合规则归[扫描规则 owner](spark-plan.md#v2-scan-pushdown-driver)。
+
+<a id="variant-get-planning"></a>
+## VariantGet AST 与路径元信息（仅源码）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` variantExpressions.scala 的 VariantGet 规划节点及 VariantPathParser 已翻译。保 child/path 两个 children、target type、failOnError、timeZoneId、nullable/null-intolerant、VARIANT_GET pattern、复制和 withTimeZone；目标字段注释递归 asNullable，是否 resolved 要求 children、类型及实际时区齐全。没有翻译 JVM nullSafeEval/Codegen/VariantCast 单机计算；节点存在不代表 PG producer、Analyzer timezone 接线或 DuckDB 编译已就绪。
+
+路径 grammar 保 `$`、dot/object 引号键及非负 Int32 索引，不跳过空白、不将反斜杠当通用 JSON escape、不接受 wildcard；解析 UTF-8 字节原样保留。非法路径承接 INVALID_VARIANT_GET_PATH 和 path/functionName 元信息，索引 toInt 溢出与 grammar 不匹配区分。只解析规划元信息，不构造业务 variant 值或自制 SQL evaluator。
+
+类型检查复用 native type/annotations；支持的 native numeric/string/date/timestamp/variant/array、字符串键 map 与 struct 范围不声称全量 Spark CHAR/VARCHAR、collation 或函数语义对齐。VariantScanHost 负责实际引擎的 path 常量求值/默认值/reader 资格，[关系重写 owner](spark-plan.md#variant-scan-pushdown)保有请求映射与 LP 改写。完整 variant 函数库、Native VariantGet 执行、时区/类型/UDF 映射仍为后续适配。
+
+已核读固定 VariantGet/PathParser/错误身份源段及 VariantExpressionSuite 446–477/667–731 的对象键/索引/Unicode/非法路径和 Cast 主题；未执行。本包按用户要求仅写代码，未编译、测试、新增测试或独立 review。

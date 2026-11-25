@@ -59,6 +59,7 @@ public:
     const Entry<double> dynamic_partition_pruning_fallback_filter_ratio;
     const Entry<bool> dynamic_partition_pruning_reuse_broadcast_only;
     const Entry<bool> nested_schema_pruning_enabled;
+    const Entry<bool> push_variant_into_scan;
     const Entry<bool> optimizer_metadata_only;
     const Entry<bool> data_source_dont_assert_on_predicate;
     const Entry<bool> metastore_partition_pruning;
