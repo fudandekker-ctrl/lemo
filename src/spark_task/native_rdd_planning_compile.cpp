@@ -1128,6 +1128,19 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         }});
     }
     NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
+    options.distinct_inputs = [&](const e::SparkPlan &node) {
+        const auto found = std::find_if(allowed.begin(), allowed.end(), [&](const auto &entry) {
+            return entry.boundary && &*entry.boundary == &node;
+        });
+        if (found == allowed.end()) return NativeAggregateDistinctInput::NoDistinct;
+        const auto owner = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(found->owner);
+        if (!owner || !owner->phase_binding()->prepared_distinct_input()) return NativeAggregateDistinctInput::NoDistinct;
+        const auto hash = dynamic_cast<const e::aggregate::HashAggregateExec *>(&node);
+        require(hash, "prepared DISTINCT input requires its actual Hash aggregate");
+        owner->phase_binding()->validate(*hash, owner->parent()->region()->output(), native_rdd_task_output_schema(*owner->parent()));
+        owner->phase_binding()->revalidate(connection, *hash);
+        return NativeAggregateDistinctInput::PreparedByPlanner;
+    };
     NativeLogicalPlan plan;plan.root=compile_native_task_region(connection,rdd.region(),bindings,options);
     auto output_layout=(native_rdd_output_layout(rdd.self(),storage_schema));
     const auto row_domain=retain_native_row_domains(plan.root,*binder);
