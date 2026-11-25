@@ -41,9 +41,10 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             result.push_back(broadcast); return;
         }
         if (const auto broadcast = execution::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(node)) {
-            require(execution::CurrentAccess::get().cast<const c::Inner>(broadcast->join_type()) &&
+            require((execution::CurrentAccess::get().cast<const c::Inner>(broadcast->join_type()) ||
+                execution::CurrentAccess::get().cast<const c::LeftOuter>(broadcast->join_type())) &&
                 broadcast->build_side()==c::BuildRight && !broadcast->is_null_aware_anti_join(),
-                "native broadcast region requires ordinary Inner BuildRight");
+                "native broadcast region requires ordinary Inner/LeftOuter BuildRight");
             self(self,broadcast->left());self(self,broadcast->right());return;
         }
         const auto join = execution::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node);
@@ -715,12 +716,13 @@ void NativeBroadcastJoinPlanningRDD::validate() const {
     const auto join=access.cast<const e::joins::BroadcastHashJoinExec>(region());
     const auto exchange=join?access.cast<const e::exchange::BroadcastExchangeExec>(join->right()):nullptr;
     const auto mode=exchange?access.cast<const e::joins::HashedRelationBroadcastMode>(exchange->mode()):nullptr;
-    require(join && access.cast<const c::Inner>(join->join_type()) && join->build_side()==c::BuildRight &&
+    require(join && (access.cast<const c::Inner>(join->join_type()) || access.cast<const c::LeftOuter>(join->join_type())) &&
+        join->build_side()==c::BuildRight &&
         !join->is_null_aware_anti_join() && exchange && mode && !mode->is_null_aware() &&
         join->left()->fast_equals(*stream()->region()) && exchange->child()->fast_equals(*build()->region()) &&
         same_attributes(join->left()->output(),stream()->region()->output()) &&
         same_attributes(exchange->output(),build()->region()->output()) &&
-        e::exchange::ValidateRequirements::validate_node(*join),"native broadcast differs from actual Inner BuildRight/mode/children");
+        e::exchange::ValidateRequirements::validate_node(*join),"native broadcast differs from actual Inner/LeftOuter BuildRight/mode/children");
     qualify_broadcast_parent(stream());qualify_broadcast_parent(build());
     const auto core=std::dynamic_pointer_cast<NativeBroadcastJoinRDD>(native_core());
     require(core && core->stream()==stream()->native_core() && core->build().parent()==declaration().parent() &&

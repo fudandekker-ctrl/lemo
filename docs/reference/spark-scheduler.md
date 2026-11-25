@@ -577,7 +577,7 @@ Native Job B恢复运行记录：17main集中15main及documentation通过，两�
 <a id="native-broadcast-collection-job"></a>
 ### Native Broadcast collection Job（源码接入，未编译/未测试）
 
-Inner BuildRight BHJ 的广播准备独立于最终 Result Job：`NativeJobBroadcastCapture` 从实际 build RDD、完整 EP Broadcast Exchange 与输出端口建立 collection ResultStage 的不可变 provenance；source Stage 图显式保留该 parent，不伪装为 ShuffleMapStage，也不从相同 Schema 推断依赖。其实现/上游及范围归 [BHJ owner](spark-plan.md#native-broadcast-join-rdd)。原唯一 DAG 仍推进实际 build Task、Attempt 和物化，`NativeJobExecution` 只在原 before_begin 回调登记 collection ActiveJob、观察原 round，在 stage_completed 中核对当前完整选中 Manifest 与原 materialization 后按 dense outputId 标记完成、先解除 Job/Stage backlink 再通知内部 metadata listener。Manifest 是元数据，不是表行；Master 不构建或持有业务哈希表。
+Inner/LeftOuter BuildRight BHJ 的广播准备独立于最终 Result Job：`NativeJobBroadcastCapture` 从实际 build RDD、完整 EP Broadcast Exchange 与输出端口建立 collection ResultStage 的不可变 provenance；source Stage 图显式保留该 parent，不伪装为 ShuffleMapStage，也不从相同 Schema 推断依赖。其实现/上游及范围归 [BHJ owner](spark-plan.md#native-broadcast-join-rdd)。原唯一 DAG 仍推进实际 build Task、Attempt 和物化，`NativeJobExecution` 只在原 before_begin 回调登记 collection ActiveJob、观察原 round，在 stage_completed 中核对当前完整选中 Manifest 与原 materialization 后按 dense outputId 标记完成、先解除 Job/Stage backlink 再通知内部 metadata listener。Manifest 是元数据，不是表行；Master 不构建或持有业务哈希表。
 
 build 输出失效时，原 DAG 组织补算，collection Job 按新轮次重新登记；已有 source ResultStage 的 first_job_id 及静态 provenance 保留，不分配另一份 Attempt/ready 状态。失败或取消沿原 post-detach close 清理尚未结束的 collection Job，通知失败后释放引用；最终 Result Job 的 terminal publication 和 action observer 边界保持。与 Spark Driver 收集业务行的必要差异是 collection 只确认 Worker 的完整选中输出，实际数据沿已有 Broadcast 输入合同交给消费 Task。
 

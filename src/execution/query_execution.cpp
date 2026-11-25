@@ -242,7 +242,8 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         }
         if (const auto join = plan_cast<const joins::BroadcastHashJoinExec>(node)) {
             const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->right());
-            if (plan_cast<const c::Inner>(join->join_type()) && join->build_side()==c::BuildRight &&
+            if ((plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type())) &&
+                    join->build_side()==c::BuildRight &&
                     !join->is_null_aware_anti_join() && build) {
                 visit(join->left());visit(build->child());return;
             }
