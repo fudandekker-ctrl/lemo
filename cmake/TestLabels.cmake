@@ -340,6 +340,7 @@ lemo_label_tests(it
   catalyst_boolean_simplification
   catalyst_in_subquery
   catalyst_assert_not_null
+  catalyst_decimal_aggregates
   catalyst_null_propagation
   catalyst_null_down_propagation
   catalyst_foldable_propagation
@@ -763,6 +764,7 @@ lemo_label_tests(plan
   catalyst_boolean_simplification
   catalyst_in_subquery
   catalyst_assert_not_null
+  catalyst_decimal_aggregates
   catalyst_null_propagation
   catalyst_null_down_propagation
   catalyst_foldable_propagation

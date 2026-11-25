@@ -31,6 +31,7 @@
 #include "lemo/native_planning/catalyst_collation.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
+#include "lemo/native_planning/catalyst_decimal_aggregates.hpp"
 #include "lemo/catalyst/optimizer/optimizer_services.hpp"
 #include "lemo/configuration/config_helpers.hpp"
 #include <set>
@@ -136,6 +137,7 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     native.limit_push_down.bind_add = native.eliminate_offsets.bind_add;
     native.limit_push_down.arithmetic_mode = native.eliminate_offsets.arithmetic_mode;
     native.limit_push_down.projection = native.alias_projection;
+    native.decimal_aggregates = c::NodeFactory<NativeDecimalAggregateBackend>::make(access, connection_lease);
     native.format_expressions = c::NodeFactory<NativeFormatOptimizerBackend>::make(access, connection_lease);
     native.collapse_project.constant_evaluator = native.constant_evaluator;
     native.collapse_project.equality = decltype(native.collapse_project.equality)::make(access, captures,

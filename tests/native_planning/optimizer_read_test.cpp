@@ -20,6 +20,7 @@
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
@@ -127,8 +128,8 @@ struct Fixture {
         configure_exclusions(conf);
     }
     c::OptimizerSettings settings() { return native_settings(lease, manager, hints, conf); }
-    LP scan() {
-        Schema schema{{7,"key",{TypeKind::BigInt},false}, {31,"optional",{TypeKind::Varchar},true},
+    LP scan(DataType key_type = {TypeKind::BigInt}) {
+        Schema schema{{7,"key",key_type,false}, {31,"optional",{TypeKind::Varchar},true},
             {42,"flag",{TypeKind::Boolean},true}};
         TableDefinition fixed({"must_not_open.parquet"}, schema);
         fixed.snapshot = SourceSnapshot{"read-optimizer-fixture", 3, "hdfs://metadata/snapshot-3.json", 42};
@@ -543,6 +544,35 @@ void union_profile(Fixture &f) {
     const auto narrow=node<c::Project>(c::Project::ProjectList{second->output()[0]},second);
     rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,
         node<c::Union>(c::LogicalPlan::Children{first,narrow}),c::OptimizerReadPhase::Before);});
+}
+void decimal_sum_profile(Fixture &f) {
+    const auto input = f.scan({TypeKind::Decimal, 8, 2});
+    const auto sum = bind_native_sum(*f.connection, input->output()[0])->to_aggregate_expression();
+    const auto plan = node<c::Aggregate>(c::LogicalPlan::Expressions{},
+        c::Aggregate::AggregateList{node<c::Alias>(sum, "total")}, input);
+    validate_native_optimizer_read_plan(*f.connection, plan, c::OptimizerReadPhase::Before);
+    const auto optimized = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings())->execute(plan);
+    validate_native_optimizer_read_plan(*f.connection, optimized, c::OptimizerReadPhase::After);
+    const auto aggregate = cast_node<const c::Aggregate>(optimized);
+    check(aggregate && same_output(plan, optimized), "default decimal SUM must preserve its output contract");
+    const auto output = cast_node<const c::Alias>(aggregate->aggregate_expressions()[0]);
+    check(output && bool(cast_node<const c::MakeDecimal>(output->child())),
+        "default native read optimizer must consume its qualified decimal SUM rewrite");
+    const auto prior = f.conf->get_conf_string("spark.sql.optimizer.excludedRules");
+    f.conf->set_conf_string("spark.sql.optimizer.excludedRules", *prior +
+        ",org.apache.spark.sql.catalyst.optimizer.DecimalAggregates");
+    const auto disabled = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings())->execute(plan);
+    f.conf->set_conf_string("spark.sql.optimizer.excludedRules", *prior);
+    const auto preserved = cast_node<const c::Aggregate>(disabled);
+    check(preserved && same_output(plan, disabled) && bool(cast_node<const c::AggregateExpression>(
+        cast_node<const c::Alias>(preserved->aggregate_expressions()[0])->child())),
+        "excluding DecimalAggregates must retain the legal original native SUM");
+    // An unbound permanent primitive cannot borrow the optimizer's admission.
+    const auto forged = node<c::Aggregate>(c::LogicalPlan::Expressions{},
+        c::Aggregate::AggregateList{node<c::Alias>(node<c::MakeDecimal>(sum, 38, 2, false), "total")}, input);
+    rejects<std::invalid_argument>([&] {
+        validate_native_optimizer_read_plan(*f.connection, forged, c::OptimizerReadPhase::After);
+    });
 }
 void original_default_chain(Fixture &f) {
     auto settings = f.settings();
@@ -1014,7 +1044,7 @@ int main() {
             heap.invoke([&](PlanningOwnerAccess &){
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); decimal_sum_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
             });
             factory_lifetime_contract(heap,ansi);

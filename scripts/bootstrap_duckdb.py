@@ -154,10 +154,13 @@ def main():
                     if relative.is_absolute() or ".." in relative.parts:
                         raise SystemExit("invalid DuckDB source path")
                     target_header = root / "source" / "src" / "include" / relative
-                elif member.name == f"duckdb-{VERSION}/extension/core_functions/include/core_functions/scalar/generic_functions.hpp":
+                elif member.name in (
+                    f"duckdb-{VERSION}/extension/core_functions/include/core_functions/scalar/generic_functions.hpp",
+                    f"duckdb-{VERSION}/extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp",
+                ):
                     # Exact pinned declaration shared by fresh/direct installs
                     # and immutable SDK kits; never synthesize exported ABI.
-                    target_header = root / "source/extension/core_functions/include/core_functions/scalar/generic_functions.hpp"
+                    target_header = root / "source" / pathlib.PurePosixPath(member.name).relative_to(f"duckdb-{VERSION}")
                 else:
                     continue
                 target_header.parent.mkdir(parents=True, exist_ok=True)

@@ -23,6 +23,7 @@
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
@@ -161,6 +162,19 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
             "native Limit/Offset Add requires its bound INTEGER native definition");
+    } else if (exact<c::UnscaledValue>(*expression)) {
+        const auto unscaled = c::CurrentAccess::get().cast<const c::UnscaledValue>(expression);
+        const auto type = unscaled->child()->data_type();
+        require(unscaled->binding_matches_input() && !type.HasAlias() &&
+            type.id() == duckdb::LogicalTypeId::DECIMAL && duckdb::DecimalType::GetWidth(type) <= 8 &&
+            !unscaled->child()->type_annotations(), "native read UnscaledValue requires its qualified small decimal input");
+        (void)restore_native_unscaled_value(connection, *unscaled);
+    } else if (exact<c::MakeDecimal>(*expression)) {
+        const auto decimal = c::CurrentAccess::get().cast<const c::MakeDecimal>(expression);
+        require(decimal->binding_matches_input() && decimal->precision() == 38 && !decimal->null_on_overflow() &&
+            decimal->child()->data_type() == duckdb::LogicalType::HUGEINT && !decimal->child()->type_annotations(),
+            "native read MakeDecimal requires checked native decimal SUM finalization");
+        (void)restore_native_make_decimal(connection, *decimal);
     } else if (exact<c::SortOrder>(*expression)) {
         const auto order=c::CurrentAccess::get().cast<const c::SortOrder>(expression);
         if (!exact<c::AttributeReference>(*order->child()) || !order->same_order_expressions().empty())

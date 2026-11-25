@@ -150,6 +150,7 @@ lemo_label_tests(resource_1
   catalyst_boolean_simplification
   catalyst_in_subquery
   catalyst_assert_not_null
+  catalyst_decimal_aggregates
   catalyst_null_propagation
   catalyst_null_down_propagation
   catalyst_foldable_propagation

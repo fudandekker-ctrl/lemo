@@ -52,7 +52,9 @@ Expression::Ptr DecimalAggregates::rewrite(const Expression::Ptr &expression) co
         aggregate->is_distinct(), aggregate->filter(), aggregate->result_id());
     if (window) result = NodeFactory<WindowExpression>::make(access, result, window->window_spec());
     if (kind == DecimalAggregateKind::Sum) {
-        const auto request = NodeFactory<MakeDecimal>::make(access, result, duckdb::DecimalType::GetWidth(output), scale, !conf()->ansi_enabled());
+        const auto request = NodeFactory<MakeDecimal>::make(access, result, duckdb::DecimalType::GetWidth(output), scale, false);
+        // DuckDB Decimal SUM raises on final overflow independently of the
+        // frontend ANSI setting. Its replacement must keep that behavior.
         const auto decimal = backend()->bind_decimal(request);
         if (!decimal || decimal->child() != result || decimal->precision() != request->precision() ||
             decimal->scale() != request->scale() || decimal->null_on_overflow() != request->null_on_overflow() || !decimal->binding_matches_input())
@@ -80,8 +82,17 @@ LogicalPlan::Ptr DecimalAggregates::apply(const Ptr &plan) const {
         return bits.contains_pattern(TreePattern::SUM) || bits.contains_pattern(TreePattern::AVERAGE);
     };
     return plan->transform_with_pruning(relevant, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
-        return node->transform_expressions_down_with_pruning(relevant, rule_id(),
-            [&](const Expression::Ptr &expression) -> std::optional<Expression::Ptr> { return rewrite(expression); });
+        // Preserve top-down rewriting, but keep a declined Window atomic.
+        // Descending into its AggregateExpression would bypass qualify(window)
+        // and could install MakeDecimal as an invalid window-function child.
+        const auto transform = [&](const auto &self, const Expression::Ptr &expression) -> Expression::Ptr {
+            if (!relevant(expression->tree_pattern_bits())) return expression;
+            auto result = CurrentOrigin::with_origin(expression->origin(), [&] { return rewrite(expression); });
+            if (result != expression) result->copy_tags_from(*expression);
+            if (CurrentAccess::get().cast<const WindowExpression>(expression)) return result;
+            return result->map_children([&](const Expression::Ptr &child) { return self(self, child); });
+        };
+        return node->map_expressions([&](const Expression::Ptr &expression) { return transform(transform, expression); });
     });
 }
 } // namespace lemo::catalyst

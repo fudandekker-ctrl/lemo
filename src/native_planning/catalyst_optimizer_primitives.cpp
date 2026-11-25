@@ -21,6 +21,9 @@
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/function/function_binder.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <core_functions/scalar/generic_functions.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 namespace lemo {
 namespace {
@@ -33,22 +36,38 @@ bool same_snapshot(const NativeExpressionSnapshot &a, const NativeExpressionSnap
         a.properties.consistent == b.properties.consistent && a.properties.volatile_expression == b.properties.volatile_expression &&
         a.properties.can_throw == b.properties.can_throw && a.properties.foldable == b.properties.foldable;
 }
+d::unique_ptr<d::Expression> bind_decimal_intrinsic(d::Connection &connection, bool finalize,
+        d::vector<d::unique_ptr<d::Expression>> inputs) {
+    auto prototype = finalize ? d::LemoDecimalSumResultFun::GetFunction() : d::LemoUnscaledValueFun::GetFunction();
+    prototype.SetName(finalize ? d::LemoDecimalSumResultFun::Name : d::LemoUnscaledValueFun::Name);
+    d::unique_ptr<d::Expression> result;
+    connection.context->RunFunctionInTransaction([&] {
+        result = d::FunctionBinder(*connection.context).BindScalarFunction(prototype, std::move(inputs));
+    });
+    return result;
+}
 d::unique_ptr<d::Expression> unscaled_template(d::Connection &connection, const c::AnnotatedType &argument) {
     const auto &type = argument.native_type;
     if (type.HasAlias() || argument.annotations || type.id() != d::LogicalTypeId::DECIMAL ||
         d::DecimalType::GetWidth(type) > 18)
         throw c::UnsupportedOptimizerPath("native UnscaledValue requires a DECIMAL with at most 18 digits");
-    int64_t multiplier = 1;
-    for (uint8_t i = 0; i < d::DecimalType::GetScale(type); ++i) multiplier *= 10;
     d::vector<d::unique_ptr<d::Expression>> inputs;
     inputs.push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
-    inputs.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(multiplier)));
-    return bind_native_cast(connection, bind_native_binary_intrinsic(connection, c::BinaryArithmeticKind::Multiply, std::move(inputs)), d::LogicalType::BIGINT);
+    return bind_decimal_intrinsic(connection, false, std::move(inputs));
 }
 d::unique_ptr<d::Expression> decimal_template(d::Connection &connection, const c::AnnotatedType &argument,
         int32_t precision, int32_t scale, bool null_on_overflow) {
-    if (argument.native_type != d::LogicalType::BIGINT || argument.annotations)
-        throw c::UnsupportedOptimizerPath("native MakeDecimal requires a BIGINT unscaled input");
+    if (argument.annotations) throw c::UnsupportedOptimizerPath("native MakeDecimal does not accept annotated numeric input");
+    if (argument.native_type == d::LogicalType::HUGEINT) {
+        if (precision != 38 || null_on_overflow)
+            throw c::UnsupportedOptimizerPath("HUGEINT MakeDecimal requires checked native SUM finalization");
+        d::vector<d::unique_ptr<d::Expression>> inputs;
+        inputs.push_back(d::make_uniq<d::BoundReferenceExpression>(argument.native_type, 0));
+        inputs.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(scale)));
+        return bind_decimal_intrinsic(connection, true, std::move(inputs));
+    }
+    if (argument.native_type != d::LogicalType::BIGINT)
+        throw c::UnsupportedOptimizerPath("native MakeDecimal requires BIGINT or qualified HUGEINT input");
     auto input = bind_native_cast(connection, d::make_uniq<d::BoundReferenceExpression>(argument.native_type, 0), d::LogicalType::DECIMAL(19, 0));
     const auto width = static_cast<uint8_t>(std::max(1, scale));
     // This is one compile-time constant, not extraction or construction of row values.
@@ -101,7 +120,9 @@ public:
             decimal_template(connection, argument(), precision(), scale(), null_on_overflow());
         if (current->PropagatesNullValues() != null_intolerant() || !same_snapshot(snapshot(), snapshot_native_expression(connection, *current)))
             throw std::invalid_argument("native decimal primitive environment changed; rebind");
-        return restore_native_expression(connection, snapshot());
+        // Metadata and bind state were just recreated and compared. Retain
+        // these intrinsic callbacks rather than a same-name catalog overload.
+        return current;
     }
 private:
     const Fields fields_;
