@@ -89,14 +89,16 @@ public:
     Scope(ReadState value,fs::path file):state(std::move(value)),path(std::move(file)) {}
     void save(ReadState next) {durable_metadata::write(path,encode(next));state=std::move(next);}
     MetadataRead acquire(const MetadataTable &table,int64_t revision,const std::string &expected_id,
-                         std::optional<MetadataIntegerEquality> equality, bool snapshot_only) override {
+                         std::optional<MetadataIntegerEquality> equality, bool snapshot_only,
+                         const CancellationContext &cancelled) override {
+        cancelled();
         std::string id,endpoint;
         {std::lock_guard<std::mutex> guard(mutex);require(state.desired==-1,"read scope already closing");
             auto next=state;id="read-"+state.id+"-"+std::to_string(next.reads.size());
             require(!expected_id.empty(),"read requires fixed table identity");
             next.reads.push_back({table,id,revision,expected_id});save(std::move(next));endpoint=state.endpoint;}
         return MetadataClient(Endpoint::parse(endpoint)).begin_read_transaction(table,id,revision,expected_id,
-                                                                                 equality,snapshot_only);
+                                                                                 equality,snapshot_only,cancelled);
     }
     void bind(const std::string &query) override {
         std::lock_guard<std::mutex> guard(mutex);require(state.query.empty() || state.query==query,"read scope rebound");

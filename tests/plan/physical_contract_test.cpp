@@ -864,6 +864,51 @@ void aggregate_retained_hash_contract() {
     p::CompleteAggregateNode hidden_groups(hidden_tuple,tuple_spec);
     check(hidden_groups.derive_output_properties({{0,tuple_input}}).at(0).partitioning.kind==p::PartitioningKind::Unknown,
         "aggregate retained a partially visible tuple");
+    auto repeated = input;
+    repeated.partitioning.keys.push_back(repeated.partitioning.keys.front());
+    repeated.partitioning.hash->key_types.push_back(fields[0].type);
+    repeated.partitioning.hash->comparisons.push_back(fields[0].comparison);
+    const auto retained = partial.derive_output_properties({{0,repeated}}).at(0);
+    check(retained.partitioning.keys.size() == 2 && retained.partitioning.hash &&
+        p::same_hash_contract(*retained.partitioning.hash,*repeated.partitioning.hash),
+        "grouping by k rewrote actual Hash(k,k) bucket routing");
+    p::DistributionRequirement clustered;
+    clustered.kind = p::DistributionKind::Clustered; clustered.partitions = 3;
+    clustered.keys = {retained.partitioning.keys.front()}; clustered.hash = retained.partitioning.hash;
+    check(!p::distribution_satisfies(retained,clustered), "exact Hash matching accepted a tuple prefix");
+    clustered.key_match = p::KeyMatch::RepeatedSingleKey;
+    check(p::distribution_satisfies(retained,clustered), "Hash(k,k) did not prove complete k groups");
+    auto incompatible = clustered; incompatible.partitions = 4;
+    check(!p::distribution_satisfies(retained,incompatible), "repeated-key proof ignored bucket count");
+    incompatible = clustered; incompatible.hash = hash;
+    check(!p::distribution_satisfies(retained,incompatible), "repeated-key proof substituted Hash(k) routing");
+    auto mixed = retained; mixed.partitioning.keys[1].value = extra.value;
+    check(!p::distribution_satisfies(mixed,clustered), "Hash(k,v) falsely proved complete k groups");
+    mixed = retained; mixed.partitioning.bucket_groups = {{0,{0,1}}};
+    check(!p::distribution_satisfies(mixed,clustered), "repeated-key proof admitted an unproved AQE bucket mapping");
+    auto state = fields[0]; state.value = p::ValueId(99); state.role = p::ValueRole::AggregateState;
+    auto final_description = description; final_description.id = p::NodeId(5);
+    final_description.inputs[0].producer = {p::NodeId(3),0};
+    final_description.inputs[0].domain = p::ConsumptionDomain::CoPartitioned;
+    final_description.inputs[0].columns.push_back(state);
+    final_description.inputs[0].bindings.push_back({1,1,state.value});
+    final_description.outputs[0].dataset = p::DatasetId(5);
+    auto final_spec = spec; final_spec.groups = clustered.keys; final_spec.hash = clustered.hash;
+    final_spec.states = {{"v2.0.0","count","native_state",{fields[0].type},{state}}};
+    p::FinalAggregateNode final(final_description,final_spec);
+    check(p::physical_input_requirements(final)[0].distribution.key_match == p::KeyMatch::RepeatedSingleKey,
+        "Final did not select repeated-key completeness proof");
+    check(final.derive_output_properties({{0,retained}}).at(0).partitioning.keys.size() == 2,
+        "Final changed actual repeated-key routing");
+    final_spec.buckets = 1; final_spec.hash.reset();
+    final_description.inputs[0].domain = p::ConsumptionDomain::Complete;
+    p::FinalAggregateNode single_final(final_description,final_spec);
+    p::OutputProperties single_input; single_input.partitioning.kind = p::PartitioningKind::Single;
+    single_input.partitioning.partitions = 1;
+    check(single_final.derive_output_properties({{0,single_input}}).at(0).partitioning.kind == p::PartitioningKind::Single,
+        "grouped Single Final demanded nonexistent Hash routing");
+    rejects([&]{(void)single_final.derive_output_properties({{0,retained}});},
+        "grouped Single Final accepted a multi-bucket input without a Hash contract");
     auto different_count=input;different_count.partitioning.partitions=4;
     check(partial.derive_output_properties({{0,different_count}}).at(0).partitioning.partitions==4,"aggregate rewrote actual bucket count");
     auto different_hash=input;different_hash.partitioning.hash->algorithm="another_hash";

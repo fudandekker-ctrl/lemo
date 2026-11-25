@@ -2,12 +2,14 @@
 #include "lemo/plan/plan.hpp"
 #include "lemo/master/execution_preparation.hpp"
 #include "lemo/master/resources.hpp"
+#include "lemo/common/cancellation.hpp"
 #include <memory>
 #include <functional>
 
 namespace lemo {
-// Synchronous planning boundary check. Resolvers must not retain it after return.
-using PlanningCheck = std::function<void()>;
+// Query-owned cancellation check and blocking-wait notification. Resolvers must
+// not retain it after return; subscriptions may only wake/cancel local waits.
+using PlanningCheck = CancellationContext;
 struct AdaptivePhysicalPlan;
 struct NativeJobCompilation;
 class NetworkCoordinator;

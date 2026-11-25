@@ -127,25 +127,32 @@ public:
         if (request.is_streaming) throw e::UnsupportedQueryExecutionPath("native read aggregation requires batch phases");
         const bool keys_only = request.aggregate_expressions.empty();
         if (keys_only) {
-            const auto key = request.grouping_expressions.size() == 1 ?
-                access.cast<const c::AttributeReference>(request.grouping_expressions[0]) : e::PlanningBorrow<const c::AttributeReference>{};
-            if (!key || request.result_expressions.size() != 1 || !request.result_expressions[0]->to_attribute()->fast_equals(*key) ||
-                !request.aggregate_attributes.empty() || key->type_annotations() || key->data_type().HasAlias() ||
-                (key->data_type() != duckdb::LogicalType::INTEGER && key->data_type() != duckdb::LogicalType::BIGINT))
-                throw e::UnsupportedQueryExecutionPath("native DISTINCT key phase requires one INTEGER/BIGINT key output");
+            if (request.grouping_expressions.empty() || request.grouping_expressions.size() > 2 ||
+                request.result_expressions.size() != request.grouping_expressions.size() || !request.aggregate_attributes.empty())
+                throw e::UnsupportedQueryExecutionPath("native DISTINCT key phase requires one or two key outputs");
+            for (size_t i = 0; i < request.grouping_expressions.size(); ++i) {
+                const auto key = access.cast<const c::AttributeReference>(request.grouping_expressions[i]);
+                if (!key || !request.result_expressions[i]->to_attribute()->fast_equals(*key) || key->type_annotations() ||
+                    key->data_type().HasAlias() || (key->data_type() != duckdb::LogicalType::INTEGER && key->data_type() != duckdb::LogicalType::BIGINT))
+                    throw e::UnsupportedQueryExecutionPath("native DISTINCT keys require unchanged INTEGER/BIGINT columns");
+            }
         }
         if (!keys_only && !request.aggregate_expressions.front())
             throw e::UnsupportedQueryExecutionPath("null native read aggregate phase");
+        const bool mixed = request.aggregate_expressions.size() == 2 && request.grouping_expressions.size() == 1 &&
+            request.aggregate_expressions[0] && request.aggregate_expressions[1] &&
+            request.aggregate_expressions[0]->mode() == c::AggregateMode::PartialMerge && !request.aggregate_expressions[0]->is_distinct() &&
+            request.aggregate_expressions[1]->mode() == c::AggregateMode::Partial && request.aggregate_expressions[1]->is_distinct();
         const auto mode = keys_only ? c::AggregateMode::Partial : request.aggregate_expressions.front()->mode();
         for (const auto &call:request.aggregate_expressions) {
             const auto function=call?access.cast<const c::NativeAggregateFunction>(call->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>();
-            if (!call || call->mode()!=mode || !function || function->order_dependent() ||
-                    (mode!=c::AggregateMode::Partial && mode!=c::AggregateMode::Final))
-                throw e::UnsupportedQueryExecutionPath("native read aggregation requires uniform order-independent Partial/Final phases");
+            if (!call || (!mixed && call->mode()!=mode) || !function || function->order_dependent() ||
+                    (mode!=c::AggregateMode::Partial && mode!=c::AggregateMode::PartialMerge && mode!=c::AggregateMode::Final))
+                throw e::UnsupportedQueryExecutionPath("native read aggregation requires certified order-independent batch phases");
         }
         for (const auto &call : request.aggregate_expressions) if (call->is_distinct()) {
             const auto args = call->aggregate_function()->children();
-            if (request.aggregate_expressions.size() != 1 || !request.grouping_expressions.empty() || call->filter() ||
+            if (request.aggregate_expressions.size() > 2 || request.grouping_expressions.size() > 1 || call->filter() ||
                 native_count_role(*call->aggregate_function()) != NativeCountRole::Arguments || args.size() != 1 ||
                 !access.cast<const c::AttributeReference>(args[0]) || args[0]->type_annotations() || args[0]->data_type().HasAlias() ||
                 (args[0]->data_type() != duckdb::LogicalType::INTEGER && args[0]->data_type() != duckdb::LogicalType::BIGINT))

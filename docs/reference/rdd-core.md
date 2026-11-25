@@ -1013,7 +1013,9 @@ DuckDB 2.0.0 的原生 `ReservoirSample` 同时拥有有界采样状态与 `GetT
 <a id="native-fixed-source-global-sort"></a>
 ### 固定单来源 Scan 的普通全局排序
 
-单个已绑定 `NativeFixedInput`/`NativeDataSourceRDD` 的确定性 P/F 可以接普通全局 Sort。[NativeQuery terminal入口](planning-kernel.md#native-pg-terminal-clauses)允许已直接投影属性及隐藏直接列的无LIMIT ORDER BY；隐藏键沿原Spark补列机制保留至Sort，末端Project恢复公开输出，不添加Limit。采用上一节同一 RangePartitioner/实际 reducer 数/Range Shuffle/DuckDB Order；sketch、偏斜重采样及主 map 均引用已缓存的真实 InputPartition 和原 PlanInput，保留文件 occurrence、URI、行组范围、parquet_read_schema 和原分片索引。不会重新解析目录、读取 latest 或重新划片；重采样 dense Task index 与原分片索引分开。普通输入要求不满足时仍由必要 EnsureRequirements 补 Range Exchange，可选优化关闭不改变此路径。
+单个已绑定 `NativeFixedInput`/`NativeDataSourceRDD` 的确定性 P/F 可以接普通全局 Sort。[NativeQuery terminal入口](planning-kernel.md#native-pg-terminal-clauses)允许已直接投影属性、隐藏直接列及限定 BIGINT 列加减整数常量的无LIMIT ORDER BY；隐藏键沿原Spark补列机制保留至Sort，末端Project恢复公开输出，不添加Limit。采用上一节同一 RangePartitioner/实际 reducer 数/Range Shuffle/DuckDB Order；sketch、偏斜重采样及主 map 均引用已缓存的真实 InputPartition 和原 PlanInput，保留文件 occurrence、URI、行组范围、parquet_read_schema 和原分片索引。不会重新解析目录、读取 latest 或重新划片；重采样 dense Task index 与原分片索引分开。普通输入要求不满足时仍由必要 EnsureRequirements 补 Range Exchange，可选优化关闭不改变此路径。
+
+限定 BIGINT 加减排序表达式在[terminal owner](planning-kernel.md#native-pg-terminal-clauses)拥有完整范围与上游依据。必要准备把已绑定表达式放入原 Filter 之后的同 Task Project，sampling/主 map 对同一固定输入分别执行该原生 Project，Range 比较使用真实键槽，末端删除内部键；TopK 同样保留键到 final slice 后投影。复用本节现有协议、读取持有、取消/失败/释放边界，算术错误沿原准备 Job/Worker 错误路径上抛；未迁移新的恢复机制。新增测试源码含 NULL、安全极值、溢出与过滤移除溢出行，未编译、未运行，不声称已完成故障恢复验收。
 
 外部来源使用独立 [format86/87、Task96/97](protocols/task.md#fixed-source-range-shuffle)，旧无源 format84/85 保持严格。原 native source pipeline 与采样键投影在同一 Task 恢复、执行，不增加来源物化；源码界面沿真实单 source port 传递既有输入。原生 Source reader/Task iterator、局部排序、采样状态、编码及 spill 保持既有所有者。多来源/Join/Aggregate/Expand/Union/Coalesce 的输入不获得这项资格。
 

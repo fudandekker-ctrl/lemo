@@ -253,7 +253,7 @@ lemo_module(lemo_transaction src/transaction/internal.cpp src/transaction/file_p
 target_link_libraries(lemo_transaction PUBLIC lemo_table)
 
 # Current cross-role convenience entry points, not role-owned services.
-lemo_module(lemo_entry src/cli/planning_request_context.cpp src/cli/native_job_compilation.cpp src/cli/native_read_planning.cpp src/cli/native_rdd_execution.cpp src/cli/native_aqe_observer.cpp src/cli/native_result_action.cpp src/cli/native_result_stage.cpp src/cli/native_materialization_failure.cpp src/cli/native_read_session.cpp src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
+lemo_module(lemo_entry src/cli/planning_request_context.cpp src/cli/native_job_compilation.cpp src/cli/native_read_planning.cpp src/cli/native_rdd_execution.cpp src/cli/native_aqe_observer.cpp src/cli/native_adaptive_spark_plan.cpp src/cli/native_result_action.cpp src/cli/native_result_stage.cpp src/cli/native_materialization_failure.cpp src/cli/native_read_session.cpp src/cli/internal_execution.cpp src/cli/sql_execution.cpp src/cli/query_planning.cpp
   src/cli/metadata_execution.cpp src/cli/metadata_read_scope.cpp src/cli/open_table_execution.cpp)
 target_link_libraries(lemo_entry PRIVATE lemo_runtime_filter ${CMAKE_DL_LIBS})
 target_compile_definitions(lemo_entry PRIVATE LEMO_HUDI_BRIDGE="${LEMO_HUDI_BRIDGE}")
@@ -812,7 +812,7 @@ if(BUILD_TESTING)
   add_test(NAME rdd_core COMMAND rdd_core_test)
   set_tests_properties(rdd_core PROPERTIES TIMEOUT 30)
   add_executable(catalyst_query_ingress_test tests/native_planning/catalyst_query_test.cpp)
-  target_link_libraries(catalyst_query_ingress_test PRIVATE lemo_catalyst_ingress lemo_test_expression_builders)
+  target_link_libraries(catalyst_query_ingress_test PRIVATE lemo_catalyst_ingress lemo_test_expression_builders lemo_spark_execution)
   add_test(NAME catalyst_query_ingress COMMAND catalyst_query_ingress_test)
   set_tests_properties(catalyst_query_ingress PROPERTIES TIMEOUT 30)
   add_executable(rdd_info_factory_test tests/rdd/info_factory_test.cpp)
@@ -2658,7 +2658,7 @@ if(BUILD_TESTING)
   add_test(NAME plan_service COMMAND plan_service_test)
   set_tests_properties(plan_service PROPERTIES TIMEOUT 30)
   add_executable(typed_execution_test tests/master/typed_execution_test.cpp)
-  target_link_libraries(typed_execution_test PRIVATE lemo_master lemo_worker)
+  target_link_libraries(typed_execution_test PRIVATE lemo_master lemo_worker lemo_entry)
   target_compile_options(typed_execution_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME typed_execution COMMAND typed_execution_test)
   # This fixture deletes a selected on-disk partition to prove recomputation.

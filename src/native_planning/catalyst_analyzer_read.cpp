@@ -499,8 +499,25 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                     ++calls; if (call->is_distinct()) ++distinct_calls;
                 }
             });
-            if (distinct_calls) require(aggregate->grouping_expressions().empty() && distinct_calls == 1 && calls == 1 &&
-                aggregate->aggregate_expressions().size() == 1, "native DISTINCT requires a single global COUNT result");
+            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && (calls == 1 || (calls == 2 && aggregate->grouping_expressions().size() == 1)) &&
+                aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + calls,
+                "native DISTINCT requires one DISTINCT COUNT and optionally one ordinary COUNT with one grouping key");
+            if (distinct_calls && calls == 2) for (const auto &result : aggregate->aggregate_expressions())
+                result->foreach([&](const Expr &value) {
+                    if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
+                        const auto function = c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(call->aggregate_function());
+                        require(function && !call->filter() && native_count_role(*function) != NativeCountRole::None,
+                            "mixed DISTINCT supports only one ordinary native COUNT without FILTER");
+                        for (const auto &arg : function->children())
+                            require(exact<c::AttributeReference>(*arg) && !arg->type_annotations() && !arg->data_type().HasAlias() &&
+                                (arg->data_type() == duckdb::LogicalType::INTEGER || arg->data_type() == duckdb::LogicalType::BIGINT),
+                                "mixed COUNT arguments require INTEGER/BIGINT columns");
+                    }
+                });
+            if (distinct_calls) for (const auto &group : aggregate->grouping_expressions())
+                require(exact<c::AttributeReference>(*group) && !group->type_annotations() && !group->data_type().HasAlias() &&
+                    (group->data_type() == duckdb::LogicalType::INTEGER || group->data_type() == duckdb::LogicalType::BIGINT),
+                    "DISTINCT grouping requires one actual INTEGER/BIGINT column");
             if (aggregate->grouping_expressions().size() > 1) {
                 auto input = aggregate->child();
                 while ((exact<c::Project>(*input) || exact<c::Filter>(*input)) && input->children().size() == 1)

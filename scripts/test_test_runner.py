@@ -366,6 +366,7 @@ class Contracts(unittest.TestCase):
                             'duckdb-test/' + core_header.removeprefix('source/'): b'fixed core declarations'})
             for name, data in {'duckdb.h': b'api', 'libduckdb': b'library',
                                'source/src/include/api.hpp': b'cpp', core_header: b'fixed core declarations',
+                               'source/extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp': b'fixed aggregate declarations',
                                'source/src/include/duckdb/third_party/yyjson.hpp': b'parser'}.items():
                 target = root / name; target.parent.mkdir(parents=True, exist_ok=True); target.write_bytes(data)
             pin = SimpleNamespace(VERSION='test', SOURCE_SHA256=environment.digest(source),
@@ -532,10 +533,12 @@ class Contracts(unittest.TestCase):
                     value.split('=', 1)[0] + ':STRING=' + value.split('=', 1)[1] for value in values))
                 return Mock(returncode=0)
             with patch.object(iceberg.subprocess, 'run', side_effect=configure):
-                iceberg.configure_metadata(build, '/compiler/clang++', 'Debug', build / 'hudi', '/bin/ccache')
+                iceberg.configure_metadata(build, '/compiler/clang++', 'Debug', build / 'hudi', '/bin/ccache', build / 'verified-deps')
             self.assertEqual(len(calls), 2)
             self.assertEqual(calls[0], calls[1])
             self.assertIn('-DCMAKE_CXX_COMPILER_LAUNCHER=/bin/ccache', calls[-1])
+            self.assertIn('-DLEMO_METADATA_PREFIX=' + str(build / 'verified-deps'), calls[-1])
+            self.assertIn('-DLEMO_HUDI_BRIDGE=' + str((build / 'hudi').resolve()), calls[-1])
             with patch.object(iceberg.subprocess, 'run', return_value=Mock(returncode=0)):
                 with self.assertRaisesRegex(RuntimeError, 'discarded'):
                     iceberg.configure_metadata(build, '/different/clang++', 'Release', None, '')

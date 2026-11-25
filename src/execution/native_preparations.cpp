@@ -43,12 +43,53 @@
 #include "lemo/execution/remove_redundant_sorts.hpp"
 #include "lemo/execution/remove_redundant_window_group_limits.hpp"
 #include "lemo/catalyst/expressions/plan_expression.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include <unordered_set>
 
 namespace lemo::execution {
 namespace {
 namespace c = catalyst;
+// Spark binds SortOrder expressions against the real input (SortExec) and
+// projects sampled/main Range keys separately (ShuffleExchangeExec). Native
+// transport uses actual slots: materialize the same checked expression in a
+// Task-local DuckDB Project, after its original child, before requirements.
+SparkPlan::Ptr materialize_sort_keys(const SparkPlan::Ptr &plan) {
+    auto access = c::CurrentAccess::get();
+    return plan->transform_up([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
+        const auto sort = access.cast<const SortExec>(node);
+        const auto topk = access.cast<const TakeOrderedAndProjectExec>(node);
+        if (!sort && !topk) return {};
+        auto order = sort ? sort->sort_order() : topk->sort_order();
+        bool needed = false;
+        for (const auto &key : order) needed |= c::is_bound_bigint_column_offset(*key->child());
+        if (!needed) return {};
+        const auto child = sort ? sort->child() : topk->child();
+        ProjectExec::NamedList projects;
+        for (const auto &attribute : child->output()) projects.push_back(attribute);
+        for (auto &key : order) {
+            if (!c::is_bound_bigint_column_offset(*key->child())) continue;
+            if (!key->same_order_expressions().empty())
+                throw UnsupportedNativePreparation("native arithmetic sort keys require ordinary ordering");
+            auto slot = c::NodeFactory<c::Alias>::make(access, key->child(), "__native_sort_key");
+            projects.push_back(slot);
+            key = c::NodeFactory<c::SortOrder>::make(access, slot->to_attribute(), key->direction(), key->null_ordering());
+        }
+        auto input = c::NodeFactory<ProjectExec>::make(access, projects, child);
+        if (const auto logical = child->logical_link())
+            input->set_logical_link(c::NodeFactory<c::Project>::make(access, projects, logical));
+        if (topk) return topk->with_sort_order_and_child(std::move(order), input);
+        auto sorted = c::NodeFactory<SortExec>::make(access, order, sort->global(), input, sort->test_spill_frequency());
+        if (const auto logical = input->logical_link())
+            sorted->set_logical_link(c::NodeFactory<c::Sort>::make(access, order, sort->global(), logical));
+        ProjectExec::NamedList output;
+        for (const auto &attribute : sort->output()) output.push_back(attribute);
+        auto result = c::NodeFactory<ProjectExec>::make(access, std::move(output), sorted);
+        result->copy_tags_from(*sort);
+        return result;
+    });
+}
 void validate_options(const NativeBatchPreparationOptions &options) {
     if (options.adaptive_execution)
         throw UnsupportedNativePreparation("AdaptiveSparkPlan execution is not installed");
@@ -181,7 +222,7 @@ NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPre
 SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     const NativeBatchPreparationOptions &options, catalyst::PlanChangeLogSettings logging) {
     validate_native_batch_preparation_input(plan, options);
-    auto result = QueryExecution::prepare_for_execution(build_native_batch_preparations(options), plan,
+    auto result = QueryExecution::prepare_for_execution(build_native_batch_preparations(options), materialize_sort_keys(plan),
         std::move(logging));
     validate_native_batch_preparation_output(result, options);
     return result;

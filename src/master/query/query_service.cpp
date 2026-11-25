@@ -157,6 +157,9 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         bool cursor_close_reported=false, cursor_closing=false;
         // Accepted execution cancellation and consumer expiry are independent.
         bool cancel_accepted=false, expired=false;
+        // Notification follows the accepted decision above; it never decides
+        // whether cancellation may cross the publication boundary.
+        CancellationSource planning_cancel;
         bool release_requested=false, releasing=false;
         bool cleanup_pending=false, cleanup_reported=false;
         unsigned cancellation_checks=0;
@@ -333,6 +336,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
         if(!q.cancel_accepted)query_event(q,"query_cancel_requested");
         q.cancel_accepted=true;
+        q.planning_cancel.cancel();
         scheduling_queue.close(q.ticket);
         if (q.state=="queued") {
             queue.erase(std::remove(queue.begin(),queue.end(),queries.at(q.id)),queue.end());
@@ -1467,10 +1471,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         std::shared_ptr<NetworkCoordinator> execution;
         bool write_prepared = false, table_execution_started = false, publication_started = false;
         try {
-            const PlanningCheck check_cancelled = [this,q] {
+            const PlanningCheck check_cancelled = CancellationContext([this,q] {
                 std::lock_guard<std::mutex> guard(mutex);
                 if (q->cancel_accepted || stopping) throw Cancelled();
-            };
+            }).with(q->planning_cancel.token());
             check_cancelled();
             struct PreparationJobs final : PlanningJobExecutor {
                 Impl &service;
