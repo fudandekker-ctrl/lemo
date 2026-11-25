@@ -52,11 +52,18 @@ duckdb::Value narrow_literal(int64_t value, int width) {
     default: throw std::logic_error("invalid signed widening literal width");
     }
 }
+Expr null_preserving(const Expr &source, bool truth) {
+    auto access = CurrentAccess::get();
+    const auto missing = NodeFactory<Literal>::make(access, duckdb::Value(duckdb::LogicalType::BOOLEAN));
+    if (truth) return NodeFactory<Or>::make(access, NodeFactory<IsNotNull>::make(access, source), missing);
+    return NodeFactory<And>::make(access, NodeFactory<IsNull>::make(access, source), missing);
+}
 }
 Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) const {
     auto access = CurrentAccess::get();
     const auto comparison = access.cast<const BinaryComparison>(expression);
-    if (!comparison || !comparison->binding_matches_input() ||
+    if (!comparison) return unwrap_membership(expression);
+    if (!comparison->binding_matches_input() ||
             !comparison->deterministic() || comparison->throwable()) return expression;
     const bool reversed = bool(access.cast<const Literal>(comparison->left()));
     const auto conversion = access.cast<const Cast>(reversed ? comparison->right() : comparison->left());
@@ -82,26 +89,94 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
         const bool source_greater = reversed ? (lt || le) : (gt || ge);
         const bool source_less = reversed ? (gt || ge) : (lt || le);
         const bool truth = (source_greater && value < bounds.first) || (source_less && value > bounds.second);
-        const auto missing = NodeFactory<Literal>::make(access, duckdb::Value(duckdb::LogicalType::BOOLEAN));
-        // Spark's trueIfNotNull/falseIfNotNull, preserving one source use.
-        if (truth) return NodeFactory<Or>::make(access, NodeFactory<IsNotNull>::make(access, source), missing);
-        return NodeFactory<And>::make(access, NodeFactory<IsNull>::make(access, source), missing);
+        return null_preserving(source, truth);
     }
     const auto narrowed = NodeFactory<Literal>::make(access, narrow_literal(value, width));
-    const auto request = access.cast<const BinaryComparison>(comparison->with_new_children(
-        reversed ? Expression::Children{narrowed, source} : Expression::Children{source, narrowed}));
+    const bool source_greater = reversed ? (lt || le) : (gt || ge);
+    const bool source_less = reversed ? (gt || ge) : (lt || le);
+    const bool strict_greater = reversed ? lt : gt;
+    const bool strict_less = reversed ? gt : lt;
+    const bool maximum = value == bounds.second;
+    const bool minimum = value == bounds.first;
+    if ((maximum && strict_greater) || (minimum && strict_less)) return null_preserving(source, false);
+    if ((maximum && source_less && !strict_less) || (minimum && source_greater && !strict_greater))
+        return null_preserving(source, true);
+    const bool endpoint_ordering = (minimum || maximum) && (source_greater || source_less);
+    const bool negate = (maximum && strict_less) || (minimum && strict_greater);
+    const Expr left = reversed ? Expr(narrowed) : source;
+    const Expr right = reversed ? source : Expr(narrowed);
+    const auto request = endpoint_ordering ? PlanningBorrow<const BinaryComparison>(NodeFactory<EqualTo>::make(access, left, right)) :
+        access.cast<const BinaryComparison>(comparison->with_new_children({left, right}));
     const auto bind = binder();
     if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native comparison binding");
     const auto result = bind(request);
-    if (!result || typeid(*result) != typeid(*comparison) || !result->binding_matches_input() ||
+    if (!result || typeid(*result) != typeid(*request) || !result->binding_matches_input() ||
             result->left() != request->left() || result->right() != request->right() ||
             !result->resolved() || !result->deterministic() || result->throwable())
         throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native binding");
+    return negate ? Expr(NodeFactory<Not>::make(access, result)) : Expr(result);
+}
+Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expression) const {
+    auto access = CurrentAccess::get();
+    const auto in = access.cast<const In>(expression);
+    const auto set = access.cast<const InSet>(expression);
+    if ((!in && !set) || !expression->deterministic() || expression->throwable()) return expression;
+    if (in && (!in->binding_matches_input() || in->list().empty())) return expression;
+    if (set && (!set->binding_matches_input() || set->hset().empty())) return expression;
+    const auto conversion = access.cast<const Cast>(in ? in->value() : set->child());
+    if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
+            conversion->child()->foldable()) return expression;
+    const auto source = conversion->child();
+    const int width = signed_width(source->data_type());
+    if (!width || signed_width(conversion->data_type()) <= width ||
+            !conversion->native_binding()->safe_numeric_widening) return expression;
+    std::vector<duckdb::Value> values;
+    if (in) {
+        for (const auto &item : in->list()) {
+            const auto literal = access.cast<const Literal>(item);
+            if (!literal) return expression;
+            values.push_back(literal->value());
+        }
+    } else for (const auto &item : set->hset()) values.push_back(item);
+    const auto bounds = range(width);
+    std::vector<duckdb::Value> nulls, narrowed;
+    for (const auto &value : values) {
+        if (!value.type().EqualsIncludingCollation(conversion->data_type())) return expression;
+        if (value.IsNull()) nulls.emplace_back(source->data_type());
+        else {
+            const int64_t integer = value.GetValue<int64_t>();
+            if (integer >= bounds.first && integer <= bounds.second) narrowed.push_back(narrow_literal(integer, width));
+        }
+    }
+    nulls.insert(nulls.end(), narrowed.begin(), narrowed.end());
+    if (nulls.empty()) return null_preserving(source, false);
+    if (in) {
+        Expression::Children list;
+        for (const auto &value : nulls) list.push_back(NodeFactory<Literal>::make(access, value));
+        const auto request = NodeFactory<In>::make(access, source, list, in->legacy_null_in_empty_behavior());
+        const auto bind = FieldRead<InStored>::read(access, fields_.get<1>());
+        if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native In binding");
+        const auto result = bind(request);
+        if (!result || result->value() != source || !result->binding_matches_input() ||
+                result->legacy_null_in_empty_behavior() != request->legacy_null_in_empty_behavior() ||
+                result->list().to_vector() != list || !result->resolved() || !result->deterministic() || result->throwable())
+            throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native In binding");
+        return result;
+    }
+    const auto request = NodeFactory<InSet>::make(access, source, LiteralValueSet(std::move(nulls)), set->legacy_null_in_empty_behavior());
+    const auto bind = FieldRead<InSetStored>::read(access, fields_.get<2>());
+    if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native InSet binding");
+    const auto result = bind(request);
+    if (!result || result->child() != source || !result->binding_matches_input() ||
+            result->legacy_null_in_empty_behavior() != request->legacy_null_in_empty_behavior() ||
+            !(result->hset() == request->hset()) || !result->resolved() || !result->deterministic() || result->throwable())
+        throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native InSet binding");
     return result;
 }
 LogicalPlan::Ptr UnwrapCastInBinaryComparison::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null UnwrapCastInBinaryComparison plan");
-    const auto relevant = [](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::BINARY_COMPARISON); };
+    const auto relevant = [](const TreePatternBits &bits) { return bits.contains_pattern(TreePattern::BINARY_COMPARISON) ||
+        bits.contains_pattern(TreePattern::IN) || bits.contains_pattern(TreePattern::INSET); };
     return plan->transform_with_pruning(relevant, rule_id(), [&](const Ptr &node) -> std::optional<Ptr> {
         return node->transform_expressions_up_with_pruning(relevant, rule_id(),
             [&](const Expr &expression) -> std::optional<Expr> { return unwrap(expression); });

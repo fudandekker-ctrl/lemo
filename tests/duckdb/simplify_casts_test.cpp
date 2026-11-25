@@ -268,7 +268,13 @@ void unwrap_integral_comparisons(Fixture &f) {
     auto binder = Rule::ComparisonBinder::make(access, c::qualify_native(f.owner),
         [](e::PlanningOwnerAccess &, const NativeCapture &capture, e::PlanningBorrow<const c::BinaryComparison> request)
                 -> e::PlanningBorrow<const c::BinaryComparison> { return compiler_for(capture).bind_comparison(request); });
-    auto unwrap = planning_node<Rule>(binder);
+    auto in_binder = Rule::InBinder::make(access, c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::In> request)
+                -> e::PlanningBorrow<const c::In> { return compiler_for(capture).bind_in(request); });
+    auto set_binder = Rule::InSetBinder::make(access, c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::InSet> request)
+                -> e::PlanningBorrow<const c::InSet> { return compiler_for(capture).bind_in_set(request); });
+    auto unwrap = planning_node<Rule>(binder,in_binder,set_binder);
     const std::vector<d::LogicalType> types{d::LogicalType::TINYINT,d::LogicalType::SMALLINT,d::LogicalType::INTEGER,d::LogicalType::BIGINT};
     const std::vector<int64_t> minima{-128,-32768,std::numeric_limits<int32_t>::min()};
     const std::vector<int64_t> maxima{127,32767,std::numeric_limits<int32_t>::max()};
@@ -309,11 +315,53 @@ void unwrap_integral_comparisons(Fixture &f) {
                 const auto original=project(before,leaf);const auto rewritten=unwrap->apply(original);const auto after=value(rewritten);
                 check(original->same_output(*rewritten) && after->resolved() && !after->fast_equals(*before), "signed widening actually unwraps with stable output and binding");
                 check(unwrap->apply(rewritten)->fast_equals(*rewritten),"unwrapped result is stable");
+                if(threshold==minima[source_index] || threshold==maxima[source_index]) {
+                    const std::vector<std::string> min_shapes{"EqualTo","EqualNullSafe","And","EqualTo","Not","Or"};
+                    const std::vector<std::string> max_shapes{"EqualTo","EqualNullSafe","Not","Or","And","EqualTo"};
+                    const std::vector<int> swap{0,1,4,5,2,3};const int normalized=reversed?swap[op]:op;
+                    check(after->node_name()==(threshold==minima[source_index]?min_shapes[normalized]:max_shapes[normalized]),
+                        "integer endpoint uses fixed Spark equality/NOT/NULL-preserving shape in either direction");
+                }
+                size_t uses=0;after->foreach([&](const Expr &item){if(item->fast_equals(*source))++uses;});
+                check(uses==size_t(op==1 && (threshold<minima[source_index] || threshold>maxima[source_index])?0:1),
+                    "comparison does not duplicate source evaluation; only safe out-of-range NULL-safe equality discards it");
                 const auto expected=execute(before),actual=execute(after);
                 check(expected->size()==actual->size(),"unwrapping retains native batch cardinality");
                 for(size_t row=0;row<inputs.size();++row)
                     check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),"both comparison directions retain native values and NULL at signed bounds");
             }
+        // Reuse the same native vector oracle for IN and INSET, including NOT.
+        const auto target_value = [&](int64_t v) { return d::Value::BIGINT(v).DefaultCastAs(types[target_index]); };
+        const d::Value missing(types[target_index]);
+        const std::vector<std::vector<d::Value>> lists{{}, {missing}, {missing,missing},
+            {target_value(1),target_value(1),target_value(maxima[source_index])},
+            {target_value(minima[source_index]-1),target_value(maxima[source_index]+1)},
+            {missing,target_value(maxima[source_index]+1)},
+            {missing,target_value(1),target_value(maxima[source_index]+1)},
+            {target_value(minima[source_index]),target_value(maxima[source_index])}};
+        for(bool legacy:{false,true}) for(bool hashed:{false,true}) for(const auto &list:lists) {
+            Expr membership;
+            if(hashed) membership=f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(list),legacy));
+            else {
+                c::Expression::Children items;for(const auto &item:list)items.push_back(literal(item));
+                membership=f.compiler.bind_in(planning_node<c::In>(conversion,items,legacy));
+            }
+            for(bool negate:{false,true}) {
+                const Expr before=negate?Expr(planning_node<c::Not>(membership)):membership;
+                auto original=project(before,leaf);auto rewritten=unwrap->apply(original);auto after=value(rewritten);
+                check(original->same_output(*rewritten) && after->resolved(),"membership rewrite preserves output and valid native bindings");
+                size_t uses=0;after->foreach([&](const Expr &item){if(item->fast_equals(*source))++uses;});
+                check(uses==1,"membership and NOT retain exactly one static source evaluation site");
+                if(list.empty())check(after==before,"empty IN/INSET retains original legacy evaluation behavior");
+                else check(!after->fast_equals(*before),"nonempty signed membership actually removes widening Cast");
+                const auto expected=execute(before),actual=execute(after);
+                check(expected->size()==actual->size(),"membership retains native cardinality");
+                for(size_t row=0;row<inputs.size();++row)
+                    check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
+                        "IN/INSET and NOT preserve native NULL, duplicate, endpoint and out-of-range results");
+                check(unwrap->apply(rewritten)->fast_equals(*rewritten),"membership rewrite converges without reusing wide binding");
+            }
+        }
         for(const Expr &other:{literal(d::Value(types[target_index]))}) {
             const auto original=project(comparison(0,conversion,other),leaf);
             check(unwrap->apply(original)==original,"NULL literal comparison stays unchanged");
@@ -329,8 +377,40 @@ void unwrap_integral_comparisons(Fixture &f) {
     auto protected_error=project(comparison(1,fallible,literal(d::Value::BIGINT(100000))),planning_node<c::LocalRelation>(Attrs{text}));
     check(fallible->throwable() && unwrap->apply(protected_error)==protected_error,
         "out-of-range NULL-safe equality cannot erase a throwing source conversion");
+    const auto error_leaf=planning_node<c::LocalRelation>(Attrs{text});
+    for(bool hashed:{false,true}) {
+        const Expr membership=hashed?Expr(f.compiler.bind_in_set(planning_node<c::InSet>(fallible,
+            c::LiteralValueSet({d::Value::BIGINT(100000)})))):Expr(f.compiler.bind_in(planning_node<c::In>(fallible,
+            c::Expression::Children{literal(d::Value::BIGINT(100000))})));
+        const auto input=project(planning_node<c::Not>(membership),error_leaf);
+        check(unwrap->apply(input)==input,"discarding all out-of-range membership literals cannot erase a source conversion error");
+    }
     auto constant=project(comparison(0,cast(f,literal(d::Value::SMALLINT(7)),d::LogicalType::BIGINT),literal(d::Value::BIGINT(7))),leaf);
     check(unwrap->apply(constant)==constant,"foldable source is left to constant folding");
+    const auto widened=cast(f,source,d::LogicalType::BIGINT);
+    const auto make_in = [&] { return project(f.compiler.bind_in(planning_node<c::In>(widened,
+        c::Expression::Children{literal(d::Value::BIGINT(7))},true)),leaf); };
+    const auto make_set = [&] { return project(f.compiler.bind_in_set(planning_node<c::InSet>(widened,
+        c::LiteralValueSet({d::Value::BIGINT(7)}),true)),leaf); };
+    rejects([&]{planning_node<Rule>(binder)->apply(make_in());},"requires native In binding");
+    rejects([&]{planning_node<Rule>(binder)->apply(make_set());},"requires native InSet binding");
+    auto wrong_in=Rule::InBinder::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::In> request)
+                -> e::PlanningBorrow<const c::In> {
+            return compiler_for(capture).bind_in(planning_node<c::In>(request->value(),request->list().to_vector(),false));
+        });
+    auto wrong_set=Rule::InSetBinder::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::InSet> request)
+                -> e::PlanningBorrow<const c::InSet> {
+            return compiler_for(capture).bind_in_set(planning_node<c::InSet>(request->child(),
+                c::LiteralValueSet({d::Value::SMALLINT(8)}),request->legacy_null_in_empty_behavior()));
+        });
+    rejects([&]{planning_node<Rule>(binder,wrong_in,set_binder)->apply(make_in());},"incompatible native In binding");
+    rejects([&]{planning_node<Rule>(binder,in_binder,wrong_set)->apply(make_set());},"incompatible native InSet binding");
+    const auto nonliteral=f.compiler.bind_in(planning_node<c::In>(widened,c::Expression::Children{
+        cast(f,literal(d::Value::SMALLINT(7)),d::LogicalType::BIGINT)}));
+    const auto nonliteral_plan=project(nonliteral,leaf);
+    check(unwrap->apply(nonliteral_plan)==nonliteral_plan,"foldable nonliteral IN item stays outside source literal-only rewrite");
     auto eligible=project(comparison(0,cast(f,source,d::LogicalType::BIGINT),literal(d::Value::BIGINT(7))),leaf);
     rejects([&]{planning_node<Rule>()->apply(eligible);},"requires native comparison binding");
     auto invalid=Rule::ComparisonBinder::make(access,std::tuple<>{},

@@ -18,6 +18,7 @@
 #pragma once
 #include "lemo/catalyst/trees/planning_callable.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
+#include "lemo/catalyst/expressions/in_set.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include "lemo/catalyst/rules/rule.hpp"
 namespace lemo::catalyst {
@@ -26,13 +27,18 @@ class UnwrapCastInBinaryComparison final : public Rule<LogicalPlan> {
 public:
     using ComparisonBinder = PlanningClosure<PlanningBorrow<const BinaryComparison>(
         PlanningBorrow<const BinaryComparison>)>;
+    using InBinder = PlanningClosure<PlanningBorrow<const In>(PlanningBorrow<const In>)>;
+    using InSetBinder = PlanningClosure<PlanningBorrow<const InSet>(PlanningBorrow<const InSet>)>;
 private:
     using Stored = typename FieldCodec<ComparisonBinder>::Stored;
-    struct GCArgs { std::string name; std::tuple<Stored> fields; };
+    using InStored = typename FieldCodec<InBinder>::Stored;
+    using InSetStored = typename FieldCodec<InSetBinder>::Stored;
+    struct GCArgs { std::string name; std::tuple<Stored, InStored, InSetStored> fields; };
     friend struct NodeFactory<UnwrapCastInBinaryComparison>;
-    static GCArgs prepare(PlanningOwnerAccess &access, ComparisonBinder binder = {}) {
+    static GCArgs prepare(PlanningOwnerAccess &access, ComparisonBinder binder = {}, InBinder in = {}, InSetBinder in_set = {}) {
         return {"org.apache.spark.sql.catalyst.optimizer.UnwrapCastInBinaryComparison",
-            {FieldCodec<ComparisonBinder>::store(access, std::move(binder))}};
+            {FieldCodec<ComparisonBinder>::store(access, std::move(binder)),
+                FieldCodec<InBinder>::store(access, std::move(in)), FieldCodec<InSetBinder>::store(access, std::move(in_set))}};
     }
 public:
     UnwrapCastInBinaryComparison(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -41,9 +47,10 @@ public:
     Ptr apply(const Ptr &) const override;
 private:
     Expression::Ptr unwrap(const Expression::Ptr &) const;
+    Expression::Ptr unwrap_membership(const Expression::Ptr &) const;
     ComparisonBinder binder() const {
         auto access = CurrentAccess::get(); return FieldRead<Stored>::read(access, fields_.get<0>());
     }
-    PlanningFields<Stored> fields_;
+    PlanningFields<Stored, InStored, InSetStored> fields_;
 };
 } // namespace lemo::catalyst
