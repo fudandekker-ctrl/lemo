@@ -12,6 +12,7 @@
 #include "lemo/execution/sort_exec.hpp"
 #include <iostream>
 #include "managed_physical_fixture.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
 #include <limits>
 
 // Fixed Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
@@ -284,6 +285,6 @@ void recursive_planning() {
 }
 } // namespace
 int main() {
-    try { lemo::test::physical::owner_run([] { strategy_shapes(); node_contracts(); recursive_planning(); }); std::cout << "Special Limit planning/rejection contracts passed\n"; return 0; }
+    try { lemo::test::initialize_planner_conf(); lemo::test::physical::owner_run([] { strategy_shapes(); node_contracts(); recursive_planning(); }); std::cout << "Special Limit planning/rejection contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

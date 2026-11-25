@@ -272,7 +272,7 @@ std::unique_ptr<e::QueryExecutionSession::ActiveScope> NativeReadSession::activa
 e::QueryExecution::Ptr NativeReadSession::execute_plan(LogicalPtr logical, c::QueryPlanningTracker::Ptr tracker) const {
     auto access = e::CurrentAccess::get();
     return c::NodeFactory<e::QueryExecution>::make(access, access.cast<const e::QueryExecutionSession>(local_self<NativeReadSession>()),
-        logical, tracker);
+        lower_native_count_grouping_sets(logical), tracker);
 }
 e::PlanningBorrow<const c::Analyzer> NativeReadSession::analyzer() const {
     auto access = e::CurrentAccess::get(); return access.local(fields_.get<8>());

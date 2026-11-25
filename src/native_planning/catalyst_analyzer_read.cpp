@@ -55,8 +55,28 @@ void check_union(const c::Union &node) {
             require(leaf->children().size()==1,"native read Union branch has invalid unary arity");
             leaf=leaf->children()[0];
         }
+        if (const auto aggregate = c::CurrentAccess::get().cast<const c::Aggregate>(leaf)) {
+            require(aggregate->grouping_expressions().size() <= 1, "native Union COUNT supports global or single-key groups");
+            size_t counts = 0;
+            for (const auto &expression : aggregate->aggregate_expressions()) expression->foreach([&](const Expr &value) {
+                if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
+                    require(!call->is_distinct() && !call->filter() &&
+                        native_count_role(*call->aggregate_function()) != NativeCountRole::None,
+                        "native Union aggregate branches require ordinary COUNT");
+                    ++counts;
+                }
+            });
+            require(counts > 0, "native Union aggregate branches require COUNT results");
+            leaf = aggregate->child();
+            while (exact<c::Project>(*leaf) || exact<c::Filter>(*leaf) || exact<c::SubqueryAlias>(*leaf)) {
+                for (const auto &expression : leaf->expressions())
+                    require(expression && expression->deterministic(), "native Union COUNT requires deterministic input");
+                require(leaf->children().size() == 1, "native Union COUNT input arity");
+                leaf = leaf->children()[0];
+            }
+        }
         if (!(exact<c::DataSourceV2Relation>(*leaf) || exact<c::DataSourceV2ScanRelation>(*leaf)))
-            unsupported("native read Union requires actual fixed-source Project/Filter branches");
+            unsupported("native read Union requires fixed-source P/F or ordinary COUNT branches");
         const auto fields=child->output();
         require(fields.size()==first.size(),"native read Union branch output widths differ");
         for(size_t i=0;i<fields.size();++i) {
@@ -142,6 +162,15 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else if (exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
         exact<c::Or>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // These are the real permanent classes emitted by the PG/native adapter.
+    } else if (exact<c::Cast>(*expression)) {
+        const auto cast = c::CurrentAccess::get().cast<const c::Cast>(expression);
+        require(cast->binding_matches_input() && !cast->is_try_cast() &&
+            cast->child()->data_type() == duckdb::LogicalType::BIGINT && cast->data_type() == duckdb::LogicalType::INTEGER &&
+            !cast->child()->type_annotations() && !cast->type_annotations(),
+            "native read output conversion requires bound BIGINT to INTEGER");
+        const auto rebound = compiler.bind_cast(cast);
+        require(rebound->native_binding() && cast->native_binding() &&
+            *rebound->native_binding() == *cast->native_binding(), "native read output conversion binding changed");
     } else if (limit_bound_scope && exact<c::Add>(*expression)) {
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,

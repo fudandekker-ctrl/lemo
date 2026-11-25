@@ -18,6 +18,8 @@ class LocalTableScanExec;
 class EmptyRelationExec;
 class RDDScanExec;
 class RangeExec;
+class FileSourceScanExec;
+class DeserializeToObjectExec;
 class FilterExec;
 class SortExec;
 class BaseLimitExec;
@@ -47,6 +49,12 @@ public:
         throw std::logic_error("Range requires the actual native single-slice RDD backend");
     }
     virtual BatchRDDPtr data_source(PlanningBorrow<const datasources::v2::BatchScanExec>) const = 0;
+    virtual BatchRDDPtr file_source_scan(PlanningBorrow<const FileSourceScanExec>, bool) const {
+        throw std::logic_error("FileSourceScan requires its authenticated native file-layout backend");
+    }
+    virtual BatchRDDPtr deserialize_to_object(PlanningBorrow<const DeserializeToObjectExec>, BatchRDDPtr) const {
+        throw std::logic_error("DeserializeToObject requires its native expression/RDD backend");
+    }
     virtual BatchRDDPtr union_all(PlanningBorrow<const UnionExec>, std::vector<BatchRDDPtr>) const {
         throw std::logic_error("Union requires its actual native partition-union backend");
     }

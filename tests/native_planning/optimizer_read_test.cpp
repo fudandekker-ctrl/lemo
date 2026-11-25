@@ -24,6 +24,7 @@
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
@@ -545,6 +546,39 @@ void union_profile(Fixture &f) {
     rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,
         node<c::Union>(c::LogicalPlan::Children{first,narrow}),c::OptimizerReadPhase::Before);});
 }
+void json_pruning_profile(Fixture &f) {
+    const auto input = f.scan({TypeKind::Varchar});
+    const auto schema = d::LogicalType::STRUCT({{"a", d::LogicalType::INTEGER}, {"b", d::LogicalType::VARCHAR}});
+    const auto parser = cast_node<const c::JsonToStructs>(bind_native_format_expression(*f.connection,
+        node<c::JsonToStructs>(c::AnnotatedType(schema), c::FormatOptions{}, input->output()[0])));
+    const auto plan = project(node<c::GetStructField>(parser, 0, "a"), input);
+    validate_native_optimizer_read_plan(*f.connection, plan, c::OptimizerReadPhase::Before);
+    const auto disabled = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings())->execute(plan);
+    const auto parser_width = [&](const LP &candidate) {
+        const auto projection = cast_node<const c::Project>(candidate);
+        check(bool(projection), "JSON default optimizer must retain its actual projection");
+        const auto alias = cast_node<const c::Alias>(projection->project_list()[0]);
+        const auto field = alias ? cast_node<const c::GetStructField>(alias->child()) : PlanningBorrow<const c::GetStructField>{};
+        const auto parsed = field ? cast_node<const c::JsonToStructs>(field->child()) : PlanningBorrow<const c::JsonToStructs>{};
+        check(bool(parsed), "JSON default optimizer lost the bound parser/extractor");
+        return d::StructType::GetChildCount(parsed->schema().native_type);
+    };
+    check(parser_width(disabled) == 2 && same_output(plan, disabled), "excluded JSON rule must retain its complete parser schema");
+    const auto prior = f.conf->get_conf_string("spark.sql.optimizer.excludedRules");
+    auto enabled = *prior;
+    const std::string token = "org.apache.spark.sql.catalyst.optimizer.OptimizeCsvJsonExprs,";
+    const auto position = enabled.find(token);
+    check(position != std::string::npos, "fixture must explicitly remove only its JSON exclusion");
+    enabled.erase(position, token.size());
+    f.conf->set_conf_string("spark.sql.optimizer.excludedRules", enabled);
+    const auto optimized = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings())->execute(plan);
+    f.conf->set_conf_string("spark.sql.optimizer.excludedRules", *prior);
+    validate_native_optimizer_read_plan(*f.connection, optimized, c::OptimizerReadPhase::After);
+    check(parser_width(optimized) == 1 && same_output(plan, optimized), "default native optimizer must accept its pruned JSON output");
+    const auto forged = project(node<c::GetStructField>(node<c::JsonToStructs>(c::AnnotatedType(schema),
+        c::FormatOptions{}, input->output()[0]), 0, "a"), input);
+    rejects<std::invalid_argument>([&] { validate_native_optimizer_read_plan(*f.connection, forged, c::OptimizerReadPhase::Before); });
+}
 void decimal_sum_profile(Fixture &f) {
     const auto input = f.scan({TypeKind::Decimal, 8, 2});
     const auto sum = bind_native_sum(*f.connection, input->output()[0])->to_aggregate_expression();
@@ -868,6 +902,42 @@ PlanningBorrow<const c::LocalRelationData> native_data(NativePlanningConnection 
     for (auto &chunk : chunks) refs.push_back(*chunk);
     return catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(lease, types, refs));
 }
+void json_round_trip_profile(Fixture &f) {
+    const auto type = d::LogicalType::STRUCT({{"n", d::LogicalType::INTEGER}, {"s", d::LogicalType::VARCHAR}});
+    const auto value = node<c::AttributeReference>("v", type, true);
+    const auto input = node<c::LocalRelation>(c::LogicalPlan::Attributes{value}, native_data(f.lease,
+        "SELECT v FROM (VALUES (NULL::STRUCT(n INTEGER, s VARCHAR)), (struct_pack(n := 7, s := '雪'))) t(v)"));
+    const auto writer = bind_native_format_expression(*f.connection, node<c::StructsToJson>(c::FormatOptions{}, value));
+    const auto parser = bind_native_format_expression(*f.connection,
+        node<c::JsonToStructs>(c::AnnotatedType(type), c::FormatOptions{}, writer));
+    const auto plan = project(parser, input);
+    validate_native_optimizer_read_plan(*f.connection, plan, c::OptimizerReadPhase::Before);
+    const auto prior = f.conf->get_conf_string("spark.sql.optimizer.excludedRules");
+    // Preserve the permanent LP to exercise the real default optimizer/read
+    // consumer instead of allowing the independent local evaluator to fold it.
+    const auto excluded_local = *prior + ",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation";
+    f.conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded_local);
+    const auto disabled = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings())->execute(plan);
+    const auto expression = [&](const LP &candidate) {
+        const auto projection = cast_node<const c::Project>(candidate);
+        check(bool(projection), "JSON round trip must retain its result projection");
+        return cast_node<const c::Alias>(projection->project_list()[0])->child();
+    };
+    check(bool(cast_node<const c::JsonToStructs>(expression(disabled))) && same_output(plan, disabled),
+        "excluding JSON optimization must retain the native reader/writer pair");
+    auto enabled = excluded_local;
+    const std::string token = "org.apache.spark.sql.catalyst.optimizer.OptimizeCsvJsonExprs,";
+    const auto position = enabled.find(token);
+    check(position != std::string::npos, "fixture must remove only its JSON exclusion");
+    enabled.erase(position, token.size());
+    f.conf->set_conf_string("spark.sql.optimizer.excludedRules", enabled);
+    const auto optimized = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings())->execute(plan);
+    f.conf->set_conf_string("spark.sql.optimizer.excludedRules", *prior);
+    validate_native_optimizer_read_plan(*f.connection, optimized, c::OptimizerReadPhase::After);
+    const auto attribute = cast_node<const c::AttributeReference>(expression(optimized));
+    check(attribute && attribute->expr_id() == value->expr_id() && same_output(plan, optimized),
+        "default JSON round-trip elimination must retain native input and declared output identity");
+}
 void real_local_relation(Fixture &f) {
     auto attribute = node<c::AttributeReference>("k", d::LogicalType::BIGINT, false);
     auto input = node<c::LocalRelation>(c::LogicalPlan::Attributes{attribute},
@@ -1044,8 +1114,8 @@ int main() {
             heap.invoke([&](PlanningOwnerAccess &){
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); decimal_sum_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
-            real_local_relation(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
+            original_default_chain(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            real_local_relation(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
             });
             factory_lifetime_contract(heap,ansi);
         }

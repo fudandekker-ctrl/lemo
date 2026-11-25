@@ -25,6 +25,17 @@
 #include "lemo/spark_task/aggregate.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/execution/file_source_scan_exec.hpp"
+#include "lemo/execution/objects.hpp"
+#include "lemo/execution/bucketing/coalesce_buckets_in_join.hpp"
+#include "lemo/execution/bucketing/disable_unnecessary_bucketed_scan.hpp"
+#include "lemo/execution/adaptive/adjust_shuffle_exchange_position.hpp"
+#include "lemo/execution/adaptive/aqe_utils.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
+#include "lemo/catalyst/planning_sql_conf.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
 #include <iostream>
 #include "managed_physical_fixture.hpp"
 namespace {
@@ -221,5 +232,83 @@ void aggregates() {
             "both BaseAggregateExec template families preserve mode-specific column order");
     }
 }
+// Planning-only relation facts: no files or native reader are simulated.
+class BucketRelation final : public e::FileSourceScanRelation {
+    struct GCArgs { c::QualifiedNative<c::NativeSQLConfLease> conf; int32_t buckets; bool single; };
+    friend struct c::NodeFactory<BucketRelation>;
+    static GCArgs prepare(e::PlanningOwnerAccess &, c::NativeSQLConfLease conf, int32_t buckets, bool single = true) {
+        return {c::qualify_native(std::move(conf)), buckets, single};
+    }
+public:
+    BucketRelation(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : FileSourceScanRelation(access), conf_(std::move(args.conf)), buckets_(args.buckets), single_(args.single) {}
+    std::optional<c::BucketSpec> bucket_spec() const override { return c::BucketSpec(buckets_, {"k"}, {"k", "absent"}, 100000); }
+    lemo::sql::internal::SQLConf::Ptr sql_conf() const override { return conf_.get().get(); }
+    bool buckets_contain_single_file() const override { return single_; }
+    bool supports_columnar(e::PlanningBorrow<const e::FileSourceScanExec>) const override { return false; }
+private:
+    c::QualifiedNative<c::NativeSQLConfLease> conf_;
+    const int32_t buckets_;
+    const bool single_;
+};
+void bucket_preparations() {
+    lemo::test::initialize_planner_conf();
+    using Conf = lemo::sql::internal::SQLConf;
+    auto conf = Conf::create_native_safe(); Conf::ExistingScope scope(conf);
+    auto k = attr("k"), r = attr("k");
+    auto scan = [&](c::AttributePtr key, int32_t count, bool single = true) {
+        return make<e::FileSourceScanExec>(make<BucketRelation>(c::NativeSQLConfLease::acquire(conf), count, single),
+            e::SparkPlan::Attributes{key}, c::PlanSchema{});
+    };
+    auto left = scan(k, 4), right = scan(r, 8);
+    check(left->bucketed_scan() && left->output_partitioning()->num_partitions() == 4 && left->output_ordering().empty(),
+        "bucket facts provide Hash partitioning but legacy ordering is off by default");
+    conf->set_conf_string("spark.sql.legacy.bucketedTableScan.outputOrdering", "true");
+    check(scan(k, 4)->output_ordering().size() == 1 && scan(k, 4, false)->output_ordering().empty(),
+        "sort prefix requires actual single-file buckets");
+    check(cast<e::FileSourceScanExec>(right->with_bucket_options(4, false))->output_ordering().empty(),
+        "coalesced buckets do not claim ordering");
+    auto join = make<e::joins::SortMergeJoinExec>(e::SparkPlan::Expressions{k}, e::SparkPlan::Expressions{r},
+        make<c::Inner>(), std::optional<c::Expression::Ptr>{}, left, right);
+    auto coalesce = make<e::bucketing::CoalesceBucketsInJoin>();
+    check(coalesce->apply(join) == join, "bucket coalescing defaults disabled");
+    conf->set_conf_string("spark.sql.bucketing.coalesceBucketsInJoin.enabled", "true");
+    auto result = coalesce->apply(join);
+    check(cast<e::FileSourceScanExec>(result->children()[1])->optional_num_coalesced_buckets() == 4,
+        "8 buckets coalesce to 4 on larger SMJ side");
+    conf->set_conf_string("spark.sql.bucketing.coalesceBucketsInJoin.maxBucketRatio", "1");
+    check(coalesce->apply(join) == join, "ratio gate preserves original plan");
+    conf->set_conf_string("spark.sql.bucketing.coalesceBucketsInJoin.maxBucketRatio", "4");
+    auto hash = make<e::joins::ShuffledHashJoinExec>(e::SparkPlan::Expressions{k}, e::SparkPlan::Expressions{r},
+        make<c::Inner>(), c::BuildRight, std::optional<c::Expression::Ptr>{}, left, right);
+    check(coalesce->apply(hash) == hash, "SHJ never coalesces larger build side");
+    auto stream = make<e::joins::ShuffledHashJoinExec>(e::SparkPlan::Expressions{k}, e::SparkPlan::Expressions{r},
+        make<c::Inner>(), c::BuildLeft, std::optional<c::Expression::Ptr>{}, left, right);
+    check(cast<e::FileSourceScanExec>(coalesce->apply(stream)->children()[1])->optional_num_coalesced_buckets() == 4,
+        "SHJ coalesces larger stream side");
+    auto disable = make<e::bucketing::DisableUnnecessaryBucketedScan>();
+    check(cast<e::FileSourceScanExec>(disable->apply(left))->disable_bucketed_scan(), "bare scan has no interesting partition");
+    check(disable->apply(join) == join, "join establishes interesting partition on both children");
+    conf->set_conf_string("spark.sql.sources.bucketing.autoBucketedScan.enabled", "false");
+    check(disable->apply(left) == left, "auto disable switch leaves exact input");
+    auto object = make<e::DeserializeToObjectExec>(k, attr("obj"), left);
+    auto shuffle = make<e::exchange::ShuffleExchangeExec>(make<c::HashPartitioning>(e::SparkPlan::Expressions{k}, 4), object);
+    auto adjust = make<e::adaptive::AdjustShuffleExchangePosition>();
+    auto moved = cast<e::DeserializeToObjectExec>(adjust->apply(shuffle));
+    check(moved && moved->child()->children()[0] == left && moved->deserializer() == k,
+        "root Shuffle moves below original object conversion");
+    auto project = make<e::ProjectExec>(e::ProjectExec::NamedList{object->output_obj_attr()}, shuffle);
+    check(adjust->apply(project) == project, "position adjustment does not recursively transform subtrees");
+    auto hidden = make<e::FileSourceScanExec>(make<BucketRelation>(c::NativeSQLConfLease::acquire(conf), 4),
+        e::SparkPlan::Attributes{attr("other")}, c::PlanSchema{});
+    check(!hidden->bucketed_scan() && hidden->output_partitioning()->num_partitions() == 0,
+        "missing bucket output cannot claim Hash layout");
+    conf->set_conf_string("spark.sql.shuffle.partitions", "17");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.initialPartitionNum", "31");
+    check(conf->num_shuffle_partitions() == 31 && conf->default_num_shuffle_partitions() == 17, "AQE initial/default counts remain separate");
+    conf->set_conf_string("spark.sql.adaptive.enabled", "false");
+    check(conf->num_shuffle_partitions() == 17, "AQE off retains configured default shuffle count");
 }
-int main() { try { lemo::test::physical::owner_run([] { projects(); sorts(); aggregates(); }); } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
+
+}
+int main() { try { lemo::test::initialize_planner_conf(); lemo::test::physical::owner_run([] { projects(); sorts(); aggregates(); bucket_preparations(); }); } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }

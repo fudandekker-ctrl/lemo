@@ -28,7 +28,9 @@ BASE_PATCHES = {
                '0009-decimal-round-null-precision.patch',
                '0010-string-predicate-collation-serde.patch',
                '0011-bit-length-blob.patch',
-               '0012-native-decimal-sum-primitives.patch'),
+               '0012-native-decimal-sum-primitives.patch',
+               '0013-export-json-transform-intrinsic.patch',
+               '0014-export-json-writer-intrinsic.patch'),
     'httpfs': ('0001-request-cancellation.patch',),
 }
 
@@ -51,6 +53,10 @@ def outputs(library):
     return ['duckdb.h', library, 'source/src/include',
             'source/extension/core_functions/include/core_functions/scalar/generic_functions.hpp',
             'source/extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp',
+            'source/extension/json/include/json_functions.hpp',
+            'source/extension/json/include/json_common.hpp',
+            'source/third_party/yyjson/include/yyjson.hpp',
+            'source/third_party/yyjson/include/yyjson_memory.hpp',
             'v2.0.0-source.tar.gz',
             'httpfs-source.tar.gz', 'cancel-build.json']
 
@@ -181,7 +187,11 @@ def prepare(root, destination, library, jobs):
     shutil.copy2(duckdb / 'third_party/yyjson/include/yyjson.hpp', headers / 'duckdb/third_party/yyjson.hpp')
     for core_header in (
             Path('extension/core_functions/include/core_functions/scalar/generic_functions.hpp'),
-            Path('extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp')):
+            Path('extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp'),
+            Path('extension/json/include/json_functions.hpp'),
+            Path('extension/json/include/json_common.hpp'),
+            Path('third_party/yyjson/include/yyjson.hpp'),
+            Path('third_party/yyjson/include/yyjson_memory.hpp')):
         (destination / 'source' / core_header).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(duckdb / core_header, destination / 'source' / core_header)
     (destination / 'cancel-build.json').write_text(json.dumps({

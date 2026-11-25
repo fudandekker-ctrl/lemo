@@ -23,6 +23,16 @@
 #include "lemo/execution/adaptive/stage_materialization_exception.hpp"
 #include "lemo/execution/adaptive/aqe_utils.hpp"
 #include "lemo/execution/spark_planner.hpp"
+#include "lemo/execution/bucketing/coalesce_buckets_in_join.hpp"
+#include "lemo/execution/bucketing/disable_unnecessary_bucketed_scan.hpp"
+#include "lemo/execution/remove_redundant_projects.hpp"
+#include "lemo/execution/insert_sort_for_limit_and_offset.hpp"
+#include "lemo/execution/replace_hash_with_sort_agg.hpp"
+#include "lemo/execution/remove_redundant_sorts.hpp"
+#include "lemo/execution/remove_redundant_window_group_limits.hpp"
+#include "lemo/execution/adaptive/adjust_shuffle_exchange_position.hpp"
+#include "lemo/execution/adaptive/validate_spark_plan.hpp"
+#include "lemo/execution/adaptive/optimize_skewed_join.hpp"
 namespace lemo::execution::adaptive {
 namespace c = catalyst;
 AdaptiveRulesHolder::Ptr AdaptiveSparkPlanExec::adaptive_extensions() const {
@@ -73,6 +83,46 @@ std::optional<PlanningBorrow<const c::Distribution>> AdaptiveSparkPlanExec::requ
     }
     if (!assembly_fields_.get<3>()) return {};
     return access.local(assembly_fields_.get<3>());
+}
+AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_stage_preparation_rules() const {
+    auto access = c::CurrentAccess::get();
+    if (!preparation_rules_initialized_) {
+        auto active = context()->session()->activate();
+        const auto conf = context()->session()->sql_conf();
+        auto required = required_distribution();
+        // Adapt source SQLConf into the existing native rule's immutable options.
+        exchange::EnsureRequirementsOptions options;
+        if (auto native = context()->session()->native_batch_preparation_options()) options = native->requirements;
+        options.num_shuffle_partitions = conf->num_shuffle_partitions();
+        options.default_num_shuffle_partitions = conf->default_num_shuffle_partitions();
+        options.max_single_partition_bytes = conf->max_single_partition_bytes();
+        options.shuffle_spec.require_all_cluster_keys_for_co_partition = conf->require_all_cluster_keys_for_co_partition();
+        auto ensure = c::NodeFactory<exchange::EnsureRequirements>::make(access, required.has_value(),
+            required ? *required : PlanningBorrow<const c::Distribution>{}, options);
+        PhysicalRules rules{
+            c::NodeFactory<bucketing::CoalesceBucketsInJoin>::make(access),
+            c::NodeFactory<RemoveRedundantProjects>::make(access), ensure,
+            c::NodeFactory<InsertSortForLimitAndOffset>::make(access),
+            c::NodeFactory<AdjustShuffleExchangePosition>::make(access),
+            c::NodeFactory<ValidateSparkPlan>::make(access),
+            c::NodeFactory<ReplaceHashWithSortAgg>::make(access),
+            c::NodeFactory<RemoveRedundantSorts>::make(access),
+            c::NodeFactory<RemoveRedundantWindowGroupLimits>::make(access),
+            c::NodeFactory<bucketing::DisableUnnecessaryBucketedScan>::make(access),
+            c::NodeFactory<OptimizeSkewedJoin>::make(access, ensure)};
+        const auto extensions = adaptive_extensions()->query_stage_prep_rules();
+        rules.insert(rules.end(), extensions.begin(), extensions.end());
+        std::vector<cppgc::Member<const c::Rule<SparkPlan>>> stored;
+        for (auto rule : rules) {
+            if (!rule) throw std::logic_error("null AQE stage preparation extension");
+            stored.push_back(access.member(rule));
+        }
+        preparation_rules_ = std::move(stored);
+        preparation_rules_initialized_ = true;
+    }
+    PhysicalRules result;
+    for (auto rule : preparation_rules_) result.push_back(access.local(rule));
+    return result;
 }
 SparkPlan::Ptr AdaptiveSparkPlanExec::prepare_initial_plan() const {
     auto access = c::CurrentAccess::get();

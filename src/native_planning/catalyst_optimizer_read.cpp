@@ -31,6 +31,9 @@
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
 #include <typeinfo>
 #include <unordered_set>
 namespace lemo {
@@ -71,8 +74,28 @@ void check_union(const c::Union &node, const LP &root, c::OptimizerReadPhase pha
             require(leaf->children().size()==1,"native read Union branch has invalid unary arity");
             leaf=leaf->children()[0];
         }
+        if (const auto aggregate = c::CurrentAccess::get().cast<const c::Aggregate>(leaf)) {
+            require(aggregate->grouping_expressions().size() <= 1, "native Union COUNT supports global or single-key groups");
+            size_t counts = 0;
+            for (const auto &expression : aggregate->aggregate_expressions()) expression->foreach([&](const Expr &value) {
+                if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
+                    require(!call->is_distinct() && !call->filter() &&
+                        native_count_role(*call->aggregate_function()) != NativeCountRole::None,
+                        "native Union aggregate branches require ordinary COUNT");
+                    ++counts;
+                }
+            });
+            require(counts > 0, "native Union aggregate branches require COUNT results");
+            leaf = aggregate->child();
+            while (exact<c::Project>(*leaf) || exact<c::Filter>(*leaf) || exact<c::SubqueryAlias>(*leaf)) {
+                for (const auto &expression : leaf->expressions())
+                    require(expression && expression->deterministic(), "native Union COUNT requires deterministic input");
+                require(leaf->children().size() == 1, "native Union COUNT input arity");
+                leaf = leaf->children()[0];
+            }
+        }
         if (!(exact<c::DataSourceV2Relation>(*leaf) || exact<c::DataSourceV2ScanRelation>(*leaf)))
-            unsupported("native read Union requires actual fixed-source Project/Filter branches");
+            unsupported("native read Union requires fixed-source P/F or ordinary COUNT branches");
         const auto fields=child->output();
         require(fields.size()==first.size(),"native read Union branch output widths differ");
         for(size_t i=0;i<fields.size();++i) {
@@ -158,10 +181,29 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else if (exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
         exact<c::Or>(*expression) || exact<c::Not>(*expression) || exact<c::If>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // Permanent PG/native inputs plus the real optimizer boolean closure.
+    } else if (exact<c::Cast>(*expression)) {
+        const auto cast = c::CurrentAccess::get().cast<const c::Cast>(expression);
+        require(cast->binding_matches_input() && !cast->is_try_cast() &&
+            cast->child()->data_type() == duckdb::LogicalType::BIGINT && cast->data_type() == duckdb::LogicalType::INTEGER &&
+            !cast->child()->type_annotations() && !cast->type_annotations(),
+            "native read output conversion requires bound BIGINT to INTEGER");
+        const auto rebound = compiler.bind_cast(cast);
+        require(rebound->native_binding() && cast->native_binding() &&
+            *rebound->native_binding() == *cast->native_binding(), "native read output conversion binding changed");
     } else if (limit_bound_scope && exact<c::Add>(*expression)) {
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
             "native Limit/Offset Add requires its bound INTEGER native definition");
+    } else if (exact<c::JsonToStructs>(*expression) || exact<c::StructsToJson>(*expression)) {
+        const auto parser = c::CurrentAccess::get().cast<const c::FormatExpression>(expression);
+        require(parser->binding_matches_input(), "native read JSON parser requires its bound input/schema");
+        (void)restore_native_format_expression(connection, *parser);
+    } else if (exact<c::GetStructField>(*expression) || exact<c::GetArrayStructFields>(*expression) ||
+            exact<c::CreateNamedStruct>(*expression) || exact<c::Coalesce>(*expression)) {
+        // Native JSON schema rewrites retain these original expression nodes.
+        // The compiler validates real field ordinals/types and struct binding;
+        // descendants still undergo the read-domain checks below.
+        (void)compiler.compile(expression);
     } else if (exact<c::UnscaledValue>(*expression)) {
         const auto unscaled = c::CurrentAccess::get().cast<const c::UnscaledValue>(expression);
         const auto type = unscaled->child()->data_type();

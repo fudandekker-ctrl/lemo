@@ -908,7 +908,7 @@ with_new_plan/普通 child 复制保留结果、广播及原 ExprId，创建新�
 
 **回链与错误记录适配。** SparkPlan.set_logical_link 原保护继续在一般入口拒绝任何含 LogicalQueryStage 的逻辑图。本包只由同一 wrapper 的 re_optimize 创建私有栈作用域，收集本次 optimized LP 中实际 LogicalQueryStage 的同 owner Borrow，允许这些精确对象在当前 frame 的 planner/准备期间形成受管回链；退出或异常立即撤销，不是全局 bool 绕过，不为其它查询/任意 LQS 发证。隐藏 LP 的 EmptyRelation.logical/表达式子查询遍历保持。实际 LP↔PP/Stage 的环仍由原 Member/Trace 收集，scope 不进入受管/native长期字段。新 InvalidAQEPlanException 沿原 PlanningFailureSource/typed adapter 保存 actual plan 和 source 类型；增加内部 InvalidAQE 分类，不将图塞进 native exception_ptr，不改 wire/恢复错误协议。源诊断日志保留 hook 和原规则/batch logger，实际 UI/日志sink安装未据此宣称闭合。
 
-**必要依赖与剩余阻塞。** actual AQEOptimizer、cost evaluator 与 post-planner 扩展已有原 wrapper 的默认装配，见[装配依赖](#adaptive-controller-assembly-dependencies)；preprocessing/完整 Stage preparation 仍是明确依赖，未知默认 throws，不提供空规则生产装配。默认 queryStagePreparationRules 尚缺 CoalesceBucketsInJoin、AdjustShuffleExchangePosition、DisableUnnecessaryBucketedScan 等源模块；OptimizeSkewedJoin 已由[倾斜 Join 规则](#optimize-skewed-join-translation)翻译但未安装完整默认组；ValidateSparkPlan 已由[装配依赖](#adaptive-controller-assembly-dependencies)翻译，尚未安装完整默认组中的调用；完整 queryStageOptimizerRules 的 DPP 依赖也仍缺。它们阻塞完整默认 controller，不授权用夹具 identity 规则替代。当前组件夹具显式提供自己规则/provider，不能称默认组完整。源 master 的 AdaptivePlanState.prepare_revision/commit_revision、Coordinator 的未启动工作与输出围栏保持唯一执行安装权威；本包成本采用只更新 wrapper 计划图，未把它宣称为已安装 EP revision 或已继续真实 Task。
+**必要依赖与剩余阻塞。** actual AQEOptimizer、cost evaluator 与 post-planner 扩展已有原 wrapper 的默认装配，见[装配依赖](#adaptive-controller-assembly-dependencies)；完整 Stage preparation 已按[阶段准备组](#adaptive-stage-preparations)装配；preprocessing 仍是默认 throws 的明确依赖，不提供空规则生产装配。完整 queryStageOptimizerRules 的 DPP 依赖也仍缺。它们阻塞完整默认 controller，不授权用夹具 identity 规则替代。当前组件夹具显式提供自己规则/provider，不能称默认组完整。源 master 的 AdaptivePlanState.prepare_revision/commit_revision、Coordinator 的未启动工作与输出围栏保持唯一执行安装权威；本包成本采用只更新 wrapper 计划图，未把它宣称为已安装 EP revision 或已继续真实 Task。
 
 **验收条件与证据。** 原 spark_query_stage 夹具组合实际 AQEOptimizer、实际 QueryPlanner 迭代/ReturnAnswer 接线与实际 LogicalQueryStageStrategy，明确的 fixture strategy/物理规则仅隔离尚未安装的默认依赖。补完整/部分子树映射、已不在当前树的 Stage 跳过、publication 后统计失效、准备规则顺序、更低/更高/等成本不同结构/不同对象相同结构分支、InvalidAQE 安全回退与真实错误传播、Broadcast 根保留/不双包、接受后清tag/列表、实际 createQueryStages 后继 Result 创建、force-skew位成本，以及跨 frame/GC 的真实 LP↔PP 回链、typed failure actual plan 和最后根释放断言。测试目标仅为使用真实 native LocalRelationEvaluator 增加原 lemo_catalyst_duckdb 链接，生产模块未增加反向依赖。
 
@@ -942,7 +942,7 @@ process_materialization_events 一次 drain 按到达顺序发布所有成功/�
 
 最终 Result Stage 发布完成后设置 is_final_plan，按源 lazy-once 语义调用 final-plan 通知 hook，然后取出并清除该 Result publication 的实际结果。typed null 仍是完成值；Exchange publication 保持。下一 action 保留当前物理计划和物化 Exchange，沿 firstRun 创建新 Result Stage、新 handler 和持续递增的 controller Stage ID，不重复初始准备。普通失败释放本 action 的 handler、逻辑局部状态、待替换列表和事件队列；失败 Stage 与当前物理计划保留原事实，晚到 Submission 继续指向旧队列。最终通知抛错时保留源设置后的 final-plan 标志及尚未取出的结果，下次 action 可重试 lazy 通知。单 owner 回合内拒绝重复 action 和重入推进，替代源同步 action 调用的串行边界。
 
-默认 stage 优化/准备列表和 runtime provider 仍是明确依赖，没有用空规则或假完成补齐。默认 controller、真实完成回调注册、与 NativeAQEObserver 的单一发布交接、EP revision 安装及后续真实 Task 尚未安装；UI/execution-ID 通知仅留 hook，不声明实际事件已发布。当前接口消费的是原 action handler 返回值，不把 native completion receipt 当作结果数据。DAG/Attempt/OutputTracker、Worker wire、恢复语义及 DuckDB Task 内计算职责不变。
+默认阶段准备列表已按原顺序装配；stage optimizer、preprocessing 和 runtime provider 仍是明确依赖，没有用空规则或假完成补齐。默认 controller、真实完成回调注册、与 NativeAQEObserver 的单一发布交接、EP revision 安装及后续真实 Task 尚未安装；UI/execution-ID 通知仅留 hook，不声明实际事件已发布。当前接口消费的是原 action handler 返回值，不把 native completion receipt 当作结果数据。DAG/Attempt/OutputTracker、Worker wire、恢复语义及 DuckDB Task 内计算职责不变。
 
 原 spark_query_stage 夹具增加初始准备与重规划的不同顺序、实际 Shuffle 完成→重规划→Result action、pending/no-event、重复 action/新 handler、typed null、Result 引用清除而 Exchange 保留、失败/eager failure、通知失败和重入保护，以及跨 frame/GC 的 action/handler/队列保活与末根释放断言。夹具提供明确规则和 runtime 依赖，不作为完整默认装配。代码及断言未编译、未运行；未执行 --list、文档或模块检查器，无运行报告。源码审阅不替代运行验证，完整 AQE 状态不升级。
 
@@ -950,21 +950,21 @@ process_materialization_events 一次 drain 按到达顺序发布所有成功/�
 <a id="adaptive-controller-assembly-dependencies"></a>
 ### 默认 controller 装配依赖：Session 扩展、optimizer、cost 与分布校验
 
-固定来源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AdaptiveSparkPlanExec.scala:84–146、AdaptiveRulesHolder.scala、AQEUtils.scala、ValidateSparkPlan.scala、partitioning.scala 的 ClusteredDistribution 默认参数及 SQLConf 对应声明。实际读取 AdaptiveQueryExecSuite 的用户 repartition/required distribution、SPARK-35794 自定义成本、SPARK-39551 invalid broadcast 与 SPARK-48155 空传播主题；没有执行上游测试。完整默认物理规则组和生产 controller 仍未安装。
+固定来源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AdaptiveSparkPlanExec.scala:84–146、AdaptiveRulesHolder.scala、AQEUtils.scala、ValidateSparkPlan.scala、partitioning.scala 的 ClusteredDistribution 默认参数及 SQLConf 对应声明。实际读取 AdaptiveQueryExecSuite 的用户 repartition/required distribution、SPARK-35794 自定义成本、SPARK-39551 invalid broadcast 与 SPARK-48155 空传播主题；没有执行上游测试。默认阶段准备组已接；完整 stage optimizer 和生产 controller 仍未安装。
 
-- [AdaptiveRulesHolder](../../include/lemo/execution/adaptive/adaptive_rules_holder.hpp)保存四类有序扩展：stage preparation、runtime optimizer、stage optimizer、post-planner strategy；全部图边经 Member/Trace，空扩展是合法的源默认值，不代表空默认规则。QueryExecutionSession 提供稳定的默认空 holder；NativeReadSessionOptions 可传入实际 holder，由同 Session 保留。现 controller 默认消费 runtime optimizer 和 post-planner 两组，另两组等待原完整默认物理规则表装配，未被默默跳过后宣称完整。
+- [AdaptiveRulesHolder](../../include/lemo/execution/adaptive/adaptive_rules_holder.hpp)保存四类有序扩展：stage preparation、runtime optimizer、stage optimizer、post-planner strategy；全部图边经 Member/Trace，空扩展是合法的源默认值，不代表空默认规则。QueryExecutionSession 提供稳定的默认空 holder；NativeReadSessionOptions 可传入实际 holder，由同 Session 保留。现 controller 默认消费 runtime optimizer、post-planner 和 stage preparation 三组；stage optimizer 扩展仍等待完整默认组装配。
 - 同一 AdaptiveSparkPlanExec 默认创建并保留实际 AQEOptimizer，追加该 Session 的 runtimeOptimizerRules；NativeReadSession 的本地关系、CAST、投影、常量/Least、grouping 与日志依赖复用现有受控 DuckDB 规划服务。NULL-safe 键 default factory 沿原 native planner 明确拒绝，广播 all-null-key 特例的事实 provider 仍缺；不据此扩大原 native 语义支持域。
 - 默认成本使用原 SimpleCostEvaluator；typed SQLConf 接入 forceOptimizeSkewedJoin（3.3.0、默认 false）与 customCostEvaluatorClass（3.2.0、optional）。显式 class 配置只交 Session 的 C++ provider，缺 provider 或返回空对象拒绝，不能回落到默认模型；未迁入 JVM 反射或宣称 NativeReadSession 有实际自定义插件。optimizer、cost、required distribution 由单 owner 在首次 action 初始准备前依源顺序建立并保留，适配 C++ 构造期间不能调用派生 provider 的约束；首次直接访问也初始化同一缓存。
-- [AQEUtils](../../src/execution/adaptive/aqe_utils.cpp)在当前已有 PP 类型域保留 root Hash repartition 的列键/显式分区数，经 Filter、local Sort 和保留键的 Project 递归；Project 隐藏键返回 None，其余节点返回 Some(Unspecified)。ClusteredDistribution 消费 Session 的 requireAllClusterKeysForDistribution（3.3.0、internal、默认 false）。subquery 总是 Some(Unspecified)，None 与 Unspecified 独立缓存。CollectMetricsExec/DeserializeToObjectExec 类型仍不存在，其源分支未翻译，不按节点名字伪造支持。
-- [ValidateSparkPlan](../../src/execution/adaptive/validate_spark_plan.cpp)保留源递归：BroadcastQueryStage 只允许是 BHJ/BNLJ 直接 build child，probe 侧和普通子树继续验证，非法 Stage 抛原 InvalidAQEPlanException 并保留 actual plan。合法直接 build Stage 不展开内部 plan。该规则要求位于 EnsureRequirements 后；完整默认组中的位置安装仍待其余规则依赖，不以单独调用替代完整装配。
+- [AQEUtils](../../src/execution/adaptive/aqe_utils.cpp)在当前已有 PP 类型域保留 root Hash repartition 的列键/显式分区数，经 Filter、local Sort 和保留键的 Project 递归；Project 隐藏键返回 None，其余节点返回 Some(Unspecified)。ClusteredDistribution 消费 Session 的 requireAllClusterKeysForDistribution（3.3.0、internal、默认 false）。subquery 总是 Some(Unspecified)，None 与 Unspecified 独立缓存。已增加 DeserializeToObjectExec 的源递归分支；CollectMetricsExec 仍缺，未按节点名字伪造支持。
+- [ValidateSparkPlan](../../src/execution/adaptive/validate_spark_plan.cpp)保留源递归：BroadcastQueryStage 只允许是 BHJ/BNLJ 直接 build child，probe 侧和普通子树继续验证，非法 Stage 抛原 InvalidAQEPlanException 并保留 actual plan。合法直接 build Stage 不展开内部 plan。该规则要求位于 EnsureRequirements 后；默认阶段准备组已将其放在原位置，不以单独调用替代完整装配。
 
 现有 spark_query_stage、native_read_session、sql_conf 夹具补 holder/Session 接入、真实默认 AQEOptimizer 与扩展运行、成本默认/配置/缺 provider/单实例、分区要求与隐藏键/子查询、BHJ/BNLJ 合法与非法位置、Session 配置捕获、跨 frame/GC 与最后根释放的断言。新源文件编入既有 lemo_spark_execution；未新增生产库依赖边、Job、Attempt、输出发布者、wire 或恢复语义。按用户要求未编译、未运行测试、--list 或文档/模块检查器；断言存在不是通过，无本次运行报告。
 
-剩余默认装配依赖继续为原 bucketing/特殊 Shuffle 位置、DPP/完整 stage optimizer 和 native post-stage/provider；OptimizeSkewedJoin 已由[倾斜 Join 规则](#optimize-skewed-join-translation)翻译，仍待安装；随后才能接 InsertAdaptiveSparkPlan、真实完成回调的单一发布交接及 EP revision。当前没有使用缩减规则表、identity provider 或源规则未接的默认开关宣称完整 controller 可用。
+阶段准备组见下节，剩余默认装配依赖为 DPP/完整 stage optimizer、preprocessing 和 native post-stage/provider；随后才能接 InsertAdaptiveSparkPlan、真实完成回调的单一发布交接及 EP revision。当前没有使用缩减规则表、identity provider 或源规则未接的默认开关宣称完整 controller 可用。
 
 
 <a id="optimize-skewed-join-translation"></a>
-### OptimizeSkewedJoin（已翻译，默认规则组/native 执行未安装、未验证）
+### OptimizeSkewedJoin（已翻译并接阶段准备组，native 执行未安装、未验证）
 
 固定来源为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的完整 OptimizeSkewedJoin.scala、EnsureRequirements.scala、Utils.scala::median、SQLConf 的三个 skewJoin 声明及既有 ShufflePartitionsUtil。测试依据实际核读 AdaptiveQueryExecSuite 的 SPARK-30524 额外 Shuffle 回退、SPARK-29544 SMJ/SHJ 与不同 JoinType、SPARK-33832 force/required distribution；未执行上游测试。查找单独 OptimizeSkewedJoinSuite.scala 的官方固定路径返回 404，因此使用上述实际存在的 suite，不宣称上游没有其它测试。
 
@@ -978,4 +978,20 @@ typed SQLConf 增加 skewJoin.enabled（3.0.0、默认 true）、skewedPartition
 
 现有 spark_query_stage 和 sql_conf 夹具补 4→9 对齐配对、左右/单侧/不可切分 JoinType、SMJ/SHJ copy、Origin/pending/None/间接节点排除、缺 mapper/缺 provider/不可分单 map、门槛相等、零 median/偶数 overflow、非 skew 平均目标、Double 饱和、额外 Shuffle 回退与 force 恢复，以及 wrapper 的 leaf/拒绝执行/clone/跨 frame GC/末根释放断言。新源文件编入原 lemo_spark_execution；无新增生产链接依赖。所有断言尚未编译或运行；按用户要求未执行 --list、文档/模块检查器或回归，无本次运行报告。
 
-本切片未安装完整默认 queryStagePreparationRules，也未改变 native SHJ/SMJ 或 AQEShuffleReadExec 的实际 RDD/provider 支持域，不构成真实倾斜 Join 执行、完整 AQE 或性能收益的证明。后续仍需沿原 owner 补齐其它默认依赖、实际 PartitionSpec RDD 消费及 controller/生产安装交接，不增加数据路径编解码或调度权威。
+后续阶段准备切片已安装完整默认 queryStagePreparationRules；未改变 native SHJ/SMJ 或 AQEShuffleReadExec 的实际 RDD/provider 支持域，不构成真实倾斜 Join 执行、完整 AQE 或性能收益的证明。后续仍需沿原 owner 补齐其它默认依赖、实际 PartitionSpec RDD 消费及 controller/生产安装交接，不增加数据路径编解码或调度权威。
+
+
+<a id="adaptive-stage-preparations"></a>
+### 阶段准备组：分桶规则与 Shuffle 位置（代码已接，未编译/运行）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际读取 CoalesceBucketsInJoin.scala、DisableUnnecessaryBucketedScan.scala、AdjustShuffleExchangePosition.scala 全文，AdaptiveSparkPlanExec 的组装顺序，DataSourceScanExec.scala 的 FileSourceScan 字段及属性、objects.scala 的 DeserializeToObjectExec、SparkStrategies 的对应 BasicOperators 分派，以及 SQLConf 声明。断言依据读取 CoalesceBucketsInJoinSuite 的开关/整除/比例/JoinType/键匹配，sources/DisableUnnecessaryBucketedScanSuite 的 SPARK-32859 基础与其他算子、单桶全局聚合；未核读完整文件读取、文件失败恢复或对象执行机制，也未运行上游测试。
+
+- [CoalesceBucketsInJoin](../../src/execution/bucketing/coalesce_buckets_in_join.cpp)保留 Filter/Project/广播探测侧扫描形状、原 collectFirst bucketSpec、键集合与 PartitioningCollection 匹配、整除/比例判断；SMJ 合并较大侧，SHJ 仅合并较大的 stream 侧。更新原扫描字段，不创建 Shuffle 数据或改变实际文件。
+- [DisableUnnecessaryBucketedScan](../../src/execution/bucketing/disable_unnecessary_bucketed_scan.cpp)保留前序 interesting partition / exchange / allowed node 三状态，Clustered/AllTuples 重置状态；两种 BaseAggregateExec 模板均区分 None 与 Some(empty) 的分布表达式。关闭扫描时保留 logicalLink；两个原配置门禁均有效。
+- [AdjustShuffleExchangePosition](../../src/execution/adaptive/adjust_shuffle_exchange_position.cpp)只匹配根 ShuffleExchangeLike→DeserializeToObjectExec，沿原字段 copy 将 Shuffle 移到对象转换下方；不递归改写。AQEUtils 同时穿过 Deserialize 查找原 repartition。BasicOperators 已接对应逻辑节点。
+- [FileSourceScanExec](../../include/lemo/execution/file_source_scan_exec.hpp)提供必要 batch 规划字段、lazy bucketedScan、Hash/Unknown 分区和原 legacy 排序前缀。排序仍须实际 selected buckets 单文件且未合并。原 HadoopFsRelation 被必要的受管 FileSourceScanRelation 事实角色承接；生产实现必须提供真实 Session、bucketSpec、已选择文件和格式能力，不能凭扫描名字声称布局。文件选择/剪枝/读取、流式扫描和文件恢复未迁入。关系按实际身份保守比较；诊断输出仅部分字段，非完整源 metadata/canonicalization。
+- [DeserializeToObjectExec](../../include/lemo/execution/objects.hpp)保留表达式、单对象输出、producedAttributes、子分区与 copy；文件和对象节点通过既有 SparkPlanRDDBackend 的 typed 方法交接，默认缺 backend 明确拒绝。没有新增 JVM 对象序列化、通用 row codec 或生产 native reader，也未扩大 NativeReadSession 的可执行节点域。
+
+同一 controller 保留原 11 条有序规则：CoalesceBucketsInJoin → RemoveRedundantProjects → EnsureRequirements → InsertSortForLimitAndOffset → AdjustShuffleExchangePosition → ValidateSparkPlan → ReplaceHashWithSortAgg → RemoveRedundantSorts → RemoveRedundantWindowGroupLimits → DisableUnnecessaryBucketedScan → OptimizeSkewedJoin，最后追加 Session queryStagePrepRules；全部 Member/Trace。倾斜规则使用该同一 EnsureRequirements。兼容既有 native 参数合同，EnsureRequirements 在此边界捕获 typed SQLConf 的 initial/default shuffle 分区数、单分区字节上限和 co-partition 开关，native 统计选项由 Session 提供；其配置为首次装配快照。四条 cleanup 默认读取当前 SQLConf，显式 native bool 参数仍保留原快照语义。
+
+新增 bucketing/autoBucketedScan/legacy ordering/coalesce ratio 等原 typed 配置及 cleanup 开关，默认/版本/正数约束沿原声明。源码中的 optionalBucketSet 以去重排序的非负索引表示，coalesced count 拒绝非正值；不添加数据序列化或新恢复权威。已有 physical_preparation_rules 和 spark_query_stage 夹具增加布局/排序/关闭开关、SMJ/SHJ 合并侧、比例、根位置调整、缺键布局、initial/default 计数和完整规则顺序/保留实例断言。全部断言未编译、未执行；未运行 --list、文档或模块检查器，无运行报告。默认 controller、DPP/完整 stage optimizer、preprocessing、native post-stage 及真实 EP revision 交接仍待接，不能据本切片宣称完整 AQE 可执行。
