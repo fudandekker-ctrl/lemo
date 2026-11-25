@@ -160,7 +160,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 全量 V2 扫描下推先沿依赖完成 connector 聚合表达式整包及可选聚合下推角色，见[原 owner](../reference/catalyst-expressions.md#v2-connector-aggregates)。原生计算职责不变；实际 AST 转换、AVG 改写与七阶段 driver 继续按固定源推进，本轮不编译/测试/review。
+2026-11-26 全量 V2 扫描下推先沿依赖完成 connector 聚合表达式整包及可选聚合下推角色，源码 `e39e76977` 已推送main，见[原 owner](../reference/catalyst-expressions.md#v2-connector-aggregates)。原生计算职责不变；实际 AST 转换、AVG 改写与七阶段 driver 继续按固定源推进，本轮不编译/测试/review。
 
 2026-11-26 row-level runtime group filtering 整规则和 typed SQLConf 源码 `a8d83dcb9` 已推送main，PartitionPruning batch 按源顺序接入，见[原 owner](../reference/spark-aqe.md#row-level-runtime-group-filtering)。仅生成/优化真实逻辑子查询；物化、scan callback 与生产 DML 未据此闭合。本轮不编译/测试/review。
 

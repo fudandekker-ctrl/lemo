@@ -2293,9 +2293,9 @@
       "goal": "保原字段、DISTINCT、组内排序、canonicalName、输出顺序及对象比较，计算仍由DuckDB承担。",
       "acceptance": "描述与AST转换/AVG改写/七阶段扫描driver分开；无假聚合或provider成功。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "e39e76977已推送main；仅源码发布，未编译/测试/review。",
       "next": "沿固定V2ScanRelationPushDown依赖继续ScanBuilderHolder、聚合native转换/改写及七阶段driver。",
       "note": "完整connector依赖已翻译，原简单聚合保身份、通用/UDAF保源字段比较；未扩大保守V2Scan规则或启用生产聚合下推。",
       "documents": [
