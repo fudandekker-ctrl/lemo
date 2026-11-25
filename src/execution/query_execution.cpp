@@ -21,6 +21,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/adaptive/adaptive_execution_context.hpp"
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
 #include "lemo/execution/adaptive/aqe_optimizer.hpp"
 #include "lemo/execution/adaptive/cost_evaluator.hpp"
@@ -52,6 +53,20 @@
 #include <atomic>
 #include <unordered_set>
 namespace lemo::execution {
+QueryExecution::PhysicalPtr QueryExecution::prepare_executed_plan(QueryExecutionSession::Ptr session,
+        LogicalPtr logical, PlanningBorrow<const adaptive::AdaptiveExecutionContext> context) {
+    if (!session || !logical || !context || context->session() != session)
+        throw std::invalid_argument("adaptive subquery requires its actual Session and shared context");
+    auto active = session->activate();
+    if (!active) throw UnsupportedQueryExecutionPath("adaptive subquery Session activation unavailable");
+    auto planner = session->planner();
+    if (!planner) throw UnsupportedQueryExecutionPath("adaptive subquery planner unavailable");
+    const auto physical = create_spark_plan(*planner, logical->clone());
+    const auto rules = session->adaptive_subquery_preparations(context);
+    return prepare_for_execution(rules, physical->clone(),
+        catalyst::rule_executor_settings_from_sql_conf(std::const_pointer_cast<sql::internal::SQLConf>(session->sql_conf())).plan_change_log);
+}
+
 namespace c = catalyst;
 PlanningBorrow<const adaptive::AdaptiveRulesHolder> QueryExecutionSession::adaptive_rules_holder() const {
     auto access = c::CurrentAccess::get();

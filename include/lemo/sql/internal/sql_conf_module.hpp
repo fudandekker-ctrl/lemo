@@ -51,6 +51,7 @@ public:
     const Entry<bool> adaptive_execution_enabled;
     const Entry<bool> adaptive_apply_final_stage_shuffle_optimizations;
     const Entry<bool> adaptive_force_optimize_skewed_join;
+    const Entry<bool> dynamic_partition_pruning_enabled;
     const Entry<bool> bucketing_enabled;
     const Entry<bool> auto_bucketed_scan_enabled;
     const Entry<bool> legacy_bucketed_table_scan_output_ordering;
