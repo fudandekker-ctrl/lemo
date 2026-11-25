@@ -181,6 +181,15 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else if (exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
         exact<c::Or>(*expression) || exact<c::Not>(*expression) || exact<c::If>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // Permanent PG/native inputs plus the real optimizer boolean closure.
+    } else if (exact<c::Cast>(*expression)) {
+        const auto cast = c::CurrentAccess::get().cast<const c::Cast>(expression);
+        require(cast->binding_matches_input() && !cast->is_try_cast() &&
+            cast->child()->data_type() == duckdb::LogicalType::BIGINT && cast->data_type() == duckdb::LogicalType::INTEGER &&
+            !cast->child()->type_annotations() && !cast->type_annotations(),
+            "native read output conversion requires bound BIGINT to INTEGER");
+        const auto rebound = compiler.bind_cast(cast);
+        require(rebound->native_binding() && cast->native_binding() &&
+            *rebound->native_binding() == *cast->native_binding(), "native read output conversion binding changed");
     } else if (limit_bound_scope && exact<c::Add>(*expression)) {
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,

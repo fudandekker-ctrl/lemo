@@ -47,7 +47,7 @@ void symbols_and_rejection() {
         check(e->resolved() && !e->foldable() && !e->nullable() && refs.size()==1 && refs.iterator()[0]->fast_equals(*symbol) &&
             e->tree_pattern_bits().contains_pattern(TreePattern::GROUPING_ANALYTICS), "grouping marker uses only virtual gid references, never ordinary argument references");
     }
-    check(grouping->data_type()==duckdb::LogicalType::TINYINT && gid->data_type()==duckdb::LogicalType::BIGINT &&
+    check(grouping->data_type()==duckdb::LogicalType::BIGINT && gid->data_type()==duckdb::LogicalType::BIGINT &&
         integer_gid->data_type()==duckdb::LogicalType::INTEGER && gid->pretty_name()=="grouping_id", "native grouping result type snapshots");
     const auto changed=cast<const GroupingID>(integer_gid->with_new_children({b}));
     check(changed->legacy_integer_grouping_id() && changed->children()[0]==b && !gid->fast_equals(*integer_gid) &&

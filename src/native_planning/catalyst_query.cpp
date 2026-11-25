@@ -96,7 +96,7 @@ public:
         for (size_t i=0;i<block.projections.size();++i) {
             const auto &projection=block.projections[i];
             if (block.aggregation) require(projection.expression && (projection.expression->kind==ExpressionKind::Column ||
-                (projection.expression->kind==ExpressionKind::Scalar && projection.expression->name=="__cspark_native_aggregate")),
+                (projection.expression->kind==ExpressionKind::Scalar && (projection.expression->name=="__cspark_native_aggregate" || projection.expression->name=="__cspark_native_grouping"))),
                 "Catalyst ingress Aggregate output requires a group attribute or aggregate slot");
             auto value=scalar(projection.expression,root->output());
             require(value->data_type().EqualsIncludingCollation(decode_duckdb_type(block.output_schema[i].type)),"Catalyst ingress expression type disagrees with PG output");
@@ -262,6 +262,21 @@ private:
             aggregate_slots_.push_back(alias->to_attribute());
             outputs.push_back(std::move(alias));
         }
+        for (const auto &projection : block.projections) {
+            const auto &marker = projection.expression;
+            if (!marker || marker->kind != ExpressionKind::Scalar || marker->name != "__cspark_native_grouping") continue;
+            require(block.grouping_sets == std::vector<std::vector<uint32_t>>{{0},{}} && groups.size() == 1 &&
+                marker->children.size() == 1 && marker->children[0] && marker->children[0]->kind == ExpressionKind::Column &&
+                !marker->nullable && !marker->relation_id && !marker->column_id && marker->qualifier.empty() && !marker->integer &&
+                marker->type == DataType{TypeKind::Integer},
+                "Catalyst ingress GROUPING requires a single grouping column and PG INTEGER output");
+            const auto argument = scalar(marker->children[0],input);
+            require(argument->semantic_equals(*groups[0]), "Catalyst ingress GROUPING argument is not its grouping key");
+            if (!grouping_slot_) {
+                const auto flag = c::NodeFactory<c::Alias>::make(access,c::NodeFactory<c::Grouping>::make(access,groups[0]),"__native_grouping_flag");
+                grouping_slot_ = flag->to_attribute();outputs.push_back(flag);
+            }
+        }
         if (!block.grouping_sets.empty()) {
             const auto grouping = c::NodeFactory<c::GroupingSets>::make(access,c::BaseGroupingSets::Groups{{groups[0]}, {}});
             groups = {grouping};
@@ -285,6 +300,15 @@ private:
                 "Catalyst ingress window slot type differs from its actual definition");
             for (const auto &candidate:visible) if (candidate->expr_id()==attribute->expr_id()) return candidate;
             throw std::invalid_argument("Catalyst ingress window slot escapes its input scope");
+        }
+        if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_grouping") {
+            require(grouping_slot_ && std::any_of(visible.begin(),visible.end(),[&](const auto &field) {
+                return field->expr_id() == grouping_slot_->expr_id();}), "Catalyst ingress GROUPING escapes its aggregate scope");
+            require(value->type.kind == TypeKind::Integer, "Catalyst ingress GROUPING output type");
+            // PG's existing GROUPING descriptor is int4. Native GROUPING stays
+            // BIGINT; DuckDB owns the explicit output-boundary conversion.
+            return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_cast(
+                c::NodeFactory<c::Cast>::make(access,grouping_slot_,d::LogicalType::INTEGER));
         }
         if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_aggregate") {
             require(value->children.empty() && !value->relation_id && !value->column_id && value->integer>0 &&
@@ -329,6 +353,7 @@ private:
     const NativeQueryTable::ReadBuilder read_builder_;
     std::map<std::pair<uint32_t,uint32_t>,c::AttributePtr> attributes_;
     c::LogicalPlan::Attributes aggregate_slots_;
+    c::AttributePtr grouping_slot_;
     c::LogicalPlan::Attributes window_slots_;
     std::set<size_t> used_aggregate_slots_;
 };
@@ -424,6 +449,11 @@ c::LogicalPlan::Ptr lower_native_count_grouping_sets(const c::LogicalPlan::Ptr &
                 require(arguments.empty() || (arguments.size() == 1 && access.cast<const c::AttributeReference>(arguments[0])),
                     "native grouping sets COUNT requires a column argument");
                 ++counts;left = value;right = value;
+            } else if (const auto flag = access.cast<const c::Grouping>(value)) {
+                require(flag->child()->semantic_equals(*key) && flag->data_type() == d::LogicalType::BIGINT,
+                    "native GROUPING requires the actual single grouping column and BIGINT result");
+                left = c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(0));
+                right = c::NodeFactory<c::Literal>::make(access,d::Value::BIGINT(1));
             } else if (const auto id = access.cast<const c::GroupingID>(value)) {
                 const auto arguments = id->group_by_exprs();
                 require(arguments.empty() || (arguments.size() == 1 && arguments[0]->semantic_equals(*key)),

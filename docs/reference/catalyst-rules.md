@@ -1984,7 +1984,7 @@ GroupingAnalytics.unapply只有存在直接BaseGroupingSets且所有集合childr
 
 [Grouping/GroupingID](../../include/lemo/catalyst/expressions/grouping.hpp)及[实现](../../src/catalyst/expressions/grouping.cpp)、[VirtualColumn](../../include/lemo/catalyst/expressions/virtual_column.hpp)对应固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的grouping.scala中两个完整分析标记与namedExpressions.scala:482–486。Grouping保留真实Unary child，GroupingID保留groupByExprs作为children，均不可求值、不可fold、nullable=false、带GROUPING_ANALYTICS pattern；标记自身按children决定resolved，不将它们误做始终unresolved的BaseGroupingSets。
 
-两者references按源只指向共享UnresolvedAttribute(spark_grouping_id)，不把函数参数当作普通数据列引用；以once cache保留惰性初始化合同。VirtualColumn另保留Hive旧名grouping__id。Grouping的native输出类型为DuckDB TINYINT；GroupingID默认BIGINT，显式legacy integer配置为INTEGER（SQLConf.scala:4818–4824，默认false）。配置作为不可变节点快照并参与C++结构身份、复制和JSON，不新增全局配置权威，实际生产会话注入仍待完成。尚未改写的标记不包含C++ evaluator或state。
+两者references按源只指向共享UnresolvedAttribute(spark_grouping_id)，不把函数参数当作普通数据列引用；以once cache保留惰性初始化合同。VirtualColumn另保留Hive旧名grouping__id。Grouping的native输出类型沿固定 DuckDB 2.0.0 SelectBinder 为 BIGINT（保留 Spark 节点描述，计算类型不复制其 TINYINT）；GroupingID默认BIGINT，显式legacy integer配置为INTEGER（SQLConf.scala:4818–4824，默认false）。配置作为不可变节点快照并参与C++结构身份、复制和JSON，不新增全局配置权威，实际生产会话注入仍待完成。尚未改写的标记不包含C++ evaluator或state。
 
 [Expand分组工厂](catalyst-logical-plan.md#grouping-expand-factory)已消费同一gid类型快照构造源计划描述，[ResolveGroupingAnalytics规则主体](#resolve-grouping-analytics)已有；GROUPING位操作仍未移植；HAVING子查询已可接入[ResolveSubquery](#resolve-subquery)，未配置时明确拒绝。不能据标记resolved或工厂LP闭合宣称GROUPING SQL已经支持。
 
@@ -2013,7 +2013,7 @@ SQLConf integerGroupingIdEnabled在规则构造时显式注入不可变bool快�
 
 | 所属模块 | 影响与完成条件 |
 |---|---|
-| expressions、DuckDB适配 | 合法GROUPING(col)在semantic key检查后抛UnsupportedAnalysisPath；缺源ShiftRight/BitwiseAnd永久描述与native绑定，补齐后生成源Cast(BitwiseAnd(ShiftRight(gid,n-1-idx),1L),TINYINT)并验证32/64位及NULL，不添加C++ evaluator |
+| expressions、DuckDB适配 | 一般 ResolveGroupingAnalytics 的 GROUPING(col) 在 semantic key 检查后仍拒绝，尚缺多键 ShiftRight/BitwiseAnd 原生绑定；[限定单键 COUNT 接缝](spark-plan.md#native-count-grouping-sets)按实际集合成员关系生成 0/1 原生 BIGINT 标记，PG INTEGER 边界用 DuckDB cast，不添加 C++ evaluator 或复制 Spark TINYINT 计算 |
 | analysis / ResolveSubquery | 已按源fake Project→ResolveSubquery→取回条件接入；调用方必须显式注入同一Analyzer的规则，未配置仍明确拒绝。当前证据见[子查询规则](#resolve-subquery)，完整默认Analyzer及完整子查询检查仍待完成 |
 | analysis / Analyzer组装、配置 | 完整Resolution尚未闭合，生产配置/函数builder未接，不开放整体GROUPING SQL；装配后按模块里程碑验证固定点及CheckAnalysis |
 | analysis测试 | 同ExprId但结构不同的group key、复杂semantic等价函数、更多qualifier/hint与HAVING组合尚未运行验证；保持源相等性和边界合同，按模块批次补证 |
