@@ -109,19 +109,30 @@ std::optional<bool> CatalystExpressionCompiler::qualify_up_cast(const d::Logical
     });
     return qualification;
 }
-std::optional<d::Value> CatalystExpressionCompiler::unwrap_floating_literal(
-        const execution::PlanningBorrow<const c::Cast> &conversion,
-        const execution::PlanningBorrow<const c::Literal> &literal) const {
-    if (!conversion || !literal || !conversion->binding_matches_input() || conversion->is_try_cast() ||
-            !conversion->deterministic() || conversion->throwable() || conversion->child()->foldable() ||
-            literal->value().IsNull()) return {};
+bool CatalystExpressionCompiler::is_lossless_floating_widening(
+        const execution::PlanningBorrow<const c::Cast> &conversion) const {
+    if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
+            !conversion->deterministic() || conversion->throwable() || conversion->child()->foldable()) return false;
     const auto source = conversion->child()->data_type(), target = conversion->data_type();
-    if (source.HasAlias() || target.HasAlias() || !target.EqualsIncludingCollation(literal->data_type())) return {};
+    if (source.HasAlias() || target.HasAlias()) return false;
     using Id = d::LogicalTypeId;
     const bool small = source.id() == Id::TINYINT || source.id() == Id::SMALLINT;
     const bool supported = (target.id() == Id::FLOAT && small) ||
         (target.id() == Id::DOUBLE && (small || source.id() == Id::INTEGER || source.id() == Id::FLOAT));
-    if (!supported) return {};
+    if (!supported) return false;
+    bool qualified = false;
+    connection_.context->RunFunctionInTransaction([&] {
+        const auto &casts = d::CastFunctionSet::Get(*connection_.context);
+        qualified = !casts.CanOverrideDefaultCast(source, target) && !casts.CanOverrideDefaultCast(target, source);
+    });
+    return qualified;
+}
+std::optional<d::Value> CatalystExpressionCompiler::unwrap_floating_literal(
+        const execution::PlanningBorrow<const c::Cast> &conversion,
+        const execution::PlanningBorrow<const c::Literal> &literal) const {
+    if (!literal || literal->value().IsNull() || !is_lossless_floating_widening(conversion)) return {};
+    const auto source = conversion->child()->data_type(), target = conversion->data_type();
+    if (!target.EqualsIncludingCollation(literal->data_type())) return {};
     std::optional<d::Value> result;
     connection_.context->RunFunctionInTransaction([&] {
         const auto &casts = d::CastFunctionSet::Get(*connection_.context);
