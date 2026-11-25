@@ -1681,9 +1681,9 @@
       "status": "方案成型",
       "published": false,
       "accepted": false,
-      "delivery": "共享工作区未commit/push；远端main新增8提交待merge，本批未发布。",
-      "next": "先修正正式prepare的SDK聚合builtin头准备，再合并远端变动并对固定制品集中验证。",
-      "note": "SQLExecution ID/root/registry/配置/事件及QE eager ALL/NON_ROOT/SKIP已落；CommandResult/Executed/DataWriting/V2、SQLMetric与写统计、真实native完成结果/分区RDD及独立测试已落。本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。 非默认shuffle cleanup、Session tags/artifacts、完整UI/监听consumer及具体V1/V2 writer/provider仍保留缺口。",
+      "delivery": "源码9a6180233及后续owner、SDK修正5c94055b1已本地commit；远端8提交已合并为c6604347a；尚未push，本批未验收。",
+      "next": "先关闭独立review发现的taskCommitTime直传driver并复核，再对最终固定整合制品集中编译与产品测试；通用collector/Union/PG等缺口继续保留。",
+      "note": "SQLExecution ID/root/registry/配置/事件及QE eager ALL/NON_ROOT/SKIP已落；CommandResult/Executed/DataWriting/V2、SQLMetric与写统计、真实native完成结果/分区RDD及独立测试已落。本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。 非默认shuffle cleanup、Session tags/artifacts、完整UI/监听consumer及具体V1/V2 writer/provider仍保留缺口。",
       "documents": [
         "docs/reference/spark-plan.md#sql-command-execution",
         "docs/reference/spark-plan.md#command-execution-validation"
@@ -1701,8 +1701,28 @@
           "path": "runs/dev-prepare/20261125-spark-command-batch-build/report.json",
           "status": "environment-failure",
           "scope": "正式prepare配置失败；SDK缺聚合builtin头；零产品C++编译、零产品测试执行。"
+        },
+        {
+          "path": "runs/dev-prepare/20261125-command-sdk-recovery/report.json",
+          "status": "prepared",
+          "scope": "SDK修正后的正式prepare成功，13.772秒；仅环境准备，未编译或运行C++产品测试。"
+        },
+        {
+          "path": "runs/test-runner/20261125-command-tooling/report.json",
+          "status": "test-failure",
+          "scope": "module_boundaries/build_cache passed；documentation failed（本地runs Markdown链接）；runner failed（既有SDK fixture缺JSON exports）。"
+        },
+        {
+          "path": "runs/test-runner/20261125-command-tooling-r2/report.json",
+          "status": "passed",
+          "scope": "仅复验documentation/runner，均passed；不含C++编译或产品测试，不替代首轮module_boundaries/build_cache证据。"
         }
-      ]
+      ],
+      "review": {
+        "artifact": "9a6180233",
+        "status": "changes-requested",
+        "finding": "taskCommitTime直接传递driver metric；原作者修正中，尚未复核关闭。"
+      }
     }
   ],
   "states": [
@@ -5087,11 +5107,11 @@
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
         "status": "方案成型",
-        "next": "修正正式SDK聚合头准备后，对固定整合制品集中编译、测试与独立review；保留具体provider/通用collector/Union/PG缺口。",
+        "next": "先关闭独立review发现的taskCommitTime直传driver并复核，再对最终固定整合制品集中编译与产品测试；通用collector/Union/PG等缺口继续保留。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。 本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
+        "note": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。 本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
         "published": false,
-        "delivery": "本批共享工作区未commit/push；远端main新增8个提交待合并，未发布本批。",
+        "delivery": "源码9a6180233及后续owner、SDK修正5c94055b1已本地commit；远端8提交已合并为c6604347a；尚未push，本批未验收。",
         "accepted": false,
         "documents": [
           "docs/reference/spark-plan.md#sql-command-execution",
@@ -5113,7 +5133,7 @@
           "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。"
         ],
         "pending_verification": [
-          "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
+          "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。"
         ],
         "consumers": [
           "src/execution/query_execution.cpp",
@@ -5130,7 +5150,7 @@
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
           "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "snapshot": "当前未提交Command/结果/SQLExecution源码批次；非产品验收",
+          "snapshot": "源码9a6180233及后续owner、SDK5c94055b1已commit，已合并远端c6604347a；review修正进行中，未push/未验收。",
           "upstream": {
             "project": "Apache Spark",
             "version": "4.0.1",
@@ -5172,8 +5192,8 @@
             ]
           },
           "previous_status": "待讨论",
-          "method": "对照实际源码与正式prepare报告维护状态；未新增构建/测试/review",
-          "status_basis": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。 本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "method": "核对实际正式prepare/tooling报告及当前独立review状态；无新增编译或产品测试。",
+          "status_basis": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。 本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。",
           "name_search": {
             "src": [],
             "include": [],
@@ -5186,7 +5206,7 @@
           "classification": "已确认源码主体，未编译验收",
           "at": "2026-11-25",
           "basis": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。",
-          "scope": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
+          "scope": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。"
         },
         "status_revision": {
           "at": "2026-11-25",
@@ -5213,7 +5233,7 @@
               "symbol_or_gate": "本批实际源码，未编译"
             }
           ],
-          "pending": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
+          "pending": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。"
         }
       },
       {
@@ -11606,11 +11626,11 @@
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
         "status": "方案成型",
-        "next": "修正正式SDK聚合头准备后，对固定整合制品集中编译、测试与独立review；保留具体provider/通用collector/Union/PG缺口。",
+        "next": "先关闭独立review发现的taskCommitTime直传driver并复核，再对最终固定整合制品集中编译与产品测试；通用collector/Union/PG等缺口继续保留。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。 本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
+        "note": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。 本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
         "published": false,
-        "delivery": "本批共享工作区未commit/push；远端main新增8个提交待合并，未发布本批。",
+        "delivery": "源码9a6180233及后续owner、SDK修正5c94055b1已本地commit；远端8提交已合并为c6604347a；尚未push，本批未验收。",
         "accepted": false,
         "documents": [
           "docs/reference/spark-plan.md#sql-command-execution",
@@ -11632,7 +11652,7 @@
           "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。"
         ],
         "pending_verification": [
-          "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
+          "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。"
         ],
         "consumers": [
           "src/execution/query_execution.cpp",
@@ -11649,7 +11669,7 @@
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
           "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "snapshot": "当前未提交Command/结果/SQLExecution源码批次；非产品验收",
+          "snapshot": "源码9a6180233及后续owner、SDK5c94055b1已commit，已合并远端c6604347a；review修正进行中，未push/未验收。",
           "upstream": {
             "project": "Apache Spark",
             "version": "4.0.1",
@@ -11688,8 +11708,8 @@
             ]
           },
           "previous_status": "待讨论",
-          "method": "对照实际源码与正式prepare报告维护状态；未新增构建/测试/review",
-          "status_basis": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。 本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "method": "核对实际正式prepare/tooling报告及当前独立review状态；无新增编译或产品测试。",
+          "status_basis": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。 本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。",
           "name_search": {
             "src": [],
             "include": [],
@@ -11702,7 +11722,7 @@
           "classification": "已确认源码主体，未编译验收",
           "at": "2026-11-25",
           "basis": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。",
-          "scope": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
+          "scope": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。"
         },
         "status_revision": {
           "at": "2026-11-25",
@@ -11729,7 +11749,7 @@
               "symbol_or_gate": "本批实际源码，未编译"
             }
           ],
-          "pending": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
+          "pending": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。"
         }
       },
       {
@@ -11740,11 +11760,11 @@
         "epic": "EPIC-OPERATORS",
         "owner": "算子迁移",
         "status": "方案成型",
-        "next": "修正正式SDK聚合头准备后，对固定整合制品集中编译、测试与独立review；保留具体provider/通用collector/Union/PG缺口。",
+        "next": "先关闭独立review发现的taskCommitTime直传driver并复核，再对最终固定整合制品集中编译与产品测试；通用collector/Union/PG等缺口继续保留。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。 本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
+        "note": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。 本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
         "published": false,
-        "delivery": "本批共享工作区未commit/push；远端main新增8个提交待合并，未发布本批。",
+        "delivery": "源码9a6180233及后续owner、SDK修正5c94055b1已本地commit；远端8提交已合并为c6604347a；尚未push，本批未验收。",
         "accepted": false,
         "documents": [
           "docs/reference/spark-plan.md#sql-command-execution",
@@ -11766,7 +11786,7 @@
           "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。"
         ],
         "pending_verification": [
-          "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
+          "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。"
         ],
         "consumers": [
           "src/execution/query_execution.cpp",
@@ -11791,7 +11811,7 @@
         "audit": {
           "at": "2026-11-25T18:24:39+08:00",
           "revision": "ecfa08ae23efa39fc4c9b724e87cfcf4d01fd972",
-          "snapshot": "当前未提交Command/结果/SQLExecution源码批次；非产品验收",
+          "snapshot": "源码9a6180233及后续owner、SDK5c94055b1已commit，已合并远端c6604347a；review修正进行中，未push/未验收。",
           "upstream": {
             "project": "Apache Spark",
             "version": "4.0.1",
@@ -11832,8 +11852,8 @@
             ]
           },
           "previous_status": "待讨论",
-          "method": "对照实际源码与正式prepare报告维护状态；未新增构建/测试/review",
-          "status_basis": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。 本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "method": "核对实际正式prepare/tooling报告及当前独立review状态；无新增编译或产品测试。",
+          "status_basis": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。 本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。",
           "name_search": {
             "src": [],
             "include": [],
@@ -11851,7 +11871,7 @@
           "classification": "已确认源码主体，未编译验收",
           "at": "2026-11-25",
           "basis": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。",
-          "scope": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
+          "scope": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。"
         },
         "status_revision": {
           "at": "2026-11-25",
@@ -11878,7 +11898,7 @@
               "symbol_or_gate": "本批实际源码，未编译"
             }
           ],
-          "pending": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
+          "pending": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。"
         }
       },
       {
@@ -28466,9 +28486,9 @@
         "status": "方案成型",
         "published": false,
         "accepted": false,
-        "delivery": "共享工作区未commit/push；远端main新增8提交待merge，本批未发布。",
-        "next": "先修正正式prepare的SDK聚合builtin头准备，再合并远端变动并对固定制品集中验证。",
-        "note": "SQLExecution ID/root/registry/配置/事件及QE eager ALL/NON_ROOT/SKIP已落；CommandResult/Executed/DataWriting/V2、SQLMetric与写统计、真实native完成结果/分区RDD及独立测试已落。本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。 非默认shuffle cleanup、Session tags/artifacts、完整UI/监听consumer及具体V1/V2 writer/provider仍保留缺口。",
+        "delivery": "源码9a6180233及后续owner、SDK修正5c94055b1已本地commit；远端8提交已合并为c6604347a；尚未push，本批未验收。",
+        "next": "先关闭独立review发现的taskCommitTime直传driver并复核，再对最终固定整合制品集中编译与产品测试；通用collector/Union/PG等缺口继续保留。",
+        "note": "SQLExecution ID/root/registry/配置/事件及QE eager ALL/NON_ROOT/SKIP已落；CommandResult/Executed/DataWriting/V2、SQLMetric与写统计、真实native完成结果/分区RDD及独立测试已落。本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。 真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。 非默认shuffle cleanup、Session tags/artifacts、完整UI/监听consumer及具体V1/V2 writer/provider仍保留缺口。",
         "documents": [
           "docs/reference/spark-plan.md#sql-command-execution",
           "docs/reference/spark-plan.md#command-execution-validation"
@@ -28486,8 +28506,28 @@
             "path": "runs/dev-prepare/20261125-spark-command-batch-build/report.json",
             "status": "environment-failure",
             "scope": "正式prepare配置失败；SDK缺聚合builtin头；零产品C++编译、零产品测试执行。"
+          },
+          {
+            "path": "runs/dev-prepare/20261125-command-sdk-recovery/report.json",
+            "status": "prepared",
+            "scope": "SDK修正后的正式prepare成功，13.772秒；仅环境准备，未编译或运行C++产品测试。"
+          },
+          {
+            "path": "runs/test-runner/20261125-command-tooling/report.json",
+            "status": "test-failure",
+            "scope": "module_boundaries/build_cache passed；documentation failed（本地runs Markdown链接）；runner failed（既有SDK fixture缺JSON exports）。"
+          },
+          {
+            "path": "runs/test-runner/20261125-command-tooling-r2/report.json",
+            "status": "passed",
+            "scope": "仅复验documentation/runner，均passed；不含C++编译或产品测试，不替代首轮module_boundaries/build_cache证据。"
           }
-        ]
+        ],
+        "review": {
+          "artifact": "9a6180233",
+          "status": "changes-requested",
+          "finding": "taskCommitTime直接传递driver metric；原作者修正中，尚未复核关闭。"
+        }
       }
     ],
     "legacy_entries": [
@@ -28805,7 +28845,7 @@
           ],
           "translation": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。",
           "execution": "src/execution/command_result.cpp；src/execution/command_result_exec.cpp；src/spark_task/completed_result.cpp",
-          "verification": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "verification": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。",
           "remaining": "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
           "issue": "OPERATOR-CommandResultExec",
           "parents": [
@@ -28818,7 +28858,7 @@
           "basic_implementation": {
             "classification": "已确认源码主体，未编译验收",
             "basis": "CommandResult LP/PP已接入：保留output、LP/PP provenance与完成native结果；BasicOperators使用active Session选择。collect/take/tail累加driver指标并投递同Context bus，iterator不累加；execute使用真实均衡切片RDD，空结果emptyRDD，Task更新同ID reset副本。",
-            "scope": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
+            "scope": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。"
           },
           "followup_kind": "源码包已落地，生产完整域未闭合"
         },
@@ -29089,7 +29129,7 @@
           "translation": "本体未翻译；不能将新CommandResult/Executed源码包外推到SQL scripting/MultiResult。",
           "execution": "src/execution/query_execution.cpp:523；src/execution/spark_planner.cpp:34；src/execution/spark_plan.cpp:126；src/frontend/pg/runtime.c:207",
           "verification": "未对齐完整节点专项报告，不是未实现结论",
-          "remaining": "SQL scripting/MultiResultExec源最后child执行及空children语义尚未翻译；本批QE命令分类/基础exec已接入，不再沿用通用COMMAND明确拒绝作为缺口依据。本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "remaining": "SQL scripting/MultiResultExec源最后child执行及空children语义尚未翻译；本批QE命令分类/基础exec已接入，不再沿用通用COMMAND明确拒绝作为缺口依据。本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。",
           "issue": "OPERATOR-MultiResultExec",
           "parents": [
             "SparkPlan"
@@ -30030,7 +30070,7 @@
           ],
           "translation": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。",
           "execution": "src/execution/command/executed_command_exec.cpp；src/execution/query_execution.cpp；src/execution/spark_strategies.cpp",
-          "verification": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "verification": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。",
           "remaining": "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
           "issue": "OPERATOR-ExecutedCommandExec",
           "parents": [
@@ -30042,7 +30082,7 @@
           "basic_implementation": {
             "classification": "已确认源码主体，未编译验收",
             "basis": "RunnableCommand与ExecutedCommandExec已按commands.scala翻译，真实Session run成功后才发布普通lazy完成结果，失败可重试；collect/take/tail/iterator复用结果，doExecute真实单片完成数据RDD。BasicOperators与QE ALL/NON_ROOT/SKIP/eager路径已接。",
-            "scope": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
+            "scope": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。"
           },
           "followup_kind": "源码包已落地，生产完整域未闭合"
         },
@@ -30059,7 +30099,7 @@
           ],
           "translation": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。",
           "execution": "src/execution/command/data_writing_command.cpp；src/execution/command/data_writing_command_exec.cpp；src/execution/datasources/basic_write_job_stats_tracker.cpp",
-          "verification": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "verification": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。",
           "remaining": "真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
           "issue": "OPERATOR-DataWritingCommandExec",
           "parents": [
@@ -30071,7 +30111,7 @@
           "basic_implementation": {
             "classification": "已确认源码主体，未编译验收",
             "basis": "DataWritingCommand/Exec骨架已按固定源接入真实Session/child、run成功lazy缓存、结果schema校验、单片RDD、写指标与BasicWriteJobStatsTracker；现有PG写入链保持原职责，具体writer/commit/provider仍不由骨架证明。",
-            "scope": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。"
+            "scope": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。"
           },
           "followup_kind": "源码包已落地，生产完整域未闭合"
         },
@@ -33610,7 +33650,7 @@
           ],
           "translation": "V2 run/成功lazy结果缓存、schema校验、collect/iterator/take/tail和单片RDD合同已翻译；LeafV2保持叶子角色。",
           "execution": "src/execution/datasources/v2/v2_command_exec.cpp",
-          "verification": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "verification": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。",
           "remaining": "具体V2命令provider和写入/commit链仍待接；真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
           "issue": "OP-INVENTORY",
           "parents": [
@@ -33630,7 +33670,7 @@
           "group": "抽象基础合同",
           "translation": "V2 run/成功lazy结果缓存、schema校验、collect/iterator/take/tail和单片RDD合同已翻译；LeafV2保持叶子角色。",
           "execution": "src/execution/datasources/v2/v2_command_exec.cpp",
-          "verification": "本批源码与测试已落地，尚未编译、运行产品测试或独立review。正式 prepare_dev 配置以 environment-failure 退出：DuckDB SDK 缺 core_functions/aggregate/distributive_functions.hpp（聚合 builtin 头），零产品测试执行。先修正式环境再集中验证。",
+          "verification": "本批C++仍未编译或运行产品测试，未验收。首次正式prepare因SDK缺聚合builtin头失败；SDK修正5c94055b1后正式prepare恢复成功（13.772秒，约14秒）。正式tooling首轮module_boundaries/build_cache通过；documentation因本地runs Markdown链接、runner因既有SDK fixture缺JSON exports失败。修正文档文本与fixture后，仅documentation/runner复验均通过，保留首轮失败。固定源码9a6180233独立review发现taskCommitTime直传driver，原作者修正中，尚未关闭或通过复核。",
           "remaining": "具体V2命令provider和写入/commit链仍待接；真实 SparkPlan runJob collector、iterator逐分区调度、take/tail分区探测算法未接；完成结果RDD不能作为NativeBatchPlanningRDD进入现有Union。全命令Union分类已翻译但实际collect仍拒绝；生产listener bus、具体命令provider及PG端到端未闭合。",
           "implementation_files": [
             "src/execution/datasources/v2/v2_command_exec.cpp"
