@@ -26,6 +26,7 @@ from nightly_resources import cpu_list, memory_bytes
 
 from nightly_report import preview, read, write, validate_config
 from nightly_compare import assemble
+from parameter_names import canonical_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SITE = ROOT / 'scripts/nightly/site.json'
@@ -38,6 +39,11 @@ def digest(path):
 def site_config(path=None):
     site = read(path or os.environ.get('CSPARK_NIGHTLY_SITE', DEFAULT_SITE))
     site.setdefault('downloads_dir', site['remote_parent'] + '/cspark-downloads')
+    if site.get('planning_engine', 'duckdb') not in ('spark', 'duckdb'):
+        raise ValueError('planning_engine must be spark or duckdb')
+    for key in ('spark_baseline_allow_build_image_difference', 'spark_baseline_allow_cpu_affinity_difference'):
+        if type(site.get(key, False)) is not bool:
+            raise ValueError(key + ' must be boolean')
     for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_git_bundle','downloads_dir') if k in site]):
         value = site[key]
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+',value) or '..' in Path(value).parts:
@@ -327,12 +333,16 @@ def make_config(root,site,directory,run_id,source_sha,facts):
                            'cspark PG request through full receipt vs Spark spark.sql.collect; startup excluded',
                            'AQE on; 16 partitions; 300s query/task budget; exact numeric and duplicate-sensitive comparison; ORDER BY ties accepted only when proven',
                            'DuckDB 2.0.0 same-file oracle; no numerical tolerance; failed attempts explicitly counted'],
-              'cohorts':read(root/'scripts/nightly/cohorts.json')}
+              'cohorts':read(root/'scripts/nightly/cohorts.json'),
+              'planning_engine':site.get('planning_engine', 'duckdb')}
     if site.get('hdfs_dataset'):
         metadata['series'] = 'sf10-hdfs-single-host-dynamic-resources-v1'
         metadata['environment']['hdfs_rpc_endpoint'] = facts['hdfs_rpc_endpoint']
         metadata['dataset'].update(path=site['hdfs_dataset']['prefix'], oracle_path=site['dataset'])
         metadata['procedure'][1] = 'cspark and Spark scan fixed HDFS files; local oracle copy and SQL hashes verified'
+    if metadata['planning_engine'] == 'spark':
+        metadata['series'] += '-spark-planning'
+        metadata['procedure'].append('cspark uses the C++ Spark planning engine; unsupported SQL fails without fallback')
     return {'output':str(directory.relative_to(root)),'driver':'builtin-nightly',
             'main_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip(),
             'source_sha256':source_sha,'queries':list(range(1,100)),'rounds':[0,1,2,3],
@@ -617,10 +627,13 @@ class Deployment:
         resources = site['resources']
         host = site['host']
         master = f'{host}:{site["ports"]["master"]}'
-        native_env = {key: value for key, value in env.items() if key.startswith('CSPARK_')}
-        container_env = {key: value for key, value in env.items() if key not in native_env}
+        native_env = {canonical_environment(key): value for key, value in env.items()
+                      if key.startswith(('CSPARK_', 'LEMO_'))}
+        container_env = {key: value for key, value in env.items()
+                         if not key.startswith(('CSPARK_', 'LEMO_'))}
         runtime_filter = config.get('runtime_filter')
-        options = {'--aqe': 'off' if runtime_filter is not None else 'on',
+        options = {'--planning-engine': site.get('planning_engine', 'duckdb'),
+                   '--aqe': 'off' if runtime_filter is not None else 'on',
                    '--task-timeout-ms': 300000, '--admission-timeout-ms': 300000}
         if runtime_filter is not None:
             options['--native-optimizer-rule'] = 'runtime-filter=' + runtime_filter
@@ -645,7 +658,7 @@ class Deployment:
                                  state_directory=f'/work/worker/state{index}', slots=resources['slots'],
                                  threads=resources['threads'], memory_bytes=resources['worker_execution_bytes'],
                                  options={'--heartbeat-ms': 1000},
-                                 environment={**native_env, 'CSPARK_WORKER_RESOURCE_MODE': 'shared'})
+                                 environment={**native_env, 'LEMO_WORKER_RESOURCE_MODE': 'shared'})
             instances.append((name, 'worker', worker_config, resources['worker_cpus'][index],
                               resources['worker_memory'],
                               [mount for mount in mounts if mount[1] != '/work/dataset'] if source else mounts))
@@ -696,10 +709,11 @@ class Deployment:
             env['CSPARK_SHUFFLE_PARQUET_EXPERIMENT'] = config.get('parquet_experiment','baseline')
             for key, value in config.get('shuffle_output_budgets', {}).items():
                 env['CSPARK_SHUFFLE_OUTPUT_' + key.upper() + '_BYTES'] = str(value)
+        env = {canonical_environment(key): value for key, value in env.items()}
         workload=self.start_compute(config,mounts,env,source)
         control=workload[0]
         # The client waits for two registered idle Workers before signalling ready.
-        self.docker('exec','-d',*[arg for key,value in env.items() if key.startswith('CSPARK_')
+        self.docker('exec','-d',*[arg for key,value in env.items() if key.startswith('LEMO_')
                                  for arg in ('-e',f'{key}={value}')],control,
                     'sh','-c','exec python3 /work/source/scripts/nightly/cspark_client.py > /work/logs/cspark.log 2>&1')
         self.wait('cspark.ready',180,workload)
@@ -950,6 +964,8 @@ def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,
             validate_config(config)
             if cspark_once:
                 config.update(mode='cspark-single-round', engines=['cspark'], rounds=[0], spark_baseline=str(Path(spark_baseline).resolve()))
+                config['spark_baseline_allow_build_image_difference'] = site.get('spark_baseline_allow_build_image_difference', False)
+                config['spark_baseline_allow_cpu_affinity_difference'] = site.get('spark_baseline_allow_cpu_affinity_difference', False)
             if trace_queries:
                 config.update(mode='cspark-trace', engines=['cspark'], rounds=[0], queries=trace_queries, trace=True)
                 config['nightly']['environment']['topology'] = 'single host, two cspark Workers'

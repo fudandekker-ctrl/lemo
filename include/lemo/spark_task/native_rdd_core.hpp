@@ -35,7 +35,7 @@ protected:
     NativeBatchRDD(std::shared_ptr<SparkContext>, Dependencies, std::shared_ptr<const NativeRDDPlanningServices>);
 private:
     friend class NativeBatchPlanningRDD;
-    enum class DirectDomain { Inputless, LocalCollection, Range, FixedSource, Window, Coalesced, Union, Shuffle };
+    enum class DirectDomain { Inputless, LocalCollection, Range, RegionRecipe, FixedSource, Window, Coalesced, Union, Shuffle };
     struct DirectCompute {
         DirectDomain domain;
         std::shared_ptr<const NativeRDDSealedCompute> computation;

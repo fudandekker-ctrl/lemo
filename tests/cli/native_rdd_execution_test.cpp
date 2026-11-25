@@ -18,6 +18,9 @@
 #include "lemo/plan/source_inputs.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/limit.hpp"
+#include "lemo/execution/expand_exec.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
@@ -238,7 +241,8 @@ class Session final : public e::QueryExecutionSession {
         cppgc::Member<const e::SparkPlanRDDBackend>, e::NativeBatchPreparationOptions::Stored,
         typename c::FieldCodec<NativeFixedSplitProvider>::Stored, c::QualifiedNative<NativePlanningConnection>>;
     using GCArgs = Stored;
-    static GCArgs prepare(e::PlanningOwnerAccess &access, const fs::path &root) {
+    static GCArgs prepare(e::PlanningOwnerAccess &access, const fs::path &root,
+            std::optional<int32_t> leaf_parallelism = {}) {
         d::DuckDB database(nullptr);
         auto connection = NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(database));
         auto conf = c::NativeSQLConfLease::create(); configure_exclusions(conf.get());
@@ -248,6 +252,7 @@ class Session final : public e::QueryExecutionSession {
         auto services = Services::create(root);
         auto backend = make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
         NativeReadSessionOptions options; options.planner.join_selection.join_selection.num_shuffle_partitions = 2;
+        options.planner.leaf_node_default_parallelism = leaf_parallelism;
         auto actual = NativeReadSession::create(access, connection, manager, make<Hints>(), conf,
             make<sql::ExperimentalMethods>(), backend, make<Diagnostics>(), NativeReadCachePolicy::DisabledRegistration, options);
         return {access.member(actual), c::qualify_native(std::move(conf)), c::qualify_native(std::move(services)),
@@ -261,6 +266,7 @@ public:
     Session(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : QueryExecutionSession(access), fields_(std::move(args)) {}
     NativeReadSession::Ptr actual() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
     auto connection() const { return fields_.get<7>().get().get(); }
+    NativePlanningConnection connection_owner() const { return fields_.get<7>().get(); }
     Borrow<e::SparkPlanRDDBackend> native_backend() const { return e::CurrentAccess::get().local(fields_.get<4>()); }
     NativeFixedSplitProvider source_split() const {
         auto access = e::CurrentAccess::get();
@@ -633,6 +639,188 @@ void basic_composition(const Directory &directory, const TableDefinition &fixed)
     host.collect(); host.close();
     verify_native_checks(checks);
 }
+void expand_composition(const Directory &directory) {
+    const auto file = directory.path / "expand-composition.parquet";
+    DuckDBExecutor writer((directory.path / "expand-composition-writer").string());
+    writer.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT),(2),(2),(1),(7))t(value)) TO " +
+        sql_string(file.string()) + " (FORMAT PARQUET)");
+    const auto fixed = discover_parquet_table({file});
+    std::vector<NativeCheck> checks;
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_context = util::ThreadContext::bind_root();
+        test::initialize_planner_conf();
+        for (bool optional : {true, false}) {
+            auto session = make<Session>(directory.path / (optional ? "expand-on" : "expand-off"), 3);
+            if (!optional) session->disable_optional_preparations();
+            auto excluded = session->conf()->optimizer_excluded_rules().value_or("");
+            for (const auto *rule : {"CollapseRepartition", "LimitPushDown", "EliminateLimits",
+                    "PropagateEmptyRelation", "PruneFilters", "ConvertToLocalRelation"})
+                excluded += std::string(",org.apache.spark.sql.catalyst.optimizer.") + rule;
+            const auto local_input = [&]() -> LP {
+                auto owner = session->connection_owner();
+                auto result = owner.get()->Query("SELECT * FROM (VALUES (NULL::BIGINT),(2),(2),(1),(7))t(value)");
+                if (result->HasError()) result->ThrowError();
+                std::vector<d::unique_ptr<d::DataChunk>> chunks;
+                std::vector<std::reference_wrapper<d::DataChunk>> references;
+                while (auto chunk = result->Fetch()) chunks.push_back(std::move(chunk));
+                for (auto &chunk : chunks) references.emplace_back(*chunk);
+                auto data = std::make_shared<NativeLocalRelationData>(owner, result->GetTypes(), references);
+                return make<c::LocalRelation>(c::LogicalPlan::Attributes{
+                    make<c::AttributeReference>("value", d::LogicalType::BIGINT, true)}, catalyst_local_relation_data(data));
+            };
+            // Exercise the actual default conversion rule before applying the
+            // matrix's shape-preserving exclusions. ColumnPruning must retain
+            // Project({}) over this supported nonzero-width local source,
+            // rather than materializing an unsupported nonempty zero-field leaf.
+            for (bool count_star : {false, true}) {
+                LP logical = make<c::Expand>(c::Expand::Projections(2), c::LogicalPlan::Attributes{}, local_input());
+                if (count_star) {
+                    auto count = bind_native_count_star(*session->connection())->to_aggregate_expression();
+                    logical = make<c::Aggregate>(c::LogicalPlan::Expressions{}, c::Aggregate::AggregateList{
+                        make<c::Alias>(count, "rows")}, logical);
+                } else {
+                    logical = make<c::Project>(c::Project::ProjectList{
+                        make<c::Alias>(make<c::Literal>(d::Value::BIGINT(7)), "value")}, logical);
+                }
+                auto query = make<e::QueryExecution>(session, logical);
+                check(!query->optimized_plan()->exists([](const LP &node) {
+                    const auto local = cast<c::LocalRelation>(node);
+                    return local && local->output().empty() && local->data() && local->data()->row_count() > 0;
+                }), "default optimizer materialized an unsupported nonempty zero-column LocalRelation");
+                auto wrapper = cast<e::SQLPlanningRDD>(query->to_rdd());
+                const auto number = uint64_t(1300 + (optional ? 0 : 10) + (count_star ? 1 : 0));
+                auto compiled = lower_native_rdd_execution(wrapper, {p::PlanId(number), 0}, p::SessionId(number + 200));
+                check(compiled.query.validation && validate_plan(compiled.query).size() == 1 &&
+                    compiled.query.stages.size() == (count_star ? 2U : 1U),
+                    "default LocalRelation zero-field fallback lost the real Expand/COUNT execution path");
+                Rows expected = count_star ? Rows{"10"} : Rows(10, "7");
+                checks.push_back({std::move(compiled), directory.path / ("expand-default-local-" + std::to_string(number)),
+                    std::move(expected), 0, "default LocalRelation zero-field fallback changed multiplicity"});
+            }
+            session->conf()->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
+            for (unsigned source = 0; source < 8; ++source) for (unsigned consumer = 0; consumer < 10; ++consumer) {
+                LP seed = make<c::Range>(0, 6, 1, 3);
+                Rows seed_rows{"0", "1", "2", "3", "4", "5"};
+                size_t partitions = 3;
+                if (source == 1) {
+                    seed = local_input(); seed_rows = {"NULL", "2", "2", "1", "7"};
+                } else if (source == 2) {
+                    seed = make<c::OneRowRelation>(); seed_rows = {"7"}; partitions = 1;
+                } else if (source == 3) {
+                    seed = make<c::Range>(0, 0, 1, 3); seed_rows.clear(); partitions = 0;
+                } else if (source == 4 || source == 7) {
+                    seed = source_only(session, fixed); seed_rows = {"NULL", "2", "2", "1", "7"}; partitions = 1;
+                    if (source == 7) {
+                        seed = make<c::Filter>(c::Literal::false_literal(), seed); seed_rows.clear();
+                    }
+                } else if (source == 5) {
+                    seed = make<c::Repartition>(2, false, make<c::Union>(seed, local_input())); partitions = 2;
+                    seed_rows.insert(seed_rows.end(), {"NULL", "2", "2", "1", "7"});
+                } else if (source == 6) {
+                    seed = make<c::LocalRelation>(c::LogicalPlan::Attributes{
+                        make<c::AttributeReference>("value", d::LogicalType::BIGINT, true)});
+                    seed_rows.clear(); partitions = 0;
+                }
+                const auto key = make<c::AttributeReference>("expanded", d::LogicalType::BIGINT, true);
+                const auto value = seed->output().empty() ? c::Expression::Ptr(make<c::Literal>(d::Value::BIGINT(7))) :
+                    c::Expression::Ptr(seed->output()[0]);
+                const bool zero_business = consumer == 7 || consumer == 9;
+                c::Expand::Projections projections = zero_business ? c::Expand::Projections(2) :
+                    c::Expand::Projections{{value}, {make<c::Literal>(d::Value(d::LogicalType::BIGINT))}};
+                LP logical = make<c::Expand>(std::move(projections), zero_business ? c::LogicalPlan::Attributes{} :
+                    c::LogicalPlan::Attributes{key}, seed);
+                Rows expected_rows = seed_rows;
+                expected_rows.insert(expected_rows.end(), seed_rows.size(), "NULL");
+                size_t expected_count = expected_rows.size();
+                bool exact_rows = true;
+                if (consumer == 1) {
+                    logical = make<c::Filter>(make<c::IsNotNull>(key), logical);
+                    logical = make<c::Project>(c::Project::ProjectList{
+                        make<c::Alias>(key, "duplicate"), make<c::Alias>(key, "duplicate")}, logical);
+                    expected_rows.clear();
+                    for (const auto &cell : seed_rows) if (cell != "NULL") expected_rows.push_back(cell + '|' + cell);
+                    expected_count = expected_rows.size();
+                } else if (consumer == 2 || consumer == 8) {
+                    if (consumer == 8) logical = make<c::Sort>(c::SortOrder::Ordering{
+                        make<c::SortOrder>(key, c::SortDirection::descending(), c::NullOrdering::nulls_last())}, false, logical);
+                    logical = make<c::LocalLimit>(make<c::Literal>(d::Value::INTEGER(1)), logical);
+                    expected_count = seed_rows.empty() ? 0 : partitions; exact_rows = false;
+                } else if (consumer == 3) {
+                    logical = make<c::Sort>(c::SortOrder::Ordering{
+                        make<c::SortOrder>(key, c::SortDirection::descending(), c::NullOrdering::nulls_last())}, false, logical);
+                } else if (consumer == 4) {
+                    logical = make<c::GlobalLimit>(make<c::Literal>(d::Value::INTEGER(1)), logical);
+                    expected_count = seed_rows.empty() ? 0 : 1; exact_rows = false;
+                } else if (consumer == 5) {
+                    logical = make<c::Repartition>(1, true, logical);
+                } else if (consumer == 6) {
+                    logical = make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{key}, logical, 2);
+                } else if (zero_business) {
+                    if (consumer == 9) {
+                        logical = make<c::LocalLimit>(make<c::Literal>(d::Value::INTEGER(1)), logical);
+                        expected_count = seed_rows.empty() ? 0 : partitions;
+                    }
+                    logical = make<c::Project>(c::Project::ProjectList{
+                        make<c::Alias>(make<c::Literal>(d::Value::BIGINT(7)), "value")}, logical);
+                    expected_rows.assign(expected_count, "7");
+                }
+                auto query = make<e::QueryExecution>(session, logical);
+                auto wrapper = cast<e::SQLPlanningRDD>(query->to_rdd());
+                auto root = cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());
+                const auto find_expand = [&](const auto &self, NativeBatchPlanningRDD::Ptr input) -> Borrow<NativeNarrowPlanningRDD> {
+                    if (cast<e::ExpandExec>(input->region())) return cast<NativeNarrowPlanningRDD>(input);
+                    for (auto child : input->inputs()) if (auto found = self(self, cast<NativeBatchPlanningRDD>(child))) return found;
+                    return {};
+                };
+                const auto actual = find_expand(find_expand, root);
+                check(actual && actual->get_num_partitions() == int32_t(partitions) &&
+                    *actual->partitions() == *actual->parent()->partitions() && !actual->partitioner() &&
+                    actual->region()->output_partitioning()->num_partitions() == 0 && actual->region()->output_ordering().empty(),
+                    "Expand changed its real seed partitions or inherited unproved Hash/ordering");
+                const auto number = uint64_t(1000 + source * 10 + consumer + (optional ? 0 : 100));
+                auto compiled = lower_native_rdd_execution(wrapper, {p::PlanId(number), 0}, p::SessionId(number + 200));
+                check(compiled.query.validation && validate_plan(compiled.query).size() == 1,
+                    "Expand composition did not preserve the selected typed graph");
+                const bool shuffle = consumer >= 4 && consumer <= 6;
+                check(compiled.query.stages.size() == (shuffle ? 2U : 1U),
+                    "Expand composition introduced a stage or lost its required Exchange");
+                check(compiled.query.stages.back().tasks.size() == (shuffle ? (consumer == 6 ? 2U : 1U) : partitions),
+                    "Expand consumer changed its complete Task domain");
+                // Preserve this existing fixture's 120-second budget: every
+                // source/consumer/options combination lowers and validates;
+                // execute representatives for each seed, consumer, empty and
+                // zero-business family instead of 48 repeated cluster jobs.
+                const bool execute_case = optional ? (source == 0 || consumer == 0 || consumer == 7 ||
+                    (source == 3 && (consumer == 4 || consumer == 6)) || (source == 7 && consumer == 2)) :
+                    (source == 0 && (consumer == 2 || consumer == 6 || consumer == 7 || consumer == 9));
+                if (!execute_case) continue;
+                if (exact_rows) std::sort(expected_rows.begin(), expected_rows.end());
+                checks.push_back({std::move(compiled), directory.path / ("expand-composition-" + std::to_string(number)),
+                    exact_rows ? std::optional<Rows>(std::move(expected_rows)) : std::nullopt, expected_count,
+                    "Expand composition changed NULL/duplicate rows, multiplication or per-partition slicing"});
+            }
+        }
+    });
+    host.collect(); host.close();
+    WorkerServer first({"127.0.0.1", 0}, "127.0.0.1", directory.path / "expand-composition-worker-a"); first.start();
+    WorkerServer second({"127.0.0.1", 0}, "127.0.0.1", directory.path / "expand-composition-worker-b"); second.start();
+    d::DuckDB database(nullptr); d::Connection reader(database);
+    for (const auto &entry : checks) {
+        Rows actual;
+        if (entry.execution.query.stages.size() == 1) actual = worker_execute(entry.execution, entry.directory);
+        else {
+            test::RegisteredCoordinator coordinator(entry.directory, {first.endpoint(), second.endpoint()});
+            const auto path = coordinator.execute(entry.execution.query);
+            auto result = reader.Query("SELECT * FROM read_parquet(" + sql_string(path.string()) + ")");
+            if (result->HasError()) result->ThrowError();
+            while (auto chunk = result->Fetch()) for (d::idx_t row = 0; row < chunk->size(); ++row)
+                actual.push_back(chunk->GetValue(0, row).IsNull() ? "NULL" : chunk->GetValue(0, row).ToString());
+            std::sort(actual.begin(), actual.end());
+        }
+        check(entry.expected ? actual == *entry.expected : actual.size() == entry.expected_size, entry.message);
+    }
+}
 void actual_ep(const Directory &directory,const TableDefinition &fixed) {
     std::vector<NativeCheck> checks;
     e::PlanningHeapHost host;
@@ -897,6 +1085,6 @@ int main() {
         for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
             " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
         auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
-        actual_ep(directory,fixed);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
+        actual_ep(directory,fixed);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);expand_composition(directory);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

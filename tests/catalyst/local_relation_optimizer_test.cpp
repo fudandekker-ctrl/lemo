@@ -151,6 +151,19 @@ void conversion(lemo::NativePlanningConnection lease, const PlanningBorrow<const
     check(empty_result && empty_result->data() && empty_result->data()->row_count() == 0, "default empty data converts without inventing rows");
     auto zero_columns = cast_node<const LocalRelation>(rule->apply(make<Project>(Project::ProjectList{}, input)));
     check(zero_columns && zero_columns->output().empty() && zero_columns->data()->row_count() == data->row_count(), "zero-column projection preserves row multiplicity");
+    auto bounded = make<ConvertToLocalRelation>(evaluator, false);
+    auto zero_project = make<Project>(Project::ProjectList{}, input);
+    check(bounded->apply(zero_project) == zero_project,
+        "declined nonempty zero-column materialization preserves the original legal Project");
+    auto empty_zero = cast_node<const LocalRelation>(bounded->apply(make<Project>(Project::ProjectList{}, empty)));
+    check(empty_zero && empty_zero->output().empty() && empty_zero->data()->row_count() == 0,
+        "materialization qualification must still admit empty zero-column results");
+    auto filtered_zero = make<Filter>(Literal::true_literal(), zero_columns);
+    check(bounded->apply(filtered_zero) == filtered_zero,
+        "the materialized result qualification applies to Filter as well as Project");
+    auto eliminated_zero = cast_node<const LocalRelation>(bounded->apply(make<Filter>(Literal::false_literal(), zero_columns)));
+    check(eliminated_zero && eliminated_zero->output().empty() && eliminated_zero->data()->row_count() == 0,
+        "filtering a zero-column row bag to empty remains materializable");
     auto unevaluable = make<Project>(Project::ProjectList{alias(make<CurrentCatalog>())}, input);
     check(rule->apply(unevaluable) == unevaluable, "source Unevaluable guard preserves unfinalized expression");
     auto scalar = make<ScalarSubquery>(make<Project>(Project::ProjectList{a}, input));

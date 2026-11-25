@@ -1,5 +1,6 @@
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/cli/native_source_aqe_observer.hpp"
+#include "lemo/cli/native_aqe_shuffle_read.hpp"
 #include "lemo/cli/native_shuffle_map_sizes.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
@@ -58,7 +59,24 @@ public:
         require(shuffle == shuffle_id_ && reducer >= 0 && reducer < reducers_, "foreign native Shuffle map-size request");
         return map_sizes_ ? map_sizes_->for_reducer(reducer) : std::vector<int64_t>(mappers_, -1);
     }
-    void revoke() { require(revocable_, "only source-owned runtime may be revoked"); revoked_ = true; map_sizes_.reset(); }
+    execution::PlanningRDD::Ptr get_shuffle_rdd(const ShufflePtr &exchange, const execution::PartitionSpecs &specs, execution::PlanningRDD::Ptr lineage) override {
+        check(exchange);
+        require(revocable_,"AQE reader requires controller-owned Shuffle runtime");
+        auto access = e::CurrentAccess::get();
+        auto source = access.cast<const NativeShuffledPlanningRDD>(lineage);
+        require(bool(source),"actual native AQE Shuffle reader lineage unavailable");
+        require(bool(reader_generation_), "native AQE reader requires actual current selected materialization");
+        validate_native_aqe_shuffle_reader(exchange,source,shuffle_id_,mappers_,reducers_);
+        return NativeAQEShuffleReadPlanningRDD::create(access,source,reader_generation_,specs);
+    }
+    void select_reader_source(const Materialization &source, const std::vector<uint32_t> &maps, uint32_t port) {
+        require(revocable_ && !reader_generation_,"source Shuffle read generation already issued");
+        reader_generation_ = NativeAQEShuffleReadGeneration::from_authenticated(source,maps,port,reducers_);
+    }
+    void revoke() {
+        require(revocable_, "only source-owned runtime may be revoked"); revoked_ = true; map_sizes_.reset();
+        if (reader_generation_) reader_generation_->revoke();
+    }
     void invalidate_map_sizes() { map_sizes_.reset(); } // Revoke derived statistics only, never outputs.
     void statistics(c::BigInt bytes, c::BigInt rows, NativeShuffleMapSizes map_sizes) {
         require(!statistics_, "native Shuffle statistics already settled");
@@ -77,6 +95,7 @@ private:
     const int32_t mappers_, reducers_, shuffle_id_;
     const bool revocable_;
     bool revoked_ = false;
+    std::shared_ptr<NativeAQEShuffleReadGeneration> reader_generation_;
     std::optional<NativeShuffleMapSizes> map_sizes_;
     std::weak_ptr<Submission> issued_;
     std::optional<std::pair<c::BigInt, c::BigInt>> statistics_;
@@ -466,13 +485,14 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
     using Registrations = std::map<uint32_t, std::vector<Registration>>;
     using Maps = std::map<uint32_t, std::vector<uint32_t>>;
     using RetiredStages = std::vector<cppgc::Member<const aq::ShuffleQueryStageExec>>;
-    using GCArgs = std::tuple<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages>;
+    using Readers = std::map<uint32_t,cppgc::Member<const e::PlanningRDD>>;
+    using GCArgs = std::tuple<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages, Readers>;
     friend struct c::NodeFactory<State>;
     static GCArgs prepare(e::PlanningOwnerAccess &access, std::shared_ptr<const ExecutionPlanSnapshot> definition,
             const std::vector<NativeShuffleQueryStageBinding> &bindings) {
         nd::require(bool(definition), "source registry requires an actual execution definition");
         auto factory = c::NodeFactory<nd::Factory>::make(access, bindings, true);
-        Maps maps;
+        Maps maps; Readers readers;
         for (const auto &binding : bindings) {
             const auto &stages = definition->plan().stages;
             auto stage = std::find_if(stages.begin(), stages.end(), [&](const auto &s) { return s.id == binding.producer_stage; });
@@ -483,9 +503,16 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
                 exchange->port == binding.output_port && exchange->buckets == binding.buckets, "source Shuffle binding differs from actual EP");
             std::vector<uint32_t> tasks;
             for (const auto &task : stage->tasks) tasks.push_back(task.id);
+            auto reader = binding.reader;
+            if (reader) {
+                nd::require(stage->native_fragment && stage->native_fragment->output_schema == reader->input_schema(),
+                    "source AQE reader layout differs from original EP producer");
+                validate_native_aqe_shuffle_reader(binding.exchange,reader,binding.shuffle_id,int32_t(tasks.size()),int32_t(binding.buckets));
+                readers.emplace(binding.exchange_id,access.member(e::PlanningRDD::Ptr(reader)));
+            }
             maps.emplace(binding.exchange_id, std::move(tasks));
         }
-        return {access.member(factory), definition->query(), definition->sha256(), std::move(maps), {}, {}, {}, {}};
+        return {access.member(factory), definition->query(), definition->sha256(), std::move(maps), {}, {}, {}, {}, std::move(readers)};
     }
 public:
     State(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
@@ -518,7 +545,9 @@ public:
             fields_.get<6>().erase(b.exchange_id);
             found = fields_.get<4>().find(b.exchange_id);
         }
-        return {aq::NativeShuffleRuntime::make(std::get<0>(found->second)), access.local(std::get<1>(found->second))};
+        const auto source = fields_.get<8>().find(b.exchange_id);
+        return {aq::NativeShuffleRuntime::make(std::get<0>(found->second)), access.local(std::get<1>(found->second)),
+            source == fields_.get<8>().end() ? e::PlanningRDD::Ptr{} : access.local(source->second)};
     }
     void attach(aq::StageMaterializationSubmission::Ptr record) const {
         nd::require(!closed_ && bool(record), "source registry requires a live controller submission");
@@ -528,6 +557,9 @@ public:
         nd::require(found != fields_.get<4>().end() && !fields_.get<6>().count(b.exchange_id), "source Shuffle runtime was not issued or has been invalidated");
         nd::require(stage->runtime() == std::get<0>(found->second).get() && stage->outcome() == access.local(std::get<1>(found->second)),
             "source Stage does not use the registry's exact runtime/outcome");
+        const auto reader = fields_.get<8>().find(b.exchange_id);
+        nd::require(stage->read_source() == (reader == fields_.get<8>().end() ? e::PlanningRDD::Ptr{} : access.local(reader->second)),
+            "source Stage does not use the registry's exact reader lineage");
         auto &records = fields_.get<5>()[b.exchange_id];
         for (const auto &existing : records) if (access.local(existing.second) == record) return;
         records.emplace_back(access.member(stage), access.member(record));
@@ -597,6 +629,8 @@ public:
             auto stats = aq::NativeMaterializationMapStats::create(b.shuffle_id, std::move(bytes));
             value.submission->statistics(std::move(total), std::move(rows),
                 NativeShuffleMapSizes::create(*source, fields_.get<3>().at(b.exchange_id), b.output_port, static_cast<int32_t>(b.buckets)));
+            if (fields_.get<8>().count(b.exchange_id))
+                value.submission->select_reader_source(*source,fields_.get<3>().at(b.exchange_id),b.output_port);
             value.producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats)));
             value.source = source; value.generation = source->generation;
             changed = true;
@@ -664,7 +698,7 @@ public:
         if (first) std::rethrow_exception(first);
     }
 private:
-    mutable c::PlanningFields<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages> fields_;
+    mutable c::PlanningFields<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages, Readers> fields_;
     mutable bool claimed_ = false, closed_ = false;
 };
 NativeSourceShuffleStageRegistry::GCArgs NativeSourceShuffleStageRegistry::prepare(e::PlanningOwnerAccess &access,

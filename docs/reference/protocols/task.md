@@ -918,11 +918,11 @@ TaskSpec 新增存在性字段 `input_partition`（protobuf values.proto 字段 
 <a id="native-expand"></a>
 ### 分区内 Expand：format82 / Task93
 
-源码已接入，未编译、未运行测试。format82 是独立的 Spark Expand 原生树资格：恰好一个来源、非零业务输出、RowLocal 且无分布键/输出 lineage，不携聚合状态、Window、Join、其它 Generator、Range 或 TopN 能力。实际 payload 的 builtin、UNNEST、类型/槽及确定性证明由 [Expand owner](../spark-plan.md#native-expand-codec-decision)维护，并在 native 编码与 Worker 恢复两端重证；transport 的元数据校验不替代 native 树证明。
+源码已接入，未编译、未运行测试。format82 是独立的 Spark Expand 原生树资格：恰好一个 typed proxy 输入、非零存储输出、RowLocal 且无分布键/输出 lineage，不携聚合状态、Window、Join、其它 Generator、Range 或 TopN 能力。实际 payload 的 builtin、UNNEST、类型/槽及确定性证明由 [Expand owner](../spark-plan.md#native-expand-codec-decision)维护，并在 native 编码与 Worker 恢复两端重证；transport 的元数据校验不替代 native 树证明。
 
 最低 Task93 从 format82 及其 Region/缓存计算定义传播至派发、文本/Protobuf、结果与 sparse 封套；Worker92 不具备该能力。旧格式不能因 Task header 升级而获得 Expand 资格，Task93 与实际计算能力不一致必须拒绝。本首域不接受表输出或 Parquet 字段映射封套，不修改旧 codec 准入、行数据编码或 Attempt/选中输出权威。协议、原生片段与真实 RDD/网络用例仅写入源码，尚无本批运行报告。
 
-Expand 上方确定性 P/F 的[限定组合](../spark-plan.md#native-expand-consumers)沿已有 Region26 包含原 format82 body 与普通 RowLocal 叶子，继续要求 Task93，不新增或放宽 wire 资格。该接缝由编译端核对实际 PP/RDD 及输入 ordinal，Worker 沿既有 Region 原生计划组合；协议源码未因本组合改变。源码已接入，相关 direct/network 断言未运行。
+来源/消费者扩展沿已有 Region 组合，不放宽82的树形或混合能力门禁。原来源 recipe、单 typed-input 82 body、普通 P/F/Limit/Sort 分别为既有计算节点，由实际窄依赖融合。零业务输出通过82标准单字段 STRUCT 的私有行数 marker 与普通零业务 Projection 两计算，后者才签 exact-root row-domain proof；82自身仍非零存储输出。内层 Range/Collection recipe 使用既有 V4/Task99，独立82最低仍Task93。直接 RDD 的分片选择是封存源身份后的本地恢复参数，不新增 wire 字段，也不修改 Worker 已固定的 recipe。资格、非确定/可失败 projection 拒绝及未运行范围统一见[Expand owner](../spark-plan.md#native-expand-codec-decision)。
 
 Expand 后普通 COUNT 的分阶段接入复用 Region26/format82/Task93，复合键 Final 的字段来源证明沿已有 format62，direct Partial 组合先展平已有 P/F Region；未新增 wire 格式，资格及未运行验证范围见 [Expand COUNT owner](../spark-plan.md#native-expand-count)。
 

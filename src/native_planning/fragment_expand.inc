@@ -77,8 +77,8 @@ NativePartitionContract expand_contract(d::ClientContext &context, d::LogicalOpe
         for (size_t i = 0; i < pack.GetChildren().size(); ++i) {
             const auto &field = pack.GetChildren()[i];
             require(field->GetReturnType().EqualsIncludingCollation(d::StructType::GetChildType(row_type, i)) &&
-                !field->IsVolatile() && field->IsConsistent(),
-                "Expand requires deterministic native projection fields");
+                !field->CanThrow() && !field->IsVolatile() && field->IsConsistent(),
+                "Expand requires deterministic nonthrowing native projection fields");
         }
         validate_expand_binding(context, pack, true);
     }

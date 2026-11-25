@@ -99,6 +99,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
         const auto partition_input=find_native_partition_input(*inputs[i]);
         if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
             require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
+                bool(access.cast<const execution::ExpandExec>(region)) ||
                 bool(access.cast<const execution::LocalLimitExec>(region)) || bool(access.cast<const execution::GlobalLimitExec>(region)) ||
                 (access.cast<const execution::SortExec>(region) &&
                  (!access.cast<const execution::SortExec>(region)->global() ||
@@ -115,6 +116,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
                 "partition input requires a qualified narrow, collection or Exchange consumer");
         if (find_native_one_row_input(*inputs[i]))
             require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
+                bool(access.cast<const execution::ExpandExec>(region)) ||
                 bool(access.cast<const execution::BaseLimitExec>(region)) || bool(access.cast<const execution::SortExec>(region)) ||
                 bool(access.cast<const execution::CollectLimitExec>(region)) || bool(access.cast<const execution::CollectTailExec>(region)) ||
                 bool(access.cast<const execution::TakeOrderedAndProjectExec>(region)) || bool(access.cast<const execution::UnionExec>(region)) ||

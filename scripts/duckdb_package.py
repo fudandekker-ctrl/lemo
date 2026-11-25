@@ -9,6 +9,7 @@ import time
 import bootstrap_duckdb_cancel as adapter
 from bootstrap_provenance import fingerprint
 import build_cache
+import native_package as kit
 from dependency_reuse import checkouts
 from native_package import PackageError, key_for, seal, verify
 
@@ -17,6 +18,7 @@ def identity(root):
     toolchain = adapter.toolchain_identity(root)
     return {'format': 1, 'toolchain': toolchain,
             'recipe': build_cache.sha(Path(__file__)),
+            'core_headers': dict(kit.DUCKDB_CORE_HEADERS),
             'sources': fingerprint(root, adapter.SOURCES)}
 
 
@@ -43,6 +45,30 @@ def lookup(root, cache):
     return None
 
 
+def cached_source(root, cache, expected):
+    """Read-only migration of a sealed package with unchanged binary inputs."""
+    cache = Path(cache).expanduser().resolve()
+    if not cache.is_dir():
+        return None
+    for candidate in sorted(cache.iterdir()):
+        if not candidate.is_dir() or candidate.is_symlink():
+            continue
+        try:
+            recorded = json.loads((candidate / 'package.json').read_text())['identity']
+        except (OSError, ValueError, KeyError):
+            continue
+        if (candidate.name != key_for(recorded)
+                or recorded.get('toolchain') != expected['toolchain']
+                or recorded.get('sources') != expected['sources']):
+            continue
+        if (any(p.is_symlink() for p in candidate.rglob('*'))
+                or not verify(candidate, recorded)
+                or not source_compatible(root, candidate, expected['toolchain'])):
+            raise PackageError('Compatible DuckDB source package failed integrity checks: ' + str(candidate))
+        return candidate
+    return None
+
+
 def acquire(environment, cache, prepare):
     started = time.monotonic()
     root = environment.root
@@ -64,7 +90,9 @@ def acquire(environment, cache, prepare):
                               *(Path(p) / 'duckdb' for p in (environment.args.cache_from or []))]
                 def compatible(path):
                     return source_compatible(root, path, expected['toolchain'])
-                source = next((p for p in candidates if compatible(p)), environment.duckdb)
+                source = next((p for p in candidates if compatible(p)), None)
+                if source is None:
+                    source = cached_source(root, cache, expected) or environment.duckdb
                 if not compatible(source):
                     environment.bootstrap('bootstrap_duckdb.py', ['--cpp', '--request-cancellation',
                         '--jobs', str(environment.args.build_jobs), '--destination', source])
@@ -76,12 +104,16 @@ def acquire(environment, cache, prepare):
                     import bootstrap_duckdb
                     library = bootstrap_duckdb.ARTIFACTS[bootstrap_duckdb.native_target()][2]
                     for name in [*adapter.outputs(library), 'bootstrap-provenance.json']:
+                        if name in {'source/extension/core_functions/include/' + relative
+                                    for relative in kit.DUCKDB_CORE_HEADERS}:
+                            continue
                         path = source / name
                         if path.is_dir():
                             shutil.copytree(path, target / name)
                         else:
                             (target / name).parent.mkdir(parents=True, exist_ok=True)
                             shutil.copy2(path, target / name)
+                    kit.stage_duckdb_core_headers(source, target)
                     if not verify_duckdb(root, target):
                         raise PackageError('Copied DuckDB failed provenance verification')
                     seal(target, expected)

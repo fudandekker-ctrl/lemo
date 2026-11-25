@@ -49,6 +49,25 @@ def resource_signature(resources):
     return result
 
 
+def cpu_affinity_signature(resources):
+    from nightly_resources import cpu_list
+    result = resource_signature(resources)
+    groups = [cpu_list(resources['control_cpus']),
+              *[cpu_list(value) for value in resources['worker_cpus']],
+              cpu_list(resources['spark_worker_cpus'])]
+    admission = result.get('admission')
+    all_cpus = sorted({cpu for group in groups for cpu in group}
+                      | set(admission['cpus'] if admission else []))
+    ordinal = {cpu: index for index, cpu in enumerate(all_cpus)}
+    normalize = lambda group: [ordinal[cpu] for cpu in group]
+    result['control_cpus'] = normalize(groups[0])
+    result['worker_cpus'] = [normalize(group) for group in groups[1:-1]]
+    result['spark_worker_cpus'] = normalize(groups[-1])
+    if admission:
+        result['admission'] = dict(admission, cpus=normalize(admission['cpus']))
+    return result
+
+
 def preview(directory, config):
     metadata = validate_config(config)
     directory = Path(directory)
@@ -374,14 +393,32 @@ def preview_cspark_once(directory, baseline):
         raise ValueError('single-round observation is incomplete or its commit differs')
     if config.get('mode') != 'cspark-single-round' or config.get('rounds') != [0]:
         raise ValueError('expected one actual cspark round')
+    environment_differences = {}
     for key in ('dataset', 'cohorts'):
         if config['nightly'][key] != previous['nightly'][key]:
             raise ValueError('Spark baseline differs: '+key)
     if resource_signature(config['nightly']['resources']) != resource_signature(previous['nightly']['resources']):
-        raise ValueError('Spark baseline differs: resources')
-    for key in ('host', 'images'):
-        if config['nightly']['environment'][key] != previous['nightly']['environment'][key]:
-            raise ValueError('Spark baseline environment differs: '+key)
+        current_resources, old_resources = config['nightly']['resources'], previous['nightly']['resources']
+        if (config.get('spark_baseline_allow_cpu_affinity_difference') is not True
+                or cpu_affinity_signature(current_resources) != cpu_affinity_signature(old_resources)):
+            raise ValueError('Spark baseline differs: resources')
+        fields = ('control_cpus', 'worker_cpus', 'spark_worker_cpus')
+        environment_differences['cpu_affinity'] = {
+            'current': {key: current_resources[key] for key in fields},
+            'spark_baseline': {key: old_resources[key] for key in fields},
+            'approval': 'explicit per-run exception; identical allocation shape; historical reference only'}
+    environment, old_environment = config['nightly']['environment'], previous['nightly']['environment']
+    if environment['host'] != old_environment['host']:
+        raise ValueError('Spark baseline environment differs: host')
+    images, old_images = environment['images'], old_environment['images']
+    if images != old_images:
+        allowed = (config.get('spark_baseline_allow_build_image_difference') is True
+                   and set(images) == set(old_images) and 'build' in images
+                   and all(images[key] == old_images[key] for key in images if key != 'build'))
+        if not allowed:
+            raise ValueError('Spark baseline environment differs: images')
+        environment_differences['build_image'] = {'current': images['build'], 'spark_baseline': old_images['build'],
+                                                 'approval': 'explicit per-run exception; historical reference only'}
     current_manifest, old_manifest = read(directory/'source-manifest.json'), read(baseline/'source-manifest.json')
     if current_manifest.get('scripts/tpcds/query-manifest.json') != old_manifest.get('scripts/tpcds/query-manifest.json'):
         raise ValueError('Spark baseline SQL manifest differs')
@@ -434,6 +471,8 @@ def preview_cspark_once(directory, baseline):
             'spark_oracle_checks': aggregate(oracle_checks)})
     provenance = {'directory': str(baseline), 'time': previous['nightly']['time'],
                   'main_commit': previous['main_commit'], 'rounds': [1, 2, 3], 'files': files}
+    if environment_differences:
+        provenance['environment_differences'] = environment_differences
     write(evidence/'manifest.json', provenance)
     metadata = dict(config['nightly'])
     metadata['sampling'] = {'cspark': '本次单轮 R0，无独立预热', 'spark': '复用原运行 R1–R3 均值，本次未运行 Spark'}
@@ -454,6 +493,14 @@ def preview_cspark_once(directory, baseline):
         'source_sha256': config['source_sha256'], 'metadata': metadata, 'queries': rows,
         'totals': totals, 'spark_reused': True,
         'sampling_note': 'cspark 使用本次单轮 R0 耗时，无独立预热；Spark 使用标明来源的原运行 R1–R3 均值，本次未运行 Spark。轮次与冷热条件不同，性能比值仅作复用基线参考。失败尝试和结果差异保留标记，不视为等价性能成绩。65/91/99 为固定嵌套清单；缺少比较证据显示未验证。非完整 nightly，未归档。'}
+    if 'build_image' in environment_differences:
+        report['sampling_note'] += (' 本次经明确允许复用构建镜像不同的历史 Spark 数据：本次构建镜像 '
+            + images['build'] + '；Spark 基线构建镜像 ' + old_images['build']
+            + '。运行镜像及其余来源仍按原规则校验，仅作历史参考。')
+    if 'cpu_affinity' in environment_differences:
+        report['sampling_note'] += (' 本次经明确允许复用 CPU 亲和性不同的历史 Spark 数据，核数及分组等配置保持一致；'
+            '具体绑定差异：' + json.dumps(environment_differences['cpu_affinity'], ensure_ascii=False)
+            + '。不能据此判断同期或稳定性能提升。')
     write(directory/'cspark-single-round-report.json', report)
     page = render(report)
     for name in ('nightly.html', 'report.html', 'cspark-single-round.html'):

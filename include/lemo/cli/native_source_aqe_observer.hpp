@@ -18,6 +18,7 @@ public:
     struct ShuffleRuntime {
         execution::adaptive::NativeShuffleRuntime runtime;
         execution::adaptive::MaterializationOutcome::Ptr outcome;
+        execution::PlanningRDD::Ptr read_source;
     };
     static Ptr create(execution::PlanningOwnerAccess &, std::shared_ptr<const ExecutionPlanSnapshot>,
         std::vector<NativeShuffleQueryStageBinding>);

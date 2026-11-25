@@ -163,9 +163,9 @@ public:
         if (request.is_streaming) throw e::UnsupportedQueryExecutionPath("native read aggregation requires batch phases");
         const bool keys_only = request.aggregate_expressions.empty();
         if (keys_only) {
-            if (request.grouping_expressions.empty() || request.grouping_expressions.size() > 2 ||
+            if (request.grouping_expressions.empty() || request.grouping_expressions.size() > 4 ||
                 request.result_expressions.size() != request.grouping_expressions.size() || !request.aggregate_attributes.empty())
-                throw e::UnsupportedQueryExecutionPath("native DISTINCT key phase requires one or two key outputs");
+                throw e::UnsupportedQueryExecutionPath("native DISTINCT key phase requires one to four key outputs");
             for (size_t i = 0; i < request.grouping_expressions.size(); ++i) {
                 const auto key = access.cast<const c::AttributeReference>(request.grouping_expressions[i]);
                 if (!key || !request.result_expressions[i]->to_attribute()->fast_equals(*key) || key->type_annotations() ||

@@ -394,7 +394,7 @@ PlanningBorrow<const QueryStageExec> AdaptiveSparkPlanExec::new_query_stage(Spar
         if (!shuffle) throw std::logic_error("Custom columnar rules cannot transform shuffle node to something else.");
         auto binding = shuffle_stage_runtime(shuffle);
         stage = c::NodeFactory<ShuffleQueryStageExec>::make(access, stage_ids()->current_id(), new_plan,
-            exchange_plan->canonicalized(), std::move(binding.runtime), binding.outcome);
+            exchange_plan->canonicalized(), std::move(binding.runtime), binding.outcome, MaterializationPublication::Ptr{}, binding.read_source);
     } else {
         if (!access.cast<const exchange::BroadcastExchangeLike>(exchange_plan))
             throw std::logic_error("AQE Exchange is neither Shuffle nor Broadcast");

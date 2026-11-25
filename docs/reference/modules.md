@@ -970,3 +970,5 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 `execution/collected_plan_result`为完成结果描述，旧CollectedSubqueryResult是其兼容别名；`common/native_batch_iterator`只交接DuckDB原生批次。实际完成数据与切片、迭代器归`duckdb/local_relation_data`，沿既有lemo_catalyst_duckdb；`spark_task/completed_result`归lemo_spark_task，通过closed native data lease构造真实分区计算，不保存规划Root或添加row/value编码。入口适配`cli/native_plan_result`及外部命令文本适配沿lemo_entry；普通runJob收集与完整执行组合仍见[阶段owner](spark-plan.md)。
 
 `execution/metric/sql_metrics`、`datasources/basic_write_job_stats_tracker`归lemo_spark_execution，复用既有Accumulator和同一Context事件总线。SQLMetricMapLease剥离调用方shared_ptr控制块，只保留封闭工厂原生metric handle；Task使用注册副本，不直接更新driver状态。文件大小查询由只读provider供给，未安装provider明确拒绝，不建立第二套表提交或远端文件系统权威。本批新增源与测试已登记，运行验收另记。
+
+`cli/native_aqe_shuffle_read.hpp/.cpp` 归 `lemo_entry`，组合已有 planning/native Shuffle lineage 和 Master 已认证物化。native RDD 仅持原依赖及 graph-free 分区/选中输入 DTO，planning 视图持 Member；不把 master/entry 引入 spark_task/rdd 底层，不增加 Worker 数据路径或 wire。消费 Task lowering 与未验证范围见[PartitionSpec reader owner](spark-aqe.md#native-partition-spec-reader)。

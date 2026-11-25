@@ -13,6 +13,7 @@
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
 #include "lemo/spark_task/range.hpp"
+#include "lemo/spark_task/native_rdd_compute.hpp"
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -187,6 +188,83 @@ void run_partitions(e::PlanningHeapHost &heap,const std::shared_ptr<Services> &s
     check(services->compilations==compilations && services->leases==0,"Range entered planning or opened a dummy file");
 }
 
+void run_region_recipe(e::PlanningHeapHost &heap, const std::shared_ptr<Services> &services) {
+    // Spark 4.0.1 RDD.iterator(split, context) / computeOrReadCheckpoint pass
+    // the actual split unchanged. RangeExec supplies six original slices,
+    // including two empty ones; a fused Region must select that same recipe.
+    std::shared_ptr<const TaskComputationBase> checked;
+    std::shared_ptr<const NativeRDDSealedCompute> sealed;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root=util::ThreadContext::bind_root();
+        auto range=make_range(services,0,4,1,6);
+        auto seed=compile_native_rdd_region(*range).computation;
+        NativeTaskRegion region;
+        region.nodes={{1,seed->fragment(),{},false,0,107}};
+        region.outputs={{0,1}};
+        checked=make_native_region_base(std::move(region),{}, {seed});
+        sealed=NativeRDDSealedCompute::prepare(checked,NativeRDDSealedCompute::Input::None,0,
+            checked->fragment().output_schema,6);
+        check(sealed->region_recipe_partitions()==6 && sealed->computation()==checked &&
+            checked->region()->version==4 && checked->required_protocol()==99,
+            "direct Region did not retain its shared checked source recipe");
+        rejects([&] { NativeRDDSealedCompute::prepare(checked,NativeRDDSealedCompute::Input::None,0,
+            checked->fragment().output_schema,5); },"matching source recipe");
+        rejects([&] { NativeRDDSealedCompute::prepare(checked,NativeRDDSealedCompute::Input::None,0,
+            checked->fragment().output_schema); },"explicit partition-domain attestation");
+        rejects([&] { NativeRDDSealedCompute::prepare(seed,NativeRDDSealedCompute::Input::None,0,
+            seed->fragment().output_schema,6); },"explicit partition-domain attestation");
+        auto multiple=*checked->region();multiple.nodes[0].shared=true;
+        multiple.nodes.push_back({2,seed->fragment(),{},false,0,108});
+        multiple.outputs={{0,1},{1,2}};
+        auto two=make_native_region_base(std::move(multiple),{}, {seed,seed});
+        rejects([&] { qualify_native_region_recipe(*two,6,0); },"bounded source recipe domain");
+    });
+    heap.collect();
+    const auto payload=checked->fragment().payload;
+    const auto *graph=checked->region().get();
+    const std::vector<std::vector<int64_t>> expected{{},{0},{1},{},{2},{3}};
+    const auto compilations=services->compilations;
+    for (int attempt=0;attempt<2;++attempt) for (uint32_t partition=0;partition<6;++partition) {
+        auto task=std::make_shared<Context>(int32_t(partition));
+        auto stream=sealed->execute(*task,services,{},{},{},{},partition);
+        std::vector<int64_t> actual;
+        while (stream->has_next()) {
+            auto chunk=stream->next();
+            for (d::idx_t row=0;row<chunk->size();++row)actual.push_back(chunk->GetValue(0,row).GetValue<int64_t>());
+        }
+        check(actual==expected[partition],"direct Region selected another source split on execution/retry");
+        task->mark_task_completed();
+    }
+    check(checked->region().get()==graph && checked->fragment().payload==payload &&
+        checked->region()->nodes[0].partition_id==0 && services->compilations==compilations && services->leases==0,
+        "direct Region copied/mutated its source recipe or entered planning/file IO");
+    auto context=std::make_shared<Context>(0);
+    const auto executors=services->executors;
+    rejects([&] { sealed->execute(*context,services); },"missing or foreign source Partition");
+    rejects([&] { sealed->execute(*context,services,{},{},{},{},6); },"actual TaskContext/domain");
+    rejects([&] { sealed->execute(*context,services,{},{},{},{},1); },"actual TaskContext/domain");
+    rejects([&] { sealed->execute(*context,services,{},0,{},{},0); },"actual TaskContext/domain");
+    check(services->executors==executors,"invalid direct Region selection opened an executor");
+    context->mark_task_completed();
+    d::DuckDB database(nullptr);d::Connection target(database);
+    const auto selection=qualify_native_region_recipe(*checked,6,2);
+    auto foreign=selection;++foreign.computation_identity;
+    rejects([&] { restore_native_task(target,checked->fragment(),{}, {},checked,{},{},{},foreign); },
+        "foreign computation identity");
+    auto wrong_count=selection;wrong_count.partitions=5;
+    rejects([&] { restore_native_task(target,checked->fragment(),{}, {},checked,{},{},{},wrong_count); },
+        "matching source recipe");
+    auto outside=selection;outside.partition=6;
+    rejects([&] { restore_native_task(target,checked->fragment(),{}, {},checked,{},{},{},outside); },
+        "bounded source recipe domain");
+    rejects([&] { restore_native_task(target,checked->fragment(),{}, {},checked,{},0,{},selection); },
+        "checked inputless computation");
+    rejects([&] { restore_native_task(target,checked->fragment(),{}, {},{}, {},{},{},selection); },
+        "checked inputless computation");
+    rejects([&] { restore_native_task(target,checked->fragment(),{}, {},checked,{},0); },
+        "missing or foreign Partition");
+}
+
 }
 int main() {
     auto pattern=(std::filesystem::temp_directory_path()/"cspark-native-range-rdd-XXXXXX").string();
@@ -194,6 +272,7 @@ int main() {
     try {
         auto services=Services::create(pattern);
         e::PlanningHeapHost heap;
+        run_region_recipe(heap,services);
         run(heap,services,-3,-8,-2,{-3,-5,-7});run(heap,services,-8,-4,2,{-8,-6});
         const auto low=std::numeric_limits<int64_t>::min(),high=std::numeric_limits<int64_t>::max();
         run(heap,services,high-2,high,3,{high-2});run(heap,services,low+2,low,-3,{low+2});

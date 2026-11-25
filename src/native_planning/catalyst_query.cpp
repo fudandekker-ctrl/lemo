@@ -298,13 +298,21 @@ private:
                 "Catalyst ingress Aggregate grouping key requires INTEGER or BIGINT");
             groups.push_back(attribute);outputs.push_back(attribute);
         }
+        const bool two_distinct = block.groups.size() <= 1 && block.grouping_sets.empty() && block.aggregates.size() == 2 &&
+            std::all_of(block.aggregates.begin(),block.aggregates.end(),[](const auto &call) {
+                return call.distinct && call.function == "count" && !call.filter && call.arguments.size() == 1;
+            });
+        if (two_distinct) {
+            const auto first = scalar(block.aggregates[0].arguments[0],input), second = scalar(block.aggregates[1].arguments[0],input);
+            require(!first->semantic_equals(*second), "two DISTINCT counts require different actual columns");
+        }
         // PG has already admitted the function OID/namespace. The wire carries
         // canonical builtin instructions, not an independently verifiable OID.
         // These native adapters additionally qualify the fixed kernel identity.
         for (const auto &call:block.aggregates) {
             require(!call.filter, "Catalyst ingress aggregate FILTER is not yet supported");
             if (call.distinct) require(call.function == "count" && block.groups.size() <= 1 && block.grouping_sets.empty() &&
-                std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &value){return value.distinct;}) == 1,
+                (two_distinct || std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &value){return value.distinct;}) == 1),
                 "native DISTINCT requires one DISTINCT COUNT with ordinary COUNTs and at most one grouping key");
             execution::PlanningBorrow<const c::NativeAggregateFunction> function;
             if (call.function=="count") {

@@ -146,7 +146,7 @@ protected:
     virtual void log_replanning_rejection(const std::string &, catalyst::AnyTreeNode::AnyPtr) const {}
     virtual std::optional<PlanningBorrow<const catalyst::Distribution>> required_distribution() const;
     virtual SparkPlan::Ptr apply_post_stage_creation_rules(SparkPlan::Ptr, bool outputs_columnar) const = 0;
-    struct ShuffleStageRuntime { NativeShuffleRuntime runtime; MaterializationOutcome::Ptr outcome; };
+    struct ShuffleStageRuntime { NativeShuffleRuntime runtime; MaterializationOutcome::Ptr outcome; PlanningRDD::Ptr read_source; };
     struct BroadcastStageRuntime { NativeBroadcastRuntime runtime; MaterializationOutcome::Ptr outcome; };
     // Only native runtime/outcome provenance is adapted here. Actual Stage
     // construction, IDs, canonical plans and logical links remain source-owned.

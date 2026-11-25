@@ -98,6 +98,28 @@ void check_coalesce(const c::Repartition &node) {
     // preferred locations and complete row layouts are proved by the backend,
     // including zero parents and the Coalesce(1) empty partition guarantee.
 }
+bool has_expand_input(LP input) {
+    while ((exact<c::Project>(*input) || exact<c::Filter>(*input) || exact<c::SubqueryAlias>(*input) ||
+            exact<c::Sort>(*input) || exact<c::LocalLimit>(*input) || exact<c::GlobalLimit>(*input) ||
+            exact<c::Offset>(*input)) && input->children().size() == 1)
+        input = input->children()[0];
+    return exact<c::Expand>(*input);
+}
+void check_expand_aggregate(const c::Aggregate &aggregate) {
+    if (!has_expand_input(aggregate.child())) return;
+    size_t calls = 0;
+    for (const auto &result : aggregate.aggregate_expressions()) result->foreach([&](const Expr &value) {
+        if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
+            ++calls;
+            const auto function = call->aggregate_function();
+            if (call->is_distinct() || call->filter() || native_count_role(*function) == NativeCountRole::None ||
+                    (!function->children().empty() && (function->children().size() != 1 ||
+                        !c::CurrentAccess::get().cast<const c::AttributeReference>(function->children()[0]))))
+                unsupported("Expand aggregation retains ordinary native COUNT(*)/COUNT(column) only");
+        }
+    });
+    if (!calls) unsupported("Expand aggregate requires ordinary COUNT functions");
+}
 void check_composition_consumer(const LP &node) {
     if (!(exact<c::Project>(*node) || exact<c::Filter>(*node))) return;
     auto input = node->children()[0];
@@ -372,54 +394,25 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
     require(bool(plan), "null native read optimizer input");
     if (const auto invalid = c::LogicalPlanIntegrity::validate_expr_id_uniqueness(plan))
         throw std::invalid_argument(*invalid);
+    std::unordered_set<const c::LogicalPlan *> two_distinct_keys;
+    plan->foreach_up([&](const LP &node) {
+        const auto outer = c::CurrentAccess::get().cast<const c::Aggregate>(node);
+        if (outer && native_two_count_distinct_rewrite(*outer)) {
+            const auto inner = c::CurrentAccess::get().cast<const c::Aggregate>(outer->child());
+            two_distinct_keys.insert(&*inner);
+        }
+    });
     std::function<void(const LP &)> visit;
     visit = [&](const LP &node) {
         require(bool(node), "null native read optimizer node");
         check_composition_consumer(node);
         require(!node->is_streaming(), "native read optimizer does not accept streaming plans");
         if (const auto expand = c::CurrentAccess::get().cast<const c::Expand>(node)) {
-            if (expand->output().empty() || expand->projections().empty())
-                unsupported("native read Expand requires nonzero generated output");
-            auto consumer = plan;
-            bool aggregated = false;
-            while (consumer != node) {
-                if (const auto aggregate = c::CurrentAccess::get().cast<const c::Aggregate>(consumer)) {
-                    if (aggregated)
-                        unsupported("Expand supports one ordinary COUNT aggregate");
-                    aggregated = true;
-                    size_t calls = 0;
-                    for (const auto &result : aggregate->aggregate_expressions()) result->foreach([&](const c::Expression::Ptr &value) {
-                        if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
-                            ++calls;
-                            const auto function = call->aggregate_function();
-                            if (call->is_distinct() || call->filter() ||
-                                native_count_role(*function) == NativeCountRole::None ||
-                                (!function->children().empty() && (function->children().size() != 1 ||
-                                    !c::CurrentAccess::get().cast<const c::AttributeReference>(function->children()[0]))))
-                                unsupported("Expand supports ordinary native COUNT(*)/COUNT(column) only");
-                        }
-                    });
-                    if (!calls) unsupported("Expand aggregate requires ordinary COUNT functions");
-                } else {
-                    if (!(exact<c::Project>(*consumer) || exact<c::Filter>(*consumer)) || consumer->output().empty())
-                        unsupported("Expand supports nonzero Project/Filter or ordinary COUNT consumers");
-                    for (const auto &expression : consumer->expressions())
-                        if (!expression || !expression->deterministic())
-                            unsupported("Expand requires deterministic Project/Filter consumers");
-                }
-                require(consumer->children().size() == 1, "Expand consumer has invalid unary arity");
-                consumer = consumer->children()[0];
-            }
-            auto seed = expand->child();
-            while (exact<c::Project>(*seed) || exact<c::Filter>(*seed) || exact<c::SubqueryAlias>(*seed)) {
-                for (const auto &expression : seed->expressions())
-                    if (!expression || !expression->deterministic())
-                        unsupported("native read Expand requires deterministic Project/Filter input");
-                require(seed->children().size() == 1, "Expand seed has invalid unary arity");
-                seed = seed->children()[0];
-            }
-            if (!(exact<c::DataSourceV2Relation>(*seed) || exact<c::DataSourceV2ScanRelation>(*seed)))
-                unsupported("native read Expand requires its actual fixed-source seed");
+            if (expand->projections().empty())
+                unsupported("native read Expand requires at least one projection");
+            // The real child is independently admitted. Expand consumes its
+            // complete per-partition output; source family and whole-query
+            // ancestry are not evidence of that input domain.
             visit(expand->child());
             const auto visible = expand->child()->output();
             const auto output = expand->output();
@@ -433,7 +426,9 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                         c::same_type_annotations(expression->type_annotations(), output[i]->type_annotations()) &&
                         (output[i]->nullable() || !expression->nullable()), "Expand projection type/nullability differs");
                     check_expression(expression, visible, compiler, connection);
-                    (void)compiler.compile(expression);
+                    const auto native = compiler.compile(expression);
+                    require(!native->CanThrow() && !native->IsVolatile() && native->IsConsistent(),
+                        "Expand projection requires a nonthrowing deterministic native definition");
                 }
             }
             return; // Declared output attributes are not references to seed columns.
@@ -548,6 +543,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             visible.insert(visible.end(), fields.begin(), fields.end());
         }
         const auto aggregate=c::CurrentAccess::get().cast<const c::Aggregate>(node);
+        if (aggregate && !two_distinct_keys.count(&*node)) check_expand_aggregate(*aggregate);
         if (aggregate) {
             size_t distinct_calls = 0, calls = 0;
             for (const auto &result : aggregate->aggregate_expressions()) result->foreach([&](const Expr &value) {
@@ -555,8 +551,9 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                     ++calls; if (call->is_distinct()) ++distinct_calls;
                 }
             });
-            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && calls >= 1 &&
-                aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + calls,
+            if (distinct_calls) require(native_two_count_distinct_input(*aggregate) ||
+                (aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && calls >= 1 &&
+                 aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + calls),
                 "native DISTINCT requires one DISTINCT COUNT with ordinary COUNTs and at most one grouping key");
             if (distinct_calls && calls > 1) for (const auto &result : aggregate->aggregate_expressions())
                 result->foreach([&](const Expr &value) {
@@ -575,12 +572,9 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                     (group->data_type() == duckdb::LogicalType::INTEGER || group->data_type() == duckdb::LogicalType::BIGINT),
                     "DISTINCT grouping requires one actual INTEGER/BIGINT column");
             if (aggregate->grouping_expressions().size() > 1) {
-                auto input = aggregate->child();
-                while ((exact<c::Project>(*input) || exact<c::Filter>(*input)) && input->children().size() == 1)
-                    input = input->children()[0];
-                if (!exact<c::Expand>(*input))
+                if (!has_expand_input(aggregate->child()))
                     unsupported("native read composite aggregate requires its qualified Expand input");
-                // The Expand ancestor check authenticates the ordinary COUNT
+                // The local Expand aggregate check authenticates the ordinary COUNT
                 // functions; scalar key qualification stays with the binding.
             }
             if (aggregate->aggregate_expressions().empty())
@@ -591,7 +585,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             bool functions=false;
             for (const auto &result:aggregate->aggregate_expressions())
                 functions|=c::AggregateExpression::contains_aggregate(*result);
-            if (!functions) unsupported("native read Aggregate requires a nonempty native function phase");
+            if (!functions && !two_distinct_keys.count(&*node)) unsupported("native read Aggregate requires a nonempty native function phase");
         }
         if (const auto filter=c::CurrentAccess::get().cast<const c::Filter>(node))
             require(filter->condition()->data_type()==duckdb::LogicalType::BOOLEAN,

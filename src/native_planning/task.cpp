@@ -589,7 +589,8 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &, const Nativ
     std::map<d::TableIndex,uint32_t> * = nullptr);
 d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs, bool metadata,
-    const NativeTaskOutputFactory &outputs = {}, const NativeTaskRegion *cached = nullptr) {
+    const NativeTaskOutputFactory &outputs = {}, const NativeTaskRegion *cached = nullptr,
+    std::optional<NativeRegionRecipeSelection> recipe = {}) {
     const auto decoded = cached ? NativeTaskRegion{} : decode_native_region(fragment);
     const auto &region = cached ? *cached : decoded;
     auto lifetime = connection.context->registered_state->GetOrCreate<RegionConnections>("lemo_execution_region_connections_v1");
@@ -644,11 +645,13 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
             }
         }
         auto plan = std::make_shared<NativeLogicalPlan>();
-        if (node.partition_id) {
+        const auto partition = recipe && node.computation_identity == recipe->computation_identity ?
+            std::optional<uint32_t>(recipe->partition) : node.partition_id;
+        if (partition) {
             if (!external.empty() || !internal.empty()) throw std::invalid_argument("partition recipe acquired external inputs");
             plan->root = restore_native_task(local,node.fragment,{}, {}, {},
-                node.fragment.collection_partitions ? node.partition_id : std::optional<uint32_t>{},
-                node.fragment.range_input ? node.partition_id : std::optional<uint32_t>{});
+                node.fragment.collection_partitions ? partition : std::optional<uint32_t>{},
+                node.fragment.range_input ? partition : std::optional<uint32_t>{});
         } else plan->root = restore_task_node(local, node.fragment, external, internal, metadata, &plan->shared_references);
         plan->types = plan->root->types;
         for (const auto &field : node.fragment.output_schema) plan->names.emplace_back(field.name);
@@ -743,6 +746,32 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
     lower_map_joins(root); return root;
 }
 } // namespace
+NativeRegionRecipeSelection qualify_native_region_recipe(const TaskComputationBase &computation,
+        uint32_t partitions, uint32_t partition) {
+    const auto &region = computation.region();
+    const auto &fragment = computation.fragment();
+    if (!region || region->version != 4 || !fragment.sources.empty() ||
+            !partitions || partitions > 10000 || partition >= partitions || region->outputs.size() != 1)
+        throw std::invalid_argument("native direct Region requires one bounded source recipe domain");
+    uint32_t identity = 0;
+    for (const auto &node : region->nodes) {
+        const bool range = bool(node.fragment.range_input);
+        const bool collection = bool(node.fragment.collection_partitions);
+        if (!range && !collection) {
+            if (node.partition_id || node.computation_identity)
+                throw std::invalid_argument("native direct Region has a foreign recipe family");
+            continue;
+        }
+        const auto count = range ? node.fragment.range_input->partitions : node.fragment.collection_partitions;
+        if (identity || range == collection || !node.computation_identity || !node.partition_id ||
+                *node.partition_id >= count || count != partitions || !node.inputs.empty() ||
+                !node.fragment.sources.empty())
+            throw std::invalid_argument("native direct Region requires one matching source recipe");
+        identity = node.computation_identity;
+    }
+    if (!identity) throw std::invalid_argument("native direct Region has no source recipe");
+    return {identity, partition, partitions};
+}
 NativeLogicalPlan restore_native_task_plan(d::Connection &connection,const NativeTaskFragment &fragment) {
     validate_native_task_fragment(fragment);
     if (is_native_tail(fragment)) {
@@ -1320,9 +1349,16 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const NativeTaskOutputFactory &outputs, std::shared_ptr<const TaskComputationBase> computation,
     std::optional<uint32_t> collection_partition, std::optional<uint32_t> range_partition,
-    std::optional<uint32_t> input_partition) {
+    std::optional<uint32_t> input_partition, std::optional<NativeRegionRecipeSelection> region_recipe) {
     if(computation && &computation->fragment()!=&fragment && !same_native_task_fragment(computation->fragment(),fragment))
         throw std::invalid_argument("native computation cache mismatch");
+    if (region_recipe) {
+        if (!computation || !inputs.empty() || collection_partition || range_partition || input_partition)
+            throw std::invalid_argument("native direct Region selection requires its checked inputless computation");
+        const auto actual = qualify_native_region_recipe(*computation, region_recipe->partitions, region_recipe->partition);
+        if (actual.computation_identity != region_recipe->computation_identity)
+            throw std::invalid_argument("native direct Region selection has a foreign computation identity");
+    }
     const bool range_transform=is_native_range_sample(fragment) || is_native_range_map(fragment);
     if(bool(input_partition)!=range_transform)
         throw std::invalid_argument("native Range transform has a missing or foreign Partition");
@@ -1352,7 +1388,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
         (collection_partition && *collection_partition >= fragment.collection_partitions))
         throw std::invalid_argument("native collection Task has a missing or foreign Partition");
     if (is_native_region(fragment)) return restore_execution_region(connection,fragment,inputs,false,outputs,
-        computation?computation->region().get():nullptr);
+        computation?computation->region().get():nullptr,region_recipe);
     auto root = restore_task_node(connection, fragment, inputs, {}, false);
     if(range_partition)connection.context->RunFunctionInTransaction([&] {
         bind_native_range_partition(*root,*fragment.range_input,*range_partition,fragment.format_version==71,fragment.format_version==75,fragment.format_version==79,fragment.format_version==81);

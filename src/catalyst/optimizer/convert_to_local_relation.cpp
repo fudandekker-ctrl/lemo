@@ -20,8 +20,10 @@
 #include "lemo/catalyst/expressions/unevaluable.hpp"
 namespace lemo::catalyst {
 namespace {
-LogicalPlan::Ptr converted(LogicalPlan::Attributes output, PlanningBorrow<const LocalRelationData> data, bool streaming, PlanningBorrow<const SparkDataStream> stream) {
+std::optional<LogicalPlan::Ptr> converted(LogicalPlan::Attributes output, PlanningBorrow<const LocalRelationData> data,
+        bool streaming, PlanningBorrow<const SparkDataStream> stream, bool materialize_nonempty_zero_column_relations) {
     if (!data) throw std::logic_error("native LocalRelation evaluator returned no data snapshot");
+    if (!materialize_nonempty_zero_column_relations && output.empty() && data->row_count() > 0) return {};
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<LocalRelation>::make(access, std::move(output), std::move(data), streaming, std::move(stream)); }();
 }
 }
@@ -38,21 +40,30 @@ LogicalPlan::Ptr ConvertToLocalRelation::apply(const Ptr &plan) const {
     }, rule_id(), [&](const Ptr &p) -> std::optional<Ptr> {
         if (const auto project = CurrentAccess::get().cast<const Project>(p)) {
             const auto local = CurrentAccess::get().cast<const LocalRelation>(project->child());
-            if (local && std::none_of(project->project_list().begin(), project->project_list().end(), has_unevaluable_expr))
-                return converted(project->output(), evaluator()->project(*project, *local), local->is_streaming(), local->get_stream());
+            if (local && std::none_of(project->project_list().begin(), project->project_list().end(), has_unevaluable_expr)) {
+                // Projection preserves the input row bag. If the materialized
+                // leaf family cannot carry nonempty zero-field rows, retain
+                // this legal Project over the original supported source.
+                if (!materialize_nonempty_zero_column_relations() && project->output().empty() &&
+                        local->data() && local->data()->row_count() > 0) return {};
+                return converted(project->output(), evaluator()->project(*project, *local), local->is_streaming(),
+                    local->get_stream(), materialize_nonempty_zero_column_relations());
+            }
         }
         if (const auto global = CurrentAccess::get().cast<const GlobalLimit>(p)) {
             if (const auto matched = Limit::unapply(*global)) {
                 const auto limit = CurrentAccess::get().cast<const Literal>(matched->first);
                 const auto local = CurrentAccess::get().cast<const LocalRelation>(matched->second);
                 if (limit && local && limit->data_type() == duckdb::LogicalType::INTEGER && !limit->value().IsNull())
-                    return converted(local->output(), evaluator()->limit(*local, limit->value().GetValue<int32_t>()), local->is_streaming(), local->get_stream());
+                    return converted(local->output(), evaluator()->limit(*local, limit->value().GetValue<int32_t>()),
+                        local->is_streaming(), local->get_stream(), materialize_nonempty_zero_column_relations());
             }
         }
         if (const auto filter = CurrentAccess::get().cast<const Filter>(p)) {
             const auto local = CurrentAccess::get().cast<const LocalRelation>(filter->child());
             if (local && !has_unevaluable_expr(filter->condition()))
-                return converted(local->output(), evaluator()->filter(*filter, *local), local->is_streaming(), local->get_stream());
+                return converted(local->output(), evaluator()->filter(*filter, *local), local->is_streaming(),
+                    local->get_stream(), materialize_nonempty_zero_column_relations());
         }
         return {};
     });

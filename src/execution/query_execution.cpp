@@ -285,58 +285,18 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     visit = [&](const SparkPlan::Ptr &node) {
         if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
         if (const auto expand = plan_cast<const ExpandExec>(node)) {
-            if (expand->output().empty() || expand->projections().empty())
-                throw UnsupportedQueryExecutionPath("native Expand requires nonzero generated output");
-            auto consumer = root;
-            std::vector<SparkPlan::Ptr> phases;
-            while (consumer != node) {
-                if (plan_cast<const ProjectExec>(consumer) || plan_cast<const FilterExec>(consumer)) {
-                    if (consumer->output().empty())
-                        throw UnsupportedQueryExecutionPath("Expand requires nonzero Project/Filter consumers");
-                    for (const auto &expression : consumer->expressions())
-                        if (!expression || !expression->deterministic())
-                            throw UnsupportedQueryExecutionPath("Expand requires deterministic Project/Filter consumers");
-                } else {
-                    // Aggregate function identity is authenticated by the native
-                    // phase binding. Readiness only checks the distributed shape.
-                    phases.push_back(consumer);
-                }
-                if (consumer->children().size() != 1)
-                    throw UnsupportedQueryExecutionPath("Expand consumer has invalid unary arity");
-                consumer = consumer->children()[0];
-            }
-            if (!phases.empty()) {
-                const auto final = phases.size() == 3 ? plan_cast<const aggregate::HashAggregateExec>(phases[0]) :
-                    PlanningBorrow<const aggregate::HashAggregateExec>{};
-                const auto partial = phases.size() == 3 ? plan_cast<const aggregate::HashAggregateExec>(phases[2]) :
-                    PlanningBorrow<const aggregate::HashAggregateExec>{};
-                const auto valid_phase = [](const auto &aggregate, c::AggregateMode mode) {
-                    if (!aggregate || aggregate->is_streaming() ||
-                            aggregate->aggregate_expressions().empty()) return false;
-                    for (const auto &call : aggregate->aggregate_expressions())
-                        if (!call || call->mode() != mode || call->is_distinct() || call->filter()) return false;
-                    return true;
-                };
-                if (!valid_phase(final, c::AggregateMode::Final) || !valid_phase(partial, c::AggregateMode::Partial) ||
-                        !plan_cast<const exchange::ShuffleExchangeExec>(phases[1]) ||
-                        final->child() != phases[1] || phases[1]->children()[0] != phases[2])
-                    throw UnsupportedQueryExecutionPath("Expand requires actual Partial/Shuffle-or-Gather/Final COUNT shape");
-            }
-            auto input = expand->child();
-            while (plan_cast<const ProjectExec>(input) || plan_cast<const FilterExec>(input)) {
-                for (const auto &expression : input->expressions())
-                    if (!expression || !expression->deterministic())
-                        throw UnsupportedQueryExecutionPath("native Expand seed requires deterministic Project/Filter");
-                if (input->children().size() != 1)
-                    throw UnsupportedQueryExecutionPath("native Expand seed has invalid unary arity");
-                input = input->children()[0];
-            }
-            if (!plan_cast<const datasources::v2::BatchScanExec>(input))
-                throw UnsupportedQueryExecutionPath("native Expand requires its actual fixed-source seed");
-            for (const auto &projection : expand->projections())
+            if (expand->projections().empty() || expand->children().size() != 1)
+                throw UnsupportedQueryExecutionPath("native Expand requires its unary projection domain");
+            for (const auto &projection : expand->projections()) {
+                if (projection.size() != expand->output().size())
+                    throw UnsupportedQueryExecutionPath("native Expand projection width differs from output");
                 for (const auto &expression : projection)
                     if (!expression || !expression->deterministic())
                         throw UnsupportedQueryExecutionPath("native Expand requires deterministic projections");
+            }
+            // The typed backend authenticates the actual child, complete
+            // storage layout and OneToOne domain; each consumer retains its
+            // own Sort/Limit/Exchange or aggregate-phase certificate.
             visit(expand->child());
             return;
         }
@@ -579,7 +539,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         }
         const auto limit=plan_cast<const BaseLimitExec>(node);
         const auto global_limit=plan_cast<const GlobalLimitExec>(node);
-        const bool native_limit=limit && !limit->output().empty() &&
+        const bool native_limit=limit &&
             ((plan_cast<const LocalLimitExec>(node) && limit->limit()>=0) ||
              (global_limit && plan_cast<const c::SinglePartition>(global_limit->child()->output_partitioning())));
         const auto shuffle = plan_cast<const exchange::ShuffleExchangeExec>(node);

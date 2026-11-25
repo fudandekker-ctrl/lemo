@@ -382,7 +382,15 @@ python3 scripts/run_tests.py --nightly
 
 观测输出必须是新目录，完整记录两引擎每条四个轮次、逐轮状态和耗时；`checks` / `oracle_checks` 用 `round` 与 `comparison_ok` 记录比较结论，缺比较证据显示未验证。报告由同一模板生成 `nightly.json`、`nightly.html`，包含顶部结论、65/91/99 固定清单总时间、环境与过程、折叠功能明细和 Spark SQL 性能对比。失败尝试计时保留并标注，不算完成相同工作的性能成绩。该步骤只生成临时预览，不改测试文档、历史或趋势。
 
+nightly 的独立 DuckDB 包也使用通用 SDK 的固定 core builtin 头文件导出清单，并将清单纳入包身份；包发布时从已校验的源码归档补齐声明文件，再密封新包。只补充 SDK 导出时复用合格的已编译库，不修改旧只读包或更换引擎二进制配方。
+
 ### lemo 单轮专项
+
+站点可用 `planning_engine: "spark"` 显式选择本轮 lemo 的 C++ Spark 规划路径；省略时仍使用产品默认的 `duckdb`。入口将选择传给 master 的 `--planning-engine`，并在报告配置 `nightly.planning_engine` 中记录。它不改变是否启动 Spark 引擎，也不为当前 Spark 规划路径未支持的 SQL 回退旧规划器。
+
+只有用户明确允许本次历史参考的构建镜像差异时，站点才可设置 `spark_baseline_allow_build_image_difference: true`。默认仍要求全部镜像一致；例外只允许双方 `build` 镜像不同，运行镜像集合、主机、数据、SQL 和资源仍按原规则校验。报告正文及 `spark_reuse.environment_differences` 保留双方构建镜像及本次例外说明，不改写基线，也不形成同期性能结论。
+
+CPU 编号因动态分配变化时，只有用户明确允许本次历史参考，才可另设 `spark_baseline_allow_cpu_affinity_difference: true`。比较时仅统一 CPU 编号，保留核数、角色分组、共享关系、独占模式及全部其他资源字段；差异写入同一来源记录和报告正文。该选项不改变实际资源分配，也不解除运行镜像、数据或 SQL 校验。
 
 用户明确要求省略 Spark、仅执行一轮时，依次列出选择、预检和执行。将示例中的基线路径替换为已有完整 nightly 的 Spark 原始结果目录。
 

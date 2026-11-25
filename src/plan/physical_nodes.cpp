@@ -553,9 +553,15 @@ void validate_parameters(const GeneratorSpec &spec, const NodeDescription &node,
             !node.outputs[0].columns.empty() && spec.result_type.id() == duckdb::LogicalTypeId::STRUCT &&
             duckdb::StructType::GetChildCount(spec.result_type) == node.outputs[0].columns.size(),
             "Expand requires a partition-local generated row schema");
-        for (size_t i = 0; i < node.outputs[0].columns.size(); ++i) {
-            const auto &column = node.outputs[0].columns[i];
-            require(column.role == ValueRole::Business &&
+        const auto &columns = node.outputs[0].columns;
+        const bool row_witness = columns.size() == 1 && columns.front().role == ValueRole::RowWitness;
+        if (row_witness)
+            require(columns.front().type == duckdb::LogicalType::BIGINT && !columns.front().nullable &&
+                duckdb::StructType::GetChildType(spec.result_type, 0) == duckdb::LogicalType::BIGINT,
+                "Expand row witness requires one non-null BIGINT generated field");
+        for (size_t i = 0; i < columns.size(); ++i) {
+            const auto &column = columns[i];
+            require(column.role == (row_witness ? ValueRole::RowWitness : ValueRole::Business) &&
                 column.type.EqualsIncludingCollation(duckdb::StructType::GetChildType(spec.result_type, i)),
                 "Expand generated output type/role differs");
             for (const auto &input : node.inputs[0].columns)

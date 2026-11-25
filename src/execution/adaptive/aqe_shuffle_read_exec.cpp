@@ -195,7 +195,7 @@ PlanningRDD::Ptr AQEShuffleReadExec::do_execute() const {
         const auto stage = c::CurrentAccess::get().cast<const ShuffleQueryStageExec>(child());
         if (!stage) throw std::logic_error("operating on canonicalized plan");
         (void)partition_data_sizes();
-        const auto rdd = stage->runtime()->get_shuffle_rdd(stage->shuffle(), partition_specs());
+        const auto rdd = stage->runtime()->get_shuffle_rdd(stage->shuffle(), partition_specs(), stage->read_source());
         if (!rdd) throw std::logic_error("AQE Shuffle backend returned no actual RDD");
         return rdd;
     });
