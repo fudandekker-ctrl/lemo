@@ -101,8 +101,8 @@ std::string BroadcastNestedLoopJoinExec::code_arguments() const {
 SparkPlan::JsonFields BroadcastNestedLoopJoinExec::json_fields() const { return {{"joinType", quote_json(join_type()->to_string())}, {"buildSide", quote_json(build_side().to_string())}}; }
 PlanningRDD::Ptr BroadcastNestedLoopJoinExec::do_execute() const {
     if (!(c::CurrentAccess::get().cast<const c::Inner>(join_type()) ||
-            c::CurrentAccess::get().cast<const c::LeftOuter>(join_type())) || build_side()!=c::BuildRight)
-        throw std::invalid_argument("native BroadcastNestedLoopJoin requires ordinary Inner/LeftOuter BuildRight");
+            c::CurrentAccess::get().cast<const c::LeftOuter>(join_type()) || c::LeftSemiOrAnti::unapply(join_type())) || build_side()!=c::BuildRight)
+        throw std::invalid_argument("native BroadcastNestedLoopJoin requires ordinary Inner/LeftOuter/LeftSemi/LeftAnti BuildRight");
     // Spark evaluates the complete broadcast relation before streamed.execute.
     auto build=right()->execute_broadcast_value();
     auto stream=left()->execute();
