@@ -6,6 +6,16 @@
 
 发布整合：`develop-spark` 合并已更新 `origin/main` 的 `d078f17a6` 与本迁移提交（含 `40e26cf2a`）。保留 main 的 Lemo 命名/配置、运行时过滤、类型化分区等改动，同时迁移新增头文件/命名空间/构建目标；protobuf `cspark.wire`、native 私有标识/计算 ABI 和独立 cppgc 包目标维持各自原合同。冲突中保留原迁移修正的调度旧 Attempt/容量阈值等断言及 main 的新增独立测试，不以选一侧覆盖实现。正式 [模块边界检查](../../runs/test-runner/20261125-develop-spark-integration-boundaries/report.json)通过，Python 入口静态语法核对通过；**未构建最终 C++ 整合版、未跑完整回归、未作新增独立审查**。此前 collector 报告只证明对应历史制品，不能推导命名整合后通过。默认 factory 仍为待确认提案，接续从原 AQE owner 和本表剩余关闭条件继续。
 
+本轮独立接续原浮点归一化WIP `6971196fe`：LIST/MAP与原三份夹具适配owner/Member/显式Root；generic STRUCT、固定ARRAY、完整聚合代表值及DISTINCT生产证明仍按[原owner](../reference/catalyst-rules.md#normalize-floating-numbers)界定，未构建验证，不升级模块完成状态。未触及其他聊天工作区。
+
+本轮准备发现并修复命名整合遗留的 gRPC 固定配方入口不一致：恢复内部CSPARK_GRPC_SOURCE/INSTALL，与原JSON配方保持一致；来源/pin/回执校验不变。首轮环境失败、修正后环境及所选正式验证的实际结果分别保留，不以恢复入口即宣称产品通过。
+
+同一正式验证首轮配置又发现PG兼容target/self-symlink被命名替换：已恢复cspark_pg→lemo_pg，与main原兼容入口一致。CMake配置已通过，完整所选测试仍在构建，不能把配置恢复当产品验证通过。
+
+浮点WIP收尾：三份原夹具及LIST/MAP实现已适配现有owner/Member/Root，旧LIST/MAP拒绝测试按固定源分支改为同输入正向资格检查，STRUCT/固定ARRAY/未知附件和原错误门槛保留。按用户最新指示停止编译构建；[正式九项r2](../../runs/test-runner/20261125-normalize-wip-r2/report.json)中断、零产品测试执行，原±0代表值与DISTINCT生产证明未决，详情和来源归原owner。仅静态自检，不宣称独立审查或整包验收通过。
+
+发布前整合远端 `d5495fc94` 的独立组件缓存更新；该提交已将gRPC JSON配方同步迁为LEMO参数，最终入口/fixture也统一采用这份新配方，不把本轮早先旧配方的环境准备通过外推到最终集成版。遵从停止构建要求，整合后仅静态核对，未追加构建或测试。
+
 ## 阶段与依赖
 
 | 阶段/方向 | 状态与范围 | 依赖与验收条件 |

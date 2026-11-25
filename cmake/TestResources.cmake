@@ -161,6 +161,7 @@ lemo_label_tests(resource_1
   catalyst_normalize_nan_and_zero
   catalyst_normalize_floating_numbers
   catalyst_normalize_floating_constructors
+  catalyst_normalize_floating_collections aggregation_normalize_keys struct_normalization_qualification
   catalyst_date_days
   catalyst_datetime_coercion
   catalyst_implicit_type_coercion
