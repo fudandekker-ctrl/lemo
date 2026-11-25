@@ -107,6 +107,14 @@ public:
     virtual NativeMaterializationSignal submit_shuffle_job(const ShufflePtr &) = 0;
     virtual void cancel_shuffle_job(const ShufflePtr &, const std::string &) = 0;
     virtual catalyst::Statistics runtime_statistics(const ShufflePtr &) const = 0;
+    // Source shuffleDependency.rdd/partitioner counts, not reducer-byte-vector
+    // length or a planner parallelism guess. Unknown providers fail closed.
+    virtual int32_t num_mappers(const ShufflePtr &) const {
+        throw std::logic_error("actual Shuffle numMappers provider unavailable");
+    }
+    virtual int32_t num_partitions(const ShufflePtr &) const {
+        throw std::logic_error("actual Shuffle partitioner count provider unavailable");
+    }
     // Native equivalent of stage.shuffle.getShuffleRDD(specs), owner-local only.
     // It must use the existing selected-output/Shuffle backend. No static read
     // fallback may ignore the arrangement when the backend is not installed.

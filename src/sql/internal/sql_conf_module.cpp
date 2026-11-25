@@ -18,6 +18,7 @@
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "lemo/sql/internal/sql_conf_module.hpp"
 #include "lemo/sql/internal/sql_api_conf_helper.hpp"
+#include "lemo/configuration/config_helpers.hpp"
 #include <cstdlib>
 #include <atomic>
 namespace lemo::sql::internal {
@@ -86,6 +87,7 @@ SQLConfModule::SQLConfModule()
       adaptive_optimizer_excluded_rules(declaration("spark.sql.adaptive.optimizer.excludedRules", "Configures a list of rules to be disabled in the adaptive optimizer, specified by rule name and separated by comma. The optimizer logs the rules that have indeed been excluded.", "3.1.0", false)->string_conf().create_optional()),
       adaptive_max_shuffled_hash_join_local_map_threshold(declaration("spark.sql.adaptive.maxShuffledHashJoinLocalMapThreshold", "Maximum size in bytes per partition for building a local hash map. If not smaller than the advisory partition size and all partitions fit, prefer shuffled hash join regardless of preferSortMergeJoin.", "3.2.0", false)->bytes_conf(lemo::network::util::ByteUnit::BYTE).create_with_default(0)),
       coalesce_partitions_enabled(declaration("spark.sql.adaptive.coalescePartitions.enabled", "When true and spark.sql.adaptive.enabled is true, Spark will coalesce contiguous shuffle partitions according to the target size to avoid too many small tasks.", "3.0.0", false)->boolean_conf().create_with_default(true)),
+      local_shuffle_reader_enabled(declaration("spark.sql.adaptive.localShuffleReader.enabled", "When true and spark.sql.adaptive.enabled is true, use local shuffle reader when shuffle partitioning is not needed, for example after converting sort-merge join to broadcast-hash join.", "3.0.0", false)->boolean_conf().create_with_default(true)),
       coalesce_partitions_parallelism_first(declaration("spark.sql.adaptive.coalescePartitions.parallelismFirst", "When true, adapt the coalesced target size according to default cluster parallelism while respecting the minimum partition size.", "3.2.0", false)->boolean_conf().create_with_default(true)),
       coalesce_partitions_min_partition_size(declaration("spark.sql.adaptive.coalescePartitions.minPartitionSize", "The minimum size of shuffle partitions after coalescing. This is useful when the adaptively calculated target size is too small during partition coalescing.", "3.2.0", false)->bytes_conf(lemo::network::util::ByteUnit::BYTE).check_value([](int64_t value) { return value > 0; }, "minPartitionSize must be positive").create_with_default_string("1MB")),
       coalesce_partitions_min_partition_num(declaration("spark.sql.adaptive.coalescePartitions.minPartitionNum", "(deprecated) Suggested minimum shuffle partitions after coalescing; falls back to Spark cluster default parallelism.", "3.0.0", true)->int_conf().check_value([](int32_t value) { return value > 0; }, "The minimum number of partitions must be positive.").create_optional()),
@@ -135,10 +137,15 @@ bool SQLConf::exchange_reuse_enabled() const { return get_conf(*SQLConfModule::g
 bool SQLConf::adaptive_execution_enabled() const { return get_conf(*SQLConfModule::get().adaptive_execution_enabled); }
 bool SQLConf::adaptive_apply_final_stage_shuffle_optimizations() const { return get_conf(*SQLConfModule::get().adaptive_apply_final_stage_shuffle_optimizations); }
 bool SQLConf::coalesce_shuffle_partitions_enabled() const { return get_conf(*SQLConfModule::get().coalesce_partitions_enabled); }
+bool SQLConf::local_shuffle_reader_enabled() const { return get_conf(*SQLConfModule::get().local_shuffle_reader_enabled); }
 bool SQLConf::coalesce_partitions_parallelism_first() const { return get_conf(*SQLConfModule::get().coalesce_partitions_parallelism_first); }
 int64_t SQLConf::advisory_partition_size_in_bytes() const { return get_conf(*SQLConfModule::get().advisory_partition_size_in_bytes); }
 double SQLConf::non_empty_partition_ratio_for_broadcast_join() const { return get_conf(*SQLConfModule::get().non_empty_partition_ratio_for_broadcast_join); }
 std::optional<std::string> SQLConf::adaptive_optimizer_excluded_rules() const { return get_conf(*SQLConfModule::get().adaptive_optimizer_excluded_rules); }
+std::vector<std::string> SQLConf::adaptive_optimizer_excluded_rule_names() const {
+    const auto configured = adaptive_optimizer_excluded_rules();
+    return configured ? lemo::internal::config::ConfigHelpers::string_to_seq(*configured) : std::vector<std::string>{};
+}
 int64_t SQLConf::adaptive_max_shuffled_hash_join_local_map_threshold() const { return get_conf(*SQLConfModule::get().adaptive_max_shuffled_hash_join_local_map_threshold); }
 int64_t SQLConf::coalesce_partitions_min_partition_size() const { return get_conf(*SQLConfModule::get().coalesce_partitions_min_partition_size); }
 std::optional<int32_t> SQLConf::coalesce_partitions_min_partition_num() const { return get_conf(*SQLConfModule::get().coalesce_partitions_min_partition_num); }

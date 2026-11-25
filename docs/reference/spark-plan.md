@@ -1089,7 +1089,7 @@ DuckDB 自行选择局部 Join 算法、管理内存及 spill。已有 `spark_ta
 
 配套用例已写入原 codec/protocol suites 与 `native_sort_merge_join_rdd_execution`（双 Worker、MERGE hint 与无 hint 选择、重复/NULL/复合键、residual ON、空侧、投影、IS NULL 与同 EP 重放）。codec 用例包含原生输出键顺序、缺 Sort/Outer/Limit 与篡改键/端口/类型/排序方向拒绝，protocol 用例包含版本降级与旧 Worker85、文本/Protobuf/Region/结果/sparse 及计算定义往返。以上用例均未运行，不能作为运行正确性、编译成功或性能收益证据。PG 源码与 DuckDB 内核未改。
 
-LeftOuter 使用独立 **format72 / Task88**，实施基线 current Task86、已实现格式上限69；旧 Inner65/86 的编码和 exact-Inner matcher 不变。encoder 仅从真实 LeftOuter SMJ 选择资格，Worker 恢复后按 format72 重证 exact LEFT、完整同序 Hash tuple、两侧真实局部 Sort 和左键输出 Sort；降级到65或把Inner改标70均拒绝。Task88 的普通/Region/计算定义/结果端口/sparse 往返保留最低能力87，Worker87在派发前拒绝；表写/mapped-read组合沿有序 Join 限制拒绝。无新 Stage、数据载荷或状态权威，PG与DuckDB内核不改。
+LeftOuter 使用独立 **format72 / Task88**，原实现基线 current Task86、格式上限69；集成时保留远端 input evaluator 的70/71及Task87，LeftOuter 顺延72/88；旧 Inner65/86 的编码和 exact-Inner matcher 不变。encoder 仅从真实 LeftOuter SMJ 选择资格，Worker 恢复后按 format72 重证 exact LEFT、完整同序 Hash tuple、两侧真实局部 Sort 和左键输出 Sort；降级到65或把Inner改标72均拒绝。Task88 的普通/Region/计算定义/结果端口/sparse 往返保留最低能力88，Worker87在派发前拒绝；表写/mapped-read组合沿有序 Join 限制拒绝。无新 Stage、数据载荷或状态权威，PG与DuckDB内核不改。
 
 上游本批实际核读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 SortMergeJoinExec required/output ordering、doExecute zip 分区、LeftOuter 左stream/右buffer选择、LeftOuterIterator/OneSideOuterIterator，EvaluatorFactory LeftOuter 分支及 OuterJoinSuite 的SMJ、重复/残余ON与空输入。采用完整 ON 匹配后才输出候选、全失败/UNKNOWN/NULL键或空RHS补一次右NULL；只保左分区与左键排序，不把右键视为输出等价键。重复匹配与左侧重复按行袋保留。本地实际 Join 算法、内存和spill依然由DuckDB负责，未迁移Spark的行缓冲、spill实现或指标，不保证DuckDB使用merge。
 
@@ -1152,4 +1152,7 @@ OneRowRelation 已接入 BasicOperators → 受限 `RDDScanExec` → `NativeOneR
 
 实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SparkStrategies.scala:693,1038–1039`、`ExistingRDD.scala:276–320` 和 SQLQuerySuite 的无表常量查询，以及固定 DuckDB 2.0.0 的 LogicalDummyScan 定义。采用 Spark 的真实 singleton 和元数据合同，局部计算由 DuckDB 承担，不移植 JVM UnsafeProjection/逐行 iterator。后继范围包括通用 RDDScanExec、聚合/Sort/Limit/Shuffle 组合，均未由本接缝开放；独立 Range 分片另归[RDD owner](rdd-core.md#native-range-rdd)；独立 LocalTableScan 自然分片另归 [RDD owner](rdd-core.md#native-local-table-rdd)；消费入口与 planning view 构造均按真实 OneRow lineage 拒绝这些组合，不能经 Project/Filter 包装绕过。
 
-实现和断言已加入，尚未编译或运行测试。源码断言入口为 `spark_query_execution_native` 和 `native_local_table_rdd_execution`：区分空关系零分区和单行输入单分区，覆盖常量、类型化 NULL、关闭空关系优化后的 Filter(false)、无输入的一 Task EP，以及规划 owner 释放后的 Worker 结果与独立 DuckDB 行袋对照。用户本轮明确要求不编译、不跑测试，测试代码存在不表示运行验证通过。
+2026-11-25 独立验收的本地修补候选已通过 `spark_query_execution_native`，区分空关系零分区与单行输入单分区。`native_local_table_rdd_execution` 已可构建，但先在多片 LocalCollection 的协议交接处失败，尚未到达后续 OneRow Worker 场景，见[RDD 交接缺口](rdd-core.md#native-local-table-rdd)及 `runs/test-runner/20261125-acceptance-local-fix-final/report.json`。常量、类型化 NULL、Filter(false)、无输入的一 Task EP 和规划 owner 释放后的 Worker 对照仍须实际执行，不据局部契约通过认定 OneRow 整体验收通过。
+
+
+LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力/验证边界统一归 [RDD owner](rdd-core.md#native-partition-input-pipeline)。ProjectExec、FilterExec 与 Stage 定义仍沿固定 Spark；原生适配不新增执行阶段。

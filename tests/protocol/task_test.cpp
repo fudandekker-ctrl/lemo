@@ -609,6 +609,34 @@ int main() {
                 malformed=range;malformed.generators=false;rejects([&]{validate_native_task_fragment(malformed);});
                 rejects([&]{make_native_region_base({{{1,range,{}}},{{0,1}}},{});});
             }
+            for(bool is_range:{false,true}) {
+                auto pipeline=identity;pipeline.sources.clear();pipeline.partitioning={NativePartitionScope::RowLocal,{}};
+                pipeline.format_version=is_range?71:70;pipeline.generators=is_range;
+                if(is_range)pipeline.range_input=NativeRangeInputContract{0,10,1,3};else pipeline.collection_partitions=3;
+                check_fragment_size(pipeline);
+                auto selected=task;selected.native_fragment=pipeline;
+                if(is_range)selected.range_partition=0;else selected.collection_partition=0;
+                require(required_task_protocol(selected)==87 && !task_protocol_compatible(selected,86),
+                    "input evaluator admitted a Worker that only supports pure leaves");
+                result_port_roundtrip(selected);
+                for(bool cached:{false,true}) {
+                    auto bound=selected;
+                    if(cached){bound.computation_base=make_task_computation_base(pipeline);bound.native_fragment.reset();}
+                    const auto encoded=encode_task_spec(bound);
+                    require(encode_task_spec(decode_task_spec(encoded))==encoded &&
+                        encode_task_spec(make_task_spec_snapshot(bound))==encoded &&
+                        encode_task_spec(protobuf::from_wire(protobuf::to_wire(bound)))==encoded,
+                        "input evaluator changed partition kind/index in Task codecs");
+                    RemoteTask remote;remote.spec=bound;const auto wire=encode_remote_task(remote);
+                    require(encode_remote_task(make_remote_task_snapshot(remote))==wire &&
+                        encode_remote_task(protobuf::from_wire(protobuf::to_wire(remote)))==wire,
+                        "input evaluator changed partition binding in Remote/cache/snapshot codecs");
+                }
+                auto invalid=selected;invalid.range_partition.reset();invalid.collection_partition.reset();
+                rejects([&]{validate_task_spec(invalid);});
+                auto downgraded=encode_task_spec(selected);
+                downgraded.replace(0,std::string("LEMO_TASK 87").size(),"LEMO_TASK 86");rejects([&]{decode_task_spec(downgraded);});
+            }
             auto scan=task;scan.native_fragment=identity;
             scan.inputs={{{},0,{},true}};scan.input_ports={{identity.sources.front().port,{0}}};
             RemoteTask wide;

@@ -18,7 +18,6 @@
 #include "lemo/execution/adaptive/aqe_optimizer.hpp"
 #include "lemo/catalyst/analysis/update_attribute_nullability.hpp"
 #include "lemo/catalyst/optimizer/optimize_one_row_plan.hpp"
-#include "lemo/configuration/config_helpers.hpp"
 #include <algorithm>
 namespace lemo::execution::adaptive {
 namespace c = catalyst;
@@ -54,8 +53,7 @@ void AQEOptimizer::log_info(const std::string &message) const {
     if (sink) sink(c::PlanChangeLogLevel::Info, message);
 }
 std::vector<AQEOptimizer::Batch> AQEOptimizer::batches() const {
-    const auto configured = configuration().get()->adaptive_optimizer_excluded_rules();
-    const auto excluded = configured ? internal::config::ConfigHelpers::string_to_seq(*configured) : std::vector<std::string>{};
+    const auto excluded = configuration().get()->adaptive_optimizer_excluded_rule_names();
     auto access = c::CurrentAccess::get();
     std::vector<Batch> result;
     for (const auto &stored : fields_.get<1>()) {

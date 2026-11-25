@@ -144,6 +144,8 @@ public:
     void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); }
 };
 execution::PlanningBorrow<const NativeOneRowPlanningRDD> find_native_one_row_input(const NativeBatchPlanningRDD &);
+// Traverse actual Project/Filter OneToOne owners only; returns LocalTable or Range.
+NativeBatchPlanningRDD::Ptr find_native_partition_input(const NativeBatchPlanningRDD &);
 class NativeEmptyPlanningRDD final : public NativeBatchPlanningRDD {
     using GCArgs = BaseGCArgs;
     friend struct catalyst::NodeFactory<NativeEmptyPlanningRDD>;

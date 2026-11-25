@@ -372,7 +372,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 "native empty branch must retain its actual independent core");
         } else if (const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(boundary)) {
             const auto node=range->range();
-            require(current==root && current==boundary && region.steps.empty() && region.parents.empty() &&
+            require(current==root && find_native_partition_input(*current)==range && region.parents.empty() &&
                 (node ? &*node : nullptr)==(physical ? &*physical : nullptr) && range->dependencies()->empty() && range->task_inputs().empty(),
                 "native Range EP supports only its actual independent root leaf");
             require(node && !node->range()->is_streaming() && node->output().size()==1 &&
@@ -389,7 +389,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 require(std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->at(i)) && parts->at(i)->index()==int32_t(i),
                     "native Range EP lost its actual indexed Partition");
         } else if (const auto local=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(boundary)) {
-            require((current==boundary || local->slice_count()==0) && region.parents.empty() &&
+            require((find_native_partition_input(*current)==local || local->slice_count()==0) && region.parents.empty() &&
                 local->scan()->fast_equals(*physical) && local->dependencies()->empty(),
                 "native LocalTableScan EP requires its actual leaf");
             const auto count=local->slice_count();const auto parallelism=local->leaf_node_default_parallelism();
@@ -402,7 +402,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             require(parts->size()==size_t(count?std::min<uint64_t>(count,uint64_t(parallelism)):0) && local->get_num_partitions()==int32_t(parts->size()),
                 "native LocalTableScan EP partition count differs");
             if (count) {
-                require(current==root && region.steps.empty(), "nonempty LocalTableScan composition is not qualified");
+                require(current==root,"LocalTableScan must retain its actual root evaluation domain");
                 for(size_t i=0;i<parts->size();++i) {
                     const auto part=std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->at(i));
                     const auto begin=(uint64_t(i)*count)/parts->size(), end=(uint64_t(i+1)*count)/parts->size();
@@ -1312,11 +1312,12 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             graph.execution.result_stage=computation.id;graph.execution.result_port=0;
             graph.computations.push_back(std::move(computation));continue;
         }
-        if(range) {
+        if(range || (local_table && !region.steps.empty())) {
             const p::RegionRef computation{session,p::RegionId(next_region++)};description.regions.push_back(computation);
             p::SingleRegionSpec spec;spec.reason=p::SingleRegionReason::SourceFree;spec.computation=computation;
             spec.closure_reason="self-contained native ordered root";spec.semantic_families={"source_free_ordered"};
-            spec.source_partitions=uint32_t(range->get_num_partitions());
+            spec.source_partitions=uint32_t(region.root->get_num_partitions());
+            if(!region.steps.empty())spec.semantic_families={"source_free_input_pipeline"};
             request.kind=p::PhysicalNodeKind::SingleRegion;
             request.selected_node=std::make_shared<p::SingleRegionNode>(description,std::move(spec));
         } else if(local_table || empty_branch || one_row) {

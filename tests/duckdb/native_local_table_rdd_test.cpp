@@ -5,6 +5,9 @@
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/native_planning/task.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/catalyst/expressions/struct_field.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/executor/executor.hpp"
@@ -207,6 +210,31 @@ void exercise(const fs::path &root){
                 }
                 auto wrong=std::make_shared<Context>(int32_t((i+1)%parts->size()));
                 rejects([&]{multi_core->compute(*part,*wrong);},"TaskContext");wrong->mark_task_completed();
+            }
+        });
+        auto input=test::native_rdd::cast<NativeLocalTablePlanningRDD>(backend->local_table_scan(make_scan(three,3)));
+        auto filtered=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->filter(
+            test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(input->region()->output()[0]),input->region()),input));
+        auto projected=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->project(
+            test::native_rdd::make<e::ProjectExec>(c::Project::ProjectList{
+                test::native_rdd::make<c::Alias>(filtered->region()->output()[0],"renamed"),filtered->region()->output()[1]},filtered->region()),filtered));
+        check(*projected->partitions()==*input->partitions() && projected->dependencies()->size()==1,
+            "P/F did not preserve the actual parent Partition vector and narrow dependency");
+        rejects([&]{backend->collect_limit(test::native_rdd::make<e::CollectLimitExec>(0,projected->region()),projected);},
+            "Project/Filter consumers only");
+        auto pipeline=compile_native_rdd_region(*projected);
+        check(pipeline.computation->fragment().format_version==70,"Local P/F lost its pipeline proof");
+        auto old=pipeline.computation->fragment();old.format_version=68;
+        auto verify=services->open_compile_session();
+        rejects([&]{restore_native_task_plan(verify->connection(),old);},"standalone native scan");
+        auto projected_core=test::native_rdd::export_core<NativeBatchRDD>(projected);
+        native_actions.push_back([projected_core] {
+            const std::vector<Rows> expected{{{"1","x"}},{},{{"1","x"}}};
+            for(size_t i=0;i<expected.size();++i)for(int attempt=0;attempt<2;++attempt) {
+                auto task=std::make_shared<Context>(int32_t(i));
+                auto stream=projected_core->iterator(*projected_core->partitions()->at(i),*task);
+                check(drain(stream)==expected[i],"P/F evaluated the wrong parent slice or lost NULL filtering");
+                task->mark_task_completed();
             }
         });
         check(backend->local_table_scan(make_scan({},3))->core()->get_num_partitions()==0,"empty LocalTableScan invented a partition");

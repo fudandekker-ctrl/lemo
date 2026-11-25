@@ -8,6 +8,7 @@
 #include "lemo/catalyst/optimizer/boolean_simplification.hpp"
 #include "lemo/catalyst/optimizer/optimize_in.hpp"
 #include "lemo/catalyst/analysis/eliminate_subquery_aliases.hpp"
+#include "lemo/catalyst/analysis/cleanup_aliases.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
@@ -262,8 +263,13 @@ void error_qualification(Fixture &f) {
         auto conditional = planning_node<c::If>(c::Literal::false_literal(), alias->to_attribute(), number(7));
         for (const Expr &consumer : {Expr(alias->to_attribute()), Expr(conditional)}) {
             auto original = named_project({planning_node<c::Alias>(consumer, "out")}, child);
-            check(planning_node<Executor>()->execute(original)->fast_equals(*original),
-                "throwable foldable alias is not propagated into direct/conditional consumers across Limit");
+            // Spark FoldablePropagation always finishes with CleanupAliases.
+            // Its explicit metadata normalization is independent of propagation.
+            const auto expected = planning_node<c::CleanupAliases>()->apply(original);
+            const auto actual = planning_node<Executor>()->execute(original);
+            if (!actual->fast_equals(*expected)) throw std::runtime_error(
+                "throwable foldable alias is not propagated into direct/conditional consumers across Limit\nOriginal:\n" +
+                expected->tree_string() + "\nActual:\n" + actual->tree_string());
         }
     }
 }

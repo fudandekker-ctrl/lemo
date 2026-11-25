@@ -383,6 +383,11 @@ void unwrap_integral_comparisons(Fixture &f) {
             return compiler_for(capture).rounded_floating_literal(conversion,literal);
         });
     auto rounded_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded);
+    auto endpoint=Rule::FloatingEndpoint::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion,e::PlanningBorrow<const c::Literal> literal) {
+            return compiler_for(capture).floating_comparison_endpoint(conversion,literal);
+        });
+    auto endpoint_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint);
     const std::vector<std::pair<d::LogicalType,d::LogicalType>> pairs{
         {d::LogicalType::TINYINT,d::LogicalType::FLOAT},{d::LogicalType::SMALLINT,d::LogicalType::FLOAT},
         {d::LogicalType::TINYINT,d::LogicalType::DOUBLE},{d::LogicalType::SMALLINT,d::LogicalType::DOUBLE},
@@ -395,7 +400,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         std::vector<d::Value> rows{d::Value(pair.first),d::Value::INTEGER(-1).DefaultCastAs(pair.first),
             d::Value::INTEGER(0).DefaultCastAs(pair.first),d::Value::INTEGER(1).DefaultCastAs(pair.first),d::Value::INTEGER(2).DefaultCastAs(pair.first),d::Value::INTEGER(-2).DefaultCastAs(pair.first)};
         if(real) for(float v:{-0.0f,1.5f,std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),
-                -std::numeric_limits<float>::infinity(),std::numeric_limits<float>::max(),std::numeric_limits<float>::denorm_min()})
+                -std::numeric_limits<float>::infinity(),std::numeric_limits<float>::max(),-std::numeric_limits<float>::max(),std::numeric_limits<float>::denorm_min()})
             rows.push_back(d::Value::FLOAT(v));
         else {
             const int64_t hi=pair.first==d::LogicalType::TINYINT?127:pair.first==d::LogicalType::SMALLINT?32767:std::numeric_limits<int32_t>::max();
@@ -414,7 +419,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         for(size_t cidx=0;cidx<constants.size();++cidx) for(int op=0;op<6;++op) for(bool reversed:{false,true}) {
             const Expr bound=literal(d::Value::DOUBLE(constants[cidx]).DefaultCastAs(pair.second));
             const Expr before=comparison(op,reversed?bound:Expr(conversion),reversed?Expr(conversion):bound);
-            const auto original=project(before,local),rewritten=floating_rule->apply(original);const auto after=value(rewritten);
+            const auto original=project(before,local);const auto rewritten=floating_rule->apply(original);const auto after=value(rewritten);
             const bool exact=real?cidx!=5:cidx<4;
             check(exact?!after->fast_equals(*before):after==before,"only exact roundtrip floating constants unwrap");
             check(original->same_output(*rewritten) && after->resolved(),"floating comparison retains output identity and binding");
@@ -426,7 +431,7 @@ void unwrap_integral_comparisons(Fixture &f) {
         for(double threshold:{0.1,-0.1,0.6,-0.6,1.4,-1.4,1.6,-1.6}) for(int op=0;op<6;++op) for(bool reverse:{false,true}) {
             const Expr bound=literal(d::Value::DOUBLE(threshold).DefaultCastAs(pair.second));
             const Expr before=comparison(op,reverse?bound:Expr(conversion),reverse?Expr(conversion):bound);
-            const auto original=project(before,local),rewritten=rounded_rule->apply(original);const auto after=value(rewritten);
+            const auto original=project(before,local);const auto rewritten=rounded_rule->apply(original);const auto after=value(rewritten);
             check(!after->fast_equals(*before) && original->same_output(*rewritten) && after->resolved(),
                 "finite nonexact constants adjust comparison with valid output and binding");
             const auto expected=execute(before),actual=execute(after);
@@ -439,6 +444,35 @@ void unwrap_integral_comparisons(Fixture &f) {
             const Expr before=comparison(2,conversion,literal(d::Value::DOUBLE(std::numeric_limits<double>::max())));
             const auto original=project(before,local);
             check(rounded_rule->apply(original)==original,"failed finite narrowing retains original comparison");
+        }
+        if(real) {
+            const std::vector<double> bounds{std::numeric_limits<double>::quiet_NaN(),-std::numeric_limits<double>::infinity(),
+                std::numeric_limits<double>::infinity(),double(std::numeric_limits<float>::max()),-double(std::numeric_limits<float>::max())};
+            const std::vector<std::string> min_shapes{"EqualTo","EqualNullSafe","And","EqualTo","Not","Or"};
+            const std::vector<std::string> max_shapes{"EqualTo","EqualNullSafe","Not","Or","And","EqualTo"};
+            const std::vector<int> swap{0,1,4,5,2,3};
+            for(size_t bound=0;bound<bounds.size();++bound) for(int op=0;op<6;++op) for(bool reverse:{false,true}) {
+                const Expr constant=literal(d::Value::DOUBLE(bounds[bound]));
+                const Expr before=comparison(op,reverse?constant:Expr(conversion),reverse?Expr(conversion):constant);
+                const auto original=project(before,local),rewritten=endpoint_rule->apply(original);const auto after=value(rewritten);
+                if(bound<2)check(after->node_name()==(bound==0?max_shapes[reverse?swap[op]:op]:min_shapes[reverse?swap[op]:op]),
+                    "NaN and negative infinity use fixed Spark endpoint shapes in both directions");
+                else check(after->node_name()==before->node_name(),"positive infinity and finite maxima are not full-domain endpoints");
+                const auto expected=execute(before),actual=execute(after);
+                check(expected->size()==actual->size() && original->same_output(*rewritten) && after->resolved(),"endpoint rewrite retains cardinality/output/binding");
+                for(size_t row=0;row<rows.size();++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
+                    "endpoint rewrite preserves native NULL, NaN, infinity and finite values");
+                check(endpoint_rule->apply(rewritten)->fast_equals(*rewritten),"floating endpoint rewrite converges");
+            }
+            const auto make_nan=[&]{return project(comparison(2,conversion,literal(d::Value::DOUBLE(std::numeric_limits<double>::quiet_NaN()))),local);};
+            auto invalid_endpoint=Rule::FloatingEndpoint::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>){return 2;});
+            rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,invalid_endpoint)->apply(make_nan());},"invalid floating endpoint proof");
+            auto failed_endpoint=Rule::FloatingEndpoint::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>) -> int {throw std::runtime_error("endpoint-proof-failure");});
+            rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,failed_endpoint)->apply(make_nan());},"endpoint-proof-failure");
+            const auto huge=project(comparison(2,conversion,literal(d::Value::DOUBLE(std::numeric_limits<double>::max()))),local);
+            check(endpoint_rule->apply(huge)==huge,"finite overflow constant is retained when native narrowing fails");
         }
         const auto target=[&](double v) {return d::Value::DOUBLE(v).DefaultCastAs(pair.second);};
         const d::Value missing(pair.second);
@@ -460,7 +494,7 @@ void unwrap_integral_comparisons(Fixture &f) {
             }
             for(bool negate:{false,true}) {
                 const Expr before=negate?Expr(planning_node<c::Not>(membership)):membership;
-                const auto original=project(before,local),rewritten=floating_rule->apply(original);const auto after=value(rewritten);
+                const auto original=project(before,local);const auto rewritten=floating_rule->apply(original);const auto after=value(rewritten);
                 check(original->same_output(*rewritten) && after->resolved(),"floating membership preserves valid bindings and output identity");
                 check(shape==0?after==before:!after->fast_equals(*before),"only nonempty qualified floating memberships unwrap");
                 const Expr result=negate?planning_cast<const c::Not>(after)->child():after;

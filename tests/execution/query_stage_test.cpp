@@ -29,6 +29,7 @@
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
 #include "lemo/catalyst/planning_sql_conf.hpp"
 #include "lemo/execution/adaptive/coalesce_shuffle_partitions.hpp"
+#include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -372,6 +373,18 @@ public:
     c::Statistics runtime_statistics(const ShufflePtr &actual) const override {
         check(actual->id()==expected_,"runtime statistics lost actual Exchange identity");++statistics_reads;return c::Statistics(8,row_count);
     }
+    int32_t num_mappers(const ShufflePtr &actual) const override {
+        check(actual->id() == expected_, "mapper count lost actual Exchange identity"); ++mapper_reads;
+        if (!mapper_count) throw Error("fixture actual mapper count unavailable");
+        return *mapper_count;
+    }
+    int32_t num_partitions(const ShufflePtr &actual) const override {
+        check(actual->id() == expected_, "reducer count lost actual Exchange identity"); ++reducer_reads;
+        if (!reducer_count) throw Error("fixture actual partitioner count unavailable");
+        return *reducer_count;
+    }
+    std::optional<int32_t> mapper_count, reducer_count;
+    mutable int mapper_reads = 0, reducer_reads = 0;
     int submissions=0,jobs=0,cancellations=0;
     c::BigInt row_count = 7;
     mutable int statistics_reads=0;
@@ -671,6 +684,169 @@ protected:
 private:
     c::PlanningFields<Rules, cppgc::Member<const c::Distribution>> fields_;
 };
+// Fixed AdaptiveQueryExecSuite: "Reuse the parallelism of coalesced shuffle
+// in local shuffle read", "Reuse the default parallelism in local shuffle read".
+// The explicit count provider models source RDD/partitioner facts; no Task runs.
+void optimize_shuffle_with_local_read() {
+    lemo::test::initialize_planner_conf();
+    auto access = e::CurrentAccess::get();
+    auto session = make<CreationSession>(); auto conf = session->configuration();
+    lemo::sql::internal::SQLConf::ExistingScope scope(conf);
+    auto k = attribute(); auto input = make<Input>(e::SparkPlan::Attributes{k});
+    auto logical = make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
+    auto context = make<aq::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, logical));
+    auto rule = make<aq::OptimizeShuffleWithLocalRead>();
+    check(conf->local_shuffle_reader_enabled(), "source local shuffle reader config defaults true");
+    int32_t id = 800;
+    using StageAndRuntime = std::pair<e::PlanningBorrow<const aq::ShuffleQueryStageExec>, std::shared_ptr<ShuffleRuntime>>;
+    auto stage = [&](int32_t maps, int32_t reducers,
+            e::exchange::ShuffleOrigin origin = e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS,
+            bool with_stats = true, bool publish = true, c::PartitioningPtr partitioning = {}) -> StageAndRuntime {
+        if (!partitioning) partitioning = make<c::HashPartitioning>(c::Expression::Children{k}, reducers);
+        auto shuffle = make<e::exchange::ShuffleExchangeExec>(partitioning, input, origin);
+        ShuffleSource source(id++, shuffle, shuffle->canonicalized());
+        source.runtime->mapper_count = maps; source.runtime->reducer_count = reducers;
+        if (publish) {
+            auto stats = with_stats ? aq::NativeMaterializationMapStats::create(shuffle->id(),
+                std::vector<uint64_t>(static_cast<size_t>(reducers), 1)) : aq::NativeMaterializationMapStats::null();
+            source.finish(stats); aq::ShuffleQueryStageCompletion::success(*source.stage, stats);
+        }
+        return {source.stage, source.runtime};
+    };
+    auto source = stage(2,5);
+    check(rule->can_use_local_shuffle_read(source.first) && source.second->mapper_reads == 0,
+        "eligibility only reads published stats and supported Origin");
+    auto read = cast<aq::AQEShuffleReadExec>(rule->apply(source.first));
+    check(read && read->is_local_read() && read->partition_specs().size() == 4 && read->child() == source.first,
+        "two maps/five reducers use floor(5/2) splits per mapper, not five tasks");
+    const std::vector<std::tuple<int32_t,int32_t,int32_t>> expected{{0,0,3},{0,3,5},{1,0,3},{1,3,5}};
+    for (size_t i = 0; i < expected.size(); ++i) {
+        const auto *spec = dynamic_cast<const e::PartialMapperPartitionSpec *>(read->partition_specs()[i].get());
+        check(spec && spec->map_index == std::get<0>(expected[i]) && spec->start_reducer_index == std::get<1>(expected[i]) &&
+            spec->end_reducer_index == std::get<2>(expected[i]), "source equallyDivide order and early remainder distribution");
+    }
+    check(source.second->mapper_reads == 1 && source.second->reducer_reads == 1,
+        "both actual runtime counts are read once after eligibility");
+    auto arranged = [&](int32_t count) {
+        e::PartitionSpecs specs;
+        for (int32_t i = 0; i < count; ++i) specs.push_back(std::make_shared<const e::CoalescedPartitionSpec>(i,i+1,1));
+        return make<aq::AQEShuffleReadExec>(source.first, specs);
+    };
+    auto single = cast<aq::AQEShuffleReadExec>(rule->apply(arranged(1)));
+    const auto *one = dynamic_cast<const e::CoalescedMapperPartitionSpec *>(single->partition_specs()[0].get());
+    check(single->partition_specs().size() == 1 && one && one->start_map_index == 0 && one->end_map_index == 2 && one->num_reducers == 5,
+        "coalesced advisory smaller than mapper count groups mappers");
+    auto three = cast<aq::AQEShuffleReadExec>(rule->apply(arranged(3)));
+    check(three->partition_specs().size() == 2, "coalesced advisory 3 with 2 mappers yields 2 local tasks");
+    auto equal = cast<aq::AQEShuffleReadExec>(rule->apply(arranged(2)));
+    check(equal->partition_specs().size() == 2 && *equal->output_partitioning() == *input->output_partitioning(),
+        "one task per mapper preserves the pre-shuffle partitioning");
+    auto many_maps = stage(7,3);
+    auto grouped = cast<aq::AQEShuffleReadExec>(rule->apply(many_maps.first));
+    const std::vector<std::pair<int32_t,int32_t>> map_ranges{{0,3},{3,5},{5,7}};
+    check(grouped->partition_specs().size() == map_ranges.size(), "fewer tasks than maps creates coalesced mapper specs");
+    for (size_t i = 0; i < map_ranges.size(); ++i) {
+        const auto *spec = dynamic_cast<const e::CoalescedMapperPartitionSpec *>(grouped->partition_specs()[i].get());
+        check(spec && spec->start_map_index == map_ranges[i].first && spec->end_map_index == map_ranges[i].second && spec->num_reducers == 3,
+            "mapper remainder is assigned to earliest buckets");
+    }
+    // A prior skew arrangement can request more local splits than reducers.
+    auto one_mapper = stage(1,2);
+    e::PartitionSpecs five_specs;
+    for (int i = 0; i < 5; ++i) five_specs.push_back(std::make_shared<const e::PartialReducerPartitionSpec>(0,i,i+1,1));
+    auto five = cast<aq::AQEShuffleReadExec>(rule->apply(make<aq::AQEShuffleReadExec>(one_mapper.first, five_specs)));
+    check(five->partition_specs().size() == 5, "source retains empty local reducer slices rather than deduplicating them");
+    const auto *last = dynamic_cast<const e::PartialMapperPartitionSpec *>(five->partition_specs().back().get());
+    check(last && last->start_reducer_index == 2 && last->end_reducer_index == 2, "zero-width local slice is preserved");
+    auto huge_maps = stage(INT32_MAX,1);
+    auto huge_read = cast<aq::AQEShuffleReadExec>(rule->apply(huge_maps.first));
+    const auto *huge = dynamic_cast<const e::CoalescedMapperPartitionSpec *>(huge_read->partition_specs()[0].get());
+    check(huge && huge->start_map_index == 0 && huge->end_map_index == INT32_MAX,
+        "equallyDivide preserves source Int wrap at MaxValue/one bucket without a huge task vector");
+    auto fewer_actual_reducers = stage(1,3, e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS, true, true,
+        make<c::RangePartitioning>(input->output_ordering(), 5));
+    auto actual = cast<aq::AQEShuffleReadExec>(rule->apply(fewer_actual_reducers.first));
+    const auto *actual_last = dynamic_cast<const e::PartialMapperPartitionSpec *>(actual->partition_specs().back().get());
+    check(actual->partition_specs().size() == 3 && actual_last && actual_last->end_reducer_index == 3,
+        "actual partitioner count may be smaller than planned RangePartitioning count");
+    auto null_stats = stage(0,5,e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS,false);
+    check(!rule->can_use_local_shuffle_read(null_stats.first) && rule->apply(null_stats.first) == null_stats.first &&
+        null_stats.second->mapper_reads == 0, "published None stats keep static plan without reading counts");
+    auto zero_maps = stage(0,5);
+    rejects([&] { rule->apply(zero_maps.first); });
+    check(zero_maps.second->reducer_reads == 0, "source mapper positivity assertion precedes reducer count access");
+    source.second->mapper_count.reset();
+    rejects([&] { rule->apply(source.first); });
+    source.second->mapper_count = 2;
+    source.second->reducer_count.reset();
+    rejects([&] { rule->apply(source.first); });
+    source.second->reducer_count = 5;
+    for (const auto origin : {e::exchange::ShuffleOrigin::REPARTITION_BY_COL, e::exchange::ShuffleOrigin::REPARTITION_BY_NUM,
+            e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_COL, e::exchange::ShuffleOrigin::REQUIRED_BY_STATEFUL_OPERATOR}) {
+        auto unsupported = stage(2,5,origin);
+        check(rule->apply(unsupported.first) == unsupported.first && unsupported.second->mapper_reads == 0,
+            "unsupported Shuffle Origins preserve the original plan");
+    }
+    auto rebalanced = stage(2,5,e::exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE);
+    check(bool(cast<aq::AQEShuffleReadExec>(rule->apply(rebalanced.first))), "direct REBALANCE_BY_NONE Stage permits local read");
+    auto rebalanced_read = make<aq::AQEShuffleReadExec>(rebalanced.first, e::PartitionSpecs{std::make_shared<const e::CoalescedPartitionSpec>(0,5,5)});
+    check(rule->apply(rebalanced_read) == rebalanced_read, "wrapped Stage additionally requires ENSURE_REQUIREMENTS");
+    auto single_partition = stage(2,1,e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS,true,true,c::SinglePartition::instance());
+    check(rule->apply(single_partition.first) == single_partition.first, "SinglePartition excludes local optimization");
+    auto pending = stage(2,5,e::exchange::ShuffleOrigin::REPARTITION_BY_NUM,true,false);
+    rejects([&] { rule->can_use_local_shuffle_read(pending.first); });
+    conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled", "false");
+    check(rule->apply(pending.first) == pending.first, "disabled rule returns before pending-stage or Origin inspection");
+    conf->set_conf_string("spark.sql.adaptive.localShuffleReader.enabled", "true");
+    auto b = make<c::AttributeReference>("build_key", duckdb::LogicalType::INTEGER);
+    auto build_input = make<Input>(e::SparkPlan::Attributes{b});
+    auto broadcast = make<e::exchange::BroadcastExchangeExec>(
+        make<e::joins::HashedRelationBroadcastMode>(c::Expression::Children{b}), build_input);
+    BroadcastSource broadcast_source(broadcast);
+    auto residual = make<c::Literal>(duckdb::Value::BOOLEAN(true));
+    auto join = [&](PP left, PP right, c::BuildSide side) {
+        return make<e::joins::BroadcastHashJoinExec>(e::SparkPlan::Expressions{left->output()[0]}, e::SparkPlan::Expressions{right->output()[0]},
+            make<c::Inner>(), side, std::optional<c::Expression::Ptr>(residual), left, right, false, e::joins::BroadcastHashJoinOptions{3});
+    };
+    auto build_right = join(source.first, broadcast_source.stage, c::BuildRight);
+    auto right_result = cast<e::joins::BroadcastHashJoinExec>(rule->apply(build_right));
+    check(cast<aq::AQEShuffleReadExec>(right_result->left()) && right_result->right() == broadcast_source.stage &&
+        right_result->build_side() == c::BuildRight && right_result->options().output_partitioning_expand_limit == 3 &&
+        right_result->left_keys() == build_right->left_keys() && right_result->right_keys() == build_right->right_keys() &&
+        right_result->condition() == build_right->condition(),
+        "BuildRight changes only left probe child and preserves real Join parameters");
+    auto build_left = join(broadcast_source.stage, source.first, c::BuildLeft);
+    auto left_result = cast<e::joins::BroadcastHashJoinExec>(rule->apply(build_left));
+    check(left_result->left() == broadcast_source.stage && bool(cast<aq::AQEShuffleReadExec>(left_result->right())),
+        "BuildLeft changes only right probe child");
+    auto wrong_side = join(source.first, input, c::BuildLeft);
+    check(rule->apply(wrong_side) == wrong_side, "an eligible build child is not rewritten as a probe");
+    rejects([&] { rule->apply(join(pending.first, source.first, c::BuildLeft)); });
+    auto nested_plan = make<Input>(e::SparkPlan::Attributes{k}, e::SparkPlan::Children{source.first});
+    check(rule->apply(nested_plan) == nested_plan, "non-BHJ nested shuffle is not independently rewritten");
+    auto nested_join = make<Input>(e::SparkPlan::Attributes{k}, e::SparkPlan::Children{build_right});
+    check(bool(cast<aq::AQEShuffleReadExec>(rule->apply(nested_join)->children()[0]->children()[0])),
+        "source transformDown reaches a nested broadcast join");
+    // AQE framework, not the rule, owns ValidateRequirements fallback.
+    auto require_hash = make<c::ClusteredDistribution>(c::Expression::Children{k}, false, std::optional<int32_t>(5));
+    auto optimizer = make<OptimizeStagePlan>(source.first, context,
+        std::vector<e::PlanningBorrow<const c::Rule<e::SparkPlan>>>{rule}, require_hash);
+    check(optimizer->run(source.first, true) == source.first, "changed local read is rejected when final hash distribution is required");
+    check(bool(cast<aq::AQEShuffleReadExec>(optimizer->run(source.first, false))), "non-final stage may adopt valid local read");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst", "false");
+    conf->set_conf_string("spark.sql.adaptive.advisoryPartitionSizeInBytes", "100");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.minPartitionSize", "1");
+    auto coalesce = make<aq::CoalesceShufflePartitions>(session);
+    auto ordered = make<OptimizeStagePlan>(source.first, context,
+        std::vector<e::PlanningBorrow<const c::Rule<e::SparkPlan>>>{coalesce, rule});
+    auto combined = cast<aq::AQEShuffleReadExec>(ordered->run(source.first, false));
+    check(combined && combined->partition_specs().size() == 1 &&
+        dynamic_cast<const e::CoalescedMapperPartitionSpec *>(combined->partition_specs()[0].get()),
+        "real Coalesce then LocalRead sequence reuses the one-task coalesced advisory");
+    conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "false");
+    check(optimizer->run(source.first, true) == source.first, "original final-stage switch filters the new shuffle-read rule");
+}
+
 void aqe_shuffle_coalescing() {
     lemo::test::initialize_planner_conf();
     auto access = e::CurrentAccess::get();
@@ -1344,7 +1520,7 @@ void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::vali
 int main() {
     try {
         lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::aqe_shuffle_coalescing();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
+        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::aqe_shuffle_coalescing();stage_fixture::optimize_shuffle_with_local_read();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
         host.collect();host.close();
         stage_fixture::query_stage_id_scope();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

@@ -142,6 +142,7 @@ void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD
 }
 }
 std::vector<NativeRDDTaskInput> NativeBatchPlanningRDD::task_inputs() const {
+    if(find_native_partition_input(*this))return {};
     Correspondence result;collect_correspondence(local_owner(*this),region(),result,true);return result;
 }
 Schema native_rdd_task_output_schema(const NativeBatchPlanningRDD &rdd,const std::optional<Schema> &storage_schema) {
@@ -589,8 +590,15 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         auto checked=finalize_native_task_fragment(serialize_native_fragment(connection,plan),{},std::move(output));
         return {std::move(checked),0,{},std::move(layout)};
     }
-    const auto local=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(selection.root);
-    const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(selection.root);
+    const auto partition_input=selection.root?find_native_partition_input(*selection.root):NativeBatchPlanningRDD::Ptr{};
+    const auto local=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(partition_input);
+    const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(partition_input);
+    auto leaf=selection.root->region();
+    if(partition_input) {
+        while(leaf->children().size()==1 && (e::CurrentAccess::get().cast<const e::ProjectExec>(leaf) || e::CurrentAccess::get().cast<const e::FilterExec>(leaf)))leaf=leaf->children()[0];
+        require(leaf->fast_equals(*partition_input->region()),"partition input lost its actual physical leaf");
+    }
+    const bool input_pipeline=partition_input && partition_input!=selection.root;
     require(selection.root && ((local || range) ? selection.inputs.empty() : !selection.inputs.empty()) && selection.inputs.size()<=128,
         "native region selection requires its actual root and declared cutoffs");
     const auto &rdd=*selection.root;
@@ -855,8 +863,8 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         }});
     }
     if (local) {
-        const auto scan=local->scan();const auto count=local->slice_count();
-        require(local->region()==scan && (!scan->rows() || native_local_relation_data(*scan->rows())==local->native_data()) &&
+        const auto scan=e::CurrentAccess::get().cast<const e::LocalTableScanExec>(leaf);const auto count=local->slice_count();
+        require(scan && local->region()->fast_equals(*scan) && (!scan->rows() || native_local_relation_data(*scan->rows())==local->native_data()) &&
             count==scan->row_count() &&
             (!count || (local->leaf_node_default_parallelism()>0 &&
                 local->get_num_partitions()==int32_t(std::min<uint64_t>(count,uint64_t(local->leaf_node_default_parallelism()))))),
@@ -866,8 +874,8 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         }});
     }
     if (range) {
-        const auto node=range->range();const auto parts=range->partitions();
-        require(node==range->region() && !node->is_empty_range() && node->num_slices()>0 &&
+        const auto node=e::CurrentAccess::get().cast<const e::RangeExec>(leaf);const auto parts=range->partitions();
+        require(node && node->fast_equals(*range->region()) && !node->is_empty_range() && node->num_slices()>0 &&
             parts->size()==size_t(node->num_slices()), "native Range internal domain differs from its actual owner");
         const NativeRangeInputContract recipe{node->start(),node->end(),node->step(),uint32_t(node->num_slices())};
         for(size_t i=0;i<parts->size();++i) {
@@ -935,8 +943,8 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         local_pipeline ? serialize_native_local_pipeline_fragment(connection,plan) :
         composite_join ? serialize_native_composite_join_fragment(connection,plan) :
         range && range->get_num_partitions()>1 ? serialize_native_range_input_fragment(connection,plan,
-            {range->range()->start(),range->range()->end(),range->range()->step(),uint32_t(range->get_num_partitions())}) :
-        local && local->get_num_partitions()>1 ? serialize_native_collection_fragment(connection,plan,uint32_t(local->get_num_partitions())) :
+            {range->range()->start(),range->range()->end(),range->range()->step(),uint32_t(range->get_num_partitions())},input_pipeline) :
+        local && local->get_num_partitions()>1 ? serialize_native_collection_fragment(connection,plan,uint32_t(local->get_num_partitions()),input_pipeline) :
         serialize_native_fragment(connection,plan);
     if(lineage==NativeRegionLineage::FinalAggregate)attach_native_aggregate_lineage(fragment,plan);
     if(window) {
@@ -1179,7 +1187,7 @@ void NativeBatchPlanningRDD::seal_for_execution() const {
         std::shared_ptr<const NativeRDDSealedCompute> capsule;
         std::vector<NativeFixedInputUris> inputs;
         std::shared_ptr<const NativeBatchRDD> boundary;
-        if (find_native_one_row_input(*this) || inputless_empty_chain(*this) || dynamic_cast<const NativeLocalTablePlanningRDD *>(this) || dynamic_cast<const NativeRangePlanningRDD *>(this)) {
+        if (find_native_partition_input(*this) || find_native_one_row_input(*this) || inputless_empty_chain(*this) || dynamic_cast<const NativeLocalTablePlanningRDD *>(this) || dynamic_cast<const NativeRangePlanningRDD *>(this)) {
             auto compiled = compile_native_rdd_region(*this);
             auto checked = std::move(compiled.computation);
             require(compiled.ports.empty() && compiled.source_port == 0 && checked->fragment().sources.empty(),
@@ -1276,6 +1284,10 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             "native TopK Final supports actual Project/Filter consumers only");
         qualify_take_ordered_final_output(*topk);
     }
+    const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
+    if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
+        require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) && !sort_binding && !limit_binding,
+            "partition input supports actual Project/Filter consumers only");
     if (parent && find_native_one_row_input(*parent))
         require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)),
             "OneRowRelation supports actual Project/Filter consumers only");
@@ -1283,7 +1295,7 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         (e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(parent) ||
-         (e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(parent) && !parent->get_num_partitions()) ||
+         (e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(parent)) || e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeOneRowPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeEmptyPlanningRDD>(parent) || topk || coalesced || union_rdd || window) &&
         parent->services() == services && parent->context() == context,
         "native narrow backend requires its real same-query parent RDD");

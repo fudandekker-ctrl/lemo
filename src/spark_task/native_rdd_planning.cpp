@@ -89,6 +89,10 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
     for (size_t i = 0; i < inputs.size(); ++i) {
         execution::PlanningRDD::Ptr input = inputs[i];
         if (!input) throw std::invalid_argument("native planning RDD has a null actual input");
+        const auto partition_input=find_native_partition_input(*inputs[i]);
+        if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
+            require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)),
+                "partition input supports actual Project/Filter consumers only");
         if (find_native_one_row_input(*inputs[i]))
             require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)),
                 "OneRowRelation supports actual Project/Filter consumers only");
@@ -205,6 +209,15 @@ NativeOneRowPlanningRDD::GCArgs NativeOneRowPlanningRDD::prepare(execution::Plan
     auto core=std::shared_ptr<NativeOneRowRDD>(new NativeOneRowRDD(services.context(),services.get()));
     return prepare_base(access,node->clone(),{},NativeRDDCoreAttachment(std::move(core)));
 }
+NativeBatchPlanningRDD::Ptr find_native_partition_input(const NativeBatchPlanningRDD &root) {
+    auto current=root.self();auto access=e::CurrentAccess::get();
+    while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current)) {
+        if(!access.cast<const execution::ProjectExec>(narrow->region()) &&
+            !access.cast<const execution::FilterExec>(narrow->region()))return {};
+        current=narrow->parent();
+    }
+    return access.cast<const NativeLocalTablePlanningRDD>(current) || access.cast<const NativeRangePlanningRDD>(current)?current:NativeBatchPlanningRDD::Ptr{};
+}
 execution::PlanningBorrow<const NativeOneRowPlanningRDD> find_native_one_row_input(const NativeBatchPlanningRDD &root) {
     auto current=root.self();
     while(const auto narrow=execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(current)) {
@@ -218,6 +231,10 @@ NativeEmptyPlanningRDD::GCArgs NativeEmptyPlanningRDD::prepare(execution::Planni
         execution::SparkPlan::Ptr node, NativePlanningServicesAttachment services, Ptr parent) {
     const auto collect=access.cast<const execution::CollectLimitExec>(node);
     if (collect) {
+        const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
+        require(!partition_input || parent==partition_input ||
+            (!access.cast<const NativeRangePlanningRDD>(partition_input) && !partition_input->get_num_partitions()),
+            "partition input supports actual Project/Filter consumers only");
         require(!parent || !find_native_one_row_input(*parent), "OneRowRelation supports actual Project/Filter consumers only");
         require(parent && parent->context()==services.context() && parent->services()==services.get() &&
             collect->child()->fast_equals(*parent->region()) &&

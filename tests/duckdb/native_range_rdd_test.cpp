@@ -5,6 +5,8 @@
 #include "lemo/protocol/task.hpp"
 #include "lemo/native_planning/fragment.hpp"
 #include "lemo/native_planning/task.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/spark_task/range.hpp"
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb.hpp>
@@ -197,6 +199,27 @@ int main() {
         run_partitions(heap,services,0,5,-1,3,1,{});
         run_partitions(heap,services,low,high,high,3,1,{{low},{-1},{high-1}});
         run_partitions(heap,services,high,low,low,3,1,{{},{high},{-1}});
+        std::shared_ptr<NativeBatchRDD> empty_filtered;
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            auto thread_root=util::ThreadContext::bind_root();
+            auto input=make_range(services,0,4,1,6);
+            auto backend=test::native_rdd::backend(services);
+            auto filtered=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->filter(
+                test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::Literal>(d::Value::BOOLEAN(false)),input->region()),input));
+            auto compiled=compile_native_rdd_region(*filtered);
+            check(compiled.computation->fragment().format_version==71 && native_task_protocol(compiled.computation->fragment())==87,
+                "Range P/F did not retain its checked partition evaluator capability");
+            check(*filtered->partitions()==*input->partitions() && filtered->get_num_partitions()==6,"Range Filter discarded real partitions");
+            auto old=compiled.computation->fragment();old.format_version=69;
+            auto verify=services->open_compile_session();
+            rejects([&]{restore_native_task_plan(verify->connection(),old);},"actual native ordering");
+            empty_filtered=test::native_rdd::export_core<NativeBatchRDD>(filtered);
+        });
+        heap.collect();
+        for(int32_t i=0;i<6;++i) {
+            auto task=std::make_shared<Context>(i);auto stream=empty_filtered->iterator(*empty_filtered->partitions()->at(size_t(i)),*task);
+            check(!stream->has_next(),"Range Filter false emitted rows or used a synthetic input");task->mark_task_completed();
+        }
         heap.invoke([&](e::PlanningOwnerAccess &) {
             auto thread_root=util::ThreadContext::bind_root();
             rejects([&]{make_range(services,0,3,1,1,true);},"batch leaf");
