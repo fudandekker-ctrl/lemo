@@ -2638,9 +2638,9 @@
       "goal": "保作用域/身份、稳定分区别名/索引、原LP形状、traced缓存与元数据冲突检查。",
       "acceptance": "完整表达式/LP blueprint/属性合并及原子查询分支接线；TVF和运行另验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "6b432276c已推送main；仅源码发布，未编译/测试/review。",
       "next": "按固定源继续Unresolved TVF/多态analyze及ResolveFunctions完整模块；保原域拒绝直至接通。",
       "note": "无binder仅未绑定STRUCT blueprint；普通children仅outerAttrs。未新增Analyzer、运行状态或计算器。",
       "documents": [
