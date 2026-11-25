@@ -4,6 +4,7 @@
 #include "lemo/execution/metric/sql_metrics.hpp"
 #include <duckdb/common/types/value.hpp>
 #include <unordered_set>
+namespace lemo { class TaskContext; }
 namespace lemo::execution::datasources {
 // Partition metadata only, evaluated by DuckDB and copied at a partition transition.
 // No data rows, per-row values, file payloads or value codec are accumulated here.
@@ -37,6 +38,7 @@ class WriteJobStatsTracker {
 public:
     virtual ~WriteJobStatsTracker() = default;
     virtual std::unique_ptr<WriteTaskStatsTracker> new_task_instance() const = 0;
+    virtual std::unique_ptr<WriteTaskStatsTracker> new_task_instance(TaskContext &) const = 0;
     virtual void process_stats(SparkContext &, const std::vector<std::shared_ptr<WriteTaskStats>> &, int64_t job_commit_time) = 0;
 };
 class BasicWriteTaskStatsTracker final : public WriteTaskStatsTracker {
@@ -52,6 +54,7 @@ public:
 private:
     std::shared_ptr<const WriteFileStatsSource> files_;
     metric::SQLMetric::Ptr task_commit_time_;
+    std::weak_ptr<TaskContext> attached_task_;
     std::vector<WritePartition> partitions_;
     uint32_t num_files_ = 0, num_submitted_files_ = 0;
     uint64_t num_bytes_ = 0, num_rows_ = 0;
@@ -71,7 +74,10 @@ public:
     BasicWriteJobStatsTracker(std::shared_ptr<const WriteFileStatsSource>, metric::SQLMetricMap driver_side_metrics,
         metric::SQLMetric::Ptr task_commit_time);
     const metric::SQLMetricMap &driver_side_metrics() const { return driver_side_metrics_; }
+    // Source closure serialization is explicit at this native Task attachment boundary.
+    // The no-argument entry requires an already active actual TaskContext.
     std::unique_ptr<WriteTaskStatsTracker> new_task_instance() const override;
+    std::unique_ptr<WriteTaskStatsTracker> new_task_instance(TaskContext &) const override;
     void process_stats(SparkContext &, const std::vector<std::shared_ptr<WriteTaskStats>> &, int64_t job_commit_time) override;
 private:
     std::shared_ptr<const WriteFileStatsSource> files_;

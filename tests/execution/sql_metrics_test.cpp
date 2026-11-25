@@ -33,8 +33,8 @@ public:
 };
 class Task final : public TaskContextImpl {
 public:
-    explicit Task(std::shared_ptr<executor::TaskMetrics> metrics)
-        : TaskContextImpl(1,0,0,0,0,1,{},std::make_shared<LocalProperties>(),{},std::move(metrics),1) {}
+    explicit Task(std::shared_ptr<executor::TaskMetrics> metrics, int64_t attempt = 0)
+        : TaskContextImpl(1,0,0,attempt,0,1,{},std::make_shared<LocalProperties>(),{},std::move(metrics),1) {}
     std::vector<std::shared_ptr<metrics::source::Source>> get_metrics_sources(const std::string &) const override {
         throw std::logic_error("no metrics system in fixture");
     }
@@ -121,43 +121,91 @@ void factories_and_driver(Context &context) {
 }
 void writer_contracts(Context &context) {
     auto files=std::make_shared<Files>();
-    files->sizes={{"visible",10},{"magic",0},{"absent",{}},{"badattr",0},{"unsupported",0},{"empty",0}};
+    files->sizes={{"visible",10},{"magic",0},{"absent",{}},{"badattr",0},{"unsupported",0},{"empty",0},
+        {"second-a",8},{"second-b",12}};
     files->attrs={{"magic","23"},{"badattr","-3"}};
     auto metrics=w::BasicWriteJobStatsTracker::metrics(context);
     w::BasicWriteJobStatsTracker job(files,metrics);
     check(job.driver_side_metrics().size()==5 && !job.driver_side_metrics().count("taskCommitTime"),"driver metrics exclude task commit authority");
-    auto task=job.new_task_instance();
+    const auto driver=metrics.at("taskCommitTime");
+    driver->add(100);
+    fails([&] { (void)job.new_task_instance(); });
+    fails([&] { w::BasicWriteTaskStatsTracker invalid(files,driver); });
+    auto output=executor::TaskMetrics::empty();
+    auto tc=std::make_shared<Task>(output,701);
+    auto task=job.new_task_instance(*tc);
+    check(!TaskContext::get(),"explicit task attachment restores previous TaskContext");
+    const auto find_commit = [&](const std::shared_ptr<executor::TaskMetrics> &task_metrics) {
+        m::SQLMetric::Ptr found;
+        for (const auto &accumulator:task_metrics->accumulators()) {
+            if (accumulator->metadata() && accumulator->id()==driver->id()) {
+                check(!found,"each task registers exactly one local commit accumulator");
+                found=std::dynamic_pointer_cast<m::SQLMetric>(accumulator);
+            }
+        }
+        check(found && found!=driver && found->id()==driver->id() && !found->is_at_driver_side(),
+            "task metric is an attached independent object with original registered ID");
+        return found;
+    };
+    auto first_commit=find_commit(output);
+    check(first_commit->is_zero() && first_commit->value()==0 && driver->value()==100,
+        "task copy resets independently of existing driver value");
     task->new_partition({duckdb::Value::INTEGER(1)});
     task->new_partition({duckdb::Value(duckdb::LogicalType::INTEGER)});
     for (const auto &path:{"visible","magic","absent","badattr"}) { task->new_file(path);task->close_file(path); }
     for (int i=0;i<5;++i) task->new_row();
-    auto output=executor::TaskMetrics::empty();
-    auto tc=std::make_shared<Task>(output);
+    fails([&] { (void)task->get_final_stats(7); });
     std::shared_ptr<w::WriteTaskStats> first;
     {
         TaskContextScope scope(tc);
+        fails([&] { w::BasicWriteTaskStatsTracker invalid(files,driver); });
+        auto unattached=std::dynamic_pointer_cast<m::SQLMetric>(driver->write_replace());
+        fails([&] { w::BasicWriteTaskStatsTracker invalid(files,unattached); });
         first=task->get_final_stats(7);
     }
     auto summary=std::dynamic_pointer_cast<w::BasicWriteTaskStats>(first);
     check(summary && summary->num_files==3 && summary->num_bytes==33 && summary->num_rows==5,"visible files, positive XAttr and missing-file source rules");
     check(output->output_metrics->bytes_written()==33 && output->output_metrics->records_written()==5,"write facts update actual TaskContext output metrics");
-    check(metrics.at("taskCommitTime")->value()==7,"task commit time uses supplied accumulator");
+    check(first_commit->value()==7 && driver->value()==100,"first task updates its local metric without mutating driver");
+    auto output2=executor::TaskMetrics::empty();
+    auto tc2=std::make_shared<Task>(output2,702);
+    std::shared_ptr<w::WriteTaskStats> second;
+    m::SQLMetric::Ptr second_commit;
+    {
+        TaskContextScope scope(tc2);
+        fails([&] { (void)task->get_final_stats(99); });
+        auto tracker=job.new_task_instance();
+        second_commit=find_commit(output2);
+        check(second_commit!=first_commit && second_commit->is_zero() && second_commit->value()==0 && first_commit->value()==7,
+            "second actual task gets its own reset metric, not first task state");
+        tracker->new_partition({duckdb::Value::INTEGER(1)});
+        tracker->new_partition({duckdb::Value(duckdb::LogicalType::INTEGER)});
+        tracker->new_partition({duckdb::Value::INTEGER(2)});
+        for (const auto &path:{"second-a","second-b"}) { tracker->new_file(path);tracker->close_file(path); }
+        for (int i=0;i<4;++i) tracker->new_row();
+        second=tracker->get_final_stats(13);
+    }
+    check(second_commit->value()==13 && first_commit->value()==7 && driver->value()==100 &&
+        output2->output_metrics->bytes_written()==20 && output2->output_metrics->records_written()==4,
+        "two task values/output metrics stay independent of each other and driver");
+    check(util::AccumulatorContext::get(driver->id())==driver,"task attachment does not replace global original accumulator identity");
     w::BasicWriteTaskStatsTracker direct(files);
     check(direct.get_file_size("visible")==10,"positive size bypasses XAttr");
+    auto no_task=std::dynamic_pointer_cast<w::BasicWriteTaskStats>(direct.get_final_stats(0));
+    check(no_task && no_task->num_rows==0,"source no-metric task tracker remains legal without TaskContext");
     files->attr_failure=true;check(direct.get_file_size("unsupported")==0,"XAttr failure preserves zero length");
     files->attr_failure=false;files->attrs["badattr"]="9223372036854775808";
     check(direct.get_file_size("badattr")==0,"invalid XAttr length is tolerated");
     files->status_failure=true;fails([&] { direct.get_file_size("visible"); });files->status_failure=false;
-    auto second=std::make_shared<w::BasicWriteTaskStats>();
-    second->partitions={{duckdb::Value::INTEGER(1)},{duckdb::Value(duckdb::LogicalType::INTEGER)},{duckdb::Value::INTEGER(2)}};
-    second->num_files=2;second->num_bytes=20;second->num_rows=4;
     context.set_local_property(execution::SQLExecution::EXECUTION_ID_KEY,"23");
     job.process_stats(context,{first,second},11);
     check(metrics.at("numFiles")->value()==5 && metrics.at("numOutputBytes")->value()==53 && metrics.at("numOutputRows")->value()==9 &&
-        metrics.at("numParts")->value()==3 && metrics.at("jobCommitTime")->value()==11 && metrics.at("taskCommitTime")->value()==7,
-        "job aggregates selected summaries, deduplicates partition metadata and does not re-add task time");
+        metrics.at("numParts")->value()==3 && metrics.at("jobCommitTime")->value()==11 && driver->value()==100,
+        "job aggregates selected summaries and five driver metrics without merging task commit time");
     auto event=std::dynamic_pointer_cast<const execution::ui::SparkListenerDriverAccumUpdates>(context.bus->queued_events()->back());
     check(event && event->execution_id==23 && event->accum_updates.size()==5,"write driver event excludes task-side accumulator");
+    driver->merge(*first_commit);driver->merge(*second_commit);
+    check(driver->value()==120,"only existing accumulator merge applies selected task commit updates to driver");
     auto wrong=std::make_shared<w::WriteTaskStats>();
     fails([&] { job.process_stats(context,{wrong},99); });
     check(metrics.at("jobCommitTime")->value()==11,"wrong summary type cannot partially update driver metrics");

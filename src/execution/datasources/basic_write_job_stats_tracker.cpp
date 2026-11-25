@@ -6,6 +6,7 @@
 #include "lemo/rdd/task_metrics.hpp"
 #include "lemo/rdd/rdd_base.hpp"
 #include <limits>
+#include <algorithm>
 namespace lemo::execution::datasources {
 namespace {
 int64_t source_long(uint64_t n) {
@@ -45,6 +46,17 @@ metric::SQLMetric::Ptr required_metric(const metric::SQLMetricMap &metrics, cons
 BasicWriteTaskStatsTracker::BasicWriteTaskStatsTracker(std::shared_ptr<const WriteFileStatsSource> source,
         metric::SQLMetric::Ptr commit) : files_(std::move(source)), task_commit_time_(std::move(commit)) {
     if (!files_) throw std::invalid_argument("write statistics require the actual storage status source");
+    if (task_commit_time_) {
+        auto *task = TaskContext::get();
+        if (!task || task_commit_time_->is_at_driver_side())
+            throw std::invalid_argument("write Task commit metric requires an actual task-side attachment");
+        const auto metrics = task->task_metrics();
+        if (!metrics) throw std::invalid_argument("write Task commit metric requires actual TaskMetrics");
+        const auto accumulators = metrics->accumulators();
+        if (std::find(accumulators.begin(), accumulators.end(), task_commit_time_) == accumulators.end())
+            throw std::invalid_argument("write Task commit metric is not attached to this TaskMetrics");
+        attached_task_ = task->shared_from_this();
+    }
 }
 std::optional<int64_t> BasicWriteTaskStatsTracker::get_file_size(const std::string &path) const {
     auto size = files_->file_size(path);
@@ -68,6 +80,11 @@ void BasicWriteTaskStatsTracker::close_file(const std::string &path) {
 void BasicWriteTaskStatsTracker::new_row() { ++num_rows_; }
 int32_t BasicWriteTaskStatsTracker::num_submitted_files() const { return source_int(num_submitted_files_); }
 std::shared_ptr<WriteTaskStats> BasicWriteTaskStatsTracker::get_final_stats(int64_t commit_time) {
+    if (task_commit_time_) {
+        const auto task = attached_task_.lock();
+        if (!task || task.get() != TaskContext::get())
+            throw std::logic_error("write Task statistics must finalize in their actual attached TaskContext");
+    }
     if (auto *task=TaskContext::get()) {
         auto metrics=task->task_metrics();
         if (!metrics || !metrics->output_metrics) throw std::logic_error("write Task requires actual output metrics");
@@ -102,7 +119,23 @@ BasicWriteJobStatsTracker::BasicWriteJobStatsTracker(std::shared_ptr<const Write
         (void)required_metric(driver_side_metrics_,key);
 }
 std::unique_ptr<WriteTaskStatsTracker> BasicWriteJobStatsTracker::new_task_instance() const {
-    return std::make_unique<BasicWriteTaskStatsTracker>(files_,task_commit_time_);
+    auto *task = TaskContext::get();
+    if (!task) throw std::logic_error("write statistics task attachment requires an actual TaskContext");
+    return new_task_instance(*task);
+}
+std::unique_ptr<WriteTaskStatsTracker> BasicWriteJobStatsTracker::new_task_instance(TaskContext &task) const {
+    // BasicWriteJobStatsTracker.scala's Serializable closure transports its
+    // SQLMetric through AccumulatorV2.scala:175-216. Native calls perform that
+    // same boundary explicitly; no C++ thread implies JVM serialization.
+    if (!task.task_metrics()) throw std::logic_error("write statistics task attachment requires actual TaskMetrics");
+    if (!task_commit_time_->is_at_driver_side())
+        throw std::logic_error("write Job statistics must retain the original driver commit accumulator");
+    auto local = std::dynamic_pointer_cast<metric::SQLMetric>(task_commit_time_->write_replace());
+    if (!local || local == task_commit_time_ || !local->is_zero() || local->id() != task_commit_time_->id())
+        throw std::logic_error("write statistics task copy lost source identity or reset");
+    TaskContextScope active(task.shared_from_this());
+    local->read_object();
+    return std::make_unique<BasicWriteTaskStatsTracker>(files_, std::move(local));
 }
 void BasicWriteJobStatsTracker::process_stats(SparkContext &context,
         const std::vector<std::shared_ptr<WriteTaskStats>> &stats, int64_t commit_time) {
