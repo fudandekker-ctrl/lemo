@@ -200,7 +200,16 @@ void require_range_declaration(e::PlanningBorrow<const e::exchange::ShuffleExcha
         const NativeRangeShuffleFacts &facts) {
     const auto range=exchange?e::CurrentAccess::get().cast<const c::RangePartitioning>(exchange->output_partitioning()):
         e::PlanningBorrow<const c::RangePartitioning>{};
-    require(range && sort && sort->global() && parent && find_native_partition_input(*parent) &&
+    const bool fixed_source=[&] {
+        auto access=e::CurrentAccess::get();auto input=parent;if(!input)return false;
+        while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(input)) {
+            if(!access.cast<const e::ProjectExec>(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region()))return false;
+            for(const auto &expression:narrow->region()->expressions())if(!expression || !expression->deterministic())return false;
+            input=narrow->parent();
+        }
+        return bool(access.cast<const NativeDataSourcePlanningRDD>(input));
+    }();
+    require(range && sort && sort->global() && parent && (find_native_partition_input(*parent) || fixed_source) &&
         sort->child()->fast_equals(*exchange) && exchange->child()->fast_equals(*parent->region()) &&
         same_attributes(exchange->output(),parent->region()->output()) &&
         range->num_partitions()>0 && range->num_partitions()<=4096 &&

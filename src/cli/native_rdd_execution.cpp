@@ -2019,7 +2019,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             std::vector<p::FragmentPortBinding> ports;
             for(const auto &port:compiled.ports) ports.push_back({port.physical_port,port.native_port});
             if(encoding.range_map) {
-                require(ports.empty(),"native Range map must retain its standalone source recipe");
+                require(ports.empty() || (ports.size()==1 && compiled.computation->fragment().sources.size()==1),
+                    "native Range map requires its standalone or single fixed-source computation");
                 compiled.computation=make_task_computation_base(make_native_range_map(compiled.computation->fragment(),*encoding.range_map));
             }
             return p::EncodedPhysicalFragment{compiled.computation->fragment(),std::move(ports),compiled.computation};

@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94/v95：v94/v95 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v93 对应[Expand](#native-expand)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94/v95/v96/v97：v96/v97 对应[固定来源 Range Shuffle](#fixed-source-range-shuffle)；v94/v95 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v93 对应[Expand](#native-expand)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -925,3 +925,13 @@ TaskSpec 新增存在性字段 `input_partition`（protobuf values.proto 字段 
 Expand 上方确定性 P/F 的[限定组合](../spark-plan.md#native-expand-consumers)沿已有 Region26 包含原 format82 body 与普通 RowLocal 叶子，继续要求 Task93，不新增或放宽 wire 资格。该接缝由编译端核对实际 PP/RDD 及输入 ordinal，Worker 沿既有 Region 原生计划组合；协议源码未因本组合改变。源码已接入，相关 direct/network 断言未运行。
 
 Expand 后普通 COUNT 的分阶段接入复用 Region26/format82/Task93，复合键 Final 的字段来源证明沿已有 format62，direct Partial 组合先展平已有 P/F Region；未新增 wire 格式，资格及未运行验证范围见 [Expand COUNT owner](../spark-plan.md#native-expand-count)。
+
+
+<a id="fixed-source-range-shuffle"></a>
+### 固定外部来源 Range Shuffle：format86/87 / Task96/97
+
+format86 是固定单外部来源的 Range sampling，最低 Task96；format87 是对应已完成固定边界的 Range map，最低 Task97。共享无源 sampling/map 的参数定义与 bounded payload/envelope 上限，但封套必须含一个与 checked child 完全相同的 source port/Schema/identity，child 为已校验的 RowLocal 原生来源计算，不接受 nested sample/map/Region、TopN/Offset/Rank 或多来源。旧 format84/85 仍只能是无外部来源，不能靠提高 Task header 获取新资格。Task96/97 与实际计算能力精确匹配，旧 Worker 拒绝；Expand82/Task93 和既有 collection/Range-input Task84/85 互不混用。
+
+沿用 `input_partition` 标记原 RDD split，且保留现有 TaskInput/PlanInput 的固定 URI、empty、行组 range、parquet_read_schema 和单 Source 输入端口，不新增 Task 消息字段。非空字段映射沿既有 Task77 外层承载，内层只额外准入本次 Task96/97，完整派发能力仍为96/97；旧 mapped-read 组合不因此取得新计算资格。Stage 的 sketch/map 覆盖原输入域；Bernoulli resample 允许真实剪枝子集但保留原索引；外部输入不得含 producer/shared shuffle，也不得携带表写入。sample 输出元数据、map 的业务 schema/partition sidecar、strict boundary/NUL 保真均沿原合同。TaskComputationBase 缓存 spec/checked child，恢复时将实际已解析的文件输入交给原 child，再构造原生键投影；不是传输用户 SQL 或新增通用行编码。
+
+读取版本、独立准备 Job 持有和源码/验证边界统一见[固定单来源排序](../rdd-core.md#native-fixed-source-global-sort)。本次已补测试源码，未编译、未运行测试。

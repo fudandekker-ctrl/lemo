@@ -712,11 +712,10 @@ d::unique_ptr<d::LogicalOperator> restore_execution_region(d::Connection &connec
 NativeLogicalPlan restore_native_task_plan(d::Connection &connection,const NativeTaskFragment &fragment) {
     validate_native_task_fragment(fragment);
     if(is_native_range_sample(fragment) || is_native_range_map(fragment)) {
-        NativeLogicalPlan result;result.root=restore_native_task(connection,fragment,{}, {}, {}, {}, {},0);
-        result.types=result.root->types;
-        if(is_native_range_map(fragment))for(const auto &field:fragment.output_schema)result.names.emplace_back(field.name);
-        result.names.emplace_back("__spark_key");
-        return result;
+        const auto checked=make_task_computation_base(fragment);
+        auto input=std::make_shared<NativeLogicalPlan>(restore_native_task_plan(connection,checked->children().front()->fragment()));
+        return checked->range_sample()?native_range_sample_plan(connection,std::move(input),*checked->range_sample(),0):
+            native_range_map_plan(connection,std::move(input),*checked->range_map());
     }
     if (is_native_region(fragment)) {
         NativeLogicalPlan result; result.root = restore_execution_region(connection, fragment, {}, true);
@@ -1230,13 +1229,13 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
         const auto &sample=computation->range_sample();
         const auto &map=computation->range_map();
         const uint32_t count=sample?sample->partitions:map->input_partitions;
-        if(collection_partition || range_partition || !inputs.empty() || *input_partition>=count ||
+        if(collection_partition || range_partition || (!is_native_range_external(fragment) && !inputs.empty()) || *input_partition>=count ||
             computation->children().size()!=1)
             throw std::invalid_argument("invalid native Range transform input domain");
         const auto &checked=computation->children().front();
         const auto &child=checked->fragment();
         auto input=std::make_shared<NativeLogicalPlan>();
-        input->root=restore_native_task(connection,child,{}, {}, checked,
+        input->root=restore_native_task(connection,child,inputs, {}, checked,
             child.collection_partitions?input_partition:std::optional<uint32_t>{},
             child.range_input?input_partition:std::optional<uint32_t>{});
         input->types=input->root->types;

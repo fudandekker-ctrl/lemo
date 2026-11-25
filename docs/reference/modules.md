@@ -351,7 +351,7 @@ CMake 检查传递依赖：engine-free 公共/查询协议库不依赖角色或 
 
 `transaction/iceberg/service.cpp` 还拥有内表维护任务的后台执行和原生 GC 规划适配；SQLite store 拥有任务、候选代次、版本失效与删除围栏。固定依赖的无删除规划接缝由 `services/catalog/iceberg_gc_patch.py` 纳入来源及包身份校验，不增加执行引擎依赖。
 
-`cli/metadata_read_scope.hpp/.cpp` 属于 lemo_entry，拥有读取身份日志及 TM 收尾适配。Master 只持有通用 `ExecutionLifecycle` 附件并由 Registry 提供精确 Worker/query 的关闭观察，不包含元信息事务身份或链接 TM。`PreparedClusterWrite` 保留完整 `CompiledQuery`，附件不参与计划或 Task 编码。
+`cli/metadata_read_scope.hpp/.cpp` 属于 lemo_entry，拥有读取身份日志及 TM 收尾适配；`MetadataReadPlanningJobs` 为已固定单来源的采样 Job 组装独立现有 scope，不改变日志、pin 或 drain 权威，见[固定来源排序](rdd-core.md#native-fixed-source-global-sort)。Master 只持有通用 `ExecutionLifecycle` 附件并由 Registry 提供精确 Worker/query 的关闭观察，不包含元信息事务身份或链接 TM。`PreparedClusterWrite` 保留完整 `CompiledQuery`，附件不参与计划或 Task 编码。
 
 主构建和独立构建共用的 common Schema、元信息客户端、文件指纹/不可变发布及 transport 源码分别在两套工具链编译，库对象不跨 C++ 标准库边界。源码归属检查只对这些明确列出的基础源码允许两个工具链构建，其他实现仍要求唯一构建归属。实际能力和验证限制见 [iceberg-cpp 接入](../guides/tables/internal.md)。
 

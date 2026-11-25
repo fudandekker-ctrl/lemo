@@ -9,6 +9,9 @@
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/cli/native_read_planning.hpp"
+#include "lemo/cli/metadata_read_scope.hpp"
+#include <condition_variable>
+#include <mutex>
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/duckdb/local_relation_data.hpp"
@@ -434,13 +437,28 @@ public:
         check(job.stages.size()==1 && job.stages[0].exchanges.empty(),"sampling acquired a data Shuffle");
         const auto sample=decode_native_range_sample(*job.stages[0].native_fragment).sample;
         check(!sample.resample || sample.fraction>0,"resample lost Bernoulli fraction");
-        if(!sample.resample)check(sample.sample_size==expected_budget,"SQL sample-size hint/default differs from Spark");
+        if(!sample.resample)check(sample.sample_size==(expected_budget?expected_budget:(1200u+sample.partitions-1)/sample.partitions),"SQL sample-size hint/default differs from Spark");
+        if(is_native_range_external(*job.stages[0].native_fragment)) {
+            for(const auto &task:job.stages[0].tasks) {
+                check(task.partition_id && task.input_ports.size()==1 && task.input_ports[0].kind==PartitionReadKind::Source,
+                    "external sampling lost its actual Source port");
+                if(!sample.resample)source_inputs.emplace(*task.partition_id,task.inputs);
+                else compare_inputs(source_inputs.at(*task.partition_id),task.inputs);
+            }
+        }
         auto coordinator=std::make_unique<test::RegisteredCoordinator>(root_/std::to_string(jobs_.size()),endpoints_);
         ++calls;
         auto result=coordinator->execute_result(job,QueryResultDelivery::LocalFile);
         jobs_.push_back(std::move(coordinator));return result;
     }
+    static void compare_inputs(const std::vector<PlanInput> &a,const std::vector<PlanInput> &b) {
+        check(a.size()==b.size(),"sampling/map changed file occurrence count");
+        for(size_t i=0;i<a.size();++i)check(a[i].uri==b[i].uri && a[i].empty==b[i].empty &&
+            bool(a[i].range)==bool(b[i].range) && (!a[i].range || (a[i].range->begin==b[i].range->begin && a[i].range->end==b[i].range->end)) &&
+            a[i].parquet_read_schema==b[i].parquet_read_schema,"sampling/resampling/map must retain exact URI/row range/mapping");
+    }
     uint32_t expected_budget=0,calls=0;
+    std::map<uint32_t,std::vector<PlanInput>> source_inputs;
 private:
     fs::path root_;std::vector<Endpoint> endpoints_;
     std::vector<std::unique_ptr<test::RegisteredCoordinator>> jobs_;
@@ -541,6 +559,163 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
             "global Sort must match the exact independent SQL sequence, including NULL/duplicate peers");
     }
 }
+// The production NativeQuery ingress builds the permanent LP here; no test
+// logical replacement or precomputed sample/boundaries are installed.
+void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers) {
+    for(int mode:{0,1,2,3,4,5,6,7})for(bool descending:{false,true}) {
+        const auto root=directory.path/("fixed-sort-"+std::to_string(mode)+(descending?"-desc":"-asc"));fs::create_directories(root);
+        auto runtime=NativePlanningRuntime::create_native_safe();d::Connection oracle(runtime->database());
+        std::vector<fs::path> files;
+        for(int part=0;part<4;++part) {
+            const auto path=root/(std::to_string(part)+".parquet");files.push_back(path);
+            const int count=mode==5?(part==0?5001:70):mode==4?0:mode==3?(part==0?4001:1):70;
+            const auto sql=mode==1?"SELECT 7::BIGINT k, 3::BIGINT v FROM range("+std::to_string(count)+")":
+                "SELECT CASE WHEN range%9=0 THEN NULL ELSE range%7 END::BIGINT k, (range+"+std::to_string(part*10000)+")::BIGINT v FROM range("+std::to_string(count)+")";
+            const auto stored=mode==6?"SELECT k AS physical_k,v AS physical_v FROM ("+sql+") t":sql;
+            auto result=oracle.Query("COPY ("+stored+") TO "+sql_string(path.string())+
+                (mode==6?" (FORMAT PARQUET, ROW_GROUP_SIZE 2048, FIELD_IDS {physical_k:1,physical_v:2})":" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)"));
+            if(result->HasError())result->ThrowError();
+        }
+        if(mode==7)files.push_back(files.front());
+        Schema schema{{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},false}};
+        TableDefinition fixed(files,schema);if(mode==6)fixed.parquet_read_schema=schema;fixed.snapshot=SourceSnapshot{"fixed-sort",17,"fixed-metadata-17",19};
+        auto query=test::scan_query_fixture("sort_input",fixed);auto &block=query.native_blocks.front();
+        const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+        block.filter=mode==2?comparison_expression("<",value,integer_expression(0)):comparison_expression(">=",value,integer_expression(0));
+        test::query_outputs(query,{{"renamed",key},{"v",value}});
+        block.order={{key,descending,true},{value,!descending,false}};
+        auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+        conf->set_conf_string("spark.sql.adaptive.enabled","false");
+        conf->set_conf_string("spark.sql.optimizer.excludedRules",conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
+            ",org.apache.spark.sql.catalyst.optimizer.EliminateSorts,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation");
+        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        NativeReadPlanningApplication app(runtime,context);PreparationJobs jobs(root/"preparation",workers);
+        const auto configure_source=[mode](e::PlanningOwnerAccess &access) {
+            NativeReadPlanningConfiguration result;auto &options=result.session;
+            options.preparations.requirements.num_shuffle_partitions=4;options.preparations.requirements.default_num_shuffle_partitions=4;
+            options.preparations.remove_redundant_projects=false;options.preparations.remove_redundant_sorts=false;
+            options.preparations.ordering_aware_limit_offset=false;options.preparations.replace_hash_with_sort_aggregate=false;
+            options.preparations.remove_redundant_window_group_limits=false;options.preparations.optimize_out_repartition=false;
+            result.split=NativeFixedSplitProvider::make(access,std::tuple<bool>{mode==5},
+                +[](e::PlanningOwnerAccess &,const std::tuple<bool> &capture,p::SourcePartitionDomain domain) {
+                    return std::get<0>(capture)?p::parquet_source_domain_partitions(domain,1024):p::fixed_source_domain_partitions(domain);
+                });
+            return result;
+        };
+        auto compiled=app.compile(query,{{"sort_input",fixed}},conf,configure_source,
+            {p::PlanId(native_physical::compilation_identity()),0},p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
+        check(compiled.query.stages.size()==2 && (mode==5?jobs.calls>=1:jobs.calls==unsigned(mode==3?2:1)),"fixed-source Sort lost its real sampling/resampling Job or Shuffle");
+        const auto &maps=compiled.query.stages.front();const auto map=decode_native_range_map(*maps.native_fragment).map;
+        check(maps.native_fragment->format_version==87 && maps.tasks.size()==map.input_partitions && (mode==5 || map.input_partitions==unsigned(mode==7?5:4)) &&
+            compiled.query.stages.back().tasks.size()==map.buckets,"fixed-source Sort changed original partitions or actual reducers");
+        bool has_range=false;
+        for(const auto &task:maps.tasks) {
+            PreparationJobs::compare_inputs(jobs.source_inputs.at(task.id),task.inputs);
+            for(const auto &input:task.inputs)has_range|=bool(input.range);
+        }
+        if(mode==6)for(const auto &task:maps.tasks)for(const auto &input:task.inputs)check(!input.parquet_read_schema.empty(),
+            "mapped external Range must retain a nonempty read schema");
+        if(mode==5)check(has_range,"row-group sampling/map must retain nonempty actual read ranges");
+        if(mode==1)check(map.buckets==2,"same complete tuple must shrink to two actual reducers");
+        if(mode==2 || mode==4)check(map.buckets==1,"empty key domain must shrink to one reducer");
+        std::string paths="[";for(const auto &file:files){if(paths.size()>1)paths+=",";paths+=sql_string(file.string());}paths+="]";
+        const auto oracle_input=mode==6?"SELECT physical_k AS k,physical_v AS v FROM read_parquet("+paths+")":
+            "SELECT k,v FROM read_parquet("+paths+")";
+        const auto expected=values(oracle,"SELECT k,v FROM ("+oracle_input+") t WHERE v "+(mode==2?"<":">=")+" 0 ORDER BY k "+
+            (descending?"DESC":"ASC")+" NULLS FIRST, v "+(descending?"ASC":"DESC")+" NULLS LAST");
+        auto unrelated=oracle.Query("COPY (SELECT -999::BIGINT k, -999::BIGINT v) TO "+sql_string((root/"later-file.parquet").string())+" (FORMAT PARQUET)");
+        if(unrelated->HasError())unrelated->ThrowError();
+        // A later unselected file cannot enter the fixed input domain.
+        for(int replay=0;replay<2;++replay) {
+            test::RegisteredCoordinator coordinator(root/("result-"+std::to_string(replay)),workers);
+            const auto result=coordinator.execute_result(compiled.query,QueryResultDelivery::LocalFile);
+            check(!result.artifact.empty() && values(oracle,"SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")")==expected,
+                "fixed-source global Sort must preserve exact ordered rows/NULLs/duplicates");
+        }
+    }
+}
+// Isolated entry/lifecycle contract fixture. The RPC service records exact
+// requested versions; it is not an Iceberg transaction/GC implementation.
+class ReadMetadata final : private wire::Metadata::CallbackService {
+public:
+    explicit ReadMetadata(const fs::path &root):server_({"127.0.0.1",0},"127.0.0.1",root) {
+        server_.add_service(this);server_.start();
+    }
+    ~ReadMetadata(){server_.stop();server_.join();}
+    Endpoint endpoint() const{return server_.endpoint();}
+    std::atomic<unsigned> begins{0},commits{0},cancels{0};
+    std::atomic<bool> wrong_version{false};
+private:
+    grpc::ServerUnaryReactor *BeginReadTransaction(grpc::CallbackServerContext *context,
+            const wire::MetadataBeginReadTransactionRequest *request,wire::MetadataRead *reply) override {
+        return server_.dispatch(context,[&,request,reply] {
+            check(request->revision()==17 && request->expected_table_id()=="fixed-read" && request->snapshot_only(),
+                "preparation must acquire the exact fixed version, never latest or another identity");
+            ++begins;*reply->mutable_table()=request->table();reply->set_transaction_id(request->transaction_id());
+            reply->set_table_id("fixed-read");reply->set_revision(wrong_version?18:17);reply->set_snapshot(19);
+            reply->set_metadata("fixed-metadata-17");
+            *reply->add_schema()=protobuf::to_wire(ColumnField{1,"k",{TypeKind::BigInt},true});
+        });
+    }
+    grpc::ServerUnaryReactor *CommitReadTransaction(grpc::CallbackServerContext *context,
+            const wire::MetadataReadTransactionRequest *,wire::Empty *) override {
+        return server_.dispatch(context,[this]{++commits;});
+    }
+    grpc::ServerUnaryReactor *CancelReadAcquisition(grpc::CallbackServerContext *context,
+            const wire::MetadataReadTransactionRequest *,wire::Empty *) override {
+        return server_.dispatch(context,[this]{++cancels;});
+    }
+    NetworkServer server_;
+};
+class ReadLifecycleJobs final : public PlanningJobExecutor {
+public:
+    unsigned calls=0;bool fail=false;
+    DeliveredQueryResult run_job(CompiledQuery job) override {
+        check(bool(job.lifecycle),"managed preparation Job must own an independent read lifecycle");
+        const auto name="read-preparation-"+std::to_string(++calls);
+        job.lifecycle->bind(name);job.lifecycle->execution_started();
+        SchedulingWorker worker;worker.endpoint={"127.0.0.1",1};worker.incarnation="fixed-reader";
+        job.lifecycle->before_dispatch(worker);
+        job.lifecycle->local_drained();
+        if(fail) {job.lifecycle->finish(false);throw FixtureFailure("injected preparation cancellation");}
+        job.lifecycle->finish(true);return {};
+    }
+};
+void fixed_preparation_read_lifecycle(const Directory &directory) {
+    const auto root=directory.path/"fixed-read-jobs";ReadMetadata metadata(root/"metadata-rpc");
+    std::mutex mutex;std::vector<std::pair<std::string,std::function<void()>>> drains;
+    MetadataReadManager manager(metadata.endpoint(),root/"scopes");
+    manager.activate([&](const SchedulingWorker &,const std::string &query,std::function<void()> closed) {
+        std::lock_guard<std::mutex> guard(mutex);drains.emplace_back(query,std::move(closed));
+    });
+    auto wait=[&](const std::function<bool()> &condition) {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(!condition() && std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        check(condition(),"read-scope fixture timed out waiting for recorded lifecycle boundary");
+    };
+    const auto table=resolve_metadata_table("table");
+    const SourceSnapshot fixed{"fixed-read",17,"fixed-metadata-17",19};const Schema schema{{1,"k",{TypeKind::BigInt},true}};
+    auto primary=manager.create();primary->acquire(table,17,fixed.table_id,{},true);primary->bind("read-main");
+    ReadLifecycleJobs runner;MetadataReadPlanningJobs jobs(runner,&manager,{{table,fixed,schema}});
+    auto job=[&] {CompiledQuery result(ExecutionPlan{});result.snapshots={fixed};return result;};
+    (void)jobs.run_job(job());runner.fail=true;
+    bool cancelled=false;try {(void)jobs.run_job(job());}catch(const FixtureFailure &){cancelled=true;}
+    check(cancelled && runner.calls==2 && metadata.begins==3,"preparation scopes must have independent exact-version acquisitions");
+    wait([&] {std::lock_guard<std::mutex> guard(mutex);return drains.size()==2;});
+    check(metadata.commits==0 && metadata.cancels==0 && !manager.query_drained("read-main") &&
+        !manager.query_drained("read-preparation-1") && !manager.query_drained("read-preparation-2"),
+        "unknown remote exit must retain read holds despite local success or cancellation");
+    std::vector<std::function<void()>> callbacks;
+    {std::lock_guard<std::mutex> guard(mutex);for(auto &entry:drains)callbacks.push_back(entry.second);}
+    for(auto &closed:callbacks)closed();
+    wait([&] {return metadata.commits==1 && metadata.cancels==1;});
+    check(!manager.query_drained("read-main"),"sampling cleanup must not release the main read hold");
+    metadata.wrong_version=true;bool refused=false;
+    try {(void)jobs.run_job(job());}catch(const std::runtime_error &){refused=true;}
+    check(refused && runner.calls==2,"changed version must fail before any preparation dispatch");
+    wait([&] {return metadata.cancels==2;});
+    primary->finish(true);wait([&] {return metadata.commits==2;});manager.stop();
+}
 void run(const Directory &directory) {
     d::DuckDB oracle_database(nullptr);d::Connection oracle(oracle_database);
     constexpr auto lo=std::numeric_limits<int64_t>::min(),hi=std::numeric_limits<int64_t>::max();
@@ -593,6 +768,8 @@ void run(const Directory &directory) {
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()});
+    fixed_source_sort(directory,{first.endpoint(),second.endpoint()});
+    fixed_preparation_read_lifecycle(directory);
     for(size_t index=0;index<plans.size();++index) for(size_t replay=0;replay<2;++replay) {
         const auto &built=plans[index];
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(index)+"-"+std::to_string(replay)),

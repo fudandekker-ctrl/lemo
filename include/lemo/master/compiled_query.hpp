@@ -71,7 +71,8 @@ struct CompiledQuery : ExecutionPlan {
 // Synchronous execution-owner bridge for construction-time RDD actions (Spark
 // SparkContext.runJob/collect). A resolver borrows it only for its call. Plans
 // and managed planning objects must never retain it. Returned local artifacts
-// remain owned by this runner until the resolver returns.
+// remain owned by this runner until the resolver returns. Fixed external-input
+// Jobs may carry their own independent existing read lifecycle.
 class PlanningJobExecutor {
 public:
     virtual ~PlanningJobExecutor() = default;
