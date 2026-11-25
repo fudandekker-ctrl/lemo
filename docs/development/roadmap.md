@@ -160,6 +160,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 V2Writes五个batch分支和metadata-delete整规则按[写准备owner](../reference/spark-plan.md#v2-batch-write-preparation)接入同一模型/转换器；微批分支与实际write/Task/commit未迁，未编译/测试/review。
+
 2026-11-26 V2 batch/row-level LP、写builder/投影/能力与纯引用解析按[模型owner](../reference/spark-plan.md#v2-batch-write-model)成包，保源作用域；实际DML/Task/commit未接，不编译/测试/review。
 
 2026-11-26 V2 公共predicate转换框架与当前typed AST模式、字段归一/分区拆分沿[表达式owner](../reference/catalyst-expressions.md#v2-expression-builder)接入，缺生产节点与策略域明确未迁；不编译/测试/review。

@@ -19,6 +19,7 @@
 #include "lemo/cli/native_scalar_subquery_runtime.hpp"
 #include "lemo/cli/native_in_subquery_runtime.hpp"
 #include "lemo/cli/native_metadata_only_query_host.hpp"
+#include "lemo/execution/datasources/v2/distribution_and_ordering_utils.hpp"
 #include <algorithm>
 #include "lemo/native_planning/catalyst_analyzer_settings.hpp"
 #include "lemo/native_planning/catalyst_optimizer_settings.hpp"
@@ -269,7 +270,8 @@ NativeReadSessionOptions::Stored NativeReadSessionOptions::store(e::PlanningOwne
         c::FieldCodec<LogicalRules>::store(access, post_hoc_resolution_rules),
         c::FieldCodec<ExtendedChecks>::store(access, extended_check_rules),
         access.member(scalar_subquery_runtime), access.member(in_subquery_runtime),
-        access.member(cache_runtime), access.member(cache_serializer), access.member(cache_host), access.member(cache_command_host)};
+        access.member(cache_runtime), access.member(cache_serializer), access.member(cache_host), access.member(cache_command_host),
+        access.member(write_resolution)};
 }
 NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &access, const Stored &stored) {
     return {e::SparkPlannerSettings::read(access, std::get<0>(stored)),
@@ -283,7 +285,8 @@ NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &
         c::FieldRead<StoredChecks>::read(access, std::get<8>(stored)),
         access.local(std::get<9>(stored)), access.local(std::get<10>(stored)),
         access.local(std::get<11>(stored)), access.local(std::get<12>(stored)),
-        access.local(std::get<13>(stored)), access.local(std::get<14>(stored))};
+        access.local(std::get<13>(stored)), access.local(std::get<14>(stored)),
+        access.local(std::get<15>(stored))};
 }
 e::PlanningBorrow<const e::adaptive::AdaptiveRulesHolder> NativeReadSession::adaptive_rules_holder() const {
     auto holder = c::CurrentAccess::get().local(std::get<4>(fields_.get<7>()));
@@ -372,6 +375,9 @@ e::PlanningBorrow<const e::SparkPlanner> NativeReadSession::planner() const {
     auto access = e::CurrentAccess::get(); return access.local(fields_.get<10>());
 }
 std::shared_ptr<const sql::internal::SQLConf> NativeReadSession::sql_conf() const { return fields_.get<3>().get().get(); }
+e::PlanningBorrow<const e::datasources::v2::DistributionAndOrderingResolution> NativeReadSession::write_distribution_resolution() const {
+    return options().write_resolution;
+}
 e::PlanningBorrow<const e::MetadataOnlyQueryHost> NativeReadSession::metadata_only_query_host() const {
     auto access = c::CurrentAccess::get();
     return c::NodeFactory<NativeMetadataOnlyQueryHost>::make(access, fields_.get<0>().get());

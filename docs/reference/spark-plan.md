@@ -1052,6 +1052,20 @@ TransformExpression 的实际 ScalarFunction 沿既有 NativeScalarFunction/Appl
 
 来源：固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 DistributionAndOrderingUtils 全文 SHA256 `04f12cd9f4b646acfe43558b9dfebea9c8bf06386d91c2a3f2f5bd8ccd52d685`、Write/RequiresDistributionAndOrdering、5个 distributions Java 角色及 distributions.scala 已读并核 inventory；测试源码实读 WriteDistributionAndOrderingSuite 50–170、640–810、1315–1385 与 DataSourceV2OptionSuite 98–205 的严格/尽力分布、数量/大小及排序主题，未运行。resolved V2ExpressionUtils 为现有子集提取，不宣称全部 general scalar 转换已迁移。本包未编译、测试、增加 tests 或 review；实际类型规则 provider 尚未安装，V2Writes、metadata-delete 及 V2 写 Task/commit 留在后续依赖包。
 
+<a id="v2-batch-write-preparation"></a>
+
+## V2 batch 写准备与 metadata-delete
+
+固定 V2Writes 的五个 batch 分支已接完整逻辑模型：Append、表达式覆盖、动态分区覆盖、ReplaceData 和 WriteDelta。保 options 合并断言、原子构造 LogicalWriteInfo/queryId、已有 write 不重复 build、原能力匹配及 DistributionAndOrderingUtils 调用顺序。覆盖条件逐 conjunct 必须全部可译，不能只删除部分命中数据；缺所需 overwrite/dynamic 能力明确拒绝。
+
+OptimizeMetadataOnlyDeleteFromTable 按固定源在 row-level rewrite 后、scan planning 前检查 DELETE operation，排除 subquery，归一原 Attribute 名字后转换所有谓词；只有数量一致且原 table.canDeleteWhere 接受才替换为 metadata-delete。其后 TruncatableTable/TRUE 与保原 row-level 计划的顺序保留，不吞转换异常或把可优化判断当成执行了删除。
+
+QueryExecutionSession/NativeReadSessionOptions 向实际 V2Writes 提供受管 DistributionAndOrderingResolution；真实完整类型规则 provider 尚未安装，要求分布解析时缺 provider 明确拒绝，普通无要求 Write 保原 query。SparkOptimizer 已按源相对位置注册实际 V2Writes，并完整组装 pre-CBO metadata-delete；通用 early group 仍因其它缺模块拒绝，不扩大 read profile 生产资格。
+
+本包为 batch 域五分支及 metadata-delete 整条规则，V2Writes 的 microbatch case 未迁，原 batch/streaming 边界不放开；不称整份 194 行 stream 版本已迁。实际 write/delete provider、DML producer、物理写策略、BatchWrite/DataWriter/Task/commit 尚未由本包供给，不增加新 wire、Attempt 选择器或元信息提交权威。
+
+固定源 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 V2Writes/OptimizeMetadataOnlyDeleteFromTable 全文、WriteBuilder/LogicalWriteInfo/SupportsWrite/Overwrite/Delta/Delete/Truncatable 元信息角色及相关错误源段已读。测试源码实读 DataSourceV2OptionSuite 98–205、DataSourceV2SQLSuite 895–965/1120–1169/2768–2804/3405–3498、DeleteFromTableSuiteBase 452–539、GroupBasedDelete 25–55 和 DeltaBasedDelete 25–85 的 options/by-name/隐藏分区/覆盖/row-schema 主题。仅源码阅读；未编译、测试、新增 tests 或 review，不登记 V2 生产写/删闭合。
+
 <a id="v1-file-writes"></a>
 
 ## V1 文件写入准备与文件生命周期

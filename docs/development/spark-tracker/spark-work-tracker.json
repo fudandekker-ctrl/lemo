@@ -2115,6 +2115,39 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-V2-BATCH-WRITE-PREPARATION",
+      "title": "翻译V2 batch写准备与完整metadata-delete规则",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-V2-BATCH-WRITE-PREPARATION",
+      "source": "固定Spark4.0.1 V2Writes五batch case及OptimizeMetadataOnlyDeleteFromTable完整规则。",
+      "goal": "保持options/build/能力/分布准备与all-or-nothing delete过滤，复用原唯一提交权威。",
+      "acceptance": "逻辑源码与实际DML/数据源/Task/提交provider分开；microbatch明确未迁，generic默认仍缺其他模块。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码待发布，未编译/测试/review。",
+      "next": "剩余early分区/rowlevel扫描规则与具体写provider按原依赖推进；当前只写代码。",
+      "note": "五batch case与metadata-delete原序已接，Session可显式供给完整类型规则角色。实际native类型provider/物理write/Task/commit未装；不编译/测试/新增tests/review，不宣称stream版全部迁移。",
+      "documents": [
+        "docs/reference/spark-plan.md#v2-batch-write-preparation"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-V2-BATCH-WRITE-MODEL",
+        "CORE-V2-WRITE-DISTRIBUTION",
+        "CORE-V2-PREDICATE-CONVERSION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [

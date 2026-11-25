@@ -61,6 +61,7 @@ struct NativeReadSessionOptions {
     execution::PlanningBorrow<const execution::columnar::CachedBatchSerializer> cache_serializer;
     execution::PlanningBorrow<const execution::CacheManagerHost> cache_host;
     execution::PlanningBorrow<const execution::datasources::v2::CacheTableCommandHost> cache_command_host;
+    execution::PlanningBorrow<const execution::datasources::v2::DistributionAndOrderingResolution> write_resolution;
     using StoredRules = typename catalyst::FieldCodec<LogicalRules>::Stored;
     using StoredChecks = typename catalyst::FieldCodec<ExtendedChecks>::Stored;
     using Stored = std::tuple<execution::SparkPlannerSettings::Stored,
@@ -71,7 +72,8 @@ struct NativeReadSessionOptions {
         StoredRules, StoredRules, StoredRules, StoredChecks,
         cppgc::Member<const execution::ScalarSubqueryRuntime>, cppgc::Member<const execution::InSubqueryRuntime>,
         cppgc::Member<const execution::columnar::CacheRuntime>, cppgc::Member<const execution::columnar::CachedBatchSerializer>,
-        cppgc::Member<const execution::CacheManagerHost>, cppgc::Member<const execution::datasources::v2::CacheTableCommandHost>>;
+        cppgc::Member<const execution::CacheManagerHost>, cppgc::Member<const execution::datasources::v2::CacheTableCommandHost>,
+        cppgc::Member<const execution::datasources::v2::DistributionAndOrderingResolution>>;
     Stored store(execution::PlanningOwnerAccess &) const;
     static NativeReadSessionOptions read(execution::PlanningOwnerAccess &, const Stored &);
 };
@@ -107,6 +109,7 @@ public:
     execution::PlanningBorrow<const execution::columnar::CachedBatchSerializer> cached_batch_serializer() const override;
     execution::PlanningBorrow<const execution::CacheManagerHost> cache_manager_host() const override;
     execution::PlanningBorrow<const execution::MetadataOnlyQueryHost> metadata_only_query_host() const override;
+    execution::PlanningBorrow<const execution::datasources::v2::DistributionAndOrderingResolution> write_distribution_resolution() const override;
     execution::PlanningBorrow<const execution::datasources::v2::CacheTableCommandHost> cache_table_command_host() const override;
     LogicalPtr use_cached_data(LogicalPtr) const override;
     bool unsupported_operation_check_enabled() const override { return true; }

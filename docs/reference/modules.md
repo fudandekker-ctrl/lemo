@@ -24,6 +24,8 @@ V2 connector predicate/scalar 描述与 typed V2ExpressionBuilder 归 Catalyst e
 
 V2 batch/row-level LP、投影元信息、WriteBuilder 默认委托与纯 connector 引用解析归 Catalyst plans；execution 转换工具委派 pure resolver，无 plans → execution 反链，见[模型 owner](spark-plan.md#v2-batch-write-model)。
 
+V2Writes batch 域与 metadata-delete 逻辑规则归 `lemo_spark_execution`，通过 Session 的受管类型规则服务接写分布准备；无新 Task/wire/提交能力，见[写准备 owner](spark-plan.md#v2-batch-write-preparation)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |
