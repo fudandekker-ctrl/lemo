@@ -15,11 +15,13 @@
 `lemo frontend pg init|start|bootstrap|stop|status|bind ...`，沿用原管理脚本的参数和生命周期。
 独立元信息服务制品为 `lemo-metadata`，PG 模块为 `lemo_pg.so`。
 
-构建同时提供旧文件名 `cspark`、`cspark_pg.so`、`cspark-metadata`，旧命令
+构建同时提供旧文件名 `cspark`、`cspark-metadata`，旧命令
 `coordinator-serve`、`join-worker` 继续可用。C++ 运行时环境变量使用 `LEMO_` 前缀，
 兼容对应的 `CSPARK_` 名称；两者同时设置且值不同时拒绝配置。作用域名称已接入；旧名称的兼容与 PG 配置迁移见[完整对照表](../../reference/configuration.md#迁移与兼容边界)。
 
-新 PG 部署使用 `lemo.*` 配置和 `lemo_*` SQL 管理函数。旧 PG 数据目录不自动迁移，
+PG 模块统一为 `lemo_pg.so`，不再生成 `cspark_pg.so` 兼容链接。
+新前端注册 `lemo_fdw`，绑定模块中的 `lemo_fdw_handler` / `lemo_fdw_validator`；现有来源 DDL 的 `SERVER cspark` 映射身份保留。
+新 PG 部署使用 `lemo.*` 配置和 `lemo_*` SQL 管理函数，不再导出旧 `cspark_*` 管理函数包装。旧 PG 数据目录不自动迁移，
 不可直接替换模块后按旧配置启动；本次支持新建前端接入现有表存储。既有 FDW、
 `cspark_control` 控制表、表/文件格式标记、固定依赖 ABI、RPC 的 `cspark.wire` 包名和
 nightly 历史证据格式保留原标识。源码改名不改变这些持久或线上协议。

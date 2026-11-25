@@ -7,7 +7,6 @@
 #include <functional>
 #include <vector>
 
-namespace lemo::wire { class ResultBatch; class ResultRow; }
 namespace lemo {
 // One consuming cursor per immutable result. Last response is retained for a
 // lost-response retry; a later sequence acknowledges and replaces it.
