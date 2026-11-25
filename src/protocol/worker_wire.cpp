@@ -323,6 +323,7 @@ NativeTopNKey native_key_from_wire(const wire::NativeTopNKey &key) {return {key.
 wire::NativeTaskFragment native_to_wire(const NativeTaskFragment &value, bool checked = false) {
     if (!checked) validate_native_task_fragment(value);
     wire::NativeTaskFragment out;
+    out.set_collection_partitions(value.collection_partitions);
     out.set_format_version(value.format_version);out.set_engine_version(value.engine_version);out.set_build_id(value.build_id);out.set_payload(value.payload);
     for(const auto &source:value.sources){auto *item=out.add_sources();item->set_port(source.port);item->set_identity(source.identity);for(const auto &field:source.schema)*item->add_schema()=to_wire(field);}
     for(const auto &field:value.output_schema)*out.add_output_schema()=to_wire(field);
@@ -352,7 +353,7 @@ wire::NativeTaskFragment native_to_wire(const NativeTaskFragment &value, bool ch
 NativeTaskFragment native_from_wire(const wire::NativeTaskFragment &value) {
     if(!value.has_partitioning() || !wire::NativePartitionScopeValue_IsValid(value.partitioning().scope()))throw std::invalid_argument("invalid native partition contract");
     if(value.sources_size()>128 || value.output_schema_size()>10000 || value.partitioning().keys_size()>10000 || value.partitioning().build_ports_size()>127 || value.payload().size()>native_fragment_payload_limit(value.format_version()) || (value.has_topn() && value.topn().keys_size()>10000) || (value.has_range() && (value.range().keys_size()>10000 || value.range().output_keys_size()>10000)))throw std::invalid_argument("native value budget exceeded");
-    NativeTaskFragment out;out.format_version=value.format_version();out.engine_version=value.engine_version();out.build_id=value.build_id();out.payload=value.payload();
+    NativeTaskFragment out;out.collection_partitions=value.collection_partitions();out.format_version=value.format_version();out.engine_version=value.engine_version();out.build_id=value.build_id();out.payload=value.payload();
     for(const auto &source:value.sources()){if(source.schema_size()>10000)throw std::invalid_argument("native source schema budget exceeded");NativeTaskSource item;item.port=source.port();item.identity=source.identity();for(const auto &field:source.schema())item.schema.push_back(from_wire(field));out.sources.push_back(std::move(item));}
     for(const auto &field:value.output_schema())out.output_schema.push_back(from_wire(field));
     out.partitioning.scope=static_cast<NativePartitionScope>(value.partitioning().scope());for(const auto &key:value.partitioning().keys())out.partitioning.keys.push_back({key.port(),key.field()});
@@ -390,6 +391,7 @@ wire::TaskSpec task_spec_to_wire(const TaskSpec &value, bool computation, const 
     result.set_output_directory(value.output_directory.string());
     result.set_sparse_shuffle(value.sparse_shuffle);
     if(value.result_port)result.set_result_port(*value.result_port);
+    if(value.collection_partition)result.set_collection_partition(*value.collection_partition);
     for (const auto &item : value.input_ports) *result.add_input_ports() = to_wire(item);
     for (const auto &item : value.output_ports) *result.add_output_ports() = to_wire(item);
     if (value.table_output) *result.mutable_table_output() = to_wire(*value.table_output);
@@ -416,6 +418,7 @@ TaskSpec task_spec_from_wire(const wire::TaskSpec &value, std::shared_ptr<const 
     decoded.output_directory = value.output_directory();
     decoded.sparse_shuffle = value.sparse_shuffle();
     if(value.has_result_port())decoded.result_port=value.result_port();
+    if(value.has_collection_partition())decoded.collection_partition=value.collection_partition();
     for (const auto &item : value.input_ports()) decoded.input_ports.push_back(from_wire(item));
     for (const auto &item : value.output_ports()) decoded.output_ports.push_back(from_wire(item));
     if (value.has_table_output()) decoded.table_output = from_wire(value.table_output());

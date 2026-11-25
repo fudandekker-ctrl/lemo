@@ -269,7 +269,7 @@ AnalysisContext的查询状态/scope与RuleExecutor动态入口已按[独立合�
 
 **对应测试入口：** [CoalesceShufflePartitionsSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/CoalesceShufflePartitionsSuite.scala)、[AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala)。
 
-**当前结构与必要适配：** [QueryStage/ExchangeStage抽象与LogicalQueryStage统计桥](spark-aqe.md)已在`execution/adaptive`及Catalyst正式节点域接入独立合同。含阶段LP的PP回链生命周期尚未闭合，当前明确拒绝；具体Exchange物化、AdaptiveExecutionContext、事件循环、阶段策略及重规划安装仍未完成。已有runtime候选位置为 [include/cspark/master/planning.hpp](../../include/lemo/master/planning.hpp)、[src/native_planning/adaptive.cpp](../../src/native_planning/adaptive.cpp)、[include/cspark/master/adaptive_plan_state.hpp](../../include/lemo/master/adaptive_plan_state.hpp)。保留generation/Attempt/选中输出权威；有界片段修订及新节点/统计测试均不等同完整AQE。
+**当前结构与必要适配：** [QueryStage/ExchangeStage抽象与LogicalQueryStage统计桥](spark-aqe.md)已在`execution/adaptive`及Catalyst正式节点域接入独立合同。含阶段LP的PP回链生命周期尚未闭合，当前明确拒绝；具体 Exchange/AdaptiveExecutionContext/LogicalQueryStageStrategy 已有分段实现，其生产接入及完整生命周期分别见原 owner；事件循环与默认重规划安装仍未完成。[AQEOptimizer 与 DynamicJoinSelection](spark-aqe.md#aqe-optimizer-translation)已按固定源翻译并组装原规则批次，未编译测试、未接默认控制器。已有runtime候选位置为 [include/cspark/master/planning.hpp](../../include/lemo/master/planning.hpp)、[src/native_planning/adaptive.cpp](../../src/native_planning/adaptive.cpp)、[include/cspark/master/adaptive_plan_state.hpp](../../include/lemo/master/adaptive_plan_state.hpp)。保留generation/Attempt/选中输出权威；有界片段修订及新节点/统计测试均不等同完整AQE。
 
 <a id="scan-write-adapters"></a>
 ### 扫描与写入接缝（scan-write-adapters）

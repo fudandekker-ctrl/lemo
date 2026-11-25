@@ -878,7 +878,7 @@ Aggregation以`optional<AggUtils>`保存真实backend能力：有factory时保�
 
 每个RDD只持detached physical clone，避免原SparkPlan的LazyTry缓存与其RDD互持。原Scan/Filter/Project region的compute校验同一源partition/TaskContext，经同Task Binder编译到原fragment/finalize/restore；后继Single/Hash Shuffle作为显式metadata输入边界，区域在此停止，不跨Exchange复制其父计算。不运行父C++逐算子iterator，不以普通算子间物化替代计算。规划期 NativeRDDPlanningServices 只提供真实Context和独占compile session；NativeRDDTaskServices派生能力额外提供executor/input lease。每次compute在编译前要求实际Task执行能力，再取得独占executor交原NativeTaskIterator；本地RDD.compute的生产TaskServices尚未安装；显式read入口经共用helper编译EP交原Worker执行，不需要Master提供本地执行回调，也不把RDD变成另一调度器。
 
-选中URI先由NativeFixedInputUris类型封闭，required resolver只定位已选文件且保留schema/ranges/数量；未定位状态不可直接传restore。typed input lease由iterator wrapper与提前注册的completion listener共同持有，TaskContext原LIFO先关State再释放lease，覆盖open资源注册后TaskKilled窗口；services/executor/lease不得强持TaskContext。wrapper销毁先关闭inner native stream，后释放读lease。显式生产read入口已接；LocalRelation/OneRow及其它算子RDD仍待后续；限定固定source RDD到EP已由下节承接；本批没有旧PP策略再规划。
+选中URI先由NativeFixedInputUris类型封闭，required resolver只定位已选文件且保留schema/ranges/数量；未定位状态不可直接传restore。typed input lease由iterator wrapper与提前注册的completion listener共同持有，TaskContext原LIFO先关State再释放lease，覆盖open资源注册后TaskKilled窗口；services/executor/lease不得强持TaskContext。wrapper销毁先关闭inner native stream，后释放读lease。显式生产read入口已接；LocalTableScan 的接入归 [RDD owner](rdd-core.md#native-local-table-rdd)，OneRow 归[独立合同](#one-row-native-input)；限定固定source RDD到EP已由下节承接；本批没有旧PP策略再规划。
 
 独立快照审查确认 public native RDD backend 也可绕过 Optimizer 直接使用，因此 data_source 在读取 Batch/分片前强制核实真实 NativeQueryTable 与 NativeFixedScan 的同一固定来源身份，复用原 schema/snapshot 检查。仅相同 schema、描述文本或别表的真实 typed partition 不足以证明来源。负例以伪装 Scan 转交另一表 Batch，确认在 to_batch 前拒绝；本批五项记录覆盖该修复及原 native RDD。此修复关闭局部来源混淆，不扩大已支持算子域。
 
@@ -894,7 +894,7 @@ to_rdd 先取得 executed_plan，再进入真实 session active scope，核实 S
 
 固定 Spark 4.0.1 LocalTableScanExec.scala:54–60 对空 rows 使用 emptyRDD（零分区），非空用 min(rowCount, leafNodeDefaultParallelism)；ParallelCollectionRDD.scala:117–128 以 floor(i*N/P) 切片。EmptyRelationExec/EmptyRDD同样零分区，SparkPlanSuite.scala:95有直接断言。OneRow 在 SparkStrategies.scala:693/1038–1039走 RDDScanExec/singleRowRdd，独立的一分区零列行，不能当空 LocalRelation。
 
-原生 LocalTableScan/EmptyRelation 的 Task 计算和 collection 拥有权继续由 DuckDB 承接。真实零分区、零 map、终端空结果及当前验收状态统一见[零域合同](#source-free-zero-partition-boundary)，非空自然单 slice 见[RDD owner](rdd-core.md#native-local-table-rdd)。不以局部零行文件测试代替零 Task 证明。
+原生 LocalTableScan/EmptyRelation 的 Task 计算和 collection 拥有权继续由 DuckDB 承接。真实零分区、零 map、终端空结果及当前验收状态统一见[零域合同](#source-free-zero-partition-boundary)，非空自然分片见[RDD owner](rdd-core.md#native-local-table-rdd)。不以局部零行文件测试代替零 Task 证明。
 
 ### 真实 SQLExecutionRDD → EP
 
@@ -1086,7 +1086,7 @@ RDD→EP按[真实owner layout](rdd-core.md#native-zero-column-row-domain)构造
 <a id="source-free-zero-partition-boundary"></a>
 ### 无源叶子与零分区的当前边界
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `LocalTableScanExec.scala:54–60`、`EmptyRDD.scala:26–34` 保留为空集合零 partition、无可 compute 分区。`EmptyRelationExec` 同样交零分区 backend；OneRow 仍是独立的一行零列 tuple，不充当空输入。非空 LocalTableScan 继续仅接受自然单 slice，本次没有开放多 slice。
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `LocalTableScanExec.scala:54–60`、`EmptyRDD.scala:26–34` 保留为空集合零 partition、无可 compute 分区。`EmptyRelationExec` 同样交零分区 backend；OneRow 仍是独立的一行零列 tuple，不充当空输入。非空 LocalTableScan 的自然多分片接入见[RDD owner](rdd-core.md#native-local-table-rdd)。
 
 真实零域沿现有 native RDD → computation → EP 交接。零分区窄链没有可融合的 Task，只保留编译后的 schema/cutoff 事实；未承载 Exchange 且不是结果的零域 computation 不另立可调度 Stage。真实零 map 的 Hash/Gather writer 保留 Stage、Exchange、输出 schema 与原 bucket 域。SharedShuffleRead 的 `[0,0)` 只在该 producer Stage 的冻结 Task 域确实为空时合法；此时 task_id=0 是未使用的编码槽，绝不据其查找 Task、选择 Attempt 或产生块。非空域仍要求实际首 map 锚与完整、不重叠覆盖。
 
@@ -1096,7 +1096,7 @@ DuckDB 2.0.0 的实际 `LogicalEmptyResult`（包括其 Project/Filter 包装）
 
 `limit.scala:70–100` 有独立边界：CollectLimit 的 child 零分区或 limit=0 时，返回一个真实空 partition；LocalLimit(0) 则保留 parent partition 域并交原生 LogicalLimit。默认 EliminateLimits 可以把 LIMIT0 化为零分区 LocalRelation；关闭该可选规则后，保留的 LIMIT 仍须有合法执行路径，不能混淆两个 partition 合同。
 
-终端零 Task 的读 Stage 由已验证定义、完成事实及 sealed schema 发布显式 empty receipt；没有选中 Attempt 或 Worker 文件。游标、持久化、恢复及显式文件导出归[结果 owner](result-storage.md#sealed-empty-result)。该空域范围不包括表提交、非空多 slice LocalTableScan、Range 多 slice、完整 AQE 控制器或缓存/检查点；这些保持原有资格边界。
+终端零 Task 的读 Stage 由已验证定义、完成事实及 sealed schema 发布显式 empty receipt；没有选中 Attempt 或 Worker 文件。游标、持久化、恢复及显式文件导出归[结果 owner](result-storage.md#sealed-empty-result)。该空域范围不包括表提交、Range 多 slice、完整 AQE 控制器或缓存/检查点；这些保持原有资格边界。
 
 验证入口为 `python3 scripts/run_tests.py --tests native_local_table_rdd_execution native_aggregate_rdd_execution native_limit_rdd_execution native_collect_limit_rdd task_protocol shared_shuffle native_job stage_core`，另以 `module_boundaries` 核对模块边界。场景包括真实零父域、独立 Collect 单空分区、关闭 EliminateLimits 后非空父域三个 LocalLimit(0) map 与一个 reducer、零 map 全局/分组聚合，以及结果游标、恢复和导出。运行报告与逐次修订记录归交付说明，不作为仓库长期合同的本地链接。
 
@@ -1121,6 +1121,6 @@ OneRowRelation 已接入 BasicOperators → 受限 `RDDScanExec` → `NativeOneR
 
 实际 Project/Filter 链完整编译给 DuckDB；叶子是零列 Projection over LogicalDummyScan，沿既有 native row-domain 机制增加私有传输槽。它保留真实单行基数，公开列来自实际投影，不伪造业务源、文件、输入端口或结果行；过滤为 false 时仍保留原单分区，由真实 Task 产生零行。无外部输入的原生片段保持现有 Single 完整域能力，不增加协议号、执行阶段或状态权威。公开零列结果仍不开放。
 
-实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SparkStrategies.scala:693,1038–1039`、`ExistingRDD.scala:276–320` 和 SQLQuerySuite 的无表常量查询，以及固定 DuckDB 2.0.0 的 LogicalDummyScan 定义。采用 Spark 的真实 singleton 和元数据合同，局部计算由 DuckDB 承担，不移植 JVM UnsafeProjection/逐行 iterator。后继范围包括通用 RDDScanExec、聚合/Sort/Limit/Shuffle 组合、多 slice LocalTableScan/Range，均未由本接缝开放；消费入口与 planning view 构造均按真实 OneRow lineage 拒绝这些组合，不能经 Project/Filter 包装绕过。
+实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SparkStrategies.scala:693,1038–1039`、`ExistingRDD.scala:276–320` 和 SQLQuerySuite 的无表常量查询，以及固定 DuckDB 2.0.0 的 LogicalDummyScan 定义。采用 Spark 的真实 singleton 和元数据合同，局部计算由 DuckDB 承担，不移植 JVM UnsafeProjection/逐行 iterator。后继范围包括通用 RDDScanExec、聚合/Sort/Limit/Shuffle 组合、Range 多 slice，均未由本接缝开放；独立 LocalTableScan 自然分片另归 [RDD owner](rdd-core.md#native-local-table-rdd)；消费入口与 planning view 构造均按真实 OneRow lineage 拒绝这些组合，不能经 Project/Filter 包装绕过。
 
 实现和断言已加入，尚未编译或运行测试。源码断言入口为 `spark_query_execution_native` 和 `native_local_table_rdd_execution`：区分空关系零分区和单行输入单分区，覆盖常量、类型化 NULL、关闭空关系优化后的 Filter(false)、无输入的一 Task EP，以及规划 owner 释放后的 Worker 结果与独立 DuckDB 行袋对照。用户本轮明确要求不编译、不跑测试，测试代码存在不表示运行验证通过。

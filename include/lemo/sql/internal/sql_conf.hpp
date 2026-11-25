@@ -115,6 +115,9 @@ public:
     bool coalesce_shuffle_partitions_enabled() const;
     bool coalesce_partitions_parallelism_first() const;
     int64_t advisory_partition_size_in_bytes() const;
+    double non_empty_partition_ratio_for_broadcast_join() const;
+    std::optional<std::string> adaptive_optimizer_excluded_rules() const;
+    int64_t adaptive_max_shuffled_hash_join_local_map_threshold() const;
     int64_t coalesce_partitions_min_partition_size() const;
     int32_t analyzer_max_iterations() const;
     int32_t optimizer_max_iterations() const;

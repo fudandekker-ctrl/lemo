@@ -226,7 +226,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         }
         if(const auto local=plan_cast<const LocalTableScanExec>(node)) {
             // PP keeps its source UnknownPartitioning. This admission only
-            // recognizes the original natural min(N,P)=1 RDD branch; native
+            // recognizes the original natural min(N,P) RDD domain; native
             // data identity is revalidated by the semantic owner and backend.
             if(local->get_stream())throw UnsupportedQueryExecutionPath("native LocalTableScan streaming source is unsupported");
             if(local->output().empty() && local->row_count())throw UnsupportedQueryExecutionPath("native LocalTableScan zero-column output is not yet supported");
@@ -235,8 +235,6 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             const auto parallelism=local->leaf_node_default_parallelism();
             if(count && !parallelism)throw UnsupportedQueryExecutionPath("native LocalTableScan requires leafNodeDefaultParallelism");
             if(parallelism && *parallelism<=0)throw UnsupportedQueryExecutionPath("native LocalTableScan leafNodeDefaultParallelism must be positive");
-            if(count && std::min<uint64_t>(count,uint64_t(*parallelism))!=1)
-                throw UnsupportedQueryExecutionPath("native LocalTableScan multiple slices are not yet supported");
             if(!node->children().empty())throw UnsupportedQueryExecutionPath("native LocalTableScan must retain its actual leaf shape");
             return;
         }

@@ -98,7 +98,14 @@ void source_contracts() {
     equivalent(if_then(p, v, integer(7)), v);
     auto unstable_if = if_then(volatile_p, v, v);
     check(simplify(unstable_if) == unstable_if, "non-deterministic If predicate is retained");
-    equivalent(if_then(planning_node<Flagged>(p, true, true), v, v), v);
+    const Expr throwing_p = planning_node<Flagged>(p, true, true);
+    auto throwing_if = if_then(throwing_p, v, v);
+    check(simplify(throwing_if) == throwing_if, "equal If outputs retain a throwable condition");
+    auto throwing_case = planning_cast<const c::CaseWhen>(simplify(
+        when({{p, v}, {throwing_p, v}, {q, v}}, integer(7))));
+    check(throwing_case && throwing_case->branches().size() == 2 &&
+        throwing_case->branches()[1].first == throwing_p,
+        "equal CASE outputs retain prefix through throwable condition and prune safe tail");
     auto volatile_output = if_then(p, volatile_q, volatile_q);
     check(simplify(volatile_output) == volatile_output, "pointer-identical volatile values are not semantically equal");
     equivalent(when({}, v), v);
@@ -245,6 +252,15 @@ void native_comparison_case_order() {
         check(output.size() == 1, "native CASE evaluation retains cardinality");
         return output.GetValue(0, 0);
     };
+    auto simplify = [&](const Expr &expression) {
+        return result(planning_node<Executor>()->execute(project(expression)));
+    };
+    for (const auto &expression : {if_then(predicate, integer(1), integer(1)),
+            when({{predicate, integer(1)}}, integer(1)),
+            when({{predicate, null_value(d::LogicalType::INTEGER)}})}) {
+        rejects([&] { execute(expression); }, "Could not convert");
+        rejects([&] { execute(simplify(expression)); }, "Could not convert");
+    }
     // A foldable, deterministic, nonthrowing left operand can still suppress
     // evaluation of the right CASE. Moving CASE above it introduces an error.
     check(missing->foldable() && missing->deterministic() && !missing->throwable(), "NULL literal satisfies weak pushdown guards");

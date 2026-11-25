@@ -405,6 +405,8 @@ apply 保留向上遍历、PROJECT pattern/RuleId 和源分支顺序：相邻 Pr
 
 isRenaming 保留源逐位置条件：semanticEquals，或上层 Alias(Attribute) 的 child.metadata 为空且 child.name 等于对应 lower 输出名；第二分支不额外要求 ExprId/type 相等。输入计划的作用域/类型合法性仍由分析与完整性合同保证。alwaysInline 为查询级固定快照；原 RuleId 无效标记不会因对同一树临时换参数而自动失效，跨配置测试使用独立计划。
 
+原生异常资格：被引用 producer 除 deterministic 外还须 nonthrowing，单次引用、廉价 foldable 与 alwaysInline 都不能绕过。原下层 Project 必求值的坏 CAST 内联到上层未选中的 If/CaseWhen 后可能不再求值；引用次数只能判断成本，不能证明异常义务不变。当前新增结构保护和原生两段 Project/直接 If 的独立对照案例，尚未编译/运行。此限制不扩大到未引用输出的裁剪，也不修改仅重命名跨 Limit/Repartition/Sample 的原路径；后者没有把表达式移过 wrapper。 固定 DuckDB v2.0.0 的 `projection_pullup.cpp:280–294` 与 `projection_placement.cpp:282–287/759–764` 同样将 IsVolatile/CanThrow 作为表达式移动门禁；`execute_case.cpp:35–88` 为分支选择的独立依据，均从项目固定归档核读。
+
 后端差异：Spark PythonUDF 的专门廉价分支依赖 ExtractPythonUDFs，不替换成“所有 DuckDB UDF 廉价”；PythonUDF/其配置不在当前 native 执行范围，非 foldable 原生调用仍按普通非廉价表达式处理。集合探测实际使用前述原生异常/等式兼容门禁，证明不足时维持原投影，不能通过强制单 task 补偿。
 
 依赖 AliasHelper 的 trimAliases 已按固定源码校正：CreateNamedStruct 中直接携带非空 metadata 的 Alias 整个子树保持原引用，不再继续裁剪其内部 Alias；普通节点和 metadata 为空的 Alias 仍按原规则裁剪。[AliasHelper 测试](../../tests/catalyst/alias_helper_test.cpp)保留嵌套子树反例。
@@ -445,13 +447,15 @@ Map 转 CaseKeyWhen 之前，规则内检查值/查找键的求值边界，再�
 
 [SimplifyConditionals](../../include/lemo/catalyst/optimizer/simplify_conditionals.hpp)及[实现](../../src/catalyst/optimizer/simplify_conditionals.cpp)逐分支移植固定 Spark 4.0.1 `optimizer/expressions.scala` 同名 object；已全文核读该 object 和 `SimplifyConditionalSuite.scala`。计划层保持 IF/CASE_WHEN pruning 与原 RuleId，节点内采用 transformExpressionsUp，每次匹配只执行源码中首个满足的分支，不立即重访替代结果；需要多轮的组合由真实 RuleExecutor FixedPoint 消费。
 
-If 保留常量条件、Boolean 输出、确定性条件下的等值输出，以及仅非 nullable 条件适用的 NULL/Boolean 四种 And/Or 改写。CaseWhen 保留单分支 Boolean、false/NULL 条件剔除、首分支 true、截断确定 true 后继、等值输出和显式 NULL else 删除的原有顺序。所有输出等价时只删除最后一个非确定性条件之后的确定性尾部，保留此前条件顺序及求值边界；不添加源码未要求的 throwable 门禁，也不把非确定性表达式的指针相等当作 semanticEquals。
+If 保留常量条件、Boolean 输出、确定性条件下的等值输出，以及仅非 nullable 条件适用的 NULL/Boolean 四种 And/Or 改写。CaseWhen 保留单分支 Boolean、false/NULL 条件剔除、首分支 true、截断确定 true 后继、等值输出和显式 NULL else 删除的原有顺序。所有输出等价时，只删除最后一个非确定或可能抛错条件之后的安全尾部；If 等值输出也要求条件 deterministic 且 nonthrowing。此处比固定 Spark 增加原生异常资格：DuckDB BoundCaseExpression 先求条件，不能因输出相等而丢弃 CAST 等条件错误。不把非确定性表达式的指针相等当作 semanticEquals。
 
 生成的 EqualNullSafe 通过显式查询级 EqualityFactory 使用 DuckDB 原生绑定；规则只接受原操作数和有效绑定，不自造函数稳定性/异常事实。缺少服务或返回失配绑定明确报错，不能以 Gather、吞异常或省略该分支回退。类型化 NULL 使用 DuckDB Value 和原表达式的嵌套类型注解；条件与布尔组合仅为描述，求值仍由 DuckDB 完成。生产绑定服务与完整 Optimizer 批次尚未接通。
 
 原SimplifyConditionals注册夹具已迁移：Flagged child、FixedPoint equality服务和计数使用traced字段/受管捕获，实际Connection及input属性显式同源保存，不保compiler或计数栈引用。原216输入输出、四次绑定计数、不可达错误及普通比较/NULL-safe CASE顺序对照保持；原21处check、8处rejects文本计数与全部字符串预期保留。collector `4b700fcf0` 三项集中构建与本条件项实际运行通过（同上述conditional-rules-r1报告），未改产品规则。三份新迁移均完成作者自检，未新增独立审查，不把本组三项升级为整Expr/LP族通过。
 
 [独立测试](../../tests/duckdb/simplify_conditionals_test.cpp)覆盖源码分支、改写优先级、FixedPoint、非确定性前缀、规则排除、Analyzer 门禁、嵌套类型 NULL、缺失/无效绑定；同一原生批次比较改写前后完整 Boolean/NULL 输入输出矩阵，并核对不可达异常分支与 DuckDB SQL。[BooleanSimplification](#boolean-simplification) 已移植，完整默认优化批次仍待接入；已接入的扫描模式见[OperationHelper](catalyst-query-planner.md#operationhelperphysicaloperation-与-scanoperation)。
+
+本次等值输出异常保护已补充规划事实断言和真实 native CAST 条件的 If/CaseWhen/隐式 NULL ELSE 对照；两形态均应保留转换错误，安全 CASE 尾部仍可删除。依据为固定 DuckDB v2.0.0 `execute_case.cpp:35–88` 及 `case_simplification.cpp:14–43`。本补丁未编译/未运行测试，前述历史通过记录不覆盖本补丁；不宣称完整原生资格或当前制品已验证。
 
 ## CombineFilters
 
@@ -1015,13 +1019,24 @@ NOT 分支保留 Boolean literal、四种严格/非严格比较取反、DeMorgan
 
 [接口](../../include/lemo/catalyst/optimizer/null_propagation.hpp)/[实现](../../src/catalyst/optimizer/null_propagation.cpp)对应固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/expressions.scala:845–914` 完整 object。实际核读该段、SQLConf legacy getter、OptimizeInSuite 原批次和 NULL 子查询场景、BinaryComparisonSimplificationSuite 的 Coalesce 场景、SQL null-propagation 输入及 count golden；未运行 JVM suites。归 cspark_catalyst_optimizer，不创建新计算内核。
 
-保留 LP 向下 transformWithPruning 与表达式向上 transformExpressionsUpWithPruning、同一 ruleId 及原模式谓词：NULL_CHECK/NULL_LITERAL/COUNT/COALESCE 或同时 WINDOW_EXPRESSION+CAST+LITERAL，不额外加入 IN。分支依次为 Window(Cast(0L))、Count(NULL)/非 DISTINCT 非空 Count→Count(1)、IsNull/IsNotNull、NULL-safe 比较、AssertNotNull、Coalesce、IN、IN 子查询、直接 NULL child 的 nullIntolerant。Coalesce 先移除 literal NULL，再截断首个非 nullable 后缀；截断得到单项时下一轮才去壳。typed NULL 保留完整 native 类型和递归规划注释。
+保留 LP 向下 transformWithPruning、表达式向上及同一 ruleId、原模式谓词：NULL_CHECK/NULL_LITERAL/COUNT/COALESCE 或同时 WINDOW_EXPRESSION+CAST+LITERAL，不额外加入 IN。表达式使用既有 before/after-children 遍历：遇到 spec 非确定或可抛错的 Window 时，在改写孩子前跳过该 Window 子树，避免先把内部 Count(NULL) 改成 scalar、再留下无效 Window；普通 Count 和其它表达式仍继续向上处理。分支依次为 Window(Cast(0L))、Count(NULL)/非 DISTINCT 非空 Count→Count(1)、IsNull/IsNotNull、NULL-safe 比较、AssertNotNull、Coalesce、IN、IN 子查询、直接 NULL child 的 nullIntolerant。Coalesce 先移除 literal NULL，再截断首个非 nullable 后缀；截断得到单项时下一轮才去壳。typed NULL 保留完整 native 类型和递归规划注释。
 
-Count 身份及新 Count(1) 由查询级可信原生服务提供，校验新描述类型/参数/身份，保留 mode、distinct、filter、resultId；缺服务及错误服务明确失败。CountStar 不冒充源 legacy Count(empty)。零值用 BIGINT literal 经原生 CastSupport 转到原表达式类型，Window 只匹配 0L。legacy 默认 `!ansiEnabled`，显式配置优先，与 In 节点快照不一致时失败；配置变更需要新查询树。新行为 NULL IN 子查询仅在 joinCond 为空时构造 If(Exists(plan),NULL,false)，Exists 按源生成新身份，不复制原 ListQuery outerAttrs/hint；legacy 先折 NULL。
+Count 身份及新 Count(1) 由查询级可信原生服务提供，校验新描述类型/参数/身份，保留 mode、distinct、filter、resultId；缺服务及错误服务明确失败。CountStar 不冒充源 legacy Count(empty)。零值用 BIGINT literal 经原生 CastSupport 转到原表达式类型，Window 只匹配 0L。legacy 默认 `!ansiEnabled`，显式配置优先，与 In 节点快照不一致时失败；配置变更需要新查询树。NULL-probe InSubquery 必须已绑定且只有一个 literal NULL 值；两个 legacy 模式均要求子查询不相关、joinCond 为空、计划 deterministic，且 foreach_with_subqueries 访问的所有计划表达式均 nonthrowing。合格时新行为构造 If(Exists(plan),NULL,false)，Exists 按源生成新身份，不复制原 ListQuery outerAttrs/hint；legacy 才折 typed NULL。不合格保留原表达式。
 
 必要 DuckDB 适配：比较/IN 改写要求绑定匹配；IsNull/IsNotNull 丢弃 child、Count(1) 丢弃参数、Count(NULL) 丢弃 FILTER、零 Window 丢弃 spec 时保留可能抛错的原生表达式。它们是保守资格限制，不产生 Gather。标量整段消除采用保守资格：IsNull/IsNotNull 的非空 child 还须 deterministic 且不抛错；通用 nullIntolerant→typed NULL 要求整个表达式 deterministic 且不抛错，否则保留原式。nullIntolerant 只证明结果，不能证明其它参数不会求值：固定 DuckDB `execute_function.cpp` 顺序执行参数、遇常量 NULL 才返回；项目比较通过 `BoundComparisonExpression::Create` 构造，模板函数恢复后替换实际参数，不能把 FunctionBinder 的提前 NULL 折叠推广到这些路径。已核读 Spark 固定提交的 NullPropagation、nullExpressions/Expression 及 ConstantFoldingSuite、BinaryComparisonSimplificationSuite，DuckDB 固定归档的 FunctionBinder、执行器、比较构造、Coalesce、统计 NULL 检查与相关测试。新增坏转换在 NULL 前后、非 foldable 行输入、真实 random、嵌套 NULL 检查、安全折叠及不可达分支/原四规则组合断言，复现入口为 [NullPropagation 测试](../../tests/duckdb/null_propagation_test.cpp)与 `native_optimizer_read` 的相关拒绝场景。volatile 场景由普通原生向量执行器消费，不走确定性常量求值接口；没有运行完整默认链或上游 suites。Count 参数/FILTER 的独立规则资格见下段；零 Window 消除已要求实际 window spec 确定且不抛错；该资格守卫的接入不扩大既有运行验证范围，也不改变默认排除。类型、函数、转换仍由 DuckDB 提供。
 
 Count 的确定性资格：Count(non-null)→Count(1) 要求每个被替换参数确定且不抛错，仍保留原 FILTER、mode、distinct 和 resultId；不对保留的 FILTER 新加确定性限制。Count(literal NULL)→typed 0 要求被丢弃的 FILTER 不存在，或确定且不抛错。native CountStar 的身份区分、绑定失败及已有异常保护不变。此为独立使用规则的防御性资格；`ExprUtils::assert_valid_aggregation` 与 `FunctionResolution` 已分别拒绝非确定性聚合参数/FILTER，未证明默认 SQL 链存在该缺陷。依据固定 Spark 的 NullPropagation、Count、aggregate interfaces、ExprUtils/FunctionResolution 与 count/null-propagation SQL 测试，以及固定 DuckDB v2.0.0 的 Count 更新/统计回调、聚合参数/FILTER 输入投影、分组/全局执行和 count 测试。DuckDB 自身后续 CountStar 统计简化不由此门禁控制。新增四模式直接形状/身份、真实 random 与安全 FILTER、空/非空、分组/全局及 DISTINCT 原生对照；测试入口为 [NullPropagation 原生对照](../../tests/duckdb/null_propagation_test.cpp)。DISTINCT 由夹具显式传给原生 aggregate，重复非 NULL 输入辨别普通 Count=4 与 DISTINCT Count=3；未动态计数 volatile 调用次数。分析拒绝入口与实际 DISTINCT 原生执行分别验证，不能相互替代。四模式结构断言不是 PartialMerge/Final opaque state 执行证明，未扩展模式或状态合同、Window、多参数 Count 或默认接纳。
+
+Window/InSubquery 最近补丁的配套边界如下；这些新增案例仅已编写，未编译或运行，不复用早期绿测宣称本补丁通过：
+
+| 资格边界 | 当前实现及案例范围 | 保留的证据缺口 |
+|---|---|---|
+| Window spec | partition/order 的真实 volatile callable 或可抛错 AssertNotNull 阻止零 Window 消除；覆盖原 Count、直接 Cast(0L)、共享 Count 与固定点。安全非空 partition/order 仍可消除 Count(NULL) | 仅规划结构与标量零值证据，没有执行 aggregate Window backend |
+| Window 内 FILTER | 安全 spec 不豁免 Count(NULL) 的 FILTER 资格；原生转换错误和真实 random 比较 FILTER 保留 AggregateExpression/Window | 没有 Window 内实际 FILTER 执行或调用次数证据 |
+| 子查询表达式错误 | 直接 Project/Filter 的 native CAST，以及经 ScalarSubquery 两层、Exists 持有的计划错误，两个 legacy 模式及 fresh IN/NOT 包装均保留；安全嵌套子计划仍允许原改写 | 普通 PlanExpression::throwable 不递归 held plan，故须显式遍历；案例不执行子查询，也不证明标量多行错误已闭合 |
+| 算子及外部错误 | 此 guard 仅检查表达式事实，不将扫描、I/O、权限、取消或算子自身失败等同于 nonthrowing | 这些资格未证明，默认排除继续保留，不能据本批开放完整 NULL IN SQL |
+
+固定源码依据仍是 Spark 4.0.1 NullPropagation、PlanExpression/SubqueryExpression 与 QueryPlan 子查询遍历，以及 DuckDB v2.0.0 原生 CAST 错误事实和条件执行机制；本批复用既有源码核查与报告，没有重复构建测试或新增执行服务。
 
 原NullPropagation注册夹具已迁移同owner NodeFactory：Cast/COUNT/evaluator/IN绑定均显式捕获原受控Connection，源IN批次仅保存资格Connection和legacy配置，不保Fixture引用。原43处check、5处rejects文本计数与全部字符串预期保留，含10组scalar Task、12组native aggregate恢复/执行及错误描述拒绝。未改产品规则；collector `4d317c68c` 的三项集中构建与本NullPropagation实际运行均通过（同上述null-constant-r2报告）。首轮只因HintInfo native值误走节点工厂及旧view.at而编译失败，零测试执行；已恢复原Hint值入口与内部仍checked的[]，未放宽边界。
 
@@ -1055,7 +1070,9 @@ DuckDB 资格适配有两个独立条件：binary 比较不可抛错，避免 FI
 
 Expand 只遍历 projections，保留显式 output，并返回原 child map；特殊替换直接保留保存的 Alias，不调用 withName。普通替换仅匹配 AttributeReference，以 AttributeMap/ExprId 查找保存的 Alias.withName(reference.name)，保留 producer ExprId 及 Alias 字段。映射左后右合并、相同 ExprId 右侧胜出；该冲突行为的对抗断言不冒充合法 duplicate-resolved SQL。
 
-Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅两侧均流式时阻断该分支。先用完整左右 map 改写 ON，再删除向上传播中来自 nullable 一侧的项：LeftOuter/LeftSingle 右侧、RightOuter 左侧、FullOuter 双侧；InnerLike/LeftExistence 不剔除。最后统一调用 CleanupAliases 清理非顶层 Alias；不在传播规则里提前展开 literal 或运行计算。foldable 事实来自永久表达式/native 函数绑定，不额外加入源不存在的 throwable 门禁。
+Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅两侧均流式时阻断该分支。先用完整左右 map 改写 ON，再删除向上传播中来自 nullable 一侧的项：LeftOuter/LeftSingle 右侧、RightOuter 左侧、FullOuter 双侧；InnerLike/LeftExistence 不剔除。最后统一调用 CleanupAliases 清理非顶层 Alias；不在传播规则里提前展开 literal 或运行计算。foldable 事实来自永久表达式/native 函数绑定；收集 Alias 时额外要求 child deterministic 且 nonthrowing，避免将坏转换复制进条件或跨 Limit 等消费者，并被后续裁列/合并改变原求值义务。这是原生保守资格适配；单独 FoldablePropagation 仍保留下层输出，本批不将所有原传播形状都认定为已证实的运行缺陷。
+
+新增资格案例覆盖可能抛错的 foldable CAST 被直接/条件引用，以及 LocalLimit 两侧传播屏障；安全 literal/Coalesce、Join/NULL/Union 的原案例保留。新增断言尚未编译/运行，历史通过记录不覆盖当前补丁；没有修改默认规则排除、引入计算或改变 Limit 位置。
 
 原FoldablePropagation注册夹具已迁移同owner NodeFactory/Member，两个真实FixedPoint executor、LP/PP输入策略及JoinSelection backend保原合同。原Join/streaming矩阵、Union Alias屏障、名字/NULL/重复/空输入Task对照保留；原Fixture三个NullPropagation helper在该TU从未调用，删除这些失效旧接口便捷方法，不把它们登记为NullPropagation迁移证据，相关规则另有原owner。collector `73f433a7b` 的四项集中构建通过，本Foldable项实际运行通过（实际报告 `/Users/dekker/.codex/worktrees/spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-graph-relation-rules-r2/report.json`），原38处check、2处rejects文本计数与全部字符串预期保留；不认证NullPropagation或完整默认规则族。
 
@@ -1135,9 +1152,9 @@ OptimizeUpdateFields 保留源匹配顺序：先对全部 WithField 的重复名
 <a id="push-foldable-into-branches"></a>
 ## PushFoldableIntoBranches / SupportedBinaryExpr：源分支下推与原生资格
 
-**状态：六分支及当前永久节点域已形成候选实现，原生求值次序资格尚未闭合，当前不能视为安全可用或默认组已安装。右侧条件提前求值的最小资格适配待用户决定；下表继续保留缺失类别，不阻塞其它主干结构推进。** 固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/expressions.scala:661–744` 两个 object 已完整核读；实际专属 PushFoldableIntoBranchesSuite 共383行，亦已完整核读，未运行 JVM suites。
+**状态：六分支及当前永久节点域已有候选实现；已加入可折叠操作数移动和右侧条件提前求值的保守资格，补丁尚未构建/运行验证。默认排除保持不变；下表继续保留缺失类别及完整 Task 资格，不据本次修复宣称全部闭合。** 固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/expressions.scala:661–744` 两个 object 已完整核读；实际专属 PushFoldableIntoBranchesSuite 共383行，亦已完整核读，未运行 JVM suites。
 
-源机制的永久合同：plan 向下、expression 向上，两层 CASE_WHEN/IF 剪枝及同一 ruleId；Unary→If、Unary→CaseWhen、Binary 左/右 If、Binary 左/右 CaseWhen 六个分支按原顺序匹配。只统计结果分支，最多一个不 foldable，binary 另一侧须 foldable，保留左右 operand 顺序；源允许非确定性条件，不用全局 deterministic 守护替代原机制。CaseWhen 原来无 ELSE 时，先生成原 CaseWhen 类型的 typed NULL 作为运算输入，再生成显式 ELSE 运算；不能保留 None，尤其 IsNull(NULL) 应返回 true。
+源机制的永久合同：plan 向下、expression 向上，两层 CASE_WHEN/IF 剪枝及同一 ruleId；Unary→If、Unary→CaseWhen、Binary 左/右 If、Binary 左/右 CaseWhen 六个分支按原顺序匹配。只统计结果分支，最多一个不 foldable，binary 另一侧须 foldable，保留左右 operand 顺序。原生适配额外要求该可折叠操作数 deterministic 且 nonthrowing；条件位于右操作数时，If predicate / 全部 CASE conditions 也须 deterministic 且 nonthrowing，避免左侧常量 NULL 原本跳过的条件提前求值。Unary 和左侧条件仍保留源非确定性条件，不用全局 deterministic 守护替代原机制。CaseWhen 原来无 ELSE 时，先生成原 CaseWhen 类型的 typed NULL 作为运算输入，再生成显式 ELSE 运算；不能保留 None，尤其 IsNull(NULL) 应返回 true。
 
 | Spark 类/trait 与源码定位（均位于 expressions） | 当前永久结构 | 必要适配与依赖顺序 |
 |---|---|---|
@@ -1163,15 +1180,15 @@ OptimizeUpdateFields 保留源匹配顺序：先对全部 WithField 的重复名
 
 [永久规则与 extractor](../../include/lemo/catalyst/optimizer/push_foldable_into_branches.hpp)、[实现](../../src/catalyst/optimizer/push_foldable_into_branches.cpp)对照固定 Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `expressions.scala:661–744`。实际读取完整规则/extractor 与完整 `PushFoldableIntoBranchesSuite.scala`，并核对 `stringExpressions.scala` 的 String2StringExpression/Upper/Lower 和 BinaryPredicate extractor。原 suite 的 FixedPoint(50) 顺序仍为 BooleanSimplification→ConstantFolding→SimplifyConditionals→PushFoldableIntoBranches；没有把单规则改成新默认优化链。
 
-保留外层 transformWithPruning 与内层 transformExpressionsUpWithPruning 的 IF/CASE_WHEN、原 RuleId 和六个匹配顺序：Unary(If)、Unary(CaseWhen)、Binary(If,right)、Binary(left,If)、Binary(CaseWhen,right)、Binary(left,CaseWhen)。只在所有输出值中最多一个不可折叠、另一二元操作数 foldable 时下推；条件表达式不计入输出值计数。保留每个条件身份、二元操作数方向与外部输出 ExprId。缺省 ELSE 一律构造 `operation(Literal(NULL,原Case类型))`，保留 type annotations，不能在下推时省略该 ELSE；SPARK-37270 的 IsNull/EqualNullSafe 结果由原后续规则处理。节点/原生定义通过 with_new_children 复制，无 C++ 求值、原生重解析 SQL、Gather 或普通算子间物化。
+保留外层 transformWithPruning 与内层 transformExpressionsUpWithPruning 的 IF/CASE_WHEN、原 RuleId 和六个匹配顺序：Unary(If)、Unary(CaseWhen)、Binary(If,right)、Binary(left,If)、Binary(CaseWhen,right)、Binary(left,CaseWhen)。只在所有输出值中最多一个不可折叠、另一二元操作数 foldable 且 deterministic/nonthrowing 时下推；条件表达式不计入输出值计数。右侧 If/CaseWhen 还要求全部条件 deterministic/nonthrowing；不满足资格保留原表达式，不能拒绝合法查询或吞掉原错误。分支值仍在原生运算的 NULL handling 内，不因可抛错就统一禁止。保留每个条件身份、二元操作数方向与外部输出 ExprId。缺省 ELSE 一律构造 `operation(Literal(NULL,原Case类型))`，保留 type annotations，不能在下推时省略该 ELSE；SPARK-37270 的 IsNull/EqualNullSafe 结果由原后续规则处理。节点/原生定义通过 with_new_children 复制，无 C++ 求值、原生重解析 SQL、Gather 或普通算子间物化。
 
 当前存在的源类别按实际 C++ 类型匹配：Unary 为 IsNull/IsNotNull、UnaryMathExpression、Abs、Bin/Factorial/Hex、String2StringExpression、Ascii/BitLength/Chr/Length、Cast、Unary ExtractValue；Binary 为 BinaryComparison、StringPredicate、BinaryArithmetic、BinaryMathExpression、RoundBase。不是凭名字、子节点数量或任意 callable 准入；Not、Alias、And/Or、OctetLength 不属于此源白名单。未知其它表达式保持原计划。未存在的源类别不伪造占位节点：Base64、TryEval、GetDateField/LastDay、ExtractIntervalPart、ArraySetLike、StringRegexExpression、日期/interval 二元族、FindInSet、StaticInvoke BinaryPredicate 留下表，仍属最终覆盖目标。
 
-真实内部消费者为[测试](../../tests/catalyst/push_foldable_into_branches_test.cpp)的 Project/If/CaseWhen、原四规则固定点、已有 native compiler/常量 evaluator，及 Optimizer 的可选规则排除。覆盖六分支结构、计数边界、非 foldable 外侧操作数、不支持类别不下推、缺省 typed NULL、原 EqualTo 示例折叠与 SPARK-37270；原生结果/类型/NULL/错误比较涵盖比较、算术、Cast、数学、Round、字符串函数。坏转换只在选中分支报错，外侧失败的 foldable 操作数仍在选中分支求值；原四规则组合中的失败折叠保护继续保留。DuckDB 2.0.0 `execute_case.cpp` 的 selection/选中分支执行为实际读取的复用机制。没有修改 DuckDB 或其适配接口。
+真实内部消费者为[测试](../../tests/catalyst/push_foldable_into_branches_test.cpp)的 Project/If/CaseWhen、原四规则固定点、已有 native compiler/常量 evaluator，及 Optimizer 的可选规则排除。覆盖六分支结构、计数边界、非 foldable 外侧操作数、不支持类别不下推、缺省 typed NULL、原 EqualTo 示例折叠与 SPARK-37270；原生结果/类型/NULL/错误比较涵盖比较、算术、Cast、数学、Round、字符串函数。坏转换只在选中分支报错；外侧失败的 foldable 操作数现在保持原表达式，不再移入分支。新增案例覆盖右侧 If/多分支 CaseWhen 的 ordinary/null-safe 比较、左 NULL 对分支值的保护及双方向失败操作数；本次新增断言尚未运行。原四规则组合中的失败折叠保护继续保留。DuckDB 2.0.0 `execute_case.cpp` 的 selection/选中分支执行为实际读取的复用机制。没有修改 DuckDB 或其适配接口。
 
 完整 Operator Optimization 继续拒绝组装；缺失 source 类别的完成条件仍由上表逐项拥有。真正 native Rand/seed、其它非确定性条件、复杂类型/环境、生产 Task/Worker 与向量化多行组合尚未验证；当前完整值证据为原生标量输入替换。已有三项绿测未覆盖右侧条件提前求值的错误反例，不能作为资格闭合证据。
 
-后者实际为 test-failure：新规则使原NULL结果变为 CAST 错误，确认当前候选的产品语义缺陷，非环境故障。最小资格提议待决定，不能复用初始绿测将本批判为闭合；未运行完整默认链或 JVM suite。
+历史 error-domain 报告为 test-failure：当时规则使原 NULL 结果变为 CAST 错误，属于产品语义缺陷而非环境故障。当前补丁已加入上述资格并扩展断言，但未构建/运行；不能复用初始绿测将本批判为闭合，未运行完整默认链或 JVM suite。
 
 <a id="resolver-guard"></a>
 ## ResolverGuard：配置、变量和形状门禁

@@ -82,6 +82,7 @@ lemo_label_tests(resource_1
   spark_native_scan
   native_shuffled_rdd native_join_rdd native_sort_rdd native_aggregate_rdd native_sort_aggregate_rdd native_local_table_rdd native_range_rdd native_collect_limit_rdd native_take_ordered_rdd native_union_rdd native_window_rdd native_coalesced_rdd native_limit_rdd native_zero_column_rdd native_boundary_input
   spark_query_stage
+  spark_aqe_optimizer
   spark_special_limits
   spark_window_planning
   spark_union_repartition

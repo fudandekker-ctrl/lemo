@@ -53,9 +53,12 @@ NativeBatchRDD::NativeBatchRDD(std::shared_ptr<SparkContext> context, Dependenci
 }
 void NativeBatchRDD::publish_direct_compute(DirectDomain domain, std::shared_ptr<const NativeRDDSealedCompute> computation,
         std::vector<NativeFixedInputUris> inputs, std::shared_ptr<const NativeBatchRDD> boundary) {
-    const bool executable = domain == DirectDomain::Inputless || domain == DirectDomain::FixedSource;
+    const bool executable = domain == DirectDomain::Inputless || domain == DirectDomain::LocalCollection || domain == DirectDomain::FixedSource;
     require(executable == bool(computation), "native direct computation differs from its sealed domain");
     require(domain == DirectDomain::FixedSource || inputs.empty(), "inputless/refused direct domain has external inputs");
+    if (domain == DirectDomain::LocalCollection)
+        require(computation->computation()->fragment().collection_partitions == uint32_t(get_num_partitions()),
+            "native collection computation differs from its actual partition domain");
     if (domain == DirectDomain::FixedSource) {
         require(inputs.size() == size_t(get_num_partitions()), "native direct input domain differs from its real partitions");
         for (const auto &input : inputs)
@@ -106,12 +109,13 @@ NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partit
     }
     if (direct->domain == DirectDomain::Shuffle)
         throw std::logic_error("native Shuffle RDD compute requires actual local Shuffle IO; use Worker EP execution");
-    if (direct->domain == DirectDomain::FixedSource) actual_partition();
+    if (direct->domain == DirectDomain::FixedSource || direct->domain == DirectDomain::LocalCollection) actual_partition();
     auto task_services = std::dynamic_pointer_cast<const NativeRDDTaskServices>(services_);
     require(bool(task_services), "native RDD compute requires actual task-local execution services");
     std::optional<NativeFixedInputUris> selected;
     if (direct->domain == DirectDomain::FixedSource) selected.emplace(direct->inputs.at(size_t(partition.index())));
-    return direct->computation->execute(task, std::move(task_services), std::move(selected));
+    return direct->computation->execute(task, std::move(task_services), std::move(selected),
+        direct->domain == DirectDomain::LocalCollection ? std::optional<uint32_t>(uint32_t(partition.index())) : std::nullopt);
 }
 NativeRangeRDD::NativeRangeRDD(std::shared_ptr<SparkContext> context, std::shared_ptr<const NativeRDDPlanningServices> services)
     : NativeBatchRDD(std::move(context), {}, std::move(services)) {
@@ -125,16 +129,27 @@ NativeEmptyRDD::NativeEmptyRDD(std::shared_ptr<SparkContext> context,
     : NativeBatchRDD(std::move(context), {}, std::move(services)) {
     if (single) partitions_.push_back(std::make_shared<NativeRangeRDDPartition>());
 }
-NativeLocalTableRDDPartition::NativeLocalTableRDDPartition(uint64_t count) : count_(count) {
-    require(count_ > 0, "native LocalTableScan requires a nonempty slice");
+NativeLocalTableRDDPartition::NativeLocalTableRDDPartition(int32_t index, uint64_t offset, uint64_t count)
+    : index_(index), offset_(offset), count_(count) {
+    require(index_ >= 0 && count_ > 0, "native LocalTableScan requires a nonempty slice");
 }
 NativeLocalTableRDD::NativeLocalTableRDD(std::shared_ptr<SparkContext> context,
         std::shared_ptr<const NativeRDDPlanningServices> services, std::shared_ptr<const NativeLocalRelationData> data, int32_t parallelism)
     : NativeBatchRDD(std::move(context), {}, std::move(services)), data_(std::move(data)), parallelism_(parallelism) {
     require((!data_ || data_->has_controlled_native_owner()) && (!data_ || !data_->row_count() || parallelism_ > 0),
         "native LocalTableScan requires its original controlled collection and parallelism");
-    if (data_ && data_->row_count())
-        partitions_.push_back(std::make_shared<NativeLocalTableRDDPartition>(data_->row_count()));
+    if (data_ && data_->row_count()) {
+        // Spark LocalTableScanExec / ParallelCollectionRDD.positions.
+        const auto rows = data_->row_count();
+        const auto slices = std::min<uint64_t>(rows, uint64_t(parallelism_));
+        const auto position = [&](uint64_t i) {
+            return (rows / slices) * i + ((rows % slices) * i) / slices;
+        };
+        for (uint64_t i = 0; i < slices; ++i) {
+            const auto begin = position(i), end = position(i + 1);
+            partitions_.push_back(std::make_shared<NativeLocalTableRDDPartition>(int32_t(i), begin, end - begin));
+        }
+    }
 }
 NativeSourceRDDPartition::NativeSourceRDDPartition(int32_t index, NativeFixedInputUris input, std::vector<std::string> locations)
     : index_(index), input_(std::move(input)), locations_(std::move(locations)) {

@@ -157,7 +157,7 @@ void exercise(const fs::path &root){
                 auto task=std::make_shared<Context>();auto iterator=core->iterator(*core->partitions()->front(),*task);
                 check(drain(iterator)==expected,"actual native LocalRDD lost NULLs/duplicates/cardinality");
                 task->mark_task_completed();iterator.reset();check(services->leases==0,"LocalRDD requested a fake input lease");
-                NativeLocalTableRDDPartition foreign(core->slice_count());auto wrong=std::make_shared<Context>();
+                NativeLocalTableRDDPartition foreign(0,0,core->slice_count());auto wrong=std::make_shared<Context>();
                 rejects([&]{core->compute(foreign,*wrong);},"foreign partition");wrong->mark_task_completed();
                 auto wrong_context=std::make_shared<Context>(1);
                 rejects([&]{core->compute(*core->partitions()->front(),*wrong_context);},"foreign partition");wrong_context->mark_task_completed();
@@ -174,7 +174,41 @@ void exercise(const fs::path &root){
         };
         rejects([&]{backend->local_table_scan(make_scan(one,{}));},"leafNodeDefaultParallelism");
         rejects([&]{make_scan(one,0);},"must be positive");
-        rejects([&]{backend->local_table_scan(make_scan(three,3));},"multiple slices");
+        // Spark ParallelCollectionSplitSuite: non-equal slices of 10 into 3
+        // are [0,3), [3,6), [6,10); replay each real Partition after owner close.
+        auto ten=snapshot(owner,"SELECT i::INTEGER k,'x'::VARCHAR v FROM range(10)t(i)");
+        auto multi=test::native_rdd::cast<NativeLocalTablePlanningRDD>(backend->local_table_scan(make_scan(ten,3)));
+        const auto compiled=compile_native_rdd_region(*multi);
+        check(compiled.computation->fragment().collection_partitions==3 &&
+            native_task_protocol(compiled.computation->fragment())==84,"collection lost its shared partition contract");
+        {
+            d::Connection restore(database);
+            auto invalid=compiled.computation->fragment();invalid.collection_partitions=11;
+            rejects([&]{restore_native_task_plan(restore,invalid);},"partition domain");
+            rejects([&]{restore_native_task(restore,compiled.computation->fragment(),{});},"missing or foreign Partition");
+            rejects([&]{restore_native_task(restore,compiled.computation->fragment(),{},{},{},3);},"missing or foreign Partition");
+        }
+        auto multi_core=test::native_rdd::export_core<NativeLocalTableRDD>(multi);
+        native_actions.push_back([multi_core] {
+            const auto parts=multi_core->partitions();
+            check(parts->size()==3,"collection did not create three real Partitions");
+            const uint64_t starts[]={0,3,6}, counts[]={3,3,4};
+            for(size_t i=0;i<parts->size();++i) {
+                auto part=std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->at(i));
+                check(part && part->index()==int32_t(i) && part->offset()==starts[i] && part->count()==counts[i],
+                    "collection Partition differs from Spark positions");
+                Rows expected;
+                for(uint64_t row=starts[i];row<starts[i]+counts[i];++row)expected.push_back({std::to_string(row),"x"});
+                for(int attempt=0;attempt<2;++attempt) {
+                    auto task=std::make_shared<Context>(int32_t(i));
+                    auto iterator=multi_core->iterator(*part,*task);
+                    check(drain(iterator)==expected,"collection retry executed the wrong Partition");
+                    task->mark_task_completed();
+                }
+                auto wrong=std::make_shared<Context>(int32_t((i+1)%parts->size()));
+                rejects([&]{multi_core->compute(*part,*wrong);},"TaskContext");wrong->mark_task_completed();
+            }
+        });
         check(backend->local_table_scan(make_scan({},3))->core()->get_num_partitions()==0,"empty LocalTableScan invented a partition");
         rejects([&]{backend->local_table_scan(make_scan(test::native_rdd::make<Foreign>(),3));},"unported LocalRelation");
         check(backend->local_table_scan(test::native_rdd::make<e::LocalTableScanExec>(c::LogicalPlan::Attributes{},e::PlanningBorrow<const c::LocalRelationData>{},e::PlanningBorrow<const c::SparkDataStream>{},3))->core()->get_num_partitions()==0,"zero-column empty relation invented a row");
@@ -238,6 +272,6 @@ void exercise(const fs::path &root){
 int main(){
     std::string pattern=(fs::temp_directory_path()/"cspark-native-local-rdd-XXXXXX").string();
     if(!mkdtemp(pattern.data()))return 1;
-    try{exercise(pattern);fs::remove_all(pattern);std::cout<<"Native single-slice LocalTableScan contracts passed\n";return 0;}
+    try{exercise(pattern);fs::remove_all(pattern);std::cout<<"Native Spark-partitioned LocalTableScan contracts passed\n";return 0;}
     catch(const std::exception &error){std::cerr<<error.what()<<"\nfixture retained: "<<pattern<<'\n';return 1;}
 }

@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83：v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；不接受未实现的format65。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84：v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；不接受未实现的format65。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -834,3 +834,13 @@ UPDATE 表输出的 `count_matched_rows` 声明终端片段最后一列为可空
 ### Task v83：无源空计算
 
 实际 LogicalEmptyResult 及 Project/Filter 包装由 native restore 重证为无源 RowLocal。该计算最低 Task83；Region、ComputationBase、结果端口与 sparse 包装沿既有最高能力传播，Worker82 在派发前拒绝；降级/错误能力号在解码拒绝。没有增加消息字段，不改变 Remote/EP 格式。format67 专用于实际零上界 LocalLimit 单源 pipeline，保留原 state_codec 槽；恢复时要求实际零 bound，旧 format39/40 仍要求正 bound。正上界片段保持 Task49/50 及原包装资格。表写、上传、mapped-read 包装组合保持拒绝。本批验证状态见[零域 owner](../spark-plan.md#source-free-zero-partition-boundary)。
+
+
+<a id="parallel-collection-partition"></a>
+### Task v84：并行集合 Partition 绑定
+
+format68 仅允许无外部源、无混合算子的 RowLocal 原生集合叶子。`collection_partitions` 声明共享集合的真实分片数（2～10000），native restore 独立核对实际 LogicalColumnDataGet、集合类型/容量及行数不少于分片数。Worker 按 Task 的 `collection_partition` 索引和 Spark 的 floor 公式选片，缺失、越界或用于其他计算的索引一律拒绝；索引 0 必须保留存在性。
+
+Task84 文本在 `computation_task_protocol` 后编码 `collection_partition`；Protobuf 使用 NativeTaskFragment 字段26和 TaskSpec optional 字段13。原计算定义缓存、RemoteTask、快照、重放及结果端口封装均保留该绑定，最低能力为84，旧 Worker83在派发前拒绝。没有新增 Stage 类型或 Attempt 权威，不将分片编码为 native_variants；完整 Stage 校验每片恰有一个 Task。当前不开放 Region 内嵌、表写、稀疏 Shuffle 或 mapped-read 组合。单片/空集合沿原格式，不要求 Task84。
+
+本次未编译或执行测试。分片、调用链、上游依据及原生快照适配差异归 [RDD owner](../rdd-core.md#native-local-table-rdd)。

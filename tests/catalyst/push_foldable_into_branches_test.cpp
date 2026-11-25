@@ -149,8 +149,38 @@ void native_right_branch_error_domain() {
         check(output.size()==1,"native direct executor cardinality");return output.GetValue(0,0);
     };
     check(execute(before).IsNull(),"constant NULL left operand suppresses right CASE evaluation");
-    auto after=f.rewrite(before);
-    check(execute(after).IsNull(),"rewrite must not introduce invalid conditional CAST error");
+    for (const auto &conditional : {Expr(branch),
+            Expr(make<c::CaseWhen>(c::CaseWhen::Branches{{condition,number(1)}},number(2))),
+            Expr(make<c::CaseWhen>(c::CaseWhen::Branches{{c::Literal::false_literal(),number(0)},
+                {condition,number(1)}},number(2)))}) {
+        for (bool safe : {false,true}) {
+            auto original=f.equal(null_integer(),conditional,safe);
+            auto rewritten=f.rewrite(original);
+            check(rewritten==original,"right conditional with throwable condition is retained");
+            if (!safe) {
+                check(execute(original).IsNull() && execute(rewritten).IsNull(),
+                    "ordinary NULL comparison must not introduce conditional CAST error");
+            } else {
+                auto fails=[&](const Expr &expression) {
+                    try { execute(expression); } catch (const d::Exception &) { return true; }
+                    return false;
+                };
+                check(fails(original) && fails(rewritten),
+                    "NULL-safe comparison must retain reachable conditional CAST error");
+            }
+        }
+    }
+    // The condition is harmless here; the selected value stays inside the
+    // comparison, after its NULL prefix, and must not become eagerly evaluated.
+    auto bad_value=compiler.bind_cast(make<c::Cast>(make<c::Literal>(d::Value("bad")),d::LogicalType::INTEGER));
+    auto safe_branch=make<c::If>(c::Literal::true_literal(),bad_value,number(2));
+    auto suppressed=f.equal(null_integer(),safe_branch);
+    check(execute(suppressed).IsNull() && execute(f.rewrite(suppressed)).IsNull(),
+        "selected branch value remains protected by the native NULL prefix");
+    for (const auto &conditional : {f.conditional(),f.case_when(true),f.case_when(false)}) {
+        for (const auto &original : {f.equal(conditional,bad_value),f.equal(bad_value,conditional)})
+            check(f.rewrite(original)==original,"throwing foldable operand is not moved across branch selection");
+    }
 }
 
 auto native_results_and_original_batch(d::DuckDB &database) {

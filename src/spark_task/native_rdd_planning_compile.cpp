@@ -856,7 +856,8 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         const auto scan=local->scan();const auto count=local->slice_count();
         require(local->region()==scan && (!scan->rows() || native_local_relation_data(*scan->rows())==local->native_data()) &&
             count==scan->row_count() &&
-            (!count || (local->leaf_node_default_parallelism()>0 && std::min<uint64_t>(count,uint64_t(local->leaf_node_default_parallelism()))==1)),
+            (!count || (local->leaf_node_default_parallelism()>0 &&
+                local->get_num_partitions()==int32_t(std::min<uint64_t>(count,uint64_t(local->leaf_node_default_parallelism()))))),
             "native LocalTableScan internal leaf facts differ from its actual owner");
         bindings.push_back({scan,[scan,count](d::Connection &target,const NativeTaskIndexAllocator &allocate) {
             return compile_native_local_table_scan(target,*scan,0,count,allocate());
@@ -919,7 +920,9 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
         window_hash && window_hash->input_ordinals().size()>1 ? serialize_native_composite_window_fragment(connection,plan) :
         local_pipeline ? serialize_native_local_pipeline_fragment(connection,plan) :
-        composite_join ? serialize_native_composite_join_fragment(connection,plan) : serialize_native_fragment(connection,plan);
+        composite_join ? serialize_native_composite_join_fragment(connection,plan) :
+        local && local->get_num_partitions()>1 ? serialize_native_collection_fragment(connection,plan,uint32_t(local->get_num_partitions())) :
+        serialize_native_fragment(connection,plan);
     if(lineage==NativeRegionLineage::FinalAggregate)attach_native_aggregate_lineage(fragment,plan);
     if(window) {
         require(fragment.window && !fragment.window_frames && !fragment.composition && fragment.partitioning,
@@ -1168,7 +1171,7 @@ void NativeBatchPlanningRDD::seal_for_execution() const {
                 "native inputless leaf computation fabricated external inputs");
             capsule = NativeRDDSealedCompute::prepare(std::move(checked), NativeRDDSealedCompute::Input::None,
                 compiled.source_port, compiled.output_layout->storage_schema());
-            domain = Domain::Inputless;
+            domain = capsule->computation()->fragment().collection_partitions ? Domain::LocalCollection : Domain::Inputless;
         } else if (const auto window = find_native_window_input(*this)) {
             domain = Domain::Window; boundary = window->native_core();
         } else if (const auto coalesced = find_native_coalesced_input(*this)) {

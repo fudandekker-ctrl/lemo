@@ -1937,6 +1937,41 @@ NativeFragment serialize_native_offset_fragment(d::Connection &connection,Native
     result.join_keys=false;return result;
 }
 NativeFragment serialize_native_fragment(d::Connection &connection,NativeLogicalPlan &plan) {return serialize_fragment(connection,plan,{});}
+d::LogicalOperator &native_collection_partition_scan(d::LogicalOperator &root, uint32_t partitions) {
+    require(partitions > 1 && partitions <= 10000, "parallel collection has an invalid partition domain");
+    auto *node = &root;
+    if (node->type == d::LogicalOperatorType::LOGICAL_PROJECTION) {
+        require(node->children.size() == 1, "parallel collection output projection shape");
+        const auto bindings = node->children.front()->GetColumnBindings();
+        require(node->expressions.size() == bindings.size(), "parallel collection output projection width");
+        for (size_t i = 0; i < bindings.size(); ++i) {
+            const auto &expression = *node->expressions[i];
+            require(expression.GetExpressionClass() == d::ExpressionClass::BOUND_COLUMN_REF,
+                "parallel collection output projection must retain actual columns");
+            const auto &column = expression.Cast<d::BoundColumnRefExpression>();
+            require(!column.Depth() && column.Binding() == bindings[i], "parallel collection output projection changes column order");
+        }
+        node = node->children.front().get();
+    }
+    require(node->type == d::LogicalOperatorType::LOGICAL_CHUNK_GET && node->children.empty(),
+        "parallel collection requires its actual standalone native scan");
+    const auto &scan = node->Cast<d::LogicalColumnDataGet>();
+    require(scan.collection && !scan.chunk_types.empty() && scan.chunk_types.size() <= 10000 &&
+        scan.collection->Types() == scan.chunk_types && scan.collection->Count() <= 10000 / scan.chunk_types.size() &&
+        scan.collection->Count() >= partitions, "parallel collection has an invalid partition domain");
+    if (&root != node) for (size_t i = 0; i < scan.chunk_types.size(); ++i)
+        require(root.expressions[i]->GetReturnType().EqualsIncludingCollation(scan.chunk_types[i]),
+            "parallel collection output projection changes column type");
+    return *node;
+}
+NativeFragment serialize_native_collection_fragment(d::Connection &connection, NativeLogicalPlan &plan, uint32_t partitions) {
+    require(bool(plan.root), "parallel collection requires its actual native root");
+    (void)native_collection_partition_scan(*plan.root, partitions);
+    auto result = serialize_fragment(connection, plan, {});
+    result.collection_partitions = partitions;
+    result.partitioning = NativePartitionContract{NativePartitionScope::RowLocal, {}};
+    return result;
+}
 namespace {
 bool partial_groups_graph(d::LogicalOperator &root) {
     auto *node=&root;
@@ -2367,6 +2402,10 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(!fragment.zero_limit || (fragment.local_pipeline && !fragment.local_sort_lineage),
             "zero-bound capability requires an ordinary local pipeline");
         if(fragment.local_pipeline) actual_partition = local_pipeline_contract(*root, fragment.zero_limit);
+        if (fragment.collection_partitions) {
+            (void)native_collection_partition_scan(*root, fragment.collection_partitions);
+            actual_partition = NativePartitionContract{NativePartitionScope::RowLocal, {}};
+        }
         if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || (fragment.set_operations && actual_partition.scope!=NativePartitionScope::HashSet) || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct && actual_partition.scope!=NativePartitionScope::HashSet && actual_partition.scope!=NativePartitionScope::UnionLocal && actual_partition.scope!=NativePartitionScope::GroupedUnionLocal))actual_partition=NativePartitionContract{};
         if (fragment.seeded_generator) {
             require(fragment.generators && !fragment.subqueries && !fragment.values && !fragment.composition && !fragment.window &&

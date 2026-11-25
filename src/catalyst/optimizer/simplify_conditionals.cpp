@@ -64,7 +64,7 @@ std::optional<Expression::Ptr> SimplifyConditionals::simplify(const Expr &expres
         if (false_or_null(condition)) return no;
         if (boolean_literal(yes, true) && boolean_literal(no, false)) return boolean_result(condition, false);
         if (boolean_literal(yes, false) && boolean_literal(no, true)) return boolean_result(condition, true);
-        if (condition->deterministic() && yes->semantic_equals(*no)) return yes;
+        if (condition->deterministic() && !condition->throwable() && yes->semantic_equals(*no)) return yes;
         if (!condition->nullable()) {
             if (null_literal(yes) && boolean_literal(no, false)) return [&] { auto access = CurrentAccess::get(); return NodeFactory<And>::make(access, condition, yes); }();
             if (null_literal(yes) && boolean_literal(no, true)) return [&] { auto access = CurrentAccess::get(); return NodeFactory<Or>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Not>::make(access, condition); }(), yes); }();
@@ -102,7 +102,10 @@ std::optional<Expression::Ptr> SimplifyConditionals::simplify(const Expr &expres
             return branch.second->semantic_equals(*else_value);
         })) {
         size_t retained = branches.size();
-        while (retained > 0 && branches[retained - 1].first->deterministic()) --retained;
+        // Native CASE evaluates each retained condition before its value. Equal
+        // outputs do not make a deterministic conversion error discardable.
+        while (retained > 0 && branches[retained - 1].first->deterministic() &&
+                !branches[retained - 1].first->throwable()) --retained;
         if (retained == 0) return else_value;
         CaseWhen::Branches prefix;
         for (size_t i = 0; i < retained; ++i) prefix.emplace_back(branches[i].first, else_value);
