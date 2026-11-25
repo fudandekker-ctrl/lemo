@@ -6,6 +6,10 @@
 
 发布整合：`develop-spark` 合并已更新 `origin/main` 的 `d078f17a6` 与本迁移提交（含 `40e26cf2a`）。保留 main 的 Lemo 命名/配置、运行时过滤、类型化分区等改动，同时迁移新增头文件/命名空间/构建目标；protobuf `cspark.wire`、native 私有标识/计算 ABI 和独立 cppgc 包目标维持各自原合同。冲突中保留原迁移修正的调度旧 Attempt/容量阈值等断言及 main 的新增独立测试，不以选一侧覆盖实现。正式 [模块边界检查](../../runs/test-runner/20261125-develop-spark-integration-boundaries/report.json)通过，Python 入口静态语法核对通过；**未构建最终 C++ 整合版、未跑完整回归、未作新增独立审查**。此前 collector 报告只证明对应历史制品，不能推导命名整合后通过。默认 factory 仍为待确认提案，接续从原 AQE owner 和本表剩余关闭条件继续。
 
+本轮独立接续原浮点归一化WIP `6971196fe`：LIST/MAP与原三份夹具适配owner/Member/显式Root；generic STRUCT、固定ARRAY、完整聚合代表值及DISTINCT生产证明仍按[原owner](../reference/catalyst-rules.md#normalize-floating-numbers)界定，未构建验证，不升级模块完成状态。未触及其他聊天工作区。
+
+本轮准备发现并修复命名整合遗留的 gRPC 固定配方入口不一致：恢复内部CSPARK_GRPC_SOURCE/INSTALL，与原JSON配方保持一致；来源/pin/回执校验不变。首轮环境失败、修正后环境及所选正式验证的实际结果分别保留，不以恢复入口即宣称产品通过。
+
 ## 阶段与依赖
 
 | 阶段/方向 | 状态与范围 | 依赖与验收条件 |

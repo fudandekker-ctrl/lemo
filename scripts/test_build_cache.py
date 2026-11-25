@@ -469,9 +469,12 @@ class Contracts(unittest.TestCase):
         self.assertEqual(build_cache.sha(root / 'scripts/grpc-build-recipe.json'),
                          build_cache.LEGACY_GRPC_RECIPE_SHA256)
         self.assertEqual(recipe['project'].format_map({'root': '/project'}),
-                         'cmake_minimum_required(VERSION 3.20)\nproject(lemo_grpc LANGUAGES C CXX)\n'
+                         'cmake_minimum_required(VERSION 3.20)\nproject(cspark_grpc LANGUAGES C CXX)\n'
                          'set(CMAKE_CXX_STANDARD 17)\nset(CMAKE_POSITION_INDEPENDENT_CODE ON)\n'
-                         'set(LEMO_GRPC_INSTALL ON)\ninclude("/project/cmake/GrpcSource.cmake")\n')
+                         'set(CSPARK_GRPC_INSTALL ON)\ninclude("/project/cmake/GrpcSource.cmake")\n')
+        entry = (root / 'cmake/GrpcSource.cmake').read_text()
+        self.assertIn('if(CSPARK_GRPC_INSTALL)', entry)
+        self.assertIn('set(gRPC_INSTALL ${CSPARK_GRPC_INSTALL}', entry)
         self.assertEqual(recipe['configure'], ['cmake', '-S', '{project}', '-B', '{build}', '-G', 'Ninja',
                          '-DCMAKE_BUILD_TYPE={build_type}', '-DCMAKE_INSTALL_PREFIX={prefix}',
                          '-DCSPARK_GRPC_SOURCE={source}', '-DCMAKE_C_COMPILER={cc}', '-DCMAKE_CXX_COMPILER={cxx}',
