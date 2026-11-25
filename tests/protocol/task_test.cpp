@@ -493,8 +493,8 @@ int main() {
                 for(bool left_outer:{false,true}) {
                     // Metadata transport only; the codec suite independently proves
                     // both sorted inputs and the actual Inner/LEFT/output Order graph.
-                    const uint32_t required=left_outer?87:86;
-                    auto ordered=identity;ordered.format_version=left_outer?70:65;ordered.join_keys=true;
+                    const uint32_t required=left_outer?88:86;
+                    auto ordered=identity;ordered.format_version=left_outer?72:65;ordered.join_keys=true;
                     auto right=ordered.sources.front();right.port=ordered.sources.front().port+1;right.identity+="-right";
                     ordered.sources.push_back(right);
                     const auto l=ordered.sources[0].port,r=ordered.sources[1].port;

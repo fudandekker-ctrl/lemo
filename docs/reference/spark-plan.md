@@ -1089,11 +1089,11 @@ DuckDB 自行选择局部 Join 算法、管理内存及 spill。已有 `spark_ta
 
 配套用例已写入原 codec/protocol suites 与 `native_sort_merge_join_rdd_execution`（双 Worker、MERGE hint 与无 hint 选择、重复/NULL/复合键、residual ON、空侧、投影、IS NULL 与同 EP 重放）。codec 用例包含原生输出键顺序、缺 Sort/Outer/Limit 与篡改键/端口/类型/排序方向拒绝，protocol 用例包含版本降级与旧 Worker85、文本/Protobuf/Region/结果/sparse 及计算定义往返。以上用例均未运行，不能作为运行正确性、编译成功或性能收益证据。PG 源码与 DuckDB 内核未改。
 
-LeftOuter 使用独立 **format70 / Task87**，实施基线 current Task86、已实现格式上限69；旧 Inner65/86 的编码和 exact-Inner matcher 不变。encoder 仅从真实 LeftOuter SMJ 选择资格，Worker 恢复后按 format70 重证 exact LEFT、完整同序 Hash tuple、两侧真实局部 Sort 和左键输出 Sort；降级到65或把Inner改标70均拒绝。Task87 的普通/Region/计算定义/结果端口/sparse 往返保留最低能力87，Worker86在派发前拒绝；表写/mapped-read组合沿有序 Join 限制拒绝。无新 Stage、数据载荷或状态权威，PG与DuckDB内核不改。
+LeftOuter 使用独立 **format72 / Task88**，实施基线 current Task86、已实现格式上限69；旧 Inner65/86 的编码和 exact-Inner matcher 不变。encoder 仅从真实 LeftOuter SMJ 选择资格，Worker 恢复后按 format72 重证 exact LEFT、完整同序 Hash tuple、两侧真实局部 Sort 和左键输出 Sort；降级到65或把Inner改标70均拒绝。Task88 的普通/Region/计算定义/结果端口/sparse 往返保留最低能力87，Worker87在派发前拒绝；表写/mapped-read组合沿有序 Join 限制拒绝。无新 Stage、数据载荷或状态权威，PG与DuckDB内核不改。
 
 上游本批实际核读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 SortMergeJoinExec required/output ordering、doExecute zip 分区、LeftOuter 左stream/右buffer选择、LeftOuterIterator/OneSideOuterIterator，EvaluatorFactory LeftOuter 分支及 OuterJoinSuite 的SMJ、重复/残余ON与空输入。采用完整 ON 匹配后才输出候选、全失败/UNKNOWN/NULL键或空RHS补一次右NULL；只保左分区与左键排序，不把右键视为输出等价键。重复匹配与左侧重复按行袋保留。本地实际 Join 算法、内存和spill依然由DuckDB负责，未迁移Spark的行缓冲、spill实现或指标，不保证DuckDB使用merge。
 
-新增 `native_left_outer_sort_merge_join_rdd_execution` 沿资源4/180秒双Worker，定义9场景和基础重放，含显式MERGE及无hint（禁自动广播）、复合/残余ON、NULL/重复、空左右/双侧、IS NULL、公开右nullable和完整三Stage分区域。codec补Inner/LEFT双格式、实际NULLS FIRST左键顺序、行袋与互改格式/非法类型/Sort/键拒绝；protocol补Task87旧Worker86拒绝与封套往返。**所有新增/修改用例未编译、未运行**，无运行正确性、恢复/取消或性能证据。
+新增 `native_left_outer_sort_merge_join_rdd_execution` 沿资源4/180秒双Worker，定义9场景和基础重放，含显式MERGE及无hint（禁自动广播）、复合/残余ON、NULL/重复、空左右/双侧、IS NULL、公开右nullable和完整三Stage分区域。codec补Inner/LEFT双格式、实际NULLS FIRST左键顺序、行袋与互改格式/非法类型/Sort/键拒绝；protocol补Task88旧Worker87拒绝与封套往返。**所有新增/修改用例未编译、未运行**，无运行正确性、恢复/取消或性能证据。
 
 
 ### 零业务列与私有 RowWitness 的 EP 槽

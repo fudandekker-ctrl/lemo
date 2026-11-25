@@ -854,9 +854,9 @@ Task84 文本在 `computation_task_protocol` 后编码 `collection_partition`；
 Region 取子计算最高能力；普通、计算定义、结果端口和 sparse 封套保留86，Worker85 在派发前拒绝。使用原 WorkerInventory.task_protocol 上限，不新增 Protobuf 字段、数据传输或执行阶段。本批拒绝表写和 mapped-read 封套组合，能力计算不能被较旧封套遮蔽。当前源码与配套用例已写入，用户要求不编译、不运行测试；往返与拒绝尚无本次运行证据。
 
 <a id="ordered-left-join"></a>
-### LeftOuter 有序 Join：format70 / Task87
+### LeftOuter 有序 Join：format72 / Task88
 
-format70 使用既有 Join flags、双来源与成对完整 Hash 键，严格 ordinary LEFT；最低Task87，旧Worker86在派发前拒绝。恢复时复用有序图证明但按 exact LEFT 验证；Inner65/86仍只接Inner，禁止互相改标。两侧分区内ASC NULLS FIRST和左键输出顺序保持，右键不提供输出等价性。普通/Region/计算定义/结果/sparse封套保留87；表写/mapped-read组合继续拒绝。没有新Protobuf字段、行编码或Stage，语义与未验证范围归[SMJ owner](../spark-plan.md#ordered-hash-join-codec-decision)。本批未编译/未运行测试。
+format72 使用既有 Join flags、双来源与成对完整 Hash 键，严格 ordinary LEFT；最低Task88，旧Worker87在派发前拒绝。恢复时复用有序图证明但按 exact LEFT 验证；Inner65/86仍只接Inner，禁止互相改标。两侧分区内ASC NULLS FIRST和左键输出顺序保持，右键不提供输出等价性。普通/Region/计算定义/结果/sparse封套保留87；表写/mapped-read组合继续拒绝。没有新Protobuf字段、行编码或Stage，语义与未验证范围归[SMJ owner](../spark-plan.md#ordered-hash-join-codec-decision)。本批未编译/未运行测试。
 
 <a id="range-input-partition"></a>
 ### Task v85：Range 输入分片

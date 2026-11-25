@@ -522,7 +522,7 @@ void ordered_join_contracts() {
             bool rejected=false;try {restore_native_task_plan(owner,value);}catch(const std::exception &){rejected=true;}
             require(rejected,"ordered Join accepted tampered source/tuple metadata");
         };
-        changed=task;changed.format_version=left_outer?65:70;rejected_restore(changed);
+        changed=task;changed.format_version=left_outer?65:72;rejected_restore(changed);
         changed=task;changed.partitioning.keys.front().port=2;rejected_restore(changed);
         changed=task;changed.sources.front().schema.front().type={TypeKind::Integer};rejected_restore(changed);
         if(composite) {changed=task;std::swap(changed.partitioning.keys[0],changed.partitioning.keys[1]);rejected_restore(changed);}

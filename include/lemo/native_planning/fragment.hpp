@@ -97,7 +97,7 @@ struct NativeFragment {
     bool window_ranges = false; // Format 13: typed RANGE offsets.
     bool partition_pairs = false; // Hash-bucket Inner pairs or global INNER/CROSS pairs, qualified by scope.
     bool ordered_left_join = false; // Format70: exact LEFT qualification, requires ordered_join.
-    bool ordered_join = false; // Formats65/70: isolated ordered Hash Join, exact type proved separately.
+    bool ordered_join = false; // Formats65/72: isolated ordered Hash Join, exact type proved separately.
     bool join_keys = false; // Format17 ordinary Join qualification (Broadcast/broad).
     bool generators = false; // Format 16: fixed builtin streaming integer series.
     std::optional<NativeRangeContract> range = {};
