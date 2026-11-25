@@ -555,7 +555,7 @@ void run(const Directory &directory) {
                 const auto &delivered = value.get<NativeResultHandlerValue>().result();
                 check(result_stage.is_materialized() && !result_stage.has_failed() && !result_stage.failure(),
                     "actual handler success reaches the original Result Stage publication cells");
-                const auto expected = "SELECT key,count(value),count(*) FROM " + source;
+                const auto expected = "SELECT key,count(value),count(*) FROM " + source + " GROUP BY key";
                 const auto actual = "SELECT * FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
                 check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
                     "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e))").rows == 0,

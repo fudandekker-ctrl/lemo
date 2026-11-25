@@ -677,3 +677,6 @@ Result Stage实际派发的上下文配套已实现：[显式捕获作用域](sp
 
 
 Result生产同链集中r1固定collector e2333c61d，产品native_result_stage.cpp闭包捕获以raw shared_ptr<Dispatch>交FieldCodec，触发原“explicit closed field codec”编译门禁；keep-going完成其余可构建目标，零测试执行。虽runner标environment-failure，属于真实源码适配错误。现只改为显式QualifiedNative<shared_ptr<Dispatch>>捕获，复用源工厂standard control-block资格与纯native字段核查；不增加共享指针泛化codec或放宽GC门禁，原全部测试/断言及范围不变。首轮[报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-result-stage-production-chain-r1/report.json)保留，待同组六项重验。
+
+
+同链r2固定dd974fed2六项全部构建，module_boundaries/native_job/planning_request_context/spark_query_stage/thread_context五项实际通过；native_aqe_rdd_execution已完成新驱动真实map/reducer，新增成功场景的参考SQL漏写GROUP BY key，Binder在行袋比较前拒绝。现仅补原聚合语义必需的GROUP BY，保全部实际结果/完整NULL重复行袋和生命周期断言，不改产品或准入。r2[报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-result-stage-production-chain-r2/report.json)保留，后续只补网络入口；相同产品制品的五项证据复用，不称r2全绿。
