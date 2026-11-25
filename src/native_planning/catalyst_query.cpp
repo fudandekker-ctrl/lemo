@@ -414,12 +414,25 @@ c::LogicalPlan::Ptr lower_native_count_grouping_sets(const c::LogicalPlan::Ptr &
         }
         const auto aggregate = c::CurrentAccess::get().cast<const c::Aggregate>(node);
         if (!aggregate || aggregate->grouping_expressions().size() != 1) return {};
-        const auto sets = c::CurrentAccess::get().cast<const c::GroupingSets>(aggregate->grouping_expressions()[0]);
+        const auto grouping = aggregate->grouping_expressions()[0];
+        const auto sets = c::CurrentAccess::get().cast<const c::BaseGroupingSets>(grouping);
         if (!sets) return {};
-        const auto selected = sets->grouping_sets();
-        require(selected.size() == 2 && selected[0].size() == 1 && selected[1].empty() &&
-            sets->user_given_group_by_exprs().empty() && !sets->legacy_appended_user_group_by(),
-            "native grouping sets requires exactly ((key), ())");
+        const auto raw = sets->grouping_sets();
+        if (const auto explicit_sets = c::CurrentAccess::get().cast<const c::GroupingSets>(grouping)) {
+            require(explicit_sets->user_given_group_by_exprs().empty() && !explicit_sets->legacy_appended_user_group_by(),
+                "native grouping sets excludes appended user grouping expressions");
+            require(raw.size() == 2 && raw[0].size() == 1 && raw[1].empty(),
+                "native grouping sets requires exactly ((key), ())");
+        } else {
+            require((c::CurrentAccess::get().cast<const c::Rollup>(grouping) ||
+                c::CurrentAccess::get().cast<const c::Cube>(grouping)) && raw.size() == 1 && raw[0].size() == 1,
+                "native ROLLUP/CUBE requires one grouping unit with one column");
+        }
+        // Bound the raw domain before Cube expands its power set. The original
+        // Spark node owns expansion; this adapter only admits the single-key case.
+        const auto selected = sets->selected_group_by_exprs();
+        require(selected.size() == 2 && selected[0].size() == 1 && selected[1].empty(),
+            "native grouping analytics requires exactly ((key), ()) after expansion");
         const auto key = c::CurrentAccess::get().cast<const c::AttributeReference>(selected[0][0]);
         require(key && key->resolved() && key->deterministic(), "native grouping sets requires one bound grouping column");
         auto seed = aggregate->child();
