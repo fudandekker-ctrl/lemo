@@ -244,7 +244,7 @@ Built compile(Input input) {
         const auto wire=encode_task_spec(spec);
         check(decode_task_spec(wire).range_partition==spec.range_partition,"Range Task wire lost Partition index zero");
         if(stage.tasks.size()>1) {
-            check(required_task_protocol(spec)==(root==range?85u:86u) && !task_protocol_compatible(spec,root==range?84:85) && spec.range_partition==i,
+            check(required_task_protocol(spec)==(root==range?85u:87u) && !task_protocol_compatible(spec,root==range?84:86) && spec.range_partition==i,
                 "Range Task admitted an old Worker or changed its Partition");
             auto retry=spec;retry.identity.attempt_id=1;
             check(decode_task_spec(encode_task_spec(retry)).range_partition==i,"Range retry changed Partition");

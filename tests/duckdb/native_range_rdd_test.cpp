@@ -207,7 +207,7 @@ int main() {
             auto filtered=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->filter(
                 test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::Literal>(d::Value::BOOLEAN(false)),input->region()),input));
             auto compiled=compile_native_rdd_region(*filtered);
-            check(compiled.computation->fragment().format_version==71 && native_task_protocol(compiled.computation->fragment())==86,
+            check(compiled.computation->fragment().format_version==71 && native_task_protocol(compiled.computation->fragment())==87,
                 "Range P/F did not retain its checked partition evaluator capability");
             check(*filtered->partitions()==*input->partitions() && filtered->get_num_partitions()==6,"Range Filter discarded real partitions");
             auto old=compiled.computation->fragment();old.format_version=69;

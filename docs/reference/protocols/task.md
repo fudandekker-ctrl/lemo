@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86：v86 为[分片 P/F evaluator](#partition-input-evaluator)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；不接受未实现的format65。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87：v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -113,7 +113,7 @@ Worker 接纳后的行为与本地成功条件见[执行功能契约](../../desi
 
 ### Task v82：显式 local Sort lineage（format66，实现待验证）
 
-format66 是新增资格的 wire 唯一标识，复用 `native_join_keys` 中的显式 `state_codec` flag 和 `native_lineage` 的输出字段→来源端口/字段映射，不增加第二个可独立切换的 wire bool。只允许 RowLocal、单来源、实际包含 Order 的 Project/Filter/Order 单子链；不混入 Limit/Offset/TopN/Join/Aggregate/Window/Set/Generator/Range、Hash/Map/Broadcast 角色或来源重组。旧39/40不携 lineage，继续沿原49/50及原 matcher；格式65仍未实现且明确拒绝，不能因Worker能力上限提高就视作已支持SMJ。
+format66 是新增资格的 wire 唯一标识，复用 `native_join_keys` 中的显式 `state_codec` flag 和 `native_lineage` 的输出字段→来源端口/字段映射，不增加第二个可独立切换的 wire bool。只允许 RowLocal、单来源、实际包含 Order 的 Project/Filter/Order 单子链；不混入 Limit/Offset/TopN/Join/Aggregate/Window/Set/Generator/Range、Hash/Map/Broadcast 角色或来源重组。旧39/40不携 lineage，继续沿原49/50及原 matcher；格式65 另由后续[Task86 有序 Inner Join 合同](#ordered-inner-join)管理，不能仅凭 Sort66/82 能力认定支持 SMJ。
 
 Native owner 在 encode 与 restore 使用同一 matcher，从实际 bound ColumnBinding/Slot 逐层追溯每个直接输出的来源和完整 native 类型；Project 计算列不提供 lineage，Order/Filter 只能传递真实 binding，最终 lineage 必须与重新计算结果完全一致。native aggregate state 只可作为同 native 类型的直接非 key payload，不能充当排序/Hash键；相同 BLOB carrier 本身不构成 state 或 key 身份。协议值层只验证非空、唯一、字段/端口/类型等结构，不能从 carrier 猜 AggregateState；实际语义由 native restore 重证，不能以 wire metadata 自证。
 
@@ -846,6 +846,13 @@ Task84 文本在 `computation_task_protocol` 后编码 `collection_partition`；
 本次未编译或执行测试。分片、调用链、上游依据及原生快照适配差异归 [RDD owner](../rdd-core.md#native-local-table-rdd)。
 
 
+<a id="ordered-inner-join"></a>
+### 有序双输入 Inner Join：format65 / Task86
+
+显式 format65 使用既有 native Join flags、两来源和成对 Hash 键（单键或复合键），最低 Task86；format65 不代表 Spark 本地 merge 算法。协议层拒绝非 HashJoin、状态/广播/其它混合能力、缺失或不成对的键及类型/端口不一致。Worker 恢复原生树时重证普通 Inner、隔离来源、完整同序排序与输出排序，具体合同归[SMJ owner](../spark-plan.md#ordered-hash-join-codec-decision)。不放宽旧 Hash Join/Sort 编码。
+
+Region 取子计算最高能力；普通、计算定义、结果端口和 sparse 封套保留86，Worker85 在派发前拒绝。使用原 WorkerInventory.task_protocol 上限，不新增 Protobuf 字段、数据传输或执行阶段。本批拒绝表写和 mapped-read 封套组合，能力计算不能被较旧封套遮蔽。当前源码与配套用例已写入，用户要求不编译、不运行测试；往返与拒绝尚无本次运行证据。
+
 <a id="range-input-partition"></a>
 ### Task v85：Range 输入分片
 
@@ -857,8 +864,8 @@ format69 专用于独立非空多分片 Range 叶子；shared range_input 保存
 
 
 <a id="partition-input-evaluator"></a>
-### Task v86：分片输入上的 P/F evaluator
+### Task v87：分片输入上的 P/F evaluator
 
-format70 是多片 LocalTable 的 Project/Filter pipeline，format71 是多片 Range 的 Project/Filter pipeline。沿用 format68 的 collection_partitions 与 format69 的 range_input 定义及 TaskSpec optional 索引字段，不新增 Protobuf 消息字段。Task86 文本复用现有 collection_partition / range_partition 字段名及索引，不增加区分字段，且不能同时携带两类索引。范围、缺失、越界、能力混合、缓存及 Stage 完整覆盖仍由原合同验证。
+format70 是多片 LocalTable 的 Project/Filter pipeline，format71 是多片 Range 的 Project/Filter pipeline。沿用 format68 的 collection_partitions 与 format69 的 range_input 定义及 TaskSpec optional 索引字段，不新增 Protobuf 消息字段。Task87 文本复用现有 collection_partition / range_partition 字段名及索引，不增加区分字段，且不能同时携带两类索引。范围、缺失、越界、能力混合、缓存及 Stage 完整覆盖仍由原合同验证。
 
-Worker 在执行 P/F 前选定本片原生输入；恢复证明只接受单输入 Project/Filter 外层及原来的集合/Range 内层，不接受全局算子或混合状态能力。旧 format68/69 不放宽。最低能力86经缓存、Remote、快照和结果端口传播，Worker85在派发前拒绝；Region 内嵌、表写和 sparse/mapped-read 组合继续拒绝。源码依据、原生适配差异及未运行验证状态归[分片 evaluator owner](../rdd-core.md#native-partition-input-pipeline)。
+Worker 在执行 P/F 前选定本片原生输入；恢复证明只接受单输入 Project/Filter 外层及原来的集合/Range 内层，不接受全局算子或混合状态能力。旧 format68/69 不放宽。最低能力86经缓存、Remote、快照和结果端口传播，Worker86在派发前拒绝；Region 内嵌、表写和 sparse/mapped-read 组合继续拒绝。源码依据、原生适配差异及未运行验证状态归[分片 evaluator owner](../rdd-core.md#native-partition-input-pipeline)。

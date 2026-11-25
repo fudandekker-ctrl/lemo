@@ -1,3 +1,5 @@
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -237,6 +239,13 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             if(!node->children().empty())throw UnsupportedQueryExecutionPath("native LocalTableScan must retain its actual leaf shape");
             return;
         }
+        if (const auto join=plan_cast<const joins::BroadcastNestedLoopJoinExec>(node)) {
+            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->right());
+            if((plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type())) &&
+                    join->build_side()==c::BuildRight && build) {
+                visit(join->left());visit(build->child());return;
+            }
+        }
         if (const auto join = plan_cast<const joins::BroadcastHashJoinExec>(node)) {
             const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->right());
             if ((plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type()) ||
@@ -248,6 +257,11 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         }
 
         if (plan_cast<const EmptyRelationExec>(node) || plan_cast<const RDDScanExec>(node)) return;
+        if (const auto join = plan_cast<const joins::SortMergeJoinExec>(node)) {
+            if (!join->is_skew_join() && plan_cast<const c::Inner>(join->join_type())) {
+                visit(join->left()); visit(join->right()); return;
+            }
+        }
         if (const auto join = plan_cast<const joins::ShuffledHashJoinExec>(node)) {
             if (!join->is_skew_join() && (plan_cast<const c::Inner>(join->join_type()) ||
                     plan_cast<const c::LeftOuter>(join->join_type()) || ((plan_cast<const c::LeftSemi>(join->join_type()) || plan_cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && node->children().size() == 2) {

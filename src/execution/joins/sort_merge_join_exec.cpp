@@ -19,6 +19,7 @@
 #include "lemo/catalyst/plans/expression_fields.hpp"
 #include "lemo/catalyst/expressions/expression_set.hpp"
 #include <algorithm>
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 namespace lemo::execution::joins {
 namespace c = catalyst;
 SortMergeJoinExec::Prepared SortMergeJoinExec::prepare(PlanningOwnerAccess &access, Expressions left_keys, Expressions right_keys, c::JoinType::Ptr type, std::optional<c::Expression::Ptr> condition, Ptr left, Ptr right, bool skew, bool all) {
@@ -94,7 +95,14 @@ SparkPlan::JsonFields SortMergeJoinExec::json_fields() const {
     return fields;
 }
 PlanningRDD::Ptr SortMergeJoinExec::do_execute() const {
-    throw std::logic_error("SortMergeJoinExec requires the complete DuckDB Task join backend");
+    if (!c::CurrentAccess::get().cast<const c::Inner>(join_type()) || is_skew_join())
+        throw std::logic_error("native SortMergeJoin currently requires ordinary Inner");
+    auto left_rdd = left()->execute();
+    auto right_rdd = right()->execute();
+    auto result = rdd_backend()->sort_merge_join(c::CurrentAccess::get().cast<const SortMergeJoinExec>(self()),
+        std::move(left_rdd), std::move(right_rdd));
+    if (!result) throw std::logic_error("SortMergeJoin backend returned null");
+    return result;
 }
 c::SortOrder::Ordering SortMergeJoinExec::required_orders(const Expressions &keys) {
     auto access = c::CurrentAccess::get();

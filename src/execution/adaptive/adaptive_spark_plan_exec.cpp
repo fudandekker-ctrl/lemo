@@ -16,8 +16,36 @@
  */
 
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
+#include "lemo/execution/adaptive/aqe_shuffle_read_rule.hpp"
+#include "lemo/execution/exchange/validate_requirements.hpp"
 namespace lemo::execution::adaptive {
 namespace c = catalyst;
+SparkPlan::Ptr AdaptiveSparkPlanExec::optimize_query_stage(SparkPlan::Ptr plan, bool final) const {
+    const auto configuration = std::const_pointer_cast<sql::internal::SQLConf>(context()->session()->sql_conf());
+    const bool skip_shuffle_read_rules = final && !configuration->adaptive_apply_final_stage_shuffle_optimizations();
+    auto rules = query_stage_optimizer_rules();
+    if (skip_shuffle_read_rules)
+        rules.erase(std::remove_if(rules.begin(), rules.end(), [](const auto &rule) {
+            return bool(c::CurrentAccess::get().cast<const AQEShuffleReadRule>(rule));
+        }), rules.end());
+    c::PlanChangeLogger<SparkPlan> logger(c::rule_executor_settings_from_sql_conf(configuration).plan_change_log);
+    auto optimized = plan;
+    for (const auto &rule : rules) {
+        const auto applied = rule->apply(optimized);
+        if (!applied) throw std::logic_error("AQE query stage rule returned no physical plan");
+        auto result = applied;
+        if (c::CurrentAccess::get().cast<const AQEShuffleReadRule>(rule) && !applied->fast_equals(*optimized)) {
+            auto access = c::CurrentAccess::get();
+            auto distribution = final ? required_distribution() : std::optional<PlanningBorrow<const c::Distribution>>{};
+            const auto required = distribution ? *distribution : PlanningBorrow<const c::Distribution>(c::NodeFactory<c::UnspecifiedDistribution>::make(access));
+            if (!exchange::ValidateRequirements::validate(*applied, *required)) result = optimized;
+        }
+        logger.log_rule(rule->rule_name(), optimized, result);
+        optimized = result;
+    }
+    logger.log_batch("AQE Query Stage Optimization", plan, optimized);
+    return optimized;
+}
 AdaptiveSparkPlanExec::BaseGCArgs AdaptiveSparkPlanExec::prepare_base(PlanningOwnerAccess &access,
         SparkPlan::Ptr input, AdaptiveExecutionContext::Ptr context, QueryStageIdGenerator::Ptr ids, bool columnar) {
     if (!input || !context || !ids) throw std::invalid_argument("AdaptiveSparkPlan requires input, query context and controller Stage IDs");

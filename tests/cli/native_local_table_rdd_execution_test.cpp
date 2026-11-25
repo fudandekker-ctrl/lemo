@@ -362,7 +362,7 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
         check(decoded.collection_partition==spec.collection_partition && stage.native_variants.empty(),
             "collection Task wire lost its Partition or created per-partition computation variants");
         if(stage.tasks.size()>1) {
-            check(spec.collection_partition==i && required_task_protocol(spec)==(root==local?84u:86u) && !task_protocol_compatible(spec,root==local?83:85),
+            check(spec.collection_partition==i && required_task_protocol(spec)==(root==local?84u:87u) && !task_protocol_compatible(spec,root==local?83:86),
                 "collection Task dispatch admitted an old Worker or lost its real index");
             auto retry=spec;retry.identity.attempt_id=1;
             check(decode_task_spec(encode_task_spec(retry)).collection_partition==i,"retry changed collection Partition");

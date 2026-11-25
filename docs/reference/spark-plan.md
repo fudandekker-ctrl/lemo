@@ -454,6 +454,21 @@ LeftOuter 增量只扩展原 BHJ execute、QueryExecution native-ready、RDD 输
 剩余：本批限定之外的 build/stream 父族、其他 JoinType/BuildLeft、null-aware anti、共享哈希状态、广播专用统计/限制/期限、AQE 和宽域取消/恢复实证；无 hint PG Join 仍无本批验收。完整 statement properties、BindingEnvironment 与类型/函数全域资格沿现有 Task 依赖；PG 源码和 DuckDB 内核未改。
 
 
+<a id="native-broadcast-nested-loop-rdd"></a>
+#### 普通 Inner/LeftOuter BuildRight BroadcastNestedLoopJoin（源码接入，未编译/未测试）
+
+`BroadcastNestedLoopJoinExec::do_execute` 按固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的广播先于 streamed 初始化顺序，经原 backend、`NativeBroadcastJoinPlanningRDD` 和 `NativeBroadcastJoinRDD` 进入真实 EP。只开放普通 Inner/LeftOuter + BuildRight；两侧仍要求正分区域、非零业务列、无缓存/Checkpoint、固定 Scan 与确定性 Project/Filter。`IdentityBroadcastMode` 与 BHJ 的 `HashedRelationBroadcastMode` 分别复验，不借等值键或伪造 Hash family 来表示非等值 Join。BuildLeft、Cross 类型及 RightOuter/FullOuter/Semi/Anti/Existence 等 BNLJ 仍在 execute 边界拒绝；本增量不实现全局 build-match 协调。
+
+上游实际核读 `BroadcastNestedLoopJoinExec.scala` 的 requiredChildDistribution/output 属性、boundCondition、innerJoin、doExecute 和 defaultJoin 的 matched-bitset/fold 分界；`sql/catalyst/.../physical/broadcastMode.scala` 的 Identity 原始行数组；`BroadcastExchangeExec.scala` 的 collect→mode.transform→broadcast、异常 promise 与超时取消；`InnerJoinSuite.scala` 的 BuildRight BNLJ、单匹配、重复匹配、无匹配及 NULL fixture。采用完整 build 输入、逐 streamed 分区独立计算、完整 ON/NULL 非 TRUE 不匹配、重复行袋和 streamed 分区域。未运行上游测试，也未迁移 JVM 数组、逐行嵌套循环、codegen/numOutputRows metrics、Driver 数据收集及 Spark 专属广播行数/大小/超时控制；这些控制项与已有广播适配的差异保持。本地算法、内存及 spill 仍归 DuckDB。
+
+EP 使用已有 `PartitionedNestedLoopJoinNode`（stream0、replica1、cartesian=false）与原 Broadcast Exchange，Task 编译复用 `compile_native_broadcast_nested_loop_join` 和现有 partitioned nested-loop codec（native ports probe1/build2）。没有新增 wire、Stage、数据编码或匹配状态权威；广播 collection ResultStage/ActiveJob、选中完整 map 域、失败/取消与释放沿[既有 collection Job](spark-scheduler.md#native-broadcast-collection-job)。Master 不收集业务表行，Worker 消费完整选中 build 输入；probe 保留原源分片且无 Shuffle。
+
+配套源码用例：`native_join_rdd` 覆盖实际 identity 声明、单 streamed 依赖、无 Hash 键的 Task 资格、伪造/外来 build、BNLJ 错误 hashed mode、BHJ 错误 identity mode 和越界 Join 类型；`native_broadcast_nested_loop_join_rdd_execution` 复用资源4/180秒双 Worker fixture，定义13场景与基础场景重放（`<`、`>`、`<=`、复合/残余 ON、OR、闭区间、NULL/重复、空左右/双侧、上方 Project/IS NULL），用独立 SQL 双向 EXCEPT ALL 核行袋、完整 build map 域与2Stage。还复用本次计划上的 collection 生命周期断言。本批网络用例通过逻辑 BROADCAST hint 选择 BNLJ；不宣称无 hint/PG Join 的运行覆盖。以上全部用例均未运行；当前无编译或运行正确性、性能证据。PG 源码与 DuckDB 内核未改。
+
+LeftOuter 增量沿相同 `do_execute`、QE、RDD 资格和 EP 类型映射，使用已有 native LEFT lowering 与扩展非等值 codec34，不新增协议/Stage。实读上述 pinned Spark `BroadcastNestedLoopJoinExec.scala::outerJoin`（133–190）、`output/outputPartitioning`、`doExecute` 的 LeftOuter/BuildRight 分支，以及 `OuterJoinSuite.scala` 的 BuildRight BNLJ、重复匹配、完整残余 ON 与空输入期望。每条左行只把完整 ON 为 TRUE 的候选计为匹配；全部为 FALSE/UNKNOWN 或空右侧时补一次右侧 NULL，成功重复匹配仍按行袋输出。保留左侧属性/分区，右侧属性保持身份/类型但 nullable=true；不采用需全局 bitset/fold 的保留 build 侧路径。现有 `compile_native_join_impl` 将完整 ON 留在候选对域，再由 DuckDB 执行 LEFT；没有新增 C++ 逐行匹配或本地内存/spill 实现。
+
+新增 `native_left_outer_broadcast_nested_loop_join_rdd_execution` 沿资源4/180秒及双 Worker，定义14场景与基础重放，除上述非等值/OR/区间外，增加所有候选完整 ON 均失败的独立场景，并保留上方 IS NULL、空左右/双侧、非空输入列的公开 NULL 扩展、完整 build map 域和2Stage检查。RDD 用例增补 nullable/身份/左分区及 codec34/角色断言，继续拒绝 BuildLeft、Right/Full。所有用例均未编译/未运行；不声称网络、取消/重试、性能或 PG 无 hint Join 已验收。
+
 <a id="join-selection"></a>
 ## SparkStrategies.JoinSelection
 
@@ -1029,7 +1044,7 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 <a id="local-sort-lineage-codec-decision"></a>
 #### local Sort lineage 的明确版本化资格
 
-已按确认范围接入 **fragment format66 / required Task protocol82**，一个格式以显式 state_codec flag 区分原生 state 与普通值；分配前源码基线为 `current_task_protocol=81`、已实现format上限64，原基线无Task82实现。该版本接线及后继 FILTER 修复已按上述集中报告完成限定验收；历史失败报告保留归因，不代表当前仍阻塞。旧39/40的编码、解码、required protocol49/50及严格拒绝行为保持。SMJ 的format65身份保留，其原稿未实施/发布的required82占位同步改为后续83或更高、必须超过本localSort实际交付的82；这只调整未实现提案，不改写旧实际wire。Worker沿单调最大task_protocol准入，因此本次源码使用81之后紧接的82，不跳83留下能力空洞；Worker81在dispatch前拒绝新66/82，Worker82只接已实现准确格式、拒绝未实现SMJ65，不因上限提升就声称支持SMJ。
+已按确认范围接入 **fragment format66 / required Task protocol82**，一个格式以显式 state_codec flag 区分原生 state 与普通值；分配前源码基线为 `current_task_protocol=81`、已实现format上限64，原基线无Task82实现。该版本接线及后继 FILTER 修复已按上述集中报告完成限定验收；历史失败报告保留归因，不代表当前仍阻塞。旧39/40的编码、解码、required protocol49/50及严格拒绝行为保持。SMJ 后续已使用预留 format65 与 Task86，见[有序 Join 合同](#ordered-hash-join-codec-decision)；本段记录的 Sort66/82 旧 wire 与拒绝行为保持。
 
 限定资格、证明与消费如下：
 
@@ -1056,15 +1071,19 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 已补[独立 RDD 测试](../../tests/duckdb/native_sort_aggregate_rdd_test.cpp)与[独立网络测试](../../tests/cli/native_sort_aggregate_rdd_execution_test.cpp)，保持原 Hash 矩阵独立；后者保原八场景及两次重放，另准备独立四场景关闭 RemoveRedundantSorts/Projects，必要 EnsureRequirements 与输出校验仍保留，并结合实际 final publication receipt 与原 RemotePartitions reader 验证每个 reducer 的输出顺序及空分区合同。cleanup-off 与最终 reducer/Complete 顺序场景已随上述 r4 网络检查通过；未直接测得 Partial 中间输出顺序。须以实际准备链及 RDD→EP→Worker 消费证明：规则 enabled/disabled 均合法，Partial/Final/Complete 结果对独立 DuckDB oracle 等价；覆盖 NULL/重复 key、真实空分区、FILTER、result projection/alias，以及输入排序/phase/state/producer 不匹配拒绝。启用 RemoveRedundantSorts 删掉下游冗余 Sort 后，SortAggregate 所声明顺序仍由同 Task 的显式 Sort 实现；关闭其它可选清理不能关闭 EnsureRequirements、输入资格或输出 ValidateRequirements。检查 Partial state 非 key 透传、Final 实际完整分桶、Complete 原行输入、同 EP 重放、编译 owner 释放后的制品独立性及最终 cleanup，并断言双 computation 未增加 Stage/Task/物化。仅局部 NativeLogicalPlan 执行通过不足以关闭 RDD/codec 接缝；本项仅按上述报告及固定快照审查登记为限定链已验收，不外推完整聚合家族。其它类型、复合 Final、PartialMerge、零域、取消/恢复及性能分别保留原边界，不由本项验收外推。
 
 <a id="ordered-hash-join-codec-decision"></a>
-### 待确认：SMJ 的显式 ordered Hash Join codec
+### 普通 Inner SortMergeJoin：有序 Hash Join 片段
 
-本节是来源核查与待确认方案，不是已实现能力。Sort/SMJ本地native compiler已有真实排序：`spark_task/join.cpp:140–154`在Join后恢复所声明LogicalOrder；但现Task codec不能证明该分布式域。`native_planning/fragment.cpp:1023–1118`的partition_contract只穿Project/Filter，外Order及两侧Order使普通codec退为Single；复合Join codec在1778附近直接拒绝。`local_pipeline_contract:1327`仅单输入，Hash lineage/MapPipeline/TopN也不是二输入ordered Join的合法替代；不能让普通Sort codec或native LogicalPlan直接执行测试冒充多Worker合同。
+本次经用户确认接入普通 Inner SMJ 与公共协议扩展，**源码已实现，未编译、未运行测试**。入口为 `SortMergeJoinExec::do_execute → SparkPlanRDDBackend::sort_merge_join → NativeJoinPlanningRDD → native_rdd_execution → Worker/DuckDB`。只开放非 skew、普通 Inner、直接属性组成的完整同序 Hash 键；外连接、Semi/Anti SMJ、Range/全局 Sort、局部 Limit/TopN/Window/Aggregate/Set 与 Join 混合域不在本次能力内。
 
-建议最小方案是在现HashJoin码域下增加**显式且单独版本化的ordered-HashJoin资格**，默认serialize的保守行为保持。format65身份继续保留；其尚未实施/发布的required Task protocol82占位，按[local Sort lineage提案](#local-sort-lineage-codec-decision)改为后续83或更高（必须超过拟先交付的Sort82）。这不改变旧实际wire，也不表示SMJ已经支持；最终实施时由原Worker能力发现/调度前兼容检查隔离旧Worker，不复用固定native_engine_build_id的`cspark-native-20`来假称资格代码已随构建自动变更。新资格只允许一个普通Inner comparison Join、两隔离来源、已验证的完整同序native Hash键；两侧与输出的Order仅作分区内保行变换，允许既有合法Project/Filter，禁止混入Limit/TopN/Window/Aggregate/Set/其它Join、全局Range或域重组。encoder与Worker decoder共用重证逻辑，字段/port/类型/键/family/来源发生变化必须拒绝；不扩大普通row_local，不新增调度/Attempt/输出权威，不搬Spark逐行merge/hash计算到C++。
+沿用 Spark 4.0.1（commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`）实际读取的 `sql/core/src/main/scala/org/apache/spark/sql/execution/joins/SortMergeJoinExec.scala`（requiredChildOrdering、outputOrdering、doExecute）、`SortMergeJoinEvaluatorFactory.scala`（两输入数量、完整 residual condition、Inner 扫描与重复匹配输出）及 `sql/core/src/test/scala/org/apache/spark/sql/execution/joins/InnerJoinSuite.scala`（EnsureRequirements、codegen/evaluator 开关、单匹配、重复匹配、无匹配与 NULL fixture）。本次翻译双侧 Clustered/ascending 排序要求、按相同 reducer 分区配对、输出排序属性和完整 ON 语义。Spark 的 JVM evaluator、逐行 merge、重复键缓冲与其 spill 实现不搬入 C++；本次未逐项核查上游 spill/recovery 内部实现，不声称移植这些机制。
 
-涉及原owner：`native_planning/fragment.hpp/.cpp`资格与序列化、`native_planning/task.cpp`与`protocol/task.cpp`受管codec/所需协议、`protocol/task.hpp`能力上限、spark_task真实SMJ入口和原Worker能力报告/准入消费者；具体调用方须沿原入口成批修改。必要验证含普通/重复复合键、NULL/重复/空桶、两侧局部排序及输出排序、改变/伪造port或键/非法算子拒绝、encode/restore/重放、旧Worker在dispatch前拒绝、旧Hash/SHJ/Sort codec不变，以及原三Stage双Worker无hint/显式SMJ路径。范围和验证成本高于只接do_execute，但无需新Stage或wire数据载荷通道。
+真实 Join RDD 保留两侧实际局部 Sort/Project/Filter 父链，各自通过真正的 OneToOneDependency 连接；另沿该链取得原 Hash Shuffle 作为输入域依据。原 Hash family、完整键 ExprId/类型/顺序、bucket 数、普通 `[i,i+1)` reducer、物理 child 身份及 ValidateRequirements 仍需成立。Join 前后的排序在同一 DuckDB Task 内编译，原两个 map Stage 与 Join reducer Stage 保持；Attempt 选择、补算、取消、输入清理仍由原 DAG/OutputTracker/Task 生命周期负责，无新状态权威或数据通道。
 
-保持wire不变的替代方案是沿现RegionIR拆为input localSort→无Order Join core→output localSort，在同Task合成；现compile_native_join_impl强制恢复outputOrder，因此必须新建受约束defer-order编译合同及额外组合边界，改动更宽，不能仅去掉Order或关闭检查。当前推荐前述显式版本化资格；等待用户确认核心codec/公共协议扩展后再实施该层。SMJ RDD/EP/Session隔离稿已准备，未集成，不把它们登记为闭合。
+显式 **fragment format65 / required Task86** 实现原预留身份；原实现基线 current Task 为84；集成时远端 Range 已占用85，因此最终 SMJ 顺延为86，保留 Range69/85 和旧格式的合同。默认 serialize、普通 Hash/SHJ/Sort 资格保持保守。专用 ordered Join proof 在 encoder 与 Worker restore 两端重证：一个普通 Inner comparison Join、两个隔离的 row-local 来源、完整同序 Hash tuple；两侧真实局部 Order 和输出 Order 的前缀必须为同一键的 ASC NULLS FIRST。仅允许保行的 Order/Project/Filter 包装，拒绝非法来源/键/排序、缺失 Sort、额外域算子或混合能力。Order 的行局部性不作为全局 Range 证明。格式65带有既有 Join flags，不新增行数据编码或 Protobuf 字段；Task86 经原 inventory 和派发能力检查隔离旧 Worker85，Region/结果端口/稀疏封套保留最低能力86。
+
+DuckDB 自行选择局部 Join 算法、管理内存及 spill。已有 `spark_task/join.cpp` 在 Join 后恢复声明的原生 LogicalOrder，所以本实现翻译 Spark 的规划与分布式执行合同，**不保证 DuckDB 使用 merge join，不声称本地执行算法已迁移**。
+
+配套用例已写入原 codec/protocol suites 与 `native_sort_merge_join_rdd_execution`（双 Worker、MERGE hint 与无 hint 选择、重复/NULL/复合键、residual ON、空侧、投影、IS NULL 与同 EP 重放）。codec 用例包含原生输出键顺序、缺 Sort/Outer/Limit 与篡改键/端口/类型/排序方向拒绝，protocol 用例包含版本降级与旧 Worker85、文本/Protobuf/Region/结果/sparse 及计算定义往返。以上用例均未运行，不能作为运行正确性、编译成功或性能收益证据。PG 源码与 DuckDB 内核未改。
 
 
 ### 零业务列与私有 RowWitness 的 EP 槽

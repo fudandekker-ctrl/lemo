@@ -297,6 +297,7 @@ public:
         : NativeBatchPlanningRDD(access, std::move(args.base)), fields_(std::move(args.fields)) {}
     Ptr stream() const;
     Ptr build() const;
+    bool is_nested_loop() const;
     std::vector<uint32_t> key_ordinals(bool build_side) const;
     const NativeBroadcastBuild &declaration() const { return fields_.get<1>().get(); }
     void validate() const;
@@ -311,11 +312,12 @@ class NativeJoinPlanningRDD final : public NativeBatchPlanningRDD {
     using GCArgs = BaseGCArgs;
     friend struct catalyst::NodeFactory<NativeJoinPlanningRDD>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr,
-        execution::PlanningBorrow<const NativeShuffledPlanningRDD>, execution::PlanningBorrow<const NativeShuffledPlanningRDD>,
-        NativePlanningServicesAttachment);
+        Ptr, Ptr, NativePlanningServicesAttachment);
 public:
     NativeJoinPlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : NativeBatchPlanningRDD(access, std::move(args)) {}
+    Ptr left_input() const;
+    Ptr right_input() const;
     execution::PlanningBorrow<const NativeShuffledPlanningRDD> left() const;
     execution::PlanningBorrow<const NativeShuffledPlanningRDD> right() const;
     std::shared_ptr<NativeJoinRDD> typed_core() const;

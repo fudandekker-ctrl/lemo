@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 namespace lemo::execution::joins {
 namespace c = catalyst;
 BroadcastNestedLoopJoinExec::Prepared BroadcastNestedLoopJoinExec::prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, c::BuildSide side, c::JoinType::Ptr type, std::optional<c::Expression::Ptr> condition) {
@@ -99,6 +100,15 @@ std::string BroadcastNestedLoopJoinExec::code_arguments() const {
 }
 SparkPlan::JsonFields BroadcastNestedLoopJoinExec::json_fields() const { return {{"joinType", quote_json(join_type()->to_string())}, {"buildSide", quote_json(build_side().to_string())}}; }
 PlanningRDD::Ptr BroadcastNestedLoopJoinExec::do_execute() const {
-    throw std::logic_error("BroadcastNestedLoopJoin requires the broadcast and global build-match execution backend");
+    if (!(c::CurrentAccess::get().cast<const c::Inner>(join_type()) ||
+            c::CurrentAccess::get().cast<const c::LeftOuter>(join_type())) || build_side()!=c::BuildRight)
+        throw std::invalid_argument("native BroadcastNestedLoopJoin requires ordinary Inner/LeftOuter BuildRight");
+    // Spark evaluates the complete broadcast relation before streamed.execute.
+    auto build=right()->execute_broadcast_value();
+    auto stream=left()->execute();
+    auto result=rdd_backend()->broadcast_nested_loop_join(c::CurrentAccess::get().cast<const BroadcastNestedLoopJoinExec>(self()),
+        std::move(stream),build);
+    if(!result)throw std::logic_error("BroadcastNestedLoopJoin backend returned null");
+    return result;
 }
 } // namespace lemo::execution::joins

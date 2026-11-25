@@ -20,6 +20,7 @@
 #include "lemo/catalyst/plans/logical/statistics.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/rdd/map_output_statistics.hpp"
+#include "lemo/execution/shuffle_partition_spec.hpp"
 #include "lemo/execution/adaptive/materialization_future.hpp"
 #include "lemo/execution/adaptive/materialization_native.hpp"
 namespace lemo::execution::adaptive {
@@ -106,6 +107,12 @@ public:
     virtual NativeMaterializationSignal submit_shuffle_job(const ShufflePtr &) = 0;
     virtual void cancel_shuffle_job(const ShufflePtr &, const std::string &) = 0;
     virtual catalyst::Statistics runtime_statistics(const ShufflePtr &) const = 0;
+    // Native equivalent of stage.shuffle.getShuffleRDD(specs), owner-local only.
+    // It must use the existing selected-output/Shuffle backend. No static read
+    // fallback may ignore the arrangement when the backend is not installed.
+    virtual PlanningRDD::Ptr get_shuffle_rdd(const ShufflePtr &, const PartitionSpecs &) {
+        throw std::logic_error("AQE Shuffle read requires its actual native partition-spec RDD backend");
+    }
 };
 class NativeShuffleRuntime final {
 public:

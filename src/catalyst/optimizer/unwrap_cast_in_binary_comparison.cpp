@@ -73,8 +73,6 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
     const auto source = conversion->child();
     const int width = signed_width(source->data_type());
     const int target_width = signed_width(conversion->data_type());
-    if (!width || target_width <= width || !conversion->data_type().EqualsIncludingCollation(literal->data_type()) ||
-            !conversion->native_binding()->safe_numeric_widening) return expression;
     const bool eq = bool(access.cast<const EqualTo>(comparison));
     const bool safe = bool(access.cast<const EqualNullSafe>(comparison));
     const bool gt = bool(access.cast<const GreaterThan>(comparison));
@@ -82,6 +80,48 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
     const bool lt = bool(access.cast<const LessThan>(comparison));
     const bool le = bool(access.cast<const LessThanOrEqual>(comparison));
     if (!eq && !safe && !gt && !ge && !lt && !le) return expression;
+    const bool floating_target = conversion->data_type().id() == Id::FLOAT || conversion->data_type().id() == Id::DOUBLE;
+    if (floating_target) {
+        const auto proof = FieldRead<FloatingStored>::read(access, fields_.get<3>());
+        // Missing optional qualification leaves the conservative original plan.
+        if (!proof) return expression;
+        auto value = proof(conversion, literal);
+        int rounding = 0;
+        if (!value) {
+            const auto rounded = FieldRead<RoundedStored>::read(access, fields_.get<5>());
+            if (!rounded) return expression;
+            const auto result = rounded(conversion, literal);
+            if (!result) return expression;
+            if (result->second != -1 && result->second != 1)
+                throw std::logic_error("invalid floating rounding direction");
+            value = result->first; rounding = result->second;
+        }
+        if (value->IsNull() || !value->type().EqualsIncludingCollation(source->data_type()))
+            throw std::logic_error("UnwrapCastInBinaryComparison received incompatible floating literal proof");
+        const auto narrowed = NodeFactory<Literal>::make(access, *value);
+        if (rounding && safe) return Literal::false_literal();
+        if (rounding && eq) return null_preserving(source, false);
+        auto request = access.cast<const BinaryComparison>(comparison->with_new_children(
+            reversed ? Expression::Children{narrowed, source} : Expression::Children{source, narrowed}));
+        if (rounding) {
+            const bool greater = reversed ? (lt || le) : (gt || ge);
+            const Expr left = reversed ? Expr(narrowed) : source, right = reversed ? source : Expr(narrowed);
+            if (greater && rounding < 0) request = reversed ? PlanningBorrow<const BinaryComparison>(NodeFactory<LessThanOrEqual>::make(access,left,right)) : PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThanOrEqual>::make(access,left,right));
+            else if (greater) request = reversed ? PlanningBorrow<const BinaryComparison>(NodeFactory<LessThan>::make(access,left,right)) : PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThan>::make(access,left,right));
+            else if (rounding < 0) request = reversed ? PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThan>::make(access,left,right)) : PlanningBorrow<const BinaryComparison>(NodeFactory<LessThan>::make(access,left,right));
+            else request = reversed ? PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThanOrEqual>::make(access,left,right)) : PlanningBorrow<const BinaryComparison>(NodeFactory<LessThanOrEqual>::make(access,left,right));
+        }
+        const auto bind = binder();
+        if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native comparison binding");
+        const auto result = bind(request);
+        if (!result || typeid(*result) != typeid(*request) || !result->binding_matches_input() ||
+                result->left() != request->left() || result->right() != request->right() ||
+                !result->resolved() || !result->deterministic() || result->throwable())
+            throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native binding");
+        return result;
+    }
+    if (!width || target_width <= width || !conversion->data_type().EqualsIncludingCollation(literal->data_type()) ||
+            !conversion->native_binding()->safe_numeric_widening) return expression;
     const auto bounds = range(width);
     const int64_t value = literal->value().GetValue<int64_t>();
     if (value < bounds.first || value > bounds.second) {
@@ -128,8 +168,9 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
             conversion->child()->foldable()) return expression;
     const auto source = conversion->child();
     const int width = signed_width(source->data_type());
-    if (!width || signed_width(conversion->data_type()) <= width ||
-            !conversion->native_binding()->safe_numeric_widening) return expression;
+    const bool floating = conversion->data_type().id() == Id::FLOAT || conversion->data_type().id() == Id::DOUBLE;
+    if (!floating && (!width || signed_width(conversion->data_type()) <= width ||
+            !conversion->native_binding()->safe_numeric_widening)) return expression;
     std::vector<duckdb::Value> values;
     if (in) {
         for (const auto &item : in->list()) {
@@ -138,12 +179,25 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
             values.push_back(literal->value());
         }
     } else for (const auto &item : set->hset()) values.push_back(item);
-    const auto bounds = range(width);
+    const auto proof = FieldRead<FloatingStored>::read(access, fields_.get<3>());
+    if (floating) {
+        const auto qualification = FieldRead<QualificationStored>::read(access, fields_.get<4>());
+        // A failed constant round trip is not proof that the column domain is
+        // lossless. Qualify once before discarding any nonmatching values.
+        if (!proof || !qualification || !qualification(conversion)) return expression;
+    }
     std::vector<duckdb::Value> nulls, narrowed;
     for (const auto &value : values) {
         if (!value.type().EqualsIncludingCollation(conversion->data_type())) return expression;
         if (value.IsNull()) nulls.emplace_back(source->data_type());
-        else {
+        else if (floating) {
+            const auto inverse = proof(conversion, NodeFactory<Literal>::make(access, value));
+            if (!inverse) continue; // Qualified column: this constant cannot match.
+            if (inverse->IsNull() || !inverse->type().EqualsIncludingCollation(source->data_type()))
+                throw std::logic_error("UnwrapCastInBinaryComparison received incompatible floating literal proof");
+            narrowed.push_back(*inverse);
+        } else {
+            const auto bounds = range(width);
             const int64_t integer = value.GetValue<int64_t>();
             if (integer >= bounds.first && integer <= bounds.second) narrowed.push_back(narrow_literal(integer, width));
         }

@@ -367,10 +367,142 @@ void unwrap_integral_comparisons(Fixture &f) {
             check(unwrap->apply(original)==original,"NULL literal comparison stays unchanged");
         }
     }
+    auto floating = Rule::FloatingLiteral::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion,
+                e::PlanningBorrow<const c::Literal> literal) -> std::optional<d::Value> {
+            return compiler_for(capture).unwrap_floating_literal(conversion,literal);
+        });
+    auto floating_qualification=Rule::FloatingQualification::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion) {
+            return compiler_for(capture).is_lossless_floating_widening(conversion);
+        });
+    auto floating_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification);
+    auto rounded=Rule::RoundedFloating::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion,
+                e::PlanningBorrow<const c::Literal> literal) -> std::optional<std::pair<d::Value,int>> {
+            return compiler_for(capture).rounded_floating_literal(conversion,literal);
+        });
+    auto rounded_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded);
+    const std::vector<std::pair<d::LogicalType,d::LogicalType>> pairs{
+        {d::LogicalType::TINYINT,d::LogicalType::FLOAT},{d::LogicalType::SMALLINT,d::LogicalType::FLOAT},
+        {d::LogicalType::TINYINT,d::LogicalType::DOUBLE},{d::LogicalType::SMALLINT,d::LogicalType::DOUBLE},
+        {d::LogicalType::INTEGER,d::LogicalType::DOUBLE},{d::LogicalType::FLOAT,d::LogicalType::DOUBLE}};
+    for(const auto &pair:pairs) {
+        const bool real=pair.first==d::LogicalType::FLOAT;
+        auto column=attr("fp",true,pair.first);auto local=planning_node<c::LocalRelation>(Attrs{column});
+        auto conversion=cast(f,column,pair.second);
+        check(!conversion->native_binding()->safe_numeric_widening,"floating qualification does not broaden generic SimplifyCasts widening fact");
+        std::vector<d::Value> rows{d::Value(pair.first),d::Value::INTEGER(-1).DefaultCastAs(pair.first),
+            d::Value::INTEGER(0).DefaultCastAs(pair.first),d::Value::INTEGER(1).DefaultCastAs(pair.first),d::Value::INTEGER(2).DefaultCastAs(pair.first),d::Value::INTEGER(-2).DefaultCastAs(pair.first)};
+        if(real) for(float v:{-0.0f,1.5f,std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),
+                -std::numeric_limits<float>::infinity(),std::numeric_limits<float>::max(),std::numeric_limits<float>::denorm_min()})
+            rows.push_back(d::Value::FLOAT(v));
+        else {
+            const int64_t hi=pair.first==d::LogicalType::TINYINT?127:pair.first==d::LogicalType::SMALLINT?32767:std::numeric_limits<int32_t>::max();
+            rows.push_back(d::Value::BIGINT(hi).DefaultCastAs(pair.first));
+            rows.push_back(d::Value::BIGINT(-hi-1).DefaultCastAs(pair.first));
+        }
+        d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{pair.first});
+        for(size_t row=0;row<rows.size();++row) input.SetValue(0,row,rows[row]);input.SetCardinality(rows.size());
+        const auto execute=[&](const Expr &expression) {
+            lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({column}));auto native=compiler.compile(expression);
+            auto output=d::make_uniq<d::DataChunk>();output->Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
+            f.connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*f.connection.context,*native);executor.Execute(input,*output);});return output;
+        };
+        const std::vector<double> constants{0.0,-0.0,1.0,-1.0,1.5,0.1,std::numeric_limits<double>::quiet_NaN(),
+            std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity(),double(std::numeric_limits<float>::max())};
+        for(size_t cidx=0;cidx<constants.size();++cidx) for(int op=0;op<6;++op) for(bool reversed:{false,true}) {
+            const Expr bound=literal(d::Value::DOUBLE(constants[cidx]).DefaultCastAs(pair.second));
+            const Expr before=comparison(op,reversed?bound:Expr(conversion),reversed?Expr(conversion):bound);
+            const auto original=project(before,local),rewritten=floating_rule->apply(original);const auto after=value(rewritten);
+            const bool exact=real?cidx!=5:cidx<4;
+            check(exact?!after->fast_equals(*before):after==before,"only exact roundtrip floating constants unwrap");
+            check(original->same_output(*rewritten) && after->resolved(),"floating comparison retains output identity and binding");
+            const auto expected=execute(before),actual=execute(after);
+            check(expected->size()==actual->size(),"floating comparison retains native cardinality");
+            for(size_t row=0;row<rows.size();++row) check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
+                "floating widening retains native comparison NULL/NaN/infinity/zero and boundary values");
+        }
+        for(double threshold:{0.1,-0.1,0.6,-0.6,1.4,-1.4,1.6,-1.6}) for(int op=0;op<6;++op) for(bool reverse:{false,true}) {
+            const Expr bound=literal(d::Value::DOUBLE(threshold).DefaultCastAs(pair.second));
+            const Expr before=comparison(op,reverse?bound:Expr(conversion),reverse?Expr(conversion):bound);
+            const auto original=project(before,local),rewritten=rounded_rule->apply(original);const auto after=value(rewritten);
+            check(!after->fast_equals(*before) && original->same_output(*rewritten) && after->resolved(),
+                "finite nonexact constants adjust comparison with valid output and binding");
+            const auto expected=execute(before),actual=execute(after);
+            check(expected->size()==actual->size(),"rounded comparison retains cardinality");
+            for(size_t row=0;row<rows.size();++row) check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
+                "rounding adjustment preserves native NULL, NaN and signed threshold comparisons in both directions");
+            check(rounded_rule->apply(rewritten)->fast_equals(*rewritten),"rounded comparison is stable");
+        }
+        if(pair.second==d::LogicalType::DOUBLE) {
+            const Expr before=comparison(2,conversion,literal(d::Value::DOUBLE(std::numeric_limits<double>::max())));
+            const auto original=project(before,local);
+            check(rounded_rule->apply(original)==original,"failed finite narrowing retains original comparison");
+        }
+        const auto target=[&](double v) {return d::Value::DOUBLE(v).DefaultCastAs(pair.second);};
+        const d::Value missing(pair.second);
+        const std::vector<std::vector<d::Value>> lists{{},{missing},
+            {target(0.0),target(-0.0),target(1.0),target(1.0)},
+            {target(1.0),target(0.1),target(std::numeric_limits<double>::quiet_NaN())},
+            {target(0.1)}, {target(std::numeric_limits<double>::quiet_NaN())},
+            {target(std::numeric_limits<double>::infinity()),target(-std::numeric_limits<double>::infinity())},
+            {missing,target(0.1)},
+            {missing,target(std::numeric_limits<double>::quiet_NaN()),target(1.5),target(0.1)},
+            {target(double(std::numeric_limits<float>::max())),target(0.1)},
+            {target(double(std::numeric_limits<float>::denorm_min()))}};
+        for(size_t shape=0;shape<lists.size();++shape) for(bool legacy:{false,true}) for(bool hashed:{false,true}) {
+            Expr membership;
+            if(hashed) membership=f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(lists[shape]),legacy));
+            else {
+                c::Expression::Children items;for(const auto &v:lists[shape])items.push_back(literal(v));
+                membership=f.compiler.bind_in(planning_node<c::In>(conversion,items,legacy));
+            }
+            for(bool negate:{false,true}) {
+                const Expr before=negate?Expr(planning_node<c::Not>(membership)):membership;
+                const auto original=project(before,local),rewritten=floating_rule->apply(original);const auto after=value(rewritten);
+                check(original->same_output(*rewritten) && after->resolved(),"floating membership preserves valid bindings and output identity");
+                check(shape==0?after==before:!after->fast_equals(*before),"only nonempty qualified floating memberships unwrap");
+                const Expr result=negate?planning_cast<const c::Not>(after)->child():after;
+                if(shape==4 || (!real && (shape==5 || shape==6 || shape==9 || shape==10)))
+                    check(result->node_name()=="And","all unrepresentable floating items retain falseIfNotNull instead of constant false");
+                size_t uses=0;after->foreach([&](const Expr &item){if(item->fast_equals(*column))++uses;});
+                check(uses==1,"floating IN/INSET/NOT retains one static source evaluation site");
+                const auto expected=execute(before),actual=execute(after);
+                check(expected->size()==actual->size(),"floating membership retains native cardinality");
+                for(size_t row=0;row<rows.size();++row) check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
+                    "floating membership preserves native NULL/NaN/infinity/signed-zero and duplicate semantics");
+                check(floating_rule->apply(rewritten)->fast_equals(*rewritten),"floating membership fixed point remains stable");
+            }
+        }
+    }
+    for(const auto &pair:std::vector<std::pair<d::LogicalType,d::LogicalType>>{
+            {d::LogicalType::INTEGER,d::LogicalType::FLOAT},{d::LogicalType::BIGINT,d::LogicalType::FLOAT},{d::LogicalType::BIGINT,d::LogicalType::DOUBLE}}) {
+        auto column=attr("lossy",true,pair.first);auto original=project(comparison(0,cast(f,column,pair.second),literal(d::Value::INTEGER(1).DefaultCastAs(pair.second))),
+            planning_node<c::LocalRelation>(Attrs{column}));
+        check(floating_rule->apply(original)==original,"lossy integer to floating column conversion never unwraps even for an exact constant");
+        for(bool hashed:{false,true}) for(bool null_only:{false,true}) {
+            const d::Value item=null_only?d::Value(pair.second):d::Value::INTEGER(1).DefaultCastAs(pair.second);
+            const auto conversion=cast(f,column,pair.second);
+            const Expr membership=hashed?Expr(f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet({item})))):
+                Expr(f.compiler.bind_in(planning_node<c::In>(conversion,c::Expression::Children{literal(item)})));
+            const auto input=project(membership,planning_node<c::LocalRelation>(Attrs{column}));
+            check(floating_rule->apply(input)==input,"lossy column domain retains entire membership even for NULL-only or exact-looking items");
+        }
+    }
+    for(bool reverse:{false,true}) {
+        Fixture custom;auto column=attr("custom",true,d::LogicalType::SMALLINT);auto conversion=cast(custom,column,d::LogicalType::DOUBLE);
+        forbidden_bind_calls=0;
+        d::CastFunctionSet::Get(*custom.connection.context).RegisterCastFunction(
+            reverse?d::LogicalType::DOUBLE:d::LogicalType::SMALLINT,
+            reverse?d::LogicalType::SMALLINT:d::LogicalType::DOUBLE,throwing_direct_bind);
+        check(!custom.compiler.unwrap_floating_literal(conversion,planning_node<c::Literal>(d::Value::DOUBLE(7))) && forbidden_bind_calls==0,
+            "custom forward/inverse cast is rejected without invoking unused bind callback");
+    }
     auto source=attr("x",true,d::LogicalType::SMALLINT);auto leaf=planning_node<c::LocalRelation>(Attrs{source});
     for(const Expr &conversion:{Expr(cast(f,source,d::LogicalType::DOUBLE)),Expr(cast(f,source,d::LogicalType::BIGINT,c::CastMode::Try))}) {
         const auto original=project(comparison(0,conversion,literal(d::Value::INTEGER(7).DefaultCastAs(conversion->data_type()))),leaf);
-        check(unwrap->apply(original)==original,"floating and TRY conversion domains remain outside candidate scope");
+        check(unwrap->apply(original)==original,"floating without qualification and TRY conversion retain conservative original expression");
     }
     auto text=attr("text",true,d::LogicalType::VARCHAR);
     auto fallible=cast(f,cast(f,text,d::LogicalType::SMALLINT),d::LogicalType::BIGINT);
@@ -411,6 +543,50 @@ void unwrap_integral_comparisons(Fixture &f) {
         cast(f,literal(d::Value::SMALLINT(7)),d::LogicalType::BIGINT)}));
     const auto nonliteral_plan=project(nonliteral,leaf);
     check(unwrap->apply(nonliteral_plan)==nonliteral_plan,"foldable nonliteral IN item stays outside source literal-only rewrite");
+    const auto rounded_input=[&] { return project(comparison(0,cast(f,source,d::LogicalType::DOUBLE),literal(d::Value::DOUBLE(0.6))),leaf); };
+    for(int failure=0;failure<3;++failure) {
+        auto invalid_rounding=Rule::RoundedFloating::make(access,failure,
+            [](e::PlanningOwnerAccess &,const int &failure,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>)
+                    -> std::optional<std::pair<d::Value,int>> {
+                if(failure==2)throw std::runtime_error("rounding-proof-failure");
+                return std::make_pair(failure==0?d::Value::SMALLINT(1):d::Value::BIGINT(1),failure==0?0:-1);
+            });
+        rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,invalid_rounding)->apply(rounded_input());},
+            failure==0?"invalid floating rounding direction":failure==1?"incompatible floating literal proof":"rounding-proof-failure");
+    }
+    const auto floating_input=project(comparison(0,cast(f,source,d::LogicalType::DOUBLE),literal(d::Value::DOUBLE(7))),leaf);
+    auto invalid_floating=Rule::FloatingLiteral::make(access,std::tuple<>{},
+        [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>)
+                -> std::optional<d::Value> { return d::Value::BIGINT(7); });
+    rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,invalid_floating)->apply(floating_input);},"incompatible floating literal proof");
+    auto failed_floating=Rule::FloatingLiteral::make(access,std::tuple<>{},
+        [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>)
+                -> std::optional<d::Value> { throw std::runtime_error("floating-proof-failure"); });
+    rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,failed_floating)->apply(floating_input);},"floating-proof-failure");
+    const auto make_floating_membership=[&](bool hashed,bool null_only=false) {
+        const auto conversion=cast(f,source,d::LogicalType::DOUBLE);
+        const d::Value item=null_only?d::Value(d::LogicalType::DOUBLE):d::Value::DOUBLE(0.1);
+        const Expr membership=hashed?Expr(f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet({item})))):
+            Expr(f.compiler.bind_in(planning_node<c::In>(conversion,c::Expression::Children{literal(item)})));
+        return project(membership,leaf);
+    };
+    auto unqualified=Rule::FloatingQualification::make(access,std::tuple<>{},
+        [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>){return false;});
+    for(bool hashed:{false,true}) {
+        const auto input=make_floating_membership(hashed);
+        check(planning_node<Rule>(binder,in_binder,set_binder,floating)->apply(input)==input,
+            "literal roundtrip service alone cannot authorize dropping floating membership items");
+        const auto unqualified_input=make_floating_membership(hashed);
+        check(planning_node<Rule>(binder,in_binder,set_binder,failed_floating,unqualified)->apply(unqualified_input)==unqualified_input,
+            "failed column qualification preserves membership without evaluating constant proof");
+        rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,invalid_floating,floating_qualification)->apply(make_floating_membership(hashed));},
+            "incompatible floating literal proof");
+        rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,failed_floating,floating_qualification)->apply(make_floating_membership(hashed));},
+            "floating-proof-failure");
+        const auto null_input=make_floating_membership(hashed,true);
+        check(value(planning_node<Rule>(binder,in_binder,set_binder,failed_floating,floating_qualification)->apply(null_input))->resolved(),
+            "qualified NULL-only membership needs no nonnull constant conversion");
+    }
     auto eligible=project(comparison(0,cast(f,source,d::LogicalType::BIGINT),literal(d::Value::BIGINT(7))),leaf);
     rejects([&]{planning_node<Rule>()->apply(eligible);},"requires native comparison binding");
     auto invalid=Rule::ComparisonBinder::make(access,std::tuple<>{},

@@ -209,7 +209,7 @@ NativeBroadcastJoinRDD::NativeBroadcastJoinRDD(std::shared_ptr<NativeBatchRDD> s
         std::shared_ptr<const NativeRDDPlanningServices> services)
     : NativeBatchRDD(stream->context(), parent_dependency(stream), std::move(services)),
       stream_(std::move(stream)), build_(std::move(build)) {}
-NativeJoinRDD::NativeJoinRDD(std::shared_ptr<NativeShuffledRDD> left, std::shared_ptr<NativeShuffledRDD> right,
+NativeJoinRDD::NativeJoinRDD(std::shared_ptr<NativeBatchRDD> left, std::shared_ptr<NativeBatchRDD> right,
         std::shared_ptr<const NativeRDDPlanningServices> services)
     : NativeBatchRDD(left ? left->context() : nullptr,
         {std::make_shared<rdd::OneToOneDependency<d::DataChunk>>(left), std::make_shared<rdd::OneToOneDependency<d::DataChunk>>(right)},
