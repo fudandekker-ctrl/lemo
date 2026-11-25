@@ -10,6 +10,7 @@
 #include "lemo/spark_task/native_rdd_core.hpp"
 #include <variant>
 
+namespace lemo::execution::window { class WindowGroupLimitExec; }
 namespace lemo {
 class NativeBatchRDD;
 class NativeDataSourcePlanningRDD;
@@ -40,6 +41,7 @@ private:
     friend class NativeNarrowPlanningRDD;
     friend class NativeAggregatePlanningRDD;
     friend class NativeWindowPlanningRDD;
+    friend class NativeWindowGroupLimitPlanningRDD;
     friend class NativeCollectLimitPlanningRDD;
     friend class NativeCollectTailPlanningRDD;
     friend class NativeTakeOrderedPlanningRDD;
@@ -248,6 +250,26 @@ LEMO_NATIVE_BOUND_PLANNING_RDD(NativeCollectLimit, NativeCollectLimitBinding, tr
 LEMO_NATIVE_BOUND_PLANNING_RDD(NativeCollectTail, NativeCollectTailBinding, true)
 LEMO_NATIVE_BOUND_PLANNING_RDD(NativeTakeOrdered, NativeTakeOrderedBinding, true)
 #undef LEMO_NATIVE_BOUND_PLANNING_RDD
+class NativeShuffledPlanningRDD;
+class NativeWindowGroupLimitPlanningRDD final : public NativeBatchPlanningRDD {
+    using GCArgs = BaseGCArgs;
+    friend struct catalyst::NodeFactory<NativeWindowGroupLimitPlanningRDD>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr, Ptr, NativePlanningServicesAttachment);
+public:
+    NativeWindowGroupLimitPlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : NativeBatchPlanningRDD(access, std::move(args)) {}
+    Ptr parent() const;
+    std::shared_ptr<NativeWindowGroupLimitRDD> typed_core() const;
+    execution::PlanningBorrow<const execution::window::WindowGroupLimitExec> actual() const;
+    execution::PlanningBorrow<const NativeShuffledPlanningRDD> hash_reader() const;
+    void validate() const;
+    std::vector<NativeRDDTaskInput> task_inputs() const override;
+    Ptr boundary_rdd() const override { return self(); }
+    execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override {
+        throw std::logic_error("WindowGroupLimit has a computed candidate boundary");
+    }
+    void Trace(cppgc::Visitor *visitor) const override { NativeBatchPlanningRDD::Trace(visitor); }
+};
 class NativeWindowPlanningRDD final : public NativeBatchPlanningRDD {
     struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeWindowBinding>> fields; };
     friend struct catalyst::NodeFactory<NativeWindowPlanningRDD>;
@@ -456,3 +478,11 @@ std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_m
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_window(duckdb::Connection &, const execution::window::WindowExec &,
     duckdb::unique_ptr<duckdb::LogicalOperator>, duckdb::TableIndex);
 } // namespace lemo
+
+namespace lemo::execution::window { class WindowGroupLimitExec; }
+namespace lemo {
+// Build the candidate computation only; the RDD owner proves Partial/Final domains.
+duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_window_group_limit(duckdb::Connection &,
+    const execution::window::WindowGroupLimitExec &, duckdb::unique_ptr<duckdb::LogicalOperator>,
+    duckdb::TableIndex, duckdb::TableIndex);
+}

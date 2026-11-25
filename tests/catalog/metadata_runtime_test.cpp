@@ -1,15 +1,20 @@
 #include "lemo/common/wire_namespace.hpp"
 #include "service.hpp"
+#include "sqlite_write_transaction.hpp"
 #include "../../src/catalog/catalog_manager.hpp"
 #include "lemo/transport/server.hpp"
 #include "lemo/transport/grpc.hpp"
 #include "../../src/catalog/metadata_wire.hpp"
 #include <filesystem>
 #include <transport.grpc.pb.h>
+#include <grpcpp/create_channel.h>
+#include <grpcpp/security/credentials.h>
+#include "../../src/catalog/iceberg/provider.hpp"
 #include <iostream>
 #include <sqlite3.h>
 #include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <thread>
 #include <future>
 #include <chrono>
@@ -106,6 +111,168 @@ template <class F> void rejects(MetadataErrorCode code, F fn) {
     catch (const MetadataError &e) { check(e.code == code, e.what()); return; }
     throw std::runtime_error("request unexpectedly accepted");
 }
+int64_t scalar(const fs::path &root, const std::string &statement);
+
+// Hold an actual table publication lock, then fill the remaining control
+// thread with an observation. A peer must progress BEFORE publication resumes.
+void metadata_observation_cancellation_contract(const fs::path &root) {
+    using namespace std::chrono_literals;
+    fs::create_directories(root);
+    std::atomic<bool> armed{false}, publication_released{false};
+    std::promise<void> entered, resume;
+    auto resumed = resume.get_future().share();
+    metadata::Service service(root, [&](bool published) {
+        if (!published && armed.exchange(false)) {
+            entered.set_value();
+            if (resumed.wait_for(20s) != std::future_status::ready)
+                throw std::runtime_error("publication fixture release expired");
+            publication_released = true;
+        }
+    });
+    ServerOptions options; options.rpc_threads = 2;
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root,options);
+    service.install_rpc(server); server.start();
+    MetadataClient client(server.endpoint());
+    const Schema schema{{1,"x",{TypeKind::BigInt},true}};
+    const MetadataTable blocked{"local","default","blocked"};
+    const MetadataTable peer{"local","default","peer"};
+    client.create(peer,"cancel-peer",schema);
+    auto stub = wire::Metadata::NewStub(grpc::CreateChannel(server.endpoint().str(), grpc::InsecureChannelCredentials()));
+    std::vector<std::future<grpc::Status>> observations;
+    std::vector<std::future<bool>> peers;
+    armed = true;
+    auto publisher = std::async(std::launch::async,[&] {return client.create(blocked,"cancel-publisher",schema);});
+    // Declared after futures so failure always unblocks them before destruction.
+    struct Release {
+        std::promise<void> &resume;
+        bool released = false;
+        void release() { if (!released) { released=true; resume.set_value(); } }
+        ~Release() { release(); }
+    } release{resume};
+    check(entered.get_future().wait_for(2s)==std::future_status::ready,"publisher did not hold table lock");
+    for (int kind=0; kind<5; ++kind) {
+        auto context = std::make_shared<grpc::ClientContext>();
+        context->set_deadline(std::chrono::system_clock::now() + (kind==4 ? 2s : 10s));
+        observations.push_back(std::async(std::launch::async,[&,context,kind] {
+            wire::MetadataTable table=protobuf::to_wire(blocked);
+            wire::MetadataTableDescription response;
+            if (kind==1) {
+                wire::MetadataDescribeVersionRequest request; *request.mutable_table()=table;
+                request.set_metadata_uri("unread-version.metadata.json");
+                return stub->DescribeTableVersion(context.get(),request,&response);
+            }
+            if (kind==2) {
+                wire::MetadataLayoutRequest request; *request.mutable_table()=table;
+                request.set_metadata_uri("unread-layout.metadata.json");
+                return stub->DescribeLayout(context.get(),request,&response);
+            }
+            if (kind==3) { wire::BoolResponse exists; return stub->TableExists(context.get(),table,&exists); }
+            return stub->DescribeTable(context.get(),table,&response);
+        }));
+        const auto started_by = std::chrono::steady_clock::now()+1s;
+        while (server.connection_stats().active != 2 && std::chrono::steady_clock::now()<started_by)
+            std::this_thread::sleep_for(1ms);
+        check(server.connection_stats().active==2,"observation did not occupy second control thread");
+        peers.push_back(std::async(std::launch::async,[&] {return client.table_exists(peer);}));
+        check(peers.back().wait_for(100ms)==std::future_status::timeout,"peer bypassed saturated control pool");
+        if (kind!=4) context->TryCancel();
+        check(observations.back().wait_for(3s)==std::future_status::ready,"cancelled observation did not complete");
+        const auto status=observations.back().get();
+        check(status.error_code()==(kind==4 ? grpc::StatusCode::DEADLINE_EXCEEDED : grpc::StatusCode::CANCELLED),
+              "observation cancellation changed RPC status");
+        check(peers.back().wait_for(2s)==std::future_status::ready && peers.back().get(),
+              "cancelled lock waiter retained control thread");
+        check(!publication_released,"peer progress depended on releasing the table writer");
+    }
+    release.release(); publisher.get();
+    check(client.table_exists(blocked),"cancelling observations disturbed publication");
+    check(scalar(root,"SELECT count(*) FROM ice_reads")==0,"observations created durable read pins");
+    server.stop(); server.join();
+    std::cout << "PASS metadata observations: current/history/layout/exists cancellation and deadline free lock waiters before writer release\n";
+}
+
+// The IO factory marks a cancellation that arrives after catalog lookup.
+// The callback must run before TableMetadataUtil can start physical IO.
+void metadata_observation_before_io_contract(const fs::path &root) {
+    struct CountIO final : iceberg::FileIO {
+        int reads = 0;
+        iceberg::Result<std::string> ReadFile(const std::string &, std::optional<size_t>) override {
+            ++reads; return iceberg::IOError("unexpected observation IO");
+        }
+        iceberg::Status WriteFile(const std::string &, std::string_view) override {
+            return iceberg::NotAllowed("read fixture");
+        }
+        iceberg::Status DeleteFile(const std::string &) override { return iceberg::NotAllowed("read fixture"); }
+    };
+    struct ObservationCancelled {};
+    fs::create_directories(root);
+    metadata::Service service(root);
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+    service.install_rpc(server); server.start();
+    MetadataClient client(server.endpoint());
+    const MetadataTable table{"local","default","before_io"};
+    const auto created=client.create(table,"before-io-create",{{1,"x",{TypeKind::BigInt},true}});
+    metadata::CatalogManager manager(root/"catalog.db");
+    auto io=std::make_shared<CountIO>();
+    bool pending=false;
+    metadata::InternalIcebergProvider provider(manager,root,[&](auto) {pending=true;return io;});
+    const auto cancelled=[&] {if(pending) throw ObservationCancelled{};};
+    for (int kind=0;kind<3;++kind) {
+        pending=false;bool rejected=false;
+        try {
+            if(kind==2) (void)provider.table_layout(table,created.metadata,cancelled);
+            else (void)provider.table(table,kind==1?created.metadata:"",cancelled);
+        } catch(const ObservationCancelled &) {rejected=true;}
+        check(rejected && io->reads==0,"cancelled description entered metadata file IO");
+    }
+    check(client.describe_table(table).table_id==created.table_id,"before-IO cancellation affected ordinary reads");
+    server.stop();server.join();
+}
+
+void metadata_observation_write_lock_contract(const fs::path &root) {
+    fs::create_directories(root);
+    metadata::Service service(root);
+    NetworkServer server({"127.0.0.1",0},"127.0.0.1",root);
+    service.install_rpc(server); server.start();
+    MetadataClient client(server.endpoint());
+    const Schema schema{{1,"x",{TypeKind::BigInt},true}};
+    const MetadataTable first{"local","default","writer_target"};
+    const MetadataTable second{"local","default","reader_target"};
+    client.create(first,"observation-create-first",schema);
+    const auto original = client.create(second,"observation-create-second",schema);
+    const MetadataAddColumn add{second,"observation-add",original.table_id,original.metadata,
+        original.schema_id,"note",{TypeKind::Varchar}};
+    const auto current = client.add_nullable_column(add);
+    const auto database = root / "catalog.db";
+    const auto observations = [&] {
+        // Cold connections exercise both provider initialization and public RPCs.
+        MetadataClient reader(server.endpoint());
+        const auto table = reader.describe_table(second);
+        check(table.metadata==current.metadata && table.schema==current.schema,
+              "ordinary description did not read the committed definition");
+        check(reader.describe_table_version(second,original.metadata).table.schema==original.schema,
+              "historical description changed its immutable version");
+        check(reader.describe_layout(second,current.metadata).table.metadata==current.metadata,
+              "layout description changed its immutable version");
+        check(reader.table_exists(second) && !reader.table_exists({"local","default","missing"}),
+              "existence query failed while another connection owned writes");
+        check(reader.list_tables("local","default").size()==2,
+              "table list failed while another connection owned writes");
+        check(reader.list_namespaces("local").size()==1 &&
+              reader.describe_namespace("local","default").name=="default" &&
+              !reader.describe_catalog("local").id.empty(),
+              "directory observation required a write transaction");
+    };
+    observations();
+    lemo::test::SqliteWriteTransaction held(database);
+    auto pending = std::async(std::launch::async,observations);
+    const bool ready = pending.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    // Release before get/assert so a failing implementation can still drain.
+    held.release(); pending.get();
+    check(ready,"metadata observations waited for SQLite's writer to be released");
+    observations();
+    server.stop(); server.join();
+}
 void catalog_reload_rpc_contract(const fs::path &root) {
     fs::create_directories(root);
     metadata::Service service(root);
@@ -197,8 +364,25 @@ void drop_contract(const fs::path &root) {
         rejects(MetadataErrorCode::Conflict,[&]{c.drop_table(t,"drop-a",original.table_id,original.metadata,"purge");});
         c.abort(pending);
         sql(root,"DELETE FROM ice_read_identity WHERE transaction_id='drop-reader-a'");
-        check(c.begin_read_transaction(t,"drop-reader-a",0,original.table_id).metadata==original.metadata,"legacy read identity was not uniquely backfilled");
         const auto catalog_id=c.describe_catalog("local").id;
+        check(c.describe_table(t).metadata==original.metadata &&
+              scalar(root,"SELECT count(*) FROM ice_read_identity WHERE transaction_id='drop-reader-a'")==0,
+              "ordinary description migrated a legacy read identity");
+        sql(root,"INSERT INTO ice_commits SELECT catalog,'legacy-ambiguous','fixture','different-table-id',ns,name,metadata "
+            "FROM ice_commits WHERE operation='drop-create-a'");
+        rejects(MetadataErrorCode::Validation,[&]{c.begin_read_transaction(t,"drop-reader-a",0,original.table_id);});
+        check(scalar(root,"SELECT count(*) FROM ice_read_identity WHERE transaction_id='drop-reader-a'")==0,
+              "ambiguous legacy proof created a read identity");
+        sql(root,"DELETE FROM ice_commits WHERE operation='legacy-ambiguous'");
+        check(c.begin_read_transaction(t,"drop-reader-a",0,original.table_id).metadata==original.metadata,"legacy read identity was not uniquely backfilled");
+        sql(root,"INSERT INTO ice_reads VALUES('"+catalog_id+"','legacy-unproven-pin','default','replaceable','unproven.metadata.json',0);"
+            "INSERT INTO ice_read_transactions VALUES('"+catalog_id+"','legacy-unproven','default','replaceable','legacy-unproven-pin','active')");
+        rejects(MetadataErrorCode::Validation,[&]{c.begin_read_transaction(t,"legacy-unproven",0,original.table_id);});
+        check(scalar(root,"SELECT count(*) FROM ice_read_identity WHERE transaction_id='legacy-unproven'")==0 &&
+              scalar(root,"SELECT count(*) FROM ice_reads WHERE read_id='legacy-unproven-pin'")==1,
+              "unproven identity was invented or its protection was removed");
+        sql(root,"DELETE FROM ice_read_transactions WHERE transaction_id='legacy-unproven';"
+            "DELETE FROM ice_reads WHERE read_id='legacy-unproven-pin'");
         sql(root,"INSERT INTO ice_reads VALUES('"+catalog_id+"','unknown-old-pin','default','replaceable','unregistered.metadata.json',0)");
         rejects(MetadataErrorCode::Conflict,[&]{c.drop_table(t,"drop-a",original.table_id,original.metadata,"purge");});
         sql(root,"DELETE FROM ice_reads WHERE read_id='unknown-old-pin'");
@@ -854,6 +1038,9 @@ int main(int argc, char **argv) {
         check(argc==2,"metadata service executable required");
         fs::create_directories(root);
         catalog_reload_contract(root);
+        metadata_observation_write_lock_contract(root / "observation-write-lock");
+        metadata_observation_cancellation_contract(root / "observation-cancellation");
+        metadata_observation_before_io_contract(root / "observation-before-io");
         drop_contract(root / "drop-contract");
         schema_contract(root / "schema-contract");
         seal_budget_contract(root / "seal-budget-contract");

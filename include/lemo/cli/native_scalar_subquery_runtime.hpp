@@ -1,0 +1,31 @@
+#pragma once
+#include "lemo/cli/native_subquery_result.hpp"
+#include "lemo/execution/scalar_subquery.hpp"
+namespace lemo {
+// Adapt Spark's one-row/column-zero read to the existing immutable DuckDB
+// collection. No query, cast, serialization, second data buffer or wait.
+class NativeScalarSubqueryRuntime final : public execution::ScalarSubqueryRuntime {
+    struct GCArgs {};
+    friend struct catalyst::NodeFactory<NativeScalarSubqueryRuntime>;
+    static GCArgs prepare(execution::PlanningOwnerAccess &) { return {}; }
+public:
+    NativeScalarSubqueryRuntime(execution::PlanningOwnerAccess &access, GCArgs &&) noexcept
+        : ScalarSubqueryRuntime(access) {}
+    execution::PlanningBorrow<const catalyst::Literal> single_value(execution::CollectedSubqueryResult::Ptr rows,
+            const duckdb::LogicalType &type, catalyst::TypeAnnotationsPtr annotations) const override {
+        if (!rows || rows->row_count() != 1 || rows->types().size() != 1 ||
+                !rows->types()[0].EqualsIncludingCollation(type))
+            throw std::invalid_argument("native scalar extraction requires its exact one-row single-column result");
+        auto access = catalyst::CurrentAccess::get();
+        execution::PlanningBorrow<const catalyst::Literal> value;
+        native_subquery_result_data(*rows)->for_each_chunk([&](const duckdb::DataChunk &batch) {
+            if (!batch.size()) return;
+            if (value || batch.size() != 1 || batch.ColumnCount() != 1)
+                throw std::logic_error("native scalar collection differs from completed row count");
+            value = catalyst::NodeFactory<catalyst::Literal>::make(access, batch.GetValue(0, 0), annotations);
+        }, 1);
+        if (!value) throw std::logic_error("native scalar collection has no completed row");
+        return value;
+    }
+};
+} // namespace lemo

@@ -1,6 +1,5 @@
 #include "lemo/cli/internal_execution.hpp"
 #include "lemo/transaction/internal.hpp"
-#include "lemo/master/planning.hpp"
 #include "lemo/catalog/metadata_client.hpp"
 #include <algorithm>
 #include <charconv>
@@ -14,9 +13,6 @@ void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(message);
 }
 } // namespace
-void append_internal_table_sink(ExecutionPlan &plan, const Schema &schema) {
-    plan_table_output(plan, schema);
-}
 namespace {
 void print(const CatalogSnapshot &s) {
     std::cout << "committed table=" << s.table_id << " revision=" << s.revision << " metadata=" << s.metadata_uri << '\n';

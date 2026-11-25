@@ -49,6 +49,7 @@ public:
     BatchRDDPtr expand(execution::PlanningBorrow<const execution::ExpandExec>, BatchRDDPtr) const override;
     BatchRDDPtr project(execution::PlanningBorrow<const execution::ProjectExec>, BatchRDDPtr) const override;
     BatchRDDPtr filter(execution::PlanningBorrow<const execution::FilterExec>, BatchRDDPtr) const override;
+    BatchRDDPtr window_group_limit(execution::PlanningBorrow<const execution::window::WindowGroupLimitExec>, BatchRDDPtr) const override;
     BatchRDDPtr window(execution::PlanningBorrow<const execution::window::WindowExec>, BatchRDDPtr) const override;
     BatchRDDPtr hash_aggregate(execution::PlanningBorrow<const execution::aggregate::HashAggregateExec>, BatchRDDPtr) const override;
     BatchRDDPtr sort_aggregate(execution::PlanningBorrow<const execution::aggregate::SortAggregateExec>, BatchRDDPtr) const override;

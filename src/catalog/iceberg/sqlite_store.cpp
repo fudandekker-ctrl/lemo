@@ -66,9 +66,28 @@ Status SqliteStore::exec(const char *sql) {
 }
 Status SqliteStore::Initialize() {
     std::lock_guard lock(mutex_);
+    if (initialized_) return {};
+    try {
+        Statement mode(db_, "PRAGMA journal_mode");
+        if (!mode.next() || mode.text(0) != "wal")
+            return ValidationFailed("metadata database requires startup schema initialization");
+        Statement schema(db_, "SELECT name FROM sqlite_schema WHERE type='table' AND name IN "
+                              "('ice_tables','ice_read_identity','ice_schema_updates')");
+        size_t tables = 0;
+        while (schema.next()) ++tables;
+        if (tables != 3)
+            return ValidationFailed("metadata database requires startup schema initialization");
+    } catch (const SqlError &e) { return error(e); }
+    // synchronous is a connection setting, unlike persistent journal_mode.
+    ICEBERG_RETURN_UNEXPECTED(exec("PRAGMA synchronous=FULL"));
+    initialized_ = true;
+    return {};
+}
+Status SqliteStore::InitializeSchema() {
+    std::lock_guard lock(mutex_);
     ICEBERG_RETURN_UNEXPECTED(exec("PRAGMA journal_mode=WAL"));
     ICEBERG_RETURN_UNEXPECTED(exec("PRAGMA synchronous=FULL"));
-    return RunInTransaction([&]() -> Status {
+    auto status = RunInTransaction([&]() -> Status {
         // Prefix avoids interpreting legacy CatalogStore tables as Iceberg SQL rows.
         ICEBERG_RETURN_UNEXPECTED(
             exec("CREATE TABLE IF NOT EXISTS ice_namespaces(catalog TEXT NOT NULL,ns TEXT NOT NULL,key TEXT "
@@ -164,6 +183,8 @@ Status SqliteStore::Initialize() {
         // Backfill only identities uniquely proven by the original immutable metadata.
         return exec("INSERT OR IGNORE INTO ice_read_identity SELECT t.catalog,t.transaction_id,min(c.table_id),r.metadata,0 FROM ice_read_transactions t JOIN ice_reads r ON r.catalog=t.catalog AND r.read_id=t.pin_id JOIN ice_commits c ON c.catalog=t.catalog AND c.metadata=r.metadata AND c.ns=t.ns AND c.name=t.name WHERE t.state='active' AND r.released=0 GROUP BY t.catalog,t.transaction_id HAVING count(DISTINCT c.table_id)=1");
     });
+    if (status) initialized_ = true;
+    return status;
 }
 Status SqliteStore::RunInTransaction(const std::function<Status()> &body) {
     std::lock_guard lock(mutex_);
@@ -828,6 +849,16 @@ Result<std::string> SqliteStore::begin_read_transaction(std::string_view transac
                     sqlite3_column_type(old.stmt, 4)==SQLITE_NULL || sqlite3_column_int(old.stmt, 4))
                     return ValidationFailed("read transaction reused or already finished");
                 location = old.text(3);
+                // Acquisition already owns a write transaction. Recover only
+                // this legacy identity, without migrating on ordinary reads.
+                Statement repair(db_, "INSERT OR IGNORE INTO ice_read_identity "
+                    "SELECT t.catalog,t.transaction_id,min(c.table_id),r.metadata,0 "
+                    "FROM ice_read_transactions t JOIN ice_reads r ON r.catalog=t.catalog AND r.read_id=t.pin_id "
+                    "JOIN ice_commits c ON c.catalog=t.catalog AND c.metadata=r.metadata AND c.ns=t.ns AND c.name=t.name "
+                    "WHERE t.catalog=? AND t.transaction_id=? AND t.state='active' AND r.released=0 "
+                    "AND NOT EXISTS(SELECT 1 FROM ice_read_identity i WHERE i.catalog=t.catalog AND i.transaction_id=t.transaction_id) "
+                    "GROUP BY t.catalog,t.transaction_id HAVING count(DISTINCT c.table_id)=1");
+                repair.bind(1, catalog_); repair.bind(2, transaction_id); repair.next();
                 ICEBERG_ASSIGN_OR_RAISE(auto saved,read_identity(transaction_id));
                 if(!expected_id.empty() && saved.table_id!=expected_id)return CommitFailed("read table identity changed");
                 if (revision > 0) {

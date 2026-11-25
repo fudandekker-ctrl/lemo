@@ -15,7 +15,6 @@ struct ResultDescriptor;
 // Single-host execution node. Transport, cluster membership and admission are callers' responsibilities.
 class WorkerNode {
 public:
-    static constexpr uint32_t execution_slots = 2;
     WorkerNode(const std::filesystem::path &root, const ExecutorResources &resources);
     WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &resources);
     std::shared_ptr<DuckDBExecutor> open_task();
@@ -37,7 +36,6 @@ public:
 private:
     mutable std::mutex mutex_;
     WorkerResourceConfig configuration_;
-    std::filesystem::path result_directory_;
     std::shared_ptr<DuckDBInstance> instance_;
     std::shared_ptr<ShuffleBlockStore> output_store_;
     std::shared_ptr<HdfsResultStore> hdfs_results_;

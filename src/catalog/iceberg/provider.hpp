@@ -20,6 +20,8 @@ class InternalIcebergProvider final : public CatalogProvider {
     bool exists(const MetadataTable &) const override;
     MetadataTableDescription table(const MetadataTable &, const std::string &version = "") const override;
     MetadataTableDescription table_layout(const MetadataTable &, const std::string &) const override;
+    MetadataTableDescription table(const MetadataTable &, const std::string &, const std::function<void()> &) const;
+    MetadataTableDescription table_layout(const MetadataTable &, const std::string &, const std::function<void()> &) const;
     void manage(const std::string &, const std::string &, const std::string &, const std::string &,
                 const MetadataProperties &) override;
   private:
@@ -27,7 +29,7 @@ class InternalIcebergProvider final : public CatalogProvider {
     std::filesystem::path root_;
     IOFactory io_;
     std::string warehouse_;
-    MetadataTableDescription load(const MetadataTable &, const std::string &, bool schema) const;
+    MetadataTableDescription load(const MetadataTable &, const std::string &, bool schema, const std::function<void()> &cancelled = {}) const;
     std::shared_ptr<SqliteStore> store(const MetadataTable &) const;
     MetadataCatalog info(const CatalogObject &) const;
 };

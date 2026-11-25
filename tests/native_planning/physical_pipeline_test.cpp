@@ -35,6 +35,11 @@
 #include <duckdb/main/connection.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
+#include <duckdb/planner/operator/logical_window.hpp>
+#include <duckdb/planner/operator/logical_filter.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -3571,6 +3576,129 @@ void window_nonnull_output_contracts(const TableCatalog &tables) {
 #include "runtime_filter_contracts.hpp"
 #include "expression_build_key_contracts.hpp"
 
+// Native tree qualification, separate from transport-only protocol fixtures.
+// This source is not evidence that any scenario has actually been executed.
+void verify_ordered_window_candidate_codec() {
+    namespace d=duckdb;
+    d::DuckDB database(nullptr);d::Connection connection(database);
+    test::state_codec_contracts::execute(connection,"PRAGMA disable_optimizer");
+    NativeTaskSource source;source.port=7;source.identity="ordered-window-candidate";
+    source.schema={{101,"id",{TypeKind::BigInt},true},{203,"g",{TypeKind::BigInt},true},
+        {307,"h",{TypeKind::BigInt},true},{409,"v",{TypeKind::BigInt},true}};
+    register_native_fragment_source(connection,native_source_definition(source));
+    const auto make_plan=[&](unsigned scenario) {
+        const auto function=scenario==2?"rank":"row_number";
+        const auto groups=scenario==3?"g,h":"g";
+        auto plan=plan_native_query(connection,test::state_codec_contracts::parse(connection,
+            "SELECT id,g,h,v,"+std::string(function)+"() OVER(PARTITION BY "+groups+
+            " ORDER BY v DESC NULLS LAST) rn FROM "+native_source_function(source.port)+"()"));
+        while(plan.root->type!=d::LogicalOperatorType::LOGICAL_WINDOW) {
+            check(plan.root->children.size()==1,"candidate fixture lost its native Window");
+            auto child=std::move(plan.root->children[0]);plan.root=std::move(child);
+        }
+        plan.root->ResolveOperatorTypes();
+        if(scenario==8) {
+            // Keep group g and order v unchanged, but swap same-type payload
+            // id/h below Window. Source identity must reject this even though
+            // the grouping field, output width and all BIGINT types still fit.
+            uint64_t projection_index=0;
+            for(const auto &binding:plan.root->GetColumnBindings())
+                projection_index=std::max(projection_index,uint64_t(binding.table_index.index)+1);
+            auto child=std::move(plan.root->children[0]);const auto inputs=child->GetColumnBindings();
+            for(const auto &binding:inputs)
+                projection_index=std::max(projection_index,uint64_t(binding.table_index.index)+1);
+            d::vector<d::unique_ptr<d::Expression>> columns;
+            for(size_t ordinal:{2u,1u,0u,3u})
+                columns.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,inputs.at(ordinal)));
+            auto swapped=d::make_uniq<d::LogicalProjection>(d::TableIndex(projection_index),std::move(columns));
+            swapped->children.push_back(std::move(child));swapped->ResolveOperatorTypes();
+            const auto outputs=swapped->GetColumnBindings();
+            for(auto &expression:plan.root->expressions)
+                d::ExpressionIterator::VisitExpressionMutable<d::BoundColumnRefExpression>(expression,[&](auto &reference,auto &value) {
+                    const auto found=std::find(inputs.begin(),inputs.end(),reference.Binding());
+                    check(found!=inputs.end(),"candidate fixture grouping/order escaped its input");
+                    value=d::make_uniq<d::BoundColumnRefExpression>(reference.GetReturnType(),outputs.at(found-inputs.begin()));
+                });
+            plan.root->children[0]=std::move(swapped);plan.root->ResolveOperatorTypes();
+        }
+        if(scenario==7) {
+            auto child=std::move(plan.root->children[0]);const auto bindings=child->GetColumnBindings();
+            d::vector<d::BoundOrderByNode> orders;
+            orders.emplace_back(d::OrderType::ASCENDING,d::OrderByNullType::NULLS_FIRST,
+                d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings.at(1)));
+            orders.emplace_back(d::OrderType::DESCENDING,d::OrderByNullType::NULLS_LAST,
+                d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings.at(3)));
+            auto order=d::make_uniq<d::LogicalOrder>(std::move(orders));order->children.push_back(std::move(child));
+            order->ResolveOperatorTypes();plan.root->children[0]=std::move(order);
+        }
+        const auto bindings=plan.root->GetColumnBindings();
+        uint64_t next_index=0;
+        const auto reserve=[&](const auto &self,d::LogicalOperator &node)->void {
+            for(const auto &binding:node.GetColumnBindings())next_index=std::max(next_index,uint64_t(binding.table_index.index)+1);
+            for(auto &child:node.children)self(self,*child);
+        };
+        reserve(reserve,*plan.root);
+        auto predicate=d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_LESSTHANOREQUALTO,
+            d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings.at(4)),
+            d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(2)));
+        auto filter=d::make_uniq<d::LogicalFilter>(std::move(predicate));filter->children.push_back(std::move(plan.root));
+        const std::vector<size_t> retained=scenario==5?std::vector<size_t>{0,1,2,3,4}:
+            scenario==6?std::vector<size_t>{1,2,3}:std::vector<size_t>{0,1,2,3};
+        d::vector<d::unique_ptr<d::Expression>> expressions;
+        for(auto ordinal:retained)
+            expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings.at(ordinal)));
+        auto projection=d::make_uniq<d::LogicalProjection>(d::TableIndex(next_index),std::move(expressions));
+        projection->children.push_back(std::move(filter));projection->ResolveOperatorTypes();
+        if(scenario==1)plan.root=std::move(projection);
+        else {
+            const auto outputs=projection->GetColumnBindings();d::vector<d::BoundOrderByNode> orders;
+            d::unique_ptr<d::Expression> grouping=scenario==4?
+                d::unique_ptr<d::Expression>(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1))):
+                d::unique_ptr<d::Expression>(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,outputs.at(scenario==6?0:1)));
+            orders.emplace_back(d::OrderType::ASCENDING,d::OrderByNullType::NULLS_FIRST,std::move(grouping));
+            orders.emplace_back(d::OrderType::DESCENDING,d::OrderByNullType::NULLS_LAST,
+                d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,outputs.at(scenario==6?2:3)));
+            auto order=d::make_uniq<d::LogicalOrder>(std::move(orders));order->children.push_back(std::move(projection));
+            order->ResolveOperatorTypes();plan.root=std::move(order);
+        }
+        plan.root->ResolveOperatorTypes();plan.types=plan.root->types;plan.names.clear();
+        for(size_t i=0;i<plan.types.size();++i)plan.names.emplace_back("candidate_slot_"+std::to_string(i));
+        return plan;
+    };
+    const auto rejects=[&](const auto &action,const char *message) {
+        bool rejected=false;try { action(); } catch(const std::exception &) { rejected=true; }
+        check(rejected,message);
+    };
+    for(unsigned scenario:{0u,7u}) {
+        auto plan=make_plan(scenario);
+        auto native=serialize_native_ordered_window_group_limit_fragment(connection,plan);
+        auto checked=finalize_native_task_fragment(native,{source},native_intermediate_schema(plan.types));
+        const auto &fragment=checked->fragment();
+        check(fragment.format_version==89 && checked->required_protocol()==100 &&
+            fragment.partitioning.scope==NativePartitionScope::PartialWindow &&
+            fragment.partitioning.keys==std::vector<NativeHashKey>{{7,203}},
+            "ordered native candidate lost its actual grouping source field or capability");
+        auto restored=restore_native_task_plan(connection,fragment);
+        check(restored.root->type==d::LogicalOperatorType::LOGICAL_ORDER_BY && restored.types==plan.types,
+            "ordered candidate restore lost output sorting or original column layout");
+        auto forged=fragment;forged.partitioning.keys[0].field=source.schema.front().id;
+        rejects([&] { (void)restore_native_task_plan(connection,forged); },
+            "ordered candidate accepted a foreign declared grouping field");
+        rejects([&] { (void)serialize_native_window_group_limit_fragment(connection,plan); },
+            "legacy candidate qualification accepted an ordered tree");
+    }
+    for(unsigned scenario:{1u,2u,3u,4u,5u,6u,8u}) {
+        auto plan=make_plan(scenario);
+        rejects([&] { (void)serialize_native_ordered_window_group_limit_fragment(connection,plan); },
+            "ordered candidate accepted missing Order, wrong function/groups, computed key or changed slots");
+    }
+    auto legacy=make_plan(1);
+    auto fragment=serialize_native_window_group_limit_fragment(connection,legacy);
+    auto checked=finalize_native_task_fragment(fragment,{source},native_intermediate_schema(legacy.types));
+    check(checked->fragment().format_version==25 && checked->fragment().partitioning.keys.empty(),
+        "legacy unordered candidate qualification changed");
+}
+
 int main(int argc,char **argv) {
     if(argc!=1 && !(argc==2 && (std::string(argv[1])=="--window-group-limit" ||
         std::string(argv[1])=="--optimizations-only")) && !(argc==3 && (std::string(argv[1])=="--optimization-group" ||
@@ -3615,6 +3743,7 @@ int main(int argc,char **argv) {
             fs::remove_all(root); return 0;
         }
         if(argc==2 && std::string(argv[1])=="--window-group-limit") {
+            verify_ordered_window_candidate_codec();
             {
                 WorkerServer first({"127.0.0.1",0},"127.0.0.1",root/"worker-a");
                 WorkerServer second({"127.0.0.1",0},"127.0.0.1",root/"worker-b");

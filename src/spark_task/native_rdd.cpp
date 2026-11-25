@@ -3,6 +3,7 @@
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
 #include "lemo/plan/capacity.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
@@ -183,7 +184,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
             "Expand Exchange requires its existing Single or Hash domain");
     require(node && parent && (access.cast<const NativeDataSourcePlanningRDD>(parent) || access.cast<const NativeNarrowPlanningRDD>(parent) ||
         access.cast<const NativeShuffledPlanningRDD>(parent) || access.cast<const NativeJoinPlanningRDD>(parent) ||
-        access.cast<const NativeAggregatePlanningRDD>(parent) ||
+        access.cast<const NativeWindowGroupLimitPlanningRDD>(parent) || access.cast<const NativeAggregatePlanningRDD>(parent) ||
         access.cast<const NativeUnionPlanningRDD>(parent) || access.cast<const NativeCoalescedPlanningRDD>(parent) ||
         access.cast<const NativeOneRowPlanningRDD>(parent) || access.cast<const NativeLocalTablePlanningRDD>(parent) || access.cast<const NativeRangePlanningRDD>(parent) ||
         access.cast<const NativeEmptyPlanningRDD>(parent)) && parent->services() == services() && parent->context() == context(),
@@ -383,3 +384,15 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cartesian_prod
     return c::NodeFactory<NativeCartesianPlanningRDD>::make(access, node, left_maps, right_maps);
 }
 } // namespace lemo
+
+namespace lemo {
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::window_group_limit(
+        execution::PlanningBorrow<const execution::window::WindowGroupLimitExec> node, BatchRDDPtr input) const {
+    auto access = execution::CurrentAccess::get();
+    auto parent = access.cast<const NativeBatchPlanningRDD>(input);
+    require(node && parent && parent->context()==context() && parent->services()==services(),
+        "WindowGroupLimit requires its actual same-query parent");
+    auto result=catalyst::NodeFactory<NativeWindowGroupLimitPlanningRDD>::make(access,node,parent,services_attachment());
+    result->validate();return result;
+}
+}

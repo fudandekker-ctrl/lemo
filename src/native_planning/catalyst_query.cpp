@@ -90,7 +90,10 @@ public:
             }
             require(nodes.count(block.join_root) && used.at(block.join_root).size()==inputs.size(),"Catalyst ingress join root does not cover all inputs");root=nodes.at(block.join_root);
         }
-        if (block.filter) { auto filter=scalar(block.filter,root->output());require(filter->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress filter is not BOOLEAN");root=c::NodeFactory<c::Filter>::make(access, filter,root); }
+        const bool fixed_scalar_input=block.inputs.size()==1 && !block.aggregation && block.windows.empty() &&
+            (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 &&
+             block.joins[0].source==1 && !block.joins[0].condition));
+        if (block.filter) { auto filter=scalar(block.filter,root->output(),fixed_scalar_input);require(filter->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress filter is not BOOLEAN");root=c::NodeFactory<c::Filter>::make(access, filter,root); }
         if (block.aggregation) root=aggregate(block,root);
         if (!block.windows.empty()) root=window(block,root);
         std::vector<execution::PlanningBorrow<const c::NamedExpression>> projections;
@@ -100,7 +103,11 @@ public:
             if (block.aggregation) require(projection.expression && (projection.expression->kind==ExpressionKind::Column ||
                 (projection.expression->kind==ExpressionKind::Scalar && (projection.expression->name=="__cspark_native_aggregate" || projection.expression->name=="__cspark_native_grouping"))),
                 "Catalyst ingress Aggregate output requires a group attribute or aggregate slot");
-            auto value=scalar(projection.expression,root->output());
+            const bool offset=projection.expression && (projection.expression->kind==ExpressionKind::Add ||
+                projection.expression->kind==ExpressionKind::Subtract);
+            if(offset) require(fixed_scalar_input,
+                "Catalyst ingress arithmetic Project requires one nonaggregate fixed input");
+            auto value=offset?column_offset(projection.expression,root->output()):scalar(projection.expression,root->output());
             require(value->data_type().EqualsIncludingCollation(decode_duckdb_type(block.output_schema[i].type)),"Catalyst ingress expression type disagrees with PG output");
             require(projection.name==block.output_schema[i].name,"Catalyst ingress output name mismatch");
             projections.push_back(c::NodeFactory<c::Alias>::make(access, value,projection.name));
@@ -111,6 +118,29 @@ public:
         return terminal(block,std::move(project));
     }
 private:
+    c::Expression::Ptr column_offset(const Expression &descriptor,const c::LogicalPlan::Attributes &input,
+            c::AttributePtr replacement={}) {
+        auto access=execution::CurrentAccess::get();
+        require(descriptor && (descriptor->kind==ExpressionKind::Add || descriptor->kind==ExpressionKind::Subtract) &&
+            descriptor->children.size()==2 && descriptor->children[0] && descriptor->children[1] &&
+            descriptor->children[1]->kind==ExpressionKind::Integer && descriptor->children[1]->children.empty() &&
+            (descriptor->children[1]->type.kind==TypeKind::Integer || descriptor->children[1]->type.kind==TypeKind::BigInt) &&
+            decode_duckdb_type(descriptor->type)==d::LogicalType::BIGINT,
+            "Catalyst ingress arithmetic requires BIGINT column +/- integer constant");
+        const auto &column=descriptor->children[0];
+        require(column->kind==ExpressionKind::Column && column->children.empty(),
+            "Catalyst ingress arithmetic requires an actual direct projected attribute");
+        const auto source=access.cast<const c::AttributeReference>(scalar(column,input));
+        require(source && source->data_type()==d::LogicalType::BIGINT && !source->type_annotations(),
+            "Catalyst ingress arithmetic requires BIGINT input");
+        // Validate the PG literal in its declared domain before widening int4.
+        const auto literal=access.cast<const c::Literal>(scalar(descriptor->children[1],input));
+        auto right=c::NodeFactory<c::Literal>::make(access,literal->value().DefaultCastAs(d::LogicalType::BIGINT));
+        const auto left=replacement?replacement:source;
+        if(descriptor->kind==ExpressionKind::Add)
+            return bind_native_binary_arithmetic(connection_,c::NodeFactory<c::Add>::make(access,left,right));
+        return bind_native_binary_arithmetic(connection_,c::NodeFactory<c::Subtract>::make(access,left,right));
+    }
     c::LogicalPlan::Ptr terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project) {
         auto access = execution::CurrentAccess::get();
         if(block.order.empty() && !block.has_slice)return project;
@@ -134,38 +164,31 @@ private:
                 require(bool(key.expression),"Catalyst ingress ORDER BY requires an expression");
                 const bool arithmetic=key.expression->kind==ExpressionKind::Add || key.expression->kind==ExpressionKind::Subtract;
                 const auto &descriptor=key.expression;
-                require(!arithmetic || (descriptor->children.size()==2 && descriptor->children[0] &&
-                    descriptor->children[1] && descriptor->children[1]->kind==ExpressionKind::Integer &&
-                    descriptor->children[1]->children.empty() &&
-                    (descriptor->children[1]->type.kind==TypeKind::Integer || descriptor->children[1]->type.kind==TypeKind::BigInt) &&
-                    decode_duckdb_type(descriptor->type)==d::LogicalType::BIGINT),
-                    "Catalyst ingress ORDER BY requires BIGINT column +/- integer constant");
-                const auto column=arithmetic?descriptor->children[0]:descriptor;
-                require(column->kind==ExpressionKind::Column && column->children.empty(),
+                require(arithmetic || (descriptor->kind==ExpressionKind::Column && descriptor->children.empty()),
                     "Catalyst ingress ORDER BY requires an actual direct projected attribute");
-                const auto source=access.cast<const c::AttributeReference>(scalar(column,input));
-                require(bool(source),"Catalyst ingress ORDER BY source is not an actual attribute");
-                c::AttributePtr selected;
+                const auto expression=arithmetic?column_offset(descriptor,input):scalar(descriptor,input);
+                require(arithmetic || bool(access.cast<const c::AttributeReference>(expression)),
+                    "Catalyst ingress ORDER BY requires an actual direct projected attribute");
+                c::Expression::Ptr ordering;
+                // PG expands a sort target/alias back to its bound expression.
+                // Match its actual definition, never its label or ordinal. As in
+                // Spark alias resolution, comparison then uses Project output.
                 for(size_t i=0;i<project->project_list().size();++i) {
                     const auto alias=access.cast<const c::Alias>(project->project_list()[i]);
-                    const auto reference=alias?access.cast<const c::AttributeReference>(alias->child()):execution::PlanningBorrow<const c::AttributeReference>{};
-                    if(reference && reference->expr_id()==source->expr_id()) { selected=output[i];break; }
+                    if(alias && alias->child()->semantic_equals(*expression)) { ordering=output[i];break; }
                 }
-                if(!selected) {
-                    selected=source;missing=true;
-                }
-                // PG has already resolved its source occurrence/column ID. Resolve
-                // that actual value to Project output, never an alias label/slot.
-                c::Expression::Ptr ordering=selected;
-                if(arithmetic) {
-                    require(source->data_type()==d::LogicalType::BIGINT && !source->type_annotations(),
-                        "Catalyst ingress ORDER BY arithmetic requires BIGINT input");
-                    // Validate the PG literal before widening int4 to the native int8 overload.
-                    const auto literal=access.cast<const c::Literal>(scalar(descriptor->children[1],input));
-                    auto right=c::NodeFactory<c::Literal>::make(access,literal->value().DefaultCastAs(d::LogicalType::BIGINT));
-                    if(descriptor->kind==ExpressionKind::Add)
-                        ordering=bind_native_binary_arithmetic(connection_,c::NodeFactory<c::Add>::make(access,selected,right));
-                    else ordering=bind_native_binary_arithmetic(connection_,c::NodeFactory<c::Subtract>::make(access,selected,right));
+                if(!ordering) {
+                    if(arithmetic) {
+                        const auto value=access.cast<const c::BinaryArithmetic>(expression);
+                        c::AttributePtr selected;
+                        for(size_t i=0;i<project->project_list().size();++i) {
+                            const auto alias=access.cast<const c::Alias>(project->project_list()[i]);
+                            const auto reference=alias?access.cast<const c::AttributeReference>(alias->child()):c::AttributePtr{};
+                            if(reference && reference->semantic_equals(*value->left())) { selected=output[i];break; }
+                        }
+                        ordering=selected?column_offset(descriptor,input,selected):expression;
+                        missing|=!selected;
+                    } else { ordering=expression;missing=true; }
                 }
                 order.push_back(c::NodeFactory<c::SortOrder>::make(access, ordering,
                     key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
@@ -281,9 +304,8 @@ private:
         for (const auto &call:block.aggregates) {
             require(!call.filter, "Catalyst ingress aggregate FILTER is not yet supported");
             if (call.distinct) require(call.function == "count" && block.groups.size() <= 1 && block.grouping_sets.empty() &&
-                (block.aggregates.size() == 1 || (block.groups.size() == 1 && block.aggregates.size() == 2 &&
-                    std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &value){return value.distinct;}) == 1)),
-                "native DISTINCT requires one COUNT and optionally one ordinary COUNT with one grouping key");
+                std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &value){return value.distinct;}) == 1,
+                "native DISTINCT requires one DISTINCT COUNT with ordinary COUNTs and at most one grouping key");
             execution::PlanningBorrow<const c::NativeAggregateFunction> function;
             if (call.function=="count") {
                 require(call.arguments.size()==1 && call.arguments[0] && call.arguments[0]->kind==ExpressionKind::Column &&
@@ -327,12 +349,12 @@ private:
         }
         return c::NodeFactory<c::Aggregate>::make(access, std::move(groups),std::move(outputs),child);
     }
-    c::Expression::Ptr scalar(const Expression &value,const c::LogicalPlan::Attributes &visible) {
-        auto result=scalar_value(value,visible);
+    c::Expression::Ptr scalar(const Expression &value,const c::LogicalPlan::Attributes &visible,bool predicate_offsets=false) {
+        auto result=scalar_value(value,visible,predicate_offsets);
         require(result->data_type().EqualsIncludingCollation(decode_duckdb_type(value->type)),"Catalyst ingress scalar type disagrees with PG descriptor");
         return result;
     }
-    c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible) {
+    c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible,bool predicate_offsets) {
         auto access = execution::CurrentAccess::get();
         require(bool(value),"Catalyst ingress missing expression");
         if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_window") {
@@ -377,12 +399,36 @@ private:
         if (value->kind==ExpressionKind::BooleanLiteral) { require(value->children.empty() && (value->integer==0 || value->integer==1) && decode_duckdb_type(value->type)==d::LogicalType::BOOLEAN,"Catalyst ingress BOOLEAN literal contract");return c::NodeFactory<c::Literal>::make(access, d::Value::BOOLEAN(value->integer!=0)); }
         if (value->kind==ExpressionKind::TextLiteral) { require(value->children.empty() && decode_duckdb_type(value->type)==d::LogicalType::VARCHAR,"Catalyst ingress text literal contract");return c::NodeFactory<c::Literal>::make(access, d::Value(value->name)); }
         if (value->kind==ExpressionKind::And || value->kind==ExpressionKind::Or) {
-            require(value->children.size()==2,"Catalyst ingress boolean arity");auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);require(left->data_type()==d::LogicalType::BOOLEAN && right->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress boolean operands");
+            require(value->children.size()==2,"Catalyst ingress boolean arity");auto left=scalar(value->children[0],visible,predicate_offsets),right=scalar(value->children[1],visible,predicate_offsets);require(left->data_type()==d::LogicalType::BOOLEAN && right->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress boolean operands");
             if (value->kind==ExpressionKind::And) return c::NodeFactory<c::And>::make(access, left,right);return c::NodeFactory<c::Or>::make(access, left,right);
         }
         if (value->kind==ExpressionKind::IsNull || value->kind==ExpressionKind::IsNotNull) { require(value->children.size()==1,"Catalyst ingress null predicate arity");auto child=scalar(value->children[0],visible);if(value->kind==ExpressionKind::IsNull)return c::NodeFactory<c::IsNull>::make(access, child);return c::NodeFactory<c::IsNotNull>::make(access, child); }
         if (value->kind==ExpressionKind::Compare) {
-            require(value->children.size()==2,"Catalyst ingress comparison arity");auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);execution::PlanningBorrow<const c::BinaryComparison> result;
+            require(value->children.size()==2,"Catalyst ingress comparison arity");
+            const auto offset=[](const Expression &child) {
+                return child && (child->kind==ExpressionKind::Add || child->kind==ExpressionKind::Subtract);
+            };
+            const bool arithmetic=predicate_offsets && (offset(value->children[0]) || offset(value->children[1]));
+            const auto operand=[&](const Expression &child) {
+                return predicate_offsets && offset(child)?column_offset(child,visible):scalar(child,visible);
+            };
+            auto left=operand(value->children[0]),right=operand(value->children[1]);
+            if(arithmetic) {
+                // PG int8/int4 comparisons retain the declared literal domain.
+                // Validate it first, then widen only INTEGER literals, including
+                // typed NULL. No generic column Cast or algebraic rearrangement.
+                const auto widen=[&](c::Expression::Ptr input)->c::Expression::Ptr {
+                    const auto literal=access.cast<const c::Literal>(input);
+                    if(literal && literal->data_type()==d::LogicalType::INTEGER && !literal->type_annotations())
+                        return c::NodeFactory<c::Literal>::make(access,literal->value().DefaultCastAs(d::LogicalType::BIGINT));
+                    return input;
+                };
+                left=widen(left);right=widen(right);
+                require(left->data_type()==d::LogicalType::BIGINT && right->data_type()==d::LogicalType::BIGINT &&
+                    !left->type_annotations() && !right->type_annotations(),
+                    "Catalyst ingress arithmetic predicate requires BIGINT operands");
+            }
+            execution::PlanningBorrow<const c::BinaryComparison> result;
             if(value->name=="=") result=c::NodeFactory<c::EqualTo>::make(access, left,right);
             else if(value->name=="<") result=c::NodeFactory<c::LessThan>::make(access, left,right);
             else if(value->name=="<=") result=c::NodeFactory<c::LessThanOrEqual>::make(access, left,right);

@@ -172,7 +172,22 @@ Hudi、远程 Catalog 和只读外部目录的保护与 cleaner 约束按其原�
 <a id="metadata-description-lock-blocking"></a>
 #### 目录注册锁与 RPC 容量
 
-目录描述及内表事务可以共享目录注册锁，目录管理变更独占该锁。受管内表的当前及历史描述、布局描述和存在性查询使用表级共享锁。已有的同表独占路径继续独占，包括 Schema 更新、删表发布和快照过期发布。描述在文件读取和解析完成前持有共享锁，与这些发布操作互斥。表级读写互斥参考固定 Doris 版本的 [Table.readLock/writeLock](https://github.com/apache/doris/blob/96abadcc8fd3887847b45ee3858e5e8e62907af8/fe/fe-core/src/main/java/org/apache/doris/catalog/Table.java#L165)。元信息 RPC 使用有界执行线程，慢请求或等待同表锁的请求可能占满线程，使其他表排队。外部 Hudi 描述同步运行桥接进程，慢描述仍可能延迟目录管理变更。未测量执行队列饱和或批量慢描述的影响。
+目录描述及内表事务可以共享目录注册锁，目录管理变更独占该锁。受管内表的当前及历史描述、布局描述和存在性查询使用表级共享锁。已有的同表独占路径继续独占，包括 Schema 更新、删表发布和快照过期发布。描述在文件读取和解析完成前持有共享锁，与这些发布操作互斥。表级读写互斥参考固定 Doris 版本的 [Table.readLock/writeLock](https://github.com/apache/doris/blob/96abadcc8fd3887847b45ee3858e5e8e62907af8/fe/fe-core/src/main/java/org/apache/doris/catalog/Table.java#L165)。元信息 RPC 使用有界执行线程。普通观察请求（目录及 Namespace 描述/列表、表列表、当前/历史表描述、布局与存在性查询）在获取目录注册锁和表锁时检查 RPC 取消/到期；锁竞争采用 `try_lock` 与 10ms 间隔重试，取得锁后再次检查。受管内表描述在进入原生元信息文件读取前也检查取消。退出时由原锁的 RAII 释放已取得的锁，不影响写事务、持久读取 pin 或发布回执；已排队但尚未执行的请求继续由 transport 出队检查取消。
+
+仍在等待的未取消请求及已经进入底层文件读取的请求会占用线程，可能使其他表排队。本合同不承诺强制中断正在进行的文件读取，也没有新增跨表公平性或独立描述线程池。外部 Hudi 描述同步运行桥接进程，慢描述仍可能延迟目录管理变更；开始后的桥接过程维持原有 30 秒超时。
+
+取消观察采用固定 gRPC 1.76.0 的 `ServerContext::IsCancelled`：其头文件明确允许 callback API 中的线程安全检查；同版本 `test/cpp/end2end/test_service_impl.cc` 的 `CallbackTestServiceImpl::Echo` 核对异步检查、`OnCancel` 和完成时的取消状态。Lemo 保留现有 DefaultReactor/有界线程池，通过请求上下文检查退出，不引入第二份取消状态；上游测试未执行。`metadata_runtime` 使用真实 RPC 和两线程控制池，在发布仍持有同表锁时，核对当前/历史描述、布局、存在性查询的显式取消及描述到期，取消后另一张表可继续处理；这是受控容量恢复场景，不代表批量慢存储或生产吞吐测量。
+
+<a id="metadata-read-initialization"></a>
+#### 数据库初始化与普通观察请求
+
+服务取得原 root 独占锁后，通过 `SqliteStore::InitializeSchema` 完成 WAL 设置、建表、Schema 升级和旧读取身份回填，失败则不接纳请求。每个操作仍拥有独立连接和不可变 `CommitContext`；`Initialize` 仅配置连接并校验数据库已就绪，不启动写事务、不重新迁移数据库。普通表描述、历史版本、布局、存在性和列表查询不因初始化申请 SQLite 写事务；内部 provider 的观察连接额外启用 `query_only`。同表 Schema 发布等操作的原有互斥和不可变元信息文件保护仍保持，不能据此宣称同表读写完全不等待。
+
+建立或结束读取 pin、提交操作和回收状态仍使用原写事务。旧活跃读取缺少身份记录时，在原获取事务内按 catalog/transaction ID 定点恢复，只接受原不可变元信息能唯一证明的身份；无法证明或已有身份冲突时继续拒绝，不用普通描述请求触发全库回填。服务重启仍在接纳请求前执行迁移，不使用跨 root 的进程全局“已初始化”标志。
+
+固定 iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9` 的 [SqlCatalog::Make](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/catalog/sql/sql_catalog.cc) 会调用 store 的 `Initialize`；[SqlCatalogTest.SetUp](https://github.com/apache/iceberg-cpp/blob/62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9/src/iceberg/test/sql_catalog_test.cc) 创建并持有 Catalog/Store。Lemo 保留就绪检查和原生加载、提交合同，将持久 Schema 的初始化放到已有服务生命周期。SQLite 的 [事务合同](https://www.sqlite.org/lang_transaction.html#read_transactions_versus_write_transactions) 允许多个读事务，但 `BEGIN IMMEDIATE` 会申请唯一写事务；启用 WAL 不会把这个写事务变成并发读。
+
+`iceberg_store` 核对冷连接及上游 `SqlCatalog::Make` 在另一连接持有写事务时仍可读取，并拒绝在 query-only 连接创建 pin；`metadata_runtime` 通过真实 RPC 在持有 SQLite 写事务期间观察另一张表的当前/历史 Schema、布局、存在性及目录列表，另保留读取身份回填、冲突和重启断言。该验证只说明这些请求不依赖写事务，不代表线程池饱和、存储延迟或端到端吞吐已测量；上游测试未运行。
 
 ### 外部事务表与既有实现
 

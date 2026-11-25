@@ -430,7 +430,7 @@ QueryService 的 `cancel_execution` 统一显式取消、消费过期和停服�
 
 `plan/statement.*` 是查询侧公共逻辑 Statement（输入 NativeQuery 与单一可选 SourceBinding INSERT 目标），`protocol/write_result.*` 是提交结果编码；二者属于 frontend-only 构建闭包，不依赖 DuckDB 或角色实现。`pg/plan_adapter.c` 保存 SELECT 输入与目标权限，`runtime.c` 运行无行描述的写 Portal，`pg_gateway.cpp` 刷新输入/目标上下文、传入独立 operation ID、单次提交并等待事务回执。
 
-master 的 ClusterWriteResolver 只返回执行计划和有效结果发布回调；CLI cluster 负责内部表注册、Writer sink 及 transaction 组合。master 在 Query 锁下裁决取消与 publication，在锁外执行发布，不链接 Catalog/TX 实现。`append_internal_table_sink` 由常驻 master 的入口组合层使用。PG core 补丁只允许非 RETURNING INSERT 走既有外部 Portal 策略，不引入 PG ModifyTable/业务 Executor。
+master 的 ClusterWriteResolver 只返回执行计划和有效结果发布回调；CLI cluster 负责内部表注册、Writer sink 及 transaction 组合。master 在 Query 锁下裁决取消与 publication，在锁外执行发布，不链接 Catalog/TX 实现。常驻 master 的入口组合层直接调用 `plan_table_output` 配置表输出。PG core 补丁只允许非 RETURNING INSERT 走既有外部 Portal 策略，不引入 PG ModifyTable/业务 Executor。
 
 T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快照关联，提供封存、原子提交与可达性围栏；不解析 manifest 或依赖 table/transaction 实现。内部 transaction 解析/验证 manifest 并登记成员，复用已登记旧组。平铺存储、seal、历史回填、提交与 GC 保留；旧平铺只读查询已退役，查询入口和拒绝契约见[Catalog 接口](compatibility/catalog.md#两层引用索引t05)，角色依赖不变。
 
@@ -945,6 +945,10 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 
 `execution/in_subquery_exec.hpp/.cpp` 归 `lemo_spark_execution`，按源保存 InSubqueryExec 状态与受管 native/broadcast 依赖角色；`cli/native_in_subquery_runtime.hpp` 只在上层组合既有 execution 和 native DuckDB 接口，不向 `lemo_catalyst_duckdb` 加 execution 反向依赖。详见[状态与原生边界](spark-aqe.md#in-subquery-exec-state)，生产广播/默认安装未接。
 
+`execution/scalar_subquery.hpp/.cpp` 同属 `lemo_spark_execution`，负责物理标量子查询的单列/基数、更新状态、身份和生命周期；`cli/native_scalar_subquery_runtime.hpp` 仅在 entry 组合既有原生 collection 与 Literal。完成结果经显式 `to_literal()` 交接，不令原生表达式编译器依赖 execution，不新增类型或取值权威。详见[ScalarSubquery 合同及未安装边界](spark-plan.md#scalar-subquery-execution)。
+
+`execution/plan_subqueries.hpp/.cpp`、`execution/adaptive/plan_adaptive_subqueries.hpp/.cpp` 与 `execution/dynamicpruning/plan_dynamic_pruning_filters.hpp/.cpp` 归 `lemo_spark_execution`，保留固定源普通准备、AQE 已编译 map 改写及 DPP 三条关系规划职责。`catalyst/expressions/dynamic_pruning_subquery.hpp` / `catalyst/plans/logical/dynamic_pruning_subquery.cpp` 定义正式 LP 子查询节点，归 `lemo_catalyst_plans`；原 generic `dynamic_pruning.hpp` marker 仍留表达式库，不反向引入 LP。默认装配、原生后端和完整 AQE 各自验证，见[子查询模块](spark-plan.md#scalar-subquery-execution)及 [AQE 子查询改写](spark-aqe.md#plan-adaptive-subqueries)。
+
 `execution/adaptive/cost_evaluator.hpp/.cpp`、`invalid_aqe_plan_exception.hpp/.cpp` 及 AdaptiveSparkPlanExec 核心重规划方法组归 `lemo_spark_execution`，复用原 plans/optimizer/Stage 与 planning owner。InvalidAQE 的结构化字段/actual plan 由原 planning failure 记录保存；SparkPlan 私有同frame回链scope不增加native长期图字段。详见[核心重规划合同](spark-aqe.md#adaptive-replanning-core-translation)。
 
 `execution/adaptive/stage_materialization_event.hpp/.cpp`、`stage_materialization_exception.hpp/.cpp` 归原 `lemo_spark_execution`；阶段完成队列沿 planning owner 的 Member/Trace 保存，复用原 PlanningFailure 的 cause/suppressed 记录，不新增 wire 或执行权威。真实回调/生产安装尚未接，见[阶段事件推进](spark-aqe.md#adaptive-stage-event-processing)。
@@ -956,3 +960,5 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 `cli/native_source_aqe_observer.hpp` 及 `native_aqe_observer.cpp` 的显式 source registry/observer 归 `lemo_entry`，沿原 selected Materialization 认证、原 source Submission 队列和同一规划 owner；不在 execution/rdd 底层引入 master 或 entry 依赖。仅已有 typed_execution 测试目标新增 lemo_entry 以消费实际适配，合同与未安装边界见[同实例投递](spark-aqe.md#source-shuffle-stage-registry)。
 
 `cli/native_adaptive_spark_plan.hpp/.cpp` 的 concrete controller/factory 归 `lemo_entry`，通过 managed services 适配 preprocessing/post-stage、广播和非 Shuffle 提交；完整默认规则和成本采用仍由 `lemo_spark_execution` 的 AdaptiveSparkPlanExec 拥有。execution 层仅增加提交钩子、同 action 的失效 Stage 退休和 context cache eviction，不反向依赖 entry。实际组合与恢复限制见[controller factory](spark-aqe.md#native-source-controller-factory)。
+
+`cli/native_adaptive_result_action.hpp/.cpp` 归 `lemo_entry`，沿原 ResultActionFactory/Coordinator/execute_native_result_handler 组合非阻塞 source action 驱动。managed DriverServices 仅保留原 services 的 Member 和经签发的 native signal outbox；外部 action 持有 Root/ProducerGuard/候选适配器，不进入 native RDD 或 execution 底层。实际生命周期及未安装边界见[source Result driver](spark-aqe.md#native-source-result-driver)。

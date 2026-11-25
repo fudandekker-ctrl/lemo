@@ -82,7 +82,7 @@ WorkerResourceConfig WorkerNode::environment_configuration() {
 WorkerNode::WorkerNode(const std::filesystem::path &root, const ExecutorResources &r)
     : WorkerNode(root, WorkerResourceConfig{"shared", 2, r.threads, r.memory_bytes, r.max_temp_bytes, r.process_partial}) {}
 WorkerNode::WorkerNode(const std::filesystem::path &root, const WorkerResourceConfig &c)
-    : configuration_(c),result_directory_(root/"result-read") {
+    : configuration_(c) {
     validate_worker_resources(c);
     instance_ = std::make_shared<DuckDBInstance>((root / "spill").string(), instance_resources(c));
     const auto result_root=query_result_storage_root();

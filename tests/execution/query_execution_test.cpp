@@ -359,6 +359,43 @@ LP logical() {
 // holding an unreviewed shared control block that could hide planning roots.
 std::vector<std::string> logs;
 
+void ordinary_preparation_entry_points() {
+    auto session = make<Session>();
+    const auto subquery_rules = e::QueryExecution::preparations(session, {}, true);
+    const std::vector<std::string> expected{
+        "org.apache.spark.sql.execution.bucketing.CoalesceBucketsInJoin",
+        "org.apache.spark.sql.execution.dynamicpruning.PlanDynamicPruningFilters",
+        "org.apache.spark.sql.execution.PlanSubqueries",
+        "org.apache.spark.sql.execution.RemoveRedundantProjects",
+        "org.apache.spark.sql.execution.exchange.EnsureRequirements",
+        "org.apache.spark.sql.execution.InsertSortForLimitAndOffset",
+        "org.apache.spark.sql.execution.ReplaceHashWithSortAgg",
+        "org.apache.spark.sql.execution.RemoveRedundantSorts",
+        "org.apache.spark.sql.execution.RemoveRedundantWindowGroupLimits",
+        "org.apache.spark.sql.execution.bucketing.DisableUnnecessaryBucketedScan"};
+    check(subquery_rules.size() == expected.size(), "ordinary subquery preparations lost a source relation rule");
+    for (size_t i = 0; i < expected.size(); ++i)
+        check(subquery_rules[i]->rule_name() == expected[i], "ordinary source preparation order changed");
+    const auto main_rules = e::QueryExecution::preparations(session);
+    check(main_rules.size() == expected.size() + 1 && main_rules.back()->rule_name() ==
+        "org.apache.spark.sql.execution.reuse.ReuseExchangeAndSubquery", "only the main query appends source reuse");
+    const auto logical_plan = logical(); logical_plan->set_analyzed();
+    const auto before = session->planning()->strategy()->calls;
+    const auto prepared = e::QueryExecution::prepare_executed_plan(session, logical_plan);
+    check(prepared && prepared->output().size() == 1 && session->planning()->strategy()->calls == before + 1 &&
+        session->analysis()->calls == 0 && session->cache_calls == 0 && session->normalize_calls == 0 &&
+        !logical_plan->get_tag_value(stage_tag),
+        "ordinary subquery clones and plans its existing LP once without rerunning analysis/cache/normalization");
+    check(e::QueryExecution::prepare_executed_plan(session, prepared) &&
+        session->planning()->strategy()->calls == before + 1 && session->active == 0,
+        "physical overload prepares the supplied PP without replanning or leaking Session activation");
+    session->planning()->strategy()->fail = true;
+    rejects<std::runtime_error>([&] { e::QueryExecution::prepare_executed_plan(session, logical_plan); });
+    check(session->active == 0, "ordinary planner failure restores Session activation");
+    rejects<std::invalid_argument>([&] { e::QueryExecution::prepare_executed_plan({}, logical_plan); });
+    rejects<std::invalid_argument>([&] { e::QueryExecution::prepare_executed_plan(session, PP{}); });
+    rejects<std::invalid_argument>([&] { e::QueryExecution::prepare_executed_plan(session, LP{}); });
+}
 void phases_and_clones() {
     auto session = make<Session>(); auto events = make<Events>();
     auto tracker = make<c::QueryPlanningTracker>(events);
@@ -635,6 +672,7 @@ int main() {
         host.invoke([](lemo::execution::PlanningOwnerAccess &) {
             auto thread_context = lemo::util::ThreadContext::bind_root();
             lemo::test::initialize_planner_conf();
+            qe_fixture::ordinary_preparation_entry_points();
             qe_fixture::phases_and_clones(); qe_fixture::rdd_handoff(); qe_fixture::cached_failures();
             qe_fixture::command_modes(); qe_fixture::normalization_and_lazy_detection();
         });

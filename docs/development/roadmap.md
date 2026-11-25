@@ -107,6 +107,10 @@ Result action 同链/远端寿命与 controller ID 的限定验证范围以原 A
 
 ### 下一核心里程碑、关键路径与工作量估计
 
+**2026-11-25 主干推进口径：** 按固定 Spark 模块及依赖推进完整 LP→EP，代表性查询检验真实交接，不以具体 SQL、类型或函数的数量安排主干顺序。字段身份/作用域、分布与排序、聚合阶段、必要准备、状态权威和生命周期是不可暂缺的架构合同；具体类型/函数/UDF 映射和非阻塞策略的覆盖缺口留在原 owner，接口必须允许继续扩展，尚不支持的路径明确拒绝。独立工作包可以并行实现，公共接口和默认组装集中协调；多个完整包形成集成批次后集中构建、测试和审查，不机械地逐小功能重复验证。提交、发布与运行验收分别记录，推送遵从本轮明确授权。
+
+当前按固定源完整模块组织批次：`execution/subquery.scala` → `DynamicPruning.scala` 的批处理子查询依赖与 `PlanDynamicPruningFilters.scala` → `PlanAdaptiveSubqueries.scala` → `QueryExecution.scala` 的普通准备入口与源顺序组装，再推进其余 `InsertAdaptiveSparkPlan.scala` 依赖。每包覆盖原文件的职责、调用关系和状态转换；PG、DuckDB 与既有运行时只做必要适配，不以逐个新增接口替代模块翻译。已经独立提交的 [Native read 扩展供给](../reference/planning-kernel.md#native-read-analyzer-extensions)保留实际交付边界；当前较大批次完成后集中构建、测试及审查。完整 AQE 的 source services、实际 Shuffle reader、非阻塞 driver 和候选 lowering 仍是剩余主干，不把 Result factory 或独立 controller 的存在记为生产闭环。当前模块实现及未安装边界归 [SparkPlan 子查询](../reference/spark-plan.md#scalar-subquery-execution)和 [AQE](../reference/spark-aqe.md)。
+
 **估计复核：2026-11-23，构造器第5批控制点；保留原基线与实际偏差，远期置信度低，仍无稳定主干吞吐。** 以下是包含取证、实现、必要审查、聚焦验证和文档提交的完整批次预算，不是规则数、完成百分比或交付日期。批次规模会随共同依赖合并，区间不能直接相加成人日；构建耗时也不能代表实现速度。原范围不变，所有主干缺口及目标内暂缓项最终仍须完成。
 
 **2026-11-23 接续决定：** 在独立 worktree `spark-lp-ep/cspark`、分支 `codex/spark-lp-ep` 从暂停基线 `2f7fda3e` 恢复，原分支及 `6971196f` 未验证WIP保留，不自动集成。用户已确认长期完整迁移目标不变，近期改为**永久LP经真实Session/QueryExecution、默认Planner及必要物理准备生成Prepared SparkPlan，再贯通生产Stage/Task与DuckDB，随后闭合AQE**。以下OP2/OP3清单保留为模块依赖，不再要求先补完所有非阻塞策略才推进其他主干。

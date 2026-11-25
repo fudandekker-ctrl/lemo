@@ -99,6 +99,9 @@ lemo_label_tests(resource_1
   spark_native_range
   spark_native_empty_relation
   spark_reuse_exchange_and_subquery
+  spark_scalar_subquery
+  spark_plan_subqueries
+  spark_plan_dynamic_pruning_filters
   spark_projected_properties
   spark_aggregate_exec
   spark_agg_utils

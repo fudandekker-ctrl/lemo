@@ -12,6 +12,7 @@
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/operator/logical_window.hpp>
 #include "lemo/execution/window/window_exec.hpp"
+#include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/spark_task/native_window_rdd.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
@@ -640,6 +641,140 @@ HashBuilt compile_hash(const TableDefinition &fixed,const HashCase & scenario,bo
         execution.public_schema.fields[i].nullable==output[i]->nullable(),"Hash Window final public metadata differs from actual root");
     return {std::move(execution),false,runtime,scenario};
 }
+struct GroupLimitCase { int32_t limit; bool descending=false, nulls_first=true, empty=false, enabled=true; };
+struct GroupLimitBuilt {
+    NativeRDDExecution execution;
+    std::weak_ptr<NativePlanningRuntime> runtime;
+};
+GroupLimitBuilt compile_group_limit(const TableDefinition &fixed,const GroupLimitCase &scenario) {
+    e::PlanningHeapHost host;std::optional<GroupLimitBuilt> result;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto binding=util::ThreadContext::bind_root();
+        auto runtime=NativePlanningRuntime::create_native_safe();
+        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto services=Services::create(runtime,context);
+        auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
+        auto connection=connection_owner.get();
+        auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+        conf->set_conf_string("spark.sql.shuffle.partitions","4");
+        // The explicit logical candidate tests the actual strategy/backend;
+        // disabling inference also proves the ordinary Window fallback below.
+        conf->set_conf_string("spark.sql.optimizer.excludedRules",
+            conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
+            ",org.apache.spark.sql.catalyst.optimizer.InferWindowGroupLimit");
+        NativeReadSessionOptions options;
+        options.planner.join_selection.join_selection.num_shuffle_partitions=4;
+        options.preparations.requirements.num_shuffle_partitions=4;
+        options.preparations.requirements.default_num_shuffle_partitions=4;
+        auto backend=make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
+        auto session=NativeReadSession::create(access,connection_owner,make_bound_native_read_catalog(access),make<Hints>(),
+            c::NativeSQLConfLease::acquire(conf),make<sql::ExperimentalMethods>(),backend,
+            make_native_read_log_diagnostics(access),NativeReadCachePolicy::DisabledRegistration,options);
+        auto query=test::scan_query_fixture("candidate_orders",fixed);
+        auto provider=make_native_fixed_read_builder(access,{{"candidate_orders",fixed}},
+            NativeFixedSplitProvider::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,p::SourcePartitionDomain domain) {
+                    return p::fixed_source_domain_partitions(domain);
+                }));
+        auto input=build_catalyst_query(*connection,query,provider);const auto attributes=input->output();
+        if(scenario.empty)input=make<c::Filter>(make<c::Literal>(d::Value::BOOLEAN(false)),input);
+        CatalystExpressionCompiler compiler(*connection,c::AttributeSeq(attributes));
+        c::Expression::Children partitions{attributes[0]};
+        c::SortOrder::Ordering orders{
+            compiler.bind_order(make<c::SortOrder>(attributes[1],scenario.descending?c::SortDirection::descending():c::SortDirection::ascending(),
+                scenario.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last())),
+            compiler.bind_order(make<c::SortOrder>(attributes[2],c::SortDirection::ascending(),c::NullOrdering::nulls_last()))};
+        auto rank=function(*connection,Kind::RowNumber);
+        if(scenario.enabled)input=make<c::WindowGroupLimit>(partitions,orders,rank,scenario.limit,input);
+        auto frame=make<c::SpecifiedWindowFrame>(c::RowFrame,make<c::UnboundedPreceding>(),make<c::CurrentRow>());
+        auto specification=make<c::WindowSpecDefinition>(partitions,orders,frame);
+        c::Window::WindowExpressions windows{make<c::Alias>(make<c::WindowExpression>(rank,specification),"rn")};
+        auto window=make<c::Window>(windows,partitions,orders,input);
+        const auto output=window->output();
+        auto predicate=CatalystExpressionCompiler(*connection,c::AttributeSeq(output)).bind_comparison(
+            make<c::LessThanOrEqual>(output.back(),make<c::Literal>(d::Value::BIGINT(scenario.limit))));
+        auto qe=session->execute_plan(make<c::Filter>(predicate,window));
+        const auto view=qe->to_rdd();
+        unsigned partial=0,final=0;
+        qe->executed_plan()->foreach([&](const e::SparkPlan::Ptr &node) {
+            if(const auto candidate=cast<e::window::WindowGroupLimitExec>(node)) {
+                (candidate->mode()==e::window::WindowGroupLimitMode::Partial?partial:final)++;
+                check(candidate->partition_spec().size()==1 && candidate->order_spec().size()==2 &&
+                    candidate->limit()==scenario.limit && e::exchange::ValidateRequirements::validate_node(*candidate),
+                    "WindowGroupLimit lost its actual single-key ordering/distribution contract");
+            }
+        });
+        check(scenario.empty || (scenario.enabled?(partial==1 && final==1):(partial==0 && final==0)),
+            "WindowGroupLimit strategy omitted a phase or changed the disabled fallback");
+        auto native=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
+        if(scenario.enabled && !scenario.empty) {
+            const auto ordinary=native_window_input(*native);
+            const auto candidate=ordinary?cast<NativeWindowGroupLimitPlanningRDD>(ordinary->parent()):Borrow<NativeWindowGroupLimitPlanningRDD>{};
+            check(bool(candidate),"ordinary Window bypassed its actual Final candidate output");candidate->validate();
+            const auto reader=candidate->hash_reader();
+            const auto local=reader?cast<NativeWindowGroupLimitPlanningRDD>(reader->parent()):Borrow<NativeWindowGroupLimitPlanningRDD>{};
+            check(local && local->actual()->mode()==e::window::WindowGroupLimitMode::Partial &&
+                candidate->actual()->mode()==e::window::WindowGroupLimitMode::Final &&
+                candidate->get_num_partitions()==4 && local->get_num_partitions()==3,
+                "WindowGroupLimit lost its actual Partial/Hash/Final RDD domains");local->validate();
+            const auto inputs=ordinary->task_inputs();
+            check(inputs.size()==1 && inputs[0].owner==candidate,
+                "ordinary Window Task cutoff bypassed Final candidate filtering");
+            auto zero=make<e::window::WindowGroupLimitExec>(partitions,orders,rank,0,
+                e::window::WindowGroupLimitMode::Partial,local->parent()->region());
+            rejects([&] { backend->window_group_limit(zero,local->parent()); });
+        }
+        auto execution=lower_native_rdd_execution(view,{p::PlanId(700),0},p::SessionId(701));
+        size_t hash_writers=0,candidates=0;
+        for(const auto &stage:execution.query.stages) {
+            for(const auto &exchange:stage.exchanges)if(exchange.kind==ExchangeKind::Hash) {
+                ++hash_writers;check(exchange.buckets==4,"WindowGroupLimit changed its selected Hash domain");
+            }
+            for(const auto &task:stage.tasks) {
+                const auto &fragment=plan_native_fragment(stage,task);
+                const auto inspect=[&](const NativeTaskFragment &leaf) {
+                    if(leaf.format_version==89) {++candidates;check(leaf.partitioning.scope==NativePartitionScope::PartialWindow,
+                        "ordered candidate claimed a complete window domain");}
+                };
+                if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
+                else inspect(fragment);
+            }
+        }
+        check(scenario.empty || (hash_writers==1 && (scenario.enabled?candidates>0:candidates==0)),
+            "WindowGroupLimit lost its actual Hash writer/candidates or altered the disabled fallback");
+        check(execution.public_schema.fields.size()==4 && execution.output_expr_ids.size()==4 &&
+            native->region()->output().size()==4,"WindowGroupLimit leaked temporary rank columns");
+        result.emplace(GroupLimitBuilt{std::move(execution),runtime});
+    });
+    host.collect();host.close();check(result->runtime.expired(),"WindowGroupLimit retained planning runtime");
+    return std::move(*result);
+}
+void run_group_limit(const Directory &directory,DuckDBExecutor &oracle,const Endpoint &first,const Endpoint &second) {
+    const auto a=directory.path/"candidate-a.parquet",b=directory.path/"candidate-b.parquet";
+    const std::string rows="SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT,7::BIGINT),(NULL,1,10),"
+        "(1,NULL,5),(1,1,10),(1,1,20),(1,2,30),(1,2,30),(2,1,NULL),(2,3,50)) t(grp,key,value)";
+    oracle.query("COPY ("+rows+") TO "+sql_string(a.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY ("+rows+") TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    const auto fixed=discover_parquet_table({a,b,a});
+    const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
+    const std::vector<GroupLimitCase> cases{{1},{3,true,false},{100,false,false},{3,false,true,true},{3,false,true,false,false}};
+    std::vector<GroupLimitBuilt> plans;
+    for(const auto &scenario:cases)plans.push_back(compile_group_limit(fixed,scenario));
+    for(size_t iteration=0;iteration<=plans.size();++iteration) {
+        const size_t index=iteration==plans.size()?0:iteration;const auto &scenario=cases[index];
+        test::RegisteredCoordinator coordinator(directory.path/("candidate-run-"+std::to_string(iteration)),{first,second});
+        const auto result=coordinator.execute(plans[index].execution.query);
+        const auto order="key "+std::string(scenario.descending?"DESC":"ASC")+
+            (scenario.nulls_first?" NULLS FIRST":" NULLS LAST")+",value ASC NULLS LAST";
+        const auto expected="SELECT * FROM (SELECT grp,key,value,row_number() OVER (PARTITION BY grp ORDER BY "+order+
+            ") AS rn FROM "+source+(scenario.empty?" WHERE FALSE":"")+") ranked WHERE rn <= "+std::to_string(scenario.limit);
+        const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
+            "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
+            "WindowGroupLimit changed cross-map groups, NULLs, ties or duplicate row bags");
+    }
+}
 void run_hash(const Directory &directory,DuckDBExecutor &oracle,const Endpoint &first,const Endpoint &second) {
     const auto a=directory.path/"hash-a.parquet",b=directory.path/"hash-b.parquet";
     // Four actual groups (three BIGINTs and NULL) force a collision at two
@@ -824,6 +959,7 @@ void run(const Directory &directory) {
     check(plans.size()+2==14 && upper_plans.size()+2==8 && upper_selected==32 && selected+upper_selected==86,
         "Window original14/54 plus upper8/32 execution matrix changed");
     run_hash(directory,oracle,first.endpoint(),second.endpoint());
+    run_group_limit(directory,oracle,first.endpoint(),second.endpoint());
 }
 }
 int main() {

@@ -47,6 +47,12 @@ SubqueryExec::GCArgs SubqueryExec::prepare(PlanningOwnerAccess &access, std::str
     if (limit && *limit < 0) throw std::invalid_argument("negative subquery row limit");
     return {capture_origin(), prepare_children(access, {child}), {std::move(name), limit}};
 }
+PlanningBorrow<const SubqueryExec> SubqueryExec::create_for_scalar_subquery(PlanningOwnerAccess &access,
+        std::string name, Ptr child) {
+    // basicPhysicalOperators.scala:891-895: retain a second row as the
+    // cardinality-error witness without collecting an unbounded result.
+    return c::NodeFactory<SubqueryExec>::make(access, std::move(name), child, 2);
+}
 SparkPlan::Ptr SubqueryExec::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("SubqueryExec child arity");
     auto access = c::CurrentAccess::get(); return c::NodeFactory<SubqueryExec>::make(access, name(), children[0], max_num_rows());

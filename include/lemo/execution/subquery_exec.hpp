@@ -42,6 +42,7 @@ class SubqueryExec final : public CollectedSubqueryExec {
     friend struct catalyst::NodeFactory<SubqueryExec>;
     static GCArgs prepare(PlanningOwnerAccess &, std::string, Ptr, std::optional<int32_t> = {});
 public:
+    static PlanningBorrow<const SubqueryExec> create_for_scalar_subquery(PlanningOwnerAccess &, std::string, Ptr);
     SubqueryExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : CollectedSubqueryExec(access, std::move(args.origin), std::move(args.children)), fields_(std::move(args.fields)) {}
     const std::string &name() const override { return fields_.get<0>(); }

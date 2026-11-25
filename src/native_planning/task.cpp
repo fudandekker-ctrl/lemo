@@ -303,6 +303,7 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
     }
     result.ordered_join=fragment.format_version==65 || fragment.format_version==72 || fragment.format_version==76 || fragment.format_version==77;
     result.expand=fragment.format_version==82;
+    result.ordered_window_candidates=fragment.format_version==89;
     result.ordered_existence_join=fragment.format_version==76?1:fragment.format_version==77?2:0;
     result.ordered_left_join=fragment.format_version==72;
     result.composite_join_keys=fragment.format_version==51 || fragment.format_version==60;
@@ -449,7 +450,7 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::MapPipeline) result.format_version = 22;
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::UnionLocal) result.format_version = 23;
     if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::GroupedUnionLocal) result.format_version = 24;
-    if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::PartialWindow) result.format_version = 25;
+    if (fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::PartialWindow) result.format_version = fragment.ordered_window_candidates ? 89 : 25;
     if(fragment.partition_pairs){result.partition_pairs=true;result.format_version=fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::PartitionedNestedLoopJoin?53:27;}
     if (fragment.state_codec && fragment.window && fragment.partitioning &&
         fragment.partitioning->scope==NativePartitionScope::HashWindow) result.format_version=29;
@@ -485,6 +486,8 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
     if(fragment.composite_aggregate_lineage) result.format_version=62;
     if(fragment.dedup_lineage) result.format_version=63;
     if(fragment.left_build_nested_loop) result.format_version=64;
+    if(fragment.ordered_window_candidates && result.format_version!=89)
+        throw std::invalid_argument("ordered window candidate cannot acquire another native capability");
     return result;
 }
 static void validate_native_task_signature(const NativeFragment &fragment, const NativeTaskFragment &result) {

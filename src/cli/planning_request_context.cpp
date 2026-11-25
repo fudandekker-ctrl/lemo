@@ -47,6 +47,9 @@ PlanningRequestContext::OwnerScope::OwnerScope(const PlanningRequestContext &req
     properties->set_property(util::CallSite::LONG_FORM, request.call_site_.long_form);
     context_->set_local_properties(std::move(properties));
 }
+bool PlanningRequestContext::matches_sql_conf(const std::shared_ptr<const sql::internal::SQLConf> &configuration) const noexcept {
+    return configuration && configuration == configuration_ && !configuration.owner_before(configuration_) && !configuration_.owner_before(configuration);
+}
 PlanningRequestContext::OwnerScope::~OwnerScope() noexcept {
     if (thread_ != std::this_thread::get_id()) std::terminate();
     context_->set_local_properties(previous_properties_);
