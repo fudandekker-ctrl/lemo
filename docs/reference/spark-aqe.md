@@ -701,3 +701,6 @@ QueryStage ID归属核正与首包（已实现，未构建/运行验证）：本
 **寿命与重复执行。** 新factory是显式query/controller owner，允许它在存活期间保留实际Session/PP/编译Runtime；这必须与无factory的sealed-artifact不保活Runtime测试分开，不能偷偷删除后者。每执行driver/observer持必要根到实际detach排空；关停或编译/安装失败保原错误，不在finalizer伪造完成。factory释放及最后外部句柄撤除后按原GC/owner排空回收。实际LP/PP共享缓存及未来完整重规划事件循环仍归其原owner，当前默认安装不宣称已实现全部Spark createQueryStages顺序/LogicalQueryStage替换。
 
 **影响、替代与验收。** 范围为master编译附件及QueryService读调用点、CLI默认NativeRead组合、原observer工厂及其全部包装/夹具、原进度文档；无新Task wire、执行物化、调度器或运行依赖。不安装只能保留当前显式驱动入口，不能完成默认读路径；借lifecycle回调或反向链接CLI会混淆返回值/模块职责，不采用。验证集中覆盖默认服务/PG代表读、重复同controller新action/独立query IDs、source身份拒绝、无factory与table路径、取消/失败、local/remote结果及最后factory/Runtime释放；复用现有资源和正式runner，不为每个接口提交单跑。公共附件、observer签名及默认主路径变化待本提案确认；当前ID角色及普通兼容准备可继续，不重复审批已批准Result action终态合同。
+
+
+已批准范围内的remote驱动验证补齐（夹具已实现，未运行）：原独立Result Stage同链场景扩为local/remote成功和预取消四组，保原全部本地/取消、行袋、54 Attempts和恢复断言。remote成功要求实际Worker descriptors且无Master result文件；核每个descriptor对应原选中source输出，先释放Result owner/GC并确认Session/PP Runtime失效，再由外部consumer续租、下载及核bytes/SHA，完成同一NULL/重复完整行袋，最后沿原RPC释放实际Worker租约。异常路径用test-only RAII回收已取得的remote key；规划层不加入租约管理或新结果编码。此包只扩原fixture，未改默认QueryService；ID生成器首包及本remote夹具留到同一范围里程碑集中验证，不把前一local绿测外推到remote。默认factory提案仍待确认。

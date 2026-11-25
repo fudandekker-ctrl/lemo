@@ -523,26 +523,32 @@ void run(const Directory &directory) {
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     // Separate real Stage -> handler -> Future -> publication executions.
     // Keep every original sealed-artifact Runtime-release assertion above.
-    for (bool cancel : {false, true}) {
+    for (const auto &mode : std::vector<std::pair<bool, QueryResultDelivery>>{
+            {false, QueryResultDelivery::LocalFile}, {false, QueryResultDelivery::RemotePartitions},
+            {true, QueryResultDelivery::LocalFile}, {true, QueryResultDelivery::RemotePartitions}}) {
+        const bool cancel = mode.first;
+        const auto delivery = mode.second;
+        const bool remote = delivery == QueryResultDelivery::RemotePartitions;
         NativeResultStageExecution result_stage;
         auto live = compile(fixed, Case{}, planning_heap->dispatcher(), false, &result_stage);
         check(!live.runtime.expired() && !result_stage.is_materialized() && !result_stage.has_failed(),
             "external Result owner must retain the actual Session/PP until execution drains");
         {
             NetworkOptions options; options.aqe_enabled = true; options.aqe_rules.coalesce = true;
-            test::RegisteredCoordinator coordinator(directory.path/(cancel ? "result-stage-cancel" : "result-stage-success"),
+            const auto name = std::string("result-stage-") + (remote ? "remote-" : "local-") + (cancel ? "cancel" : "success");
+            test::RegisteredCoordinator coordinator(directory.path/name,
                 {first.endpoint(), second.endpoint()}, options);
             auto query = live.execution.query;
             auto definition = std::move(query).bind_execution(coordinator.query_id());
             auto foreign = definition;
             foreign.native_job = std::make_shared<const NativeJobCompilation>(*definition.native_job);
-            rejects([&] { (void)result_stage.execute(coordinator, foreign, QueryResultDelivery::LocalFile); });
+            rejects([&] { (void)result_stage.execute(coordinator, foreign, delivery); });
             check(!result_stage.is_materialized() && !result_stage.has_failed(),
                 "foreign compilation is rejected before handler submission or Stage state mutation");
             if (cancel) {
                 check(coordinator.request_cancel(), "cancel source accepts cancellation before Result dispatch");
                 std::exception_ptr actual;
-                try { (void)result_stage.execute(coordinator, std::move(definition), QueryResultDelivery::LocalFile); }
+                try { (void)result_stage.execute(coordinator, std::move(definition), delivery); }
                 catch (const Cancelled &) { actual = std::current_exception(); }
                 check(actual && result_stage.has_failed() && !result_stage.is_materialized(),
                     "actual cancellation settles the handler Future and publishes Stage failure only");
@@ -551,17 +557,63 @@ void run(const Directory &directory) {
                 try { failure.rethrow(); } catch (...) { retained = std::current_exception(); }
                 check(retained == actual, "actual Result Stage publishes the same execution cancellation record");
             } else {
-                const auto value = result_stage.execute(coordinator, definition, QueryResultDelivery::LocalFile);
+                const auto value = result_stage.execute(coordinator, definition, delivery);
                 const auto &delivered = value.get<NativeResultHandlerValue>().result();
                 check(result_stage.is_materialized() && !result_stage.has_failed() && !result_stage.failure(),
                     "actual handler success reaches the original Result Stage publication cells");
+                source_job_completed(*live.observed, coordinator.attempts(), 1);
+                rejects([&] { (void)result_stage.execute(coordinator, definition, delivery); });
+                // Only the external consumer renews/releases these native
+                // descriptors; the planning graph must not own Worker leases.
+                struct ConsumerLeaseGuard {
+                    const std::vector<RemoteResultFile> &files;
+                    bool released = false;
+                    ~ConsumerLeaseGuard() {
+                        if (!released) for (const auto &file : files)
+                            try { NetworkClient(file.owner, 30000).release_result(file.incarnation, file.key); } catch (...) {}
+                    }
+                } leases{delivered.remote_files};
+                std::string actual;
+                if (remote) {
+                    check(delivered.artifact.empty() && !delivered.remote_files.empty(),
+                        "remote Result Stage must return actual Worker descriptors without a Master result file");
+                    const auto &receipts = live.observed->job_receipts.front();
+                    check(delivered.remote_files.size() == receipts.size(), "remote delivery must retain each actual nonempty selected output");
+                    result_stage = {};
+                    planning_heap->collect();
+                    check(live.runtime.expired(), "remote consumer value must not keep the released Session/PP Runtime alive");
+                    std::string paths;
+                    for (size_t i = 0; i < delivered.remote_files.size(); ++i) {
+                        const auto &file = delivered.remote_files[i];
+                        check(file.identity.query_id == coordinator.query_id() &&
+                            std::any_of(receipts.begin(), receipts.end(), [&](const auto &receipt) {
+                                return receipt.selected->identity == file.identity && file.output < receipt.selected->outputs.size() &&
+                                    receipt.selected->outputs[file.output].bytes == file.bytes;
+                            }), "remote handler descriptor must identify an actual selected source output");
+                        NetworkClient(file.owner, 30000).renew_result(file.incarnation, file.key, 30000);
+                        const auto path = directory.path/(name + "-" + std::to_string(i) + ".parquet");
+                        NetworkClient(file.owner, 30000).download(file.key, file.bytes, path);
+                        const auto fingerprint = fingerprint_local_file(path);
+                        check(fingerprint.bytes == file.bytes && fingerprint.sha256 == file.sha256,
+                            "remote result download must preserve actual selected bytes and SHA");
+                        if (!paths.empty()) paths += ',';
+                        paths += sql_string(path.string());
+                    }
+                    actual = "SELECT * FROM read_parquet([" + paths + "])";
+                } else {
+                    check(delivered.remote_files.empty() && !delivered.artifact.empty(), "local Result Stage must not acquire remote leases");
+                    actual = "SELECT * FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
+                }
                 const auto expected = "SELECT key,count(value),count(*) FROM " + source + " GROUP BY key";
-                const auto actual = "SELECT * FROM read_parquet(" + sql_string(delivered.artifact.string()) + ")";
                 check(oracle.query("WITH e AS ("+expected+"),a AS ("+actual+") SELECT * FROM ((SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
                     "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e))").rows == 0,
                     "Result Stage handler changed complete NULL/duplicate result bag");
-                source_job_completed(*live.observed, coordinator.attempts(), 1);
-                rejects([&] { (void)result_stage.execute(coordinator, definition, QueryResultDelivery::LocalFile); });
+                std::set<std::pair<std::string, std::string>> owners;
+                for (const auto &file : delivered.remote_files) owners.emplace(file.owner.str(), file.incarnation);
+                for (const auto &owner : owners)
+                    check(NetworkClient(Endpoint::parse(owner.first), 30000).release_results(owner.second, coordinator.query_id()),
+                        "external Result consumer must release its actual Worker query leases");
+                leases.released = true;
             }
         }
         result_stage = {};
