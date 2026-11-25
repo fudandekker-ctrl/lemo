@@ -1556,6 +1556,34 @@
       ],
       "record_type": "具体任务",
       "source_id": "AQE-INVENTORY"
+    },
+    {
+      "id": "CORE-ANALYZER-EXTENSIONS",
+      "title": "真实 Session 的 Analyzer 扩展供给",
+      "type": "Feature",
+      "component": "基础执行",
+      "epic": "EPIC-PLANNING-MIGRATION",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "risk": "R1",
+      "package": "P1",
+      "status": "方案成型",
+      "goal": "沿既有 Analyzer 扩展点提供查询级规则与检查供给，使策略扩展无需修改内部 ReadAnalyzer。",
+      "acceptance": "真实 NativeReadSession 按源批次消费 resolution/hint/post-hoc/check 扩展；保持资格、错误和作用域边界，跨 GC 保活并在末根释放后回收。",
+      "next": "本包实现已写入；与物理 ScalarSubquery 前置组成集成批次集中构建、测试和独立审查。",
+      "note": "基线25ee8288b。固定 Spark BaseSessionStateBuilder 与 SparkSessionExtensionSuite 已实际读取并核验索引摘要；显式 C++ Member/closure 列表承接，不新增阶段或权威。未构建、未运行，不关闭完整入口/Analyzer。",
+      "published": false,
+      "delivery": "",
+      "accepted": false,
+      "documents": [
+        "docs/reference/planning-kernel.md#native-read-analyzer-extensions"
+      ],
+      "depends_on": [],
+      "related_task_ids": [
+        "T20"
+      ],
+      "record_type": "具体任务",
+      "source_id": "CORE-ANALYZER-EXTENSIONS"
     }
   ],
   "states": [
@@ -28365,6 +28393,34 @@
         ],
         "record_type": "具体任务",
         "source_id": "AQE-INVENTORY"
+      },
+      {
+        "id": "CORE-ANALYZER-EXTENSIONS",
+        "title": "真实 Session 的 Analyzer 扩展供给",
+        "type": "Feature",
+        "component": "基础执行",
+        "epic": "EPIC-PLANNING-MIGRATION",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "risk": "R1",
+        "package": "P1",
+        "status": "方案成型",
+        "goal": "沿既有 Analyzer 扩展点提供查询级规则与检查供给，使策略扩展无需修改内部 ReadAnalyzer。",
+        "acceptance": "真实 NativeReadSession 按源批次消费 resolution/hint/post-hoc/check 扩展；保持资格、错误和作用域边界，跨 GC 保活并在末根释放后回收。",
+        "next": "本包实现已写入；与物理 ScalarSubquery 前置组成集成批次集中构建、测试和独立审查。",
+        "note": "基线25ee8288b。固定 Spark BaseSessionStateBuilder 与 SparkSessionExtensionSuite 已实际读取并核验索引摘要；显式 C++ Member/closure 列表承接，不新增阶段或权威。未构建、未运行，不关闭完整入口/Analyzer。",
+        "published": false,
+        "delivery": "",
+        "accepted": false,
+        "documents": [
+          "docs/reference/planning-kernel.md#native-read-analyzer-extensions"
+        ],
+        "depends_on": [],
+        "related_task_ids": [
+          "T20"
+        ],
+        "record_type": "具体任务",
+        "source_id": "CORE-ANALYZER-EXTENSIONS"
       }
     ],
     "legacy_entries": [
