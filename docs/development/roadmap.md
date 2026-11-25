@@ -118,7 +118,7 @@ Result action 同链/远端寿命与 controller ID 的限定验证范围以原 A
 必要依赖按实际装配顺序展开：
 
 1. OP1已有控制合同复用；主线程先核查询级 `OptimizerServices` 的实际消费者/环境身份，补缺的公共服务合同。动态迭代/排除已完成，不再次重做配置框架。
-2. OP2基线六条中的LikeSimplification已按获批资格迁入限定native域；当前未迁五条为 OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、UnwrapCastInBinaryComparison、OptimizeCsvJsonExprs。分别依赖Rand种子/边界、整数重排错误域、对象节点/身份、Cast比较及IN资格、JSON/CSV表达式/schema。后两者helper/suite及对象族native边界尚待完整核实；不能承诺只改一条规则文件。
+2. OP2基线六条中的LikeSimplification已按获批资格迁入限定native域；当前尚未默认闭合五条为 OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、UnwrapCastInBinaryComparison、OptimizeCsvJsonExprs；[OptimizeRand](../reference/catalyst-rules.md#optimize-rand)已有完整源码候选，原生资格及默认接入另列。分别依赖Rand种子/边界、整数重排错误域、对象节点/身份、Cast比较及IN资格、JSON/CSV表达式/schema。UnwrapCastInBinaryComparison 的源码分支、原生资格、默认接入与验证分别见[规则状态](../reference/catalyst-rules.md#simplify-casts)；已有候选不等于默认迁入。JSON/CSV helper/suite及对象族native边界尚待完整核实；不能承诺只改一条规则文件。
 3. OP3基线缺 ReplaceExceptWithFilter、DecimalAggregates、Object原四规则、OptimizeOneRowPlan、NormalizeFloatingNumbers 五组；单行组已按下述边界完成，本批NormalizeFloatingNumbers原Once/标量规则已接，复杂递归仍待补，ReplaceExceptWithFilter及原七规则装配现已接入（运行验证见规则owner），Decimal/Object仍缺。对象组与EliminateSerialization共享前置；Decimal需聚合/窗口精度资格；浮点需Join/Window键的equality/hash资格。已有节点/服务先复用，不默认重写引擎。
 4. 既有 PushFoldableIntoBranches 等反例的必要保护按原owner等待适配决定；ReplaceExceptWithFilter残留Filter保护已明确并实现，验证状态归原owner；已批准适配不再反复询问。未合格域明确拒绝，不能靠删规则、空批次或静默旧链接通。
 5. 主线程在原位置装配完整列表，验证两轮共享列表/扩展、必要规则保护、可选禁用仍合法、子查询递归、配置/检查/错误合同。随后才能评估核心Optimizer模块闭合；SparkOptimizer扫描/core、真实Session供给与生产接入仍独立属于OP4/QE2。

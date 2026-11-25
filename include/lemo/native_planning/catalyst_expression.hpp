@@ -21,6 +21,14 @@ public:
     CatalystExpressionCompiler(duckdb::Connection &connection, const catalyst::AttributeSeq &input)
         : connection_(connection), input_(input) {}
     duckdb::unique_ptr<duckdb::Expression> compile(const catalyst::Expression::Ptr &) const;
+    // Query-native evaluation services for Spark UnwrapCastInBinaryComparison.
+    bool can_unwrap_numeric_cast(const execution::PlanningBorrow<const catalyst::Cast> &) const;
+    std::optional<std::tuple<std::optional<duckdb::Value>, int, int, int>> unwrap_numeric_literal(
+        const execution::PlanningBorrow<const catalyst::Cast> &,
+        const execution::PlanningBorrow<const catalyst::Literal> &) const;
+    std::optional<std::pair<std::vector<duckdb::Value>, bool>> unwrap_temporal_literal(
+        const execution::PlanningBorrow<const catalyst::Cast> &,
+        const execution::PlanningBorrow<const catalyst::Literal> &) const;
     std::optional<bool> qualify_up_cast(const duckdb::LogicalType &source, const duckdb::LogicalType &target) const;
     std::optional<std::pair<duckdb::Value,int>> rounded_decimal_literal(
         const execution::PlanningBorrow<const catalyst::Cast> &,

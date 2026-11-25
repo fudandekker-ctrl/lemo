@@ -1081,84 +1081,59 @@ Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅
 原生验证为7种 Join×双方非空/左空/右空共21个封闭 Task 对照，显式使用 Shuffle Hash 提示隔离传播机制；检查输出类型与结果多重集，含重复行和外连接 NULL。12个 Project/Filter 场景覆盖 literal/typed NULL/foldable Coalesce、空/非空输入。Union 组合只有两个分支独立 Task 与预期值对照，未执行完整 Union 后端；聚合本轮只有永久树改写断言，未扩称完整聚合 Task 验证。完整默认 Optimizer/Analyzer、生产 SQL 入口、Shuffle 多分区、AQE/恢复及任意 UDF 副作用未由本增量证明。
 
 
+<a id="optimize-rand"></a>
+## OptimizeRand：完整源码候选
+
+[规则](../../include/lemo/catalyst/optimizer/optimize_rand.hpp)与[实现](../../src/catalyst/optimizer/optimize_rand.cpp)翻译固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [OptimizeRand.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/OptimizeRand.scala) 全部58行，核读同名 Suite 全部164行。完整保留三个模式同时满足的 transformAllExpressionsWithPruning、同一 ruleId、Literal-left / Rand-left 的分支顺序、swapComparison 与 eliminateRand 四比较分支；没有添加另一套随机数算法。
+
+按源 Rand 的 `[0,1)` 合同，> 在阈值<0为true、>=1为false；>= 在阈值<=0为true、>=1为false；< 在阈值>=1为true、<=0为false；<= 在阈值>=1为true、<0为false。其余保留比较；Literal在左的 ordering 按源先交换并翻转不等号，未被消除的比较也保持交换后的规范形状。EqualTo/EqualNullSafe、Randn、非DOUBLE及NULL literal不消除，NaN阈值不命中任何边界。交换保留原Rand/seed对象；若原比较已绑定，沿NativeComparisonBinding的四ordering共享同型事实保留附件，不改变输入类型或换用执行函数。
+
+这是**基本规则结构的独立候选实现**，CMake登记源文件，但默认工厂和精确排除不变。[Rand原生前置能力](catalyst-expressions.md#rand-native-prerequisite)的seed/partition/re-execution及实际范围、异常和状态消除资格仍未闭合；不能将本候选用于已验收的生产计算。固定DuckDB v2.0.0的 `extension/core_functions/scalar/random/random.cpp`、`src/common/random_engine.cpp`、`src/include/duckdb/common/random_engine.hpp` 与 `test/sql/function/numeric/test_random.test` 已读：random是VOLATILE、从查询引擎取得local seed并调用NextRandom；不能直接替代Spark的seeded Rand，也不能仅据函数注释认定严格半开范围已证明（原实现由64位整数转double再ldexp）。这些是后续集中适配项，本批不修改生成器或seed协议。
+
+[案例](../../tests/catalyst/optimizer_framework_test.cpp)的 `optimize_rand_source_contracts` 按固定Spark suite和明确的端点真值表编写：四比较×双方向×9种阈值（含±0、±Inf、NaN）、原Rand/seed身份、规范比较类、Project输出身份和固定点，另含equality/NULL/type/Randn不改、嵌套And和无关计划剪枝。案例只证明待运行的规划结构断言，不冒充随机值/状态/异常、完整ConstantFolding/BooleanSimplification/PruneFilters组合或生产执行证据。未编译、未跑测试。
+
+本轮完成条件为整条源规则、构建登记、调用案例和文档；父目标仍保留原生资格、默认接入和运行验证。库存口径：主Operator中**完全缺规则候选为3条**（ReorderAssociativeOperator、EliminateSerialization、OptimizeCsvJsonExprs）；OptimizeRand转为“已有完整源码候选，资格/接入未闭合”，不计作已实现并验证。默认装配仍有原7项必须精确排除，数量未减少；外围批次与此前六类核查覆盖不因本批扩增，不重做或外推尚未核查部分。
+
 <a id="simplify-casts"></a>
-## UnwrapCastInBinaryComparison：限定数值候选域
+## UnwrapCastInBinaryComparison：源码分支与原生资格
 
-[候选规则](../../include/lemo/catalyst/optimizer/unwrap_cast_in_binary_comparison.hpp)与[实现](../../src/catalyst/optimizer/unwrap_cast_in_binary_comparison.cpp)对照 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `UnwrapCastInBinaryComparison.scala`。本批核读完整规则和 suite 中有符号整数、两侧方向、NULL、范围及资格案例。采用源 plan/expression 两层剪枝、同一 RuleId、六种比较、常量侧移动及 falseIfNotNull/trueIfNotNull 机制；只有独立候选，没有装入默认 Operator，原精确排除仍必须保留。
+[候选规则](../../include/lemo/catalyst/optimizer/unwrap_cast_in_binary_comparison.hpp)、[实现](../../src/catalyst/optimizer/unwrap_cast_in_binary_comparison.cpp)以 Spark **4.0.1** 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [UnwrapCastInBinaryComparison.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/UnwrapCastInBinaryComparison.scala) 为迁移基线。实际核读完整规则、同名 Suite、UpCastRule、DecimalType；不声称运行过 JVM suite。关系改写按原分支、顺序和辅助机制翻译；类型、常量求值、舍入、溢出、异常由固定 DuckDB **v2.0.0** 提供，不另写 C++ 行转换内核。
 
-整数部分限于无 alias 的 TINYINT/SMALLINT/INTEGER 向更宽 signed integral（最大 BIGINT）转换；要求原 Cast 与比较绑定有效、原生 safe_numeric_widening 已证明，并且整个比较 deterministic/nonthrowing、source 非 foldable、字面量非 NULL 且与 Cast 目标同型。源宽度不足64，故 min/max 与外侧 ±1 均可用精确 int64 阈值检查；范围内仅构造已检查的整数 Literal，行转换和比较仍由 DuckDB 执行，不新增 C++ 行级算术内核。
+本轮范围是整条规则剩余候选实现、原生服务、调用案例及本文，不解除默认排除、不构建、不测试、不提交推送。完成条件分为源码结构、原生资格、默认接入与运行验证，不能用分支数代替整体完成度。
 
-范围内改为同源类型比较，保留原左右 operand；min/max 端点按固定 Spark 进一步使用 EqualTo、Not(EqualTo) 或 NULL 保留的 true/false 形状，反向比较先按对应方向判定，生成的 equality 保持原 operand 位置。范围外普通比较按源构造 And(IsNull(source),NULL) 或 Or(IsNotNull(source),NULL)，NULL-safe equality 返回 false；后者删除 source 的求值，故 deterministic/nonthrowing 资格不可绕过。新比较通过查询级受管 ComparisonBinder 重新绑定，校验请求类、原 operand 身份、有效绑定和结果资格（端点可将 ordering 改成 EqualTo）；缺少/损坏服务明确失败，不使用失效的宽类型 binding。
+| Spark 原分支 / helper | 当前候选实现 | 资格或接入剩余 |
+|---|---|---|
+| Literal 在左的 swap / unwrap / swap | 用方向归一化并恢复 operand 次序；避免绑定不执行的中间树 | 六比较、双方向案例已编写，未运行 |
+| simplifyNumericComparison / getRange | 统一 `NumericLiteral`：先比较目标域的源 min/max，再 inverse，最后 compare(value,roundtrip)；范围外、端点、精确及两舍入方向按源构造 | 别名、自定义 Cast、未知/有损列域保留原式；不扩 unsigned/HUGEINT |
+| unwrapDateToTimestamp：Timestamp→Date | 使用原 [day,nextDay) 形式；DateAdd 与反向 Cast 用原生求值；可空 source 的 NULL-safe equality 保留原式 | 有限且上下界可转换、严格递增才改；无穷/边界失败保留 |
+| unwrapTimestampToDate：Date→Timestamp | 已翻译午夜/非午夜的六比较分支 | **资格未闭合**：原生 DATE 全域超过 TIMESTAMP；当前 native provider 拒绝，原 Cast 完整保留，不能宣称该优化已支持 |
+| Timestamp/Timestamp_NTZ 互换 | 原常量往返校验后移动转换至 Literal | 只资格 builtin TIMESTAMP/TIMESTAMP_TZ 的原生边；ICU/时区注册转换拒绝，不猜测 session 时区 |
+| IN / simplifyIn | 列资格先于常量过滤；NULL 放前，精确往返项随后；无候选为 falseIfNotNull | 原生绑定、非空、全 literal；保留 legacy 标志，空输入不改 |
+| InSet / simplifyIn | 与 IN 同一资格及常量服务；重建原生常量集合 | 查询级服务尚未由默认工厂装配 |
 
-固定 DuckDB v2.0.0 `comparison_simplification.cpp` 的 ConstantCastIsInvertible、原 comparison rewrite 及 signed integral 逆变换，和项目 `CatalystExpressionCompiler::is_safe_numeric_widening/bind_cast/bind_comparison` 为实际核读依据。本项目采用已冻结的原生无损资格和精确 signed 范围，不照搬 Spark LEGACY/ANSI 转换内核。浮点非精确往返/Decimal 舍入、Boolean 的 unsigned 域、unsigned/HUGEINT、日期/时区、TRY Cast、别名类型及未证明的函数域尚未闭合；不匹配保留原式，而非声称完整原 Rule 已迁移。
+### 数值范围与语义差异
 
-配套案例加入现有 [catalyst_simplify_casts](../../tests/duckdb/simplify_casts_test.cpp) 的 unwrap_integral_comparisons：六个 signed widening 类型对、六种比较、双方向、范围外/min/max/内部阈值、NULL 与原生向量结果对照；另覆盖 NULL literal、foldable source、floating/TRY 保留、throwing source 不能被 NULL-safe 常量消除，以及缺失/无效 binder。新增代码和断言未编译/运行，不复用 SimplifyCasts 的历史通过记录宣称本候选已验证；未执行默认组合、Task/Worker 或 upstream JVM suite。默认接入和其它类型族分别保留后续范围。
+统一入口覆盖 Spark 的 signed TINYINT/SMALLINT/INTEGER/BIGINT 线性 widening、允许的 signed→FLOAT/DOUBLE、FLOAT→DOUBLE、Boolean→数值、Decimal widening、signed↔Decimal 及同类型数值 Cast。先执行源 `canUnwrapCast`/UpCastRule 资格，再检查原生 builtin 边；保留 Spark 对 INTEGER→FLOAT、BIGINT→FLOAT/DOUBLE 的拒绝。Decimal→signed 要求 scale=0 且源 precision 小于源定义的整数 Decimal precision；signed→Decimal 保留 Spark 的 3/5/10/**20** 位要求，再用 DuckDB CastIsInvertible 约束，不能直接拿 DuckDB BIGINT 的19位描述扩大源资格。Decimal→FLOAT/DOUBLE 不属于源可上转域。
 
-整数 IN/InSet 已补为候选规则分支：按源新增 IN/INSET 两层 pruning；只处理已绑定、整体 deterministic/nonthrowing、非空的 literal-only IN 或常量 InSet，Cast 同样须符合上述无损扩宽资格。NULL 项保留为源类型 typed NULL，合法整数窄化，越界项剔除；NULL 排在合法整数之前，IN 保留重复项，InSet 用既有 LiteralValueSet 重建。空集保留原式及 legacy 快照；只剩 NULL 时保留 NULL 集合，全部越界且无 NULL 时使用 falseIfNotNull(source)，不能直接返回 false。source 在生成树中至多出现一次，不将成员匹配展开为多份 OR 比较。
+`NumericEvaluation` 是 query-native 临时求值结果（窄值/端点值、minCmp/maxCmp、roundTripCmp），不保存在 LP。源 signed/Boolean/FLOAT/DOUBLE 的端点先由 DuckDB 转到目标类型，使用 ValueOperations 排序；Decimal 按 Spark 无 getRange。Boolean 的上下界也由 native Cast 实际求值：固定 DuckDB 在 DECIMAL(p,p) 中 true 的值为 10^-p，不能假设为1。FLOAT/DOUBLE 的原范围 (-Inf,NaN) 与固定 DuckDB 的 NaN 比较序一致。整数→Decimal 常量反向转换使用 DuckDB 的舍入结果，按比较原常量与往返值确定不等号，不复制 JVM 截断方式。
 
-查询级 InBinder/InSetBinder 使用原生服务重新绑定；返回结果须保留同一 source、原集合/列表内容、legacy 快照、有效绑定和确定/异常资格，缺失或损坏服务明确失败，原生绑定异常不吞掉。NULL 的 typed Literal 是原生整数域中 Spark Cast(NULL,sourceType) 的常量描述适配，不引入新的行转换。实际核读固定 Spark 主规则 simplifyIn/端点分支及 suite 的 SPARK-35316、SPARK-36130 等整数/NULL/空列表案例；DuckDB v2.0.0 execute_operator.cpp:83–123 的 IN 参数执行及三值 OR、项目 In/InSet/native binder 是原生依据。
+原 Cast、Comparison/IN 绑定必须有效，Native 模式、source 非 foldable、确定且不抛错；原生比较/IN 自身也不得抛错。DuckDB 对目标 Decimal 的 CastCanThrow 全局保守返回 true，无损列资格只在本规则证明 builtin 边，不修改全局 throwable/safe_numeric_widening。生成比较、IN、InSet 均重新 native binding，校验请求类、operand 身份、类型/绑定/确定性及异常资格。服务错误及损坏返回不能吞作不适用；真正失败的常量转换保留比较，或在已经资格的 IN 中丢掉该不可能匹配项。
 
-新增案例复用同一 native vector oracle，覆盖六个 widening 对、两个 legacy、IN/InSet/NOT、NULL-only/重复/混合/全越界/空列表，检查重绑定、幂等、min/max 形状及 source 静态引用次数；另有非 literal 列表、source 转换错误、服务缺失、服务篡改 legacy/集合的反例。仅编写，未编译/运行，也没有动态计数 volatile 调用或执行生产默认组合。早期 signed comparison 案例同样未运行，不能据新增代码称整个规则已验证；默认排除继续保留。
+此前按整数、floating、Boolean、Decimal 分别注入的可选服务暂保留构造兼容；传入统一 numeric provider 后，不退回旧分片流程。历史案例仍覆盖原限定入口；本轮整条候选入口单独覆盖统一服务，避免把旧入口的证据当成新入口已验证。
 
-浮点精确往返候选：Comparison 可另接 query-owned FloatingLiteral 资格服务，原生实现为 [unwrap_floating_literal](../../src/native_planning/catalyst_expression.cpp)。允许 TINYINT/SMALLINT→FLOAT/DOUBLE、INTEGER→DOUBLE、FLOAT→DOUBLE 六个无 alias 类型对；INT→FLOAT、BIGINT→FLOAT/DOUBLE 保留原式，即使当前常量恰好可表示。要求原 Cast/比较绑定有效、deterministic/nonthrowing，source 非 foldable、常量非 NULL 且目标同型。服务缺失或资格不成立时保留原式；返回不匹配类型/NULL 的伪证据明确报错，服务异常原样传播。
+### 日期资格与失败边界
 
-这条服务不扩大已有 safe_numeric_widening：固定 DuckDB v2.0.0 BoundCastExpression::CastIsInvertible 对浮点返回 false，而 comparison_simplification.cpp 独立使用 IsLosslessIntegralToFloatingCast。新服务在同一查询上下文中先排除正反两条自定义 Cast 注册，再通过原生 Value::TryCastAs 严格窄化和往返，用 DuckDB ValueOperations::Equals 核对常量；不执行未使用的自定义 bind callback，不以 C++ 浮点比较/舍入替代引擎。返回合法源类型 Literal 后，六种比较仍经 ComparisonBinder 重绑，保留原左右次序和单次 source 引用。FLOAT→DOUBLE 的无损资格还覆盖原生 NaN、无穷和正负零；值比较使用固定原生 NaN/zero 语义，不把 IEEE 的 C++ `NaN == NaN` 当作判据。
+固定 DuckDB `time_casts.cpp` 的 builtin TIMESTAMP/TIMESTAMP_TZ 与 DATE 之间的转换、`cast_operators.cpp` 的转换失败，以及 `bound_cast_expression.cpp::CastCanThrow` 是语义依据。DATE→TIMESTAMP 可在合法 DATE 行值上溢出；不能因为当前 Literal 可转换就删除整个列 Cast。当前 provider 明确拒绝该方向，结构已翻译与原生资格未闭合分别记录。要扩大该方向，需先有源列范围证明或原生等价且保留错误的机制，不添加硬编码年份过滤。
 
-采用 Spark 固定规则 simplifyNumericComparison 的精确往返（cmp==0）机制及对应 suite 的可精确表示常量、FLOAT 特殊值和 SPARK-39476 精度排除依据；FLOAT→DOUBLE 的 NaN/负无穷端点及有限非精确常量 cmp!=0 调整见下段。Comparison 的精度有损或往返失败保留原式，不折为常量；浮点 IN/InSet 的后续筛选机制见下段。配套案例仍在 catalyst_simplify_casts 中，覆盖六对×六比较×双方向的 NULL/NaN/±Inf/±0/边界值原生向量对照，以及非精确常量、有损列类型、自定义正反 Cast 未调用、伪证据类型和服务错误。代码与新增断言未编译/运行；完整默认批次、生产 SQL/Task、多分区及动态求值次数未验证，默认排除保持不变。
+Timestamp→Date 的日期加1用既有 DateAdd→native date-days binder→常量求值；恢复性执行错误只使优化不适用，绑定/配置/内部错误继续传播。TIMESTAMP/TIMESTAMP_TZ 原生 builtin 转换可常量往返；注册覆盖（包括 ICU 的时区相关转换）在调用 inverse binder 前拒绝，不用 Spark/JVM 时区实现替代 DuckDB。未核证 ICU 全域单调性、DST 缺口/重叠、不同精度 TIMESTAMP_SEC/MS/NS/TZ_NS；它们不算已确认缺陷，也未纳入已支持优化域。
 
-浮点 IN/InSet 候选现复用上述六个类型对。额外引入独立 FloatingQualification，由同一查询的 native `is_lossless_floating_widening` 证明列侧域；不能将 FloatingLiteral 的 nullopt 同时解释为列未合格和常量不可表示。只有列资格与常量服务均存在且列资格成立，才把 nonnull 常量交给精确往返服务：可表示项转为源类型 Literal，不可表示项剔除；NULL 转为源类型 typed NULL 且不调用常量服务。两项服务须来自同一 NativePlanningConnection 语义快照；自定义正反 Cast、lossy INTEGER→FLOAT/BIGINT→FLOAT/DOUBLE、缺服务、非 literal 列表保持整个原式。内部/绑定错误不吞掉，不能当作“无匹配项”。
+### 案例、证据和接入状态
 
-FLOAT→DOUBLE 保留可匹配的 NaN、±Inf、±0 及可表示边界值；整数→浮点的列不产生 NaN/Inf，这些列表项可在列资格成立后作为不可匹配项剔除。NULL、IN 重复项、InSet 原生常量描述身份、legacy 快照、空集保留和全部不可表示时 falseIfNotNull 的机制与整数分支共用，仍只生成一个 source 求值位置。采用固定 Spark simplifyIn 的精确 roundtrip 筛选及 SPARK-39896 案例，复用此前核读的固定 DuckDB 原生 Cast/Equals/IN 执行和本项目 native binder；没有复制 C++ 浮点匹配或散列内核。
+[案例 owner](../../tests/duckdb/simplify_casts_test.cpp)的 `unwrap_complete_rule` 组装统一 native provider；覆盖四 signed→Decimal 的舍入/端点、Decimal→四 signed、同类型 Cast、允许的 widening、Boolean 实际原生映射、六比较双方向、IN/InSet 两种 legacy 模式、NULL/NaN/无穷/整数边界，以及三个日期族的改写/拒绝；新增统一Boolean入口的反向自定义Cast拒绝及舍入比较的具体源树形状断言。预期分别来自固定 Spark suite 的改写结构与原始 DuckDB 表达式的结果/NULL；Date→Timestamp 特别断言保留可能溢出的原 Cast。新增断言只编写，**未编译、未运行**。
 
-新增向量对照案例覆盖六类型对×两 legacy×IN/InSet/NOT、NULL-only、NaN/Inf/±0/denormal、重复/混合/全不可表示/空列表，检查实际发生改写、source 静态引用、绑定及固定点；另核对有损列的 exact-looking/NULL-only 列表、缺列资格、false 资格不调用常量服务、NULL-only 不调用常量服务、无效证明类型及服务错误。跨服务配置使用新计划，避免复用 ineffective-rule 标记。只编写未编译/运行，不宣称动态 volatile 调用计数、默认组合或生产 Task 已验证；默认排除继续保留。
+历史 `catalyst_simplify_casts` 的 passed 记录（`20261125-planning-graph-cast-concat-in-r2` 和 `20261125-planning-graph-registered-consumers-r5` 的单项）仅证明各自旧制品；后者总报告存在 test-failure，不是整轮通过，也不覆盖本候选。复用已有源码与报告证据，不重跑历史验证。
 
-有限非精确常量的 Comparison 调整已形成候选：新增 query-native rounded_floating_literal 服务，沿原六个无损类型对及正反 builtin Cast 资格，拒绝非有限输入常量；由 DuckDB TryCastAs 得到非 NULL 窄化值和往返值，以 ValueOperations 的顺序比较返回 compare(original,roundtrip)=-1/+1。精确服务仍先执行，非精确服务缺失/转换失败时保留原式；NaN/±Inf 输入继续走原精确路径或保留，不扩日期/Decimal。有限输入窄化到浮点无穷若原生允许，按原生往返顺序处理，不用 C++ 实现舍入。
-
-采用固定 Spark simplifyNumericComparison 的 cmp<0/cmp>0 分支：向上舍入时 >/>= 改 >=、</<= 改 <；向下舍入时 >/>= 改 >、</<= 改 <=，反向比较还原 operand 方向。等值改 falseIfNotNull，NULL-safe equality 仅在已有 deterministic/nonthrowing 资格下改 false；生成比较重新绑定并检查请求类/operand/资格。错误方向、证明类型和服务错误不能当作不适用而吞掉。新增案例覆盖六类型对、六比较、双向及正负阈值的原生向量对照、输出身份及固定点；仅编写，未编译/运行，默认排除不变。此服务不用于 IN/InSet，成员仍只保留精确往返项。
-
-FLOAT→DOUBLE 的精确往返路径现可选接 FloatingEndpoint：同一查询 native 服务 `floating_comparison_endpoint` 复核原生资格，以 ValueOperations::Equals 确认 source FLOAT 的 NaN 上界/负无穷下界，分别返回 +1/-1，其他值返回0。固定 Spark getRange(FloatType) 使用 (-Inf,NaN)，固定 DuckDB v2.0.0 comparison_operators.cpp 明确 NaN 等于 NaN 且大于其它浮点值，故只在这两个端点采用原 min/max 的 EqualTo/Not/trueIfNotNull/falseIfNotNull 形状；反向比较保留原 operand 位置。缺少可选分类服务保留先前同类型比较，不扩大有损列资格。
-
-正无穷及最大/最小有限值不是全域端点：NaN 或无穷仍可能在其之外，继续保留已绑定的 FLOAT 比较；有限溢出常量若原生窄化失败则保留原 Cast 比较。新增六比较×双方向的形状与原生向量对照，覆盖 NULL、NaN、±Inf、±最大有限值，补非法分类/分类服务异常及有限溢出保留；继承原非确定/throwable、custom Cast 与无损资格门禁。代码和新增断言未编译/运行，不复用历史记录宣称本补丁已验证；默认排除不变，未扩大 Decimal/日期范围。
-
-Boolean→有符号整数的 Comparison 现形成独立候选域：query-native `is_lossless_boolean_integral_cast` 仅接受无 alias 的 BOOLEAN→TINYINT/SMALLINT/INTEGER/BIGINT、已绑定 Native 模式、非 foldable source、deterministic/nonthrowing 且原生 null-intolerant，并排除默认 Cast 的自定义覆盖；不扩大通用 safe_numeric_widening。规则以 `[false,true]` 对应的 `[0,1]` 复用固定 Spark min/max、超界与双方向机制，新 Boolean 比较仍重绑；NULL 字面量保持原式，NULL 输入保留三值结果，只有安全 NULL-safe 超界等值可以删除 source。
-
-实际依据为固定 Spark 的 Boolean canUnwrapCast/getRange 和 SPARK-36607 suite，以及固定 DuckDB v2.0.0 numeric_casts.cpp 的 bool→四种 signed dispatch 与既有 native Cast/比较绑定。新增四目标类型×六比较×双方向、0/1/越界及 NULL/重复行的原生向量对照，检查输出、source 静态引用和固定点；另有缺资格服务、服务异常和自定义 Cast 不调用反例。代码与断言未编译/运行；Boolean 的 unsigned 目标尚未迁入，默认排除不变，不宣称完整 Boolean 规则族或生产查询已验证。
-
-Boolean→signed integer 的 IN/InSet 候选分支复用同一 BooleanQualification 与 `[0,1]`：只接受非空 literal-only IN/常量 InSet，0/1 转为 BOOLEAN false/true，范围外项剔除而不是按数值非零转 true，NULL 保留为 typed BOOLEAN NULL。NULL-only 必须先通过列资格；空集及 legacy 快照保持原式，全部越界且无 NULL 时沿 falseIfNotNull，IN 重复项保留，InSet 使用既有原生常量集合重建与绑定检查。生成树中 source 仍只出现一次；没有新增布尔求值、散列或数据计算内核。
-
-依据沿用固定 Spark simplifyIn、Boolean getRange/SPARK-36607 与固定 DuckDB bool numeric dispatch、IN 三值执行及项目 native binder；不重复上游全套核查。新增四目标类型×两 legacy×IN/InSet/NOT 的 NULL-only/0/1/双值/重复/混合/全越界/空集原生向量对照，检查实际改写、绑定、输出、source 引用和固定点，补缺资格、资格异常和非 literal 保留。仅编写未编译/运行；默认排除不变，不将局部结构和案例当作生产组合已验收。
-
-Boolean→FLOAT/DOUBLE 的候选 Comparison/IN/InSet 已补：新增 native `is_lossless_boolean_numeric_cast`，保持旧 integral 方法的原四 signed 目标域，不扩大通用 safe_numeric_widening。BooleanFloatingOrder 在同一查询中排除自定义正向 Cast，以原生 bool 常量转换生成目标类型0/1，再由 ValueOperations 顺序比较常量与0/1；返回的五种合法关系对分别代表区间外、0、内部、1、区间外。服务缺失或资格不成立保留原式，非法关系/绑定损坏/服务异常明确失败。
-
-Comparison 按固定 Spark Boolean getRange 的0/1端点机制，内部非整数常量的 ordering 降为 source/Not(source)，等值仍保留 NULL；NULL-safe 无匹配可以在既有安全资格内返回 false，NULL 字面量继续原式。IN/InSet 只把原生等于0或1的项转为 false/true，绝不把0.5通过反向 Boolean Cast 当作true；NaN/±Inf及其它无匹配项剔除，typed NULL/legacy/空集/重复及falseIfNotNull机制不变。NaN 和±0的关系由固定 DuckDB原生顺序/Equals决定，不用 C++浮点比较。
-
-依据复用固定 Spark Boolean canUnwrapCast/getRange、SPARK-36607 和 simplifyIn，以及本批核读固定 DuckDB v2.0.0 numeric_casts.cpp 的bool→FLOAT/DOUBLE NumericTryCast dispatch及已有ValueOperations机制。新增FLOAT/DOUBLE两目标的六比较双方向、非整数/NaN/±Inf/±0/NULL与IN/InSet/NOT矩阵，检查实际改写、输出、绑定、source引用及固定点，补缺range服务和非法关系反例。只编写未编译/运行；Decimal的后续适配见下段，unsigned仍未纳入，默认排除不变，不宣称生产SQL路径已验收。
-
-Decimal→Decimal 的首批候选仅支持无损扩宽、常量精确往返的六比较与双方向。native unwrap_decimal_literal 直接复用固定 DuckDB CastIsInvertible 的 scale 不缩小/整数位容量不减少约束，并在同一查询中排除正反自定义 Cast，以 TryCastAs 窄化及往返、ValueOperations::Equals 证明常量可精确表示；不复制 Spark Decimal 运算或舍入内核。NULL、TRY、同型 Cast、非精确/溢出常量及未知域保持原式，IN/InSet 的后续候选见下段，Boolean→Decimal 的实际原生映射见后文。
-
-固定 DuckDB CastCanThrow 对不同类型的 DECIMAL 目标保守返回 true，因此本路径不修改该全局标记，也不简单取消 throw 门禁：仅在原比较已绑定/确定、比较算子自身不抛错、source 不抛错及 native 独立证明这个 builtin widening edge 后，移除该 Cast。新比较必须重新取得原生绑定、同一类与原 operand 身份，结果仍要求 nonthrowing。缺少可选服务保留原式；证明类型损坏、绑定或服务错误明确传播。
-
-依据为固定 Spark simplifyNumericComparison 的 Decimal 精确 roundtrip（无范围信息时不作 min/max 常量折叠）及固定 DuckDB bound_cast_expression.cpp 的 CastIsInvertible/CastCanThrow、comparison_simplification.cpp 的 Decimal constant roundtrip。新增三组跨存储宽度的六比较×双方向、NULL及正负值原生向量对照，补非精确/溢出常量、scale/容量缩小、TRY、来源错误、独立比较错误事实、缺服务、无效证明及正反自定义 Cast 不调用案例；代码和断言未编译/运行，不把原 SimplifyCasts 的 Decimal 链历史证据当成本规则验证。默认排除不变，来源表达式/算子其它错误及生产执行未由此证明。
-
-Decimal IN/InSet 现另接 DecimalQualification（native is_lossless_decimal_widening），与单常量无法精确表示的 nullopt 明确分开。仅在列资格、原生成员算子 can_throw=false、source nonthrowing、非空 literal-only/常量集合均成立后，复用 DecimalLiteral 精确往返筛选；NULL 不调用常量服务但仍要求列资格。不能通过放松整个表达式 throwable 开放其它域：仅独立消除已证明安全的 Decimal Cast，比较/成员自身和来源错误仍保留。
-
-精确项窄化，舍入/超界项剔除；NULL、IN 重复项、InSet常量描述身份与 legacy 快照沿既有 native binder 重建/校验，空集保持原式，全部不可表示且无 NULL 仍用 falseIfNotNull。依据复用固定 Spark simplifyIn 与 DuckDB CastIsInvertible/Decimal roundtrip/IN 三值执行，未新增Decimal计算。新增三类宽度×两legacy×IN/InSet/NOT、NULL-only/重复/非精确/溢出/混合/空集向量对照，检查资格分离、绑定、source引用和固定点；缺列服务与列资格异常单列反例。仅编写未编译/运行，默认排除不变；生产执行继续独立处理；非精确比较调整见下段。
-
-Decimal 非精确常量比较现可选接 RoundedDecimal/native rounded_decimal_literal。沿同一列侧无损扩宽证明、source/member异常隔离、正反builtin Cast资格，通过DuckDB TryCastAs窄化及往返，再由ValueOperations顺序比较返回窄化值和-1/+1；转换失败/溢出保持原式。精确路径优先，服务缺失保守保留，不修改全局throwable、不在C++实现Decimal舍入。
-
-采用固定Spark simplifyNumericComparison的cmp<0/cmp>0操作符调整，反向比较还原方向；等值使用falseIfNotNull，NULL-safe等值仅在既有来源/算子安全资格内返回false。新比较重新绑定，非法方向/类型和服务错误明确传播。IN/InSet仍只筛精确项，Boolean→Decimal的后续适配见下段。新增三宽度×六比较×双方向的正负/半刻度阈值原生向量对照、溢出保留及非法服务反例；只编写未编译/运行，默认排除不变。依据复用固定Spark舍入分支与固定DuckDB decimal_cast.cpp原生round而非truncate机制及既有Cast/ValueOperations；不把历史测试作为本补丁通过证据。
-
-Boolean→Decimal 候选按固定 DuckDB 的实际映射实现，不预设 true=数值1。固定归档 cast_operators.cpp 的 TryCastBoolToDecimal 在 width>scale 时采用 scaled 0/1，在 width=scale 时走未缩放 bool→storage 分支；本项目不在C++复刻该值，而由同一查询的原生 false/true Cast 产生实际值，并要求二者非NULL且严格递增，排除custom Cast。故precision=scale同样可在原生证明成立后进入；否则保留原式。全局Cast throwable保持原值，只单独证明这个双值域转换；source与比较/成员native can_throw仍单独保护。
-
-新增boolean_numeric_literal_order服务对目标Decimal/FLOAT/DOUBLE使用ValueOperations比较常量与实际映射；原floating接口仍仅开放原两浮点目标。Boolean Comparison与IN/InSet共用合法五种顺序关系、NULL/legacy/重绑/单source机制，非匹配Decimal项剔除，绝不反向Cast常量到Boolean。新增五种Decimal形状含p=s和p>s、跨存储宽度的原生两端点、六比较双向、NULL/小数/负值及IN/InSet/NOT空集和重复矩阵；原式与改写式均由原生向量执行器作为对照。仅编写未编译/运行，默认排除不变；固定DuckDB源码行为为语义依据，不将Spark固定0/1假设覆盖其映射。
-
-整数→Decimal 的首批数值比较源分支已补，限定 TINYINT/SMALLINT/INTEGER/BIGINT，列侧由新 native is_lossless_integral_decimal_cast 复用 DuckDB CastIsInvertible 的完整源域容量证明，排除正反 custom Cast、TRY、alias、foldable/throwable source。复用 DecimalLiteral 常量精确往返服务及重绑定路径，仅消除独立证明安全的 Decimal Cast 保守异常标记，算子和来源错误仍拦截。整数来源尚不进入 Decimal 舍入或端点分支；IN/InSet见下段；非精确、逆转换溢出、NULL字面量和资格不足保留原式。
-
-新增四种signed源、Decimal不同宽度的六比较双方向向量对照，覆盖NULL、最小/最大整数及内部值；补非整数常量、逆转换溢出和目标容量不足保留，已有Decimal source路径不扩大。依据为固定Spark数值分支canUpCast/精确roundtrip和固定DuckDB CastIsInvertible/原生常量转换，不另写整数或Decimal计算。仅编写未编译/运行，默认排除不变，不宣称此候选已验证。
-
-整数→Decimal 的 IN/InSet 已接入同一 Decimal 候选路径，列资格服务须明确调用 is_lossless_integral_decimal_cast（或与已有Decimal→Decimal资格取并集），不能从单个常量精确往返推导整个列域。四signed来源均保留source/成员can_throw、非空literal-only、TRY/alias/custom Cast等资格；常量复用原生精确往返，非整数与逆转换溢出项剔除，NULL-only仍须先证明列侧资格。重绑、legacy、IN重复项、InSet身份、空集和全不可表示falseIfNotNull机制不变。
-
-新增四源类型、完整整数上下界、两legacy、IN/InSet/NOT的NULL/重复/非整数/溢出/混合矩阵及原生向量对照，补缺列服务、列资格失败不调用常量服务、常量服务错误传播和NULL-only不调用非NULL转换。仅编写未编译/运行，复用此前固定Spark simplifyIn和固定DuckDB无损列域/精确roundtrip依据，不新增C++数值计算；默认排除不变，整数来源舍入/端点仍未迁入。
+状态分开报告：**源码结构**已有七类顶层处理及统一数值 helper，Date→Timestamp 的原生资格仍待闭合；**默认接入**未完成，`default_batches.cpp` 原精确排除保持不变，完整默认 Optimizer/生产入口仍不被本候选证明；**验证**已完成作者静态核查和共享冻结 checkout 的独立 agent 静态 review（非源码/机器隔离），审查发现的 Boolean 逆向自定义 Cast 资格缺口已修正并复审；没有当前制品的构建或运行证据。不得将整条规则记为“已实现并验证”。
 
 ## SimplifyCasts
 
@@ -2239,7 +2214,7 @@ C++适配：`ExposesMetadataColumnsBase`提供同一源trait的通用多态识�
 
 ### 显式排除与原默认规则装配
 
-原Operator序列已按固定Optimizer.scala的53个位置接入真实规则工厂；尚未移植的OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、OptimizeCsvJsonExprs，以及已有候选但完整覆盖/native资格未闭合的UnwrapCastInBinaryComparison/NullPropagation/PushFoldableIntoBranches，只在原`spark.sql.optimizer.excludedRules`显式给出精确源身份时不构造，未排除仍明确拒绝。DecimalAggregates和原四条Object规则同样逐项处理，形成空批次时沿原空批次过滤；没有默认删规则、identity占位或异常吞并。此处是架构装配与可选规则覆盖的分离，不代表完整默认Optimizer已闭合。
+原Operator序列已按固定Optimizer.scala的53个位置接入真实规则工厂；尚未移植的ReorderAssociativeOperator、EliminateSerialization、OptimizeCsvJsonExprs，以及已有候选但完整覆盖/native资格或默认接入未闭合的OptimizeRand/UnwrapCastInBinaryComparison/NullPropagation/PushFoldableIntoBranches，只在原`spark.sql.optimizer.excludedRules`显式给出精确源身份时不构造，未排除仍明确拒绝。DecimalAggregates和原四条Object规则同样逐项处理，形成空批次时沿原空批次过滤；没有默认删规则、identity占位或异常吞并。此处是架构装配与可选规则覆盖的分离，不代表完整默认Optimizer已闭合。
 
 排除解析及不可排除保护使用同一原合同；在batches装配开始捕获本轮有效排除，线程局部RAII作用域覆盖扩展及递归装配，退出及异常恢复原上下文。Operator前后两轮复用同一规则对象序列，扩展仍位于原尾位置。显式排除的真实规则不因缺少其专属语义服务而在构造时阻塞；未排除的真实服务错误照常传播。必需降低不因此变为可选：ReplaceExceptWithFilter及其它non-excludable合同保留；Replace Operators已装配完整七规则，完整默认链仍有其它拒绝。
 
@@ -3200,7 +3175,7 @@ native 限定复用 `src/native_planning/catalyst_expression.cpp:127–167` 和 
 
 尚未执行测试。覆盖，随后发现下述Task参数反例，不能认证完整资格。
 
-**剩余待办（原 owner 即本节）：** 完整默认服务安装及原顺序装配仍归[Optimizer框架](#optimizer-framework)，其余operator规则和必要批次范围仍见上方未迁列表；[OptimizeRand](catalyst-expressions.md#rand-native-prerequisite)已有永久描述与seed resolution，但仍缺native seed/partition/重执行接缝及具体优化规则，已核对应固定源而非借用random()。更多聚合/常量参数/UDAF、额外类型/注释、真实native init/finalize失败注入、DISTINCT多阶段和完整Worker/MPP下的空输入基数仍须补对应能力与验证，未知路径明确拒绝；不要求本批填完所有重载，也不从最终目标删除它们。本批仅闭合上述限定Rule与后端空结果交接，Optimizer/expressions均保持移植中，生产PG/Session/Task未由此闭合。
+**剩余待办（原 owner 即本节）：** 完整默认服务安装及原顺序装配仍归[Optimizer框架](#optimizer-framework)，其余operator规则和必要批次范围仍见上方未迁列表；[OptimizeRand](catalyst-expressions.md#rand-native-prerequisite)已有永久描述与seed resolution，已有[整条优化规则候选](#optimize-rand)，但仍缺native seed/partition/重执行接缝、资格及默认接入，已核对应固定源而非借用random()。更多聚合/常量参数/UDAF、额外类型/注释、真实native init/finalize失败注入、DISTINCT多阶段和完整Worker/MPP下的空输入基数仍须补对应能力与验证，未知路径明确拒绝；不要求本批填完所有重载，也不从最终目标删除它们。本批仅闭合上述限定Rule与后端空结果交接，Optimizer/expressions均保持移植中，生产PG/Session/Task未由此闭合。
 
 
 ### 已批准资格适配：FALSE 聚合参数的 Task 求值差异
@@ -4113,7 +4088,7 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 
 [真实规则测试](../../tests/catalyst/like_simplification_test.cpp)使用源Like Simplification Once；现有Optimizer通过query-owned Services实际消费该Rule，动态optional排除保留合法原式，完整默认仍抛UnsupportedOptimizerPath。五分支、空Equal/BMP阈值/前缀等安全非BMP、四Multi的残留刷新/NULL/duplicate、六叶原两两树形及逐项NOT、批准资格拒绝、NoCheap/NoMatch不误拒、bad source/factory拒绝、ExprId/Origin/tag和不进入ScalarSubquery内部计划均有实际断言；before/after经完整native Task与binary往返对照。三项最终集中记录通过（新Rule、真实Optimizer框架、module_boundaries），最终源码/制品指纹已核；既有资格r5是改写前取证基线，不拼为当前完整默认链通过。独立代理完整审查生产、测试及边界，未发现剩余可操作问题，文档收尾另核；共享checkout独立上下文，不是机器/源码隔离。
 
-剩余必要合同：当前限定Rule已迁，原默认Operator仍缺OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、OptimizeCsvJsonExprs四条，UnwrapCastInBinaryComparison有限定整数及浮点精确往返候选域，另有其它组、正式服务供给/完整默认组合。非法残留模式全部短路/错误域、更多collation/escape及其它类型、原生primitive篡改注入和其它运行配置仍未核证；额外类型/重载可暂缓且明确拒绝，原规则身份/机制/错误与求值次数资格不能当作非阻塞细节跳过。尚无可靠完整Optimizer批次/时间区间，本轮是原OP2必要资格依赖的展开，不扩大原功能范围或改变剩余分母。
+剩余必要合同：当前限定Rule已迁，原默认Operator尚未接入OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、OptimizeCsvJsonExprs四条，其中[OptimizeRand已有完整源码候选](#optimize-rand)，其余三条仍无候选，UnwrapCastInBinaryComparison已有统一数值及日期分支候选，但Date→Timestamp原生资格、正式装配及验证仍未闭合（见[规则状态](#simplify-casts)），另有其它组、正式服务供给/完整默认组合。非法残留模式全部短路/错误域、更多collation/escape及其它类型、原生primitive篡改注入和其它运行配置仍未核证；额外类型/重载可暂缓且明确拒绝，原规则身份/机制/错误与求值次数资格不能当作非阻塞细节跳过。尚无可靠完整Optimizer批次/时间区间，本轮是原OP2必要资格依赖的展开，不扩大原功能范围或改变剩余分母。
 
 
 <a id="normalize-floating-numbers"></a>
