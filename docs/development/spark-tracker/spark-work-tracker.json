@@ -2437,6 +2437,35 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-PYTHON-JOIN-CONDITION-EXTRACTION",
+      "title": "翻译 PythonUDF scalar 依赖与完整 Join 条件提取规则",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-PYTHON-JOIN-CONDITION-EXTRACTION",
+      "source": "固定Spark4.0.1 PythonUDF scalar、joins提取规则、PredicateHelper及SparkOptimizer顺序；suite源码全读。",
+      "goal": "保函数/结果身份、canonical、跨侧引用、conjunct/OR、非InnerLike拒绝与笛卡尔积检查。",
+      "acceptance": "整规则和scalar描述接线；完整Python提取及物理绑定分别验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "按固定源继续Aggregate/Grouping/UDF/UDTF提取完整模块及其必要逻辑依赖。",
+      "note": "函数元数据复用NativeScalarFunction；无Python进程或计算实现。仅read-profile加入完整规则，full批次仍拒绝未装模块。",
+      "documents": [
+        "docs/reference/optimizer-framework.md#python-join-condition-extraction"
+      ],
+      "related_task_ids": [],
+      "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [

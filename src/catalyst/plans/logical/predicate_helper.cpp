@@ -18,6 +18,7 @@
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/list_query.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/python_udf.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 
 namespace lemo::catalyst {
@@ -26,9 +27,9 @@ bool PredicateHelper::can_evaluate_within_join(const Expression::Ptr &expression
     if (CurrentAccess::get().cast<const ListQuery>(expression) || CurrentAccess::get().cast<const Exists>(expression)) return false;
     if (CurrentAccess::get().cast<const SubqueryExpression<LogicalPlan>>(expression)) return expression->children().empty();
     if (CurrentAccess::get().cast<const AttributeReference>(expression)) return true;
-    // Spark's PythonUDF bypass is specific to its separate Python execution
-    // operators, which are outside this native backend. DuckDB callables use
-    // their native determinism facts and ordinary recursive child checks.
+    // Fixed source defers PythonUDF placement to its extraction rules. Native
+    // ApplyFunctionExpression retains its ordinary recursive child checks.
+    if (CurrentAccess::get().cast<const PythonUDF>(expression)) return true;
     if (dynamic_cast<const detail::UnevaluableMarker *>(&*expression)) return false;
     for (const auto &child : expression->children()) if (!can_evaluate_within_join(child)) return false;
     return true;

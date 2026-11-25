@@ -370,3 +370,17 @@ SparkOptimizer 的原 InjectRuntimeFilter/FixedPoint(1) 批次现无条件装入
 来源实读固定 MergeScalarSubqueries 全文、basicLogicalOperators.scala 1175–1207 的实现支持条件、SparkOptimizer.scala 64–66 的批次顺序，以及本项目 QueryPlan 的子查询遍历、CTE、属性映射、ScalarSubquery 和原生 struct 绑定合同。测试源码核读 MergeScalarSubqueriesSuite 53–137、203–213、254–298、329–346、403–498、548–623 的 Project/Aggregate、混合实现/顺序、条件/类型差异、非确定性和不同位置合并主题。仅源码阅读，未执行上游 tests。
 
 本批按用户要求仅写代码，未编译、测试、新增 tests 或独立 review；嵌套 reference 图寿命、默认 PG/多 Worker、实际 CTE/ScalarSubquery collection 和 native 分类适配未由此验收。不将源码两遍改写或可选分支未命中登记为生产重复计算已消除。
+
+
+<a id="python-join-condition-extraction"></a>
+## Python scalar 描述与 Join 条件提取
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `PythonUDF.scala` scalar 部分与 `optimizer/joins.scala:245–282` 已翻译到 `expressions/python_udf.hpp/.cpp` 和 `optimizer/extract_python_udf_from_join_condition.hpp/.cpp`。PythonUDF 保 name、function identity、实际 AnnotatedType、children、evalType、udfDeterministic、完整 resultId；结果 nullable，deterministic 要求声明及所有 children 确定，禁止普通表达式求值。canonicalized 只把 resultId 改为 ExprId(-1) 并 canonicalize children，复制不重新分配结果身份；result_attribute 沿原 AttributeReference 保 resultId 与类型附件。scalar 分类严格使用源 100/101/200/204 四项，不用名字或数值区间猜测。
+
+PythonFunction 仅在既有原生边界适配为 NativeScalarFunction 描述符，比较/hash 委托其原合同；不导入 PythonFunction 的命令、pickle、进程或 JVM，对应计算与绑定继续由 DuckDB/插件负责。描述符可为空以表示尚未绑定的源规划描述，不因此授予执行资格；该表达式没有计算入口，也不替代普通 ApplyFunctionExpression。PythonUDAF、PythonUDTF 及其专用提取/物理节点仍待后续完整模块翻译，本节不宣称整个 PythonUDF.scala 已完成。
+
+规则以 PYTHON_UDF+JOIN 剪枝并自底向上遍历。只有 scalar PythonUDF 自身的引用同时不属于任一子侧时才外提；外层比较同时引用两侧而 UDF 仅用一侧时不外提。保 splitConjunctivePredicates 的源顺序，以整个 conjunct 分组，绝不拆开 OR；余下条件留在 Join，待提条件合取成 Join 上的 Filter，保原 join type/左右节点/hint。没有剩余条件时仅清空 condition 并警告，后继 CheckCartesianProducts 根据原 crossJoinEnabled 决定拒绝；不强制改变 joinType 为 Cross。非 InnerLike 在改写前抛 UNSUPPORTED_FEATURE.PYTHON_UDF_IN_ON_CLAUSE，避免外连接与 Semi/Anti 的结果语义被 Filter 改坏。
+
+PredicateHelper.can_evaluate_within_join 已保源 PythonUDF 的专用延后提取分支，仍先执行非确定性拒绝。现有 read-profile 批次装入真实提取规则，紧随 CheckCartesianProducts；完整默认批次仍显式拒绝尚未装配的 Aggregate/Grouping/UDF/UDTF 提取，不把本规则算作整批完成。其他 Python 专用优化与物理消费者尚未因 scalar 描述加入而全部迁移。
+
+来源实读 PythonUDF.scala scalar 定义、PythonRunner.scala:PythonEvalType、predicates.scala 的 canEvaluateWithinJoin、joins.scala 提取规则、SparkOptimizer.scala 批次及 QueryCompilationErrors 对应错误；实读 ExtractPythonUDFFromJoinConditionSuite 全部案例，包括单侧 UDF、跨侧、AND/OR、混合可求值、outer/semi/anti 拒绝及笛卡尔积开关。仅阅读测试源码，未执行。按用户要求未编译、测试、新增 tests 或独立 review；实际原生函数绑定、物理执行、PG/多 Worker、collector 寿命和全部 Python 提取链仍未验收。

@@ -30,6 +30,7 @@
 #include "lemo/catalyst/optimizer/column_pruning.hpp"
 #include "lemo/catalyst/optimizer/inject_runtime_filter.hpp"
 #include "lemo/catalyst/optimizer/merge_scalar_subqueries.hpp"
+#include "lemo/catalyst/optimizer/extract_python_udf_from_join_condition.hpp"
 #include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
 #include "lemo/catalyst/optimizer/push_projection_through_limit.hpp"
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
@@ -166,13 +167,14 @@ SparkOptimizer::Batch SparkOptimizer::cleanup_partition_pruning_filters_batch() 
 SparkOptimizer::Batch SparkOptimizer::extract_python_udfs_batch() const {
     auto access = catalyst::CurrentAccess::get();
     if (has_read_profile()) return {"Extract Python UDFs", once, {
+        catalyst::NodeFactory<catalyst::ExtractPythonUDFFromJoinCondition>::make(access),
         catalyst::NodeFactory<catalyst::CheckCartesianProducts>::make(access, services().cross_join_enabled),
         catalyst::NodeFactory<catalyst::ColumnPruning>::make(access, services().column_pruning),
         catalyst::NodeFactory<catalyst::LimitPushDown>::make(access, services().limit_push_down),
         catalyst::NodeFactory<catalyst::PushPredicateThroughNonJoin>::make(access, services().predicate_comparisons),
         catalyst::NodeFactory<catalyst::PushProjectionThroughLimit>::make(access),
         catalyst::NodeFactory<catalyst::RemoveNoopOperators>::make(access)}};
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Extract Python UDFs: full ExtractPythonUDFFromJoinCondition, CheckCartesianProducts, ExtractPythonUDFFromAggregate, ExtractGroupingPythonUDFFromAggregate, ExtractPythonUDFs, ExtractPythonUDTFs, ColumnPruning, LimitPushDown, PushPredicateThroughNonJoin, PushProjectionThroughLimit, RemoveNoopOperators is not assembled");
+    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Extract Python UDFs: ExtractPythonUDFFromAggregate, ExtractGroupingPythonUDFFromAggregate, ExtractPythonUDFs and ExtractPythonUDTFs are not assembled; Join-condition extraction and the following CheckCartesianProducts are implemented");
 }
 SparkOptimizer::Batch SparkOptimizer::infer_window_group_limit_batch() const {
     auto access = catalyst::CurrentAccess::get();

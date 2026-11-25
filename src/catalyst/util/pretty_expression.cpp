@@ -21,6 +21,7 @@
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/expressions/runtime_replaceable.hpp"
+#include "lemo/catalyst/expressions/python_udf.hpp"
 
 namespace lemo::catalyst {
 Expression::Ptr use_pretty_expression(const Expression::Ptr &expression) {
@@ -46,7 +47,8 @@ Expression::Ptr use_pretty_expression(const Expression::Ptr &expression) {
         }
         if (const auto cast = access.cast<const Cast>(e); cast && !cast->get_tag_value(Cast::user_specified_cast))
             return NodeFactory<PrettyAttribute>::make(access, to_pretty_sql(cast->child()), cast->data_type());
-        // The Python expression family is not ported yet.
+        if (const auto udf = access.cast<const PythonUDF>(e))
+            return NodeFactory<PrettyAttribute>::make(access, udf->sql(), udf->data_type());
         return {};
     });
 }

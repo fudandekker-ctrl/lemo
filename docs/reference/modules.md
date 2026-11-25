@@ -1024,3 +1024,6 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 [缓存生命周期](spark-plan.md#sql-cache-lifecycle)的 `execution/cache_manager`、`execution/columnar/`、`datasources/v2/cache_table_exec`、缓存命令 host 和 TableCacheQueryStageExec 均归既有 lemo_spark_execution。CacheManager 是同应用 PlanningHeapHost 的 managed service；Session 只组合真实 provider。Builder/Relation/Scan/阶段以 Member/Trace 保存实际规划边，Task 只接封闭 native counters/批次，不将规划 Root 放进缓存载荷。StorageLevel 长期字段保存 flags/replication 后重建，避免保留调用方 shared_ptr 控制块。生产缓存存储/持有/输入和异步 submit provider 仍未安装，未增加数据 wire 或独立 Attempt 权威。
 
 `catalyst/plans/logical/cache_table.hpp` 的两个 AnalysisOnlyCommand 公开头只消费 plans 合同；其 `plans/logical/cache_table.cpp` 与 `analysis/cache_table_analysis.cpp` 都登记在 lemo_catalyst_analysis，因为具体节点的分析转换实际读取 AnalysisContext。不通过拆分 vtable 引入隐式 plans→analysis 符号边。IgnoreCachedData 是纯 logical marker；AnalysisFunctionNames 仅增加源集合快照读取。SQLConf 缓存 typed 声明沿原 lemo_sql_configuration；默认 InMemoryScans 和 DataSourceV2 命令分支沿原 planner。此为源码归属与交接说明，本包未编译、测试或独立审查。
+
+
+PythonUDF scalar 描述与 PythonFuncExpression 元数据角色归表达式模块，复用 NativeScalarFunction，不依赖执行库；ExtractPythonUDFFromJoinCondition 归 optimizer，PredicateHelper 的延后提取分支归 logical-plan，SparkOptimizer 仅按源排序装配。描述符不拥有 Python 进程、计算内核或 Task 协议；实现/未接边界见[提取 owner](optimizer-framework.md#python-join-condition-extraction)。
