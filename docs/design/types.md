@@ -8,6 +8,8 @@
 
 PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG兼容映射是必须显式登记的边界，不能宣称三套引擎完全同义。已登记差异与待明确行为由[差异清单](../reference/type-semantics-differences.md#semantic-baseline-migration)维护；未开放的语法、类型、函数或格式明确拒绝。
 
+多方言的目标采用[DuckDB 侧语义与编译期实现绑定](planning/spark-framework.md#dialect-semantic-binding)：frontend 决定方言，DuckDB 及其版本化扩展统一提供相应计算语义；类型和优化所需事实在逻辑优化前确定，执行使用固定定义。该目标尚未完整实现，不改变本节当前默认基准和已登记兼容边界；类型语义身份、逻辑参数与物理表示不因名称相同或宽度相同而混为一体。
+
 ## 2. 逻辑类型、物理表示与公共Schema
 
 逻辑类型决定值域、精度、合法CAST、函数重载、比较/排序/Hash、聚合状态和客户端描述，不只影响存储。物理表示决定向量载荷、读取/写出和执行模板；同一物理表示可以承载不同逻辑语义。例如VARCHAR/BLOB共享物理VARCHAR，BIGINT/TIME/TIMESTAMP共享INT64，都不能因此互换比较、单位或协议含义。

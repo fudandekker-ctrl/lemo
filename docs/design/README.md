@@ -153,6 +153,8 @@ master 分配的查询 ID、表写 operation 和结果游标分别承担执行�
 
 公共计划拥有稳定表/字段身份、Schema、类型、NULL 性、固定来源和必要的求值边界，不跨服务传递 PG OID、指针或 DuckDB 对象布局。固定 DuckDB 是类型与任务内计算的默认语义基准；已采用的 PG 行为和兼容例外须显式登记，不能静默切换结果。
 
+多方言的目标职责与交接见[编译期方言语义绑定](planning/spark-framework.md#dialect-semantic-binding)：frontend 确定方言，计算差异归 DuckDB 及其版本化扩展，Lemo 消费固定语义做全局规划；该目标不表示现有入口已完整兼容各方言。
+
 Join、分组、排序和 Shuffle 必须保持同一值域与等价类；Hash 碰撞不能代替实际语义比较。聚合状态与最终标量分开，均值、方差等不能直接相加。lemo 关系改写保留显式兼容求值边界；任务内普通求值、裁剪和计算错误由固定 DuckDB 负责，不为可失败表达式强加中间物化。详见[类型设计](types.md)、[语义参考](../reference/sql-semantics.md)及[差异清单](../reference/type-semantics-differences.md)。
 
 ## 固定读取、输出与恢复
