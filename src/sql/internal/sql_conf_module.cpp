@@ -90,6 +90,12 @@ SQLConfModule::SQLConfModule()
       dynamic_partition_pruning_enabled(declaration("spark.sql.optimizer.dynamicPartitionPruning.enabled", "Generate partition pruning predicates when partition columns are join keys.", "3.0.0", false)->boolean_conf().create_with_default(true)),
       bucketing_enabled(declaration("spark.sql.sources.bucketing.enabled", "Use bucket metadata for eligible file scans.", "2.0.0", false)->boolean_conf().create_with_default(true)),
       auto_bucketed_scan_enabled(declaration("spark.sql.sources.bucketing.autoBucketedScan.enabled", "Disable bucketed scans when their partitioning is unnecessary.", "3.1.0", false)->boolean_conf().create_with_default(true)),
+      use_compression(declaration("spark.sql.inMemoryColumnarStorage.compressed", "Select compression for cached columns from their statistics.", "1.0.1", false)->boolean_conf().create_with_default(true)),
+      column_batch_size(declaration("spark.sql.inMemoryColumnarStorage.batchSize", "Controls columnar cache batch size; larger batches can improve compression and memory utilization but risk OOM.", "1.1.1", false)->int_conf().create_with_default(10000)),
+      cache_vectorized_reader_enabled(declaration("spark.sql.inMemoryColumnarStorage.enableVectorizedReader", "Enables vectorized readers for columnar caching.", "2.3.1", false)->boolean_conf().create_with_default(true)),
+      in_memory_partition_pruning(declaration("spark.sql.inMemoryColumnarStorage.partitionPruning", "Enables partition pruning for in-memory columnar tables.", "1.2.0", true)->boolean_conf().create_with_default(true)),
+      in_memory_table_scan_statistics_enabled(declaration("spark.sql.inMemoryTableScanStatistics.enable", "Enables in-memory table scan accumulators.", "3.0.0", true)->boolean_conf().create_with_default(false)),
+      can_change_cached_plan_output_partitioning(declaration("spark.sql.optimizer.canChangeCachedPlanOutputPartitioning", "Allows cache planning optimizations that change output partitioning, possibly requiring another shuffle when reading the cache.", "3.2.0", true)->boolean_conf().create_with_default(false)),
       legacy_bucketed_table_scan_output_ordering(declaration("spark.sql.legacy.bucketedTableScan.outputOrdering", "Derive legacy scan ordering from sorted single-file buckets.", "3.0.0", true)->boolean_conf().create_with_default(false)),
       coalesce_buckets_in_join_enabled(declaration("spark.sql.bucketing.coalesceBucketsInJoin.enabled", "Coalesce compatible bucket counts before join distribution preparation.", "3.1.0", false)->boolean_conf().create_with_default(false)),
       coalesce_buckets_in_join_max_bucket_ratio(declaration("spark.sql.bucketing.coalesceBucketsInJoin.maxBucketRatio", "Maximum ratio between join bucket counts eligible for coalescing.", "3.1.0", false)->int_conf().check_value([](int32_t value) { return value > 0; }, "must be positive").create_with_default(4)),
@@ -171,6 +177,12 @@ bool SQLConf::adaptive_force_optimize_skewed_join() const { return get_conf(*SQL
 bool SQLConf::dynamic_partition_pruning_enabled() const { return get_conf(*SQLConfModule::get().dynamic_partition_pruning_enabled); }
 bool SQLConf::bucketing_enabled() const { return get_conf(*SQLConfModule::get().bucketing_enabled); }
 bool SQLConf::auto_bucketed_scan_enabled() const { return get_conf(*SQLConfModule::get().auto_bucketed_scan_enabled); }
+bool SQLConf::use_compression() const { return get_conf(*SQLConfModule::get().use_compression); }
+int32_t SQLConf::column_batch_size() const { return get_conf(*SQLConfModule::get().column_batch_size); }
+bool SQLConf::cache_vectorized_reader_enabled() const { return get_conf(*SQLConfModule::get().cache_vectorized_reader_enabled); }
+bool SQLConf::in_memory_partition_pruning() const { return get_conf(*SQLConfModule::get().in_memory_partition_pruning); }
+bool SQLConf::in_memory_table_scan_statistics_enabled() const { return get_conf(*SQLConfModule::get().in_memory_table_scan_statistics_enabled); }
+bool SQLConf::can_change_cached_plan_output_partitioning() const { return get_conf(*SQLConfModule::get().can_change_cached_plan_output_partitioning); }
 bool SQLConf::legacy_bucketed_table_scan_output_ordering() const { return get_conf(*SQLConfModule::get().legacy_bucketed_table_scan_output_ordering); }
 bool SQLConf::coalesce_buckets_in_join_enabled() const { return get_conf(*SQLConfModule::get().coalesce_buckets_in_join_enabled); }
 int32_t SQLConf::coalesce_buckets_in_join_max_bucket_ratio() const { return get_conf(*SQLConfModule::get().coalesce_buckets_in_join_max_bucket_ratio); }

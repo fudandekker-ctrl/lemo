@@ -16,7 +16,10 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 #include <chrono>
+#include <limits>
+#include <numeric>
 namespace lemo::execution::adaptive {
 QueryStageExec::GCBase QueryStageExec::prepare_stage(PlanningOwnerAccess &access, int32_t id,
         Ptr plan, std::string class_name, MaterializationOutcome::Ptr outcome, MaterializationPublication::Ptr publication) {
@@ -72,6 +75,64 @@ bool QueryStageExec::same_parameters(const SparkPlan &other) const {
     return id() == stage.id() && plan()->fast_equals(*stage.plan());
 }
 size_t QueryStageExec::parameter_hash() const { return std::hash<int32_t>{}(id()) * 31U + plan()->hash_code(); }
+TableCacheQueryStageExec::GCArgs TableCacheQueryStageExec::prepare(PlanningOwnerAccess &access,
+        int32_t id, Ptr plan, Handler handler) {
+    const auto scan = access.cast<const columnar::InMemoryTableScanLike>(plan);
+    if (!scan) throw std::invalid_argument("wrong plan for table cache stage: expected actual InMemoryTableScanLike");
+    return {prepare_handler_stage(access, id, plan, "TableCacheQueryStageExec"),
+        {access.member(scan), catalyst::FieldCodec<Handler>::store(access, handler)}};
+}
+TableCacheQueryStageExec::ScanPtr TableCacheQueryStageExec::in_memory_table_scan() const {
+    return catalyst::CurrentAccess::get().local(fields_.get<0>());
+}
+catalyst::Statistics TableCacheQueryStageExec::get_runtime_statistics() const {
+    return in_memory_table_scan()->runtime_statistics();
+}
+NativeMaterializationResult TableCacheQueryStageExec::completed_materialization_result() {
+    return NativeMaterializationResult::from(catalyst::qualify_native(TableCacheMaterializationComplete{}));
+}
+QueryStageExec::MaterializationFuture TableCacheQueryStageExec::do_materialize() const {
+    auto access = catalyst::CurrentAccess::get();
+    if (future_) return MaterializationFuture(access.local(future_));
+    const auto scan = in_memory_table_scan();
+    MaterializationFuture future;
+    if (scan->is_materialized()) {
+        // Source Future.successful(()), justified only by the actual cache's
+        // completed state. AQE publication still happens through its event.
+        catalyst::PlanningFailure::Ptr closed;
+        try { throw std::logic_error("table cache completed source closed before settlement"); }
+        catch (...) { closed = catalyst::PlanningFailure::capture_current(access); }
+        const auto outcome = MaterializationOutcome::from_signal(access, NativeMaterializationSignal::create(), closed);
+        auto producer = MaterializationProducerGuard::create(access, outcome);
+        producer.success(completed_materialization_result());
+        future = MaterializationFuture(outcome);
+    } else {
+        // Source evaluates baseCacheRDD before submitJob. No downstream scan
+        // RDD, selected outputs, cached stats or planner guesses can replace it.
+        const auto rdd = scan->base_cache_rdd();
+        if (!rdd) throw std::logic_error("table cache requires its actual baseCacheRDD");
+        const auto core = rdd->core();
+        if (!core) throw std::logic_error("table cache baseCacheRDD has no actual native RDD core");
+        const auto partitions = core->partitions();
+        if (!partitions || partitions->size() > size_t(std::numeric_limits<int32_t>::max()))
+            throw std::logic_error("table cache baseCacheRDD partition domain is unavailable or too large");
+        std::vector<int32_t> ids(partitions->size());
+        std::iota(ids.begin(), ids.end(), int32_t(0));
+        const auto submit = handler();
+        if (!submit) throw std::logic_error("actual asynchronous all-partition table cache materialization provider unavailable");
+        future = submit(scan, rdd, std::move(ids));
+        if (!future.valid()) throw std::logic_error("table cache materialization provider returned an empty future");
+    }
+    // Validate owner identity before publishing the ordinary lazy value.
+    future_ = access.member(future.outcome());
+    return future;
+}
+SparkPlan::Ptr TableCacheQueryStageExec::copy_with_children(Children children) const {
+    if (!children.empty()) throw std::invalid_argument("TableCacheQueryStage remains a physical leaf");
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<TableCacheQueryStageExec>::make(access, id(), plan(), handler());
+}
+
 ExchangeQueryStageExec::GCBase ExchangeQueryStageExec::prepare_exchange(PlanningOwnerAccess &access,
         int32_t id, Ptr plan, Ptr canonicalized, std::string class_name, MaterializationOutcome::Ptr outcome, MaterializationPublication::Ptr publication) {
     if (!canonicalized) throw std::invalid_argument("Exchange query stage requires its pre-optimization canonical plan");

@@ -61,11 +61,38 @@
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
 #include "lemo/execution/command_result.hpp"
 #include "lemo/execution/sql_execution.hpp"
+#include "lemo/execution/cache_manager.hpp"
+#include "lemo/execution/columnar/cached_batch_serializer.hpp"
 #include "lemo/common/cancelled.hpp"
 #include <algorithm>
 #include <atomic>
 #include <unordered_set>
 namespace lemo::execution {
+catalyst::StatisticsOptions QueryExecutionSession::cache_statistics_options() const {
+    throw UnsupportedQueryExecutionPath("actual cache planning statistics snapshot unavailable");
+}
+PlanningBorrow<const CacheManager> QueryExecutionSession::cache_manager() const {
+    auto access = catalyst::CurrentAccess::get();
+    // SharedState owns one registry per application planning heap. This is a
+    // traced managed service, never a native/global Root to a query graph.
+    return access.host_service<CacheManager>("spark-cache-manager", [](PlanningOwnerAccess &owner) {
+        return catalyst::NodeFactory<CacheManager>::make(owner);
+    });
+}
+PlanningBorrow<const columnar::CachedBatchSerializer> QueryExecutionSession::cached_batch_serializer() const {
+    const auto runtime = cache_runtime();
+    if (!runtime) throw UnsupportedQueryExecutionPath("actual native cache runtime unavailable");
+    auto access = catalyst::CurrentAccess::get();
+    // Source serializer is application shared; class loading is supplied by
+    // the explicit native provider rather than JVM reflection.
+    return access.host_service<columnar::DefaultCachedBatchSerializer>("spark-native-cache-serializer",
+        [&](PlanningOwnerAccess &owner) {
+            return catalyst::NodeFactory<columnar::DefaultCachedBatchSerializer>::make(owner, runtime);
+        });
+}
+QueryExecutionSession::LogicalPtr QueryExecutionSession::use_cached_data(LogicalPtr normalized) const {
+    return cache_manager()->use_cached_data(normalized);
+}
 namespace {
 const QueryExecutionSession *&active_query_session() {
     static thread_local const QueryExecutionSession *value = nullptr;

@@ -19,6 +19,7 @@ public:
         execution::adaptive::MaterializationOutcome::Ptr outcome;
     };
     virtual BroadcastRuntime broadcast_runtime(execution::PlanningBorrow<const execution::exchange::BroadcastExchangeLike>) const = 0;
+    virtual execution::adaptive::TableCacheQueryStageExec::Handler table_cache_materialization_handler() const { return {}; }
     virtual void register_non_shuffle_submission(execution::adaptive::StageMaterializationSubmission::Ptr) const = 0;
 protected:
     explicit NativeAdaptivePlanServices(execution::PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
@@ -71,8 +72,10 @@ protected:
     execution::SparkPlan::Ptr apply_post_stage_creation_rules(execution::SparkPlan::Ptr, bool) const override;
     ShuffleStageRuntime shuffle_stage_runtime(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const override;
     BroadcastStageRuntime broadcast_stage_runtime(execution::PlanningBorrow<const execution::exchange::BroadcastExchangeLike>) const override;
+    execution::adaptive::TableCacheQueryStageExec::Handler table_cache_materialization_handler() const override;
     void on_stage_submitted(execution::adaptive::StageMaterializationSubmission::Ptr) const override;
     execution::PlanningBorrow<const execution::adaptive::AdaptiveSparkPlanExec> copy_with_input_plan(execution::SparkPlan::Ptr) const override;
+    execution::PlanningBorrow<const execution::adaptive::AdaptiveSparkPlanExec> copy_with_plan_options(execution::SparkPlan::Ptr, bool) const override;
     Ptr copy_with_children(Children) const override;
     Ptr copy_with_expressions(Expressions) const override;
     execution::PlanningRDD::Ptr do_execute() const override;

@@ -82,6 +82,7 @@ public:
     bool insert(const std::string &name) const { return fields_.get<0>().insert(name).second; }
     bool empty() const { return fields_.get<0>().empty(); }
     size_t size() const { return fields_.get<0>().size(); }
+    std::set<std::string> names() const { return fields_.get<0>(); }
     bool operator==(const std::set<std::string> &names) const { return fields_.get<0>()==names; }
 private:mutable PlanningFields<std::set<std::string>> fields_;
 };

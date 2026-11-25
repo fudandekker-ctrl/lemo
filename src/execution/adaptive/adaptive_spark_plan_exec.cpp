@@ -52,6 +52,16 @@ PlanningBorrow<const AdaptiveSparkPlanExec> AdaptiveSparkPlanExec::with_input_pl
     next->copy_tags_from(*this);
     return next;
 }
+PlanningBorrow<const AdaptiveSparkPlanExec> AdaptiveSparkPlanExec::with_supports_columnar(bool columnar) const {
+    const auto next = copy_with_plan_options(input_plan(), columnar);
+    if (!next || next == local_self<AdaptiveSparkPlanExec>() || next->input_plan() != input_plan() ||
+            next->context() != context() || next->is_subquery_ != is_subquery_ ||
+            next->supports_columnar() != columnar || next->is_final_plan() ||
+            next->executed_plan() != input_plan() || next->action_active_ || next->action_turn_active_)
+        throw std::logic_error("native adaptive columnar copy changed constructor identity or reused action state");
+    next->copy_tags_from(*this);
+    return next;
+}
 AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_stage_optimizer_rules() const {
     auto access = c::CurrentAccess::get();
     if (!optimizer_rules_initialized_) {
@@ -366,8 +376,12 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_non_resul
         restored_reuse_plans_.push_back(access.member(next));
         return {next, false, std::move(result.new_stages)};
     }
-    // InMemoryTableScanLike/TableCacheQueryStageExec do not exist in the native
-    // node domain yet. Their separate source branch is not translated here.
+    if (access.cast<const columnar::InMemoryTableScanLike>(plan)) {
+        // Source always creates a fresh cache stage, including an already
+        // loaded cache. Its real successful future still crosses publication.
+        const auto stage = new_query_stage(plan);
+        return {stage, false, {stage}};
+    }
     if (auto stage = access.cast<const QueryStageExec>(plan)) {
         assert_stage_not_failed(stage);
         return {stage, stage->is_materialized(), {}};
@@ -386,8 +400,18 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_non_resul
 }
 PlanningBorrow<const QueryStageExec> AdaptiveSparkPlanExec::new_query_stage(SparkPlan::Ptr plan) const {
     auto access = c::CurrentAccess::get();
+    if (access.cast<const columnar::InMemoryTableScanLike>(plan)) {
+        const auto optimized = optimize_query_stage(plan, false);
+        if (!access.cast<const columnar::InMemoryTableScanLike>(optimized))
+            throw std::logic_error("Custom AQE rules cannot transform table scan node to something else.");
+        const auto stage = c::NodeFactory<TableCacheQueryStageExec>::make(access,
+            stage_ids()->current_id(), optimized, table_cache_materialization_handler());
+        stage_ids()->next_id();
+        set_logical_link_for_new_query_stage(stage, plan);
+        return stage;
+    }
     auto exchange_plan = access.cast<const exchange::Exchange>(plan);
-    if (!exchange_plan) throw std::logic_error("AQE newQueryStage requires Exchange; table-cache stages are not translated");
+    if (!exchange_plan) throw std::logic_error("AQE newQueryStage requires Exchange or InMemoryTableScanLike");
     auto optimized = exchange_plan->with_new_children({optimize_query_stage(exchange_plan->child(), false)});
     auto new_plan = apply_post_stage_creation_rules(optimized, plan->supports_columnar());
     PlanningBorrow<const QueryStageExec> stage;

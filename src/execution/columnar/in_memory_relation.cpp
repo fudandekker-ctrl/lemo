@@ -1,0 +1,205 @@
+// Apache Spark 4.0.1 InMemoryRelation.scala; Apache-2.0.
+#include "lemo/execution/columnar/in_memory_relation.hpp"
+#include "lemo/execution/cache_manager.hpp"
+#include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
+namespace lemo::execution::columnar {
+namespace c=catalyst;
+namespace {
+SparkPlan::Ptr columnar_if_possible(SparkPlan::Ptr plan) {
+    auto access=c::CurrentAccess::get();
+    if (auto adaptive=access.cast<const adaptive::AdaptiveSparkPlanExec>(plan))
+        return adaptive->with_supports_columnar(true);
+    // WholeStageCodegen/InputAdapter/ColumnarToRow are JVM execution wrappers.
+    // The native Task exposes its real row/columnar mode directly; there is no
+    // synthetic wrapper to strip and no native computation is replaced here.
+    return plan;
+}
+PlanningRDD::Ptr actual_rdd(PlanningRDD::Ptr rdd) {
+    if (!rdd || !rdd->core()) throw std::logic_error("cache runtime returned no actual RDD");
+    return rdd;
+}
+}
+CachedRDDBuilder::GCArgs CachedRDDBuilder::prepare(PlanningOwnerAccess &access,CachedBatchSerializer::Ptr serializer,
+        storage::StorageLevel::Ptr level,SparkPlan::Ptr plan,std::optional<std::string> name,
+        c::LogicalPlan::Ptr logical,QueryExecutionSession::Ptr session) {
+    if (!serializer || !level || !plan || !logical || !session)
+        throw std::invalid_argument("CachedRDDBuilder requires serializer/storage/plan/logical/session");
+    auto runtime=session->cache_runtime();
+    if (!runtime) throw std::logic_error("native cache runtime unavailable");
+    auto context=session->spark_context();
+    if (!context) throw std::logic_error("cache statistics require the actual SparkContext");
+    auto counters=c::qualify_native(CacheStatisticsCounters::create(*context));
+    const bool columnar=plan->supports_columnar()&&serializer->supports_columnar_input(plan->output());
+    auto cached_name=name?"In-memory table "+*name:plan->to_string();
+    if (!name && cached_name.size()>1024) cached_name=cached_name.substr(0,1021)+"...";
+    return {Fields({access.member(serializer),level->to_int(),level->replication(),access.member(plan),std::move(name),
+        access.member(logical),access.member(session),access.member(runtime),columnar,std::move(cached_name),std::move(counters)})};
+}
+PlanningRDD::Ptr CachedRDDBuilder::cached_column_buffers() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    auto access=c::CurrentAccess::get();
+    if (!buffers_) {
+        auto built=build_buffers();
+        // Successful lazy val semantics: a throwing build is never installed.
+        buffers_=access.member(built);
+    }
+    return access.local(buffers_);
+}
+void CachedRDDBuilder::clear_cache(bool blocking) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (buffers_) {
+        runtime()->unpersist(c::CurrentAccess::get().local(buffers_),blocking);
+        buffers_=nullptr;
+    }
+    // Source does not reset accumulator sums or the monotonic loaded flag here.
+    // Recache creates a new builder with new accumulator identities.
+}
+bool CachedRDDBuilder::is_cached_column_buffers_loaded() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!buffers_) return false;
+    if (buffers_are_loaded_) return true;
+    auto buffers=actual_rdd(c::CurrentAccess::get().local(buffers_));
+    const bool loaded=buffers->core()->get_num_partitions()==statistics_counters().materialized_partitions();
+    if (loaded) buffers_are_loaded_=true;
+    return loaded;
+}
+CachedRDDBuilder::Ptr CachedRDDBuilder::with_cached_plan(SparkPlan::Ptr plan) const {
+    auto access=c::CurrentAccess::get();
+    return c::NodeFactory<CachedRDDBuilder>::make(access,serializer(),storage_level(),std::move(plan),table_name(),logical_plan(),session());
+}
+PlanningRDD::Ptr CachedRDDBuilder::build_buffers() const {
+    auto plan=cached_plan();
+    auto conf=session()->sql_conf();
+    if (!conf) throw std::logic_error("cached plan has no SQLConf");
+    PlanningRDD::Ptr buffers;
+    try {
+        if (supports_columnar_input()) {
+            buffers=serializer()->convert_columnar_batch_to_cached_batch(plan->execute_columnar(),plan->output(),storage_level(),*conf);
+        } else {
+            buffers=serializer()->convert_internal_row_to_cached_batch(plan->execute(),plan->output(),storage_level(),*conf);
+        }
+    } catch (...) {
+        auto access=c::CurrentAccess::get();
+        if (access.cast<const adaptive::AdaptiveSparkPlanExec>(plan))
+            session()->cache_manager()->recache_by_plan(session(),logical_plan());
+        throw;
+    }
+    // The runtime installs the closed Task statistics attachment before
+    // persisting, and names that exact persisted RDD; it cannot gather rows.
+    return actual_rdd(runtime()->persist(actual_rdd(buffers),storage_level(),cached_name(),statistics_counters()));
+}
+InMemoryRelation::GCArgs InMemoryRelation::prepare(PlanningOwnerAccess &access,Attributes output,
+        CachedRDDBuilder::Ptr builder,c::SortOrder::Ordering ordering,c::Statistics stats) {
+    auto origin=capture_origin();auto children=prepare_children(access,{});
+    if (!builder) throw std::invalid_argument("InMemoryRelation requires its real cache builder");
+    StoredAttributes attributes;for(auto a:output) {if(!a)throw std::invalid_argument("null cache attribute");attributes.push_back(access.member(a));}
+    StoredOrdering orders;for(auto order:ordering) {if(!order)throw std::invalid_argument("null cache ordering");orders.push_back(access.member(order));}
+    return {std::move(origin),std::move(children),Fields({std::move(attributes),access.member(builder),std::move(orders)}),
+        c::FieldCodec<c::Statistics>::store(access,std::move(stats))};
+}
+InMemoryRelation::Ptr InMemoryRelation::create(PlanningOwnerAccess &access,storage::StorageLevel::Ptr storage,
+        PlanningBorrow<const QueryExecution> qe,std::optional<std::string> name) {
+    if (!qe) throw std::invalid_argument("cache requires actual QueryExecution");
+    auto optimized=qe->optimized_plan();
+    auto serializer=qe->session()->cached_batch_serializer();
+    auto child=qe->executed_plan();
+    if (serializer->supports_columnar_input(optimized->output())) child=columnar_if_possible(child);
+    auto builder=c::NodeFactory<CachedRDDBuilder>::make(access,serializer,std::move(storage),child,std::move(name),qe->logical(),qe->session());
+    return c::NodeFactory<InMemoryRelation>::make(access,child->output(),builder,optimized->output_ordering(),
+        optimized->stats(qe->session()->cache_statistics_options()));
+}
+InMemoryRelation::Ptr InMemoryRelation::create(PlanningOwnerAccess &access,CachedRDDBuilder::Ptr builder,
+        PlanningBorrow<const QueryExecution> qe) {
+    if (!builder || !qe) throw std::invalid_argument("recache requires actual builder and QueryExecution");
+    auto optimized=qe->optimized_plan();auto child=qe->executed_plan();
+    if (builder->serializer()->supports_columnar_input(optimized->output())) child=columnar_if_possible(child);
+    auto replacement=builder->with_cached_plan(child);
+    return c::NodeFactory<InMemoryRelation>::make(access,child->output(),replacement,optimized->output_ordering(),
+        optimized->stats(qe->session()->cache_statistics_options()));
+}
+InMemoryRelation::Ptr InMemoryRelation::create(PlanningOwnerAccess &access,CachedBatchSerializer::Ptr serializer,
+        storage::StorageLevel::Ptr storage,SparkPlan::Ptr child,std::optional<std::string> name,
+        c::LogicalPlan::Ptr optimized,QueryExecutionSession::Ptr session) {
+    auto builder=c::NodeFactory<CachedRDDBuilder>::make(access,serializer,std::move(storage),child,std::move(name),optimized,session);
+    return c::NodeFactory<InMemoryRelation>::make(access,child->output(),builder,optimized->output_ordering(),
+        optimized->stats(session->cache_statistics_options()));
+}
+c::Statistics InMemoryRelation::stats_of_plan_to_cache() const {
+    std::lock_guard<std::recursive_mutex> lock(stats_mutex_);auto access=c::CurrentAccess::get();
+    if (!stats_) throw std::logic_error("cache relation has no source plan statistics");
+    return c::FieldRead<c::StatisticsStored>::read(access,*stats_);
+}
+void InMemoryRelation::update_stats(int64_t rows,c::AttributeMap<c::ColumnStat> columns) const {
+    std::lock_guard<std::recursive_mutex> lock(stats_mutex_);
+    auto stats=stats_of_plan_to_cache();stats.row_count=c::BigInt(rows);stats.attribute_stats=stats.attribute_stats.concat(columns);
+    auto access=c::CurrentAccess::get();stats_.emplace(c::FieldCodec<c::Statistics>::store(access,std::move(stats)));
+}
+c::Statistics InMemoryRelation::compute_stats(const c::StatisticsOptions &) const {
+    auto stats=stats_of_plan_to_cache();
+    if (cache_builder()->is_cached_column_buffers_loaded()) {
+        stats.size_in_bytes=cache_builder()->statistics_counters().size_in_bytes();
+        stats.row_count=c::BigInt(cache_builder()->statistics_counters().row_count());
+    }
+    return stats;
+}
+InMemoryRelation::Ptr InMemoryRelation::with_output(Attributes attributes) const {
+    auto access=c::CurrentAccess::get();
+    return c::NodeFactory<InMemoryRelation>::make(access,std::move(attributes),cache_builder(),output_ordering(),stats_of_plan_to_cache());
+}
+c::LogicalPlan::Ptr InMemoryRelation::new_instance() const {
+    auto access=c::CurrentAccess::get();Attributes attributes;
+    for(auto a:output()) attributes.push_back(access.cast<const c::Attribute>(a->new_instance()));
+    return with_output(std::move(attributes));
+}
+c::LogicalPlan::Expressions InMemoryRelation::expression_arguments() const {
+    Expressions expressions;for(auto a:output())expressions.push_back(a);for(auto order:output_ordering())expressions.push_back(order);return expressions;
+}
+c::LogicalPlan::Ptr InMemoryRelation::copy_with_expressions(Expressions expressions) const {
+    const auto attributes=output();const auto orders=output_ordering();
+    if(expressions.size()!=attributes.size()+orders.size())throw std::invalid_argument("cache relation expression arity mismatch");
+    auto access=c::CurrentAccess::get();Attributes new_attributes;c::SortOrder::Ordering new_orders;
+    for(size_t i=0;i<attributes.size();++i) {auto a=access.cast<const c::Attribute>(expressions[i]);if(!a)throw std::invalid_argument("cache output must be attributes");new_attributes.push_back(a);}
+    for(size_t i=attributes.size();i<expressions.size();++i) {auto order=access.cast<const c::SortOrder>(expressions[i]);if(!order)throw std::invalid_argument("cache ordering must be SortOrder");new_orders.push_back(order);}
+    return c::NodeFactory<InMemoryRelation>::make(access,std::move(new_attributes),cache_builder(),std::move(new_orders),stats_of_plan_to_cache());
+}
+c::LogicalPlan::Ptr InMemoryRelation::copy_with_children(Children children) const {
+    if(!children.empty())throw std::invalid_argument("InMemoryRelation is a logical leaf");return with_output(output());
+}
+c::LogicalPlan::Ptr InMemoryRelation::do_canonicalize() const {
+    auto access=c::CurrentAccess::get();Attributes attributes;
+    for(auto a:output())attributes.push_back(access.cast<const c::Attribute>(c::QueryPlan<c::LogicalPlan>::normalize_expressions(a,output())));
+    return with_output(std::move(attributes));
+}
+bool InMemoryRelation::same_parameters(const c::LogicalPlan &other) const {
+    auto *relation=dynamic_cast<const InMemoryRelation *>(&other);
+    if(!relation || output().size()!=relation->output().size())return false;
+    auto left=cache_builder(),right=relation->cache_builder();
+    auto access=c::CurrentAccess::get();
+    // CachedRDDBuilder is a source case class: compare its five constructor
+    // fields, not semantic plan equivalence or native Session/runtime state.
+    if(!access.same_identity(left->serializer(),right->serializer()))return false;
+    if(left->storage_level()->to_int()!=right->storage_level()->to_int() || left->storage_level()->replication()!=right->storage_level()->replication() || left->table_name()!=right->table_name())return false;
+    if(!left->cached_plan()->fast_equals(*right->cached_plan()))return false;
+    if(!left->logical_plan()->fast_equals(*right->logical_plan()))return false;
+    const auto a=expression_arguments(),b=relation->expression_arguments();
+    if(a.size()!=b.size())return false;
+    for(size_t i=0;i<a.size();++i)if(!a[i]->fast_equals(*b[i]))return false;
+    return true;
+}
+size_t InMemoryRelation::parameter_hash() const {
+    auto access=c::CurrentAccess::get();auto builder=cache_builder();
+    size_t hash=access.identity_hash(builder->serializer());
+    hash=hash*31+size_t(builder->storage_level()->hash_code());
+    hash=hash*31+builder->cached_plan()->hash_code();
+    hash=hash*31+size_t(builder->table_name().has_value());
+    if(builder->table_name())hash=hash*31+std::hash<std::string>{}(*builder->table_name());
+    hash=hash*31+builder->logical_plan()->hash_code();
+    for(auto e:expression_arguments())hash=hash*31+e->hash_code();return hash;
+}
+std::string InMemoryRelation::arg_string(size_t max) const {
+    std::string result="[";const auto attributes=output();
+    for(size_t i=0;i<attributes.size()&&i<max;++i){if(i)result+=", ";result+=attributes[i]->to_string();}
+    if(attributes.size()>max)result+=", ...";return result+"], "+cache_builder()->storage_level()->to_string();
+}
+}

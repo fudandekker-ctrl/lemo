@@ -121,6 +121,9 @@ NativeAdaptiveSparkPlanExec::BroadcastStageRuntime NativeAdaptiveSparkPlanExec::
     auto runtime = services()->broadcast_runtime(exchange);
     return {std::move(runtime.runtime), runtime.outcome};
 }
+a::TableCacheQueryStageExec::Handler NativeAdaptiveSparkPlanExec::table_cache_materialization_handler() const {
+    return services()->table_cache_materialization_handler();
+}
 void NativeAdaptiveSparkPlanExec::on_stage_submitted(a::StageMaterializationSubmission::Ptr submission) const {
     if (e::CurrentAccess::get().cast<const a::ShuffleQueryStageExec>(submission->stage())) registry()->attach(submission);
     else services()->register_non_shuffle_submission(submission);
@@ -139,6 +142,10 @@ e::PlanningBorrow<const a::AdaptiveSparkPlanExec> NativeAdaptiveSparkPlanExec::c
     // Source copies share query context and IDs, but never the old action's
     // handler, queue, publications or current-plan state.
     return create(access, input, context(), source_stage_ids(), registry(), services(), supports_columnar(), is_subquery());
+}
+e::PlanningBorrow<const a::AdaptiveSparkPlanExec> NativeAdaptiveSparkPlanExec::copy_with_plan_options(e::SparkPlan::Ptr input, bool columnar) const {
+    auto access = e::CurrentAccess::get();
+    return create(access, input, context(), source_stage_ids(), registry(), services(), columnar, is_subquery());
 }
 NativeAdaptiveSparkPlanExec::Ptr NativeAdaptiveSparkPlanExec::copy_with_children(Children children) const {
     if (!children.empty()) throw std::invalid_argument("native AdaptiveSparkPlan is a source leaf");

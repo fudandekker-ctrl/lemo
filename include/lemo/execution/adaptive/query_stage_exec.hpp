@@ -23,6 +23,8 @@
 #include "lemo/execution/shuffle_partition_spec.hpp"
 #include "lemo/execution/adaptive/materialization_future.hpp"
 #include "lemo/execution/adaptive/materialization_native.hpp"
+#include "lemo/catalyst/trees/planning_callable.hpp"
+#include "lemo/execution/columnar/in_memory_table_scan_exec.hpp"
 namespace lemo::execution::adaptive {
 class QueryStageExec : public LeafExecNode {
 public:
@@ -43,6 +45,10 @@ public:
     catalyst::SortOrder::Ordering output_ordering() const override { return plan()->output_ordering(); }
     bool supports_row_based() const override { return plan()->supports_row_based(); }
     bool supports_columnar() const override { return plan()->supports_columnar(); }
+    CollectedPlanResult::Ptr execute_collect() const override { return plan()->execute_collect(); }
+    CollectedPlanResult::Ptr execute_take(int32_t limit) const override { return plan()->execute_take(limit); }
+    CollectedPlanResult::Ptr execute_tail(int32_t limit) const override { return plan()->execute_tail(limit); }
+    CollectedPlanResult::IteratorPtr execute_to_iterator() const override { return plan()->execute_to_iterator(); }
     void cleanup_resources() const override;
     std::string arg_string(size_t) const override { return std::to_string(id()); }
     std::string code_arguments() const override { return std::to_string(id()) + ", " + plan()->as_code(); }
@@ -77,6 +83,45 @@ private:
     friend class ResultQueryStageSubmission;
     catalyst::PlanningFields<int32_t, cppgc::Member<const SparkPlan>, std::string,
         cppgc::Member<const MaterializationOutcome>, cppgc::Member<const MaterializationPublication>> fields_;
+};
+// Spark QueryStageExec.scala:281-310. A successful value has Unit semantics;
+// cache data and cache statistics remain owned by the actual scan/builder.
+struct TableCacheMaterializationComplete final {};
+class TableCacheQueryStageExec final : public QueryStageExec {
+public:
+    using ScanPtr = PlanningBorrow<const columnar::InMemoryTableScanLike>;
+    // Synchronous owner-local submission only. The actual host submits all
+    // supplied partitions and settles its outcome after their success/failure.
+    // It must not execute a job or wait for it on this planning owner.
+    using Handler = catalyst::PlanningClosure<MaterializationFuture(ScanPtr, PlanningRDD::Ptr, std::vector<int32_t>)>;
+private:
+    using StoredHandler = catalyst::FieldCodec<Handler>::Stored;
+    struct GCArgs { GCBase base; std::tuple<cppgc::Member<const columnar::InMemoryTableScanLike>, StoredHandler> fields; };
+    friend struct catalyst::NodeFactory<TableCacheQueryStageExec>;
+    static GCArgs prepare(PlanningOwnerAccess &, int32_t, Ptr, Handler = {});
+public:
+    TableCacheQueryStageExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : QueryStageExec(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    ScanPtr in_memory_table_scan() const;
+    catalyst::Statistics get_runtime_statistics() const override;
+    std::string node_name() const override { return "TableCacheQueryStage"; }
+    // Runtime adapters use this only after actual all-partition completion.
+    static NativeMaterializationResult completed_materialization_result();
+    void Trace(cppgc::Visitor *visitor) const override {
+        QueryStageExec::Trace(visitor); fields_.Trace(visitor); visitor->Trace(future_);
+    }
+protected:
+    MaterializationFuture do_materialize() const override;
+    Ptr copy_with_children(Children) const override;
+private:
+    Handler handler() const {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredHandler>::read(access, fields_.get<1>());
+    }
+    catalyst::PlanningFields<cppgc::Member<const columnar::InMemoryTableScanLike>, StoredHandler> fields_;
+    // Ordinary Scala lazy Future: keep a returned failed future, but retry a
+    // submission which threw before returning. Copies have a fresh lazy slot.
+    mutable cppgc::Member<const MaterializationOutcome> future_;
 };
 class ExchangeQueryStageExec : public QueryStageExec {
 public:
@@ -187,6 +232,10 @@ public:
 };
 } // namespace lemo::execution::adaptive
 namespace lemo::catalyst {
+template<> struct NativeQualification<execution::adaptive::TableCacheMaterializationComplete> {
+    static auto prepare(execution::adaptive::TableCacheMaterializationComplete value) { return value; }
+    static void validate(const execution::adaptive::TableCacheMaterializationComplete &) noexcept {}
+};
 template<> struct NativeQualification<execution::adaptive::NativeShuffleRuntime> {
     static execution::adaptive::NativeShuffleRuntime prepare(execution::adaptive::NativeShuffleRuntime value) { return value; }
     // Only an already qualified concrete provider can construct this witness.

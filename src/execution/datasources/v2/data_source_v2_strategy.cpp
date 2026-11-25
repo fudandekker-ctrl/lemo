@@ -17,6 +17,11 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/execution/datasources/v2/cache_table_exec.hpp"
+#include "lemo/catalyst/plans/logical/cache_table.hpp"
+#include "lemo/catalyst/plans/logical/v2_commands.hpp"
+#include "lemo/catalyst/plans/logical/view.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
@@ -25,6 +30,23 @@ namespace c = catalyst;
 DataSourceV2Strategy::Candidates DataSourceV2Strategy::apply(const c::LogicalPlan::Ptr &plan) const {
     auto access = c::CurrentAccess::get();
     if (!plan) throw std::invalid_argument("null DataSourceV2Strategy input");
+    const auto active_session = [] {
+        const auto session = QueryExecutionSession::active_session();
+        if (!session) throw UnsupportedQueryExecutionPath("cache command strategy requires the active query Session");
+        return session;
+    };
+    if (const auto cache = access.cast<const c::CacheTable>(plan))
+        return {c::NodeFactory<CacheTableExec>::make(access, active_session(), cache->table(),
+            cache->multipart_identifier(), cache->is_lazy(), cache->options())};
+    if (const auto cache = access.cast<const c::CacheTableAsSelect>(plan))
+        return {c::NodeFactory<CacheTableAsSelectExec>::make(access, active_session(), cache->temp_view_name(),
+            cache->plan(), cache->original_text(), cache->is_lazy(), cache->options(), cache->referred_temp_functions())};
+    if (const auto uncache = access.cast<const c::UncacheTable>(plan)) {
+        bool temporary_view = false;
+        if (const auto alias = access.cast<const c::SubqueryAlias>(uncache->table()))
+            if (const auto view = access.cast<const c::View>(alias->child())) temporary_view = view->is_temp_view();
+        return {c::NodeFactory<UncacheTableExec>::make(access, active_session(), uncache->table(), !temporary_view)};
+    }
     const auto operation = this->operation()->unapply(plan);
     if (!operation) return {};
     const auto relation = c::CurrentAccess::get().cast<const c::DataSourceV2ScanRelation>(operation->child);

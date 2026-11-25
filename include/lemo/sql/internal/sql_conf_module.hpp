@@ -54,6 +54,12 @@ public:
     const Entry<bool> dynamic_partition_pruning_enabled;
     const Entry<bool> bucketing_enabled;
     const Entry<bool> auto_bucketed_scan_enabled;
+    const Entry<bool> use_compression;
+    const Entry<int32_t> column_batch_size;
+    const Entry<bool> cache_vectorized_reader_enabled;
+    const Entry<bool> in_memory_partition_pruning;
+    const Entry<bool> in_memory_table_scan_statistics_enabled;
+    const Entry<bool> can_change_cached_plan_output_partitioning;
     const Entry<bool> legacy_bucketed_table_scan_output_ordering;
     const Entry<bool> coalesce_buckets_in_join_enabled;
     const Entry<int32_t> coalesce_buckets_in_join_max_bucket_ratio;

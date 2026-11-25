@@ -52,7 +52,7 @@ template<class T> execution::PlanningBorrow<const T> required(execution::Plannin
     return owner;
 }
 NativeReadCachePolicy require_policy(NativeReadCachePolicy policy) {
-    if (policy != NativeReadCachePolicy::DisabledRegistration)
+    if (policy != NativeReadCachePolicy::DisabledRegistration && policy != NativeReadCachePolicy::SharedRegistry)
         throw e::UnsupportedQueryExecutionPath("native read cache registration/reuse policy is unsupported");
     return policy;
 }
@@ -267,7 +267,8 @@ NativeReadSessionOptions::Stored NativeReadSessionOptions::store(e::PlanningOwne
         c::FieldCodec<LogicalRules>::store(access, hint_resolution_rules),
         c::FieldCodec<LogicalRules>::store(access, post_hoc_resolution_rules),
         c::FieldCodec<ExtendedChecks>::store(access, extended_check_rules),
-        access.member(scalar_subquery_runtime), access.member(in_subquery_runtime)};
+        access.member(scalar_subquery_runtime), access.member(in_subquery_runtime),
+        access.member(cache_runtime), access.member(cache_serializer), access.member(cache_host), access.member(cache_command_host)};
 }
 NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &access, const Stored &stored) {
     return {e::SparkPlannerSettings::read(access, std::get<0>(stored)),
@@ -279,7 +280,9 @@ NativeReadSessionOptions NativeReadSessionOptions::read(e::PlanningOwnerAccess &
         c::FieldRead<StoredRules>::read(access, std::get<6>(stored)),
         c::FieldRead<StoredRules>::read(access, std::get<7>(stored)),
         c::FieldRead<StoredChecks>::read(access, std::get<8>(stored)),
-        access.local(std::get<9>(stored)), access.local(std::get<10>(stored))};
+        access.local(std::get<9>(stored)), access.local(std::get<10>(stored)),
+        access.local(std::get<11>(stored)), access.local(std::get<12>(stored)),
+        access.local(std::get<13>(stored)), access.local(std::get<14>(stored))};
 }
 e::PlanningBorrow<const e::adaptive::AdaptiveRulesHolder> NativeReadSession::adaptive_rules_holder() const {
     auto holder = c::CurrentAccess::get().local(std::get<4>(fields_.get<7>()));
@@ -394,10 +397,31 @@ void NativeReadSession::check_for_batch(LogicalPtr plan) const {
     });
     validate_native_optimizer_read_plan(*connection(), plan, c::OptimizerReadPhase::Before);
 }
+c::StatisticsOptions NativeReadSession::cache_statistics_options() const {
+    auto access = e::CurrentAccess::get();
+    const auto settings = make_native_read_optimizer_settings(access, fields_.get<0>().get(),
+        access.local(fields_.get<1>()), access.local(fields_.get<2>()), fields_.get<3>().get());
+    return settings.services->values().statistics;
+}
+e::PlanningBorrow<const e::columnar::CacheRuntime> NativeReadSession::cache_runtime() const {
+    return e::CurrentAccess::get().local(std::get<11>(fields_.get<7>()));
+}
+e::PlanningBorrow<const e::columnar::CachedBatchSerializer> NativeReadSession::cached_batch_serializer() const {
+    const auto supplied = e::CurrentAccess::get().local(std::get<12>(fields_.get<7>()));
+    return supplied ? supplied : QueryExecutionSession::cached_batch_serializer();
+}
+e::PlanningBorrow<const e::CacheManagerHost> NativeReadSession::cache_manager_host() const {
+    if (fields_.get<6>() == NativeReadCachePolicy::DisabledRegistration) return {};
+    return e::CurrentAccess::get().local(std::get<13>(fields_.get<7>()));
+}
+e::PlanningBorrow<const e::datasources::v2::CacheTableCommandHost> NativeReadSession::cache_table_command_host() const {
+    if (fields_.get<6>() == NativeReadCachePolicy::DisabledRegistration) return {};
+    return e::CurrentAccess::get().local(std::get<14>(fields_.get<7>()));
+}
 NativeReadSession::LogicalPtr NativeReadSession::use_cached_data(LogicalPtr normalized) const {
     (void)require_policy(fields_.get<6>());
     check_for_batch(normalized);
-    return normalized; // Actual bounded cache owner has no registrable entries.
+    return QueryExecutionSession::use_cached_data(normalized);
 }
 void NativeReadSession::analysis_error(e::QueryExecution::Ptr query, c::PlanningFailure::Ptr error) const {
     if (!query || !error) throw std::invalid_argument("native read diagnostics requires actual query and failure");

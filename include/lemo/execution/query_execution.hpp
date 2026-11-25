@@ -45,6 +45,10 @@ namespace lemo::execution {
 class SparkPlanner;
 class QueryExecution;
 class SQLExecution;
+class CacheManager;
+class CacheManagerHost;
+namespace columnar { class CachedBatchSerializer; class CacheRuntime; }
+namespace datasources::v2 { class CacheTableCommandHost; }
 class ScalarSubqueryRuntime;
 class InSubqueryRuntime;
 class UnsupportedQueryExecutionPath : public std::runtime_error,
@@ -97,7 +101,13 @@ public:
     // and no fallback to SimpleCostEvaluator when a requested class is absent.
     virtual PlanningBorrow<const adaptive::CostEvaluator> adaptive_cost_evaluator(const std::string &) const;
     virtual LogicalRules plan_normalization_rules() const = 0;
-    virtual LogicalPtr use_cached_data(LogicalPtr) const = 0;
+    virtual catalyst::StatisticsOptions cache_statistics_options() const;
+    virtual PlanningBorrow<const CacheManager> cache_manager() const;
+    virtual PlanningBorrow<const CacheManagerHost> cache_manager_host() const { return {}; }
+    virtual PlanningBorrow<const columnar::CachedBatchSerializer> cached_batch_serializer() const;
+    virtual PlanningBorrow<const columnar::CacheRuntime> cache_runtime() const { return {}; }
+    virtual PlanningBorrow<const datasources::v2::CacheTableCommandHost> cache_table_command_host() const { return {}; }
+    virtual LogicalPtr use_cached_data(LogicalPtr) const;
     virtual bool unsupported_operation_check_enabled() const = 0;
     virtual void check_for_batch(LogicalPtr) const = 0;
     virtual void analysis_error(PlanningBorrow<const QueryExecution>, catalyst::PlanningFailure::Ptr) const = 0;

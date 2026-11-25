@@ -18,6 +18,7 @@
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/columnar/in_memory_scans.hpp"
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 namespace lemo::execution {
@@ -45,6 +46,7 @@ SparkPlanner::GCBase SparkPlanner::prepare_planner(PlanningOwnerAccess &access, 
         catalyst::NodeFactory<Aggregation>::make(access, backend),
         catalyst::NodeFactory<Window>::make(access), catalyst::NodeFactory<WindowGroupLimit>::make(access),
         catalyst::NodeFactory<JoinSelection>::make(access, settings.join_selection, backend),
+        catalyst::NodeFactory<columnar::InMemoryScans>::make(access, settings.scan_projection),
         catalyst::NodeFactory<BasicOperators>::make(access, settings.leaf_node_default_parallelism)};
     StrategyStorage stored_strategies;
     stored_strategies.reserve(strategies.size());

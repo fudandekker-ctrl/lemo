@@ -41,6 +41,7 @@ public:
     bool is_final_plan() const { return is_final_plan_; }
     bool is_subquery() const { return is_subquery_; }
     PlanningBorrow<const AdaptiveSparkPlanExec> with_input_plan(SparkPlan::Ptr) const;
+    PlanningBorrow<const AdaptiveSparkPlanExec> with_supports_columnar(bool) const;
     struct ActionProgress {
         // Owner-local views. An external completion adapter must export roots
         // before retaining submissions beyond this planning frame.
@@ -84,6 +85,7 @@ protected:
     CreateStageResult create_query_stages(ResultQueryStageExec::Handler, SparkPlan::Ptr, bool first_run) const;
     CreateStageResult create_non_result_query_stages(SparkPlan::Ptr) const;
     PlanningBorrow<const QueryStageExec> new_query_stage(SparkPlan::Ptr) const;
+    virtual TableCacheQueryStageExec::Handler table_cache_materialization_handler() const { return {}; }
     PlanningBorrow<const ResultQueryStageExec> new_result_query_stage(ResultQueryStageExec::Handler, SparkPlan::Ptr) const;
     // Native installation barrier: the optimized PP is provisional until the
     // existing Coordinator admits its EP. Default source execution is unchanged.
@@ -131,6 +133,11 @@ protected:
     // Source case-class copy needs the concrete native controller's providers.
     virtual PlanningBorrow<const AdaptiveSparkPlanExec> copy_with_input_plan(SparkPlan::Ptr) const {
         throw std::logic_error("native adaptive controller copy provider unavailable");
+    }
+    virtual PlanningBorrow<const AdaptiveSparkPlanExec> copy_with_plan_options(SparkPlan::Ptr input, bool columnar) const {
+        if (columnar != supports_columnar())
+            throw std::logic_error("native adaptive columnar constructor copy provider unavailable");
+        return copy_with_input_plan(input);
     }
     static void set_temp_tag_recursive(SparkPlan::Ptr, LogicalPtr);
     static void clean_up_temp_tags(SparkPlan::Ptr);

@@ -17,6 +17,9 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/cache_manager.hpp"
+#include "lemo/execution/columnar/cached_batch_serializer.hpp"
+#include "lemo/execution/datasources/v2/cache_table_command_host.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/cli/native_read_attachments.hpp"
@@ -27,7 +30,7 @@ namespace lemo {
 struct NativeRDDExecution;
 class PlanningRequestContext;
 class ResultActionFactory;
-enum class NativeReadCachePolicy { DisabledRegistration };
+enum class NativeReadCachePolicy { DisabledRegistration, SharedRegistry };
 class NativeReadAnalysisDiagnostics : public execution::PlanningHeapObject {
 public:
     using Ptr = execution::PlanningBorrow<const NativeReadAnalysisDiagnostics>;
@@ -54,6 +57,10 @@ struct NativeReadSessionOptions {
     ExtendedChecks extended_check_rules;
     execution::PlanningBorrow<const execution::ScalarSubqueryRuntime> scalar_subquery_runtime;
     execution::PlanningBorrow<const execution::InSubqueryRuntime> in_subquery_runtime;
+    execution::PlanningBorrow<const execution::columnar::CacheRuntime> cache_runtime;
+    execution::PlanningBorrow<const execution::columnar::CachedBatchSerializer> cache_serializer;
+    execution::PlanningBorrow<const execution::CacheManagerHost> cache_host;
+    execution::PlanningBorrow<const execution::datasources::v2::CacheTableCommandHost> cache_command_host;
     using StoredRules = typename catalyst::FieldCodec<LogicalRules>::Stored;
     using StoredChecks = typename catalyst::FieldCodec<ExtendedChecks>::Stored;
     using Stored = std::tuple<execution::SparkPlannerSettings::Stored,
@@ -62,7 +69,9 @@ struct NativeReadSessionOptions {
         typename catalyst::FieldCodec<std::optional<Warning>>::Stored,
         cppgc::Member<const execution::adaptive::AdaptiveRulesHolder>,
         StoredRules, StoredRules, StoredRules, StoredChecks,
-        cppgc::Member<const execution::ScalarSubqueryRuntime>, cppgc::Member<const execution::InSubqueryRuntime>>;
+        cppgc::Member<const execution::ScalarSubqueryRuntime>, cppgc::Member<const execution::InSubqueryRuntime>,
+        cppgc::Member<const execution::columnar::CacheRuntime>, cppgc::Member<const execution::columnar::CachedBatchSerializer>,
+        cppgc::Member<const execution::CacheManagerHost>, cppgc::Member<const execution::datasources::v2::CacheTableCommandHost>>;
     Stored store(execution::PlanningOwnerAccess &) const;
     static NativeReadSessionOptions read(execution::PlanningOwnerAccess &, const Stored &);
 };
@@ -93,6 +102,11 @@ public:
     std::optional<execution::NativeBatchPreparationOptions> native_batch_preparation_options() const override;
     execution::PlanningBorrow<const execution::SparkPlanRDDBackend> native_rdd_backend() const override;
     LogicalRules plan_normalization_rules() const override;
+    catalyst::StatisticsOptions cache_statistics_options() const override;
+    execution::PlanningBorrow<const execution::columnar::CacheRuntime> cache_runtime() const override;
+    execution::PlanningBorrow<const execution::columnar::CachedBatchSerializer> cached_batch_serializer() const override;
+    execution::PlanningBorrow<const execution::CacheManagerHost> cache_manager_host() const override;
+    execution::PlanningBorrow<const execution::datasources::v2::CacheTableCommandHost> cache_table_command_host() const override;
     LogicalPtr use_cached_data(LogicalPtr) const override;
     bool unsupported_operation_check_enabled() const override { return true; }
     void check_for_batch(LogicalPtr) const override;

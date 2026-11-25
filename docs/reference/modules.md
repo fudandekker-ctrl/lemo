@@ -976,3 +976,9 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 `cli/native_coalesced_revision.cpp` 归 `lemo_entry`，在 source PP/原 native reader 与现有 Master SourceAdaptiveRevision 之间适配普通完整 reducer 区间。`master/planning/dataset.cpp` 仅增加不选择策略的精确边界 Task 输入组装；`lemo_spark_execution` 仅保留可选 Result 提交屏障，不反向依赖 entry/master。lowering 身份凭据和 installed/rejected 生命周期见[普通 coalesced 准入](spark-aqe.md#native-coalesced-revision)，不新增 Worker wire、行 reader 或执行阶段。
 
 `cli/native_adaptive_plan_services.cpp` 归 `lemo_entry`，提供实际 NativeReadSession 的显式单 Hash source 入口、PlanAdaptiveSubqueries preprocessing 与 row Task post-stage 校验；application 的 opt-in 配置沿既有 NativeReadConstruction 传递。source 默认并行度 hook 留在 `lemo_spark_execution`，实际容量由原 Coordinator/TaskSchedulerQuery 只读提供，entry 仅传整数快照，不向底层引入 master/entry 依赖。接口、原生/JVM 差异和未验证边界见[row AQE services](spark-aqe.md#native-row-aqe-services)。
+
+## SQL 共享缓存模块归属
+
+[缓存生命周期](spark-plan.md#sql-cache-lifecycle)的 `execution/cache_manager`、`execution/columnar/`、`datasources/v2/cache_table_exec`、缓存命令 host 和 TableCacheQueryStageExec 均归既有 lemo_spark_execution。CacheManager 是同应用 PlanningHeapHost 的 managed service；Session 只组合真实 provider。Builder/Relation/Scan/阶段以 Member/Trace 保存实际规划边，Task 只接封闭 native counters/批次，不将规划 Root 放进缓存载荷。StorageLevel 长期字段保存 flags/replication 后重建，避免保留调用方 shared_ptr 控制块。生产缓存存储/持有/输入和异步 submit provider 仍未安装，未增加数据 wire 或独立 Attempt 权威。
+
+`catalyst/plans/logical/cache_table.hpp` 的两个 AnalysisOnlyCommand 公开头只消费 plans 合同；其 `plans/logical/cache_table.cpp` 与 `analysis/cache_table_analysis.cpp` 都登记在 lemo_catalyst_analysis，因为具体节点的分析转换实际读取 AnalysisContext。不通过拆分 vtable 引入隐式 plans→analysis 符号边。IgnoreCachedData 是纯 logical marker；AnalysisFunctionNames 仅增加源集合快照读取。SQLConf 缓存 typed 声明沿原 lemo_sql_configuration；默认 InMemoryScans 和 DataSourceV2 命令分支沿原 planner。此为源码归属与交接说明，本包未编译、测试或独立审查。
