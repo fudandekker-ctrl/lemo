@@ -102,6 +102,15 @@ endif()
 if(NOT EXISTS "${DUCKDB_ROOT}/source/extension/core_functions/include/core_functions/aggregate/distributive_functions.hpp")
   message(FATAL_ERROR "Prepare matching aggregate builtin headers through python3 scripts/prepare_dev.py")
 endif()
+foreach(JSON_NATIVE_HEADER
+    extension/json/include/json_functions.hpp
+    extension/json/include/json_common.hpp
+    third_party/yyjson/include/yyjson.hpp
+    third_party/yyjson/include/yyjson_memory.hpp)
+  if(NOT EXISTS "${DUCKDB_ROOT}/source/${JSON_NATIVE_HEADER}")
+    message(FATAL_ERROR "Prepare matching JSON builtin headers through python3 scripts/prepare_dev.py")
+  endif()
+endforeach()
 lemo_module(lemo_executor src/executor/executor.cpp src/executor/native_plan.cpp src/executor/result_stream.cpp src/executor/output_writer.cpp)
 lemo_module(lemo_duckdb_types src/duckdb/types.cpp src/duckdb/builtin_identity.cpp)
 target_include_directories(lemo_duckdb_types SYSTEM PUBLIC "${DUCKDB_ROOT}/source/src/include"
@@ -122,6 +131,9 @@ lemo_module(lemo_catalyst_expressions src/catalyst/analysis/analysis_exception.c
 target_link_libraries(lemo_catalyst_expressions PUBLIC lemo_catalyst lemo_duckdb_types)
 lemo_module(lemo_catalyst_duckdb src/native_planning/catalyst_decimal_aggregates.cpp src/native_planning/catalyst_optimizer_primitives.cpp src/native_planning/catalyst_normalize_floating.cpp src/native_planning/catalyst_like.cpp src/native_planning/catalyst_type_coercion.cpp src/native_planning/catalyst_value_window.cpp src/native_planning/catalyst_ranking_window.cpp src/native_planning/catalyst_least.cpp src/native_planning/catalyst_set_operations.cpp src/native_planning/catalyst_local_relation_eval.cpp src/native_planning/catalyst_map.cpp src/native_planning/catalyst_collation.cpp src/native_planning/catalyst_as_of_join.cpp src/native_planning/catalyst_special_datetime.cpp src/native_planning/catalyst_current_time.cpp src/native_planning/catalyst_inline_table.cpp src/native_planning/catalyst_expression.cpp src/native_planning/catalyst_aggregate.cpp src/native_planning/catalyst_callable.cpp src/native_planning/catalyst_case_conversion.cpp src/native_planning/catalyst_string_predicate.cpp src/native_planning/catalyst_string_unary.cpp src/native_planning/catalyst_concat.cpp src/native_planning/catalyst_arithmetic.cpp src/native_planning/catalyst_math.cpp src/native_planning/catalyst_local_relation.cpp)
 target_link_libraries(lemo_catalyst_duckdb PUBLIC lemo_catalyst_expressions lemo_duckdb_semantics)
+target_include_directories(lemo_catalyst_duckdb SYSTEM PRIVATE
+  "${DUCKDB_ROOT}/source/extension/json/include"
+  "${DUCKDB_ROOT}/source/third_party/yyjson/include")
 set(LEMO_BOOST_ROOT "" CACHE PATH "Verified standalone Boost.Multiprecision/Config snapshot")
 if(NOT EXISTS "${LEMO_BOOST_ROOT}/include/boost/multiprecision/cpp_int.hpp" OR
    NOT EXISTS "${LEMO_BOOST_ROOT}/include/boost/config.hpp")
@@ -1742,6 +1754,10 @@ if(BUILD_TESTING)
   target_link_libraries(catalyst_constant_folding_test PRIVATE lemo_catalyst_optimizer lemo_catalyst_duckdb)
   add_test(NAME catalyst_constant_folding COMMAND catalyst_constant_folding_test)
   set_tests_properties(catalyst_constant_folding PROPERTIES TIMEOUT 30)
+  add_executable(catalyst_json_schema_pruning_test tests/duckdb/json_schema_pruning_test.cpp)
+  target_link_libraries(catalyst_json_schema_pruning_test PRIVATE lemo_catalyst_optimizer lemo_catalyst_duckdb)
+  add_test(NAME catalyst_json_schema_pruning COMMAND catalyst_json_schema_pruning_test)
+  set_tests_properties(catalyst_json_schema_pruning PROPERTIES TIMEOUT 60)
   add_executable(catalyst_decimal_aggregates_test tests/duckdb/decimal_aggregates_test.cpp)
   target_link_libraries(catalyst_decimal_aggregates_test PRIVATE lemo_catalyst_optimizer lemo_catalyst_duckdb)
   add_test(NAME catalyst_decimal_aggregates COMMAND catalyst_decimal_aggregates_test)

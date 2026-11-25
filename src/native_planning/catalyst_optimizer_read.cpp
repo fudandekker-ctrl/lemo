@@ -31,6 +31,9 @@
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
 #include <typeinfo>
 #include <unordered_set>
 namespace lemo {
@@ -162,6 +165,16 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
             "native Limit/Offset Add requires its bound INTEGER native definition");
+    } else if (exact<c::JsonToStructs>(*expression)) {
+        const auto parser = c::CurrentAccess::get().cast<const c::JsonToStructs>(expression);
+        require(parser->binding_matches_input(), "native read JSON parser requires its bound input/schema");
+        (void)restore_native_format_expression(connection, *parser);
+    } else if (exact<c::GetStructField>(*expression) || exact<c::GetArrayStructFields>(*expression) ||
+            exact<c::CreateNamedStruct>(*expression) || exact<c::Coalesce>(*expression)) {
+        // Native JSON schema rewrites retain these original expression nodes.
+        // The compiler validates real field ordinals/types and struct binding;
+        // descendants still undergo the read-domain checks below.
+        (void)compiler.compile(expression);
     } else if (exact<c::UnscaledValue>(*expression)) {
         const auto unscaled = c::CurrentAccess::get().cast<const c::UnscaledValue>(expression);
         const auto type = unscaled->child()->data_type();

@@ -1,0 +1,11 @@
+--- a/extension/json/include/json_functions.hpp
++++ b/extension/json/include/json_functions.hpp
+@@ -112,7 +112,7 @@
+ 	static ScalarFunctionSet GetDeepMergeFunction();
+ 
+ 	static ScalarFunctionSet GetStructureFunction();
+-	static ScalarFunctionSet GetTransformFunction();
++	DUCKDB_API static ScalarFunctionSet GetTransformFunction();
+ 	static ScalarFunctionSet GetTransformStrictFunction();
+ 
+ 	static ScalarFunctionSet GetAsGeoJSONFunction();

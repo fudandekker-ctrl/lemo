@@ -61,7 +61,7 @@ Expression::Ptr OptimizeCsvJsonExprs::json_optimization(const Expression::Ptr &e
         for (size_t i = 0; i < values.size(); ++i) {
             const auto field = access.cast<const GetStructField>(values[i]);
             const auto current = field ? access.cast<const JsonToStructs>(field->child()) : PlanningBorrow<const JsonToStructs>{};
-            if (!current || !current->binding_matches_input() || !current->function()->can_prune_schema() ||
+            if (!current || !current->binding_matches_input() || !current->deterministic() || !current->function()->can_prune_schema() ||
                 current->schema().native_type.id() != duckdb::LogicalTypeId::STRUCT || field->ordinal() < 0 ||
                 static_cast<size_t>(field->ordinal()) >= duckdb::StructType::GetChildCount(current->schema().native_type) ||
                 !create->names()[i] || *create->names()[i] != duckdb::StructType::GetChildName(current->schema().native_type, field->ordinal()) ||
@@ -144,6 +144,7 @@ Expression::Ptr OptimizeCsvJsonExprs::csv_optimization(const Expression::Ptr &ex
 }
 LogicalPlan::Ptr OptimizeCsvJsonExprs::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null OptimizeCsvJsonExprs plan");
+    if (!backend()) return plan;
     const bool json_enabled = conf()->json_expression_optimization(), csv_enabled = conf()->csv_expression_optimization();
     const auto corrupt = conf()->column_name_of_corrupt_record();
     const auto json_relevant = [](const TreePatternBits &bits) {
