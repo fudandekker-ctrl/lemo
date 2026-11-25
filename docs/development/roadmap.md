@@ -140,7 +140,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 2026-11-25 当前状态：主分支保留已验证legacy图版本；全图迁移只在隔离 `codex/planning-graph-migration` 继续，尚未最终集成。依用户最新要求，原模块负责人及其子代理已交付收口，不再新增或续派，后续实现、接口裁决和集成均由主线程处理。以下为当前状态；源码接入、局部运行和最终集成分别判断，不能将分段证据拼成当前全仓通过。
 
-当前关键路径：[AdaptiveSparkPlanExec 阶段创建递归](../reference/spark-aqe.md#adaptive-stage-creation-translation)已实现现有 Shuffle/Broadcast 分支，保留必需抽象依赖，未默认安装、未编译测试；TableCache/完整阶段规则、事件重规划仍待继续。AQEOptimizer 与 DynamicJoinSelection 已按固定源组装真实规则批次，未编译测试、未接默认重规划；范围及后续依赖见[AQE optimizer owner](../reference/spark-aqe.md#aqe-optimizer-translation)。Result action 公共合同及本切片已批准，原生读的 Result factory/共享 controller ID 基础接线已实现，尚未编译测试，实际职责和适配边界见[AQE owner](../reference/spark-aqe.md#default-result-action-factory-proposal)。保持单 owner 规划访问与 DuckDB Task 并发；完整 Stage 就绪创建顺序、AQE 事件重规划、共享缓存与图回链仍待后续实现，既有 Result driver 的局部证据不能认证本包新接口。
+当前关键路径：[Shuffle 分区合并链](../reference/spark-aqe.md#aqe-shuffle-coalescing-translation)已翻译规则/属性/数值路径和阶段优化校验，默认规则组与实际 native RDD 尚未安装、未编译测试。[AdaptiveSparkPlanExec 阶段创建递归](../reference/spark-aqe.md#adaptive-stage-creation-translation)已实现现有 Shuffle/Broadcast 分支，保留必需抽象依赖，未默认安装、未编译测试；TableCache/完整阶段规则、事件重规划仍待继续。AQEOptimizer 与 DynamicJoinSelection 已按固定源组装真实规则批次，未编译测试、未接默认重规划；范围及后续依赖见[AQE optimizer owner](../reference/spark-aqe.md#aqe-optimizer-translation)。Result action 公共合同及本切片已批准，原生读的 Result factory/共享 controller ID 基础接线已实现，尚未编译测试，实际职责和适配边界见[AQE owner](../reference/spark-aqe.md#default-result-action-factory-proposal)。保持单 owner 规划访问与 DuckDB Task 并发；完整 Stage 就绪创建顺序、AQE 事件重规划、共享缓存与图回链仍待后续实现，既有 Result driver 的局部证据不能认证本包新接口。
 
 | 模块组 / 当前负责人 | 已有必要合同与证据边界 | 当前推进 / 关闭条件 |
 |---|---|---|

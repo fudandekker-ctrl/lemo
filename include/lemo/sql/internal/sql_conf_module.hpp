@@ -53,6 +53,7 @@ public:
     const Entry<bool> coalesce_partitions_enabled;
     const Entry<bool> coalesce_partitions_parallelism_first;
     const Entry<int64_t> coalesce_partitions_min_partition_size;
+    const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<int32_t>> coalesce_partitions_min_partition_num;
     const Entry<bool> ansi_enabled;
     const Entry<bool> enforce_reserved_keywords;
     const Entry<bool> double_quoted_identifiers;

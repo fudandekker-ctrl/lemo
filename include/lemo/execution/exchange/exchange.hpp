@@ -63,7 +63,10 @@ protected:
     PlanningRDD::Ptr do_execute_columnar() const override { return child()->execute_columnar(); }
     std::any do_execute_broadcast() const override { return child()->execute_broadcast_value(); }
 private:
+public:
+    // Source updateAttr is also consumed by local AQE shuffle reads.
     catalyst::Expression::Ptr update_attr(const catalyst::Expression::Ptr &) const;
+private:
     mutable catalyst::PlanningFields<Stored> fields_;
 };
 } // namespace lemo::execution::exchange
