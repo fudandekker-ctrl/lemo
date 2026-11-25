@@ -1081,6 +1081,19 @@ Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅
 原生验证为7种 Join×双方非空/左空/右空共21个封闭 Task 对照，显式使用 Shuffle Hash 提示隔离传播机制；检查输出类型与结果多重集，含重复行和外连接 NULL。12个 Project/Filter 场景覆盖 literal/typed NULL/foldable Coalesce、空/非空输入。Union 组合只有两个分支独立 Task 与预期值对照，未执行完整 Union 后端；聚合本轮只有永久树改写断言，未扩称完整聚合 Task 验证。完整默认 Optimizer/Analyzer、生产 SQL 入口、Shuffle 多分区、AQE/恢复及任意 UDF 副作用未由本增量证明。
 
 
+<a id="optimize-rand"></a>
+## OptimizeRand：完整源码候选
+
+[规则](../../include/lemo/catalyst/optimizer/optimize_rand.hpp)与[实现](../../src/catalyst/optimizer/optimize_rand.cpp)翻译固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [OptimizeRand.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/optimizer/OptimizeRand.scala) 全部58行，核读同名 Suite 全部164行。完整保留三个模式同时满足的 transformAllExpressionsWithPruning、同一 ruleId、Literal-left / Rand-left 的分支顺序、swapComparison 与 eliminateRand 四比较分支；没有添加另一套随机数算法。
+
+按源 Rand 的 `[0,1)` 合同，> 在阈值<0为true、>=1为false；>= 在阈值<=0为true、>=1为false；< 在阈值>=1为true、<=0为false；<= 在阈值>=1为true、<0为false。其余保留比较；Literal在左的 ordering 按源先交换并翻转不等号，未被消除的比较也保持交换后的规范形状。EqualTo/EqualNullSafe、Randn、非DOUBLE及NULL literal不消除，NaN阈值不命中任何边界。交换保留原Rand/seed对象；若原比较已绑定，沿NativeComparisonBinding的四ordering共享同型事实保留附件，不改变输入类型或换用执行函数。
+
+这是**基本规则结构的独立候选实现**，CMake登记源文件，但默认工厂和精确排除不变。[Rand原生前置能力](catalyst-expressions.md#rand-native-prerequisite)的seed/partition/re-execution及实际范围、异常和状态消除资格仍未闭合；不能将本候选用于已验收的生产计算。固定DuckDB v2.0.0的 `extension/core_functions/scalar/random/random.cpp`、`src/common/random_engine.cpp`、`src/include/duckdb/common/random_engine.hpp` 与 `test/sql/function/numeric/test_random.test` 已读：random是VOLATILE、从查询引擎取得local seed并调用NextRandom；不能直接替代Spark的seeded Rand，也不能仅据函数注释认定严格半开范围已证明（原实现由64位整数转double再ldexp）。这些是后续集中适配项，本批不修改生成器或seed协议。
+
+[案例](../../tests/catalyst/optimizer_framework_test.cpp)的 `optimize_rand_source_contracts` 按固定Spark suite和明确的端点真值表编写：四比较×双方向×9种阈值（含±0、±Inf、NaN）、原Rand/seed身份、规范比较类、Project输出身份和固定点，另含equality/NULL/type/Randn不改、嵌套And和无关计划剪枝。案例只证明待运行的规划结构断言，不冒充随机值/状态/异常、完整ConstantFolding/BooleanSimplification/PruneFilters组合或生产执行证据。未编译、未跑测试。
+
+本轮完成条件为整条源规则、构建登记、调用案例和文档；父目标仍保留原生资格、默认接入和运行验证。库存口径：主Operator中**完全缺规则候选为3条**（ReorderAssociativeOperator、EliminateSerialization、OptimizeCsvJsonExprs）；OptimizeRand转为“已有完整源码候选，资格/接入未闭合”，不计作已实现并验证。默认装配仍有原7项必须精确排除，数量未减少；外围批次与此前六类核查覆盖不因本批扩增，不重做或外推尚未核查部分。
+
 <a id="simplify-casts"></a>
 ## UnwrapCastInBinaryComparison：源码分支与原生资格
 
@@ -2201,7 +2214,7 @@ C++适配：`ExposesMetadataColumnsBase`提供同一源trait的通用多态识�
 
 ### 显式排除与原默认规则装配
 
-原Operator序列已按固定Optimizer.scala的53个位置接入真实规则工厂；尚未移植的OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、OptimizeCsvJsonExprs，以及已有候选但完整覆盖/native资格未闭合的UnwrapCastInBinaryComparison/NullPropagation/PushFoldableIntoBranches，只在原`spark.sql.optimizer.excludedRules`显式给出精确源身份时不构造，未排除仍明确拒绝。DecimalAggregates和原四条Object规则同样逐项处理，形成空批次时沿原空批次过滤；没有默认删规则、identity占位或异常吞并。此处是架构装配与可选规则覆盖的分离，不代表完整默认Optimizer已闭合。
+原Operator序列已按固定Optimizer.scala的53个位置接入真实规则工厂；尚未移植的ReorderAssociativeOperator、EliminateSerialization、OptimizeCsvJsonExprs，以及已有候选但完整覆盖/native资格或默认接入未闭合的OptimizeRand/UnwrapCastInBinaryComparison/NullPropagation/PushFoldableIntoBranches，只在原`spark.sql.optimizer.excludedRules`显式给出精确源身份时不构造，未排除仍明确拒绝。DecimalAggregates和原四条Object规则同样逐项处理，形成空批次时沿原空批次过滤；没有默认删规则、identity占位或异常吞并。此处是架构装配与可选规则覆盖的分离，不代表完整默认Optimizer已闭合。
 
 排除解析及不可排除保护使用同一原合同；在batches装配开始捕获本轮有效排除，线程局部RAII作用域覆盖扩展及递归装配，退出及异常恢复原上下文。Operator前后两轮复用同一规则对象序列，扩展仍位于原尾位置。显式排除的真实规则不因缺少其专属语义服务而在构造时阻塞；未排除的真实服务错误照常传播。必需降低不因此变为可选：ReplaceExceptWithFilter及其它non-excludable合同保留；Replace Operators已装配完整七规则，完整默认链仍有其它拒绝。
 
@@ -3162,7 +3175,7 @@ native 限定复用 `src/native_planning/catalyst_expression.cpp:127–167` 和 
 
 尚未执行测试。覆盖，随后发现下述Task参数反例，不能认证完整资格。
 
-**剩余待办（原 owner 即本节）：** 完整默认服务安装及原顺序装配仍归[Optimizer框架](#optimizer-framework)，其余operator规则和必要批次范围仍见上方未迁列表；[OptimizeRand](catalyst-expressions.md#rand-native-prerequisite)已有永久描述与seed resolution，但仍缺native seed/partition/重执行接缝及具体优化规则，已核对应固定源而非借用random()。更多聚合/常量参数/UDAF、额外类型/注释、真实native init/finalize失败注入、DISTINCT多阶段和完整Worker/MPP下的空输入基数仍须补对应能力与验证，未知路径明确拒绝；不要求本批填完所有重载，也不从最终目标删除它们。本批仅闭合上述限定Rule与后端空结果交接，Optimizer/expressions均保持移植中，生产PG/Session/Task未由此闭合。
+**剩余待办（原 owner 即本节）：** 完整默认服务安装及原顺序装配仍归[Optimizer框架](#optimizer-framework)，其余operator规则和必要批次范围仍见上方未迁列表；[OptimizeRand](catalyst-expressions.md#rand-native-prerequisite)已有永久描述与seed resolution，已有[整条优化规则候选](#optimize-rand)，但仍缺native seed/partition/重执行接缝、资格及默认接入，已核对应固定源而非借用random()。更多聚合/常量参数/UDAF、额外类型/注释、真实native init/finalize失败注入、DISTINCT多阶段和完整Worker/MPP下的空输入基数仍须补对应能力与验证，未知路径明确拒绝；不要求本批填完所有重载，也不从最终目标删除它们。本批仅闭合上述限定Rule与后端空结果交接，Optimizer/expressions均保持移植中，生产PG/Session/Task未由此闭合。
 
 
 ### 已批准资格适配：FALSE 聚合参数的 Task 求值差异
@@ -4075,7 +4088,7 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 
 [真实规则测试](../../tests/catalyst/like_simplification_test.cpp)使用源Like Simplification Once；现有Optimizer通过query-owned Services实际消费该Rule，动态optional排除保留合法原式，完整默认仍抛UnsupportedOptimizerPath。五分支、空Equal/BMP阈值/前缀等安全非BMP、四Multi的残留刷新/NULL/duplicate、六叶原两两树形及逐项NOT、批准资格拒绝、NoCheap/NoMatch不误拒、bad source/factory拒绝、ExprId/Origin/tag和不进入ScalarSubquery内部计划均有实际断言；before/after经完整native Task与binary往返对照。三项最终集中记录通过（新Rule、真实Optimizer框架、module_boundaries），最终源码/制品指纹已核；既有资格r5是改写前取证基线，不拼为当前完整默认链通过。独立代理完整审查生产、测试及边界，未发现剩余可操作问题，文档收尾另核；共享checkout独立上下文，不是机器/源码隔离。
 
-剩余必要合同：当前限定Rule已迁，原默认Operator仍缺OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、OptimizeCsvJsonExprs四条，UnwrapCastInBinaryComparison已有统一数值及日期分支候选，但Date→Timestamp原生资格、正式装配及验证仍未闭合（见[规则状态](#simplify-casts)），另有其它组、正式服务供给/完整默认组合。非法残留模式全部短路/错误域、更多collation/escape及其它类型、原生primitive篡改注入和其它运行配置仍未核证；额外类型/重载可暂缓且明确拒绝，原规则身份/机制/错误与求值次数资格不能当作非阻塞细节跳过。尚无可靠完整Optimizer批次/时间区间，本轮是原OP2必要资格依赖的展开，不扩大原功能范围或改变剩余分母。
+剩余必要合同：当前限定Rule已迁，原默认Operator尚未接入OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、OptimizeCsvJsonExprs四条，其中[OptimizeRand已有完整源码候选](#optimize-rand)，其余三条仍无候选，UnwrapCastInBinaryComparison已有统一数值及日期分支候选，但Date→Timestamp原生资格、正式装配及验证仍未闭合（见[规则状态](#simplify-casts)），另有其它组、正式服务供给/完整默认组合。非法残留模式全部短路/错误域、更多collation/escape及其它类型、原生primitive篡改注入和其它运行配置仍未核证；额外类型/重载可暂缓且明确拒绝，原规则身份/机制/错误与求值次数资格不能当作非阻塞细节跳过。尚无可靠完整Optimizer批次/时间区间，本轮是原OP2必要资格依赖的展开，不扩大原功能范围或改变剩余分母。
 
 
 <a id="normalize-floating-numbers"></a>
