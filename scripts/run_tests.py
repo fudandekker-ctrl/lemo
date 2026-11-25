@@ -768,6 +768,8 @@ class Runner:
                         self.report['duckdb_package'] = environment.duckdb_package_info
                     if hasattr(environment, 'cppgc_package_info'):
                         self.report['cppgc_package'] = environment.cppgc_package_info
+                    if hasattr(environment, 'component_package_info'):
+                        self.report['native_components'] = environment.component_package_info
                     if hasattr(environment, 'package_info'):
                         self.report['native_package'] = environment.package_info
                 self.report['timings']['environment_seconds'] = round(time.monotonic() - phase_started, 3)
@@ -804,6 +806,8 @@ class Runner:
                 self.report['error'] = str(error)
                 raise
             finally:
+                if hasattr(environment, 'component_package_info'):
+                    self.report['native_components'] = environment.component_package_info
                 self.save_report()
                 print('Result: ' + self.report['status'], flush=True)
         finally:

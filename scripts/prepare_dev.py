@@ -88,9 +88,14 @@ def main(argv=None):
     path = root / (args.report_dir or (str(report) + '-' + modes[-1][2:])) / 'report.json'
     if path.is_file():
         result = json.loads(path.read_text())
-        package = result.get('native_package', {})
-        print('Dependency package: %s %.2fs; report: %s' %
-              (package.get('status', 'disabled'), package.get('seconds', 0), path), flush=True)
+        for name, info in result.get('native_components', {}).items():
+            print('Dependency %s: %s %.2fs' % (name, info['status'], info['seconds']))
+        if 'native_package' in result:
+            package = result['native_package']
+            print('Dependency package: %s %.2fs; report: %s' %
+                  (package['status'], package['seconds'], path), flush=True)
+        else:
+            print('Report: ' + str(path), flush=True)
     return 0
 
 

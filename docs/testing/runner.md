@@ -327,15 +327,17 @@ runner 显式打印编译缓存启用、主动关闭或 PATH 中缺少 ccache，
 
 默认 `--grpc-build cached` 将固定 gRPC 及其子依赖独立安装到当前工作区 `.deps/test-runner/grpc-builds/<identity>/install`。身份包含固定来源清单、`cmake/GrpcSource.cmake`、实际执行的 `scripts/grpc-build-recipe.json`，以及编译器路径/内容/版本、CMake、系统/架构、SDK、构建类型及相关环境参数；下载目录、下载/校验/缓存 helper 的整个脚本不再作为 gRPC 编译输入。构建入口直接消费该 JSON 中的项目模板和 configure/build 参数，改实际配方必然改变身份。主工程使用同一编译器，并以导入目标链接已验证安装；切换测试集合或当前工作区的 `--build-dir` 不再重复编译这套依赖。每次复用核对安装回执及文件实际 SHA-256；损坏安装拒绝复用，不以存在目录当作成功。旧 gRPC 回执仅对 `build_cache.py` 中登记且核对过的固定脚本摘要组合进行只读等价判断：当前 JSON 必须仍为初始等价配方，源码清单、CMake 配置、工具链和其他身份字段全部相同，并继续校验每个产物摘要；不改写旧回执，未知旧配方或新配方变化不兼容。兼容依据是 `b115a500` 的原始 CMake 项目模板和调用参数，与固定 gRPC 1.76.0（`f5ffb68d8a2fd603dff16287e90a4ac571e1fec6`）的 CMake install 配置；未更改上游源码、安装开关或编译标准。该兼容仅用于 gRPC 单库回执，不放宽整个 native/metadata 组合包或 DuckDB 的独立身份校验。首次准备仍需完成一次依赖构建。成功安装并校验后删除这份依赖的专用构建暂存目录，只保留可复用安装和 ccache，避免同时长期保存对象文件和安装副本；失败准备不清理其诊断现场。
 
-默认 `--dependency-reuse auto` 使用独立用户缓存中的 `<identity>/` 安装包及 `<identity>.tar.gz` 归档，附归档 SHA-256。身份包含 gRPC 固定来源/编译器/系统/SDK/构建参数、PG/DuckDB 准备配方和 Portal 补丁摘要、包格式与制包配方摘要。命中时逐文件检查实际 SHA-256 和权限，不以时间戳代替字节校验；不解压归档、不访问生产方安装或 build。修改过的包拒绝使用并保留现场，不原地修复。
+默认 `--dependency-reuse auto` 分别取得 DuckDB、PostgreSQL 和 gRPC 的不可变组件包，保存在既有 `--dependency-cache`（默认 `~/.cache/cspark/native-v1`）下的 `components-v1/<component>/<identity>/`。各组件只跟踪自己的源码、补丁、实际配方、工具链和包布局版本；DuckDB 的额外原生头文件导出也进入其身份。gRPC 配方改变不使 DuckDB/PG 失效，PG 补丁改变不使另两项失效。共用缓存协调代码不作为三个组件的统一编译输入；修改组件导出或重定位语义时必须更新该组件的 layout 版本。命中逐文件核对实际 SHA-256、完整文件集合及权限，不解压、重定位或重新复制安装。损坏组件拒绝复用并保留现场，不原地修复；其它组件保留原身份。
 
-首次缓存缺失时，优先导入指定归档或缓存内归档；无归档才将当前/其他已登记 worktree 中通过既有来源检查的安装迁入独立包，仍无合格安装则由 runner 在当前 checkout 构建。迁入只读生产方安装，包保存自己的库、头文件、工具和来源回执，使用复制而非符号链接或借用 build。PG 初始迁入沿既有版本/补丁检查，不能倒推出旧 PG 构建具有完整工具链证明；迁入后的包拥有逐文件摘要。每个身份独立加锁，暂存、核验及归档完成后原子发布，并发消费者不会读半成品；删除生产方 worktree 不影响包。失败不发布目录，原安装不改写。缓存不随 worktree 清理而删除，不自动回收已发布包。
+首次缺包按组件身份加锁，在当前 checkout 构建并校验来源，再复制到私有暂存目录、重定位、封存只读权限并原子发布；构建目录不共享。只在新副本中临时恢复重定位所需写权限，旧安装和旧包保持只读。每项发布前再次核对构建输入；并发只发布一次，失败不发布半成品。同一个新 worktree 可直接消费各组件的不同缓存路径。cppgc 继续使用原独立缓存，nightly 的显式 DuckDB 缓存及显式依赖路径保持原流程。
+
+旧 native 组合包仍支持归档导入/导出：显式 `--dependency-archive` 或 runner 的 `--native-package-only` 沿用原整包合同。普通组件缺包时可从缓存中旧组合包逐项迁入：核对该组件已记录的工具链/源码与实际文件，另一组件改变或损坏不使合格组件失效。旧 gRPC 仍受原配方等价白名单约束；DuckDB 必须有自身工具链回执。旧 PG 若只有版本和 Portal 补丁回执、没有 PG 自身的完整构建身份，不借用组合包内 gRPC 的编译器身份；首次在新身份目录构建并记录，之后独立复用。未知来源不补写成“已验证”。组件包不自动复制为整包或生成压缩归档，也不自动清理历史缓存。
 
 gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为相对前缀；PG 保留 `pg_config`/运行时路径重定位，制包时将动态库引用改为 loader-relative。macOS 用 `install_name_tool` 并重签修改后的文件；Linux 制包需要已安装的 `patchelf`，消费已有包无需再次修正二进制。系统库、OS/架构和工具链兼容性仍需满足，不是跨平台通用包。独立 metadata 的 C++23 依赖仍按原工具链独立构建，不复用主工程的 gRPC 二进制。
 
-可复制归档与 SHA-256 到另一环境，再执行 `python3 scripts/prepare_dev.py --dependencies-only --dependency-archive /artifacts/IDENTITY.tar.gz`。配方/工具链不匹配会拒绝导入。显式 `--pg-deps`、`--duckdb-root` 或 `--grpc-prefix` 是特殊部署/诊断路径，会关闭自动整包选择；调用者仍须保留这些显式路径，不能将其当作独立包保证。
+可复制归档与 SHA-256 到另一环境，再执行 `python3 scripts/prepare_dev.py --dependencies-only --dependency-archive /artifacts/IDENTITY.tar.gz`。配方/工具链不匹配会拒绝导入。显式 `--pg-deps`、`--duckdb-root` 或 `--grpc-prefix` 是特殊部署/诊断路径，会关闭默认组件包选择；调用者仍须保留这些显式路径，不能将其当作独立包保证。
 
-准备耗时分三类：包命中只做身份/文件校验和库加载；首次制包或归档导入涉及复制、重定位、压缩/解压；项目源码变化后按 Ninja 的依赖图编译/链接。只保证命中路径不重复下载/编译依赖，不承诺任意新 worktree、源码改动、磁盘或整机负载下均在固定秒数完成。ccache 不缓存链接，跨 worktree 的路径/调试信息也可能降低编译命中率；默认不放宽其正确性检查。报告中的 `native_package` 和各 `commands[].seconds` 可区分这些成本。
+准备耗时分三类：包命中只做身份/文件校验和库加载；首次制包或归档导入涉及复制、重定位、压缩/解压；项目源码变化后按 Ninja 的依赖图编译/链接。只保证命中路径不重复下载/编译依赖，不承诺任意新 worktree、源码改动、磁盘或整机负载下均在固定秒数完成。ccache 不缓存链接，跨 worktree 的路径/调试信息也可能降低编译命中率；默认不放宽其正确性检查。报告中的 `native_components` 按组件记录 key、路径、hit/imported/built 状态及耗时；准备失败也保留已完成组件的记录。显式整包流程仍记录 `native_package`，各 `commands[].seconds` 记录实际命令耗时。
 
 `--grpc-build embedded` 可显式使用原嵌入构建方式；切换模式会改变主工程依赖身份，须重新准备。已有主构建目录不自动删除。编译器切换若使 CMake 重置并丢失命令行选项，runner 在构建前至多重放一次完整配置并核对 launcher/依赖前缀，避免静默回退为嵌入构建。`--cache-from` 仍仅按原规则只读复用归档。
 
