@@ -190,7 +190,7 @@ public:
     }
     bool equals(const c::LocalRelationData &other) const override { return this==&other; }
 };
-enum class Negative { None, Foreign, Streaming, ZeroColumns, Shuffle, Project, EmptyRelation, CollectZero, CollectEmpty, ZeroProject, ZeroFilter, ZeroLimit, ZeroBaseLimit, OneRow, OneRowNull, OneRowFalse, Filter, Pipeline, FalsePipeline, GlobalLimit, GlobalOffset, TopK };
+enum class Negative { None, Foreign, Streaming, ZeroColumns, Shuffle, Project, EmptyRelation, CollectZero, CollectEmpty, ZeroProject, ZeroFilter, ZeroLimit, ZeroBaseLimit, OneRow, OneRowNull, OneRowFalse, Filter, Pipeline, FalsePipeline, GlobalLimit, GlobalOffset, TopK, LocalSort };
 struct Built {
     NativeRDDExecution execution;
     std::weak_ptr<d::Connection> session_connection;
@@ -200,6 +200,7 @@ struct Built {
     std::weak_ptr<NativeLocalTableRDD> rdd;
     std::string oracle;
     bool planning_heap_closed = false;
+    bool local_order=false;
 };
 Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative negative=Negative::None,int32_t upper=2,bool descending=true) {
     std::optional<Built> built;
@@ -244,7 +245,7 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     if(negative==Negative::Filter || negative==Negative::Pipeline || negative==Negative::GlobalLimit || negative==Negative::GlobalOffset)
         logical=make<c::Filter>(make<c::IsNotNull>(logical->output()[0]),logical);
     if(negative==Negative::FalsePipeline)logical=make<c::Filter>(make<c::Literal>(d::Value::BOOLEAN(false)),logical);
-    if(negative==Negative::TopK)logical=make<c::Project>(c::Project::ProjectList{logical->output()[0],logical->output()[1]},
+    if(negative==Negative::TopK || negative==Negative::LocalSort)logical=make<c::Project>(c::Project::ProjectList{logical->output()[0],logical->output()[1]},
         make<c::Filter>(make<c::Literal>(d::Value::BOOLEAN(true)),logical));
     if(negative==Negative::ZeroProject)logical=make<c::Project>(c::Project::ProjectList{make<c::Alias>(attributes[0],"changed"),attributes[1]},logical);
     if(negative==Negative::ZeroFilter)logical=make<c::Filter>(make<c::IsNotNull>(attributes[0]),logical);
@@ -256,7 +257,7 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     if(singleton)conf->set_conf_string("spark.sql.optimizer.excludedRules",
         conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
         ",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.PruneFilters,org.apache.spark.sql.catalyst.optimizer.ConstantFolding");
-    if(negative==Negative::Project || negative==Negative::Filter || negative==Negative::Pipeline || negative==Negative::FalsePipeline || negative==Negative::GlobalLimit || negative==Negative::GlobalOffset || negative==Negative::TopK)conf->set_conf_string("spark.sql.optimizer.excludedRules",
+    if(negative==Negative::Project || negative==Negative::Filter || negative==Negative::Pipeline || negative==Negative::FalsePipeline || negative==Negative::GlobalLimit || negative==Negative::GlobalOffset || negative==Negative::TopK || negative==Negative::LocalSort)conf->set_conf_string("spark.sql.optimizer.excludedRules",
         conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or(std::string{})+",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.PruneFilters,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.ConstantFolding");
     NativeReadSessionOptions options;options.planner.leaf_node_default_parallelism=parallelism;
     NativeReadSession::Ptr session;
@@ -315,6 +316,27 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
             "empty PP/optional-off chain changed Spark partition semantics");
         built.emplace(Built{std::move(execution),connection,runtime,snapshot_connection,data,{},sql,false});
         return;
+    }
+    if(negative==Negative::LocalSort) {
+        auto backend=make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
+        const auto parent=cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());
+        auto order=make<c::SortOrder>(parent->region()->output()[0],descending?c::SortDirection::descending():c::SortDirection::ascending());
+        auto second=make<c::SortOrder>(parent->region()->output()[1],c::SortDirection::ascending());
+        auto physical=make<e::SortExec>(c::SortOrder::Ordering{order,second},false,parent->region());
+        physical->bind_rdd_backend(backend);wrapper=make<e::SQLPlanningRDD>(physical->execute(),*conf);
+        auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(170),0},p::SessionId(171),storage);
+        check(execution.query.stages.size()==1 && execution.query.stages.front().tasks.size()==size_t(parent->get_num_partitions()) &&
+            execution.query.stages.front().exchanges.empty(),"LocalTable local Sort changed its actual narrow partition domain");
+        std::string oracle="SELECT 1::BIGINT,NULL::VARCHAR WHERE FALSE";
+        if(parent->get_num_partitions()) {
+            oracle.clear();const auto count=data->row_count(),parts=uint64_t(parent->get_num_partitions());
+            for(uint64_t i=0;i<parts;++i) {
+                const auto begin=i*count/parts,end=(i+1)*count/parts;if(i)oracle+=" UNION ALL ";
+                oracle+="(SELECT k,v FROM (SELECT * FROM ("+sql+") t LIMIT "+std::to_string(end-begin)+" OFFSET "+std::to_string(begin)+") p ORDER BY k "+
+                    (descending?"DESC NULLS LAST":"ASC NULLS FIRST")+",v ASC NULLS FIRST)";
+            }
+        }
+        built.emplace(Built{std::move(execution),connection,runtime,snapshot_connection,data,{},oracle,false,true});return;
     }
     if(negative==Negative::TopK) {
         auto backend=make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
@@ -566,6 +588,9 @@ void run(const Directory &directory,const fs::path &cli) {
     for(int32_t slices:{1,3,6})for(int32_t bound:{0,2,20})
         plans.push_back(compile("SELECT 1::BIGINT k,'x'::VARCHAR v FROM range(4)",slices,Negative::GlobalLimit,bound));
     plans.push_back(compile("SELECT 1::BIGINT k,'x'::VARCHAR v FROM range(4)",3,Negative::GlobalOffset));
+    for(int32_t slices:{1,3,6})for(bool descending:{false,true})
+        plans.push_back(compile("SELECT * FROM (VALUES (3::BIGINT,'z'::VARCHAR),(3,'a'),(NULL,NULL),(1,'a'),(2,'b'),(3,'m')) t(k,v)",slices,Negative::LocalSort,2,descending));
+    plans.push_back(compile("SELECT 1::BIGINT k,'x'::VARCHAR v WHERE FALSE",3,Negative::LocalSort));
     for(int32_t slices:{1,3,6})for(int32_t bound:{4,8})for(bool descending:{false,true})
         plans.push_back(compile("SELECT * FROM (VALUES (3::BIGINT,'z'::VARCHAR),(NULL,NULL),(1,'a'),(3,'z'),(2,'b')) t(k,v)",slices,Negative::TopK,bound,descending));
     plans.push_back(compile("SELECT 1::BIGINT k,'x'::VARCHAR v WHERE FALSE",3,Negative::TopK,4));
@@ -626,6 +651,22 @@ void run(const Directory &directory,const fs::path &cli) {
         check(oracle.query("WITH e AS ("+built.oracle+"),a AS ("+actual+") (SELECT * FROM e EXCEPT ALL SELECT * FROM a) "
             "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "Worker restored LocalTable native collection differs from independent DuckDB row bag");
+        if(built.local_order) {
+            d::DuckDB database(nullptr);d::Connection connection(database);
+            const auto read=[&](const std::string &sql) {
+                auto result=connection.Query(sql);check(!result->HasError(),"local Sort ordered oracle query failed");
+                std::vector<std::vector<std::optional<std::string>>> rows;
+                while(auto chunk=result->Fetch())for(d::idx_t row=0;row<chunk->size();++row) {
+                    std::vector<std::optional<std::string>> values;
+                    for(d::idx_t col=0;col<chunk->ColumnCount();++col) {
+                        const auto value=chunk->GetValue(col,row);values.push_back(value.IsNull()?std::optional<std::string>{}:value.ToString());
+                    }
+                    rows.push_back(std::move(values));
+                }
+                return rows;
+            };
+            check(read(actual)==read(built.oracle),"LocalTable Sort changed order inside an actual source partition");
+        }
         unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
             ++selected;const auto stage=std::find_if(built.execution.query.stages.begin(),built.execution.query.stages.end(),
                 [&](const auto &value){return value.id==attempt.identity.stage_id;});

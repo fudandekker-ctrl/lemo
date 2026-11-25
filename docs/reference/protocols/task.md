@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91：v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92：v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -895,3 +895,10 @@ format74 为多片 LocalTable 的 P/F/LocalLimit 或 Collect Candidate，format7
 format78 为 LocalTable Candidate，format79 为 Range Candidate。最低 Task91，保持原 collection_partitions/range_input 及 collection_partition/range_partition 保存字段；Task91 沿 Task87/89 的同一分片字段位置解码，计算版本须精确匹配，旧 Worker 拒绝新格式。二者仍为独立 source-free 计算，不可嵌入通用 region，禁止通用 topn/values、Join、聚合、额外来源等混合能力；真实集合叶子的 VALUES 豁免仍须重新证明。
 
 恢复端要求根为实际 LogicalTopN、一个实际子树、正的有界 limit、offset=0、无动态过滤或 unpruned offset；排序键为 child 中的直接绑定列，保留精确类型及 ASC/DESC、NULL FIRST/LAST。其下只接受既有 P/F 和无 offset 常量局部 Limit，最后必须落到原受证集合或有序 Range 叶子。Task 先选择真实来源分片再运行 TopN，不允许在 Candidate 投影掉键或应用全局 offset。单片来源 Final 沿已有完整 Single 原生能力；多片 Gather/Final 复用既有 TopN 合同。执行语义、上游差异和未运行验证状态见 [RDD TopK owner](../rdd-core.md#native-partition-topk)。
+
+<a id="partition-input-local-sort"></a>
+### 分片输入局部 Sort：format80/81 / Task92
+
+format80 为 LocalTable 的 P/F/局部 Limit/Sort pipeline，format81 为对应 Range pipeline，最低要求 Task92。复用 collection_partitions/range_input、Task collection_partition/range_partition 的原定义与位置，不新增 Protobuf 字段；计算所需版本与 Task92 必须匹配，旧 Worker 拒绝。保持独立 source-free RowLocal 图，不能嵌入通用 region 或混入通用 VALUES、TopN、Join、聚合、外部来源等能力。
+
+恢复端要求至少一个显式 LogicalOrder，每个显式 Order 保完整输出、一个实际 child、非空直接列排序键，按绑定身份与精确类型重证 ASC/DESC、NULL FIRST/LAST；允许同一实际 unary pipeline 的 P/F 和无 offset 常量局部 Limit。集合按原完整列布局/容量证明选择本片；Range 末端固有的步长 Order 必须再通过旧纯 Range 证明，不能替代显式 Sort，也不能作为任意 Order 的逃逸口。缺少 Sort、投影映射、错列/类型、混合能力或非法分片仍拒绝。执行语义、上游证据、适配差异和未运行验收范围归 [RDD owner](../rdd-core.md#native-partition-local-sort)。

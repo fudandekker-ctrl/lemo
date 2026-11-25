@@ -348,6 +348,12 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                     narrow->limit_binding()->validate(*e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical),*narrow->parent());
                     region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
                 }
+                if(const auto sort=e::CurrentAccess::get().cast<const e::SortExec>(physical);
+                        sort && !sort->global() && find_native_partition_input(*current)) {
+                    require(bool(narrow->sort_binding()),"source Sort lost its actual binding");
+                    narrow->sort_binding()->validate(*sort,narrow->parent()->region()->output(),native_rdd_task_output_schema(*narrow->parent()));
+                    region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
+                }
                 if(e::CurrentAccess::get().cast<const e::SortExec>(physical) ||
                     e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical))break;
                 // A qualified Window consumer retains its actual PP ordering,
@@ -784,6 +790,13 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     for(const auto &region:lineage) {
         if(e::CurrentAccess::get().cast<const e::SortExec>(region.boundary->region()) && region.root==region.boundary)
             record_sort(e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root));
+        if(find_native_partition_input(*region.root)) {
+            auto current=region.root;
+            while(const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(current)) {
+                if(e::CurrentAccess::get().cast<const e::SortExec>(narrow->region()))record_sort(narrow);
+                current=narrow->parent();
+            }
+        }
         if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary); window_hash_reader(window))
             record_sort(e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(window->parent()));
     }
@@ -1233,7 +1246,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 if(const auto project=e::CurrentAccess::get().cast<const e::ProjectExec>(step))
                     value_references=projected_references(project->project_list(),current,value_references);
                 else require(bool(e::CurrentAccess::get().cast<const e::FilterExec>(step)) ||
-                    bool(e::CurrentAccess::get().cast<const e::BaseLimitExec>(step)) ||
+                    bool(e::CurrentAccess::get().cast<const e::BaseLimitExec>(step)) || bool(e::CurrentAccess::get().cast<const e::SortExec>(step)) ||
                     bool(e::CurrentAccess::get().cast<const e::CollectLimitExec>(step)),
                     "native local provenance contains another operator family");
                 current=step->output();

@@ -88,6 +88,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
         if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
             require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
                 bool(access.cast<const execution::LocalLimitExec>(region)) || bool(access.cast<const execution::GlobalLimitExec>(region)) ||
+                (access.cast<const execution::SortExec>(region) && !access.cast<const execution::SortExec>(region)->global()) ||
                 bool(access.cast<const execution::CollectLimitExec>(region)) || bool(access.cast<const execution::TakeOrderedAndProjectExec>(region)) ||
                 (access.cast<const execution::exchange::ShuffleExchangeExec>(region) &&
                  access.cast<const catalyst::SinglePartition>(region->output_partitioning()) &&
@@ -216,6 +217,7 @@ NativeBatchPlanningRDD::Ptr find_native_partition_input(const NativeBatchPlannin
         if(!access.cast<const execution::ProjectExec>(narrow->region()) &&
             !access.cast<const execution::FilterExec>(narrow->region()) &&
             !access.cast<const execution::LocalLimitExec>(narrow->region()) &&
+            !(access.cast<const execution::SortExec>(narrow->region()) && !access.cast<const execution::SortExec>(narrow->region())->global()) &&
             !(access.cast<const execution::GlobalLimitExec>(narrow->region()) && narrow->parent()->get_num_partitions()==1 &&
               access.cast<const catalyst::SinglePartition>(narrow->parent()->region()->output_partitioning())))return {};
         current=narrow->parent();

@@ -583,6 +583,8 @@ Join接续实测发现键引用qualifier可保留已消除的SubqueryAlias，而
 <a id="native-sort-rdd"></a>
 ### Sort 的 native narrow RDD 与不可变排序证书
 
+LocalTable/Range 来源的片内 Sort 接缝与尚未运行验收范围见[分片内排序](#native-partition-local-sort)；以下排序证书、依赖及单机职责仍适用，来源融合不新增物化边界。
+
 [SortExec.do_execute](../../src/execution/sort_exec.cpp)通过 typed backend.sort 返回实际 `NativeNarrowRDD`；复用原 `OneToOneDependency<DataChunk>`、父分区对象和多叶 `task_inputs`，不建立 Sort 专用运行时或新的物化边界。固定 Spark 4.0.1 `SortExec.scala:107–126` 调用 `mapPartitionsInternal`，未传 `preservesPartitioning`；`RDD.scala:896–902` 的默认值为 false。因此该 native narrow RDD 不继承父 RDD.partitioner；物理 `SortExec.output_partitioning()`仍按[原节点](../../include/lemo/execution/sort_exec.hpp)保留 child 属性，这两个合同分开。局部排序、内存与 spill 继续归 DuckDB，不迁入 Spark UnsafeExternalRowSorter、JVM逐行 iterator 或 TaskMetrics。
 
 **排序事实与原计划身份：** [NativeSortBinding](../../include/lemo/spark_task/native_rdd.hpp)只挂在实际 Sort narrow RDD。backend.sort 先核真实同查询 parent/child，再从实际 planning services 打开独占 metadata compile session，以原 `CatalystExpressionCompiler.bind_order`及 `compile_order`取零行排序事实，封存 bound orders、方向/NULL位置、原键描述、完整实际 child attributes、canonical child storage Schema、global 与 spill-hook字段；不修改原 prepared SortExec 或原表达式。直接 AttributeReference 的 ordinal 按既有 ExprId/键引用身份规则取得；合法复杂表达式的 ordinal 为 None，由 EP 当前直接属性域明确拒绝，未用猜测的字段替代。metadata 绑定与后继 whole-Task 编译分别打开 session、分别计数；证书不持 Connection、Binder、文件 reader 或另一份执行状态，也不另建 SQLConf Scope。metadata 调用沿查询已有 scope，EP 编译沿原 SQLExecutionRDD captured conf scope。
@@ -642,7 +644,7 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 原生适配差异：Spark 的 ParallelCollectionPartition 携带该片集合，并由 ResultTask 调用 `rdd.iterator(partition,context)`；本项目保留有界 native-owned 集合的完整序列化快照作为共享计算定义，Worker 恢复后用 DuckDB ColumnDataCollection 的 Scan/Slice/Copy 仅选择当前片供执行。这里传递原生集合快照和分片索引，不移植 JVM 闭包/UnsafeRow 或自建逐行 serde；不宣称与 Spark 的数据传输成本相同。既有单片格式保持不变，多片使用 [format68/Task84](protocols/task.md#parallel-collection-partition)。单机计算、集合分配及 Task 清理仍归 DuckDB/既有 NativeTaskIterator；无外部 Source、伪文件或 input lease。
 
-非空 LocalTableScan 的 P/F 接入见[分片 evaluator](#native-partition-input-pipeline)，LocalLimit/CollectLimit 见 [LIMIT 链路](#native-partition-input-limit)，TakeOrdered 见 [TopK 链路](#native-partition-topk)；聚合、Sort、Hash Shuffle、Union 组合及 PG ingress 沿原有资格限制；Single Exchange 见[非终端 LIMIT](#native-partition-global-limit)。空集合及其组合见[零域合同](spark-plan.md#source-free-zero-partition-boundary)，OneRow 独立接入见[OneRow 合同](spark-plan.md#one-row-native-input)。保留原生集合的 10000 cell、payload 和 Task 域容量限制，分片数不受 native_variants 的 128 个变体限制。
+非空 LocalTableScan 的 P/F 接入见[分片 evaluator](#native-partition-input-pipeline)，LocalLimit/CollectLimit 见 [LIMIT 链路](#native-partition-input-limit)，TakeOrdered 见 [TopK 链路](#native-partition-topk)；片内 Sort 见[分片内排序](#native-partition-local-sort)；聚合、全局 Sort、Hash Shuffle、Union 组合及 PG ingress 沿原有资格限制；Single Exchange 见[非终端 LIMIT](#native-partition-global-limit)。空集合及其组合见[零域合同](spark-plan.md#source-free-zero-partition-boundary)，OneRow 独立接入见[OneRow 合同](spark-plan.md#one-row-native-input)。保留原生集合的 10000 cell、payload 和 Task 域容量限制，分片数不受 native_variants 的 128 个变体限制。
 
 源码依据实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 LocalTableScanExec.scala:54–69、ParallelCollectionRDD.scala:96–127、DAGScheduler.scala:1654–1718、ResultTask.scala:78–93，及 ParallelCollectionSplitSuite 的等分、非等分、单元素分片和非法分片数断言；DuckDB 2.0.0 的 ColumnDataCollection Scan/Append、LogicalColumnDataGet 和原生批次 Slice/Copy。采用分片公式、真实 Partition→Task 绑定和分片计算约束，不修改 Stage 定义或选中 Attempt 的唯一权威。
 
@@ -962,3 +964,14 @@ LocalTable/Range 的实际 P/F/LocalLimit 链可接既有 TakeOrderedAndProjectE
 来源和 Candidate 作为一个 source-free 原生计算，先按真实 Task 索引选择集合片或绑定 Range 边界，再执行本片 P/F/Limit/TopN。单片 Final 合入完整 Single 原生图；多片 Final 继续使用既有受证 TopN proxy 和全局投影，不增加 Stage 类型、C++ 逐行运算或通用 serde。新 [format78/79、Task91](protocols/task.md#partition-input-topk) 复用已有集合/Range recipe 与分片索引，旧68–75纯来源/PF/Limit证明不放宽。仍保留完整集合共享快照、原分片与 cell/ordinal 容量限制。
 
 本轮按用户要求未编译、未运行任何测试。配套测试源码包括 Range 默认 Session 的 Sort/Limit/Offset→TopK、prepared PP 的升降序/空片/过滤全空/单片/零域、LocalTable 的 NULL FIRST/LAST、重复和双排序键独立 SQL 袋、两次 Worker 重放及 owner 释放；直接 RDD 检查每片局部 TopK/重试、Candidate 保留被最终投影丢弃的排序键、单片最终投影、旧格式拒绝 TopN、局部 offset 拒绝；Task91 复用缓存、文本、protobuf、Remote、snapshot 与结果端口的往返/旧 Worker 拒绝断言。上述为源码覆盖和待运行验收范围，未声明网络、重试恢复或旧失败已验证通过。
+
+<a id="native-partition-local-sort"></a>
+### LocalTable/Range 的分片内 SortExec
+
+LocalTable/Range 的实际 P/F 窄依赖可接 `SortExec(global=false)`，父 Partition 对象、数量和 OneToOneDependency 保持不变，每个 Task 先选自己的真实来源片，再执行 DuckDB LogicalOrder。升降序、NULL 顺序和多键次序沿实际 SortOrder 的 NativeSortBinding 重证；仅开放既有 direct scalar AttributeReference 排序键，不新增表达式或类型家族，不接收 Spark 的 testSpillFrequency 注入。零父域保持零 Task，原有空片和 Filter 后无行的片仍保留对应 Task。排序只保证片内，不改变 PP 输出分区、制造全局顺序或引入 Shuffle；全局 Sort/Range Exchange 留待独立接入。
+
+源码依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SortExec.scala:output/outputOrdering/outputPartitioning/requiredChildDistribution/doExecute`：global=false 需要 UnspecifiedDistribution，原 child.execute().mapPartitionsInternal 中创建 sorter 并排序，不改变父分区；SortSuite 核读双键、all NULL、排序后 limit 及 ASC/DESC/NULL FIRST/LAST 源码断言。DuckDB 2.0.0 实际核读 LogicalOrder 的绑定/类型/投影映射，以及 PhysicalOrder 的 Global/Local sink、Sink/Combine/Finalize 对原生 sort 状态的委派，和 `test/sql/order/hugeint_order_by_extremes.test` 的升降序断言；归档 checksum 仍见[原生集合合同](#native-local-table-rdd)。不移植 JVM UnsafeExternalRowSorter、codegen 或资源计数实现，向量排序、内存与 spill 仍归 DuckDB；本轮没有运行 spill 或内存压力验证。
+
+来源 P/F/LocalLimit/片内 Sort 仍合成一个 source-free 原生 pipeline，可保留排序上下方的窄依赖 P/F，不新增 Task 物化边界。来源的真实 Sort binding 在 CLI facts 与编译处重证；Range 自身用来生成步长顺序的内部 Order 与新增 Sort 分别认证，不能把 Range 固有 Order 当作用户的局部排序。多片使用 [format80/81、Task92](protocols/task.md#partition-input-local-sort)，共享既有集合/Range recipe 和真实分片索引；单片沿既有完整 Single 能力。旧纯来源、P/F、Limit、TopK 格式的原生证明保持严格；集合精确叶子的 VALUES 分类、cell/ordinal/Task 容量、NULL/重复和重试输入定义不变。Collect 的已有候选 Limit 仍须保留下方实际局部排序，不据此新增任意 TopK/Sort/Join 组合能力。
+
+本轮未编译、未运行任何测试。已补测试源码：Range 默认 Session 的 local logical Sort 及 prepared PP 的 1/多片、真空片、Filter 全空、零域、升降序；LocalTable 的双键/NULL/重复值与按 Spark floor 切片后逐片排序的独立 SQL 序列；两次 Worker 重放、owner 释放和真实 Task 数；直接 RDD 比较原 Partition 对象、每片 DESC 精确序列及重试，旧格式拒绝显式 Sort、伪造新格式但无 Sort 拒绝、常量 native key/全局 Sort 拒绝；Task92 沿缓存、snapshot、protobuf、Remote、结果端口及旧 Worker 拒绝的 codec 断言。上述是源码覆盖和待运行验证范围，不能作为结果/性能或分布式全局排序已通过的证明。

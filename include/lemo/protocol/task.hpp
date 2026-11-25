@@ -12,7 +12,7 @@
 
 namespace lemo {
 
-inline constexpr uint32_t current_task_protocol = 91;
+inline constexpr uint32_t current_task_protocol = 92;
 
 struct TaskIdentity {
     std::string query_id;

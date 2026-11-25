@@ -4,6 +4,7 @@
 #include "lemo/executor/executor.hpp"
 #include "lemo/protocol/task.hpp"
 #include "lemo/execution/limit.hpp"
+#include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/native_planning/fragment.hpp"
 #include "lemo/native_planning/task.hpp"
@@ -13,6 +14,8 @@
 #include "lemo/catalyst/expressions/arithmetic.hpp"
 #include "lemo/spark_task/range.hpp"
 #include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb.hpp>
 #include <atomic>
 #include <filesystem>
@@ -289,6 +292,42 @@ int main() {
             auto task=std::make_shared<Context>(int32_t(i));auto stream=topk_core->iterator(*topk_core->partitions()->at(i),*task);
             std::vector<int64_t> values;while(stream->has_next()) {auto chunk=stream->next();for(d::idx_t row=0;row<chunk->size();++row)values.push_back(chunk->GetValue(0,row).GetValue<int64_t>());}
             check(values==topk_expected[i],"Range local TopK applied final offset or changed empty slices");task->mark_task_completed();
+        }
+        std::shared_ptr<NativeBatchRDD> sorted_core;
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            auto thread_root=util::ThreadContext::bind_root();auto backend=test::native_rdd::backend(services);
+            auto input=make_range(services,0,10,1,3);
+            auto projected=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->project(
+                test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{input->region()->output()[0]},input->region()),input));
+            auto order=test::native_rdd::make<c::SortOrder>(projected->region()->output()[0],c::SortDirection::descending());
+            auto sorted=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->sort(
+                test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{order},false,projected->region()),projected));
+            check(*sorted->partitions()==*input->partitions() && sorted->dependencies()->size()==1,
+                "Range local Sort changed its real narrow partition domain");
+            auto fragment=compile_native_rdd_region(*sorted).computation->fragment();
+            check(fragment.format_version==81 && native_task_protocol(fragment)==92,"Range local Sort lost its Worker gate");
+            auto old=fragment;old.format_version=75;auto verify=services->open_compile_session();
+            rejects([&]{restore_native_task_plan(verify->connection(),old);},"ordering differs from its step");
+            auto missing=compile_native_rdd_region(*input).computation->fragment();missing.format_version=81;
+            rejects([&]{restore_native_task_plan(verify->connection(),missing);},"missing its explicit local Order");
+            auto forged=restore_native_task_plan(verify->connection(),fragment);
+            forged.root->Cast<d::LogicalOrder>().orders[0].expression=d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1));
+            rejects([&]{serialize_native_range_input_fragment(verify->connection(),forged,*fragment.range_input,false,false,false,true);},
+                "direct input ordering slot");
+            for(int32_t slices:{1,3}) {
+                auto source=make_range(services,0,10,1,slices);
+                auto key=test::native_rdd::make<c::SortOrder>(source->region()->output()[0],c::SortDirection::descending());
+                rejects([&]{backend->sort(test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{key},true,source->region()),source);},
+                    "partition-local Sort only");
+            }
+            sorted_core=test::native_rdd::export_core<NativeBatchRDD>(sorted);
+        });
+        heap.collect();
+        const std::vector<std::vector<int64_t>> sort_expected{{2,1,0},{5,4,3},{9,8,7,6}};
+        for(size_t i=0;i<sort_expected.size();++i)for(int attempt=0;attempt<2;++attempt) {
+            auto task=std::make_shared<Context>(int32_t(i));auto stream=sorted_core->iterator(*sorted_core->partitions()->at(i),*task);
+            std::vector<int64_t> values;while(stream->has_next()) {auto chunk=stream->next();for(d::idx_t row=0;row<chunk->size();++row)values.push_back(chunk->GetValue(0,row).GetValue<int64_t>());}
+            check(values==sort_expected[i],"Range Sort mixed partition domains or did not sort on retry");task->mark_task_completed();
         }
         std::shared_ptr<NativeBatchRDD> empty_filtered;
         heap.invoke([&](e::PlanningOwnerAccess &) {

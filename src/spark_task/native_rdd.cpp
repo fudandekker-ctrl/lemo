@@ -117,7 +117,14 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort(e::Planni
     auto access = e::CurrentAccess::get();
     require(bool(node), "native Sort backend requires its actual physical Sort");
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    require_non_one_row_parent(parent);
+    const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
+    if(partition_input) {
+        require(!node->global(),"partition input supports partition-local Sort only");
+        require(!node->sort_order().empty() && node->test_spill_frequency()<=0,
+            "partition Sort requires ordering without Spark test-spill hooks");
+        for(const auto &key:node->sort_order())
+            require(bool(access.cast<const c::AttributeReference>(key->child())),"partition Sort requires direct AttributeReference keys");
+    } else require_non_one_row_parent(parent);
     require(parent && parent->context() == context() && parent->services() == services() &&
         node->child()->fast_equals(*parent->region()) && same_attributes(node->child()->output(), parent->region()->output()),
         "native Sort requires its actual same-query parent");
