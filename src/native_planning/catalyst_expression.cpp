@@ -111,6 +111,21 @@ std::optional<bool> CatalystExpressionCompiler::qualify_up_cast(const d::Logical
     });
     return qualification;
 }
+bool CatalystExpressionCompiler::is_lossless_boolean_integral_cast(
+        const execution::PlanningBorrow<const c::Cast> &conversion) const {
+    if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
+            !conversion->deterministic() || conversion->throwable() || conversion->child()->foldable() ||
+            !conversion->native_binding()->null_intolerant) return false;
+    const auto source = conversion->child()->data_type(), target = conversion->data_type();
+    if (source != d::LogicalType::BOOLEAN || target.HasAlias()) return false;
+    using Id = d::LogicalTypeId;
+    if (target.id()!=Id::TINYINT && target.id()!=Id::SMALLINT && target.id()!=Id::INTEGER && target.id()!=Id::BIGINT) return false;
+    bool qualified = false;
+    connection_.context->RunFunctionInTransaction([&] {
+        qualified = !d::CastFunctionSet::Get(*connection_.context).CanOverrideDefaultCast(source,target);
+    });
+    return qualified;
+}
 bool CatalystExpressionCompiler::is_lossless_floating_widening(
         const execution::PlanningBorrow<const c::Cast> &conversion) const {
     if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
