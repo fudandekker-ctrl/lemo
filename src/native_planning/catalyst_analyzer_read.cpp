@@ -526,12 +526,16 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                 functions|=c::AggregateExpression::contains_aggregate(*result);
             if (!functions) unsupported("native read Aggregate requires a nonempty native function phase");
         }
+        if (const auto filter=c::CurrentAccess::get().cast<const c::Filter>(node))
+            require(filter->condition()->data_type()==duckdb::LogicalType::BOOLEAN,
+                "native read Filter requires a BOOLEAN condition");
         CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
         for (const auto &expression : node->expressions()) {
             const auto alias=c::CurrentAccess::get().cast<const c::Alias>(expression);
             const bool projected_offset=exact<c::Project>(*node) && alias && c::is_bound_bigint_column_offset(*alias->child());
             check_expression(expression, visible, compiler,connection,bool(aggregate),
-                exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node),projected_offset);
+                exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node),
+                projected_offset || exact<c::Filter>(*node));
             if (aggregate && c::AggregateExpression::contains_aggregate(*expression)) continue;
             // Expression binding only. The native compiler checks exact column
             // identities/positions and original native facts; no rows are read.

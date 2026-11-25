@@ -12,6 +12,7 @@
 #include "lemo/native_planning/catalyst_string_unary.hpp"
 #include "lemo/native_planning/catalyst_math.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include <duckdb/planner/expression/expression_barrier.hpp>
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
@@ -1098,6 +1099,18 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                 throw std::invalid_argument("native binary arithmetic slot differs from bound input");
             node = arguments[reference.Index()]->Copy();
         });
+        // compile() has already authenticated/replaced AttributeReferences
+        // with actual input slots. Keep the ingress helper attribute-only and
+        // qualify this bound form after restoring its original definition.
+        const auto column = access.cast<const c::BoundReference>(arithmetic->left());
+        const auto offset = access.cast<const c::Literal>(arithmetic->right());
+        if (preserve_checked_arithmetic_ &&
+                (arithmetic->kind() == c::BinaryArithmeticKind::Add || arithmetic->kind() == c::BinaryArithmeticKind::Subtract) &&
+                arithmetic->eval_mode() == c::EvalMode::Ansi &&
+                arithmetic->data_type() == d::LogicalType::BIGINT && !arithmetic->type_annotations() &&
+                column && column->data_type() == d::LogicalType::BIGINT && !column->type_annotations() &&
+                offset && offset->data_type() == d::LogicalType::BIGINT && !offset->type_annotations() && !offset->value().IsNull())
+            result = d::ExpressionBarrier::Wrap(std::move(result));
     } else if (auto arithmetic = access.cast<const c::UnaryArithmeticExpression>(expression)) {
         result = restore_native_unary_arithmetic(connection_, *arithmetic);
         auto child = compile_child(arithmetic->child());
