@@ -27,6 +27,8 @@ public:
     const Entry<int32_t> analyzer_max_iterations;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> optimizer_excluded_rules;
     const Entry<int32_t> optimizer_max_iterations;
+    const Entry<int32_t> optimizer_in_set_conversion_threshold;
+    const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<bool>> legacy_null_in_empty_list_behavior;
     const Entry<std::string> plan_change_log_level;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> plan_change_log_rules;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> plan_change_log_batches;

@@ -37,6 +37,11 @@
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/catalyst/expressions/in_set.hpp"
+#include <duckdb/execution/expression_executor.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <limits>
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
 #include "../native_query_fixture.hpp"
@@ -669,6 +674,141 @@ void decimal_sum_profile(Fixture &f) {
         });
     }
 }
+// Fixed Spark 4.0.1 OptimizeInSuite and SQLConf: use the production
+// settings and full default batches, rather than a fixture-injected rule list.
+void optimize_in_default_profile(Fixture &f) {
+    const auto saved = f.conf->get_all_confs();
+    const char *threshold_key = "spark.sql.optimizer.inSetConversionThreshold";
+    const char *legacy_key = "spark.sql.legacy.nullInEmptyListBehavior";
+    const std::string rule_name = "org.apache.spark.sql.catalyst.optimizer.OptimizeIn";
+    f.conf->unset_conf(threshold_key);
+    f.conf->unset_conf(legacy_key);
+    check(f.conf->optimizer_in_set_conversion_threshold() == 10,
+        "source IN conversion threshold defaults to ten");
+    check(f.conf->legacy_null_in_empty_behavior() == !f.conf->ansi_enabled(),
+        "unset legacy empty IN uses the inverse of query ANSI mode");
+    const auto result_expression = [](const LP &plan) -> c::Expression::Ptr {
+        const auto projection = cast_node<const c::Project>(plan);
+        check(projection && projection->project_list().size() == 1,
+            "IN optimization preserves the result Project");
+        const auto alias = cast_node<const c::Alias>(projection->project_list().front());
+        return alias ? alias->child() : projection->project_list().front();
+    };
+    for (int32_t threshold : {int32_t(-1), int32_t(0), int32_t(2), int32_t(10),
+            std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()}) {
+        f.conf->set_conf_string(threshold_key, std::to_string(threshold));
+        for (int count : {1, 2, 10, 11}) {
+            const auto source = f.scan();
+            CatalystExpressionCompiler compiler(*f.connection, c::AttributeSeq(source->output()));
+            c::Expression::Children list;
+            for (int i = 0; i < count; ++i) list.push_back(node<c::Literal>(d::Value::BIGINT(i)));
+            list.push_back(list.front()); // Threshold applies after deduplication.
+            const auto raw = compiler.bind_in(node<c::In>(source->output()[0], list,
+                f.conf->legacy_null_in_empty_behavior()));
+            auto settings = f.settings();
+            const auto services = settings.services->values();
+            check(services.in_set_conversion_threshold == threshold && services.optimize_in.equality &&
+                services.optimize_in.in && services.optimize_in.in_set,
+                "default query settings own all three IN rewrite bindings and signed threshold");
+            const auto optimizer = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, settings);
+            const auto optimized = optimizer->execute(project(raw, source));
+            const auto expression = result_expression(optimized);
+            if (count == 1) check(bool(cast_node<const c::EqualTo>(expression)),
+                "source singleton conversion precedes every threshold branch");
+            else if (threshold < count) check(bool(cast_node<const c::InSet>(expression)),
+                "deduplicated set converts only when strictly above the signed threshold");
+            else {
+                const auto in = cast_node<const c::In>(expression);
+                check(in && in->list().size() == static_cast<size_t>(count),
+                    "deduplicated list at or below threshold remains a bound In");
+            }
+            (void)compiler.compile(expression);
+            validate_native_optimizer_read_plan(*f.connection, optimized, c::OptimizerReadPhase::After);
+        }
+    }
+    f.conf->set_conf_string(threshold_key, "10");
+    for (bool legacy : {false, true}) for (bool enabled : {false, true}) {
+        f.conf->set_conf_string(legacy_key, legacy ? "true" : "false");
+        configure_exclusions(f.conf);
+        if (!enabled) f.conf->set_conf_string("spark.sql.optimizer.excludedRules",
+            *f.conf->optimizer_excluded_rules() + "," + rule_name);
+        const auto source = f.scan();
+        CatalystExpressionCompiler compiler(*f.connection, c::AttributeSeq(source->output()));
+        const auto raw = compiler.bind_in(node<c::In>(source->output()[2], c::Expression::Children{},
+            f.conf->legacy_null_in_empty_behavior()));
+        const auto optimizer = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings());
+        const auto optimized = optimizer->execute(project(raw, source));
+        const auto expression = result_expression(optimized);
+        if (!enabled) check(bool(cast_node<const c::In>(expression)),
+            "excluding OptimizeIn retains a legal original empty In");
+        else check(legacy ? !cast_node<const c::In>(expression) : bool(cast_node<const c::Literal>(expression)),
+            "default chain consumes the source empty-list rewrite before later boolean simplification");
+        auto native = compiler.compile(expression);
+        d::DataChunk input;
+        input.Initialize(d::Allocator::DefaultAllocator(),
+            {d::LogicalType::BIGINT, d::LogicalType::VARCHAR, d::LogicalType::BOOLEAN});
+        input.SetChildCardinality(2);
+        for (d::idx_t row = 0; row < 2; ++row) {
+            input.data[0].SetValue(row, d::Value::BIGINT(1));
+            input.data[1].SetValue(row, d::Value("text"));
+            input.data[2].SetValue(row, row == 0 ? d::Value::BOOLEAN(true) : d::Value(d::LogicalType::BOOLEAN));
+        }
+        d::Vector output(d::LogicalType::BOOLEAN);
+        f.connection->context->RunFunctionInTransaction([&] {
+            d::ExpressionExecutor executor(*f.connection->context, *native);
+            executor.ExecuteExpression(input, output);
+        });
+        check(!output.GetValue(0).IsNull() && !output.GetValue(0).GetValue<bool>(),
+            "non-NULL probe IN empty list is false with the rule enabled or disabled");
+        check(legacy ? output.GetValue(1).IsNull() :
+            (!output.GetValue(1).IsNull() && !output.GetValue(1).GetValue<bool>()),
+            "NULL probe follows captured query legacy mode with the rule enabled or disabled");
+    }
+    configure_exclusions(f.conf);
+    const auto source = f.scan();
+    CatalystExpressionCompiler compiler(*f.connection, c::AttributeSeq(source->output()));
+    const auto key = source->output()[0];
+    // Non-Literal list members must stay In; both consumer phases accept it.
+    const auto unchanged = compiler.bind_in(node<c::In>(key, c::Expression::Children{key, key}, f.conf->legacy_null_in_empty_behavior()));
+    auto optimizer = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings());
+    check(bool(cast_node<const c::In>(result_expression(optimizer->execute(project(unchanged, source))))),
+        "default fixed point never converts attribute candidates into an InSet");
+    rejects<std::invalid_argument>([&] {
+        optimizer->execute(project(node<c::In>(key, c::Expression::Children{node<c::Literal>(d::Value::BIGINT(1))},
+            f.conf->legacy_null_in_empty_behavior()), source));
+    });
+    const auto input_set = compiler.bind_in_set(node<c::InSet>(key,
+        c::LiteralValueSet({d::Value::BIGINT(1), d::Value::BIGINT(2)}), f.conf->legacy_null_in_empty_behavior()));
+    const auto mismatched = compiler.bind_in(node<c::In>(key, c::Expression::Children{},
+        !f.conf->legacy_null_in_empty_behavior()));
+    rejects<std::invalid_argument>([&] { optimizer->execute(project(mismatched, source)); });
+    const auto mismatched_set = compiler.bind_in_set(node<c::InSet>(key, c::LiteralValueSet{},
+        !f.conf->legacy_null_in_empty_behavior()));
+    rejects<std::invalid_argument>([&] { optimizer->execute(project(mismatched_set, source)); });
+    const auto set_plan = optimizer->execute(project(input_set, source));
+    check(bool(cast_node<const c::InSet>(result_expression(set_plan))),
+        "an existing bound InSet remains legal on repeated default optimization");
+    auto corrupt_set = *input_set->native_binding();
+    corrupt_set.can_throw = !corrupt_set.can_throw;
+    rejects<std::invalid_argument>([&] {
+        optimizer->execute(project(input_set->with_native_binding(corrupt_set), source));
+    });
+    // Rebinding detects native property corruption; resolved alone is not proof.
+    auto corrupt = *unchanged->native_binding();
+    corrupt.can_throw = !corrupt.can_throw;
+    rejects<std::invalid_argument>([&] { optimizer->execute(project(unchanged->with_native_binding(corrupt), source)); });
+    f.conf->set_conf_string(threshold_key, "11");
+    rejects<c::UnsupportedOptimizerPath>([&] { optimizer->execute(project(unchanged, source)); });
+    f.conf->set_conf_string(threshold_key, "10");
+    f.conf->set_conf_string(legacy_key, "false");
+    rejects<c::UnsupportedOptimizerPath>([&] { optimizer->execute(project(unchanged, source)); });
+    f.conf->unset_conf(threshold_key);
+    f.conf->unset_conf(legacy_key);
+    f.conf->unset_conf("spark.sql.optimizer.excludedRules");
+    f.conf->set_conf(saved);
+    check(f.splits->value() == 0, "IN default optimization never reads source partitions");
+}
+
 void original_default_chain(Fixture &f) {
     auto settings = f.settings();
     auto optimizer=node<e::SparkOptimizer>(f.manager, f.session, f.extensions, settings);
@@ -1197,7 +1337,7 @@ int main() {
             heap.invoke([&](PlanningOwnerAccess &){
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); optimize_in_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
             });
             factory_lifetime_contract(heap,ansi);

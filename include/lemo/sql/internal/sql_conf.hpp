@@ -186,6 +186,8 @@ public:
     std::optional<int32_t> coalesce_partitions_min_partition_num() const;
     int32_t analyzer_max_iterations() const;
     int32_t optimizer_max_iterations() const;
+    int32_t optimizer_in_set_conversion_threshold() const;
+    bool legacy_null_in_empty_behavior() const;
     std::optional<std::string> optimizer_excluded_rules() const;
     bool ansi_enabled() const override;
     bool case_sensitive_analysis() const override;
