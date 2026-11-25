@@ -1090,7 +1090,7 @@ Join 的源码门禁精确保留 `!left.isStreaming || !right.isStreaming`：仅
 
 范围内改为同源类型比较，保留原左右 operand；min/max 端点按固定 Spark 进一步使用 EqualTo、Not(EqualTo) 或 NULL 保留的 true/false 形状，反向比较先按对应方向判定，生成的 equality 保持原 operand 位置。范围外普通比较按源构造 And(IsNull(source),NULL) 或 Or(IsNotNull(source),NULL)，NULL-safe equality 返回 false；后者删除 source 的求值，故 deterministic/nonthrowing 资格不可绕过。新比较通过查询级受管 ComparisonBinder 重新绑定，校验请求类、原 operand 身份、有效绑定和结果资格（端点可将 ordering 改成 EqualTo）；缺少/损坏服务明确失败，不使用失效的宽类型 binding。
 
-固定 DuckDB v2.0.0 `comparison_simplification.cpp` 的 ConstantCastIsInvertible、原 comparison rewrite 及 signed integral 逆变换，和项目 `CatalystExpressionCompiler::is_safe_numeric_widening/bind_cast/bind_comparison` 为实际核读依据。本项目采用已冻结的原生无损资格和精确 signed 范围，不照搬 Spark LEGACY/ANSI 转换内核。浮点非精确往返/Decimal 舍入、Boolean 的非 signed-integer 域、unsigned/HUGEINT、日期/时区、TRY Cast、别名类型及未证明的函数域尚未闭合；不匹配保留原式，而非声称完整原 Rule 已迁移。
+固定 DuckDB v2.0.0 `comparison_simplification.cpp` 的 ConstantCastIsInvertible、原 comparison rewrite 及 signed integral 逆变换，和项目 `CatalystExpressionCompiler::is_safe_numeric_widening/bind_cast/bind_comparison` 为实际核读依据。本项目采用已冻结的原生无损资格和精确 signed 范围，不照搬 Spark LEGACY/ANSI 转换内核。浮点非精确往返/Decimal 舍入、Boolean 的 Decimal/unsigned 域、unsigned/HUGEINT、日期/时区、TRY Cast、别名类型及未证明的函数域尚未闭合；不匹配保留原式，而非声称完整原 Rule 已迁移。
 
 配套案例加入现有 [catalyst_simplify_casts](../../tests/duckdb/simplify_casts_test.cpp) 的 unwrap_integral_comparisons：六个 signed widening 类型对、六种比较、双方向、范围外/min/max/内部阈值、NULL 与原生向量结果对照；另覆盖 NULL literal、foldable source、floating/TRY 保留、throwing source 不能被 NULL-safe 常量消除，以及缺失/无效 binder。新增代码和断言未编译/运行，不复用 SimplifyCasts 的历史通过记录宣称本候选已验证；未执行默认组合、Task/Worker 或 upstream JVM suite。默认接入和其它类型族分别保留后续范围。
 
@@ -1122,11 +1122,17 @@ FLOAT→DOUBLE 的精确往返路径现可选接 FloatingEndpoint：同一查询
 
 Boolean→有符号整数的 Comparison 现形成独立候选域：query-native `is_lossless_boolean_integral_cast` 仅接受无 alias 的 BOOLEAN→TINYINT/SMALLINT/INTEGER/BIGINT、已绑定 Native 模式、非 foldable source、deterministic/nonthrowing 且原生 null-intolerant，并排除默认 Cast 的自定义覆盖；不扩大通用 safe_numeric_widening。规则以 `[false,true]` 对应的 `[0,1]` 复用固定 Spark min/max、超界与双方向机制，新 Boolean 比较仍重绑；NULL 字面量保持原式，NULL 输入保留三值结果，只有安全 NULL-safe 超界等值可以删除 source。
 
-实际依据为固定 Spark 的 Boolean canUnwrapCast/getRange 和 SPARK-36607 suite，以及固定 DuckDB v2.0.0 numeric_casts.cpp 的 bool→四种 signed dispatch 与既有 native Cast/比较绑定。新增四目标类型×六比较×双方向、0/1/越界及 NULL/重复行的原生向量对照，检查输出、source 静态引用和固定点；另有缺资格服务、服务异常和自定义 Cast 不调用反例。代码与断言未编译/运行；Boolean 的浮点/Decimal/unsigned 目标尚未迁入，默认排除不变，不宣称完整 Boolean 规则族或生产查询已验证。
+实际依据为固定 Spark 的 Boolean canUnwrapCast/getRange 和 SPARK-36607 suite，以及固定 DuckDB v2.0.0 numeric_casts.cpp 的 bool→四种 signed dispatch 与既有 native Cast/比较绑定。新增四目标类型×六比较×双方向、0/1/越界及 NULL/重复行的原生向量对照，检查输出、source 静态引用和固定点；另有缺资格服务、服务异常和自定义 Cast 不调用反例。代码与断言未编译/运行；Boolean 的 Decimal/unsigned 目标尚未迁入，默认排除不变，不宣称完整 Boolean 规则族或生产查询已验证。
 
 Boolean→signed integer 的 IN/InSet 候选分支复用同一 BooleanQualification 与 `[0,1]`：只接受非空 literal-only IN/常量 InSet，0/1 转为 BOOLEAN false/true，范围外项剔除而不是按数值非零转 true，NULL 保留为 typed BOOLEAN NULL。NULL-only 必须先通过列资格；空集及 legacy 快照保持原式，全部越界且无 NULL 时沿 falseIfNotNull，IN 重复项保留，InSet 使用既有原生常量集合重建与绑定检查。生成树中 source 仍只出现一次；没有新增布尔求值、散列或数据计算内核。
 
 依据沿用固定 Spark simplifyIn、Boolean getRange/SPARK-36607 与固定 DuckDB bool numeric dispatch、IN 三值执行及项目 native binder；不重复上游全套核查。新增四目标类型×两 legacy×IN/InSet/NOT 的 NULL-only/0/1/双值/重复/混合/全越界/空集原生向量对照，检查实际改写、绑定、输出、source 引用和固定点，补缺资格、资格异常和非 literal 保留。仅编写未编译/运行；默认排除不变，不将局部结构和案例当作生产组合已验收。
+
+Boolean→FLOAT/DOUBLE 的候选 Comparison/IN/InSet 已补：新增 native `is_lossless_boolean_numeric_cast`，保持旧 integral 方法的原四 signed 目标域，不扩大通用 safe_numeric_widening。BooleanFloatingOrder 在同一查询中排除自定义正向 Cast，以原生 bool 常量转换生成目标类型0/1，再由 ValueOperations 顺序比较常量与0/1；返回的五种合法关系对分别代表区间外、0、内部、1、区间外。服务缺失或资格不成立保留原式，非法关系/绑定损坏/服务异常明确失败。
+
+Comparison 按固定 Spark Boolean getRange 的0/1端点机制，内部非整数常量的 ordering 降为 source/Not(source)，等值仍保留 NULL；NULL-safe 无匹配可以在既有安全资格内返回 false，NULL 字面量继续原式。IN/InSet 只把原生等于0或1的项转为 false/true，绝不把0.5通过反向 Boolean Cast 当作true；NaN/±Inf及其它无匹配项剔除，typed NULL/legacy/空集/重复及falseIfNotNull机制不变。NaN 和±0的关系由固定 DuckDB原生顺序/Equals决定，不用 C++浮点比较。
+
+依据复用固定 Spark Boolean canUnwrapCast/getRange、SPARK-36607 和 simplifyIn，以及本批核读固定 DuckDB v2.0.0 numeric_casts.cpp 的bool→FLOAT/DOUBLE NumericTryCast dispatch及已有ValueOperations机制。新增FLOAT/DOUBLE两目标的六比较双方向、非整数/NaN/±Inf/±0/NULL与IN/InSet/NOT矩阵，检查实际改写、输出、绑定、source引用及固定点，补缺range服务和非法关系反例。只编写未编译/运行；Decimal及unsigned仍未纳入，默认排除不变，不宣称生产SQL路径已验收。
 
 ## SimplifyCasts
 

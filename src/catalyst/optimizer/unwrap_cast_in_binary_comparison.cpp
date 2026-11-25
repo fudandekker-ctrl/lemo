@@ -53,6 +53,10 @@ duckdb::Value narrow_literal(int64_t value, int width) {
     default: throw std::logic_error("invalid signed widening literal width");
     }
 }
+bool valid_boolean_order(const std::pair<int,int> &order) {
+    return order==std::make_pair(-1,-1) || order==std::make_pair(0,-1) || order==std::make_pair(1,-1) ||
+        order==std::make_pair(1,0) || order==std::make_pair(1,1);
+}
 Expr null_preserving(const Expr &source, bool truth) {
     auto access = CurrentAccess::get();
     const auto missing = NodeFactory<Literal>::make(access, duckdb::Value(duckdb::LogicalType::BOOLEAN));
@@ -82,6 +86,38 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
     const bool le = bool(access.cast<const LessThanOrEqual>(comparison));
     if (!eq && !safe && !gt && !ge && !lt && !le) return expression;
     const bool floating_target = conversion->data_type().id() == Id::FLOAT || conversion->data_type().id() == Id::DOUBLE;
+    if (floating_target && source->data_type()==duckdb::LogicalType::BOOLEAN) {
+        const auto qualification=FieldRead<BooleanStored>::read(access,fields_.get<7>());
+        const auto classify=FieldRead<BooleanOrderStored>::read(access,fields_.get<8>());
+        if (!qualification || !classify || !qualification(conversion)) return expression;
+        const auto order=classify(conversion,literal);
+        if (!order) return expression;
+        if (!valid_boolean_order(*order)) throw std::logic_error("invalid Boolean floating order proof");
+        const bool greater=reversed?(lt||le):(gt||ge), less=reversed?(gt||ge):(lt||le);
+        if (order->first<0 || order->second>0) {
+            if (safe) return Literal::false_literal();
+            return null_preserving(source,(greater && order->first<0)||(less && order->second>0));
+        }
+        if (order->first>0 && order->second<0) {
+            if (safe) return Literal::false_literal();
+            if (eq) return null_preserving(source,false);
+            return greater?source:Expr(NodeFactory<Not>::make(access,source));
+        }
+        const bool maximum=order->second==0;
+        const bool strict_greater=reversed?lt:gt, strict_less=reversed?gt:lt;
+        if ((maximum && strict_greater)||(!maximum && strict_less)) return null_preserving(source,false);
+        if ((maximum && less && !strict_less)||(!maximum && greater && !strict_greater)) return null_preserving(source,true);
+        const auto value=NodeFactory<Literal>::make(access,duckdb::Value::BOOLEAN(maximum));
+        const Expr left=reversed?Expr(value):source, right=reversed?source:Expr(value);
+        const PlanningBorrow<const BinaryComparison> request=safe?PlanningBorrow<const BinaryComparison>(NodeFactory<EqualNullSafe>::make(access,left,right)):
+            PlanningBorrow<const BinaryComparison>(NodeFactory<EqualTo>::make(access,left,right));
+        const auto bind=binder();
+        if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native comparison binding");
+        const auto result=bind(request);
+        if (!result || typeid(*result)!=typeid(*request) || !result->binding_matches_input() || result->left()!=left || result->right()!=right ||
+                !result->resolved() || !result->deterministic() || result->throwable()) throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native binding");
+        return ((maximum && strict_less)||(!maximum && strict_greater))?Expr(NodeFactory<Not>::make(access,result)):Expr(result);
+    }
     if (floating_target) {
         const auto proof = FieldRead<FloatingStored>::read(access, fields_.get<3>());
         // Missing optional qualification leaves the conservative original plan.
@@ -192,7 +228,7 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     const bool floating = conversion->data_type().id() == Id::FLOAT || conversion->data_type().id() == Id::DOUBLE;
     const bool boolean_source = source->data_type() == duckdb::LogicalType::BOOLEAN;
     if (boolean_source) {
-        if (!signed_width(conversion->data_type())) return expression;
+        if (!signed_width(conversion->data_type()) && !floating) return expression;
     } else if (!floating && (!width || signed_width(conversion->data_type()) <= width ||
             !conversion->native_binding()->safe_numeric_widening)) return expression;
     std::vector<duckdb::Value> values;
@@ -208,7 +244,9 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
         if (!qualification || !qualification(conversion)) return expression;
     }
     const auto proof = FieldRead<FloatingStored>::read(access, fields_.get<3>());
-    if (floating) {
+    const auto boolean_order=FieldRead<BooleanOrderStored>::read(access,fields_.get<8>());
+    if (boolean_source && floating && !boolean_order) return expression;
+    if (floating && !boolean_source) {
         const auto qualification = FieldRead<QualificationStored>::read(access, fields_.get<4>());
         // A failed constant round trip is not proof that the column domain is
         // lossless. Qualify once before discarding any nonmatching values.
@@ -218,7 +256,12 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     for (const auto &value : values) {
         if (!value.type().EqualsIncludingCollation(conversion->data_type())) return expression;
         if (value.IsNull()) nulls.emplace_back(source->data_type());
-        else if (floating) {
+        else if (floating && boolean_source) {
+            const auto order=boolean_order(conversion,NodeFactory<Literal>::make(access,value));
+            if (!order) return expression;
+            if (!valid_boolean_order(*order)) throw std::logic_error("invalid Boolean floating order proof");
+            if (order->first==0 || order->second==0) narrowed.push_back(duckdb::Value::BOOLEAN(order->second==0));
+        } else if (floating) {
             const auto inverse = proof(conversion, NodeFactory<Literal>::make(access, value));
             if (!inverse) continue; // Qualified column: this constant cannot match.
             if (inverse->IsNull() || !inverse->type().EqualsIncludingCollation(source->data_type()))

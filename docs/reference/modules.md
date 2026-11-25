@@ -931,4 +931,4 @@ Native Result Job（B）新增私有依赖 lemo_master→lemo_scheduler_core；s
 OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBackend` 交给 spark_task 的 `NativeOneRowPlanningRDD/NativeOneRowRDD`。原生树编译和私有 row-domain layout 仍归现有 spark_task/native_planning，EP 组合沿原 entry/master planning；没有新增链接边。行为和未运行验证状态归[OneRow 合同](spark-plan.md#one-row-native-input)。
 
 
-普通 Inner/LeftOuter SMJ 沿原 execution→spark_task→entry→Task 合同接入：`NativeJoinRDD` 的实际父节点扩为原生 BatchRDD，以保留两侧真实局部 Sort 窄依赖；planning view 单独回溯原 Hash Shuffle，core 不持有 PP。未新增库或链接边，PG 与 DuckDB 内核未改；Inner format65/Task86、LeftOuter format72/Task88 合同归[SMJ owner](spark-plan.md#ordered-hash-join-codec-decision)，当前未编译/测试。
+普通 Inner/LeftOuter/LeftSemi/LeftAnti SMJ 沿原 execution→spark_task→entry→Task 合同接入：`NativeJoinRDD` 的实际父节点扩为原生 BatchRDD，以保留两侧真实局部 Sort 窄依赖；planning view 单独回溯原 Hash Shuffle，core 不持有 PP。未新增库或链接边，PG 与 DuckDB 内核未改；Inner format65/Task86、LeftOuter format72/Task88、Semi/Anti format76/74及Task90 合同归[SMJ owner](spark-plan.md#ordered-hash-join-codec-decision)，当前未编译/测试。

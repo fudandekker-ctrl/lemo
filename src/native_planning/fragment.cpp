@@ -1332,7 +1332,8 @@ std::optional<NativeHashKey> ordered_join_source_key(d::LogicalOperator &op,d::C
     if(op.children.size()!=1)return {};
     return ordered_join_source_key(*op.children[0],binding);
 }
-NativePartitionContract ordered_join_contract(d::LogicalOperator &root,bool left_outer=false) {
+NativePartitionContract ordered_join_contract(d::LogicalOperator &root,bool left_outer=false,uint32_t existence=0) {
+    require(existence<=2 && !(left_outer && existence),"ordered Join mixed type qualification");
     auto contract=partition_contract(root,true,false,true,false,false,false,false,true);
     require(contract.scope==NativePartitionScope::HashJoin && contract.keys.size()>=2 && contract.keys.size()%2==0,
         "ordered Join requires complete paired Hash keys");
@@ -1340,7 +1341,7 @@ NativePartitionContract ordered_join_contract(d::LogicalOperator &root,bool left
     while((join->type==d::LogicalOperatorType::LOGICAL_PROJECTION || join->type==d::LogicalOperatorType::LOGICAL_FILTER ||
         join->type==d::LogicalOperatorType::LOGICAL_ORDER_BY) && join->children.size()==1)join=join->children[0].get();
     require(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-        join->Cast<d::LogicalComparisonJoin>().join_type==(left_outer?d::JoinType::LEFT:d::JoinType::INNER),"ordered Join type differs from its explicit Inner/Left qualification");
+        join->Cast<d::LogicalComparisonJoin>().join_type==(existence==1?d::JoinType::SEMI:existence==2?d::JoinType::ANTI:left_outer?d::JoinType::LEFT:d::JoinType::INNER),"ordered Join type differs from its explicit Join qualification");
     for(const auto &condition:join->Cast<d::LogicalComparisonJoin>().conditions)
         require(!condition.IsComparison() || condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM,
             "ordered Join currently requires ordinary equality");
@@ -2220,12 +2221,13 @@ NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &conne
     return result;
 }
 
-NativeFragment serialize_native_ordered_join_fragment(d::Connection &connection,NativeLogicalPlan &plan,bool left_outer) {
+NativeFragment serialize_native_ordered_join_fragment(d::Connection &connection,NativeLogicalPlan &plan,bool left_outer,uint32_t existence) {
     auto result=serialize_native_fragment(connection,plan);
     require(!result.composition && !result.window && !result.state_codec && !result.any_join && !result.set_operations &&
         !result.values && !result.subqueries && !result.generators && !result.topn && !result.range &&
         !result.window_frames && !result.window_values && !result.window_ranges,"ordered Join requires ordinary graph");
-    result.partitioning=ordered_join_contract(*plan.root,left_outer);
+    result.partitioning=ordered_join_contract(*plan.root,left_outer,existence);
+    result.ordered_existence_join=existence;
     result.ordered_left_join=left_outer;
     result.join_keys=true;result.ordered_join=true;
     return result;
@@ -2602,7 +2604,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         if(fragment.topn)require(*fragment.topn==topn_contract(*root,fragment.topn->role,fragment.topn_codec_candidate),"native Top-N graph contract mismatch");
         auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role,fragment.topn_codec_candidate):partition_contract(*root,fragment.join_keys,false,fragment.composite_join_keys,fragment.composite_window_keys,fragment.composite_distinct_keys,fragment.composite_set_keys,fragment.composite_aggregate_lineage);
         require(!fragment.ordered_left_join || fragment.ordered_join,"ordered LEFT requires explicit ordered Join capability");
-        if(fragment.ordered_join) actual_partition=ordered_join_contract(*root,fragment.ordered_left_join);
+        require(!fragment.ordered_existence_join || fragment.ordered_join,"ordered existence requires ordered Join capability");
+        if(fragment.ordered_join) actual_partition=ordered_join_contract(*root,fragment.ordered_left_join,fragment.ordered_existence_join);
         if(fragment.partitioning && actual_partition.scope==NativePartitionScope::PartialAggregate &&
             (fragment.partitioning->scope==NativePartitionScope::HashAggregate || fragment.partitioning->scope==NativePartitionScope::Single)) {
             const auto complete=complete_export_contract(*root);
