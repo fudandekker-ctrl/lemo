@@ -457,7 +457,7 @@ bool same_region_computation(const PhysicalNode &frozen, const PhysicalNode &sel
     if (frozen.kind() == PhysicalNodeKind::SingleRegion) {
         const auto &a = dynamic_cast<const SingleRegionNode &>(frozen).parameters();
         const auto &b = dynamic_cast<const SingleRegionNode &>(selected).parameters();
-        return a.reason == b.reason && a.computation == b.computation && a.closure_reason == b.closure_reason &&
+        return a.reason == b.reason && a.source_partitions == b.source_partitions && a.computation == b.computation && a.closure_reason == b.closure_reason &&
             a.semantic_families == b.semantic_families;
     }
     if (frozen.kind() == PhysicalNodeKind::PartitionLocal) {
@@ -897,6 +897,8 @@ void validate_parameters(const SingleRegionSpec &spec, const NodeDescription &no
     require(static_cast<unsigned>(spec.reason) <= static_cast<unsigned>(SingleRegionReason::ClosedNativeRegion),
         "unknown SingleRegion reason");
     check_region(spec.computation, node); check_complete_domain(node);
+    require(spec.source_partitions<=10000 && (spec.reason==SingleRegionReason::SourceFree || spec.source_partitions==1),
+        "invalid source-free partition domain");
     if (spec.reason == SingleRegionReason::SourceFree) require(node.inputs.empty(), "source-free region has inputs");
     else require(!spec.closure_reason.empty(), "closed region has no closure reason");
     if (spec.reason == SingleRegionReason::ClosedEvaluation)

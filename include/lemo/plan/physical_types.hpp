@@ -415,6 +415,7 @@ struct SingleRegionSpec {
     RegionRef computation;
     std::string closure_reason;
     std::vector<std::string> semantic_families;
+    uint32_t source_partitions = 1; // SourceFree only; physical input domain, not a Stage definition.
 };
 
 } // namespace lemo::physical

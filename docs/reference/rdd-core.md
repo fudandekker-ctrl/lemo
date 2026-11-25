@@ -646,21 +646,19 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 
 <a id="native-range-rdd"></a>
-## 显式单 slice 的 Range RDD
+## Range RDD 的默认分片、多分片与空范围
 
-2026-11-24 已集成并通过产品构建，聚焦验证及5ba9a2fb身份/Sort角色修订独立复审已完成，未发现可操作问题（reviewer未自行运行测试）。原RangeExec.do_execute交typed backend→实际NativeRangeRDD/唯一partition0；首域限非空batch、LP显式numSlices=1且PP实际slice数为1。PP沿原RangeExec的SinglePartition及正负step ordering，不用LocalRelation、文件Source或fake Sort替代。缺省并行度、多slice与零partition沿原owner待办，不借单Task内FORCE_SINGLE_THREADED改写全局分片。
+独立 RangeExec 经真实 typed backend 创建 NativeRangeRDD。LP 显式 numSlices 优先，缺省取 query-owned leafNodeDefaultParallelism；不从 Worker 数或 Shuffle 桶数推导。整体空范围为零 Partition、零 Task，非空范围保留全部 numSlices 个真实索引分片，即使其中部分分片没有行。它与 LocalTableScan 的 min(行数,并行度) 规则不同。保留现有非空分片容量 10000 和 DuckDB 每片 signed ordinal 上限，超出时在规划期拒绝，不静默减少分片或转换执行机制。
 
-任务编译使用实际RangeExec与共享TableIndex分配器，显式slice0交原compile_native_range，保持原BigInt边界/饱和margin、原DuckDB整数range in/out函数及完整LogicalOrder。EP复用已有SingleRegion SourceFree/source_free_ordered资格；没有新增codec/Stage类型、C++逐行生成器或参数行serde。Range与Local集合共享原NativeTaskIterator/TaskContext的无外部输入compute生命周期，零文件/lease；实际primitive BIGINT输出、类型annotations及原private native函数身份仍受检。Session Analyzer/Optimizer proof与QE保真实leaf字段，不把声明身份当运行证明。
+PP 继续采用原 Spark 定义：有行且单片为 Single，多片为 RangePartitioning(outputOrdering,numSlices)，整体空范围为 Unknown(0)。原生独立计算封套额外保存实际 source_partitions，不再一律推导 Single；多片及零片内部属性保守保留 Unknown 和实际片数。这个封套不替代 Spark RangeExec、Stage 或 Partition 定义。当前仍只开放独立叶子，P/F、聚合、Sort、Limit、Shuffle、Union 组合、PG ingress 和完整 SQL Range 重载沿原资格边界。
 
-固定Spark4.0.1 29434ea `basicPhysicalOperators.scala:416–456,614–672`、`basicLogicalOperators.scala`Range及`DataFrameRangeSuite.scala`为实际核读依据；本项目采用RDD分片/ordering/中断结构，保留DuckDB局部计算及其signed-ordinal资格拒绝。原native Range Task切片测试继续拥有多分片helper及边缘整数语义，它不证明新生产多slice RDD已接。上方Narrow/Shuffle/聚合组合、PG Range ingress/表达式重载、metrics及完整取消恢复仍缺。
+一个 Stage 共享 start/end/step/numSlices 的不可变定义，每个 Task 携带真实分片索引。Master 以原 RangeExec::partition_bounds 的 BigInt 公式核对原生参数公式，保持 floor(i*N/P)、Long 饱和边界和步长方向。Worker 独立重证固定 exclusive range 原生函数身份、常量参数、唯一列和排序，再替换为当前片边界；每片仍由 DuckDB 原生 integer range 及本地排序执行，C++ 只计算边界元数据，不生成数据行。直接 RDD compute 另核真实 Partition 对象及 TaskContext。重试沿同一分片定义，没有计算变体、额外执行阶段或新的选中 Attempt 权威。
 
-Range封存首轮暴露原builtin身份快照只有inclusive generate_series，不能证明exclusive range。现沿同一低层builtin identity owner捕获固定DuckDB2.0两个实际定义，fragment仍逐一核name、bind/in-out/init/function/cardinality/parallelism/return-type及3个BIGINT参数，不按名字放行。固定`range.cpp:493–529`明确其bind与in-out分别为模板false/true；原native序列/序列化实现保持，未新增codec。新增exclusive身份与同名篡改callback拒绝已验证，原inclusive身份由后述boundary及Task协议回归覆盖。
+多片使用 [format69/Task85](protocols/task.md#range-input-partition)；单片沿已有格式，整体空 Range 沿零域合同发布无 Worker 文件的 sealed-empty 结果。原生片段、Task 协议、缓存/快照/Remote/结果封装均保留定义与索引。原生 bounds helper 用有界 __int128 实现 Spark BigInt 的这一子域：输入为 Long、片数至多10000，所有中间值不超过其容量，并在 Master 与原 BigInt 实际结果逐片核对；不引入新的运行库。DuckDB 的 signed ordinal 限制仍是保留差异；JVM UnsafeRow、代码生成器及 SQL metrics 未移植为第二套 C++ 行执行器。
 
-网络保原输出顺序、NULL资格、极值/正负步长、owner全部释放及精确拒绝。此报告旧native physical pipeline仍因前述Sort旧消费者角色缺口失败；已补受影响工厂与RangeSort角色分义，完整流水线及含原inclusive identity/篡改callback拒绝的boundary检查在后述三项收尾通过，未把此前失败报告写成全绿。
+实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 basicPhysicalOperators.scala:416–456、614–672，basicLogicalOperators.scala:965–1004，以及 DataFrameRangeSuite 的分片大于行数、默认值、正负步长、空范围、Long 极值断言；DuckDB 2.0.0 的 src/function/table/range.cpp:80–82、174–215、493–529（空输入、signed current_idx、exclusive/inclusive 身份与单线程 in/out），及现有原生参数绑定接口。采用 Spark 分片数、分片公式、空片/空 RDD 区别和每片计算约束；局部数据计算适配 DuckDB。
 
-RangeSort与普通local Sort按实际selected角色分开，新增factory篡改bucket必须被精确合同拒绝。初始096b487a静态审查的不存在头文件和旧owner文字已修，5ba9a2fb身份与角色修订固定快照独立复审未发现可操作问题（reviewer未自行运行测试）。
-
-Range批收尾时最后产品构建为实际Sort/Range角色修订，已重新编译最后guard/factory并链接C++/PG制品；其后仅测试反例/文档改变，产品文件未变。该批收尾时cspark与cspark_pg.so的SHA256与该回执逐一相同（后继Collect/TopK/PG已重新链接，不指当前制品）；whole-source digest不同，不声称所有源码哈希相同，也未为提交重复引擎回归。
+本次实现及配套测试源码未编译、未执行。原有单片证据不能外推为新制品通过。已登记的 native_range_rdd、native_range_rdd_execution、task_protocol 入口补齐逐片独立预期、默认分片、零 Task 结果、真实 Worker 重放、协议/缓存往返、伪造参数与旧 Worker 拒绝的源码；没有运行取消中途、恢复或多机验证。
 
 
 <a id="native-collect-limit-rdd"></a>

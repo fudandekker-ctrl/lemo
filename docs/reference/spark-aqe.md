@@ -108,10 +108,10 @@ managed Factory Root保留实际NativeShuffledPlanningRDD.region中的detached E
 |---|---|---|
 | QueryExecution / logical_及各LazyTry LP/PP缓存 | [C++字段](../../include/lemo/execution/query_execution.hpp)为shared_ptr；查询是阶段权威，缓存持有原计划/优化计划/执行计划 | 明确执行对象、外部plan句柄及缓存保留者的根，不能让内部回指再拥有整个自身query；返回子树/元信息后仍保留需要的寿命 |
 | SparkPlan / LOGICAL_PLAN_TAG、LOGICAL_PLAN_INHERITED_TAG | [C++声明](../../include/lemo/execution/spark_plan.hpp)和[setter](../../src/execution/spark_plan.cpp)保留具体LP身份及inherited停止边界；现在不接受阶段域 | 既保留重规划后可覆盖的当前映射，也可回收互持图；必须覆盖root、inherited传播、复制tag及先前持有的PP句柄 |
-| AdaptiveSparkPlanExec / TEMP_LOGICAL_PLAN_TAG | 固定源828–841,913–920，当前未实现 | TEMP保留被覆盖前的LP映射，删除TEMP不能误删普通link；两种tag均属于规划元信息，不能把TEMP当通用拆环操作 |
+| AdaptiveSparkPlanExec / TEMP_LOGICAL_PLAN_TAG | 固定源828–841,913–920；[阶段创建切片](#adaptive-stage-creation-translation)已实现读取优先级，重规划标签写入/清理仍未迁入 | TEMP保留被覆盖前的LP映射，删除TEMP不能误删普通link；两种tag均属于规划元信息，不能把TEMP当通用拆环操作 |
 | LogicalQueryStage / logical_、physical_ | [当前C++](../../include/lemo/execution/adaptive/logical_query_stage.hpp)为non-child强引用，physical对象可被多轮规划复用 | 保持同对象、同完成cell的可见性；外部仅保留LP或PP时均不能悬空；内部边不能意外反过来保活所有外部拥有根 |
 | QueryStageExec / plan_、canonicalized_、共享result/error引用 | [当前C++](../../include/lemo/execution/adaptive/query_stage_exec.hpp)保留非普通孩子plan、冻结canonical身份及共享完成事实 | 图寿命与任务/物化句柄寿命分别证明；普通clone与reuse不得混用；future/事件仍存活时不能释放其访问对象 |
-| AdaptiveExecutionContext / session、qe | 固定源949–964，当前未实现 | 处理第二种QE/wrapper/context环，并保留共享子查询及缓存访问主QE/会话元信息的合法期，不能仅用weak消掉边后依赖偶然其它owner |
+| AdaptiveExecutionContext / session、qe | 固定源949–964；受管 context/共享缓存已实现，默认控制主体接入和完整图验收未闭合 | 处理第二种QE/wrapper/context环，并保留共享子查询及缓存访问主QE/会话元信息的合法期，不能仅用weak消掉边后依赖偶然其它owner |
 | AdaptiveExecutionContext / stageCache、subqueryCache | 固定源strong canonical key和值，跨主/子查询共享；已迁owner内受管缓存并通过限定身份/环寿命测试，生产控制器共享接线仍缺 | cache属于复用而非Attempt状态；保留键/值/复用stage的寿命，明确共享context整体释放条件 |
 | CacheManager.cachedData / relation→CachedRDDBuilder.cachedPlan | 固定源长期根；当前QueryExecutionSession只定义use_cached_data交接，真实缓存尚未接入 | 正确跨越创建缓存的局部QE及后续查询；uncache/RDD unpersist与最后一个plan/reader根释放不是同一个事件 |
 | SubqueryExpression/ExecSubqueryExpression / 内部plan字段 | 现有[PlanExpression桥](catalyst-query-plan.md)跨LP/PP家族而不成为普通child；后续AQE共享执行子查询未完成 | 作用域、异步回调及句柄逃逸均须携带正确寿命，不能只遍历普通children便认定没有持有边 |
@@ -168,7 +168,7 @@ managed Factory Root保留实际NativeShuffledPlanningRDD.region中的detached E
 
 固定 commit 的实际 collector/platform 实现及测试已作源码核对。same-thread pointer policies核heap创建线程，cross-thread-persistent.h:434–443明确不支持其它线程沿对象图传递访问且根不阻止heap Terminate；heap-base仅登记owner栈，background concurrent marking不等于多mutator。BUILD.gn cppgc_base仍依赖heap_base/libbase/libplatform及平台task runner，standalone配方与单owner适配的实施状态见[宿主合同](#planning-heap-host)。不能用metadata mutex包装后声称支持多mutator；受管对象仅owner访问、外部opaque根交接，不代替现有TreeNode图迁移及保护门槛。
 
-实际AQE主干的下一依赖也已核实：当前AdaptiveSparkPlanExec只forward/friend，AdaptiveExecutionContext和InsertAdaptiveSparkPlan尚无真实实现。固定ASPE.scala:275–405/875–909的current/final plan和失败取消依赖真实wrapper当前图及阶段事件；InsertAdaptiveSparkPlan.scala:44–157成功出口依赖共享context/subquery和wrapper。三者没有可绕开规划寿命门槛而完整交付的独立helper包，不能拿现受限observer替代新的控制权威。
+实际AQE主干的下一依赖也已核实：当前 AdaptiveExecutionContext 已有真实受管实现，AdaptiveSparkPlanExec 已进入[抽象阶段创建切片](#adaptive-stage-creation-translation)，InsertAdaptiveSparkPlan 尚未实现。固定ASPE.scala:275–405/875–909的current/final plan和失败取消依赖真实wrapper当前图及阶段事件；InsertAdaptiveSparkPlan.scala:44–157成功出口依赖共享context/subquery和wrapper。抽象方法翻译不开放默认执行，不能绕开规划寿命门槛把 helper 或现受限 observer 当作完整控制主体。
 
 
 #### 采纳前必须闭合的基础接口
@@ -498,7 +498,7 @@ owner方法内需要当前Access时用受限CurrentAccess提供的受检按值ac
 |---|---|
 | execution/exchange / Shuffle、Broadcast QueryStage具体类 | 具体ShuffleQueryStage及execution-local runtime/typed completion、actual reuse映射和原生完成observer已接入并通过限定验证，见[合同](#native-shuffle-query-stage-observer)。BroadcastQueryStage同模型节点/合格runtime/typed completion及完整策略分支已获下文限定集中验证；独立map-stage取消、完整失败/恢复、Broadcast生产source/runtime接线仍待完成，不能由节点夹具代替 |
 | adaptive / AdaptiveExecutionContext | 已按固定源真实定义与stageCache消费实现owner内受管类型，session/qe、canonical subquery/stage两类缓存和shuffleIds均由同一图持有；单owner替代TrieMap并发访问，缓存first-writer保持原对象，不发布Completion或Attempt事实。首包及缓存命中/first-writer/查询隔离/Context↔Stage环寿命已获下述集中验证；QE原保留阶段夹具通过context Root保活，真实跨子查询控制器共享及第二类QE/context环、控制器实际消费者仍待后继，生产回链保护不变 |
-| adaptive / AdaptiveSparkPlanExec与插入规则 | 事件队列、成功/失败发布、Broadcast优先启动、逻辑stage替换、重规划/安装、失败取消仍未迁入；固定InsertAdaptiveSparkPlan源码已核读入口及资格，但未以抽象stage验收这些机制。按原模块完成后才能放行默认preparations/AQE |
+| adaptive / AdaptiveSparkPlanExec与插入规则 | [阶段创建递归](#adaptive-stage-creation-translation)已在抽象源控制主体实现现有 Shuffle/Broadcast 分支，未默认安装；事件队列、成功/失败发布、Broadcast优先启动、逻辑stage替换、重规划/安装、失败取消仍未迁入；固定InsertAdaptiveSparkPlan源码已核读入口及资格，但未以抽象stage验收这些机制。按原模块完成后才能放行默认preparations/AQE |
 | adaptive / TableCache、ResultQueryStage | 本批未实现这两类；保留其独立lazy缓存与结果线程上下文/完成异常解包职责，不借Exchange基类模拟。先核对runtime/RDD及结果所有者再接入与验证 |
 | execution/query ownership / PP→LP回链 | JVM GC允许PP→LogicalQueryStage→PP环；隔离迁移已采用Member，但完整源关系和长期根验收尚未闭合。SparkPlan.set_logical_link对普通树、表达式子查询以及EmptyRelation.logical保留字段中含typed LogicalQueryStage的输入在改动任何tag前明确拒绝；因此尚不能执行AQE重规划回链。先按[规划图生命周期约束](#planning-graph-lifetime)确定外部根与内部引用交接，覆盖第二种QE/context环和长期缓存，再启用该路径；不以全局弱化普通logical link换取表面无环 |
 | planner / LogicalQueryStageStrategy | 固定源为独立策略，普通stage返回retained physicalPlan，Broadcast stage还参与三类Join选择且须先于普通Join策略。完整四分支策略已实现并配原Stage夹具、限定集中验证通过，尚未安装进生产AQE重规划器；复用现有DefaultLiteralFactory及同一JoinSelectionConfig快照，不把普通stage分支塞进BasicOperators或用hint替代广播Stage身份 |
@@ -728,4 +728,18 @@ QueryStage ID归属核正与首包（已实现，限定验证见下）：本次�
 
 **验收条件及当前证据。** 新增[批次夹具](../../tests/execution/aqe_optimizer_test.cpp)，注册正式 runner suite `spark_aqe_optimizer`；在[原阶段夹具](../../tests/execution/query_stage_test.cpp)补入 DynamicJoinSelection 分支，沿用 `spark_query_stage`。应核验五批次及原规则顺序、构造次数预算、动态排除/空 batch、真实 EliminateLimits 执行、两种完整性入口、配置 scope 恢复及缺 evaluator 拒绝；Join 夹具覆盖发布门禁、None/零/空统计、严格 ratio 边界、outer/anti 判断顺序、广播资格、三个 hint 优先级、advisory/单分区上界、用户策略和非等值反例。夹具不是实际 AQE 重规划执行 oracle。按用户要求，本轮不编译、不跑测试（包括 `--list`、文档和模块检查）；仅做源码对照、diff 静态检查和独立源码审查。上述均不能记为运行通过；未来授权验证仍用 `python3 scripts/prepare_dev.py` 和 `python3 scripts/run_tests.py` 正式入口。
 
-**真实依赖与后续范围。** 已核读同一固定版本 AdaptiveSparkPlanExec 的 optimizer 构造、createQueryStages、事件与 reOptimize 路径，InsertAdaptiveSparkPlan 的入口/递归共享 context，以及 LogicalQueryStage.scala 中的 stage strategy。此包只提供重优化所需真实 optimizer 模块，尚无 AdaptiveSparkPlanExec / InsertAdaptiveSparkPlan 控制主体的默认安装。后续沿源依次补齐非 Result 子阶段 ready 门禁与创建、完成/失败事件、LogicalQueryStage 替换与统计失效、ReturnAnswer 重规划和 preparation、成本比较后安装及失败/取消终态。LogicalQueryStageStrategy 已有独立实现，其在完整新循环的消费与生命周期仍待验收；不得把该模块或旧受限 coalesce/恢复证据写成完整 AQE 完成。任何需要改变公共协议、DAG/Attempt/OutputTracker 权威或恢复语义的接缝，必须先讨论，不能用新控制账本绕开。
+**真实依赖与后续范围。** 已核读同一固定版本 AdaptiveSparkPlanExec 的 optimizer 构造、createQueryStages、事件与 reOptimize 路径，InsertAdaptiveSparkPlan 的入口/递归共享 context，以及 LogicalQueryStage.scala 中的 stage strategy。此包只提供重优化所需真实 optimizer 模块，尚无 AdaptiveSparkPlanExec / InsertAdaptiveSparkPlan 控制主体的默认安装。非 Result 子阶段 ready 门禁与创建的现有类型分支已进入下节抽象切片；仍须补完整阶段规则/native 安装及 TableCache，再沿源补完成/失败事件、LogicalQueryStage 替换与统计失效、ReturnAnswer 重规划和 preparation、成本比较后安装及失败/取消终态。LogicalQueryStageStrategy 已有独立实现，其在完整新循环的消费与生命周期仍待验收；不得把该模块或旧受限 coalesce/恢复证据写成完整 AQE 完成。任何需要改变公共协议、DAG/Attempt/OutputTracker 权威或恢复语义的接缝，必须先讨论，不能用新控制账本绕开。
+
+
+<a id="adaptive-stage-creation-translation"></a>
+### AdaptiveSparkPlanExec 阶段创建递归（抽象主体，未安装、未验证）
+
+此切片从已推送 `d10da1e32` 开始；保护修改后已同步并恢复至最新核对的 `origin/develop-spark` / `bef76d24beb67cb9d76be08c8011a0b63f1453e5`。继续固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读 AdaptiveSparkPlanExec.scala:223–234、531–728、863–870，以及 QueryStageExec.scala 中 Shuffle/Broadcast 的 reuse/publication、TableCache 分支和 Result handler；对照 AdaptiveQueryExecSuite.scala 的 Exchange reuse、子查询共享复用场景。上游 TableCache 还要求 InMemoryTableScanLike、baseCacheRDD 和独立缓存物化 job；这些角色在本项目尚不存在，本轮不扩展缓存执行，也不将该源分支记为已迁入。
+
+**本轮最小切片。** [原名 AdaptiveSparkPlanExec 抽象主体](../../include/lemo/execution/adaptive/adaptive_spark_plan_exec.hpp)承载[源方法实现](../../src/execution/adaptive/adaptive_spark_plan_exec.cpp)，保持 LeafExecNode、真实 inputPlan/context/每 controller ID 引用。`create_query_stages` / `create_non_result_query_stages` 对当前物理节点域保留源顺序：Exchange canonical cache 快查先于子树遍历；递归到底、仅在所有子 Stage 已发布物化后创建父 Exchange Stage；再以新 Stage 的实际 plan canonical 做 cache get-or-insert；遇到竞争缓存代表先丢弃新 Stage，再分配 reuse 的新 ID。已物化的复用不返回新 materialization 工作，未物化的复用进入 newStages；已有 QueryStage 先检查原 typed failure，generic parent 保子节点及 newStages 顺序。
+
+Result 创建严格要求 newStages 为空且全部子阶段已物化。已有 Result 在同 action 后续轮次原样返回状态；重复 action 的 firstRun 为相同 optimizedPlan/新 handler 分配新 Result，不再次优化该计划。newQueryStage/newResultQueryStage 保留 optimize→post-stage rules→真实 typed Stage 构造→递增 ID→设 logical link 的顺序，并检查自定义规则没有将 Shuffle/Broadcast 根改成其它角色。新逻辑回链依次选当前 TEMP tag、当前 logicalLink、深度优先子树中首个 TEMP/logicalLink；沿用 SparkPlan 现有 LogicalQueryStage 回链拒绝门槛，不放开生产图寿命限制。
+
+**依赖与保留差异。** `optimize_query_stage`、`apply_post_stage_creation_rules` 及真实 Shuffle/Broadcast runtime/outcome 适配仍为必需的 protected 抽象依赖，无 production identity/空规则实现，无可实例化默认 controller，也未增加事件循环或第二份调度/输出账本。原 queryStageOptimizerRules、列式 transitions/codegen、TableCache、preparations、事件处理及重规划安装必须按其源模块继续完成，不能把本轮抽象方法计为整个 AdaptiveSparkPlanExec 迁完。仅夹具提供明确的 identity 规则依赖，用于核查算法调用顺序，不代表默认规则已迁入。运行时 binding 只提供已受审 native provider/outcome；Stage 构造、canonical 来源和逻辑 link 由本体持有。`QueryStageIdGenerator.current_id` 为同一原计数器增加只读观察，使构造失败不消耗 ID，构造成功后在 logical link 断言前递增；保原 no-wrap 界限，未另设 ID 权威。新增原 SQLConf `spark.sql.exchange.reuse`（internal、2.0.0、默认 true），每次原判断点读取实际 context Session 配置。
+
+**验收条件与状态。** [原 spark_query_stage 夹具](../../tests/execution/query_stage_test.cpp)增加嵌套 Shuffle 的 child publication 门禁、ready future 与 published Stage 区分、Result 最后创建/重复 action、不重复优化、根角色变更拒绝、ID 构造/回链失败顺序、TEMP link 优先、typed failure、快缓存绕过失败子树、reuse 关闭、第二次 cache 插入竞争、已完成复用同轮创建 Result、Broadcast 和 generic sibling 顺序。生产 DAG、Attempt、OutputTracker、Worker、恢复、默认 Result factory 接线均未改变。按用户要求未编译、未跑测试或 runner 检查；源码静态检查和固定完整 Git tree 的独立审查不等于夹具运行通过。后续获准验证时沿正式 prepare_dev.py / run_tests.py，并须另补跨 frame/GC、异常 scope、取消/真实物化和默认 PG/QueryService 接线证据。

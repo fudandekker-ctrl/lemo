@@ -53,9 +53,13 @@ NativeBatchRDD::NativeBatchRDD(std::shared_ptr<SparkContext> context, Dependenci
 }
 void NativeBatchRDD::publish_direct_compute(DirectDomain domain, std::shared_ptr<const NativeRDDSealedCompute> computation,
         std::vector<NativeFixedInputUris> inputs, std::shared_ptr<const NativeBatchRDD> boundary) {
-    const bool executable = domain == DirectDomain::Inputless || domain == DirectDomain::LocalCollection || domain == DirectDomain::FixedSource;
+    const bool executable = domain == DirectDomain::Inputless || domain == DirectDomain::LocalCollection || domain == DirectDomain::Range || domain == DirectDomain::FixedSource;
     require(executable == bool(computation), "native direct computation differs from its sealed domain");
     require(domain == DirectDomain::FixedSource || inputs.empty(), "inputless/refused direct domain has external inputs");
+    if(domain == DirectDomain::Range)
+        require(computation->computation()->fragment().range_input &&
+            computation->computation()->fragment().range_input->partitions==uint32_t(get_num_partitions()),
+            "native Range computation differs from its actual partition domain");
     if (domain == DirectDomain::LocalCollection)
         require(computation->computation()->fragment().collection_partitions == uint32_t(get_num_partitions()),
             "native collection computation differs from its actual partition domain");
@@ -109,17 +113,19 @@ NativeBatchRDD::IteratorPtr NativeBatchRDD::compute(const rdd::Partition &partit
     }
     if (direct->domain == DirectDomain::Shuffle)
         throw std::logic_error("native Shuffle RDD compute requires actual local Shuffle IO; use Worker EP execution");
-    if (direct->domain == DirectDomain::FixedSource || direct->domain == DirectDomain::LocalCollection) actual_partition();
+    if (direct->domain == DirectDomain::FixedSource || direct->domain == DirectDomain::LocalCollection || direct->domain == DirectDomain::Range) actual_partition();
     auto task_services = std::dynamic_pointer_cast<const NativeRDDTaskServices>(services_);
     require(bool(task_services), "native RDD compute requires actual task-local execution services");
     std::optional<NativeFixedInputUris> selected;
     if (direct->domain == DirectDomain::FixedSource) selected.emplace(direct->inputs.at(size_t(partition.index())));
     return direct->computation->execute(task, std::move(task_services), std::move(selected),
-        direct->domain == DirectDomain::LocalCollection ? std::optional<uint32_t>(uint32_t(partition.index())) : std::nullopt);
+        direct->domain == DirectDomain::LocalCollection ? std::optional<uint32_t>(uint32_t(partition.index())) : std::nullopt,
+        direct->domain == DirectDomain::Range ? std::optional<uint32_t>(uint32_t(partition.index())) : std::nullopt);
 }
-NativeRangeRDD::NativeRangeRDD(std::shared_ptr<SparkContext> context, std::shared_ptr<const NativeRDDPlanningServices> services)
-    : NativeBatchRDD(std::move(context), {}, std::move(services)) {
-    partitions_.push_back(std::make_shared<NativeRangeRDDPartition>());
+NativeRangeRDD::NativeRangeRDD(std::shared_ptr<SparkContext> context, std::shared_ptr<const NativeRDDPlanningServices> services,
+        int32_t partitions) : NativeBatchRDD(std::move(context), {}, std::move(services)) {
+    require(partitions >= 0 && partitions <= 10000, "native Range partition capacity exceeded");
+    for(int32_t i=0;i<partitions;++i)partitions_.push_back(std::make_shared<NativeRangeRDDPartition>(i));
 }
 NativeOneRowRDD::NativeOneRowRDD(std::shared_ptr<SparkContext> context,
     std::shared_ptr<const NativeRDDPlanningServices> services)

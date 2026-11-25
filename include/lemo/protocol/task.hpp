@@ -12,7 +12,7 @@
 
 namespace lemo {
 
-inline constexpr uint32_t current_task_protocol = 85;
+inline constexpr uint32_t current_task_protocol = 86;
 
 struct TaskIdentity {
     std::string query_id;
@@ -108,6 +108,7 @@ struct TaskSpec {
     bool sparse_shuffle = false; // Task57: explicit empty Shuffle blocks and mixed empty inputs.
     std::optional<uint32_t> result_port = {}; // Explicit query-result intent; never inferred from layout.
     std::optional<uint32_t> collection_partition = {}; // Task84: actual parallel collection Partition index.
+    std::optional<uint32_t> range_partition = {}; // Task85: actual Range RDD Partition index.
 };
 // Exactly one of a standalone fragment and an immutable base may be present.
 const NativeTaskFragment *task_native_fragment(const TaskSpec &spec);

@@ -774,7 +774,7 @@ DuckDB实际核读`LogicalEmptyResult`、`plan_empty_result.cpp`和`PhysicalEmpt
 
 [逻辑实现](../../src/catalyst/plans/logical/range.cpp)采用原六字段及BigInt公式，保留方向不符时可能为负的numElements、long可表示性判断和每片ceil上界。min/max统计使用BigInt中间结果及明确64-bit wrap，避免C++有符号溢出；只计算规划统计，不产生数据行。输出默认为新ExprId的非空BIGINT id；newInstance刷新输出，copy/canonical沿正式树机制。源表达式构造重载与toSQL/源simpleString格式仍待补，不能将numeric构造已支持扩写成前端参数绑定完成。
 
-[物理实现](../../src/execution/range_exec.cpp)保留range为源Product身份，查询默认值快照仅供derived numSlices与复制使用，不额外进入该身份。BasicOperators无默认快照且LP无显式numSlices时抛错，显式值可独立规划；无猜测1或200。非空整体范围按源保留所有切片，包括空片；partition_bounds使用BigInt ordinal式及safe margin，检查Task索引与正分片数，全局空范围拒绝生成不存在的Task边界。RangeExec::execute现交真实typed backend；非空显式单slice路径已沿[RDD/EP](rdd-core.md#native-range-rdd)完成限定验证，空域、多slice及缺省slice执行仍拒绝；显式分片原生生成接口见下节。
+[物理实现](../../src/execution/range_exec.cpp)保留range为源Product身份，查询默认值快照仅供derived numSlices与复制使用，不额外进入该身份。BasicOperators无默认快照且LP无显式numSlices时抛错，显式值可独立规划；无猜测1或200。非空整体范围按源保留所有切片，包括空片；partition_bounds使用BigInt ordinal式及safe margin，检查Task索引与正分片数，全局空范围拒绝生成不存在的Task边界。RangeExec::execute现交真实typed backend；默认分片、多分片和空范围的真实接入与验证状态归[RDD/EP owner](rdd-core.md#native-range-rdd)；显式分片原生生成接口见下节。
 
 StatisticsOptions加入源SQLConf的histogram_enabled=false、histogram_num_bins=254配置快照字段。当前非零numElements且开启直方图明确拒绝，零count沿源提前返回零统计；直方图函数及配置解析资格仍是所属optimizer/statistics模块待办，不将未实现路径静默当成禁用。
 
@@ -794,7 +794,7 @@ StatisticsOptions加入源SQLConf的histogram_enabled=false、histogram_num_bins
 [spark_native_range](../../tests/duckdb/spark_range_test.cpp)使用真实DuckDB执行，覆盖正负step、多片/空片、多批次、极端端点与饱和、两种插入顺序设置及编译后变更设置；真实Planner加Project/Filter/LocalLimit在共享index域形成一棵Task树。拒绝重复索引、无效分片、streaming/类型不符和原生ordinal超域。仅显式选择Task，无调度器替身；最终运行证据见本批runner报告。
 
 <a id="native-task-shuffle-handoff"></a>
-规划图迁移分支已适配原spark_native_range注册夹具：LP/RangeExec/Planner统一经NodeFactory，原分片选择保持同frame Borrow，native输入绑定仍同步编译原Task Region。原8处check、8处rejects及全部字符串预期保留，覆盖正负步长、稀疏分片、极值/饱和、多批次和streaming/类型/容量拒绝。未改产品Range或默认值/多slice生产支持域；collector2e89a208a的Range/Local/Sort首轮记录中Range构建及原完整场景通过；Local单独后继修正不影响本项源码，新独立审查未执行。
+规划图迁移分支已适配原spark_native_range注册夹具：LP/RangeExec/Planner统一经NodeFactory，原分片选择保持同frame Borrow，native输入绑定仍同步编译原Task Region。原8处check、8处rejects及全部字符串预期保留，覆盖正负步长、稀疏分片、极值/饱和、多批次和streaming/类型/容量拒绝。该历史夹具证据不证明后继默认值/多slice制品已通过；collector2e89a208a的Range/Local/Sort首轮记录中Range构建及原完整场景通过；Local单独后继修正不影响本项源码，新独立审查未执行。
 
 ## 完整原生Task到既有Shuffle writer的交接验证
 
@@ -1029,7 +1029,7 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 <a id="local-sort-lineage-codec-decision"></a>
 #### local Sort lineage 的明确版本化资格
 
-已按确认范围接入 **fragment format66 / required Task protocol82**，一个格式以显式 state_codec flag 区分原生 state 与普通值；分配前源码基线为 `current_task_protocol=81`、已实现format上限64，原基线无Task82实现。该版本接线及后继 FILTER 修复已按上述集中报告完成限定验收；历史失败报告保留归因，不代表当前仍阻塞。旧39/40的编码、解码、required protocol49/50及严格拒绝行为保持。SMJ 后续已使用预留 format65 与 Task85，见[有序 Join 合同](#ordered-hash-join-codec-decision)；本段记录的 Sort66/82 旧 wire 与拒绝行为保持。
+已按确认范围接入 **fragment format66 / required Task protocol82**，一个格式以显式 state_codec flag 区分原生 state 与普通值；分配前源码基线为 `current_task_protocol=81`、已实现format上限64，原基线无Task82实现。该版本接线及后继 FILTER 修复已按上述集中报告完成限定验收；历史失败报告保留归因，不代表当前仍阻塞。旧39/40的编码、解码、required protocol49/50及严格拒绝行为保持。SMJ 后续已使用预留 format65 与 Task86，见[有序 Join 合同](#ordered-hash-join-codec-decision)；本段记录的 Sort66/82 旧 wire 与拒绝行为保持。
 
 限定资格、证明与消费如下：
 
@@ -1064,11 +1064,11 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 
 真实 Join RDD 保留两侧实际局部 Sort/Project/Filter 父链，各自通过真正的 OneToOneDependency 连接；另沿该链取得原 Hash Shuffle 作为输入域依据。原 Hash family、完整键 ExprId/类型/顺序、bucket 数、普通 `[i,i+1)` reducer、物理 child 身份及 ValidateRequirements 仍需成立。Join 前后的排序在同一 DuckDB Task 内编译，原两个 map Stage 与 Join reducer Stage 保持；Attempt 选择、补算、取消、输入清理仍由原 DAG/OutputTracker/Task 生命周期负责，无新状态权威或数据通道。
 
-显式 **fragment format65 / required Task85** 实现原预留身份；实施基线 current Task 为84，未复用历史未发布的82/83占位。默认 serialize、普通 Hash/SHJ/Sort 资格保持保守。专用 ordered Join proof 在 encoder 与 Worker restore 两端重证：一个普通 Inner comparison Join、两个隔离的 row-local 来源、完整同序 Hash tuple；两侧真实局部 Order 和输出 Order 的前缀必须为同一键的 ASC NULLS FIRST。仅允许保行的 Order/Project/Filter 包装，拒绝非法来源/键/排序、缺失 Sort、额外域算子或混合能力。Order 的行局部性不作为全局 Range 证明。格式65带有既有 Join flags，不新增行数据编码或 Protobuf 字段；Task85 经原 inventory 和派发能力检查隔离旧 Worker84，Region/结果端口/稀疏封套保留最低能力85。
+显式 **fragment format65 / required Task86** 实现原预留身份；原实现基线 current Task 为84；集成时远端 Range 已占用85，因此最终 SMJ 顺延为86，保留 Range69/85 和旧格式的合同。默认 serialize、普通 Hash/SHJ/Sort 资格保持保守。专用 ordered Join proof 在 encoder 与 Worker restore 两端重证：一个普通 Inner comparison Join、两个隔离的 row-local 来源、完整同序 Hash tuple；两侧真实局部 Order 和输出 Order 的前缀必须为同一键的 ASC NULLS FIRST。仅允许保行的 Order/Project/Filter 包装，拒绝非法来源/键/排序、缺失 Sort、额外域算子或混合能力。Order 的行局部性不作为全局 Range 证明。格式65带有既有 Join flags，不新增行数据编码或 Protobuf 字段；Task86 经原 inventory 和派发能力检查隔离旧 Worker85，Region/结果端口/稀疏封套保留最低能力86。
 
 DuckDB 自行选择局部 Join 算法、管理内存及 spill。已有 `spark_task/join.cpp` 在 Join 后恢复声明的原生 LogicalOrder，所以本实现翻译 Spark 的规划与分布式执行合同，**不保证 DuckDB 使用 merge join，不声称本地执行算法已迁移**。
 
-配套用例已写入原 codec/protocol suites 与 `native_sort_merge_join_rdd_execution`（双 Worker、MERGE hint 与无 hint 选择、重复/NULL/复合键、residual ON、空侧、投影、IS NULL 与同 EP 重放）。codec 用例包含原生输出键顺序、缺 Sort/Outer/Limit 与篡改键/端口/类型/排序方向拒绝，protocol 用例包含版本降级与旧 Worker84、文本/Protobuf/Region/结果/sparse 及计算定义往返。以上用例均未运行，不能作为运行正确性、编译成功或性能收益证据。PG 源码与 DuckDB 内核未改。
+配套用例已写入原 codec/protocol suites 与 `native_sort_merge_join_rdd_execution`（双 Worker、MERGE hint 与无 hint 选择、重复/NULL/复合键、residual ON、空侧、投影、IS NULL 与同 EP 重放）。codec 用例包含原生输出键顺序、缺 Sort/Outer/Limit 与篡改键/端口/类型/排序方向拒绝，protocol 用例包含版本降级与旧 Worker85、文本/Protobuf/Region/结果/sparse 及计算定义往返。以上用例均未运行，不能作为运行正确性、编译成功或性能收益证据。PG 源码与 DuckDB 内核未改。
 
 
 ### 零业务列与私有 RowWitness 的 EP 槽
@@ -1100,7 +1100,7 @@ DuckDB 2.0.0 的实际 `LogicalEmptyResult`（包括其 Project/Filter 包装）
 
 `limit.scala:70–100` 有独立边界：CollectLimit 的 child 零分区或 limit=0 时，返回一个真实空 partition；LocalLimit(0) 则保留 parent partition 域并交原生 LogicalLimit。默认 EliminateLimits 可以把 LIMIT0 化为零分区 LocalRelation；关闭该可选规则后，保留的 LIMIT 仍须有合法执行路径，不能混淆两个 partition 合同。
 
-终端零 Task 的读 Stage 由已验证定义、完成事实及 sealed schema 发布显式 empty receipt；没有选中 Attempt 或 Worker 文件。游标、持久化、恢复及显式文件导出归[结果 owner](result-storage.md#sealed-empty-result)。该空域范围不包括表提交、Range 多 slice、完整 AQE 控制器或缓存/检查点；这些保持原有资格边界。
+终端零 Task 的读 Stage 由已验证定义、完成事实及 sealed schema 发布显式 empty receipt；没有选中 Attempt 或 Worker 文件。游标、持久化、恢复及显式文件导出归[结果 owner](result-storage.md#sealed-empty-result)。Range 空输入及自然分片另归[RDD owner](rdd-core.md#native-range-rdd)。该空域范围不包括表提交、完整 AQE 控制器或缓存/检查点；这些保持原有资格边界。
 
 验证入口为 `python3 scripts/run_tests.py --tests native_local_table_rdd_execution native_aggregate_rdd_execution native_limit_rdd_execution native_collect_limit_rdd task_protocol shared_shuffle native_job stage_core`，另以 `module_boundaries` 核对模块边界。场景包括真实零父域、独立 Collect 单空分区、关闭 EliminateLimits 后非空父域三个 LocalLimit(0) map 与一个 reducer、零 map 全局/分组聚合，以及结果游标、恢复和导出。运行报告与逐次修订记录归交付说明，不作为仓库长期合同的本地链接。
 
@@ -1125,6 +1125,6 @@ OneRowRelation 已接入 BasicOperators → 受限 `RDDScanExec` → `NativeOneR
 
 实际 Project/Filter 链完整编译给 DuckDB；叶子是零列 Projection over LogicalDummyScan，沿既有 native row-domain 机制增加私有传输槽。它保留真实单行基数，公开列来自实际投影，不伪造业务源、文件、输入端口或结果行；过滤为 false 时仍保留原单分区，由真实 Task 产生零行。无外部输入的原生片段保持现有 Single 完整域能力，不增加协议号、执行阶段或状态权威。公开零列结果仍不开放。
 
-实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SparkStrategies.scala:693,1038–1039`、`ExistingRDD.scala:276–320` 和 SQLQuerySuite 的无表常量查询，以及固定 DuckDB 2.0.0 的 LogicalDummyScan 定义。采用 Spark 的真实 singleton 和元数据合同，局部计算由 DuckDB 承担，不移植 JVM UnsafeProjection/逐行 iterator。后继范围包括通用 RDDScanExec、聚合/Sort/Limit/Shuffle 组合、Range 多 slice，均未由本接缝开放；独立 LocalTableScan 自然分片另归 [RDD owner](rdd-core.md#native-local-table-rdd)；消费入口与 planning view 构造均按真实 OneRow lineage 拒绝这些组合，不能经 Project/Filter 包装绕过。
+实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SparkStrategies.scala:693,1038–1039`、`ExistingRDD.scala:276–320` 和 SQLQuerySuite 的无表常量查询，以及固定 DuckDB 2.0.0 的 LogicalDummyScan 定义。采用 Spark 的真实 singleton 和元数据合同，局部计算由 DuckDB 承担，不移植 JVM UnsafeProjection/逐行 iterator。后继范围包括通用 RDDScanExec、聚合/Sort/Limit/Shuffle 组合，均未由本接缝开放；独立 Range 分片另归[RDD owner](rdd-core.md#native-range-rdd)；独立 LocalTableScan 自然分片另归 [RDD owner](rdd-core.md#native-local-table-rdd)；消费入口与 planning view 构造均按真实 OneRow lineage 拒绝这些组合，不能经 Project/Filter 包装绕过。
 
 实现和断言已加入，尚未编译或运行测试。源码断言入口为 `spark_query_execution_native` 和 `native_local_table_rdd_execution`：区分空关系零分区和单行输入单分区，覆盖常量、类型化 NULL、关闭空关系优化后的 Filter(false)、无输入的一 Task EP，以及规划 owner 释放后的 Worker 结果与独立 DuckDB 行袋对照。用户本轮明确要求不编译、不跑测试，测试代码存在不表示运行验证通过。

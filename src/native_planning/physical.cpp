@@ -3029,7 +3029,7 @@ void remember_range(const p::NodeDescription &description, NativeLogicalPlan bod
                 require(selected, "SingleRegion computation snapshot is missing");
                 const auto &spec = selected->parameters();
                 if (spec.reason == p::SingleRegionReason::SourceFree)
-                    supported = request.inputs.empty() &&
+                    supported = spec.source_partitions==1 && request.inputs.empty() &&
                         ((spec.semantic_families.empty() && actual == d::LogicalOperatorType::LOGICAL_DUMMY_SCAN) ||
                          (spec.semantic_families == std::vector<std::string>{"source_free_ordered"} && independent_ordered(*body.root)));
                 else if (spec.reason == p::SingleRegionReason::ClosedEvaluation) {

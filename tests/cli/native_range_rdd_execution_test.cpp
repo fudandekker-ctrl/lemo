@@ -159,6 +159,7 @@ struct Input {
     int64_t start,end,step;
     std::optional<int32_t> slices=1;
     bool streaming=false;
+    int32_t fallback=1;
 };
 struct Built {
     NativeRDDExecution execution;
@@ -184,7 +185,7 @@ Built compile(Input input) {
     auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
     auto logical=make<c::Range>(input.start,input.end,input.step,input.slices,c::Range::get_output_attrs(),input.streaming);
     const auto attribute=logical->output().at(0);
-    NativeReadSessionOptions options;options.planner.leaf_node_default_parallelism=1;
+    NativeReadSessionOptions options;options.planner.leaf_node_default_parallelism=input.fallback;
     NativeReadSession::Ptr session;
     try {
         session=NativeReadSession::create(access, connection_lease,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
@@ -201,12 +202,14 @@ Built compile(Input input) {
     check(range && typeid(*range->typed_core())==typeid(NativeRangeRDD) && range->region()==range->range() &&
         range->dependencies()->empty() && range->task_inputs().empty(),"Range root lost actual independent RDD owner");
     const auto node=range->range();
-    check(node->range()->num_slices()==std::optional<int32_t>(1) && node->num_slices()==1 &&
-        bool(cast<const c::SinglePartition>(node->output_partitioning())) &&
-        node->output_ordering().size()==1 && !node->output()[0]->nullable(),"Range lost Single or nonnull ordered output");
+    check(node->num_slices()==input.slices.value_or(input.fallback) &&
+        node->output_ordering().size()==1 && !node->output()[0]->nullable(),"Range lost resolved parallelism or ordered output");
     const auto parts=range->partitions();
-    check(parts->size()==1 && range->get_num_partitions()==1 && parts->front()->index()==0 &&
-        bool(std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->front())),"Range lost true partition zero");
+    const auto expected_parts=node->is_empty_range()?0:node->num_slices();
+    check(parts->size()==size_t(expected_parts) && range->get_num_partitions()==expected_parts &&
+        node->output_partitioning()->num_partitions()==expected_parts,"Range changed its actual partition domain");
+    for(size_t i=0;i<parts->size();++i)check(parts->at(i)->index()==int32_t(i) &&
+        bool(std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->at(i))),"Range lost real indexed Partitions");
     const Schema storage{{37,"stored_id",encode_duckdb_type(d::LogicalType::BIGINT),false}};
     check(services->compilations == 0, "independent planning view must not compile before export");
     auto execution=[&] {
@@ -222,12 +225,28 @@ Built compile(Input input) {
     check(execution.query.validation && validate_plan(execution.query).size()==1 && execution.query.stages.size()==1,
         "Range acquired extra Stage or failed formal validation");
     const auto &stage=execution.query.stages.front();
-    check(stage.id==execution.query.result_stage && stage.tasks.size()==1 && stage.exchanges.empty() &&
+    check(stage.id==execution.query.result_stage && stage.tasks.size()==parts->size() && stage.exchanges.empty() &&
         stage.native_fragment && stage.native_fragment->sources.empty() && stage.native_fragment->output_schema==storage,
         "Range has an external source, Exchange or changed storage schema");
-    const auto &task=stage.tasks.front();
-    check(task.id==0 && task.partition_id==0 && task.inputs.empty() && task.input_ports.empty(),
-        "Range Task acquired fictitious input/port/partition");
+    for(size_t i=0;i<stage.tasks.size();++i) {
+        const auto &task=stage.tasks[i];
+        check(task.id==i && task.partition_id==i && task.inputs.empty() && task.input_ports.empty() && !task.native_variant,
+            "Range Task acquired fictitious input/port/partition/variant");
+        auto spec=StageTaskBase(stage).bind(task,{"range",stage.id,task.id,0},"/tmp/range-task");
+        const auto wire=encode_task_spec(spec);
+        check(decode_task_spec(wire).range_partition==spec.range_partition,"Range Task wire lost Partition index zero");
+        if(stage.tasks.size()>1) {
+            check(required_task_protocol(spec)==85 && !task_protocol_compatible(spec,84) && spec.range_partition==i,
+                "Range Task admitted an old Worker or changed its Partition");
+            auto retry=spec;retry.identity.attempt_id=1;
+            check(decode_task_spec(encode_task_spec(retry)).range_partition==i,"Range retry changed Partition");
+        }
+    }
+    if(stage.tasks.size()>1) {
+        auto invalid=execution.query;invalid.validation.reset();invalid.stages.front().tasks[1].partition_id=0;
+        bool refused=false;try{validate_plan(invalid);}catch(const std::invalid_argument &){refused=true;}
+        check(refused,"Range Stage accepted duplicate Partition coverage");
+    }
     check(execution.public_schema.fields.size()==1 && execution.output_expr_ids==std::vector<c::ExprId>{attribute->expr_id()} &&
         execution.public_schema.fields[0].name==attribute->name() && !execution.public_schema.fields[0].nullable &&
         execution.public_schema.fields[0].data_type==d::LogicalType::BIGINT,"Range public identity/type/nullability drifted");
@@ -261,10 +280,12 @@ void run(const Directory &directory) {
         {hi-8,hi,3},{lo+8,lo,-3},{lo,hi,hi},{hi,lo,lo}})plans.push_back(compile(input));
     for(const auto &built:plans)check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired() && built.services.expired() && built.rdd.expired(),
         "persisted Range EP retained Session/runtime/services/RDD owner");
-    rejects(Phase::ToRDD,"native read Range requires explicit numSlices=1",[&]{(void)compile({0,11,3,{}});});
-    rejects(Phase::ToRDD,"native read Range requires explicit numSlices=1",[&]{(void)compile({0,11,3,2});});
-    rejects(Phase::ToRDD,"native read Range empty/zero-partition domain is not supported",[&]{(void)compile({5,5,1});});
-    rejects(Phase::ToRDD,"native read Range empty/zero-partition domain is not supported",[&]{(void)compile({0,5,-1});});
+    for(const auto input:std::vector<Input>{{0,11,3,{},false,3},{0,10,1,3},{0,4,1,6},{1,-2,-2,6},
+        {5,5,1,3},{0,5,-1,3},{0,130,1,130},{lo,hi,hi,100},{hi,lo,lo,100}})plans.push_back(compile(input));
+    for(const auto &built:plans)check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired() &&
+        built.services.expired() && built.rdd.expired(),"multi/empty Range retained its planning owner");
+    rejects(Phase::ToRDD,"native read Range requires a batch leaf",[&]{(void)compile({0,11,3,1,true});});
+    rejects(Phase::ToRDD,"native Range requires its batch leaf and legal partition domain",[&]{(void)compile({0,11,3,0});});
     // The LP cardinality exceeds DuckDB's signed current_idx limit; planning
     // must refuse during actual native compilation, without scheduling a Task.
     rejects(Phase::Lower,"Native Range partition exceeds DuckDB signed ordinal capacity",[&]{(void)compile({lo,hi,1});});
@@ -274,15 +295,21 @@ void run(const Directory &directory) {
         const auto &built=plans[index];
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(index)+"-"+std::to_string(replay)),
             {first.endpoint(),second.endpoint()});
-        const auto result=coordinator.execute(built.execution.query);
-        // No ORDER BY on actual: compare the persisted result order directly.
-        check(read(oracle,"SELECT stored_id FROM read_parquet("+sql_string(result.string())+")")==read(oracle,built.oracle),
+        const auto delivered=coordinator.execute_result(built.execution.query,QueryResultDelivery::LocalFile);
+        if(built.execution.query.stages.front().tasks.empty()) {
+            check(delivered.sealed_empty && delivered.artifact.empty() && coordinator.attempts().empty(),
+                "empty Range invented output files or Attempts");
+            continue;
+        }
+        check(!delivered.sealed_empty,"nonempty Range became a zero-task result");
+        // Spark collect follows partition order, each partition follows its step.
+        check(read(oracle,"SELECT stored_id FROM read_parquet("+sql_string(delivered.artifact.string())+")")==read(oracle,built.oracle),
             "Range Worker replay values/order differ from independent DuckDB");
         unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
-            ++selected;check(attempt.identity.stage_id==built.execution.query.result_stage && attempt.identity.task_id==0,
+            ++selected;check(attempt.identity.stage_id==built.execution.query.result_stage && attempt.identity.task_id<built.execution.query.stages.front().tasks.size(),
                 "Range selected a false Task identity");
         }
-        check(selected==1,"Range did not dispatch exactly one actual Task");
+        check(selected==built.execution.query.stages.front().tasks.size(),"Range omitted real empty/nonempty partition Tasks");
     }
 }
 }
@@ -292,6 +319,6 @@ int main() {
             return internal::config::EnvProvider{}.get(key);
         }));
         auto binding=util::ThreadContext::bind_root();Directory directory;run(directory);directory.success=true;
-        std::cout<<"Native Range single-slice/default Session/Worker ordered replay passed\n";return 0;
+        std::cout<<"Native Range natural slices/empty/default Session/Worker ordered replay passed\n";return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

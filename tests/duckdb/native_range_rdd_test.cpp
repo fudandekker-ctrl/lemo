@@ -4,6 +4,7 @@
 #include "lemo/executor/executor.hpp"
 #include "lemo/protocol/task.hpp"
 #include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/task.hpp"
 #include "lemo/spark_task/range.hpp"
 #include <duckdb/planner/operator/logical_get.hpp>
 #include <duckdb.hpp>
@@ -78,8 +79,8 @@ public:
     void register_accumulator(std::shared_ptr<util::AccumulatorV2Node>) override { throw std::logic_error("fixture has no accumulators"); }
 };
 e::PlanningBorrow<const NativeRangePlanningRDD> make_range(const std::shared_ptr<Services> &services,int64_t start,int64_t end,int64_t step,
-        std::optional<int32_t> slices=1,bool streaming=false) {
-    auto plan=test::native_rdd::make<e::RangeExec>(test::native_rdd::make<c::Range>(start,end,step,slices,c::Range::get_output_attrs(),streaming),1);
+        std::optional<int32_t> slices=1,bool streaming=false,int32_t fallback=1) {
+    auto plan=test::native_rdd::make<e::RangeExec>(test::native_rdd::make<c::Range>(start,end,step,slices,c::Range::get_output_attrs(),streaming),fallback);
     plan->bind_rdd_backend(test::native_rdd::backend(services));
     return test::native_rdd::cast<NativeRangePlanningRDD>(plan->execute());
 }
@@ -131,6 +132,52 @@ void run(e::PlanningHeapHost &heap,const std::shared_ptr<Services> &services,int
     check(before==services->executors,"pre-cancelled Range opened an executor");cancelled->mark_task_completed();
     check(services->compilations==compiled_count,"Range Task entered planning compilation");
 }
+void run_partitions(e::PlanningHeapHost &heap,const std::shared_ptr<Services> &services,
+        int64_t start,int64_t end,int64_t step,std::optional<int32_t> slices,int32_t fallback,
+        const std::vector<std::vector<int64_t>> &expected) {
+    std::shared_ptr<NativeRangeRDD> core;
+    heap.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_root=util::ThreadContext::bind_root();
+        auto rdd=make_range(services,start,end,step,slices,false,fallback);
+        check(rdd->get_num_partitions()==int32_t(expected.size()),"Range dropped empty slices or invented empty-range Tasks");
+        check(rdd->range()->num_slices()==slices.value_or(fallback),"Range lost query-owned default parallelism");
+        check(rdd->range()->output_partitioning()->num_partitions()==int32_t(expected.size()),"Range PP partition count differs");
+        if(expected.size()>1) {
+            auto compiled=compile_native_rdd_region(*rdd);
+            check(compiled.computation->fragment().range_input && native_task_protocol(compiled.computation->fragment())==85,
+                "Range lost shared parameters or Task capability");
+            auto session=services->open_compile_session();
+            const auto fragment=compiled.computation->fragment();
+            rejects([&]{restore_native_task(session->connection(),fragment,{});},"missing or foreign Partition");
+            rejects([&]{restore_native_task(session->connection(),fragment,{},{},{},{},uint32_t(expected.size()));},"missing or foreign Partition");
+            auto forged=fragment;++forged.range_input->start;
+            rejects([&]{restore_native_task_plan(session->connection(),forged);},"native parameters");
+        }
+        core=test::native_rdd::export_core<NativeRangeRDD>(rdd);
+    });
+    heap.collect();
+    const auto compilations=services->compilations;
+    const auto parts=core->partitions();
+    for(size_t i=0;i<parts->size();++i) {
+        check(parts->at(i)->index()==int32_t(i),"Range changed real Partition indices");
+        for(int attempt=0;attempt<2;++attempt) {
+            auto task=std::make_shared<Context>(int32_t(i));
+            auto stream=core->iterator(*parts->at(i),*task);
+            std::vector<int64_t> values;
+            while(stream->has_next()) {
+                auto chunk=stream->next();
+                for(d::idx_t row=0;row<chunk->size();++row)values.push_back(chunk->GetValue(0,row).GetValue<int64_t>());
+            }
+            check(values==expected[i],"Range per-partition values/order or retry differ from Spark");
+            task->mark_task_completed();
+        }
+        auto wrong=std::make_shared<Context>(int32_t((i+1)%parts->size()));
+        if(parts->size()>1)rejects([&]{core->compute(*parts->at(i),*wrong);},"TaskContext");
+        wrong->mark_task_completed();
+    }
+    check(services->compilations==compilations && services->leases==0,"Range entered planning or opened a dummy file");
+}
+
 }
 int main() {
     auto pattern=(std::filesystem::temp_directory_path()/"cspark-native-range-rdd-XXXXXX").string();
@@ -142,13 +189,18 @@ int main() {
         const auto low=std::numeric_limits<int64_t>::min(),high=std::numeric_limits<int64_t>::max();
         run(heap,services,high-2,high,3,{high-2});run(heap,services,low+2,low,-3,{low+2});
         run(heap,services,low,high,high,{low,-1,high-1});run(heap,services,high,low,low,{high,-1});
+        run_partitions(heap,services,0,10,1,3,1,{{0,1,2},{3,4,5},{6,7,8,9}});
+        run_partitions(heap,services,0,4,1,6,1,{{},{0},{1},{},{2},{3}});
+        run_partitions(heap,services,1,-2,-2,6,1,{{},{},{1},{},{},{-1}});
+        run_partitions(heap,services,0,10,3,std::nullopt,3,{{0},{3},{6,9}});
+        run_partitions(heap,services,5,5,1,3,1,{});
+        run_partitions(heap,services,0,5,-1,3,1,{});
+        run_partitions(heap,services,low,high,high,3,1,{{low},{-1},{high-1}});
+        run_partitions(heap,services,high,low,low,3,1,{{},{high},{-1}});
         heap.invoke([&](e::PlanningOwnerAccess &) {
             auto thread_root=util::ThreadContext::bind_root();
-            rejects([&]{make_range(services,0,3,1,2);},"explicit numSlices=1");
-            rejects([&]{make_range(services,0,3,1,std::nullopt);},"explicit numSlices=1");
-            rejects([&]{make_range(services,0,0,1);},"empty/zero-partition");
             rejects([&]{make_range(services,0,3,1,1,true);},"batch leaf");
-            rejects([&]{make_range(services,0,3,1,0);},"explicit numSlices=1");
+            rejects([&]{make_range(services,0,3,1,0);},"positive numSlices");
             check(services->leases==0,"Range requested a file lease");
         });
         heap.collect(); heap.close();

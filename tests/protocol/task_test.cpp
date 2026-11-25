@@ -501,17 +501,17 @@ int main() {
                 check_fragment_size(ordered);
                 auto selected=task;selected.native_fragment=ordered;
                 TaskInput empty;empty.empty=true;selected.inputs={empty,empty};selected.input_ports={{l,{0}},{r,{1}}};
-                require(native_task_protocol(ordered)==85 && required_task_protocol(selected)==85 &&
-                    !task_protocol_compatible(selected,84) && task_protocol_compatible(selected,85),"ordered Join admitted Worker84");
+                require(native_task_protocol(ordered)==86 && required_task_protocol(selected)==86 &&
+                    !task_protocol_compatible(selected,85) && task_protocol_compatible(selected,86),"ordered Join admitted Worker85");
                 sparse_roundtrip(selected);result_port_roundtrip(selected);
                 auto downgraded=encode_task_spec(selected);
-                const auto header=downgraded.find("LEMO_TASK 85");
-                require(header!=std::string::npos,"ordered Join lost Task85 envelope");
-                downgraded.replace(header,12,"LEMO_TASK 84");
+                const auto header=downgraded.find("LEMO_TASK 86");
+                require(header!=std::string::npos,"ordered Join lost Task86 envelope");
+                downgraded.replace(header,12,"LEMO_TASK 85");
                 rejects([&]{decode_task_spec(downgraded);});
 
                 auto mapped=selected;mapped.inputs.front().parquet_read_schema=ordered.sources.front().schema;
-                require(!task_protocol_compatible(mapped,84),"mapped wrapper hid ordered Join capability");
+                require(!task_protocol_compatible(mapped,85),"mapped wrapper hid ordered Join capability");
                 rejects([&]{validate_task_spec(mapped);});
                 auto region=make_native_region_base({{{1,ordered,{{l,0,l,{}},{r,0,r,{}}}}},{{0,1}}},ordered.sources)->fragment();
                 selected.native_fragment=region;sparse_roundtrip(selected);
@@ -572,6 +572,39 @@ int main() {
                 downgraded.replace(0,std::string("LEMO_TASK 84").size(),"LEMO_TASK 83");
                 rejects([&]{decode_task_spec(downgraded);});
                 collection.collection_partitions=0;rejects([&]{validate_native_task_fragment(collection);});
+            }
+            {
+                auto range=identity;range.format_version=69;range.sources.clear();range.generators=true;
+                range.partitioning={NativePartitionScope::RowLocal,{}};
+                range.range_input=NativeRangeInputContract{INT64_MIN,INT64_MAX,INT64_MAX,100};
+                check_fragment_size(range);
+                auto selected=task;selected.native_fragment=range;selected.range_partition=0;
+                require(native_task_protocol(range)==85 && required_task_protocol(selected)==85 && !task_protocol_compatible(selected,84),
+                    "Range input admitted an old Worker");
+                result_port_roundtrip(selected);
+                for(bool cached:{false,true}) {
+                    auto bound=selected;
+                    if(cached){bound.computation_base=make_task_computation_base(range);bound.native_fragment.reset();}
+                    const auto wire=encode_task_spec(bound);
+                    require(encode_task_spec(decode_task_spec(wire))==wire &&
+                        encode_task_spec(make_task_spec_snapshot(bound))==wire &&
+                        encode_task_spec(protobuf::from_wire(protobuf::to_wire(bound)))==wire,
+                        "Range Partition zero or signed parameters lost in Task codecs");
+                    RemoteTask remote;remote.spec=bound;
+                    const auto encoded=encode_remote_task(remote);
+                    require(encode_remote_task(make_remote_task_snapshot(remote))==encoded &&
+                        encode_remote_task(protobuf::from_wire(protobuf::to_wire(remote)))==encoded,
+                        "Range Partition lost in Remote/base/snapshot codecs");
+                }
+                auto invalid=selected;invalid.range_partition.reset();rejects([&]{encode_task_spec(invalid);});
+                invalid=selected;invalid.range_partition=100;rejects([&]{encode_task_spec(invalid);});
+                invalid=selected;invalid.native_fragment=identity;rejects([&]{encode_task_spec(invalid);});
+                auto downgraded=encode_task_spec(selected);
+                downgraded.replace(0,std::string("LEMO_TASK 85").size(),"LEMO_TASK 84");rejects([&]{decode_task_spec(downgraded);});
+                auto malformed=range;malformed.range_input->step=0;rejects([&]{validate_native_task_fragment(malformed);});
+                malformed=range;malformed.range_input->partitions=0;rejects([&]{validate_native_task_fragment(malformed);});
+                malformed=range;malformed.generators=false;rejects([&]{validate_native_task_fragment(malformed);});
+                rejects([&]{make_native_region_base({{{1,range,{}}},{{0,1}}},{});});
             }
             auto scan=task;scan.native_fragment=identity;
             scan.inputs={{{},0,{},true}};scan.input_ports={{identity.sources.front().port,{0}}};

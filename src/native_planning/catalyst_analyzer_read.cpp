@@ -345,9 +345,6 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
         if (exact<c::Range>(*node)) {
             const auto range=c::CurrentAccess::get().cast<const c::Range>(node);
             require(!range->is_streaming(),"native read Range requires a batch leaf");
-            require(range->num_slices() && *range->num_slices()==1,"native read Range requires explicit numSlices=1");
-            require(range->num_elements()>0 && range->start()!=range->end() &&
-                ((range->start()<range->end())==(range->step()>0)),"native read Range empty/zero-partition domain is not supported");
             const auto output=range->output();
             require(node->children().empty() && output.size()==1 && output[0] && exact<c::AttributeReference>(*output[0]) &&
                 output[0]->resolved() && output[0]->data_type()==duckdb::LogicalType::BIGINT,

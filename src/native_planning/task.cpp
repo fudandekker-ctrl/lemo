@@ -314,6 +314,7 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
     }
     result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==23 || fragment.format_version==24 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38 || fragment.format_version==40 || fragment.format_version==42 || fragment.format_version==44 || fragment.format_version==45 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==52 || fragment.format_version==53 || fragment.format_version==54 || fragment.format_version==55 || fragment.format_version==56 || fragment.format_version==57 || fragment.format_version==58 || fragment.format_version==59 || fragment.format_version==60 || fragment.format_version==61 || fragment.format_version==62 || fragment.format_version==63 || fragment.format_version==64 || fragment.format_version==66 || fragment.format_version==67) && fragment.state_codec);
     result.collection_partitions=fragment.collection_partitions;
+    result.range_input=fragment.range_input;
     result.state_window=fragment.format_version==49;
     result.topn=fragment.topn;result.range=fragment.range;result.offset=fragment.offset;result.rank=fragment.rank;
     result.topn_codec_candidate=fragment.format_version==32;
@@ -426,6 +427,7 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
         (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.state_codec && !fragment.ordered_distinct))) result.format_version=30;
     if(fragment.partitioned_subquery)result.format_version=fragment.state_codec?38:37;
     if(fragment.local_pipeline) {result.format_version=fragment.state_codec?40:39;result.state_codec=fragment.state_codec;}
+    if(fragment.range_input) {result.format_version=69;result.range_input=fragment.range_input;result.generators=true;}
     if(fragment.collection_partitions) {result.format_version=68;result.collection_partitions=fragment.collection_partitions;}
     if(fragment.zero_limit) {
         if(!fragment.local_pipeline || fragment.local_sort_lineage)
@@ -1182,15 +1184,21 @@ void prepare_native_scan_filters(d::Connection &connection) {
 d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const NativeTaskOutputFactory &outputs, std::shared_ptr<const TaskComputationBase> computation,
-    std::optional<uint32_t> collection_partition) {
+    std::optional<uint32_t> collection_partition, std::optional<uint32_t> range_partition) {
     if(computation && &computation->fragment()!=&fragment && !same_native_task_fragment(computation->fragment(),fragment))
         throw std::invalid_argument("native computation cache mismatch");
+    if(bool(range_partition)!=bool(fragment.range_input) ||
+        (range_partition && *range_partition>=fragment.range_input->partitions))
+        throw std::invalid_argument("native Range Task has a missing or foreign Partition");
     if (bool(collection_partition) != bool(fragment.collection_partitions) ||
         (collection_partition && *collection_partition >= fragment.collection_partitions))
         throw std::invalid_argument("native collection Task has a missing or foreign Partition");
     if (is_native_region(fragment)) return restore_execution_region(connection,fragment,inputs,false,outputs,
         computation?computation->region().get():nullptr);
     auto root = restore_task_node(connection, fragment, inputs, {}, false);
+    if(range_partition)connection.context->RunFunctionInTransaction([&] {
+        bind_native_range_partition(*root,*fragment.range_input,*range_partition);
+    });
     if (collection_partition) {
         // The immutable Stage recipe is shared. Only this Task's actual
         // Partition is exposed to DuckDB execution, like RDD.iterator(split).

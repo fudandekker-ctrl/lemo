@@ -14,13 +14,18 @@ class QueryStageIdGenerator final : public PlanningHeapObject {
 public:
     using Ptr = PlanningBorrow<const QueryStageIdGenerator>;
     QueryStageIdGenerator(PlanningOwnerAccess &access, GCArgs &&) noexcept : PlanningHeapObject(access) {}
-    int32_t next_id() const {
+    int32_t current_id() const {
         (void)CurrentAccess::get();
         // Retain the existing native observer's no-wrap bound. Exhaustion is
         // not permission to reuse an identity or cast an EP/RDD identifier.
         if (next_ == std::numeric_limits<int32_t>::max())
             throw std::overflow_error("native AQE query Stage id overflow");
-        return next_++;
+        return next_;
+    }
+    int32_t next_id() const {
+        const auto id = current_id();
+        ++next_;
+        return id;
     }
 private:
     mutable int32_t next_ = 0;

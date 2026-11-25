@@ -56,5 +56,5 @@ using NativeTaskOutputFactory = std::function<NativeTaskOutputSink(uint32_t,
 duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_task(duckdb::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const NativeTaskOutputFactory &outputs = {}, std::shared_ptr<const TaskComputationBase> computation = {},
-    std::optional<uint32_t> collection_partition = {});
+    std::optional<uint32_t> collection_partition = {}, std::optional<uint32_t> range_partition = {});
 } // namespace lemo

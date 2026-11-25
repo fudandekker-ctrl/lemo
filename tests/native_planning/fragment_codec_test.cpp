@@ -512,7 +512,7 @@ void ordered_join_contracts() {
         auto schema=native_intermediate_schema(graph.types);
         for(size_t i=0;i<schema.size();++i)schema[i].name=fragment.names[i];
         const auto task=native_task_fragment(fragment,{left,right},schema);
-        require(task.format_version==65 && native_task_protocol(task)==85 && task.partitioning.keys.size()==(composite?4:2),
+        require(task.format_version==65 && native_task_protocol(task)==86 && task.partitioning.keys.size()==(composite?4:2),
             "ordered Join lost its explicit format/complete keys");
         const auto decoded=decode_native_task_fragment(encode_native_task_fragment(task));
         (void)restore_native_task_plan(owner,decoded);

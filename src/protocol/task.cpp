@@ -71,6 +71,9 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
     require(fragment != nullptr, "native task fragment required");
     if (!spec.computation_base && (!validated || !same_native_task_fragment(*validated,*fragment)))
         validate_native_task_fragment(*fragment);
+    require(bool(spec.range_partition)==bool(fragment->range_input), "Range input requires its actual Task Partition");
+    if(spec.range_partition)require(*spec.range_partition<fragment->range_input->partitions && !spec.table_output &&
+        !spec.sparse_shuffle,"invalid Range input Task binding");
     require(bool(spec.collection_partition)==bool(fragment->collection_partitions),
         "parallel collection requires its actual Task Partition");
     if(spec.collection_partition) require(*spec.collection_partition<fragment->collection_partitions &&
@@ -82,7 +85,7 @@ void check_spec(const TaskSpec &spec, const NativeTaskFragment *validated = null
     const NativeTaskRegion empty_region;
     const auto &region = cached_region ? *cached_region : (owned_region ? *owned_region : empty_region);
     task_binding_detail::validate(*fragment,region,spec,require);
-    if (native_task_protocol(*fragment) == 85)
+    if (native_task_protocol(*fragment) == 86)
         require(!spec.table_output && std::all_of(spec.inputs.begin(),spec.inputs.end(),
             [](const auto &input) { return input.parquet_read_schema.empty(); }),
             "ordered Join does not support table or mapped-read wrappers");
@@ -151,6 +154,8 @@ template<class Writer> void native_fragment(Writer &out, const NativeTaskFragmen
         out << "native_partition " << unsigned(fragment.partitioning.scope) << ' ' << fragment.partitioning.keys.size() << '\n';
         for (const auto &key : fragment.partitioning.keys) out << "native_key " << key.port << ' ' << key.field << '\n';
     }
+    if(fragment.format_version==69)out<<"native_range_input "<<fragment.range_input->start<<' '<<fragment.range_input->end<<' '
+        <<fragment.range_input->step<<' '<<fragment.range_input->partitions<<'\n';
     if(fragment.format_version==68)out<<"native_collection_partitions "<<fragment.collection_partitions<<'\n';
     if(fragment.format_version==8 || fragment.format_version==9)out<<"native_window "<<fragment.window<<' '<<fragment.composition<<' '<<fragment.state_codec<<'\n';
     if(fragment.format_version==13)out<<"native_window_ranges "<<fragment.window_ranges<<' '<<fragment.window_values<<' '<<fragment.set_operations<<' '<<fragment.any_join<<' '<<fragment.window<<' '<<fragment.window_frames<<' '<<fragment.composition<<' '<<fragment.state_codec<<'\n';
@@ -219,6 +224,11 @@ NativeTaskFragment native_fragment(std::istream &in) {
             field(in, "native_key"); const auto port = number(in, UINT32_MAX), column = number(in, UINT32_MAX);
             result.partitioning.keys.push_back({static_cast<uint32_t>(port), static_cast<uint32_t>(column)});
         }
+    }
+    if(result.format_version==69) {
+        field(in,"native_range_input");NativeRangeInputContract range;
+        require(bool(in>>range.start>>range.end>>range.step),"invalid signed Range input parameter");
+        range.partitions=number(in,10000);result.range_input=range;result.generators=true;
     }
     if(result.format_version==68){field(in,"native_collection_partitions");result.collection_partitions=number(in,10000);}
     if(result.format_version==8 || result.format_version==9){field(in,"native_window");result.window=number(in,1);result.composition=number(in,1);result.state_codec=number(in,1);}
@@ -341,6 +351,19 @@ void TaskSpecValidator::validate(const TaskSpec &spec) {
         fragment_ = *spec.native_fragment;
 }
 static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bool inspect_region) {
+    require((fragment.format_version==69)==bool(fragment.range_input),"Range input capability requires format69");
+    if(fragment.range_input) {
+        const auto &range=*fragment.range_input;
+        require(range.partitions>1 && range.partitions<=10000 && range.step!=0 && range.start!=range.end &&
+            ((range.start<range.end)==(range.step>0)) && fragment.generators && !fragment.collection_partitions &&
+            fragment.sources.empty() && fragment.partitioning.scope==NativePartitionScope::RowLocal &&
+            fragment.partitioning.keys.empty() && !fragment.partitioning.broadcast && !fragment.partitioning.probe_port &&
+            fragment.partitioning.build_ports.empty() && !fragment.state_codec && !fragment.topn && !fragment.composition &&
+            !fragment.window && !fragment.window_frames && !fragment.any_join && !fragment.set_operations &&
+            !fragment.window_values && !fragment.subqueries && !fragment.values && !fragment.window_ranges &&
+            !fragment.partition_pairs && !fragment.join_keys && !fragment.range && fragment.output_lineage.empty() &&
+            !fragment.offset && !fragment.rank,"Range input requires an isolated nonempty native definition");
+    }
     require((fragment.format_version==68)==bool(fragment.collection_partitions),
         "parallel collection capability requires format68");
     if(fragment.collection_partitions) require(fragment.collection_partitions>1 && fragment.collection_partitions<=10000 &&
@@ -360,7 +383,7 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
         !fragment.offset && !fragment.rank,"ordered Join mixed capabilities");
     const bool seeded_generator=fragment.format_version==41 || fragment.format_version==42;
     const bool partitioned_subquery=fragment.format_version==37 || fragment.format_version==38;
-    require((fragment.format_version == 65 || fragment.format_version == 68 || fragment.format_version == 67 || fragment.format_version == 66 || fragment.format_version == 64 || fragment.format_version == 1 || fragment.format_version == 2 || fragment.format_version == 3 || fragment.format_version == 4 || fragment.format_version == 5 || fragment.format_version == 6 || fragment.format_version == 7 || fragment.format_version == 8 || fragment.format_version == 9 || fragment.format_version == 10 || fragment.format_version == 11 || fragment.format_version == 12 || fragment.format_version == 13 || fragment.format_version == 14 || fragment.format_version == 15 || fragment.format_version == 16 || fragment.format_version == 17 || fragment.format_version == 19 || fragment.format_version == 20 || fragment.format_version == 21 || fragment.format_version == 22 || fragment.format_version == 23 || fragment.format_version == 24 || fragment.format_version == 25 || fragment.format_version == 26 || fragment.format_version == 27 || fragment.format_version == 28 || fragment.format_version == 29 || fragment.format_version == 30 || fragment.format_version == 32 || fragment.format_version == 33 || fragment.format_version == 34 || fragment.format_version == 35 || fragment.format_version == 36 || fragment.format_version == 37 || fragment.format_version == 38 || fragment.format_version == 39 || fragment.format_version == 40 || fragment.format_version == 41 || fragment.format_version == 42 || fragment.format_version == 43 || fragment.format_version == 44 || fragment.format_version == 45 || fragment.format_version == 46 || fragment.format_version==47 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==52 || fragment.format_version==53 || fragment.format_version==54 || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || fragment.format_version==60 || fragment.format_version==59 || fragment.format_version==58 || fragment.format_version==57 || fragment.format_version==55 || fragment.format_version==56) && fragment.engine_version == "v2.0.0" &&
+    require((fragment.format_version == 65 || fragment.format_version == 69 || fragment.format_version == 68 || fragment.format_version == 67 || fragment.format_version == 66 || fragment.format_version == 64 || fragment.format_version == 1 || fragment.format_version == 2 || fragment.format_version == 3 || fragment.format_version == 4 || fragment.format_version == 5 || fragment.format_version == 6 || fragment.format_version == 7 || fragment.format_version == 8 || fragment.format_version == 9 || fragment.format_version == 10 || fragment.format_version == 11 || fragment.format_version == 12 || fragment.format_version == 13 || fragment.format_version == 14 || fragment.format_version == 15 || fragment.format_version == 16 || fragment.format_version == 17 || fragment.format_version == 19 || fragment.format_version == 20 || fragment.format_version == 21 || fragment.format_version == 22 || fragment.format_version == 23 || fragment.format_version == 24 || fragment.format_version == 25 || fragment.format_version == 26 || fragment.format_version == 27 || fragment.format_version == 28 || fragment.format_version == 29 || fragment.format_version == 30 || fragment.format_version == 32 || fragment.format_version == 33 || fragment.format_version == 34 || fragment.format_version == 35 || fragment.format_version == 36 || fragment.format_version == 37 || fragment.format_version == 38 || fragment.format_version == 39 || fragment.format_version == 40 || fragment.format_version == 41 || fragment.format_version == 42 || fragment.format_version == 43 || fragment.format_version == 44 || fragment.format_version == 45 || fragment.format_version == 46 || fragment.format_version==47 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==52 || fragment.format_version==53 || fragment.format_version==54 || fragment.format_version==63 || fragment.format_version==62 || fragment.format_version==61 || fragment.format_version==60 || fragment.format_version==59 || fragment.format_version==58 || fragment.format_version==57 || fragment.format_version==55 || fragment.format_version==56) && fragment.engine_version == "v2.0.0" &&
         fragment.build_id == native_fragment_build_id, "unsupported native fragment format/engine/build");
     require((fragment.format_version==27 || fragment.format_version==53)==fragment.partition_pairs,"partition pair capability requires format27/53");
     if(fragment.format_version==27)require(fragment.partitioning.scope==NativePartitionScope::HashJoin && fragment.sources.size()==2 && !fragment.join_keys &&
@@ -604,7 +627,7 @@ static void validate_native_fragment_impl(const NativeTaskFragment &fragment, bo
     require(fragment.format_version>=16 || (fragment.format_version==15)==fragment.subqueries,"native subquery feature requires format15");
     require(fragment.format_version>=17 || (fragment.format_version==16)==fragment.generators,"native generator feature requires format16");
     require(fragment.format_version==65 || fragment.format_version==22 || fragment.format_version==21 || fragment.format_version==28 || fragment.format_version==50 || (fragment.format_version==54 || fragment.format_version==56) || fragment.format_version==51 || fragment.format_version==60 || (fragment.format_version==17)==fragment.join_keys,"native Join feature requires format17");
-    if(fragment.generators)require((seeded_generator || partitioned_subquery || fragment.partitioning.scope==NativePartitionScope::Single) && !fragment.topn,"generators require complete Single domain");
+    if(fragment.generators)require((fragment.range_input || seeded_generator || partitioned_subquery || fragment.partitioning.scope==NativePartitionScope::Single) && !fragment.topn,"generators require complete Single domain");
     if(fragment.subqueries)require((partitioned_subquery || fragment.partitioning.scope==NativePartitionScope::Single) && !fragment.topn,"subqueries require complete Single domain");
     if(fragment.values)require((partitioned_subquery || fragment.partitioning.scope==NativePartitionScope::Single) && !fragment.topn,"VALUES require complete Single domain");
     if(fragment.window_ranges) {
@@ -802,6 +825,7 @@ static void validate_region_graph(const NativeTaskRegion &region, const std::vec
     require(!region.outputs.empty(), "region requires explicit outputs");
     std::set<uint32_t> used, external, identities;
     for (size_t i=0; i<region.nodes.size(); ++i) {
+        require(!region.nodes[i].fragment.range_input,"Range input requires a standalone computation");
         require(!region.nodes[i].fragment.collection_partitions,"parallel collection requires a standalone computation");
         const auto &node=region.nodes[i];
         require(node.identity && identities.insert(node.identity).second, "region computation identity missing or repeated");
@@ -878,7 +902,8 @@ NativeTaskFragment native_output_fragment(const NativeTaskFragment &fragment, ui
 }
 
 static uint32_t native_protocol_impl(const NativeTaskFragment &fragment, const NativeTaskRegion *region) {
-    if(fragment.format_version==65)return 85;
+    if(fragment.format_version==65)return 86;
+    if(fragment.range_input)return 85;
     if(fragment.collection_partitions)return 84;
     if (!is_native_region(fragment) && fragment.partitioning.scope == NativePartitionScope::RowLocal &&
         fragment.sources.empty()) return 83;
@@ -1023,7 +1048,7 @@ static uint32_t ordinary_task_protocol(const TaskSpec &spec) {
 }
 uint32_t required_task_protocol(const TaskSpec &spec) {
     const auto *fragment=task_native_fragment(spec);
-    if(fragment && native_task_protocol(*fragment)==85)return 85;
+    if(fragment && native_task_protocol(*fragment)==86)return 86;
     if (spec.table_output && !spec.table_output->upload_registry.empty())
         return spec.table_output->identity_partition_source ? 79 : 81;
     if (spec.table_output && spec.table_output->count_matched_rows) return 80;
@@ -1108,6 +1133,7 @@ std::string encode_task_spec_impl(const TaskSpec &spec, bool include_computation
         out << "sparse_shuffle " << spec.sparse_shuffle << '\n';
         out << "computation_task_protocol " << ordinary_task_protocol(spec) << '\n';
     }
+    if(spec.range_partition)out<<"range_partition "<<*spec.range_partition<<'\n';
     if(spec.collection_partition)out<<"collection_partition "<<*spec.collection_partition<<'\n';
     out << "output_directory " << std::quoted(spec.output_directory.string()) << '\n';
     if (include_computation) {
@@ -1216,7 +1242,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         const std::string ordinary{std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>()};
         // A result wrapper contains exactly one ordinary task, never another wrapper.
         std::istringstream header(ordinary);field(header,"LEMO_TASK");const auto nested=number(header,current_task_protocol);
-        require(nested!=75 && (nested<=76 || nested==82 || nested==83 || nested==84 || nested==85),"nested or unsupported result wrapper");
+        require(nested!=75 && (nested<=76 || nested==82 || nested==83 || nested==84 || nested==85 || nested==86),"nested or unsupported result wrapper");
         auto result=decode_task_spec_impl(ordinary,std::move(base));
         result.result_port=port;check_spec(result);return result;
     }
@@ -1233,8 +1259,9 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         if(wire_version>=57) {
             field(in,"sparse_shuffle");spec.sparse_shuffle=number(in,1);
             field(in,"computation_task_protocol");version=number(in,current_task_protocol);
-            require(version>=6 && version!=27 && version!=75 && (version<=76 || version==82 || version==83 || version==84 || version==85),"invalid wrapped Task protocol");
+            require(version>=6 && version!=27 && version!=75 && (version<=76 || version==82 || version==83 || version==84 || version==85 || version==86),"invalid wrapped Task protocol");
         }
+        if(wire_version==85){field(in,"range_partition");spec.range_partition=number(in,9999);}
         if(wire_version==84){field(in,"collection_partition");spec.collection_partition=number(in,9999);}
         field(in, "output_directory"); spec.output_directory = quoted(in);
         if (base) spec.computation_base = std::move(base);
@@ -1242,6 +1269,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         const auto *fragment = task_native_fragment(spec);
         const auto computation_protocol = spec.computation_base ? spec.computation_base->required_protocol() :
             native_task_protocol(*fragment);
+        require((version==85)==(computation_protocol==85) && (computation_protocol!=85 || wire_version==85), "Range input requires Task85");
         require((version==84)==(computation_protocol==84) && (computation_protocol!=84 || wire_version==84), "parallel collection requires Task84");
         require((version == 83) == (computation_protocol == 83), "source-free empty computation requires Task83");
         require(computation_protocol != 83 || wire_version == 83, "empty computation wrapper requires Task83");
@@ -1250,10 +1278,10 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         require((version==55)==(fragment->format_version==45 || (is_native_region(*fragment) && computation_protocol==55)),"Range output Task version/capability mismatch");
         require(computation_protocol!=62 || wire_version==62,"composite Join wrapper requires Task62");
         require(fragment->format_version!=51 || version==62,"composite Join requires Task62");
-        if(version==85) require(computation_protocol==85 && (fragment->format_version==65 || is_native_region(*fragment)),
-            "Task85 requires ordered Join computation");
-        require(computation_protocol!=85 || wire_version==85,"ordered Join wrapper requires Task85");
-        require(fragment->format_version!=65 || version==85,"ordered Join requires Task85");
+        if(version==86) require(computation_protocol==86 && (fragment->format_version==65 || is_native_region(*fragment)),
+            "Task86 requires ordered Join computation");
+        require(computation_protocol!=86 || wire_version==86,"ordered Join wrapper requires Task86");
+        require(fragment->format_version!=65 || version==86,"ordered Join requires Task86");
         if(version==82) require(computation_protocol==82 && (fragment->format_version==66 || is_native_region(*fragment)),
             "Task82 requires local Sort lineage computation");
         require(computation_protocol!=82 || wire_version==82,"local Sort lineage wrapper requires Task82");
@@ -1330,7 +1358,7 @@ TaskSpec decode_task_spec_impl(const std::string &text, std::shared_ptr<const Ta
         require(fragment->format_version!=27 || version==37 || version==41 || version==38,"Partition pairs require Task37");
         require(fragment->format_version!=25 || version==35 || version==36 || version==37 || version==41 || version==38,"Partial Window requires Task35");
         const bool skip_legacy_version_mapping = version == 17 || version == 23 || version == 25 ||
-            (version >= 34 && version <= 74) || version == 76 || version == 82 || version == 83 || version == 84 || version == 85;
+            (version >= 34 && version <= 74) || version == 76 || version == 82 || version == 83 || version == 84 || version == 85 || version == 86;
         require(skip_legacy_version_mapping || fragment->format_version == (version==33?24u:version==32?23u:version==31?22u:version==30?21u:version==29?20u:version==28?19u:version==26?17u:version==24?16u:version==22?15u:version==21?14u:version==20?13u:version==19?12u:version==18?11u:version==16?10u:version==15?9u:version==14?8u:version==13?7u:version==12?6u:version==11?5u:version==10?4u:version==9?3u:version >= 7 ? 2u : 1u), "native Task version mismatch");
         require(skip_legacy_version_mapping || version==computation_protocol, "native aggregate Task version mismatch");
 

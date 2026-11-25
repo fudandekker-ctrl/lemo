@@ -120,6 +120,13 @@ inline bool operator==(const NativeRankContract &a,const NativeRankContract &b) 
     return a.role==b.role && a.data_port==b.data_port && a.metadata_port==b.metadata_port &&
         a.data_columns==b.data_columns && a.keys==b.keys && a.key_types==b.key_types && a.functions==b.functions;
 }
+struct NativeRangeInputContract {
+    int64_t start = 0, end = 0, step = 1;
+    uint32_t partitions = 1;
+};
+inline bool operator==(const NativeRangeInputContract &a, const NativeRangeInputContract &b) {
+    return a.start==b.start && a.end==b.end && a.step==b.step && a.partitions==b.partitions;
+}
 inline constexpr const char *native_fragment_build_id = native_engine_build_id;
 struct NativeTaskSource {
     uint32_t port = 0;
@@ -154,6 +161,7 @@ struct NativeTaskFragment {
     std::optional<NativeOffsetContract> offset;
     std::optional<NativeRankContract> rank;
     uint32_t collection_partitions = 0; // Format68: Spark parallel collection domain.
+    std::optional<NativeRangeInputContract> range_input; // Format69: Spark Range RDD definition.
 };
 // Exact owned-value equality; this does not establish protocol validity.
 inline bool same_native_task_fragment(const NativeTaskFragment &a, const NativeTaskFragment &b) {
@@ -162,7 +170,7 @@ inline bool same_native_task_fragment(const NativeTaskFragment &a, const NativeT
         sources_equal = a.sources[i].port == b.sources[i].port &&
             a.sources[i].identity == b.sources[i].identity && a.sources[i].schema == b.sources[i].schema;
     // Equality of owned values is not a second validation/serialization pass.
-    return a.format_version == b.format_version && a.collection_partitions == b.collection_partitions && a.engine_version == b.engine_version &&
+    return a.format_version == b.format_version && a.collection_partitions == b.collection_partitions && a.range_input == b.range_input && a.engine_version == b.engine_version &&
         a.build_id == b.build_id && a.payload == b.payload && sources_equal &&
         a.output_schema == b.output_schema && a.partitioning == b.partitioning &&
         a.state_codec == b.state_codec && a.topn == b.topn && a.composition == b.composition &&
