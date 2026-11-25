@@ -240,11 +240,12 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             return;
         }
         if (const auto join=plan_cast<const joins::BroadcastNestedLoopJoinExec>(node)) {
-            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->right());
-            if((plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type()) ||
-                    c::LeftSemiOrAnti::unapply(join->join_type())) &&
-                    join->build_side()==c::BuildRight && build) {
-                visit(join->left());visit(build->child());return;
+            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->build_side()==c::BuildLeft?join->left():join->right());
+            const bool supported=((plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type()) ||
+                c::LeftSemiOrAnti::unapply(join->join_type())) && join->build_side()==c::BuildRight) ||
+                (plan_cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft);
+            if(supported && build) {
+                visit(join->build_side()==c::BuildLeft?join->right():join->left());visit(build->child());return;
             }
         }
         if (const auto join = plan_cast<const joins::BroadcastHashJoinExec>(node)) {

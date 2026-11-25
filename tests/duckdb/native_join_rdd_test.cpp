@@ -383,6 +383,29 @@ void exercise(const TableDefinition &fixed) {
             auto unsupported=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(identity,probe_scan,c::BuildLeft,type,condition);
             unsupported->bind_rdd_backend(backend);rejects([&]{unsupported->execute();},"BuildRight");
         }
+        auto right_identity=test::native_rdd::make<e::exchange::BroadcastExchangeExec>(test::native_rdd::make<c::IdentityBroadcastMode>(),probe_scan);
+        auto right_loop=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(right_identity,build_scan,c::BuildLeft,
+            test::native_rdd::make<c::RightOuter>(),condition);
+        right_loop->bind_rdd_backend(backend);
+        auto right_loop_rdd=test::native_rdd::cast<NativeBroadcastJoinPlanningRDD>(right_loop->execute());right_loop_rdd->validate();
+        check(right_loop_rdd->build_left() && right_loop_rdd->logical_input(false)==right_loop_rdd->build() &&
+            right_loop_rdd->logical_input(true)==right_loop_rdd->stream() && right_loop_rdd->dependencies()->size()==1 &&
+            *right_loop_rdd->partitions()==*right_loop_rdd->stream()->partitions(),"RightOuter BNLJ lost right streamed dependency");
+        check(right_loop_rdd->declaration().parent()==right_loop_rdd->build()->native_core(),"RightOuter BNLJ lost left build declaration");
+        const auto right_loop_output=right_loop->output(),right_loop_lhs=probe_scan->output(),right_loop_rhs=build_scan->output();
+        check(*right_loop->output_partitioning()==*build_scan->output_partitioning(),"RightOuter BNLJ lost right partitioning");
+        for(size_t i=0;i<right_loop_lhs.size();++i)check(right_loop_output[i]->fast_equals(*right_loop_lhs[i]->with_nullability(true)),
+            "RightOuter BNLJ lost left NULL extension");
+        for(size_t i=0;i<right_loop_rhs.size();++i)check(right_loop_output[right_loop_lhs.size()+i]->fast_equals(*right_loop_rhs[i]),
+            "RightOuter BNLJ changed right metadata");
+        const auto right_loop_fragment=compile_native_rdd_region(*right_loop_rdd).computation->fragment();
+        check(right_loop_fragment.format_version==34 && right_loop_fragment.partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin &&
+            right_loop_fragment.partitioning.keys.empty() && right_loop_fragment.partitioning.broadcast &&
+            *right_loop_fragment.partitioning.broadcast==NativeBroadcastJoin{1,2},"RightOuter BNLJ lost existing codec/left build/right probe");
+        auto wrong_right_mode=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(left_exchange,build_scan,c::BuildLeft,
+            test::native_rdd::make<c::RightOuter>(),condition);
+        wrong_right_mode->bind_rdd_backend(backend);rejects([&]{wrong_right_mode->execute();},"Join/mode/children");
+        rejects([&]{backend->broadcast_nested_loop_join(right_loop,right_loop_rdd->stream(),identity->execute_broadcast_value());},"ownership or schema");
         auto outer_build_left=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(identity,probe_scan,c::BuildLeft,
             test::native_rdd::make<c::LeftOuter>(),condition);
         outer_build_left->bind_rdd_backend(backend);rejects([&]{outer_build_left->execute();},"BuildRight");

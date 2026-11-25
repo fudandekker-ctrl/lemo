@@ -176,7 +176,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nest
         e::PlanningBorrow<const e::joins::BroadcastNestedLoopJoinExec> node, BatchRDDPtr input, const std::any &payload) const {
     auto access=e::CurrentAccess::get();auto stream=access.cast<const NativeBatchPlanningRDD>(input);
     require(node && payload.type()==typeid(NativeBroadcastBuild),"native BNLJ requires its closed build declaration");
-    const auto exchange=access.cast<const e::exchange::BroadcastExchangeExec>(node->right());
+    const auto exchange=access.cast<const e::exchange::BroadcastExchangeExec>(node->build_side()==c::BuildLeft?node->left():node->right());
     require(bool(exchange),"native BNLJ requires its actual BroadcastExchange");
     const auto build=access.cast<const NativeBatchPlanningRDD>(exchange->child()->execute());
     auto result=c::NodeFactory<NativeBroadcastJoinPlanningRDD>::make(access,node,stream,build,
