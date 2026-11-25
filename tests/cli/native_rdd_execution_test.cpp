@@ -17,6 +17,9 @@
 #include "lemo/worker/task_execution.hpp"
 #include "lemo/plan/source_inputs.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/spark_planner.hpp"
@@ -274,6 +277,15 @@ public:
         auto access = e::CurrentAccess::get(); (void)access.frame_stamp();
         std::get<7>(fields_.get<5>()) = enabled;
     }
+    void disable_optional_preparations() const {
+        auto &options = fields_.get<5>();
+        std::get<1>(options) = false;
+        std::get<2>(options) = false;
+        std::get<3>(options) = false;
+        std::get<4>(options) = false;
+        std::get<5>(options) = false;
+        std::get<6>(options) = false;
+    }
     void set_conf_error(c::PlanningFailure::Ptr error) const { conf_error_ = e::CurrentAccess::get().member(error); }
     void set_profile_error(c::PlanningFailure::Ptr error) const { profile_error_ = e::CurrentAccess::get().member(error); }
     mutable bool native_enabled = true, reject_activation = false;
@@ -525,6 +537,100 @@ void union_cutoff_ordinals(const Directory &directory,const TableDefinition &fix
     });
     host.collect();
     host.close();
+    verify_native_checks(checks);
+}
+// Exercise the production QE readiness gate as well as the already installed
+// RDD/EP composition. Source-specific backend fixtures cannot detect a stale
+// whole-query Scan/P/F whitelist in QueryExecution::to_rdd.
+void basic_composition(const Directory &directory, const TableDefinition &fixed) {
+    std::vector<NativeCheck> checks;
+    e::PlanningHeapHost host;
+    host.invoke([&](e::PlanningOwnerAccess &) {
+        auto thread_context = util::ThreadContext::bind_root();
+        test::initialize_planner_conf();
+        for (bool optional : {true, false}) {
+            auto session = make<Session>(directory.path / (optional ? "composition-on" : "composition-off"));
+            if (!optional) session->disable_optional_preparations();
+            // Retain the nested partition boundaries being tested. Mandatory
+            // preparation/requirements and the actual Analyzer remain installed.
+            auto excluded = session->conf()->optimizer_excluded_rules().value_or("");
+            excluded += ",org.apache.spark.sql.catalyst.optimizer.CollapseRepartition";
+            excluded += ",org.apache.spark.sql.catalyst.optimizer.LimitPushDown";
+            session->conf()->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
+            for (unsigned shape = 0; shape < 9; ++shape) {
+                LP logical = make<c::Union>(make<c::Range>(0, 6, 1, 2),
+                    make<c::Repartition>(2, false, make<c::Range>(10, 18, 1, 3)));
+                logical = make<c::Repartition>(shape == 3 ? 1 : 2, false, logical);
+                size_t expected_rows = 14;
+                size_t expected_partitions = shape == 3 ? 1 : 2;
+                if (shape == 1) {
+                    auto order = make<c::SortOrder>(logical->output()[0], c::SortDirection::descending());
+                    logical = make<c::Sort>(c::SortOrder::Ordering{order}, false, logical);
+                } else if (shape == 2) {
+                    logical = make<c::LocalLimit>(make<c::Literal>(d::Value::INTEGER(1)), logical);
+                    expected_rows = 2; // One row per completed Coalesce group, not per original slice.
+                } else if (shape == 3) {
+                    logical = make<c::GlobalLimit>(make<c::Literal>(d::Value::INTEGER(1)), logical);
+                    expected_rows = 1;
+                } else if (shape == 4) {
+                    logical = make<c::Repartition>(1, true, logical);
+                    expected_partitions = 1;
+                } else if (shape == 5 || shape == 6) {
+                    logical = make<c::Repartition>(shape == 5 ? 2 : 1, false, make<c::Range>(0, 0, 1, 3));
+                    expected_partitions = shape == 5 ? 0 : 1;
+                    expected_rows = 0;
+                } else if (shape == 7) {
+                    auto tuples = make<c::Union>(make<c::OneRowRelation>(), make<c::OneRowRelation>());
+                    auto grouped = make<c::Repartition>(1, false, tuples);
+                    logical = make<c::Project>(c::Project::ProjectList{
+                        make<c::Alias>(make<c::Literal>(d::Value::INTEGER(7)), "value")}, grouped);
+                    expected_rows = 2; expected_partitions = 1;
+                } else if (shape == 8) {
+                    auto source = source_only(session, fixed);
+                    auto key = make<c::Project>(c::Project::ProjectList{source->output()[0]}, source);
+                    logical = make<c::Repartition>(2, false,
+                        make<c::Union>(key, make<c::Range>(0, 6, 1, 2)));
+                    // main() writes 5000 rows into every fixed file occurrence.
+                    expected_rows = fixed.files.size() * 5000 + 6;
+                }
+                auto query = make<e::QueryExecution>(session, logical);
+                auto wrapper = cast<e::SQLPlanningRDD>(query->to_rdd());
+                auto root = cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());
+                check(root && root->get_num_partitions() == int32_t(expected_partitions),
+                    "QE composition changed the actual completed partition domain");
+                if (shape < 4 || shape == 8) {
+                    check(root->region()->exists([](const e::SparkPlan::Ptr &node) {
+                        return bool(cast<e::UnionExec>(node));
+                    }) && root->region()->exists([](const e::SparkPlan::Ptr &node) {
+                        return bool(cast<e::CoalesceExec>(node));
+                    }), "QE composition fixture lost its Union/Coalesce boundary");
+                }
+                const auto identity = uint64_t(600 + shape + (optional ? 0 : 20));
+                auto compiled = lower_native_rdd_execution(wrapper, {p::PlanId(identity), 0}, p::SessionId(identity + 100));
+                check(compiled.query.validation && validate_plan(compiled.query).size() == 1,
+                    "QE composition did not produce a validated native execution graph");
+                if (shape == 4) {
+                    check(compiled.query.stages.size() == 2 && compiled.query.stages.back().tasks.size() == 1,
+                        "Union/Coalesce Single Exchange lost its actual map/reducer domain");
+                    continue; // Shuffle runtime coverage stays in the existing registered cluster fixtures.
+                }
+                check(compiled.query.stages.size() == 1 &&
+                    compiled.query.stages.front().tasks.size() == expected_partitions &&
+                    compiled.query.stages.front().exchanges.empty(),
+                    "narrow Union/Coalesce composition introduced materialization or changed group Tasks");
+                std::optional<Rows> expected;
+                if (shape == 0 || shape == 1) {
+                    expected.emplace();
+                    for (int64_t value = 0; value < 6; ++value) expected->push_back(std::to_string(value));
+                    for (int64_t value = 10; value < 18; ++value) expected->push_back(std::to_string(value));
+                    std::sort(expected->begin(), expected->end());
+                } else if (shape == 7) expected = Rows{"7", "7"};
+                checks.push_back({std::move(compiled), directory.path / ("composition-" + std::to_string(identity)),
+                    std::move(expected), expected_rows, "completed Union/Coalesce composition changed its row domain"});
+            }
+        }
+    });
+    host.collect(); host.close();
     verify_native_checks(checks);
 }
 void actual_ep(const Directory &directory,const TableDefinition &fixed) {
@@ -791,6 +897,6 @@ int main() {
         for(unsigned file=0;file<2;++file)writer.query("COPY (SELECT CASE WHEN i%17=0 THEN NULL ELSE i+"+std::to_string(file*5000)+
             " END::BIGINT key,CASE WHEN i%3=0 THEN NULL ELSE i*10 END::BIGINT value FROM range(5000)t(i)) TO "+sql_string((file?b:a).string())+" (FORMAT PARQUET,ROW_GROUP_SIZE 2048)");
         auto fixed=discover_parquet_table({a,b,a});fixed.snapshot=SourceSnapshot{"uuid",11,"hdfs://nn/metadata-11.json",42};
-        actual_ep(directory,fixed);union_cutoff_ordinals(directory,fixed);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
+        actual_ep(directory,fixed);union_cutoff_ordinals(directory,fixed);basic_composition(directory,fixed);cartesian_partition_pairs(directory,fixed);cartesian_conditions(directory);directory.success=true;std::cout<<"native RDD to validated Worker EP passed\n";return 0;
     } catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

@@ -231,103 +231,51 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             visit(window_node->child());return; // Native backend revalidates the private definition and complete RDD domain.
         }
         if (const auto coalesce = plan_cast<const CoalesceExec>(node)) {
-            if (coalesce->num_partitions() <= 0 || coalesce->output().empty() || node->children().size() != 1)
-                throw UnsupportedQueryExecutionPath("native Coalesce requires its nonempty positive-count domain");
-            auto consumer = root;
-            while (consumer != node) {
-                if (!(plan_cast<const ProjectExec>(consumer) ||
-                        plan_cast<const FilterExec>(consumer)))
-                    throw UnsupportedQueryExecutionPath("native Coalesce consumers require actual Project/Filter");
-                for (const auto &expression : consumer->expressions())
-                    if (!expression || !expression->deterministic())
-                        throw UnsupportedQueryExecutionPath("native Coalesce requires deterministic Project/Filter consumers");
-                if (consumer->children().size() != 1)
-                    throw UnsupportedQueryExecutionPath("native Coalesce consumer has invalid unary arity");
-                consumer = consumer->children()[0];
-            }
-            auto leaf = coalesce->child();
-            while (plan_cast<const ProjectExec>(leaf) || plan_cast<const FilterExec>(leaf)) {
-                for (const auto &expression : leaf->expressions())
-                    if (!expression || !expression->deterministic())
-                        throw UnsupportedQueryExecutionPath("native Coalesce requires deterministic Project/Filter input");
-                if (leaf->children().size() != 1)
-                    throw UnsupportedQueryExecutionPath("native Coalesce input has invalid unary arity");
-                leaf = leaf->children()[0];
-            }
-            if (!plan_cast<const datasources::v2::BatchScanExec>(leaf))
-                throw UnsupportedQueryExecutionPath("native Coalesce requires actual fixed-source Project/Filter input");
+            if (coalesce->num_partitions() <= 0 || node->children().size() != 1)
+                throw UnsupportedQueryExecutionPath("native Coalesce requires its positive-count unary domain");
             const auto output = coalesce->output(), input = coalesce->child()->output();
             if (output.size() != input.size())
                 throw UnsupportedQueryExecutionPath("native Coalesce changed its actual input width");
             for (size_t i = 0; i < output.size(); ++i)
                 if (!output[i] || !input[i] || !output[i]->fast_equals(*input[i]))
                     throw UnsupportedQueryExecutionPath("native Coalesce changed actual input attributes");
+            // Consume the actual child's complete RDD. Its source family and
+            // this node's ancestors do not determine Coalesce's qualification.
+            // The backend verifies groups/layout; Stage lowering keeps Sort
+            // and LocalLimit above the exact completed group cutoff.
             visit(coalesce->child());
-            return; // Actual partition grouping is qualified by the RDD backend.
+            return;
         }
-        if(const auto union_node=plan_cast<const UnionExec>(node)) {
-            auto consumer = root;
-            while (consumer != node) {
-                if (!(plan_cast<const ProjectExec>(consumer) ||
-                        plan_cast<const FilterExec>(consumer)))
-                    throw UnsupportedQueryExecutionPath("native Union consumers require actual Project/Filter");
-                for (const auto &expression : consumer->expressions())
-                    if (!expression || !expression->deterministic())
-                        throw UnsupportedQueryExecutionPath("native Union requires deterministic Project/Filter consumers");
-                if (consumer->children().size() != 1)
-                    throw UnsupportedQueryExecutionPath("native Union consumer has invalid unary arity");
-                consumer = consumer->children()[0];
-            }
-            const auto children=union_node->children();
-            if(children.size()<2 || union_node->output().empty())
-                throw UnsupportedQueryExecutionPath("native Union requires nonempty positional batch branches");
-            const auto first=children.front()->output();std::vector<bool> nullable(first.size(),false);
-            for(const auto &child:children) {
-                auto leaf=child;
-                while(plan_cast<const ProjectExec>(leaf) || plan_cast<const FilterExec>(leaf)) {
-                    for(const auto &expression:leaf->expressions())
-                        if(!expression || !expression->deterministic())
-                            throw UnsupportedQueryExecutionPath("native Union requires deterministic Project/Filter branches");
-                    if(leaf->children().size()!=1)throw UnsupportedQueryExecutionPath("native Union invalid unary branch arity");
-                    leaf=leaf->children()[0];
+        if (const auto union_node = plan_cast<const UnionExec>(node)) {
+            const auto children = union_node->children();
+            const auto output = union_node->output();
+            if (children.size() > 128 || output.size() > 10000)
+                throw UnsupportedQueryExecutionPath("native Union exceeds its positional batch domain");
+            if (children.empty()) return;
+            const auto first = children.front()->output();
+            if (output.size() != first.size())
+                throw UnsupportedQueryExecutionPath("native Union output width differs from actual branches");
+            std::vector<bool> nullable(first.size(), false);
+            for (const auto &child : children) {
+                const auto branch = child->output();
+                if (branch.size() != first.size())
+                    throw UnsupportedQueryExecutionPath("native Union branch output widths differ");
+                for (size_t i = 0; i < branch.size(); ++i) {
+                    if (!branch[i] || !first[i] ||
+                            !branch[i]->data_type().EqualsIncludingCollation(first[i]->data_type()) ||
+                            !c::same_type_annotations(branch[i]->type_annotations(), first[i]->type_annotations()))
+                        throw UnsupportedQueryExecutionPath("native Union requires aligned actual branch types/annotations");
+                    nullable[i] = nullable[i] || branch[i]->nullable();
                 }
-                if (const auto final = plan_cast<const aggregate::HashAggregateExec>(leaf)) {
-                    const auto shuffle = plan_cast<const exchange::ShuffleExchangeExec>(final->child());
-                    const auto partial = shuffle ? plan_cast<const aggregate::HashAggregateExec>(shuffle->child()) :
-                        PlanningBorrow<const aggregate::HashAggregateExec>{};
-                    const auto phase = [](const auto &owner, c::AggregateMode mode) {
-                        if (!owner || owner->is_streaming() || owner->grouping_expressions().size() > 1 ||
-                                owner->aggregate_expressions().empty()) return false;
-                        for (const auto &call : owner->aggregate_expressions())
-                            if (!call || call->mode() != mode || call->is_distinct() || call->filter()) return false;
-                        return true;
-                    };
-                    if (!phase(final,c::AggregateMode::Final) || !phase(partial,c::AggregateMode::Partial))
-                        throw UnsupportedQueryExecutionPath("native Union COUNT requires actual Partial/Shuffle/Final");
-                    leaf = partial->child();
-                    while (plan_cast<const ProjectExec>(leaf) || plan_cast<const FilterExec>(leaf)) {
-                        for (const auto &expression : leaf->expressions())
-                            if (!expression || !expression->deterministic())
-                                throw UnsupportedQueryExecutionPath("native Union COUNT requires deterministic input");
-                        leaf = leaf->children()[0];
-                    }
-                }
-                if(!plan_cast<const datasources::v2::BatchScanExec>(leaf))
-                    throw UnsupportedQueryExecutionPath("native Union requires fixed-source P/F or COUNT branches");
-                const auto output=child->output();
-                if(output.size()!=first.size())throw UnsupportedQueryExecutionPath("native Union branch output widths differ");
-                for(size_t i=0;i<output.size();++i) {
-                    if(!output[i] || !first[i] || !output[i]->data_type().EqualsIncludingCollation(first[i]->data_type()))
-                        throw UnsupportedQueryExecutionPath("native Union requires aligned actual branch types");
-                    nullable[i]=nullable[i] || output[i]->nullable();
-                }
+                // Each branch is qualified recursively, including its own
+                // phases and preparation. Union does not infer the producer
+                // algorithm from a fixed Scan/P/F/COUNT tree shape.
                 visit(child);
             }
-            const auto output=union_node->output();
-            for(size_t i=0;i<output.size();++i)
-                if(output[i]->expr_id()!=first[i]->expr_id() || output[i]->nullable()!=nullable[i])
+            for (size_t i = 0; i < output.size(); ++i)
+                if (!output[i] || !output[i]->fast_equals(*first[i]->with_nullability(nullable[i])))
                     throw UnsupportedQueryExecutionPath("native Union output identity/nullability differs from actual branches");
-            return; // Actual partition/partitioner qualification belongs to the RDD backend.
+            return; // Backend checks actual occurrence domains and complete layouts.
         }
         if (plan_cast<const datasources::v2::BatchScanExec>(node)) return;
         if(const auto range=plan_cast<const RangeExec>(node)) {

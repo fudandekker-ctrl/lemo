@@ -64,6 +64,43 @@ bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::A
         if (!left[i]->fast_equals(*right[i])) return false;
     return true;
 }
+bool same_native_output_slot(const NativeBatchPlanningRDD &owner, size_t left, size_t right) {
+    if (left == right) return true;
+    auto access = e::CurrentAccess::get();
+    if (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(owner.self())) {
+        if (const auto project = access.cast<const e::ProjectExec>(narrow->region())) {
+            const auto projects = project->project_list();
+            if (left >= projects.size() || right >= projects.size()) return false;
+            const auto input_ordinal = [&](size_t position) {
+                c::Expression::Ptr expression = projects[position];
+                while (const auto alias = access.cast<const c::Alias>(expression)) expression = alias->child();
+                const auto reference = access.cast<const c::AttributeReference>(expression);
+                return reference ? c::AttributeSeq(project->child()->output()).index_of(reference->expr_id()) : -1;
+            };
+            const auto first = input_ordinal(left);
+            return first >= 0 && first == input_ordinal(right);
+        }
+        if (access.cast<const e::FilterExec>(narrow->region()) ||
+            access.cast<const e::SortExec>(narrow->region()) ||
+            access.cast<const e::BaseLimitExec>(narrow->region()))
+            return same_native_output_slot(*narrow->parent(), left, right);
+    }
+    if (const auto coalesced = access.cast<const NativeCoalescedPlanningRDD>(owner.self()))
+        return same_native_output_slot(*coalesced->parent(), left, right);
+    // Equal ExprIds do not prove equal values in independently produced slots
+    // (for example Union common output or Expand projections).
+    return false;
+}
+void qualify_native_filter_nullability(const e::FilterExec &filter, const NativeBatchPlanningRDD &parent) {
+    const auto input = filter.child()->output(), output = filter.output();
+    const c::AttributeSeq attributes(input);
+    for (size_t i = 0; i < input.size(); ++i) {
+        if (!input[i]->nullable() || output[i]->nullable()) continue;
+        const auto first = attributes.index_of(input[i]->expr_id());
+        require(first >= 0 && same_native_output_slot(parent, size_t(first), i),
+            "native Filter cannot prove duplicate-ExprId nullable refinement for this ordinal");
+    }
+}
 void qualify_take_ordered_final_output(const NativeTakeOrderedPlanningRDD &rdd) {
     const auto actual=e::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(rdd.region());
     require(actual && rdd.phase_binding() && rdd.phase_binding()->scope()==NativeTakeOrderedScope::Final,
@@ -251,6 +288,8 @@ static const NativeCoalescedPlanningRDD *find_native_coalesced_input(const Nativ
             node->children().size()==1 && node->children()[0]->fast_equals(*parent->region()) &&
             same_attributes(node->children()[0]->output(),parent->region()->output()),
             "native Coalesce consumer lost its actual same-query physical child");
+        if (const auto filter = e::CurrentAccess::get().cast<const e::FilterExec>(node))
+            qualify_native_filter_nullability(*filter, *parent);
         const auto deps=narrow->dependencies();
         const auto dependency=deps->size()==1?std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()):nullptr;
         require(dependency && dependency->rdd()==parent->native_core() && *narrow->partitions()==*parts && *parent->partitions()==*parts,
@@ -290,17 +329,8 @@ static const NativeUnionPlanningRDD *find_native_union_input(const NativeBatchPl
             node->children().size()==1 && node->children()[0]->fast_equals(*parent->region()) &&
             same_attributes(node->children()[0]->output(),parent->region()->output()),
             "native Union consumer lost its actual same-query physical child");
-        if(const auto filter=e::CurrentAccess::get().cast<const e::FilterExec>(node)) {
-            const auto input=filter->child()->output(),output=filter->output();
-            const c::AttributeSeq attributes(input);
-            // Filter's source metadata refines by ExprId, while native binding
-            // filters only the first matching ordinal. Equal IDs in Union's
-            // distinct common slots do not prove equal values/nullability.
-            // Reject unproved cross-slot strengthening without changing the PP.
-            for(size_t i=0;i<input.size();++i)if(input[i]->nullable() && !output[i]->nullable())
-                require(attributes.index_of(input[i]->expr_id())==int32_t(i),
-                    "native Union Filter cannot prove duplicate-ExprId nullable refinement for this ordinal");
-        }
+        if (const auto filter = e::CurrentAccess::get().cast<const e::FilterExec>(node))
+            qualify_native_filter_nullability(*filter, *parent);
         const auto deps=narrow->dependencies();
         const auto dependency=deps->size()==1?std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()):nullptr;
         require(dependency && dependency->rdd()==parent->native_core() && *narrow->partitions()==*parts && *parent->partitions()==*parts,
@@ -338,17 +368,8 @@ static const NativeWindowPlanningRDD *find_native_window_input(const NativeBatch
             node->children().size()==1 && node->children()[0]->fast_equals(*parent->region()) &&
             same_attributes(node->children()[0]->output(),parent->region()->output()),
             "native Window consumer lost its actual same-query physical child");
-        if(const auto filter=e::CurrentAccess::get().cast<const e::FilterExec>(node)) {
-            const auto input=filter->child()->output(),output=filter->output();
-            const c::AttributeSeq attributes(input);
-            // Filter's source metadata refines by ExprId, while native binding
-            // filters only the first matching ordinal. Equal IDs in Project's
-            // repeated output slots do not prove equal values/nullability.
-            // Reject unproved cross-slot strengthening without changing the PP.
-            for(size_t i=0;i<input.size();++i)if(input[i]->nullable() && !output[i]->nullable())
-                require(attributes.index_of(input[i]->expr_id())==int32_t(i),
-                    "native Window Filter cannot prove duplicate-ExprId nullable refinement for this ordinal");
-        }
+        if (const auto filter = e::CurrentAccess::get().cast<const e::FilterExec>(node))
+            qualify_native_filter_nullability(*filter, *parent);
         const auto deps=narrow->dependencies();
         const auto dependency=deps->size()==1?std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()):nullptr;
         require(dependency && dependency->rdd()==parent->native_core() && *narrow->partitions()==*parts && *parent->partitions()==*parts,
@@ -1541,6 +1562,8 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         NativeSortBinding::Ptr sort_binding, NativeLimitBinding::Ptr limit_binding,
         const std::shared_ptr<const NativeRDDPlanningServices> &services, const std::shared_ptr<SparkContext> &context) {
     auto access = e::CurrentAccess::get();
+    if (const auto filter = access.cast<const e::FilterExec>(node); filter && parent)
+        qualify_native_filter_nullability(*filter, *parent);
     if (const auto expand = parent ? native_expand_input(*parent) : e::PlanningBorrow<const NativeNarrowPlanningRDD>{}) {
         require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) &&
             !node->output().empty() && !sort_binding && !limit_binding,
@@ -1678,16 +1701,8 @@ e::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(const Nativ
             node->children().size() == 1 && node->children()[0]->fast_equals(*parent->region()) &&
             same_attributes(node->children()[0]->output(), parent->region()->output()),
             "Expand consumer lost its actual same-query physical input");
-        if (const auto filter = access.cast<const e::FilterExec>(node)) {
-            const auto input = filter->child()->output(), output = filter->output();
-            const c::AttributeSeq attributes(input);
-            // Binding selects the first matching ordinal. Equal ExprIds do
-            // not prove equal values across Expand's independently generated slots.
-            for (size_t i = 0; i < input.size(); ++i)
-                if (input[i]->nullable() && !output[i]->nullable())
-                    require(attributes.index_of(input[i]->expr_id()) == int32_t(i),
-                        "Expand Filter cannot prove duplicate-ExprId nullable refinement for this ordinal");
-        }
+        if (const auto filter = e::CurrentAccess::get().cast<const e::FilterExec>(node))
+            qualify_native_filter_nullability(*filter, *parent);
         const auto deps = narrow->dependencies();
         const auto dependency = deps->size() == 1 ?
             std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()) : nullptr;

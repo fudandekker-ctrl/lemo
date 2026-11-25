@@ -220,14 +220,13 @@ Built compile(const TableDefinition &left,const TableDefinition &right,Case scen
         const auto copy=logical->clone();
         const auto random=make<c::Project>(c::Project::ProjectList{
             make<c::Alias>(c::Rand::from_seed(3),"random")},copy);
-        // Rand is outside the actual read Analyzer expression domain, so this
-        // Session rejects before the later deterministic-Union profile check.
-        // optimizer_read UT separately exercises that later typed guard.
+        // Rand remains outside the actual read Analyzer expression domain.
         rejects([&]{session->execute_plan(random)->executed_plan();},
             "native read analysis expression family is not yet supported");
         const auto limited=c::Limit::apply(make<c::Literal>(d::Value::INTEGER(1)),copy);
-        rejects([&]{session->execute_plan(limited)->executed_plan();},"Union consumers require");
-        check(splits->value==0,"unsupported Union consumers discovered source partitions");
+        const auto prepared=session->execute_plan(limited)->executed_plan();
+        check(prepared && splits->value==0,
+            "Union Limit preparation must remain metadata-only before the actual RDD domain is requested");
     }
     if(scenario.consumer==Consumer::Aliases) {
         const auto output=logical->output();
