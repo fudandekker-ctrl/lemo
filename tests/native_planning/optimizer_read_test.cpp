@@ -455,21 +455,29 @@ void coalesce_profile(Fixture &f) {
             node<c::Alias>(filtered->output()[0], "key")}, filtered);
         validate_native_optimizer_read_plan(*f.connection, chain, c::OptimizerReadPhase::Before);
         validate_native_optimizer_read_plan(*f.connection, optimizer->execute(chain), c::OptimizerReadPhase::After);
-        for (const auto &outside : std::vector<LP>{
-                node<c::Project>(c::Project::ProjectList{node<c::Alias>(c::Rand::from_seed(1), "random")}, plan),
-                c::Limit::apply(node<c::Literal>(d::Value::INTEGER(1)), plan),
-                node<c::Repartition>(1, false, plan)})
-            for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
-                rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection, outside, phase); });
+        const auto random_consumer = node<c::Project>(c::Project::ProjectList{
+            node<c::Alias>(c::Rand::from_seed(1), "random")}, plan);
+        for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
+            rejects<c::UnsupportedOptimizerPath>([&] {
+                validate_native_optimizer_read_plan(*f.connection, random_consumer, phase);
+            });
+        for (const auto &consumer : std::vector<LP>{
+                c::Limit::apply(node<c::Literal>(d::Value::INTEGER(1)), plan), node<c::Repartition>(1, false, plan)}) {
+            validate_native_optimizer_read_plan(*f.connection, consumer, c::OptimizerReadPhase::Before);
+            validate_native_optimizer_read_plan(*f.connection, optimizer->execute(consumer), c::OptimizerReadPhase::After);
+        }
     }
     const auto random = node<c::Project>(c::Project::ProjectList{
         node<c::Alias>(c::Rand::from_seed(0), "random")}, input);
     const auto limit = c::Limit::apply(node<c::Literal>(d::Value::INTEGER(2)), input);
-    for (const auto &outside : std::vector<LP>{random, limit, node<c::OneRowRelation>(),
-            node<c::Repartition>(1, true, input)})
-        for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
-            rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection,
-                node<c::Repartition>(2, false, outside), phase); });
+    for (auto phase : {c::OptimizerReadPhase::Before, c::OptimizerReadPhase::After})
+        rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection,
+            node<c::Repartition>(2, false, random), phase); });
+    for (const auto &producer : std::vector<LP>{limit, node<c::OneRowRelation>(), node<c::Repartition>(1, true, input)}) {
+        const auto grouped = node<c::Repartition>(2, false, producer);
+        validate_native_optimizer_read_plan(*f.connection, grouped, c::OptimizerReadPhase::Before);
+        validate_native_optimizer_read_plan(*f.connection, optimizer->execute(grouped), c::OptimizerReadPhase::After);
+    }
     check(f.splits->value() == 0, "Coalesce qualification must not discover or split actual sources");
 }
 void union_profile(Fixture &f) {
@@ -486,10 +494,12 @@ void union_profile(Fixture &f) {
     for(const auto &outside:std::vector<LP>{
             node<c::Union>(c::LogicalPlan::Children{first,second},true,false),
             node<c::Union>(c::LogicalPlan::Children{first,second},true,true),
-            node<c::Union>(c::LogicalPlan::Children{first}),
-            node<c::Union>(c::LogicalPlan::Children{first,node<c::OneRowRelation>()})})
+            node<c::Union>(c::LogicalPlan::Children{first})})
         for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After})
             rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,outside,phase);});
+    for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After})
+        rejects<std::invalid_argument>([&]{validate_native_optimizer_read_plan(*f.connection,
+            node<c::Union>(c::LogicalPlan::Children{first,node<c::OneRowRelation>()}),phase);});
     const auto random=node<c::Project>(c::Project::ProjectList{
         node<c::Alias>(c::Rand::from_seed(0),"random")},first);
     for(auto phase:{c::OptimizerReadPhase::Before,c::OptimizerReadPhase::After}) {
@@ -535,11 +545,12 @@ void union_profile(Fixture &f) {
             check(std::string(error.what()).find("deterministic Project/Filter consumers")!=std::string::npos,
                 "Union must refuse its actual nondeterministic root chain before expression lowering");
         }
-        for(const LP &outside:std::vector<LP>{
-                c::Limit::apply(node<c::Literal>(d::Value::INTEGER(1)),input),
-                node<c::Repartition>(1,false,input),
-                node<c::Union>(c::LogicalPlan::Children{input,first})})
-            rejects<c::UnsupportedOptimizerPath>([&]{validate_native_optimizer_read_plan(*f.connection,outside,phase);});
+    }
+    for(const LP &consumer:std::vector<LP>{
+            c::Limit::apply(node<c::Literal>(d::Value::INTEGER(1)),input),
+            node<c::Repartition>(1,false,input),node<c::Union>(c::LogicalPlan::Children{input,first})}) {
+        validate_native_optimizer_read_plan(*f.connection,consumer,c::OptimizerReadPhase::Before);
+        validate_native_optimizer_read_plan(*f.connection,optimizer->execute(consumer),c::OptimizerReadPhase::After);
     }
     check(f.splits->value()==0,"Union consumer qualification or optimization discovered source partitions");
     const auto narrow=node<c::Project>(c::Project::ProjectList{second->output()[0]},second);
