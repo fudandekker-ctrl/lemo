@@ -143,6 +143,8 @@ def collector_ready(environment):
             if directory.is_symlink() or not package.verify(directory, expected) or not package.install_matches(environment.root, directory, expected):
                 raise RuntimeError('Cached cppgc installation modified')
             return str(directory)
+        source = environment.base / ('cppgc-' + package.key_for(expected))
+        if package.install_matches(environment.root, source, expected): return str(source)
     return None
 
 
@@ -173,6 +175,10 @@ def inspect(environment, features):
     def collector():
         existing = collector_ready(environment)
         if existing: return 'reuse', existing
+        import cppgc_package
+        expected = cppgc_package.identity(environment.root, environment.args.build_type)
+        archive = cppgc_package.check_prebuilt(environment.root, expected)
+        if archive is not None: return 'import-prebuilt', str(archive)
         import cppgc_materials as pin
         local = environment.base / 'cppgc-material'
         if local.exists():

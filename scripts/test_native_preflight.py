@@ -74,6 +74,7 @@ class PreparationContracts(unittest.TestCase):
         stack.enter_context(patch('native_package.preflight', return_value=None))
         stack.enter_context(patch.object(preflight, 'component_ready', return_value=None))
         stack.enter_context(patch.object(preflight, 'collector_ready', return_value=None))
+        stack.enter_context(patch('cppgc_package.identity', return_value={'collector': {'build_type': 'Debug'}}))
         stack.enter_context(patch.object(duckdb, 'native_target', return_value='linux-amd64'))
         stack.enter_context(patch.object(duckdb, 'ARTIFACTS', {'linux-amd64': (release, 13, 'libduckdb.so')}))
         stack.enter_context(patch.object(duckdb, 'SOURCE_SHA256', duck))
@@ -126,6 +127,34 @@ class PreparationContracts(unittest.TestCase):
         with self.assertRaisesRegex(EnvironmentError, 'before compilation'):
             preflight.require(result)
         self.assertFalse(self.environment.deps.exists())
+
+    def test_matching_collector_prebuilt_precedes_sources_without_installing(self):
+        archive = self.materials / 'matching-prebuilt.tar.gz'
+        with self.sources(), patch('cppgc_package.check_prebuilt', return_value=archive), \
+                patch.object(materials, 'check_source_archive', side_effect=AssertionError('sources not needed')):
+            result = preflight.inspect(self.environment, {'cppgc'})
+        self.assertEqual(result['errors'], [])
+        self.assertEqual(result['components'], [{'name': 'cppgc', 'action': 'import-prebuilt', 'source': str(archive)}])
+        self.assertFalse(self.environment.deps.exists())
+
+    def test_existing_checkout_collector_precedes_download_materials(self):
+        import cppgc_package
+        expected = {'collector': {'build_type': 'Debug'}}
+        source = self.environment.base / ('cppgc-' + cppgc_package.key_for(expected))
+        self.environment.args.cppgc_dependency_cache = self.root.parent / (self.root.name + '-absent-cache')
+        with patch.object(cppgc_package, 'identity', return_value=expected), \
+                patch.object(cppgc_package, 'checkouts', return_value=[]), \
+                patch.object(cppgc_package, 'install_matches', side_effect=lambda root, path, identity: path == source), \
+                patch.object(cppgc_package, 'check_prebuilt', side_effect=AssertionError('local install must win')):
+            result = preflight.inspect(self.environment, {'cppgc'})
+        self.assertEqual(result['components'], [{'name': 'cppgc', 'action': 'reuse', 'source': str(source)}])
+
+    def test_invalid_matching_prebuilt_blocks_instead_of_using_sources(self):
+        with self.sources(), patch('cppgc_package.check_prebuilt', side_effect=RuntimeError('invalid package')), \
+                patch.object(materials, 'check_source_archive', side_effect=AssertionError('do not hide corruption')):
+            result = preflight.inspect(self.environment, {'cppgc'})
+        self.assertEqual(result['status'], 'blocked')
+        self.assertIn('invalid package', result['errors'][0])
 
     def test_explicit_downloads_do_not_fall_back_to_default_or_network(self):
         other = self.root / 'other'; other.mkdir()
@@ -208,6 +237,24 @@ class PreparationContracts(unittest.TestCase):
                 patch.object(instance, 'prepare_build', side_effect=AssertionError('compiler forbidden')):
             with self.assertRaises(subprocess.CalledProcessError): instance.run()
         self.assertEqual(instance.report['status'], 'environment-failure')
+        env.ensure.assert_not_called()
+
+    def test_formal_export_is_material_only_and_forwards_profile(self):
+        args = runner.parser().parse_args(['--tests', 'module_boundaries', '--export-cppgc-package-only',
+            '--build-type', 'Release', '--cppgc-dependency-cache', '/verified/cache'])
+        instance = runner.Runner(self.root, args); env = Mock(spec=['ensure'])
+        def export(command):
+            self.assertIn('--export-downloads', command)
+            self.assertEqual(command[command.index('--build-type') + 1], 'Release')
+            self.assertEqual(str(command[command.index('--cppgc-dependency-cache') + 1]), '/verified/cache')
+            Path(command[command.index('--result') + 1]).write_text(json.dumps({'status': 'exported'}))
+        with patch.object(runner, 'Environment', return_value=env), \
+                patch.object(instance, 'selection', return_value=({}, {'main': ['module_boundaries'], 'auxiliary': [], 'metadata': []})), \
+                patch.object(runner, 'features_for', return_value={'native', 'cppgc'}), \
+                patch.object(instance, 'command', side_effect=export), \
+                patch.object(instance, 'prepare_build', side_effect=AssertionError('compiler forbidden')):
+            self.assertEqual(instance.run(), 0)
+        self.assertEqual(instance.report['status'], 'materials-prepared')
         env.ensure.assert_not_called()
 
     def test_cppgc_managed_bootstrap_always_imports_before_offline_build(self):
@@ -298,7 +345,9 @@ class PreparationContracts(unittest.TestCase):
         with patch.object(prepare_dev, 'default_jobs', return_value=(2, 2)), \
                 patch.object(prepare_dev.subprocess, 'run', side_effect=AssertionError('no command on conflicting modes')):
             for arguments in (['--preflight-only', '--phase', 'build'],
-                              ['--prepare-materials-only', '--dependencies-only']):
+                              ['--prepare-materials-only', '--dependencies-only'],
+                              ['--export-cppgc-package-only', '--phase', 'build'],
+                              ['--export-cppgc-package-only', '--dependencies-only']):
                 with self.subTest(arguments=arguments), contextlib.redirect_stderr(io.StringIO()):
                     with self.assertRaises(SystemExit): prepare_dev.main(arguments)
 

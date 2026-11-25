@@ -14,13 +14,17 @@ python3 scripts/prepare_dev.py
 
 该固定入口先调用 runner 的 `--list`，再以 `--prepare-only` 在同一进程中依次准备依赖和构建 `build/test-runner/lemo` 与 `build/test-runner/lemo_pg.so`，核对 `module_boundaries` 注册，不执行测试。默认 Debug、自动资源预算、已有 ccache 与独立依赖包；不准备 Python 测试包、DuckDB 扩展、Iceberg/Hudi。只需要环境时用 `--phase environment`（兼容 `--dependencies-only`），只构建已有环境用 `--phase build`。只准备环境时它不配置或编译项目，不声明运行制品就绪。可用 `--build-jobs N`、`--build-type TYPE` 覆盖。重复执行走同一构建目录的增量构建，输出总耗时、依赖包命中耗时及独立报告。后续测试仍按所改行为使用 runner 选择，复用同一依赖包；不由模型重新拼装 bootstrap 流程。根 CMake 配置检查 runner 注入的 `LEMO_MANAGED_BUILD`，拒绝意外绕过；这不是防恶意绕过的安全边界。
 
-日常准备在任何依赖编译、GN backend probe 或主工程构建前，统一核验五项基础依赖（DuckDB、PG、gRPC、Boost、cppgc）的可复用安装或必需材料。只校验本次尚需准备的输入，已有合格安装不因材料目录缺文件而强制重建。报告 `dependency_preflight` 按组件列出 reuse/prepare/prepare-headers/blocked、来源和全部阻塞原因；缺料、摘要/LFS/工具链或显式路径不合格时聚合报告并停止，不先编完其它依赖再发现后续缺项。该门禁属于日常 native 基础依赖；独立 metadata、可选表格式/HDFS 工具仍沿其现有专项准备合同。
+日常准备在任何依赖编译、GN backend probe 或主工程构建前，统一核验五项基础依赖（DuckDB、PG、gRPC、Boost、cppgc）的可复用安装或必需材料。只校验本次尚需准备的输入，已有合格安装不因材料目录缺文件而强制重建。报告 `dependency_preflight` 按组件列出 reuse/import-prebuilt/prepare/prepare-headers/blocked、来源和全部阻塞原因；缺料、摘要/LFS/工具链或显式路径不合格时聚合报告并停止，不先编完其它依赖再发现后续缺项。该门禁属于日常 native 基础依赖；独立 metadata、可选表格式/HDFS 工具仍沿其现有专项准备合同。
 
 只检查能否开始准备而不构建，执行 `python3 scripts/prepare_dev.py --preflight-only`。它先预览选择，再只读验证缓存或材料，保存 `preflighted` / `environment-failure` 报告；不调用 bootstrap、环境安装、编译或 CTest。与需要已有完整制品的 `--check-only` 不同，它允许冷启动时只持有源码材料。`--phase build` / `--execute-only` 仍只消费已有制品，不隐式准备材料。`--list` 仍只预览选择。
 
-cppgc 缺少可复用包时，默认准备从材料清单逻辑项 `cppgc-sources.tar.gz` 导入固定 Git 对象；逐仓库校验 commit/fsck，GN 额外核验完整祖先、官方 initial-commit 标签对象和根提交，全部满足后才探测 backend、生成和构建。材料归档只含受控 Git 源对象，不含编译结果；正常入口调用原 bootstrap 时强制 `--offline`，不自动 Git fetch。已有私有源码目录也须通过同样检查，不覆盖损坏现场。源码获取与 collector 构建配方分离，不因此使已有合格 collector 包失效。
+cppgc 按“已有合格缓存/当前 checkout 安装 → `downloads` 中匹配的预编译包 → 固定源码构建”选择。预编译包的逻辑名为 `cppgc-prebuilt-<identity-key>.tar.gz`，完整身份包含固定来源、构建配方、平台/架构、编译器/SDK、构建类型与 ABI；SHA-256/大小、包内身份、文件摘要及 collector 回执全部通过才导入。不同身份的包不参与选择；匹配项损坏则报错并保留，不绕过校验改走源码。导入在受锁保护的私有暂存目录校验后原子发布，不执行 GN 或编译，也不改写材料。缓存命中不要求材料齐全；`--check-only`/只读构建阶段不自动导入。包封装采用固定 v1 配方标识；只改发现/导入逻辑不使原合格缓存失效，布局变化须更新该标识。
 
-需要首次取得或更新这份源码材料时，显式运行 `python3 scripts/prepare_dev.py --prepare-materials-only`。这是允许联网的材料操作，使用原固定来源/commit，按正式 runner 的超时和子进程组管理获取，不执行 CMake/GN/编译。它核验并生成内容命名归档，最后原子更新所选材料目录的 `manifest.json`；只有该显式模式可写材料目录。源码获取失败报告为环境失败，不生成虚假的完整归档。归档是 Git LFS 材料，发布该材料时需连同清单保留；本地缓存命中不证明仓库已经备齐冷启动归档。
+无匹配预编译包时，从材料清单逻辑项 `cppgc-sources.tar.gz` 导入固定 Git 对象；逐仓库校验 commit/fsck，GN 额外核验完整祖先、官方 initial-commit 标签对象和根提交，全部满足后才探测 backend、生成和构建。源码归档与预编译归档都放在 `downloads/cppgc/` 并登记清单；解包/构建输出仍在独立缓存或当前 checkout。正常入口调用原 bootstrap 时强制 `--offline`，不自动 Git fetch。已有私有源码目录也须通过同样检查，不覆盖损坏现场。
+
+需要首次取得或更新这份源码材料时，显式运行 `python3 scripts/prepare_dev.py --prepare-materials-only`。这是允许联网的材料操作，使用原固定来源/commit，按正式 runner 的超时和子进程组管理获取，不执行 CMake/GN/编译。它核验并生成内容命名归档，最后原子更新所选材料目录的 `manifest.json`；普通准备不写材料目录。源码获取失败报告为环境失败，不生成虚假的完整归档。归档是 Git LFS 材料，发布该材料时需连同清单保留；本地缓存命中不证明仓库已经备齐冷启动归档。
+
+将已经校验的 cppgc 安装导出为预编译材料，运行 `python3 scripts/prepare_dev.py --export-cppgc-package-only`（可配合 `--build-type`、`--cppgc-root` 或 `--cppgc-dependency-cache`）。该模式只读取已有完整安装，重新验证导出归档后更新材料清单，不缺包构建、不执行主工程准备。归档按身份和内容摘要命名，可并存多个平台/配置；共享缓存内容及权限保持不变。
 
 集中收集编译错误时，可显式使用 `python3 scripts/prepare_dev.py --build-keep-going`，或在已有 runner 选择上追加 `--build-keep-going`。该开关仅给主工程 Ninja 构建传入 `-- -k 0`，使错误后仍可推进独立构建边；默认命令不变，`--build-jobs`、准备超时和依赖/制品回执校验保持原合同。构建失败仍以非零状态退出并记录原始命令、日志和失败，不执行后续测试；依赖和独立 metadata 等辅助构建不受影响。`--list`、`--check-only`、`--execute-only` 不因此触发构建，nightly/CI 策略不由此改变。
 

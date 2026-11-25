@@ -1,5 +1,7 @@
 """Cache publication and read-only boundaries for the standalone collector kit."""
 import importlib.util
+import tarfile
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -60,6 +62,107 @@ class CollectorPackageTests(unittest.TestCase):
     def expected_directory(self):
         identity = self.package.identity(self.root, self.args.build_type)
         return self.cache / self.package.key_for(identity)
+
+    def prebuilt(self, manifest_identity=None, bundle_identity=None):
+        expected = self.package.identity(self.root, self.args.build_type)
+        source = self.home / 'prebuilt-producer'
+        self.make_install(source)
+        if manifest_identity is not None:
+            (source / 'cppgc-manifest.json').write_text(json.dumps({'identity': manifest_identity}))
+        self.package.seal(source, bundle_identity or expected)
+        directory = self.root / 'downloads'; directory.mkdir(exist_ok=True)
+        archive = directory / self.package.archive_name(expected)
+        with tarfile.open(archive, 'w:gz') as stream:
+            for path in sorted(source.rglob('*')):
+                if path.is_file(): stream.add(path, arcname=str(path.relative_to(source)), recursive=False)
+        value = {'format': 1, 'files': [{'name': archive.name, 'path': 'downloads/' + archive.name,
+            'sha256': hashlib.sha256(archive.read_bytes()).hexdigest(), 'size': archive.stat().st_size}]}
+        (directory / 'manifest.json').write_text(json.dumps(value))
+        return archive
+
+    def test_matching_download_prebuilt_imports_without_bootstrap(self):
+        self.prebuilt()
+        self.environment.bootstrap.side_effect = AssertionError('compiler forbidden on prebuilt hit')
+        directory = self.package.acquire(self.environment, True)
+        self.assertEqual(self.environment.cppgc_package_info['status'], 'imported')
+        self.assertTrue(self.package.install_matches(self.root, directory, self.package.identity(self.root, 'Debug')))
+        self.environment.bootstrap.assert_not_called()
+        self.assertEqual(self.package.acquire(self.environment, False), directory)
+
+    def test_existing_cache_precedes_even_an_invalid_download_manifest(self):
+        directory = self.package.acquire(self.environment, True)
+        materials = self.root / 'downloads'; materials.mkdir()
+        (materials / 'manifest.json').write_text('invalid JSON; cache must win')
+        self.environment.bootstrap.reset_mock()
+        self.assertEqual(self.package.acquire(self.environment, True), directory)
+        self.environment.bootstrap.assert_not_called()
+
+    def test_other_build_type_prebuilt_falls_back_to_source(self):
+        self.prebuilt()
+        self.args.build_type = 'Release'
+        result = self.package.acquire(self.environment, True)
+        self.environment.bootstrap.assert_called_once()
+        self.assertEqual(json.loads((result / 'cppgc-manifest.json').read_text())['identity']['build_type'], 'Release')
+
+    def test_targeted_prebuilt_abi_mismatch_is_rejected_not_built_around(self):
+        expected = self.package.identity(self.root, 'Debug')
+        self.prebuilt(manifest_identity=dict(expected['collector'], abi='wrong-ABI'))
+        with self.assertRaisesRegex(self.package.PackageError, 'ABI mismatch'):
+            self.package.acquire(self.environment, True)
+        self.environment.bootstrap.assert_not_called()
+        self.assertFalse(self.expected_directory().exists())
+        self.assertEqual(list(self.cache.glob('*.partial-*')), [])
+
+    def test_corrupt_matching_prebuilt_is_preserved_and_rejected(self):
+        archive = self.prebuilt(); archive.write_bytes(b'bad checksum')
+        with self.assertRaisesRegex(OSError, 'checksum/size mismatch'):
+            self.package.acquire(self.environment, True)
+        self.environment.bootstrap.assert_not_called()
+        self.assertEqual(archive.read_bytes(), b'bad checksum')
+        self.assertFalse(self.expected_directory().exists())
+
+    def test_valid_outer_checksum_cannot_approve_invalid_archive_format(self):
+        archive = self.prebuilt(); archive.write_bytes(b'not a gzip archive')
+        manifest = archive.parent / 'manifest.json'
+        value = json.loads(manifest.read_text()); entry = value['files'][0]
+        entry.update(size=archive.stat().st_size, sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
+        manifest.write_text(json.dumps(value))
+        with self.assertRaisesRegex(self.package.PackageError, 'Invalid cppgc prebuilt archive'):
+            self.package.acquire(self.environment, True)
+        self.environment.bootstrap.assert_not_called()
+        self.assertFalse(self.expected_directory().exists())
+
+    def test_read_only_build_phase_does_not_import_a_download(self):
+        self.prebuilt()
+        with self.assertRaisesRegex(self.package.PackageError, 'missing'):
+            self.package.acquire(self.environment, False)
+        self.assertFalse(self.cache.exists()); self.environment.bootstrap.assert_not_called()
+
+    def test_checkout_reuse_off_still_imports_prebuilt_without_compiling(self):
+        self.prebuilt(); self.args.dependency_reuse = 'off'
+        result = self.package.acquire(self.environment, True)
+        self.environment.bootstrap.assert_not_called()
+        self.assertTrue(result.is_relative_to(self.root))
+
+    def test_export_only_requires_verified_cache_and_never_bootstraps(self):
+        with self.assertRaisesRegex(self.package.PackageError, 'missing'):
+            self.package.export_downloads(self.environment)
+        self.environment.bootstrap.assert_not_called()
+        self.assertFalse((self.root / 'downloads').exists())
+
+    def test_export_verified_cache_round_trips_and_is_idempotent(self):
+        directory = self.package.acquire(self.environment, True)
+        self.environment.bootstrap.reset_mock()
+        materials = self.root / 'downloads'; materials.mkdir()
+        (materials / 'manifest.json').write_text(json.dumps({'format': 1, 'files': []}))
+        first = self.package.export_downloads(self.environment)
+        self.assertEqual(first['status'], 'exported')
+        self.assertEqual(self.package.export_downloads(self.environment)['status'], 'existing')
+        self.environment.bootstrap.assert_not_called()
+        self.args.cppgc_dependency_cache = self.home / 'second-empty-cache'
+        imported = self.package.acquire(self.environment, True)
+        self.assertEqual((directory / 'package.json').read_bytes(), (imported / 'package.json').read_bytes())
+        self.environment.bootstrap.assert_not_called()
 
     def test_hit_reuses_sealed_bytes_without_bootstrap(self):
         directory = self.package.acquire(self.environment, prepare=True)
@@ -178,6 +281,43 @@ class CollectorPackageTests(unittest.TestCase):
                 self.package.acquire(self.environment, prepare=True)
         self.environment.bootstrap.assert_not_called()
         self.assertFalse(sibling.exists())
+
+
+class RepositoryCollectorArchives(unittest.TestCase):
+    def test_declared_sources_are_self_contained_and_verified_offline(self):
+        import cppgc_materials
+        with patch.object(cppgc_materials, 'checkout', side_effect=AssertionError('source validation must not fetch')):
+            archive = cppgc_materials.check_source_archive(SCRIPT.parents[1])
+        self.assertTrue(archive.is_file())
+
+    def test_declared_archives_and_actual_matching_import(self):
+        import cppgc_package as package
+        import repository_downloads
+        import native_package
+        root = SCRIPT.parents[1]
+        expected = package.identity(root, 'Debug')
+        manifest = repository_downloads.manifest(root)
+        entries = [p for p in manifest['files'] if p['name'].startswith('cppgc-prebuilt-')]
+        self.assertTrue(entries, 'repository must publish at least one verified cppgc prebuilt')
+        for entry in entries:
+            archive = repository_downloads.archive(root, entry['name'])
+            with tempfile.TemporaryDirectory() as temporary:
+                native_package.unpack(archive, Path(temporary), entry['cppgc_identity'])
+        with tempfile.TemporaryDirectory() as temporary:
+            args = SimpleNamespace(build_type='Debug', build_jobs=1, dependency_reuse='auto',
+                cppgc_root=None, cppgc_dependency_cache=Path(temporary) / 'empty-cache')
+            env = SimpleNamespace(root=root, base=Path(temporary) / 'unused-build', args=args,
+                bootstrap=Mock(side_effect=AssertionError('actual prebuilt import must not compile')))
+            available = package.prebuilt_archive(root, expected)
+            if available is None:
+                print('No prebuilt for this host profile; foreign archives verified, source fallback remains required')
+            else:
+                installed = package.acquire(env, True)
+                self.assertEqual(env.cppgc_package_info['status'], 'imported')
+                self.assertTrue(package.install_matches(root, installed, expected))
+                env.bootstrap.assert_not_called()
+                self.assertFalse(env.base.exists())
+                print('Actual matching cppgc prebuilt imported from downloads without building')
 
 
 class CollectorConcreteCallbackTests(unittest.TestCase):

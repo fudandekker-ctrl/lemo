@@ -305,6 +305,7 @@ def parser():
     modes.add_argument('--environment-only', action='store_true', help='Prepare selected dependencies without configuring or building project targets')
     modes.add_argument('--build-only', action='store_true', help='Build selected targets using verified existing dependencies')
     modes.add_argument('--preflight-only', action='store_true', help='Validate all selected native inputs without preparing or compiling')
+    modes.add_argument('--export-cppgc-package-only', action='store_true', help='Export a verified cppgc install to downloads without compiling')
     modes.add_argument('--prepare-materials-only', action='store_true', help='Explicitly fetch and register fixed cppgc source materials; never compile')
     modes.add_argument('--execute-only', action='store_true', help='Execute tests using verified existing dependencies and build')
     result.add_argument('--pg-source-archive', type=Path, help='Read-only PostgreSQL source archive for offline preparation')
@@ -680,7 +681,7 @@ class Runner:
             raise EnvironmentError('--native-package-only requires --prepare-only')
         if self.args.nightly and (self.args.environment_only or self.args.build_only or self.args.execute_only):
             raise EnvironmentError('nightly uses --prepare-only for explicit preparation and --nightly-prepared for execution')
-        if self.args.prepare_target and not (self.args.prepare_only or self.args.build_only or self.args.environment_only or self.args.list or self.args.preflight_only or self.args.prepare_materials_only):
+        if self.args.prepare_target and not (self.args.prepare_only or self.args.build_only or self.args.environment_only or self.args.list or self.args.preflight_only or self.args.prepare_materials_only or self.args.export_cppgc_package_only):
             raise EnvironmentError('--prepare-target requires --prepare-only')
         commands, selection = self.selection()
         if self.args.prepare_target and not selection['main']:
@@ -703,7 +704,7 @@ class Runner:
         if self.args.list:
             print(json.dumps(self.report, indent=2))
             return 0
-        if (self.args.preflight_only or self.args.prepare_materials_only) and (self.args.nightly or self.args.tpcds_trace or self.args.tpcds_cspark_once):
+        if (self.args.preflight_only or self.args.prepare_materials_only or self.args.export_cppgc_package_only) and (self.args.nightly or self.args.tpcds_trace or self.args.tpcds_cspark_once):
             raise EnvironmentError('Native preflight/material modes cannot run remote SQL workflows')
         if self.args.tpcds_trace or self.args.tpcds_cspark_once or (self.args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
             from nightly_remote import workflow
@@ -739,7 +740,7 @@ class Runner:
         lock = (self.root / 'runs/.test-runner.lock').open('a')
         try:
             try:
-                if (needs_engine or 'runner' in selection['auxiliary']) and not self.args.prepare_materials_only:
+                if (needs_engine or 'runner' in selection['auxiliary']) and not (self.args.prepare_materials_only or self.args.export_cppgc_package_only):
                     self.report['tools'] = require_tools('metadata' in features)
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -752,6 +753,16 @@ class Runner:
             try:
                 self.report['timings'] = {}
                 phase_started = time.monotonic()
+                if self.args.export_cppgc_package_only:
+                    material_report = self.output / 'cppgc-package-export.json'
+                    command = [sys.executable, self.root / 'scripts/cppgc_package.py', '--export-downloads',
+                               '--build-type', self.args.build_type, '--result', material_report]
+                    for name in ('cppgc_root', 'cppgc_dependency_cache'):
+                        if getattr(self.args, name): command += ['--' + name.replace('_', '-'), getattr(self.args, name)]
+                    self.command(command)
+                    self.report['material_exports'] = json.loads(material_report.read_text())
+                    self.report['status'] = 'materials-prepared'
+                    return 0
                 if self.args.prepare_materials_only:
                     material_report = self.output / 'material-exports.json'
                     self.command([sys.executable, self.root / 'scripts/cppgc_materials.py', '--result', material_report])
