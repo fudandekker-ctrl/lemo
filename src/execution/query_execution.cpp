@@ -299,7 +299,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         }
         const auto sort=plan_cast<const SortExec>(node);
         const bool native_sort=sort && (!sort->global() ||
-            plan_cast<const c::SinglePartition>(sort->child()->output_partitioning()));
+            sort->child()->output_partitioning()->satisfies(*sort->required_child_distribution()[0]));
         if(const auto topk=plan_cast<const TakeOrderedAndProjectExec>(node)) {
             if(!topk->output().empty() && !topk->child()->output().empty() && topk->children().size()==1 &&
                 !topk->sort_order().empty() && topk->limit()>0 && topk->offset()>=0 && topk->offset()<topk->limit()) {
@@ -322,6 +322,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
              (global_limit && plan_cast<const c::SinglePartition>(global_limit->child()->output_partitioning())));
         const auto shuffle = plan_cast<const exchange::ShuffleExchangeExec>(node);
         const bool single = shuffle && plan_cast<const c::SinglePartition>(shuffle->output_partitioning());
+        const bool native_range = shuffle && bool(plan_cast<const c::RangePartitioning>(shuffle->output_partitioning()));
         const auto hash = shuffle ? plan_cast<const c::HashPartitioning>(shuffle->output_partitioning()) : PlanningBorrow<const c::HashPartitioning>();
         const bool native_hash = [&] {
             if (!hash || hash->num_partitions() < 2 || hash->num_partitions() > 4096) return false;
@@ -330,7 +331,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 return bool(plan_cast<const c::AttributeReference>(key)) && key->deterministic();
             });
         }();
-        if ((plan_cast<const ProjectExec>(node) || plan_cast<const FilterExec>(node) || single || native_hash || native_sort || native_limit) &&
+        if ((plan_cast<const ProjectExec>(node) || plan_cast<const FilterExec>(node) || single || native_hash || native_range || native_sort || native_limit) &&
                 node->children().size() == 1) {
             visit(node->children()[0]); return;
         }

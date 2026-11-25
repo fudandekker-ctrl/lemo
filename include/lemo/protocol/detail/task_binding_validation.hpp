@@ -18,7 +18,7 @@ template<class Task, class Table> auto view(const Task &task,const Table &table)
     return View<Task,Table>{task.inputs,task.input_ports,task.output_ports,table,{}};
 }
 template<class Binding, class Require> void validate(const NativeTaskFragment &computation,
-    const NativeTaskRegion &region,const Binding &spec,Require require) {
+    const NativeTaskRegion &region,const Binding &spec,Require require,const NativeRangeMapSpec *range_map=nullptr) {
     constexpr uint64_t max_entries=10000;
     const auto *fragment=&computation;
     for (const auto &port : spec.output_ports)
@@ -55,7 +55,14 @@ template<class Binding, class Require> void validate(const NativeTaskFragment &c
         }
         if (leaf.range) {
             const auto &range = *leaf.range;
-            if (range.role == NativeRangeRole::Route) require(output.layout == OutputLayout::Range &&
+            if(is_native_range_map(leaf)) {
+                std::optional<NativeRangeMapSpec> decoded;
+                const auto *map=range_map;
+                if(!map) {decoded=decode_native_range_map(leaf).map;map=&*decoded;}
+                require(output.layout==OutputLayout::Range && output.buckets==map->buckets && output.key_fields.size()==1 &&
+                    output.key_fields.front()==leaf.output_schema.at(map->keys.front().column_index).id,
+                    "native Range map sidecar output layout");
+            } else if (range.role == NativeRangeRole::Route) require(output.layout == OutputLayout::Range &&
                 output.buckets == range.buckets && (output.key_fields.size()==1?output.key_fields.front():0) == leaf.output_schema[range.bucket_column].id,
                 "native Range Route output layout");
             else require(output.layout == OutputLayout::Single, "native Range Sort/Bounds output layout");

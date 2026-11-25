@@ -11,7 +11,7 @@
 namespace lemo {
 // Only sampled Range leaves need the larger bounded native computation recipe.
 constexpr uint64_t native_fragment_payload_limit(uint32_t format) {
-    return (format == 52 ? 2u : 1u) * 1024u * 1024u;
+    return (format == 83 ? 5u : format == 82 ? 3u : format == 52 ? 2u : 1u) * 1024u * 1024u;
 }
 
 // Scope 9 is retired and must never be reused.
@@ -209,4 +209,30 @@ std::string encode_native_task_fragment(const NativeTaskFragment &fragment);
 // Size inspection only; caller must validate before using it as admission evidence.
 WireSize native_task_fragment_wire_size(const NativeTaskFragment &fragment);
 NativeTaskFragment decode_native_task_fragment(const std::string &text);
+// Construction-time RangePartitioner actions. The child is the original
+// checked, source-free per-partition computation; sampling never introduces a
+// Task I/O boundary or a row/value transport codec.
+struct NativeRangeSampleSpec {
+    bool resample = false;
+    uint32_t partitions = 1, sample_size = 0;
+    int64_t seed = 0;
+    double fraction = 0;
+    std::vector<NativeTopNKey> keys;
+};
+struct NativeRangeSampleProgram {
+    NativeRangeSampleSpec sample;
+    NativeTaskFragment input;
+};
+bool is_native_range_sample(const NativeTaskFragment &);
+NativeRangeSampleProgram decode_native_range_sample(const NativeTaskFragment &);
+NativeTaskFragment make_native_range_sample(const NativeTaskFragment &, const NativeRangeSampleSpec &);
+struct NativeRangeMapSpec {
+    uint32_t input_partitions = 1, buckets = 1;
+    std::vector<NativeTopNKey> keys;
+    std::vector<std::string> bounds;
+};
+struct NativeRangeMapProgram { NativeRangeMapSpec map; NativeTaskFragment input; };
+bool is_native_range_map(const NativeTaskFragment &);
+NativeRangeMapProgram decode_native_range_map(const NativeTaskFragment &);
+NativeTaskFragment make_native_range_map(const NativeTaskFragment &, const NativeRangeMapSpec &);
 } // namespace lemo

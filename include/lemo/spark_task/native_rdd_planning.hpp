@@ -260,19 +260,21 @@ private:
 };
 class NativeShuffledPlanningRDD final : public NativeBatchPlanningRDD {
     struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeHashShuffleBinding>,
-        cppgc::Member<const execution::CollectLimitExec>, cppgc::Member<const execution::TakeOrderedAndProjectExec>> fields; };
+        cppgc::Member<const execution::CollectLimitExec>, cppgc::Member<const execution::TakeOrderedAndProjectExec>,
+        cppgc::Member<const NativeRangeShuffleBinding>> fields; };
     friend struct catalyst::NodeFactory<NativeShuffledPlanningRDD>;
     using InternalOrigin = std::variant<std::monostate, execution::PlanningBorrow<const execution::CollectLimitExec>,
         execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec>>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr, Ptr,
         std::shared_ptr<NativeBatchShuffleDependency>, NativePlanningServicesAttachment,
-        NativeHashShuffleBinding::Ptr, InternalOrigin = {});
+        NativeHashShuffleBinding::Ptr, InternalOrigin = {}, NativeRangeShuffleBinding::Ptr = {});
 public:
     NativeShuffledPlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : NativeBatchPlanningRDD(access, std::move(args.base)), fields_(std::move(args.fields)) {}
     Ptr parent() const;
     std::shared_ptr<NativeShuffledRDD> typed_core() const;
     NativeHashShuffleBinding::Ptr hash_binding() const;
+    NativeRangeShuffleBinding::Ptr range_binding() const;
     execution::PlanningBorrow<const execution::CollectLimitExec> collect_origin() const;
     execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> take_ordered_origin() const;
     const std::shared_ptr<NativeBatchShuffleDependency> &dependency() const;

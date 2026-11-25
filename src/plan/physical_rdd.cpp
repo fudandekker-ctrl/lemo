@@ -455,9 +455,9 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
                     require(dependency.kind == DependencyKind::RangeExchange && rdd.partitions == bucket_domain(spec.buckets),
                         "Range dependency changed selected bucket domain");
                     const auto *route = dynamic_cast<const RangeRouteNode *>(&plan.node(dependency.producer.node));
-                    require(route && route->parameters().buckets == spec.buckets &&
+                    require(spec.fixed_range_bounds || (route && route->parameters().buckets == spec.buckets &&
                         route->parameters().bounds == *spec.bounds && same_range_order(route->parameters().order, spec.range_order) &&
-                        spec.keys.size() == 1 && spec.keys.front().value == route->parameters().bucket_output,
+                        spec.keys.size() == 1 && spec.keys.front().value == route->parameters().bucket_output),
                         "Range Exchange differs from routed bucket/Bounds contract");
                 } else throw PhysicalCapabilityUnavailable("physical RDD Exchange validation is not connected");
             } else {
@@ -528,7 +528,7 @@ void validate_physical_rdd_graph(const PreparedPhysicalPlan &prepared, const Phy
         const auto &properties = prepared.properties().at(result.output);
         if (properties.partitioning.kind == PartitioningKind::Range) {
             require(plan.result().ordered_partition_consumption && properties.partitioning.partitions &&
-                properties.partitioning.bounds && result.partitions == bucket_domain(*properties.partitioning.partitions) &&
+                (properties.partitioning.bounds || properties.partitioning.fixed_range_bounds) && result.partitions == bucket_domain(*properties.partitioning.partitions) &&
                 ordering_satisfies(properties.ordering, plan.result().ordering),
                 "ordered Range result lacks exact bucket/order proof");
         } else require(result.partitions.size() == 1, "ordered result requires the prepared Single domain");

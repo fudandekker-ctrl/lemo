@@ -8,6 +8,7 @@
 #include "lemo/duckdb/types.hpp"
 #include "lemo/native_planning/state.hpp"
 #include "lemo/native_planning/distribution.hpp"
+#include "lemo/native_planning/range.hpp"
 #include "lemo/rdd/coalesced_partitioner.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
@@ -190,6 +191,63 @@ void NativeSortBinding::revalidate(d::Connection &connection, const e::SortExec 
     const auto current = bind_sort_orders(connection, sort);
     for (size_t i = 0; i < previous.size(); ++i)
         require(current[i]->fast_equals(*previous[i]), "native Sort ordering qualification differs from frozen certificate");
+}
+
+namespace {
+void require_range_declaration(e::PlanningBorrow<const e::exchange::ShuffleExchangeExec> exchange,
+        e::PlanningBorrow<const e::SortExec> sort, NativeBatchPlanningRDD::Ptr parent,
+        const NativeRangeShuffleFacts &facts) {
+    const auto range=exchange?e::CurrentAccess::get().cast<const c::RangePartitioning>(exchange->output_partitioning()):
+        e::PlanningBorrow<const c::RangePartitioning>{};
+    require(range && sort && sort->global() && parent && find_native_partition_input(*parent) &&
+        sort->child()->fast_equals(*exchange) && exchange->child()->fast_equals(*parent->region()) &&
+        same_attributes(exchange->output(),parent->region()->output()) &&
+        range->num_partitions()>0 && range->num_partitions()<=4096 &&
+        facts.partitioner()->ascending() && facts.partitioner()->num_partitions()<=range->num_partitions(),
+        "native Range binding requires its actual source, Sort and completed RangePartitioner");
+    const auto orders=sort->sort_order(),partition_orders=range->ordering();
+    require(!orders.empty() && orders.size()==partition_orders.size(),"Range partition ordering width differs from actual Sort");
+    for(size_t i=0;i<orders.size();++i)require(orders[i]->fast_equals(*partition_orders[i]) &&
+        bool(e::CurrentAccess::get().cast<const c::AttributeReference>(orders[i]->child())),
+        "Range partition ordering differs from its direct Sort key");
+}
+}
+NativeRangeShuffleBinding::GCArgs NativeRangeShuffleBinding::prepare(e::PlanningOwnerAccess &access,
+        e::PlanningBorrow<const e::exchange::ShuffleExchangeExec> exchange,
+        e::PlanningBorrow<const e::SortExec> sort, NativeBatchPlanningRDD::Ptr parent, NativeRangeShuffleFacts facts) {
+    require_range_declaration(exchange,sort,parent,facts);
+    auto session=parent->services()->open_compile_session();require(bool(session),"Range ordering compilation session unavailable");
+    const auto schema=native_rdd_task_output_schema(*parent);
+    auto binding=c::NodeFactory<NativeSortBinding>::make(access,session->connection(),sort,schema);
+    for(const auto &ordinal:binding->input_ordinals())require(ordinal.has_value(),"Range sampling requires direct ordering slots");
+    return {{access.member(exchange),access.member(sort),access.member(parent),access.member(binding),c::qualify_native(std::move(facts))}};
+}
+e::PlanningBorrow<const e::exchange::ShuffleExchangeExec> NativeRangeShuffleBinding::actual() const {
+    return e::CurrentAccess::get().local(std::get<0>(fields_.get<0>()));
+}
+NativeBatchPlanningRDD::Ptr NativeRangeShuffleBinding::parent() const {
+    return e::CurrentAccess::get().local(std::get<2>(fields_.get<0>()));
+}
+std::vector<NativeTopNKey> NativeRangeShuffleBinding::keys() const {
+    const auto binding=e::CurrentAccess::get().local(std::get<3>(fields_.get<0>()));
+    const auto orders=binding->orders();const auto layout=native_rdd_output_layout(parent());
+    std::vector<NativeTopNKey> result;
+    for(size_t i=0;i<orders.size();++i) {
+        const auto ordinal=binding->input_ordinals().at(i);
+        require(ordinal && *ordinal<layout->business_to_storage().size(),"Range key no longer names its original child occurrence");
+        const auto storage=layout->business_to_storage().at(*ordinal);
+        require(!native_value_codec_type(layout->business_attributes().at(*ordinal)->data_type()) &&
+            native_range_type(layout->business_attributes().at(*ordinal)->data_type()),"Range key comparison is unsupported");
+        result.push_back({storage,!orders[i]->direction().is_ascending(),orders[i]->null_ordering().is_nulls_first()});
+    }
+    return result;
+}
+void NativeRangeShuffleBinding::validate() const {
+    const auto sort=e::CurrentAccess::get().local(std::get<1>(fields_.get<0>()));
+    require_range_declaration(actual(),sort,parent(),std::get<4>(fields_.get<0>()).get());
+    e::CurrentAccess::get().local(std::get<3>(fields_.get<0>()))->validate(*sort,parent()->region()->output(),
+        native_rdd_task_output_schema(*parent()));
+    (void)keys();
 }
 
 e::SparkPlan::Attributes NativeRDDOutputLayout::actual_attributes(e::PlanningBorrow<const NativeBatchPlanningRDD> owner) {

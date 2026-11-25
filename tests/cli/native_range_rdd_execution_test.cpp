@@ -4,6 +4,10 @@
 #include <unistd.h>
 #include "../registered_cluster_fixture.hpp"
 #include "../native_query_fixture.hpp"
+#include "../native_resource_fixture.hpp"
+#include "lemo/native_planning/compilation_identity.hpp"
+#include "lemo/catalyst/rules/rule.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/cli/native_read_planning.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
@@ -215,15 +219,25 @@ Built compile(Input input) {
         logical=c::Limit::apply(make<c::Literal>(d::Value::INTEGER(input.limit)),logical);
         if(input.offset)logical=make<c::Offset>(make<c::Literal>(d::Value::INTEGER(input.offset)),logical);
     }
-    if(input.limit_mode==8) {
+    if(input.limit_mode==8 || input.limit_mode==9) {
         auto order=make<c::SortOrder>(logical->output()[0],input.descending?c::SortDirection::descending():c::SortDirection::ascending());
-        logical=make<c::Sort>(c::SortOrder::Ordering{order},false,logical);
+        logical=make<c::Sort>(c::SortOrder::Ordering{order},input.limit_mode==9,logical);
     }
     const auto attribute=logical->output().at(0);
     if(input.pipeline)conf->set_conf_string("spark.sql.optimizer.excludedRules",
         conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
         ",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.PruneFilters,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.EliminateLimits");
     NativeReadSessionOptions options;options.planner.leaf_node_default_parallelism=input.fallback;
+    if(input.limit_mode==9) {
+        options.preparations.remove_redundant_projects=false;
+        options.preparations.ordering_aware_limit_offset=false;
+        options.preparations.replace_hash_with_sort_aggregate=false;
+        options.preparations.remove_redundant_sorts=false;
+        options.preparations.remove_redundant_window_group_limits=false;
+        options.preparations.optimize_out_repartition=false;
+        conf->set_conf_string("spark.sql.optimizer.excludedRules",conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
+            ",org.apache.spark.sql.catalyst.optimizer.EliminateSorts");
+    }
     NativeReadSession::Ptr session;
     try {
         session=NativeReadSession::create(access, connection_lease,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
@@ -233,6 +247,12 @@ Built compile(Input input) {
     Borrow<e::SQLPlanningRDD> wrapper;
     try {
         auto qe=session->execute_plan(logical);
+        if(input.limit_mode==9) {
+            const auto retained=cast<e::SortExec>(qe->executed_plan());
+            check(retained && retained->global() && retained->child()->output_partitioning()->satisfies(
+                *retained->required_child_distribution()[0]),
+                "disabled optional rules must retain a legal global Sort without an unnecessary Exchange");
+        }
         wrapper=cast<e::SQLPlanningRDD>(qe->to_rdd());
     } catch(const std::exception &error) { throw ObservedFailure(Phase::ToRDD,error.what()); }
     check(bool(wrapper),"Range bypassed original QueryExecution/SQLExecutionRDD");
@@ -279,7 +299,7 @@ Built compile(Input input) {
             auto order=make<c::SortOrder>(root->region()->output()[0],input.descending?c::SortDirection::descending():c::SortDirection::ascending());
             physical=make<e::SortExec>(c::SortOrder::Ordering{order},false,root->region());
         }
-        if(input.limit_mode!=4 && input.limit_mode!=6 && input.limit_mode!=8) {physical->bind_rdd_backend(backend);wrapper=make<e::SQLPlanningRDD>(physical->execute(),*conf);}
+        if(input.limit_mode!=4 && input.limit_mode!=6 && input.limit_mode!=8 && input.limit_mode!=9) {physical->bind_rdd_backend(backend);wrapper=make<e::SQLPlanningRDD>(physical->execute(),*conf);}
         auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(172),0},p::SessionId(173),storage);
         const bool gather=input.limit_mode>=7?false:input.limit_mode>=5?expected_parts>1:input.limit_mode>=3?expected_parts!=1:input.limit_mode==2 && expected_parts>1 && input.limit!=0;
         check(execution.query.validation && execution.query.stages.size()==size_t(gather?2:1),
@@ -392,6 +412,135 @@ std::vector<int64_t> read(d::Connection &connection,const std::string &sql) {
     }
     return rows;
 }
+// Test-only typed-plan ingress through the real extension hook. This does not
+// advertise PG VALUES/generate_series ingress, which remains a separate scope.
+class OrdinarySortInput final : public c::Rule<c::LogicalPlan> {
+    using GCArgs=std::tuple<cppgc::Member<const c::LogicalPlan>>;
+    friend struct c::NodeFactory<OrdinarySortInput>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,c::LogicalPlan::Ptr target) {return {access.member(target)};}
+public:
+    OrdinarySortInput(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept
+        : Rule(access,"test.OrdinarySortInput"),fields_(std::move(args)) {}
+    Ptr apply(const Ptr &) const override {return e::CurrentAccess::get().local(fields_.get<0>());}
+    void Trace(cppgc::Visitor *visitor) const override {Rule::Trace(visitor);fields_.Trace(visitor);}
+private:c::PlanningFields<cppgc::Member<const c::LogicalPlan>> fields_;
+};
+class PreparationJobs final : public PlanningJobExecutor {
+public:
+    PreparationJobs(fs::path root,std::vector<Endpoint> endpoints):root_(std::move(root)),endpoints_(std::move(endpoints)) {}
+    DeliveredQueryResult run_job(CompiledQuery job) override {
+        bool owner=false;try {(void)e::CurrentAccess::get();owner=true;}catch(const std::logic_error &) {}
+        check(!owner && job.native_job && job.validation,"sampling Job must execute outside owner with real Job provenance");
+        check(job.stages.size()==1 && job.stages[0].exchanges.empty(),"sampling acquired a data Shuffle");
+        const auto sample=decode_native_range_sample(*job.stages[0].native_fragment).sample;
+        check(!sample.resample || sample.fraction>0,"resample lost Bernoulli fraction");
+        if(!sample.resample)check(sample.sample_size==expected_budget,"SQL sample-size hint/default differs from Spark");
+        auto coordinator=std::make_unique<test::RegisteredCoordinator>(root_/std::to_string(jobs_.size()),endpoints_);
+        ++calls;
+        auto result=coordinator->execute_result(job,QueryResultDelivery::LocalFile);
+        jobs_.push_back(std::move(coordinator));return result;
+    }
+    uint32_t expected_budget=0,calls=0;
+private:
+    fs::path root_;std::vector<Endpoint> endpoints_;
+    std::vector<std::unique_ptr<test::RegisteredCoordinator>> jobs_;
+};
+std::vector<std::vector<std::string>> values(d::Connection &connection,const std::string &sql) {
+    auto result=connection.Query(sql);if(result->HasError())throw FixtureFailure(result->GetError());
+    std::vector<std::vector<std::string>> output;
+    while(auto chunk=result->Fetch())for(d::idx_t row=0;row<chunk->size();++row) {
+        std::vector<std::string> entry;
+        for(d::idx_t col=0;col<chunk->ColumnCount();++col)entry.push_back(chunk->GetValue(col,row).ToString());
+        output.push_back(std::move(entry));
+    }
+    return output;
+}
+void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoint> &workers) {
+    size_t serial=0;
+    // Range same-direction requires no Exchange; opposite-direction must sample
+    // and reshuffle. Empty Range has zero maps and one actual reducer.
+    for(bool local:{false,true})for(bool descending:{false,true})for(int mode:{0,1,2,3}) {
+        if(!local && mode==3)continue;
+        const auto root=directory.path/("ordinary-sort-"+std::to_string(serial++));fs::create_directories(root);
+        auto runtime=NativePlanningRuntime::create_native_safe();
+        auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),
+            NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+        auto host=std::make_shared<e::PlanningHeapHost>();NativeReadPlanningRoots roots;
+        std::string oracle_sql;
+        host->invoke([&](e::PlanningOwnerAccess &access) {
+            auto thread=util::ThreadContext::bind_root();c::LogicalPlan::Ptr logical;
+            if(local) {
+                auto owner=NativePlanningConnection::create(std::make_unique<d::Connection>(runtime->database()));
+                const std::string sql=mode==3?"SELECT 7::BIGINT k, 'x'::VARCHAR v FROM range(6)":
+                    mode==1?"SELECT 1::BIGINT k, 'x'::VARCHAR v WHERE FALSE":
+                    "SELECT * FROM (VALUES (3::BIGINT,'z'),(NULL,'a'),(1,'c'),(3,'a'),(1,'c'),(NULL,'b')) t(k,v)";
+                auto rows=owner.get()->Query(sql);if(rows->HasError())rows->ThrowError();
+                std::vector<d::unique_ptr<d::DataChunk>> chunks;std::vector<std::reference_wrapper<d::DataChunk>> refs;
+                while(auto chunk=rows->Fetch())chunks.push_back(std::move(chunk));
+                for(auto &chunk:chunks)refs.emplace_back(*chunk);
+                auto data=std::make_shared<NativeLocalRelationData>(owner,rows->GetTypes(),refs);
+                logical=make<c::LocalRelation>(c::LogicalPlan::Attributes{
+                    make<c::AttributeReference>("k",d::LogicalType::BIGINT,true),
+                    make<c::AttributeReference>("v",d::LogicalType::VARCHAR,true)},catalyst_local_relation_data(data));
+                oracle_sql="SELECT * FROM ("+sql+") t";
+            } else {
+                logical=make<c::Range>(0,mode==1?0:13,1,6);
+                oracle_sql="SELECT range FROM range("+std::string(mode==1?"0":"13")+")";
+            }
+            if(mode==2) {logical=make<c::Filter>(make<c::Literal>(d::Value::BOOLEAN(false)),logical);oracle_sql+=" WHERE FALSE";}
+            c::Project::ProjectList projects;for(auto attr:logical->output())projects.push_back(make<c::Alias>(attr,attr->name()));
+            logical=make<c::Project>(projects,logical);
+            c::SortOrder::Ordering order{make<c::SortOrder>(logical->output()[0],descending?c::SortDirection::descending():c::SortDirection::ascending(),(local?c::NullOrdering::nulls_last():c::NullOrdering::nulls_first()))};
+            if(local)order.push_back(make<c::SortOrder>(logical->output()[1],c::SortDirection::descending(),c::NullOrdering::nulls_first()));
+            logical=make<c::Sort>(order,true,logical);
+            auto experimental=make<sql::ExperimentalMethods>();experimental->set_extra_optimizations({make<OrdinarySortInput>(logical)});
+            roots.catalog=access.export_root(make_bound_native_read_catalog(access));
+            roots.hints=access.export_root(access.cast<const c::HintErrorHandler>(make<Hints>()));roots.experimental=access.export_root(experimental);
+            roots.diagnostics=access.export_root(make_native_read_log_diagnostics(access));
+        });
+        NativeReadPlanningApplication app(runtime,context,host,std::move(roots));
+        auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+        conf->set_conf_string("spark.sql.optimizer.excludedRules",conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
+            ",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.PruneFilters,org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.EliminateSorts");
+        conf->set_conf_string("spark.sql.adaptive.enabled","false");
+        PreparationJobs jobs(root/"preparation",workers);jobs.expected_budget=200; // ceil(3 * 100 * 4 / 6)
+        auto configure_sort=[](e::PlanningOwnerAccess &) {
+            NativeReadPlanningConfiguration result;auto &options=result.session;
+            options.planner.leaf_node_default_parallelism=6;
+            options.preparations.requirements.num_shuffle_partitions=4;
+            options.preparations.requirements.default_num_shuffle_partitions=4;
+            options.preparations.remove_redundant_projects=false;options.preparations.ordering_aware_limit_offset=false;
+            options.preparations.replace_hash_with_sort_aggregate=false;options.preparations.remove_redundant_sorts=false;
+            options.preparations.remove_redundant_window_group_limits=false;options.preparations.optimize_out_repartition=false;
+            return result;
+        };
+        auto input=test::resource_query_fixture();
+        const auto identity=p::PlanIdentity{p::PlanId(native_physical::compilation_identity()),0};
+        auto compiled=app.compile(input,{},conf,configure_sort,identity,p::SessionId(native_physical::compilation_identity()),[]{},{},&jobs);
+        const bool exchange=local || descending || mode==1;
+        check(compiled.query.stages.size()==size_t(exchange?2:1),"ordinary Sort acquired or lost a real Shuffle boundary");
+        if(exchange) {
+            const auto &maps=compiled.query.stages.front();
+            check(is_native_range_map(*maps.native_fragment) && maps.exchanges.size()==1 && maps.exchanges[0].kind==ExchangeKind::Range,
+                "ordinary Sort lost its completed Range writer");
+            const auto map=decode_native_range_map(*maps.native_fragment).map;
+            check(map.buckets==map.bounds.size()+1 && map.buckets<=4 &&
+                compiled.query.stages.back().tasks.size()==map.buckets,"actual reducers must follow distinct completed boundaries");
+            if(mode==1 || mode==2)check(map.buckets==1,"empty sampling must collapse to one actual reducer");
+            if(mode==3)check(map.buckets==2 && compiled.query.stages.back().tasks.size()==2,
+                "nonempty duplicate complete keys must shrink four requested reducers to two actual reducers");
+            check(jobs.calls==unsigned(mode==1?0:1),"ordinary Sort sampled the wrong source domain");
+        } else check(jobs.calls==0,"already ordered Range distribution must skip sampling");
+        test::RegisteredCoordinator coordinator(root/"result",workers);
+        auto result=coordinator.execute_result(compiled.query,QueryResultDelivery::LocalFile);
+        d::Connection oracle(runtime->database());
+        oracle_sql+=" ORDER BY 1 "+std::string(descending?"DESC":"ASC")+(local?" NULLS LAST":" NULLS FIRST");
+        if(local)oracle_sql+=", 2 DESC NULLS FIRST";
+        auto expected=values(oracle,oracle_sql);
+        check(!result.artifact.empty() && values(oracle,"SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")")==expected,
+            "global Sort must match the exact independent SQL sequence, including NULL/duplicate peers");
+    }
+}
 void run(const Directory &directory) {
     d::DuckDB oracle_database(nullptr);d::Connection oracle(oracle_database);
     constexpr auto lo=std::numeric_limits<int64_t>::min(),hi=std::numeric_limits<int64_t>::max();
@@ -417,6 +566,10 @@ void run(const Directory &directory) {
         Input input{0,4,1,slices,false,1,pipeline};input.limit_mode=7;input.descending=descending;plans.push_back(compile(input));
     }
     for(int slices:{1,3}) {Input input{0,10,1,slices,false,1,3};input.limit_mode=8;input.descending=true;plans.push_back(compile(input));}
+    for(int slices:{1,3,6})for(int pipeline:{1,2,3}) {
+        Input ascending{0,10,1,slices,false,1,pipeline};ascending.limit_mode=9;plans.push_back(compile(ascending));
+        Input descending{5,-7,-2,slices,false,1,pipeline};descending.limit_mode=9;descending.descending=true;plans.push_back(compile(descending));
+    }
     {Input input{5,5,1,3,false,1,1};input.limit_mode=7;input.descending=true;plans.push_back(compile(input));}
     for(int slices:{1,3})for(bool descending:{false,true}) {
         Input input{0,10,1,slices,false,1,3};input.limit_mode=6;input.limit=4;input.offset=1;input.descending=descending;plans.push_back(compile(input));
@@ -439,6 +592,7 @@ void run(const Directory &directory) {
     rejects(Phase::Lower,"Native Range partition exceeds DuckDB signed ordinal capacity",[&]{(void)compile({lo,hi,1});});
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    ordinary_sort_exchange(directory,{first.endpoint(),second.endpoint()});
     for(size_t index=0;index<plans.size();++index) for(size_t replay=0;replay<2;++replay) {
         const auto &built=plans[index];
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(index)+"-"+std::to_string(replay)),

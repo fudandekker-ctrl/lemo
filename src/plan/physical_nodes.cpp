@@ -573,13 +573,17 @@ void validate_parameters(const LocalRegionSpec &spec, const NodeDescription &nod
     }
 }
 void validate_parameters(const ExchangeSpec &spec, const NodeDescription &node, PhysicalNodeKind) {
+    require(!spec.fixed_range_bounds || (spec.mode==ExchangeMode::Range && !spec.bounds && spec.buckets>0 &&
+        spec.fixed_range_bounds->size()==size_t(spec.buckets-1)),"fixed Range partitioner has another layout/bucket count");
+    if(spec.fixed_range_bounds)for(size_t i=1;i<spec.fixed_range_bounds->size();++i)
+        require((*spec.fixed_range_bounds)[i-1]<(*spec.fixed_range_bounds)[i],"fixed Range boundaries are not strictly increasing");
     check_buckets(spec.buckets);
     switch (spec.mode) {
     case ExchangeMode::Hash:
         require(bool(spec.hash) && !spec.bounds && spec.range_order.empty(), "invalid Hash Exchange parameters");
         check_hash(*spec.hash, spec.keys, node); break;
     case ExchangeMode::Range:
-        require(spec.bounds && bool(*spec.bounds) && !spec.hash && !spec.range_order.empty(),
+        require(((spec.bounds && bool(*spec.bounds)) || spec.fixed_range_bounds) && !spec.hash && !spec.range_order.empty(),
             "Range Exchange has no bounds/order");
         check_keys(spec.keys, node); check_order(spec.range_order, node); break;
     case ExchangeMode::Gather:

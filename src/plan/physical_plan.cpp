@@ -205,7 +205,7 @@ void PhysicalPlan::validate(bool prepared) const {
         if (current.kind() == PhysicalNodeKind::Exchange) {
             const auto *exchange = dynamic_cast<const ExchangeNode *>(&current);
             require(exchange != nullptr, "Exchange kind is not an ExchangeNode");
-            if (exchange->parameters().mode == ExchangeMode::Range) {
+            if (exchange->parameters().mode == ExchangeMode::Range && !exchange->parameters().fixed_range_bounds) {
                 const auto *route = dynamic_cast<const RangeRouteNode *>(
                     &node(current.inputs().front().producer.node));
                 require(route != nullptr && route->parameters().bounds == *exchange->parameters().bounds,

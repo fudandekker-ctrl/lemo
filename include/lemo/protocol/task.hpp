@@ -12,7 +12,7 @@
 
 namespace lemo {
 
-inline constexpr uint32_t current_task_protocol = 92;
+inline constexpr uint32_t current_task_protocol = 94;
 
 struct TaskIdentity {
     std::string query_id;
@@ -78,17 +78,23 @@ public:
     uint32_t required_protocol() const { return required_protocol_; }
     const std::shared_ptr<const NativeTaskRegion> &region() const { return region_; }
     const std::vector<std::shared_ptr<const TaskComputationBase>> &children() const { return children_; }
+    const std::optional<NativeRangeSampleSpec> &range_sample() const { return range_sample_; }
+    const std::optional<NativeRangeMapSpec> &range_map() const { return range_map_; }
 private:
     TaskComputationBase(const TaskComputationBase &) = delete;
     TaskComputationBase &operator=(const TaskComputationBase &) = delete;
     TaskComputationBase(NativeTaskFragment fragment, std::string encoded, uint32_t protocol, std::shared_ptr<const NativeTaskRegion> region,
-        std::vector<std::shared_ptr<const TaskComputationBase>> children = {})
-        : fragment_(std::move(fragment)), encoded_fragment_(std::move(encoded)), required_protocol_(protocol), region_(std::move(region)), children_(std::move(children)) {}
+        std::vector<std::shared_ptr<const TaskComputationBase>> children = {},
+        std::optional<NativeRangeSampleSpec> sample = {}, std::optional<NativeRangeMapSpec> map = {})
+        : fragment_(std::move(fragment)), encoded_fragment_(std::move(encoded)), required_protocol_(protocol), region_(std::move(region)),
+          children_(std::move(children)),range_sample_(std::move(sample)),range_map_(std::move(map)) {}
     NativeTaskFragment fragment_;
     std::string encoded_fragment_;
     uint32_t required_protocol_;
     std::shared_ptr<const NativeTaskRegion> region_;
     std::vector<std::shared_ptr<const TaskComputationBase>> children_;
+    std::optional<NativeRangeSampleSpec> range_sample_;
+    std::optional<NativeRangeMapSpec> range_map_;
     friend std::shared_ptr<const TaskComputationBase> make_task_computation_base(const NativeTaskFragment &);
     friend std::shared_ptr<const TaskComputationBase> make_native_region_base(NativeTaskRegion,
         std::vector<NativeTaskSource>, std::vector<std::shared_ptr<const TaskComputationBase>>);
@@ -109,6 +115,7 @@ struct TaskSpec {
     std::optional<uint32_t> result_port = {}; // Explicit query-result intent; never inferred from layout.
     std::optional<uint32_t> collection_partition = {}; // Task84: actual parallel collection Partition index.
     std::optional<uint32_t> range_partition = {}; // Task85: actual Range RDD Partition index.
+    std::optional<uint32_t> input_partition = {}; // Task93/94: actual input RDD Partition for a mapPartitions computation.
 };
 // Exactly one of a standalone fragment and an immutable base may be present.
 const NativeTaskFragment *task_native_fragment(const TaskSpec &spec);

@@ -179,6 +179,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     };
     fs::path root;
     ClusterPlanResolver plan_resolver;
+    ClusterJobPlanResolver job_plan_resolver;
     ClusterReadContextResolver read_context;
     ClusterWriteResolver write_resolver;
     ClusterNativeDescribeResolver native_describe;
@@ -239,8 +240,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
     std::thread dispatcher;
     std::unique_ptr<NetworkServer> server;
     int lock_fd=-1;
-    Impl(Endpoint bind,std::string advertise,fs::path directory,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write,ClusterNativeDescribeResolver describe,ClusterSchemaResolver schema,ClusterWriteReceiptResolver receipt)
-        : root(fs::absolute(directory)),plan_resolver(std::move(resolve)),read_context(std::move(read)),write_resolver(std::move(write)),native_describe(std::move(describe)),schema_resolver(std::move(schema)),write_receipt(std::move(receipt)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
+    Impl(Endpoint bind,std::string advertise,fs::path directory,NetworkOptions config,int lease,ClusterPlanResolver resolve,QueryConsumptionOptions consume,ClusterReadContextResolver read,std::vector<ClusterCatalogSource> sources,ClusterWriteResolver write,ClusterNativeDescribeResolver describe,ClusterSchemaResolver schema,ClusterWriteReceiptResolver receipt,ClusterJobPlanResolver jobs)
+        : root(fs::absolute(directory)),plan_resolver(std::move(resolve)),job_plan_resolver(std::move(jobs)),read_context(std::move(read)),write_resolver(std::move(write)),native_describe(std::move(describe)),schema_resolver(std::move(schema)),write_receipt(std::move(receipt)),catalog_sources(std::move(sources)),options(std::move(config)),registry(lease,options.rpc_timeout_ms),consumption(consume),
           scheduling_queue([this](LogRecord event) {
               return scheduling_events.append(std::move(event));
           }, master_session) {
@@ -326,7 +327,9 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
             try { accepted=execution->request_cancel(q.insert_target.has_value()); }
             catch (...) { guard.lock(); --q.cancellation_checks; wake.notify_all(); throw; }
             guard.lock(); --q.cancellation_checks; wake.notify_all();
-            if (!accepted || q.publication_in_progress()) return false;
+            // A completed preparation Job is not publication of the user's
+            // query. Cancellation still owns the subsequent planning/main Job.
+            if ((!accepted && q.phase != QueryPhase::Planning) || q.publication_in_progress()) return false;
         }
         if(!q.cancel_accepted)query_event(q,"query_cancel_requested");
         q.cancel_accepted=true;
@@ -1469,10 +1472,79 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 if (q->cancel_accepted || stopping) throw Cancelled();
             };
             check_cancelled();
+            struct PreparationJobs final : PlanningJobExecutor {
+                Impl &service;
+                std::shared_ptr<Query> query;
+                PlanningCheck check_cancelled;
+                std::vector<std::shared_ptr<NetworkCoordinator>> completed;
+                std::vector<fs::path> directories;
+                uint64_t next = 0;
+                PreparationJobs(Impl &owner, std::shared_ptr<Query> source, PlanningCheck check)
+                    : service(owner), query(std::move(source)), check_cancelled(std::move(check)) {}
+                ~PreparationJobs() override {
+                    completed.clear();
+                    for (const auto &directory : directories) {
+                        std::error_code ignored;
+                        fs::remove_all(directory, ignored);
+                    }
+                }
+                DeliveredQueryResult run_job(CompiledQuery compiled) override {
+                    check_cancelled();
+                    require(compiled.validation && !compiled.lifecycle && compiled.snapshots.empty(),
+                        "preparation Job requires a validated source-free plan without an independent read lifecycle");
+                    for (const auto &stage : compiled.stages) {
+                        require(stage.exchanges.empty() && !stage.table_output,
+                            "source preparation Job cannot acquire Shuffle or table-write responsibilities");
+                        for (const auto &task : stage.tasks)
+                            require(task.inputs.empty() && task.input_ports.empty(),
+                                "source preparation Job cannot dispatch an external input without its read lifecycle");
+                    }
+                    auto hooks = service.scheduling_queue.scheduling(query->ticket, service.registry.scheduling());
+                    hooks.trace_parent = query->trace_parent;
+                    auto options = service.options;
+                    options.shuffle_metadata_endpoint = service.server->endpoint();
+                    const auto directory = service.root / (query->id + "-prepare-" + std::to_string(next++));
+                    auto execution = std::make_shared<NetworkCoordinator>(directory, options, std::move(hooks),
+                        service.task_scheduler, service.root / ".query-logs", service.query_history);
+                    auto definition = std::move(compiled).bind_execution(execution->query_id());
+                    {
+                        std::lock_guard<std::mutex> guard(service.mutex);
+                        if (query->cancel_accepted || service.stopping) throw Cancelled();
+                        require(!query->execution && query->phase == QueryPhase::Planning,
+                            "overlapping preparation execution");
+                        query->execution = execution;
+                        query->diagnostics = execution->diagnostics();
+                        query->execution_id = execution->query_id();
+                        service.query_event(*query, "planning_job_started");
+                    }
+                    struct Uninstall {
+                        Impl &service;
+                        std::shared_ptr<Query> query;
+                        std::shared_ptr<NetworkCoordinator> execution;
+                        ~Uninstall() {
+                            std::lock_guard<std::mutex> guard(service.mutex);
+                            if (query->execution == execution) query->execution.reset();
+                        }
+                    } uninstall{service, query, execution};
+                    auto factory = std::move(definition.result_action_factory);
+                    auto result = [&] {
+                        if (!factory) return execution->execute_result(std::move(definition), QueryResultDelivery::LocalFile);
+                        auto action = factory->create();
+                        require(bool(action), "preparation Result action factory returned null");
+                        return action->execute(*execution, std::move(definition), QueryResultDelivery::LocalFile);
+                    }();
+                    completed.push_back(std::move(execution));
+                    directories.push_back(directory);
+                    check_cancelled();
+                    return result;
+                }
+            } preparation_jobs(*this, q, check_cancelled);
             auto compiled=[&] {
                 StartupTrace timing("master","query.compile");
                 if(q->insert_target){writing=write_resolver({q->plan,q->insert_target,q->overwrite_partitions,q->cow_delete,q->cow_update,q->rewrite_files,q->rewrite_partition,q->overwrite_scope},q->partitions,q->principal,q->operation,q->pg_receipt,check_cancelled);require(bool(writing->publish),"missing write publication callback");}
-                return writing?CompiledQuery(std::move(writing->plan)):plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);
+                if (writing) return CompiledQuery(std::move(writing->plan));
+                if (job_plan_resolver) return job_plan_resolver(q->plan,q->partitions,q->principal,check_cancelled,preparation_jobs);
+                return plan_resolver(q->plan,q->partitions,q->principal,check_cancelled);
             }();
             struct LifecycleGuard {
                 std::shared_ptr<ExecutionLifecycle> lifecycle;
@@ -1622,8 +1694,8 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         }
     }
 };
-ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources,ClusterWriteResolver write_resolver,ClusterNativeDescribeResolver native_describe,ClusterSchemaResolver schema_resolver,ClusterWriteReceiptResolver write_receipt)
-    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver),std::move(native_describe),std::move(schema_resolver),std::move(write_receipt))) {}
+ClusterQueryService::ClusterQueryService(Endpoint bind,std::string advertise,fs::path root,NetworkOptions options,int lease_ms,ClusterPlanResolver plan_resolver,QueryConsumptionOptions consumption,ClusterReadContextResolver read_context,std::vector<ClusterCatalogSource> catalog_sources,ClusterWriteResolver write_resolver,ClusterNativeDescribeResolver native_describe,ClusterSchemaResolver schema_resolver,ClusterWriteReceiptResolver write_receipt,ClusterJobPlanResolver job_plan_resolver)
+    : impl_(std::make_unique<Impl>(bind,std::move(advertise),std::move(root),std::move(options),lease_ms,std::move(plan_resolver),consumption,std::move(read_context),std::move(catalog_sources),std::move(write_resolver),std::move(native_describe),std::move(schema_resolver),std::move(write_receipt),std::move(job_plan_resolver))) {}
 ClusterQueryService::~ClusterQueryService()=default;
 Endpoint ClusterQueryService::endpoint() const { return impl_->server->endpoint(); }
 bool ClusterQueryService::maintenance_available() {

@@ -367,6 +367,8 @@ TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const Pla
     spec.native_fragment = plan_native_fragment(stage, task);
     if(spec.native_fragment->collection_partitions)spec.collection_partition=task.partition_id;
     if(spec.native_fragment->range_input)spec.range_partition=task.partition_id;
+    if(is_native_range_sample(*spec.native_fragment))spec.input_partition=task.partition_id;
+    if(is_native_range_map(*spec.native_fragment))spec.input_partition=task.partition_id;
     spec.table_output = stage.table_output;
     return spec;
 }
@@ -389,6 +391,8 @@ TaskSpec StageTaskBase::bind(const PlanTask &task, const TaskIdentity &identity,
     spec.computation_base = computation_;
     if(computation_->fragment().collection_partitions)spec.collection_partition=task.partition_id;
     if(computation_->fragment().range_input)spec.range_partition=task.partition_id;
+    if(is_native_range_sample(computation_->fragment()))spec.input_partition=task.partition_id;
+    if(is_native_range_map(computation_->fragment()))spec.input_partition=task.partition_id;
     spec.table_output = table_output_;
     return spec;
 }
@@ -730,8 +734,9 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         if (stage.tasks.empty())
             require(!stage.table_output && stage.native_variants.empty() && stage.shuffle_reads.empty() &&
                 (stage.native_fragment->partitioning.scope == NativePartitionScope::RowLocal ||
-                 stage.native_fragment->partitioning.scope == NativePartitionScope::PartialAggregate) &&
-                !stage.native_fragment->partition_pairs && !stage.native_fragment->range &&
+                 stage.native_fragment->partitioning.scope == NativePartitionScope::PartialAggregate ||
+                 is_native_range_map(*stage.native_fragment)) &&
+                !stage.native_fragment->partition_pairs && (!stage.native_fragment->range || is_native_range_map(*stage.native_fragment)) &&
                 !stage.native_fragment->topn && !stage.native_fragment->rank && !stage.native_fragment->offset,
                 "zero-task Stage must be a sealed partition-local read computation");
         if (stage.table_output) {
@@ -769,6 +774,17 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                 require(task.partition_id && *task.partition_id<count && partitions.insert(*task.partition_id).second &&
                     !task.native_variant && task.inputs.empty() && task.input_ports.empty(),"Range input Stage repeats or changes a Partition");
         }
+        if(stage.native_fragment && is_native_range_sample(*stage.native_fragment)) {
+            const auto sample=decode_native_range_sample(*stage.native_fragment).sample;
+            require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output &&
+                (sample.resample ? stage.tasks.size()<=sample.partitions : stage.tasks.size()==sample.partitions),
+                "Range sampling Stage differs from its selected input RDD domain");
+            std::set<uint32_t> partitions;
+            for(const auto &task:stage.tasks) require(task.partition_id && *task.partition_id<sample.partitions &&
+                task.id<stage.tasks.size() && (sample.resample || task.id==*task.partition_id) &&
+                partitions.insert(*task.partition_id).second && !task.native_variant && task.inputs.empty() && task.input_ports.empty(),
+                "Range sampling Stage repeats or changes an input Partition");
+        }
         if(stage.native_fragment && stage.native_fragment->collection_partitions) {
             require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output &&
                 stage.tasks.size()==stage.native_fragment->collection_partitions,
@@ -793,7 +809,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             const auto computation=checked_stage_computation(stage,task.native_variant);
             const NativeTaskRegion no_region;
             task_binding_detail::validate(computation->fragment(),no_region,
-                task_binding_detail::view(task,stage.table_output),require);
+                task_binding_detail::view(task,stage.table_output),require,computation->range_map()?&*computation->range_map():nullptr);
             std::set<uint32_t> output_exchanges;
             for (const auto &exchange : stage.exchanges) {
                 require(output_exchanges.insert(exchange.port).second, "multiple exchanges on one output port");
@@ -1293,6 +1309,18 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
     }
     for(const auto &stage:plan.stages)if(stage.native_fragment && stage.native_fragment->range){
         const auto &fragment=*stage.native_fragment;const auto &range=*fragment.range;
+        if(is_native_range_map(fragment)) {
+            const auto &map=*checked_stage_computation(stage,0)->range_map();
+            require(stage.id!=plan.result_stage && stage.native_variants.empty() && stage.exchanges.size()==1 &&
+                stage.exchanges[0].kind==ExchangeKind::Range && stage.exchanges[0].buckets==map.buckets &&
+                stage.exchanges[0].single_key()==fragment.output_schema.at(map.keys.front().column_index).id &&
+                stage.tasks.size()==map.input_partitions,"fixed Range map has another actual input/output domain");
+            std::set<uint32_t> source_parts;
+            for(const auto &task:stage.tasks)require(task.partition_id && *task.partition_id==task.id &&
+                task.id<map.input_partitions && source_parts.insert(task.id).second && task.inputs.empty() &&
+                task.input_ports.empty() && !task.native_variant,"fixed Range map changed an actual source Partition");
+            continue;
+        }
         if(range.role==NativeRangeRole::PartialBounds) {
             require(stage.id!=plan.result_stage && stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Gather,
                 "partial Range Bounds must publish only partition summaries");

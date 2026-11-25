@@ -115,7 +115,7 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
     const auto physical = e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->region());
     const auto &collect = shuffle->collect_origin();
     const auto &topk = shuffle->take_ordered_origin();
-    require(!(collect && topk), "native internal Gather has conflicting closed origins");
+    require(!(collect && topk) && !(shuffle->range_binding() && (collect || topk)), "native internal Gather has conflicting closed origins");
     if (topk) {
         const auto candidate=e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(parent);
         require(!physical && shuffle->region()->fast_equals(*topk) && candidate &&
@@ -152,10 +152,17 @@ void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &
     const auto single = e::CurrentAccess::get().cast<const c::SinglePartition>(partitioning);
     const auto hash = e::CurrentAccess::get().cast<const c::HashPartitioning>(partitioning);
     const auto binding = shuffle->hash_binding();
-    const auto count = partitioning->num_partitions();
+    const auto range_binding=shuffle->range_binding();
+    const auto count = range_binding?range_binding->partitioner().num_partitions():partitioning->num_partitions();
     require(count > 0 && count <= 4096 && shuffle->handle()->num_partitions() == count,
         "native Shuffle physical/registered reducer count differs");
-    if (single) {
+    if(range_binding) {
+        range_binding->validate();
+        require(!binding && physical && physical==range_binding->actual() &&
+            range_binding->parent()->native_core()==parent->native_core() &&
+            dependency->partitioner()==range_binding->native_partitioner(),
+            "native Range requires its completed actual partitioner and producer");
+    } else if (single) {
         require(!binding && count == 1 &&
             bool(std::dynamic_pointer_cast<const rdd::ConstantPartitioner>(dependency->partitioner())),
             "native Gather requires its actual single reducer partitioner");
@@ -349,7 +356,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                     region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
                 }
                 if(const auto sort=e::CurrentAccess::get().cast<const e::SortExec>(physical);
-                        sort && !sort->global() && find_native_partition_input(*current)) {
+                        sort && find_native_partition_input(*current)) {
                     require(bool(narrow->sort_binding()),"source Sort lost its actual binding");
                     narrow->sort_binding()->validate(*sort,narrow->parent()->region()->output(),native_rdd_task_output_schema(*narrow->parent()));
                     region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
@@ -778,8 +785,9 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         const auto parent=owner->parent();const auto certificate=owner->sort_binding();
         require(bool(certificate),"native Sort requires its actual native binding certificate");
         certificate->validate(*sort,parent->region()->output(),native_rdd_task_output_schema(*parent));
-        if(sort->global()) require(e::CurrentAccess::get().cast<const c::SinglePartition>(sort->child()->output_partitioning()) &&
-            parent->get_num_partitions()==1,"native global Sort requires actual Single input; Range family is not installed");
+        if(sort->global()) require(parent->get_num_partitions()>0 &&
+            sort->child()->output_partitioning()->satisfies(*sort->required_child_distribution()[0]),
+            "native global Sort requires actual prepared OrderedDistribution");
         for(size_t i=0;i<certificate->orders().size();++i) {
             const auto ordinal=sort_key_ordinal(*certificate,i,parent->region()->output());
             const auto attribute=parent->region()->output()[ordinal];
@@ -1049,6 +1057,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         std::vector<p::FragmentInput> union_inputs;
         AggregateEncoding aggregate = AggregateEncoding::None;
         KeyedEncoding keyed = KeyedEncoding::None;
+        std::optional<NativeRangeMapSpec> range_map;
     };
     struct Output { p::OutputRef ref; p::PhysicalOutput output; Schema schema; size_t computation;
         NativeRDDOutputLayout::Ptr layout; };
@@ -1067,7 +1076,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         require(maps.exchanges.empty() && maps.request.output_schema==shuffle->input_schema() &&
             maps.partitions.size()==size_t(shuffle->parent()->get_num_partitions()),
             "native Shuffle producer has conflicting declarations or sealed domain");
-        const auto &hash=shuffle->hash_binding();const auto buckets=uint32_t(shuffle->handle()->num_partitions());
+        const auto &hash=shuffle->hash_binding();const auto range_binding=shuffle->range_binding();const auto buckets=uint32_t(shuffle->handle()->num_partitions());
         std::vector<uint32_t> fields;
         if(hash) {
             const auto &family=hash->hash().physical_contract();
@@ -1076,9 +1085,17 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             for(auto ordinal:hash->input_ordinals()) fields.push_back(shuffle->input_schema().at(ordinal).id);
         }
         const auto id=next_exchange++;
-        job_shuffles.push_back({shuffle->typed_core(),id,bool(hash)});
-        maps.exchanges.emplace_back(id,0,hash?ExchangeKind::Hash:ExchangeKind::Gather,buckets,0,fields);
-        for(auto &part:maps.partitions) part.output_ports={{0,hash?OutputLayout::Hash:OutputLayout::Single,buckets,0,0,fields}};
+        const uint32_t range_key=range_binding?shuffle->input_schema().at(range_binding->keys().front().column_index).id:0;
+        job_shuffles.push_back({shuffle->typed_core(),id,bool(hash),bool(range_binding)});
+        maps.exchanges.emplace_back(id,0,range_binding?ExchangeKind::Range:hash?ExchangeKind::Hash:ExchangeKind::Gather,buckets,range_key,fields);
+        for(auto &part:maps.partitions) part.output_ports={{0,range_binding?OutputLayout::Range:hash?OutputLayout::Hash:OutputLayout::Single,buckets,0,range_key,fields}};
+        if(range_binding) {
+            NativeRangeMapSpec spec;spec.input_partitions=uint32_t(shuffle->parent()->get_num_partitions());
+            spec.buckets=buckets;spec.keys=range_binding->keys();spec.bounds=range_binding->partitioner().range_bounds();
+            auto &encoding=encodings.at(maps.request.node.id);
+            require(!encoding.range_map,"native Range producer has another completed partitioner");
+            encoding.range_map=std::move(spec);
+        }
         if(const auto actual=e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->region())) {
             shuffle_origins.emplace(id,actual->shuffle_origin());
             if(shuffle==eligible_shuffle) {
@@ -1098,7 +1115,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         PlanInput input;input.producer=ProducerPartition{maps.id,maps.partitions.empty()?0:maps.partitions.front().id,bucket,0};
         input.shuffle=SharedShuffleRead{0,uint32_t(maps.partitions.size()),bucket+1};
         const auto slot=uint32_t(task.inputs.size());task.inputs.push_back(std::move(input));
-        task.input_ports.push_back({port,{slot},shuffle->hash_binding()?PartitionReadKind::Shuffle:PartitionReadKind::Gather,exchange});
+        task.input_ports.push_back({port,{slot},(shuffle->hash_binding() || shuffle->range_binding())?PartitionReadKind::Shuffle:PartitionReadKind::Gather,exchange});
     };
     for(size_t ordinal=0;ordinal<lineage.size();++ordinal) {
         const auto &region=lineage[ordinal];
@@ -1553,7 +1570,9 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 request.inputs[0].ordering=spec.required_order;
                 request.kind=p::PhysicalNodeKind::Limit;request.selected_node=std::make_shared<p::LimitNode>(description,spec);
             } else if(sort_body) {
-                p::OrderSpec spec;spec.scope=sort->global()?p::OrderScope::Global:p::OrderScope::PartitionLocal;
+                // Spark SortExec.global selects OrderedDistribution; the
+                // computation is always mapPartitions-local after preparation.
+                p::OrderSpec spec;spec.scope=p::OrderScope::PartitionLocal;
                 const auto owner=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(region.root);
                 const auto &certificate=*owner->sort_binding();
                 certificate.validate(*sort,owner->parent()->region()->output(),outputs.at(region.parents[0]).schema);
@@ -1631,6 +1650,15 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 if(const auto &hash=shuffle->hash_binding()) {
                     spec.mode=p::ExchangeMode::Hash;spec.hash=hash->hash().physical_contract();
                     for(auto index:hash->input_ordinals()) spec.keys.push_back({description.inputs[0].producer,index,description.inputs[0].columns.at(index).value});
+                } else if(const auto binding=shuffle->range_binding()) {
+                    spec.mode=p::ExchangeMode::Range;
+                    spec.fixed_range_bounds=binding->partitioner().range_bounds();
+                    for(const auto &key:binding->keys()) {
+                        const auto &column=description.inputs[0].columns.at(key.column_index);
+                        p::PhysicalValueRef ref{description.inputs[0].producer,key.column_index,column.value};
+                        spec.keys.push_back(ref);
+                        spec.range_order.push_back({ref,key.descending,key.nulls_first,column.comparison});
+                    }
                 } else spec.mode=p::ExchangeMode::Gather;
                 request.kind=p::PhysicalNodeKind::Exchange;request.selected_node=std::make_shared<p::ExchangeNode>(description,spec);
             } else {
@@ -1929,6 +1957,10 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     "native independent leaf acquired a fictitious external input");
             std::vector<p::FragmentPortBinding> ports;
             for(const auto &port:compiled.ports) ports.push_back({port.physical_port,port.native_port});
+            if(encoding.range_map) {
+                require(ports.empty(),"native Range map must retain its standalone source recipe");
+                compiled.computation=make_task_computation_base(make_native_range_map(compiled.computation->fragment(),*encoding.range_map));
+            }
             return p::EncodedPhysicalFragment{compiled.computation->fragment(),std::move(ports),compiled.computation};
         });
     require(lowered.execution.stages.size()==expected_materializations,"native DAG acquired or removed a real Shuffle boundary");

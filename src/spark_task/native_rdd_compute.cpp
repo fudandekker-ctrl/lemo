@@ -4,6 +4,8 @@
 #include "lemo/native_planning/fixed_input.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/task_backend/native_iterator.hpp"
+#include "lemo/native_planning/range.hpp"
+#include <mutex>
 #include "lemo/executor/executor.hpp"
 #include <stdexcept>
 
@@ -30,6 +32,69 @@ private:
     const std::shared_ptr<InputLifetime> lifetime_;
     const std::shared_ptr<task_backend::NativeTaskIterator> inner_;
 };
+struct RangeSampleLifetime {
+    std::mutex mutex;
+    std::shared_ptr<DuckDBExecutor> executor;
+    std::unique_ptr<NativeRangeSampleState> sample;
+    bool closed=false;
+    explicit RangeSampleLifetime(std::shared_ptr<DuckDBExecutor> owner) : executor(std::move(owner)) {}
+    void initialize(duckdb::ClientContext &context,const NativeRangeSampleSpec &spec,uint32_t partition) {
+        std::lock_guard<std::mutex> guard(mutex);
+        require(!closed && !sample,"Range sample computation initialized after close or twice");
+        sample=std::make_unique<NativeRangeSampleState>(context,spec,partition);
+    }
+    void append(duckdb::DataChunk &keys) {
+        std::lock_guard<std::mutex> guard(mutex);require(sample && !closed,"Range sample iterator is closed");sample->append(keys);
+    }
+    struct BatchOwner {
+        std::shared_ptr<DuckDBExecutor> executor;
+        duckdb::unique_ptr<duckdb::DataChunk> batch;
+    };
+    std::shared_ptr<duckdb::DataChunk> take(duckdb::DataChunk *keys=nullptr) {
+        std::lock_guard<std::mutex> guard(mutex);require(sample && !closed,"Range sample iterator is closed");
+        auto batch=keys?sample->decorate(*keys):sample->next();
+        if(!batch)return {};
+        auto owner=std::make_shared<BatchOwner>(BatchOwner{executor,std::move(batch)});
+        return std::shared_ptr<duckdb::DataChunk>(owner,owner->batch.get());
+    }
+    void close() {
+        std::lock_guard<std::mutex> guard(mutex);closed=true;sample.reset();executor.reset();
+    }
+};
+class RangeSampleIterator final : public Iterator<duckdb::DataChunk> {
+public:
+    RangeSampleIterator(std::shared_ptr<Iterator<duckdb::DataChunk>> input,std::shared_ptr<RangeSampleLifetime> lifetime,
+            std::weak_ptr<TaskContext> context,bool resample)
+        : input_(std::move(input)),lifetime_(std::move(lifetime)),context_(std::move(context)),resample_(resample) {}
+    bool has_next() override {
+        auto context=context_.lock();require(bool(context),"Range sample TaskContext expired");context->kill_task_if_interrupted();
+        if(exhausted_)return false;
+        require(!context->is_completed(),"Range sample TaskContext is completed");
+        if(prepared_)return true;
+        if(resample_) {
+            if(!input_->has_next()) {exhausted_=true;return false;}
+            auto keys=input_->next();prepared_=lifetime_->take(keys.get());
+        } else {
+            if(!drained_) {
+                while(input_->has_next()) {auto keys=input_->next();lifetime_->append(*keys);}
+                drained_=true;
+            }
+            prepared_=lifetime_->take();
+            if(!prepared_)exhausted_=true;
+        }
+        return bool(prepared_);
+    }
+    std::shared_ptr<duckdb::DataChunk> next() override {
+        if(!has_next())throw std::out_of_range("no more Range sample batches");
+        return std::exchange(prepared_,{});
+    }
+private:
+    std::shared_ptr<Iterator<duckdb::DataChunk>> input_;
+    std::shared_ptr<RangeSampleLifetime> lifetime_;
+    std::weak_ptr<TaskContext> context_;
+    bool resample_,drained_=false,exhausted_=false;
+    std::shared_ptr<duckdb::DataChunk> prepared_;
+};
 }
 
 NativeRDDSealedCompute::NativeRDDSealedCompute(std::shared_ptr<const TaskComputationBase> computation,
@@ -55,7 +120,7 @@ std::shared_ptr<const NativeRDDSealedCompute> NativeRDDSealedCompute::prepare(
 std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(TaskContext &task,
         std::shared_ptr<const NativeRDDTaskServices> services,
         std::optional<NativeFixedInputUris> selected, std::optional<uint32_t> collection_partition,
-        std::optional<uint32_t> range_partition) const {
+        std::optional<uint32_t> range_partition, std::optional<uint32_t> input_partition) const {
     std::shared_ptr<TaskContext> context;
     try { context = task.shared_from_this(); }
     catch (const std::bad_weak_ptr &) { throw std::invalid_argument("native RDD compute requires a shared TaskContext"); }
@@ -83,13 +148,22 @@ std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(Tas
         }));
     }
     auto checked = computation_;
-    DuckDBPlan native{[checked, files = std::move(files), collection_partition, range_partition](duckdb::Connection &worker) {
-        return restore_native_task(worker, checked->fragment(), files, {}, checked, collection_partition, range_partition);
+    const auto sample=checked->range_sample();
+    auto sample_lifetime=sample?std::make_shared<RangeSampleLifetime>(executor):std::shared_ptr<RangeSampleLifetime>{};
+    DuckDBPlan native{[checked, files = std::move(files), collection_partition, range_partition, input_partition,sample_lifetime,sample](duckdb::Connection &worker) {
+        auto root=restore_native_task(worker, checked->fragment(), files, {}, checked, collection_partition, range_partition, input_partition);
+        if(sample)sample_lifetime->initialize(*worker.context,*sample,*input_partition);
+        return root;
     }};
     // Register before the stream listener. Original LIFO completion closes the
     // stream before lease release, including interruption while opening it.
     context->add_task_completion_listener([lifetime](TaskContext &) {});
-    auto inner = task_backend::NativeTaskIterator::open(std::move(executor), native, std::move(context));
-    return std::make_shared<NativeIterator>(std::move(lifetime), std::move(inner));
+    auto inner = task_backend::NativeTaskIterator::open(std::move(executor), native, context);
+    auto result=std::make_shared<NativeIterator>(std::move(lifetime),std::move(inner));
+    if(sample) {
+        context->add_task_completion_listener([sample_lifetime](TaskContext &){sample_lifetime->close();});
+        return std::make_shared<RangeSampleIterator>(std::move(result),std::move(sample_lifetime),context,sample->resample);
+    }
+    return result;
 }
 } // namespace lemo

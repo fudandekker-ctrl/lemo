@@ -284,6 +284,28 @@ struct ParquetOutputWriter::Impl {
             write(index, selected);
         }
     }
+    void append_partitioned(duckdb_data_chunk handle,d::Vector &partitions) {
+        check_stopped();
+        if(finished || !direct_buckets)throw std::logic_error("partition sidecar requires an open direct-bucket writer");
+        const auto validation_begin=stamp();validate_chunk(handle,schema);add(validation_ns,validation_begin);
+        auto &chunk=*reinterpret_cast<d::DataChunk *>(handle);
+        if(partitions.GetType()!=d::LogicalType::BIGINT || chunk.size()>UINT32_MAX)
+            throw std::invalid_argument("invalid partition sidecar type/batch size");
+        if(!chunk.size())return;
+        const auto count=uint32_t(chunk.size());
+        if(count>split_capacity) {split_capacity=count;splitter=std::make_unique<PartitionRowSplitter>(uint32_t(buckets.size()),count);}
+        const auto partition_begin=stamp();d::UnifiedVectorFormat format;partitions.ToUnifiedFormat(chunk.size(),format);
+        for(d::idx_t row=0;row<chunk.size();++row)if(!format.validity.RowIsValid(format.sel->get_index(row)))
+            throw std::invalid_argument("NULL partition sidecar");
+        splitter->split_partitions(d::UnifiedVectorFormat::GetData<int64_t>(format),count,format.sel->data());
+        add(partition_ns,partition_begin);
+        d::DataChunk selected;selected.InitializeEmpty(chunk.GetTypes());
+        for(auto index:splitter->active_partitions()) {
+            check_stopped();const auto rows=splitter->selection(index);if(!rows.count)continue;
+            const auto slice_begin=stamp();d::SelectionVector selection(rows.rows,rows.count);
+            selected.Slice(chunk,selection,rows.count);add(slice_ns,slice_begin);write(index,selected);
+        }
+    }
     std::vector<WrittenPartition> finish() {
         if (finished) throw std::logic_error("output writer already finished");
         std::vector<WrittenPartition> result;
@@ -347,6 +369,7 @@ ParquetOutputWriter::ParquetOutputWriter(DuckDBExecutor &executor, Schema schema
 ParquetOutputWriter::~ParquetOutputWriter() = default;
 void ParquetOutputWriter::set_file_metadata(const std::map<std::string, std::string> &metadata) { impl_->set_file_metadata(metadata); }
 void ParquetOutputWriter::append(duckdb_data_chunk chunk) { impl_->append(chunk); }
+void ParquetOutputWriter::append_partitioned(duckdb_data_chunk chunk,duckdb::Vector &partitions) { impl_->append_partitioned(chunk,partitions); }
 std::vector<WrittenPartition> ParquetOutputWriter::finish() { return impl_->finish(); }
 void ParquetOutputWriter::request_stop() { impl_->sink.request_stop(); }
 } // namespace lemo

@@ -142,6 +142,7 @@ struct PartitioningGuarantee {
     std::optional<HashContract> hash;
     std::optional<BoundsId> bounds;
     std::vector<BucketGroup> bucket_groups;
+    std::optional<std::vector<std::string>> fixed_range_bounds; // Completed driver RangePartitioner; no Bounds producer node.
 };
 struct OrderingGuarantee { SortKeys keys; };
 struct OutputProperties {
@@ -282,6 +283,7 @@ struct ExchangeSpec {
     std::optional<HashContract> hash;
     std::optional<BoundsId> bounds;
     SortKeys range_order;
+    std::optional<std::vector<std::string>> fixed_range_bounds;
 };
 enum class JoinType { Inner, Left, Right, Full, LeftSemi, RightSemi, LeftAnti, RightAnti, Cross };
 enum class EqualityMode { Ordinary, NotDistinct };

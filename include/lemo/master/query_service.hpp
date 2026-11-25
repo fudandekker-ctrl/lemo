@@ -11,6 +11,8 @@
 namespace lemo {
 // Resolves fixed sources/authorization and lowers an owned plan. Never re-parses SQL.
 using ClusterPlanResolver = std::function<CompiledQuery(const NativeQuery &, uint32_t, const std::string &, const PlanningCheck &)>;
+using ClusterJobPlanResolver = std::function<CompiledQuery(const NativeQuery &, uint32_t, const std::string &,
+    const PlanningCheck &, PlanningJobExecutor &)>;
 using ClusterNativeDescribeResolver = std::function<NativeAnalysisResult(const NativeAnalysisRequest &, const std::string &)>;
 using ClusterSchemaResolver = std::function<std::string(const std::string &)>;
 using ClusterReadContextResolver = std::function<std::vector<SourceBinding>(const std::vector<std::string> &, const std::string &)>;
@@ -43,7 +45,7 @@ class ClusterQueryService {
 public:
     ClusterQueryService(Endpoint bind, std::string advertise_host, std::filesystem::path root,
                         NetworkOptions options = {}, int lease_ms = 60000,
-                        ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {}, ClusterWriteResolver write_resolver = {}, ClusterNativeDescribeResolver native_describe = {}, ClusterSchemaResolver schema_resolver = {}, ClusterWriteReceiptResolver write_receipt = {});
+                        ClusterPlanResolver plan_resolver = {}, QueryConsumptionOptions consumption = {}, ClusterReadContextResolver read_context = {}, std::vector<ClusterCatalogSource> catalog_sources = {}, ClusterWriteResolver write_resolver = {}, ClusterNativeDescribeResolver native_describe = {}, ClusterSchemaResolver schema_resolver = {}, ClusterWriteReceiptResolver write_receipt = {}, ClusterJobPlanResolver job_plan_resolver = {});
     ~ClusterQueryService();
     Endpoint endpoint() const;
     bool maintenance_available();

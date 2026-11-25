@@ -294,6 +294,7 @@ int main() {
             check(values==topk_expected[i],"Range local TopK applied final offset or changed empty slices");task->mark_task_completed();
         }
         std::shared_ptr<NativeBatchRDD> sorted_core;
+        std::vector<std::shared_ptr<NativeBatchRDD>> global_sorted_cores;
         heap.invoke([&](e::PlanningOwnerAccess &) {
             auto thread_root=util::ThreadContext::bind_root();auto backend=test::native_rdd::backend(services);
             auto input=make_range(services,0,10,1,3);
@@ -317,8 +318,16 @@ int main() {
             for(int32_t slices:{1,3}) {
                 auto source=make_range(services,0,10,1,slices);
                 auto key=test::native_rdd::make<c::SortOrder>(source->region()->output()[0],c::SortDirection::descending());
-                rejects([&]{backend->sort(test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{key},true,source->region()),source);},
-                    "partition-local Sort only");
+                if(slices>1) rejects([&]{backend->sort(test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{key},true,source->region()),source);},
+                    "OrderedDistribution");
+                else check(bool(backend->sort(test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{key},true,source->region()),source)),
+                    "SinglePartition satisfies global Sort independently of direction");
+                auto ascending=test::native_rdd::make<c::SortOrder>(source->region()->output()[0],c::SortDirection::ascending());
+                auto global=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->sort(
+                    test::native_rdd::make<e::SortExec>(c::SortOrder::Ordering{ascending},true,source->region()),source));
+                check(*global->partitions()==*source->partitions() && global->dependencies()->size()==1,
+                    "prepared global Sort must retain its actual narrow input partition objects");
+                global_sorted_cores.push_back(test::native_rdd::export_core<NativeBatchRDD>(global));
             }
             sorted_core=test::native_rdd::export_core<NativeBatchRDD>(sorted);
         });
@@ -328,6 +337,16 @@ int main() {
             auto task=std::make_shared<Context>(int32_t(i));auto stream=sorted_core->iterator(*sorted_core->partitions()->at(i),*task);
             std::vector<int64_t> values;while(stream->has_next()) {auto chunk=stream->next();for(d::idx_t row=0;row<chunk->size();++row)values.push_back(chunk->GetValue(0,row).GetValue<int64_t>());}
             check(values==sort_expected[i],"Range Sort mixed partition domains or did not sort on retry");task->mark_task_completed();
+        }
+        for(const auto &core:global_sorted_cores)for(int attempt=0;attempt<2;++attempt) {
+            std::vector<int64_t> all;
+            for(const auto &partition:*core->partitions()) {
+                auto task=std::make_shared<Context>(partition->index());auto stream=core->iterator(*partition,*task);
+                while(stream->has_next()) {auto chunk=stream->next();for(d::idx_t row=0;row<chunk->size();++row)all.push_back(chunk->GetValue(0,row).GetValue<int64_t>());}
+                task->mark_task_completed();
+            }
+            check(all==std::vector<int64_t>({0,1,2,3,4,5,6,7,8,9}),
+                "Spark global Sort over already ordered Range must survive without redundant-Sort elimination");
         }
         std::shared_ptr<NativeBatchRDD> empty_filtered;
         heap.invoke([&](e::PlanningOwnerAccess &) {

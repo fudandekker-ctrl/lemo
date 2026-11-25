@@ -48,13 +48,28 @@ NativeSparkPlanRDDBackend::Prepared NativeSparkPlanRDDBackend::prepare(execution
     auto prepared_services = catalyst::qualify_native(std::move(services));
     if (!coalescer) coalescer = access.cast<const NativePartitionCoalescer>(
         catalyst::NodeFactory<NativeContiguousPartitionCoalescer>::make(access));
-    return {GCArgs{std::move(prepared_services), access.member(coalescer)}};
+    return {GCArgs{std::move(prepared_services), access.member(coalescer), {}}};
 }
 NativeSparkPlanRDDBackend::NativeSparkPlanRDDBackend(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : SparkPlanRDDBackend(access), fields_(std::move(args)) {}
 void NativeSparkPlanRDDBackend::Trace(cppgc::Visitor *visitor) const {
     fields_.Trace(visitor);
     SparkPlanRDDBackend::Trace(visitor);
+}
+NativeRangeShuffleBinding::Ptr NativeSparkPlanRDDBackend::range_shuffle(
+        e::PlanningBorrow<const e::exchange::ShuffleExchangeExec> exchange) const {
+    auto access=e::CurrentAccess::get();
+    for(const auto &stored:fields_.get<2>()) {
+        auto binding=access.local(stored);
+        if(exchange && &*binding->actual()==&*exchange)return binding;
+    }
+    return {};
+}
+void NativeSparkPlanRDDBackend::install_range_shuffle(NativeRangeShuffleBinding::Ptr binding) const {
+    require(bool(binding),"missing completed Range Shuffle binding");binding->validate();
+    require(binding->parent()->services()==services() && binding->parent()->context()==context() &&
+        !range_shuffle(binding->actual()),"Range Shuffle binding has a foreign source or duplicate installation");
+    fields_.get<2>().push_back(e::CurrentAccess::get().member(binding));
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::coalesce(
         e::PlanningBorrow<const e::CoalesceExec> node, BatchRDDPtr input) const {
@@ -119,7 +134,6 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort(e::Planni
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
     if(partition_input) {
-        require(!node->global(),"partition input supports partition-local Sort only");
         require(!node->sort_order().empty() && node->test_spill_frequency()<=0,
             "partition Sort requires ordering without Spark test-spill hooks");
         for(const auto &key:node->sort_order())
@@ -128,9 +142,9 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort(e::Planni
     require(parent && parent->context() == context() && parent->services() == services() &&
         node->child()->fast_equals(*parent->region()) && same_attributes(node->child()->output(), parent->region()->output()),
         "native Sort requires its actual same-query parent");
-    require(!node->global() || (access.cast<const c::SinglePartition>(node->child()->output_partitioning()) &&
-        parent->get_num_partitions() == 1 && node->child()->output_partitioning()->satisfies(*node->required_child_distribution()[0])),
-        "native global Sort requires its already prepared single input domain; Range Shuffle is not installed");
+    require(!node->global() || (parent->get_num_partitions() > 0 &&
+        node->child()->output_partitioning()->satisfies(*node->required_child_distribution()[0])),
+        "native global Sort requires its already prepared OrderedDistribution");
     auto session = services()->open_compile_session();
     require(bool(session), "native Sort metadata compile session unavailable");
     auto binding = c::NodeFactory<NativeSortBinding>::make(access, session->connection(), node, native_rdd_task_output_schema(*parent));
@@ -142,8 +156,9 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
     if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0)) {
-        require(node && access.cast<const c::SinglePartition>(node->output_partitioning()),
-            "partition input Exchange requires SinglePartition");
+        require(node && (access.cast<const c::SinglePartition>(node->output_partitioning()) ||
+            access.cast<const c::RangePartitioning>(node->output_partitioning())),
+            "partition input Exchange requires SinglePartition or prepared RangePartitioning");
         require(!find_native_one_row_input(*parent), "OneRowRelation supports actual Project/Filter consumers only");
     } else require_non_one_row_parent(parent);
     require(node && parent && (access.cast<const NativeDataSourcePlanningRDD>(parent) || access.cast<const NativeNarrowPlanningRDD>(parent) ||
@@ -154,7 +169,10 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
         "native Gather requires its actual same-query parent RDD");
     auto single = access.cast<const c::SinglePartition>(node->output_partitioning());
     auto hash = access.cast<const c::HashPartitioning>(node->output_partitioning());
-    require(single || hash, "native Shuffle requires SinglePartition or qualified HashPartitioning");
+    auto range = access.cast<const c::RangePartitioning>(node->output_partitioning());
+    auto range_binding=range?range_shuffle(node):NativeRangeShuffleBinding::Ptr{};
+    require(single || hash || (range && range_binding), "native Shuffle requires Single, Hash or completed Range preparation");
+    if(range_binding)require(range_binding->parent()->native_core()==parent->native_core(),"Range Shuffle input changed after sampling");
     require(node->child()->fast_equals(*parent->region()) && same_attributes(node->output(), parent->region()->output()),
         "native Gather parent does not match physical input");
     const auto schema = native_rdd_task_output_schema(*parent);
@@ -163,10 +181,10 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     NativeBatchShuffleDependency::Options roles;
     roles.serializer = std::shared_ptr<serializer::Serializer>{};
     roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
-    rdd::Partitioner::Ptr partitioner = hash ? rdd::Partitioner::Ptr(std::make_shared<rdd::PartitionIdPassthrough>(hash->num_partitions())) :
+    rdd::Partitioner::Ptr partitioner = range_binding ? rdd::Partitioner::Ptr(range_binding->native_partitioner()) : hash ? rdd::Partitioner::Ptr(std::make_shared<rdd::PartitionIdPassthrough>(hash->num_partitions())) :
         rdd::Partitioner::Ptr(std::make_shared<rdd::ConstantPartitioner>());
     auto dependency = NativeBatchShuffleDependency::create(parent->native_core(), std::move(partitioner), roles);
-    return c::NodeFactory<NativeShuffledPlanningRDD>::make(access, node, parent, std::move(dependency), services_attachment(), binding);
+    return c::NodeFactory<NativeShuffledPlanningRDD>::make(access, node, parent, std::move(dependency), services_attachment(), binding,std::monostate{},range_binding);
 }
 std::any NativeSparkPlanRDDBackend::broadcast_exchange(
         e::PlanningBorrow<const e::exchange::BroadcastExchangeExec> node, BatchRDDPtr input) const {

@@ -109,6 +109,52 @@ void sparse_roundtrip(TaskSpec task) {
     wrong.replace(at,end-at,"computation_task_protocol 6");
     if(wrong!=wire) rejects([&]{(void)decode_task_spec(wrong);});
 }
+// Ordinary Spark Range Exchange uses immutable source transforms; original
+// split zero must keep presence through both cached and transport paths.
+void range_transform_roundtrip(const TaskSpec &seed) {
+    NativeRangeSampleSpec sample;sample.partitions=1;sample.sample_size=3;sample.seed=17;sample.keys={{0,true,true}};
+    const auto sampled=make_native_range_sample(*seed.native_fragment,sample);
+    NativeRangeMapSpec map;map.input_partitions=1;map.buckets=3;map.keys=sample.keys;
+    map.bounds={std::string("a\0b",3),std::string("b\xff",2)};
+    const auto mapped=make_native_range_map(*seed.native_fragment,map);
+    for(bool route:{false,true}) {
+        auto task=seed;task.native_fragment=route?mapped:sampled;task.input_partition=0;
+        if(route)task.output_ports={{0,OutputLayout::Range,3,0,seed.native_fragment->output_schema.front().id}};
+        const auto protocol=route?94u:93u;
+        check_fragment_size(*task.native_fragment);
+        const auto wire=encode_task_spec(task);
+        require(required_task_protocol(task)==protocol && !task_protocol_compatible(task,protocol-1),
+            "Range transform admitted old Worker");
+        for(bool cached:{false,true}) {
+            auto value=task;
+            if(cached) {value.computation_base=make_task_computation_base(*value.native_fragment);value.native_fragment.reset();}
+            require(encode_task_spec(value)==wire && encode_task_spec(make_task_spec_snapshot(value))==wire &&
+                encode_task_spec(protobuf::from_wire(protobuf::to_wire(value)))==wire &&
+                encode_task_spec(decode_task_spec(wire))==wire,"Range transform lost split zero or checked child");
+            RemoteTask remote;remote.spec=value;
+            require(encode_remote_task(decode_remote_task(encode_remote_task(remote)))==encode_remote_task(remote) &&
+                encode_remote_task(make_remote_task_snapshot(remote))==encode_remote_task(remote),"Range transform Remote drift");
+        }
+        auto invalid=task;invalid.input_partition.reset();rejects([&]{validate_task_spec(invalid);});
+        invalid=task;invalid.input_partition=1;rejects([&]{validate_task_spec(invalid);});
+        invalid=seed;invalid.input_partition=0;rejects([&]{validate_task_spec(invalid);});
+        if(route)sparse_roundtrip(task);else result_port_roundtrip(task);
+        auto downgraded=wire;const auto header=downgraded.find("LEMO_TASK "+std::to_string(protocol));
+        require(header!=std::string::npos,"Range transform Task header missing");
+        downgraded.replace(header,12,"LEMO_TASK "+std::to_string(protocol-1));
+        rejects([&]{decode_task_spec(downgraded);});
+    }
+    auto bad=map;bad.bounds={"b","a"};rejects([&]{make_native_range_map(*seed.native_fragment,bad);});
+    bad=map;bad.bounds.pop_back();rejects([&]{make_native_range_map(*seed.native_fragment,bad);});
+    bad=map;bad.bounds={"a","a"};rejects([&]{make_native_range_map(*seed.native_fragment,bad);});
+    rejects([&]{make_native_range_map(sampled,map);});
+    rejects([&]{make_native_range_sample(mapped,sample);});
+    auto wrong=sampled;wrong.output_schema=seed.native_fragment->output_schema;rejects([&]{validate_native_task_fragment(wrong);});
+    auto bernoulli=sample;bernoulli.resample=true;bernoulli.sample_size=0;bernoulli.fraction=1;
+    require(decode_native_range_sample(make_native_range_sample(*seed.native_fragment,bernoulli)).sample.fraction==1,
+        "Bernoulli full sampling rate drift");
+    bernoulli.fraction=0;rejects([&]{make_native_range_sample(*seed.native_fragment,bernoulli);});
+}
 void remote_snapshots(const TaskSpec &seed, const fs::path &root) {
     static_assert(!std::is_copy_constructible_v<TaskComputationBase> &&
         !std::is_copy_assignable_v<TaskComputationBase>, "base must not acquire a mutable shared alias");
@@ -483,6 +529,7 @@ int main() {
         fs::create_directories(root);
         TaskSpec task; task.identity={"native \"task\"",3,8,2}; task.output_directory=root/"output";
         task.native_fragment=test::resource_fragment_fixture(); task.output_ports={{0,OutputLayout::Single,1,0,0}};
+        range_transform_roundtrip(task);
         {
             const auto seed = *task.native_fragment;
             auto definition = TableDefinition({root/"region-input.parquet"},seed.output_schema);

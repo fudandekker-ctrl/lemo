@@ -95,10 +95,14 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
         if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
             require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
                 bool(access.cast<const execution::LocalLimitExec>(region)) || bool(access.cast<const execution::GlobalLimitExec>(region)) ||
-                (access.cast<const execution::SortExec>(region) && !access.cast<const execution::SortExec>(region)->global()) ||
+                (access.cast<const execution::SortExec>(region) &&
+                 (!access.cast<const execution::SortExec>(region)->global() ||
+                  (inputs[i]->get_num_partitions()>0 && inputs[i]->region()->output_partitioning()->satisfies(
+                    *access.cast<const execution::SortExec>(region)->required_child_distribution()[0])))) ||
                 bool(access.cast<const execution::CollectLimitExec>(region)) || bool(access.cast<const execution::TakeOrderedAndProjectExec>(region)) ||
                 (access.cast<const execution::exchange::ShuffleExchangeExec>(region) &&
-                 access.cast<const catalyst::SinglePartition>(region->output_partitioning()) &&
+                 (access.cast<const catalyst::SinglePartition>(region->output_partitioning()) ||
+                  access.cast<const catalyst::RangePartitioning>(region->output_partitioning())) &&
                  !access.cast<const NativeCollectLimitPlanningRDD>(inputs[i])),
                 "partition input supports actual P/F, Limit or Single Exchange consumers only");
         if (find_native_one_row_input(*inputs[i]))
@@ -224,7 +228,10 @@ NativeBatchPlanningRDD::Ptr find_native_partition_input(const NativeBatchPlannin
         if(!access.cast<const execution::ProjectExec>(narrow->region()) &&
             !access.cast<const execution::FilterExec>(narrow->region()) &&
             !access.cast<const execution::LocalLimitExec>(narrow->region()) &&
-            !(access.cast<const execution::SortExec>(narrow->region()) && !access.cast<const execution::SortExec>(narrow->region())->global()) &&
+            !(access.cast<const execution::SortExec>(narrow->region()) &&
+              (!access.cast<const execution::SortExec>(narrow->region())->global() ||
+               narrow->parent()->region()->output_partitioning()->satisfies(
+                   *access.cast<const execution::SortExec>(narrow->region())->required_child_distribution()[0]))) &&
             !(access.cast<const execution::GlobalLimitExec>(narrow->region()) && narrow->parent()->get_num_partitions()==1 &&
               access.cast<const catalyst::SinglePartition>(narrow->parent()->region()->output_partitioning())))return {};
         current=narrow->parent();
@@ -484,13 +491,14 @@ catalyst::PlanningChildrenView<const NativeFixedInputPartition> NativeDataSource
 namespace lemo {
 namespace {
 void validate_shuffle(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr region,
-        NativeBatchPlanningRDD::Ptr parent, NativeHashShuffleBinding::Ptr hash_binding,
+        NativeBatchPlanningRDD::Ptr parent, NativeHashShuffleBinding::Ptr hash_binding, NativeRangeShuffleBinding::Ptr range_binding,
         execution::PlanningBorrow<const execution::CollectLimitExec> collect,
         execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> topk, const std::shared_ptr<NativeShuffledRDD> &core) {
     const auto &dependency = core->dependency(); const auto &handle = core->handle();
     require(handle && dependency->rdd() == parent->native_core() && core->services() == parent->services(),
         "native Gather parent identity differs");
     handle->validate(dependency);
+    require(!(collect && topk) && !(range_binding && (collect || topk)),"conflicting native Shuffle origins");
     if (topk) {
         auto candidate = access.cast<const NativeTakeOrderedPlanningRDD>(parent);
         require(candidate && candidate->phase_binding()->scope() == NativeTakeOrderedScope::Candidate &&
@@ -517,7 +525,13 @@ void validate_shuffle(execution::PlanningOwnerAccess &access, execution::SparkPl
     require(exchange && region->children().size() == 1 && region->children()[0]->fast_equals(*parent->region()) &&
         same_attributes(region->output(), parent->region()->output()), "native Gather physical child differs");
     (void)native_rdd_task_output_schema(*parent, core->input_schema());
-    if (hash_binding) {
+    require(!(hash_binding && range_binding),"Shuffle cannot have both Hash and Range bindings");
+    if(range_binding) {
+        range_binding->validate();
+        require(region->fast_equals(*range_binding->actual()) && range_binding->parent()->native_core()==parent->native_core() &&
+            dependency->partitioner()==range_binding->native_partitioner() &&
+            handle->num_partitions()==range_binding->partitioner().num_partitions(),"native Range declaration partitioner differs");
+    } else if (hash_binding) {
         auto hash = access.cast<const catalyst::HashPartitioning>(exchange->output_partitioning());
         require(hash && dynamic_cast<const rdd::PartitionIdPassthrough *>(dependency->partitioner().get()) &&
             hash->num_partitions() == handle->num_partitions(), "native Hash declaration partitioner differs");
@@ -529,7 +543,7 @@ void validate_shuffle(execution::PlanningOwnerAccess &access, execution::SparkPl
 }
 NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::SparkPlan::Ptr node, Ptr parent, std::shared_ptr<NativeBatchShuffleDependency> dependency,
-        NativePlanningServicesAttachment services, NativeHashShuffleBinding::Ptr hash, InternalOrigin origin) {
+        NativePlanningServicesAttachment services, NativeHashShuffleBinding::Ptr hash, InternalOrigin origin, NativeRangeShuffleBinding::Ptr range) {
     require(node && parent, "native Gather requires its actual physical node and parent");
     auto region = node->clone();
     execution::PlanningBorrow<const execution::CollectLimitExec> collect;
@@ -539,14 +553,16 @@ NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::
     auto stored_hash = access.member(hash);
     auto stored_collect = access.member(collect);
     auto stored_topk = access.member(topk);
+    auto stored_range = access.member(range);
     auto schema = native_rdd_task_output_schema(*parent);
     auto core = std::shared_ptr<NativeShuffledRDD>(new NativeShuffledRDD(parent->native_core(), std::move(dependency), services.get(), std::move(schema)));
-    validate_shuffle(access, region, parent, hash, collect, topk, core);
-    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_hash, stored_collect, stored_topk}};
+    validate_shuffle(access, region, parent, hash, range, collect, topk, core);
+    return {prepare_base(access, region, {parent}, NativeRDDCoreAttachment(std::move(core))), {stored_hash, stored_collect, stored_topk,stored_range}};
 }
 NativeBatchPlanningRDD::Ptr NativeShuffledPlanningRDD::parent() const { return actual_parent(*this); }
 std::shared_ptr<NativeShuffledRDD> NativeShuffledPlanningRDD::typed_core() const { return std::static_pointer_cast<NativeShuffledRDD>(native_core()); }
 NativeHashShuffleBinding::Ptr NativeShuffledPlanningRDD::hash_binding() const { return execution::CurrentAccess::get().local(fields_.get<0>()); }
+NativeRangeShuffleBinding::Ptr NativeShuffledPlanningRDD::range_binding() const { return execution::CurrentAccess::get().local(fields_.get<3>()); }
 execution::PlanningBorrow<const execution::CollectLimitExec> NativeShuffledPlanningRDD::collect_origin() const { return execution::CurrentAccess::get().local(fields_.get<1>()); }
 execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> NativeShuffledPlanningRDD::take_ordered_origin() const { return execution::CurrentAccess::get().local(fields_.get<2>()); }
 const std::shared_ptr<NativeBatchShuffleDependency> &NativeShuffledPlanningRDD::dependency() const { return typed_core()->dependency(); }

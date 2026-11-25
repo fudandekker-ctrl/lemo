@@ -568,7 +568,8 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     if(lineage==NativeRegionLineage::LocalSort) {
         const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(selection.root);
         const auto sort=narrow?e::CurrentAccess::get().cast<const e::SortExec>(narrow->region()):e::PlanningBorrow<const e::SortExec>{};
-        require(narrow && sort && !sort->global() && narrow->sort_binding(),
+        require(narrow && sort && narrow->sort_binding() && (!sort->global() ||
+            narrow->parent()->region()->output_partitioning()->satisfies(*sort->required_child_distribution()[0])),
             "local Sort lineage requires its actual partition-local Sort RDD and binding");
     } else if(lineage==NativeRegionLineage::HashShuffle) {
         const auto shuffle=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(selection.root);
@@ -966,7 +967,9 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         if(e::CurrentAccess::get().cast<const e::GlobalLimitExec>(node))++global_limits;
         else if(e::CurrentAccess::get().cast<const e::LocalLimitExec>(node))++local_limits;
         if(const auto sort=e::CurrentAccess::get().cast<const e::SortExec>(node)) {
-            local_sort|=!sort->global();global_sort|=sort->global();
+            // The global flag is a distribution requirement. Each native
+            // computation still executes Order over one actual RDD partition.
+            local_sort=true;global_sort|=sort->global();
         }
         for(const auto &child:node->children())self(self,child);
     };
@@ -980,7 +983,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     require(partition_input || global_limits || local_limits<=1,"selected local Limit requires an actual preceding Limit cutoff");
     require(!local_limits || global_limits || (!any_join && !global_sort),
         "selected local Limit requires its actual preceding computed cutoff");
-    const bool local_pipeline=!window && !global_limits && !global_sort && !any_join && (local_sort || local_limits || ordered_local);
+    const bool local_pipeline=!window && !global_limits && !any_join && (local_sort || local_limits || ordered_local);
     const auto window_hash=window?window->window_binding()->hash_binding():NativeHashShuffleBinding::Ptr{};
     const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
     if(broadcast)broadcast->validate();
@@ -1337,8 +1340,10 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
     }
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
     if(partition_input)if(const auto sort=access.cast<const e::SortExec>(node)) {
-        require(!sort->global() && !sort->sort_order().empty() && sort->test_spill_frequency()<=0,
-            "partition Sort requires local ordering without Spark test-spill hooks");
+        require(!sort->sort_order().empty() && sort->test_spill_frequency()<=0 &&
+            (!sort->global() || (parent->get_num_partitions()>0 &&
+             parent->region()->output_partitioning()->satisfies(*sort->required_child_distribution()[0]))),
+            "partition Sort requires ordering and its prepared distribution without Spark test-spill hooks");
         for(const auto &key:sort->sort_order()) {
             const auto ref=access.cast<const c::AttributeReference>(key->child());
             require(ref && !native_value_codec_type(ref->data_type()),"partition Sort requires direct scalar AttributeReference keys");
@@ -1348,7 +1353,7 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node) || access.cast<const e::LocalLimitExec>(node) ||
             (access.cast<const e::GlobalLimitExec>(node) && parent->get_num_partitions()==1 &&
              access.cast<const c::SinglePartition>(parent->region()->output_partitioning())) ||
-            (access.cast<const e::SortExec>(node) && !access.cast<const e::SortExec>(node)->global() && sort_binding)) &&
+            (access.cast<const e::SortExec>(node) && sort_binding)) &&
             (!sort_binding || access.cast<const e::SortExec>(node)),
             "partition input requires P/F, LocalLimit, local Sort or actual Single GlobalLimit");
     if (parent && find_native_one_row_input(*parent))

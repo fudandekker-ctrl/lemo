@@ -15,6 +15,7 @@ struct NativeJobShuffleCapture {
     uint32_t exchange = 0;
     // Same lowering decision used to emit the EP Exchange; no graph owner.
     bool hash_partitioned = false;
+    bool range_partitioned = false;
 };
 struct NativeJobBroadcastCapture {
     std::shared_ptr<NativeBatchRDD> build;

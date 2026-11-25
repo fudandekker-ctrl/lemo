@@ -913,7 +913,10 @@ struct NetworkCoordinator::Impl {
 
         if (native_job) native_job->prepare_result(active_plan, outputs->materialization_snapshot(plan().result_stage));
         const auto &result_stage = find_stage(plan().result_stage);
-        const bool ordered_result=result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort;
+        // Spark collect preserves RDD partition order even without an explicit
+        // Sort. Native result Jobs therefore concatenate selected partition
+        // files in their Task order; parallel Parquet scans can reorder them.
+        const bool ordered_result=bool(native_job) || (result_stage.native_fragment->range && result_stage.native_fragment->range->role==NativeRangeRole::Sort && result_stage.native_fragment->partitioning.scope==NativePartitionScope::RangeSort);
         const auto output = table_mode ? finish_table(results) : result_stage.tasks.empty() ?
             finish_empty(result_stage, plan().result_port) : (remote_result ? finish_remote_partitioned() : finish(result_files,ordered_result));
         // Publication has won cancellation. Listener/action failures are a

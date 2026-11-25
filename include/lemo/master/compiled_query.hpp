@@ -68,4 +68,13 @@ struct CompiledQuery : ExecutionPlan {
             std::move(result_action_factory), {}};
     }
 };
+// Synchronous execution-owner bridge for construction-time RDD actions (Spark
+// SparkContext.runJob/collect). A resolver borrows it only for its call. Plans
+// and managed planning objects must never retain it. Returned local artifacts
+// remain owned by this runner until the resolver returns.
+class PlanningJobExecutor {
+public:
+    virtual ~PlanningJobExecutor() = default;
+    virtual DeliveredQueryResult run_job(CompiledQuery) = 0;
+};
 } // namespace lemo

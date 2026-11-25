@@ -298,11 +298,12 @@ public:
             return;
         }
         if (spec.mode == ExchangeMode::Range) {
-            if (c.children) require(child(node, c).partitioning.bounds == spec.bounds,
+            if (c.children && !spec.fixed_range_bounds) require(child(node, c).partitioning.bounds == spec.bounds,
                 "Range Exchange input has another Bounds identity");
             c.output.partitioning.kind = PartitioningKind::Range;
             c.output.partitioning.partitions = spec.buckets;
             c.output.partitioning.bounds = spec.bounds;
+            c.output.partitioning.fixed_range_bounds = spec.fixed_range_bounds;
             for (const auto &key : spec.range_order)
                 c.output.partitioning.keys.push_back(output_value(node, key.value.value));
             return;

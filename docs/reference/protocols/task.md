@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92：v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94：v93/v94 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -902,3 +902,15 @@ format78 为 LocalTable Candidate，format79 为 Range Candidate。最低 Task91
 format80 为 LocalTable 的 P/F/局部 Limit/Sort pipeline，format81 为对应 Range pipeline，最低要求 Task92。复用 collection_partitions/range_input、Task collection_partition/range_partition 的原定义与位置，不新增 Protobuf 字段；计算所需版本与 Task92 必须匹配，旧 Worker 拒绝。保持独立 source-free RowLocal 图，不能嵌入通用 region 或混入通用 VALUES、TopN、Join、聚合、外部来源等能力。
 
 恢复端要求至少一个显式 LogicalOrder，每个显式 Order 保完整输出、一个实际 child、非空直接列排序键，按绑定身份与精确类型重证 ASC/DESC、NULL FIRST/LAST；允许同一实际 unary pipeline 的 P/F 和无 offset 常量局部 Limit。集合按原完整列布局/容量证明选择本片；Range 末端固有的步长 Order 必须再通过旧纯 Range 证明，不能替代显式 Sort，也不能作为任意 Order 的逃逸口。缺少 Sort、投影映射、错列/类型、混合能力或非法分片仍拒绝。执行语义、上游证据、适配差异和未运行验收范围归 [RDD owner](../rdd-core.md#native-partition-local-sort)。
+
+
+<a id="ordinary-sort-range-shuffle"></a>
+### 普通 Sort 的采样与固定 Range 路由：format82/83 / Task93/94
+
+format82 是构造期 RangePartitioner sampling Job 的 mapPartitions 计算，最低 Task93。封套保留经过原格式完整校验的 source-free LocalTable/Range（可含实际 P/F）计算、输入分片数、排序键、seed 与 sketch 的正数预算或 Bernoulli 的 `(0,1]` fraction。sketch 输出固定 `(partition INTEGER, key BLOB, count BIGINT)` 样本元数据；count 是 DuckDB 原生 reservoir 的完整输入计数，空片无样本；Bernoulli 只为选中源片返回候选键，count 槽为零。禁止外部 source、Shuffle 输入、table_output、sparse_shuffle 以及嵌套 sample/map/Region 封套。
+
+format83 是完成构造后的固定 Range map，最低 Task94。封套保存同一实际 source-free 输入定义、输入分片数、全部原排序键及严格递增的 native BLOB 边界；实际 bucket 数为边界数加一，上限 4096。Task 输出只能是对应 Range 布局，业务 schema 不变，key_fields 指向首个业务排序键作布局身份，partition sidecar 只用于 writer 路由，不写入业务行。该格式不使用旧 Range Route 的尾部隐藏 Bucket 列；旧格式的宽度/Bounds/域证明保持严格。允许已有 sparse 封装，不允许外部输入、表写入或 nested Region。
+
+TaskSpec 新增存在性字段 `input_partition`（protobuf values.proto 字段 15、文本同名），只用于 Task93/94，指原输入 RDD split，索引零也必须显式存在。sketch/map Stage 覆盖全部原分片，resample Stage 可以只含真实剪枝分片，Task.id 为 dense index，input_partition 保持原索引；不得同时使用 collection_partition/range_partition，后两者仍封存在经过原格式校验的 child recipe 中并在恢复时绑定。immutable TaskComputationBase 缓存解析后的 spec 和 checked child，实际 Task 不重新解析用户 SQL。格式封套分别有 3/5 MiB payload 上限，保留原 child 的 payload 限制；旧 Worker 无 Task93/94 能力时拒绝派发，不能降级执行。结果端口和 Remote/快照/重放沿既有封装，计算版本必须精确匹配。
+
+行为与源码适配范围统一见[普通全局 Sort](../rdd-core.md#native-ordinary-global-sort)。本次只补源码与测试源码，未编译、未运行测试。

@@ -160,7 +160,7 @@ struct ComputationContext : VisitContext {
         for (const auto &binding : mapping.bindings)
             if (binding.source_ordinal != binding.target_ordinal)
                 throw PhysicalCapabilityUnavailable("Range layout cannot permute its producer payload");
-        if (range_route) {
+        if (range_route && !spec.fixed_range_bounds) {
             require(producer_node.kind() == PhysicalNodeKind::RangeRoute,
                 "Range Exchange must realize an explicit Route output");
             const auto &route = dynamic_cast<const RangeRouteNode &>(producer_node).parameters();
@@ -182,9 +182,10 @@ struct ComputationContext : VisitContext {
         uint32_t key = 0;
         if (range_route) {
             const auto &columns = producer_node.outputs().front().columns;
-            const auto &route = dynamic_cast<const RangeRouteNode &>(producer_node).parameters();
+            const auto routed_value=spec.fixed_range_bounds?spec.range_order.front().value.value:
+                dynamic_cast<const RangeRouteNode &>(producer_node).parameters().bucket_output;
             const auto bucket = std::find_if(columns.begin(), columns.end(),
-                [&](const PhysicalColumn &column) { return column.value == route.bucket_output; });
+                [&](const PhysicalColumn &column) { return column.value == routed_value; });
             require(bucket != columns.end(), "Range Route hidden bucket missing");
             key = static_cast<uint32_t>(bucket - columns.begin()) + 1;
             result.execution.partition_count = std::max(result.execution.partition_count, spec.buckets);
@@ -202,7 +203,7 @@ struct ComputationContext : VisitContext {
         output.read_kind = range_route ? PartitionReadKind::Shuffle :
             bounds_broadcast ? PartitionReadKind::Broadcast : PartitionReadKind::Gather;
         output.shared_maps = PhysicalStageOutput::SharedMaps{static_cast<uint32_t>(found->partitions.size()),
-            std::min_element(found->partitions.begin(),found->partitions.end(),[](const auto &a,const auto &b) {return a.id < b.id;})->id};
+            found->partitions.empty()?0:std::min_element(found->partitions.begin(),found->partitions.end(),[](const auto &a,const auto &b) {return a.id < b.id;})->id};
         for (auto destination : partitioned.output(ref).partitions) output.partitions.emplace(destination,std::vector<ProducerPartition>{});
         result.outputs.emplace(ref, std::move(output));
         result.traces.push_back({node.id(), found->id, {}, {}});
