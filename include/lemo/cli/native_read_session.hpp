@@ -24,6 +24,9 @@
 #include <duckdb.hpp>
 namespace lemo::catalyst { class CatalogManager; class HintErrorHandler; }
 namespace lemo {
+struct NativeRDDExecution;
+class PlanningRequestContext;
+class ResultActionFactory;
 enum class NativeReadCachePolicy { DisabledRegistration };
 class NativeReadAnalysisDiagnostics : public execution::PlanningHeapObject {
 public:
@@ -74,6 +77,9 @@ public:
     execution::QueryExecution::Ptr execute_plan(LogicalPtr,
         catalyst::QueryPlanningTracker::Ptr = {}) const;
     static Ptr active_session();
+    // Explicit bounded source-AQE entry; default Result actions are unchanged.
+    std::shared_ptr<const ResultActionFactory> make_source_coalesced_result_action(
+        const NativeRDDExecution &, execution::QueryExecution::Ptr, PlanningRequestContext) const;
     std::unique_ptr<ActiveScope> activate() const override;
     execution::PlanningBorrow<const catalyst::Analyzer> analyzer() const override;
     execution::PlanningBorrow<const catalyst::Optimizer> optimizer() const override;

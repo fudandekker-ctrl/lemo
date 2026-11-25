@@ -3,6 +3,7 @@
 #include "lemo/cli/native_result_action.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include <mutex>
+#include <climits>
 #include <thread>
 
 namespace lemo::native_adaptive_result_detail {
@@ -59,6 +60,14 @@ class DriverServices final : public NativeAdaptivePlanServices {
     }
 public:
     DriverServices(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : NativeAdaptivePlanServices(access), fields_(std::move(args)) {}
+    void set_parallelism(uint32_t value) const {
+        if (!value || value > uint32_t(INT_MAX)) throw e::UnsupportedQueryExecutionPath("source scheduler parallelism exceeds Int domain");
+        parallelism_ = int32_t(value);
+    }
+    int32_t runtime_default_parallelism() const override {
+        if (!parallelism_) throw std::logic_error("source decision has no actual scheduler capacity snapshot");
+        return parallelism_;
+    }
     Rules preprocessing_rules(a::AdaptiveExecutionContext::Ptr context) const override { return services()->preprocessing_rules(context); }
     e::SparkPlan::Ptr post_stage_creation(e::SparkPlan::Ptr plan, bool columnar) const override { return services()->post_stage_creation(plan, columnar); }
     BroadcastRuntime broadcast_runtime(e::PlanningBorrow<const e::exchange::BroadcastExchangeLike> exchange) const override { return services()->broadcast_runtime(exchange); }
@@ -70,6 +79,7 @@ public:
     void Trace(cppgc::Visitor *v) const override { NativeAdaptivePlanServices::Trace(v); fields_.Trace(v); }
 private:
     NativeAdaptivePlanServices::Ptr services() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
+    mutable int32_t parallelism_ = 0;
     c::PlanningFields<cppgc::Member<const NativeAdaptivePlanServices>, Outbox> fields_;
 };
 struct BindingRoot {
@@ -110,9 +120,12 @@ struct Inputs {
     std::shared_ptr<const NativeAQEControllerContext> ids;
 };
 struct State {
-    explicit State(std::shared_ptr<const Inputs> input) : input(std::move(input)), dispatch(ResultDispatch::create()) {}
+    explicit State(std::shared_ptr<const Inputs> input, NetworkCoordinator &runtime)
+        : input(std::move(input)), dispatch(ResultDispatch::create()), runtime(runtime) {}
     const std::shared_ptr<const Inputs> input;
     const std::shared_ptr<ResultDispatch> dispatch;
+    NetworkCoordinator &runtime; // Observer callbacks are closed before execute returns.
+    e::PlanningRoot<const DriverServices> services;
     e::PlanningRoot<const NativeAdaptiveSparkPlanExec> controller;
     e::PlanningRoot<const a::StageMaterializationSubmission> result_submission;
     a::MaterializationProducerGuard result_producer;
@@ -150,12 +163,14 @@ struct State {
         }
         if (progress.result) { result = progress.result; active = false; }
     }
-    void begin(e::PlanningOwnerAccess &access, std::shared_ptr<const ExecutionPlanSnapshot> definition, bool enabled) {
+    void begin(e::PlanningOwnerAccess &access, std::shared_ptr<const ExecutionPlanSnapshot> definition, bool enabled, uint32_t parallelism) {
         initial_definition = definition; replanning_enabled = enabled;
         auto context = c::NodeFactory<a::AdaptiveExecutionContext>::make(access, access.borrow(input->qe)->session(), access.borrow(input->qe));
-        auto services = c::NodeFactory<DriverServices>::make(access, access.borrow(input->services), dispatch);
+        auto actual_services = c::NodeFactory<DriverServices>::make(access, access.borrow(input->services), dispatch);
+        actual_services->set_parallelism(parallelism);
+        services = access.export_root(actual_services);
         auto plan = make_native_adaptive_spark_plan(access, input->execution, access.borrow(input->source)->region(), context,
-            definition, *input->ids, input->bindings(access), services, access.borrow(input->source));
+            definition, *input->ids, input->bindings(access), actual_services, access.borrow(input->source));
         controller = access.export_root(plan);
         revisions = input->revisions(access, plan, definition);
         if (!revisions) throw std::invalid_argument("native source revision factory returned no actual adapter");
@@ -221,13 +236,22 @@ public:
     explicit Observer(std::weak_ptr<State> state) : state_(std::move(state)) {}
     bool source_controls_replanning() const noexcept override { return true; }
     void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
-        auto state = get(); state->owner_turn([&](e::PlanningOwnerAccess &access) {
-            if (!state->detached) { state->revisions->completed(stage,std::move(source)); state->advance(access); }
+        auto state = get();
+        // Read scheduler state on the execution callback thread, before owner
+        // dispatch. Never wait for its lock from a planning-owner callback.
+        const auto parallelism = state->runtime.adaptive_default_parallelism();
+        state->owner_turn([&](e::PlanningOwnerAccess &access) {
+            if (!state->detached) {
+                access.borrow(state->services)->set_parallelism(parallelism);
+                state->revisions->completed(stage,std::move(source)); state->advance(access);
+            }
         });
     }
     void invalidated(const TaskIdentity &identity, const std::string &) override {
-        auto state = get(); state->owner_turn([&](e::PlanningOwnerAccess &access) {
+        auto state = get(); const auto parallelism = state->runtime.adaptive_default_parallelism();
+        state->owner_turn([&](e::PlanningOwnerAccess &access) {
             if (!state->detached) {
+                access.borrow(state->services)->set_parallelism(parallelism);
                 state->revisions->invalidated(identity);
                 state->accept(access, access.borrow(state->controller)->recover_invalidated_shuffles());
                 state->resolve_disabled_admission(access);
@@ -274,9 +298,10 @@ public:
                 (definition.adaptive_controller && definition.adaptive_controller != input_->ids) ||
                 !execution_plan_matches_validation(definition.plan->plan(), input_->execution.query.validation))
             throw std::invalid_argument("native adaptive Result action received another lowering/query/controller");
-        auto state = std::make_shared<State>(input_);
+        auto state = std::make_shared<State>(input_,coordinator);
         try {
-            state->owner_turn([&](e::PlanningOwnerAccess &access) { state->begin(access, definition.plan, coordinator.adaptive_replanning_enabled()); });
+            const auto parallelism = coordinator.adaptive_default_parallelism();
+            state->owner_turn([&](e::PlanningOwnerAccess &access) { state->begin(access, definition.plan, coordinator.adaptive_replanning_enabled(),parallelism); });
             NativeMaterializationObserverFactory factory;
             const std::weak_ptr<State> weak = state;
             state->owner_turn([&](e::PlanningOwnerAccess &access) {

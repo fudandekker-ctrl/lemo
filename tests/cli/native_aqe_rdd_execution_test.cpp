@@ -558,19 +558,6 @@ private:
     const NativeRDDExecution execution_;
     const std::shared_ptr<ResultDriverFacts> facts_;
 };
-// Explicit fixture services: no JVM post-stage transformations are simulated.
-class CoalescedResultServices final : public NativeAdaptivePlanServices {
-    using GCArgs = std::tuple<>; friend struct c::NodeFactory<CoalescedResultServices>;
-    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
-public:
-    CoalescedResultServices(e::PlanningOwnerAccess &access,GCArgs &&) noexcept : NativeAdaptivePlanServices(access) {}
-    Rules preprocessing_rules(e::adaptive::AdaptiveExecutionContext::Ptr) const override { return {}; }
-    e::SparkPlan::Ptr post_stage_creation(e::SparkPlan::Ptr plan,bool columnar) const override {
-        check(!columnar,"fixture only lowers row-mode native Tasks"); return plan;
-    }
-    BroadcastRuntime broadcast_runtime(Borrow<e::exchange::BroadcastExchangeLike>) const override { throw std::logic_error("fixture has no broadcast"); }
-    void register_non_shuffle_submission(e::adaptive::StageMaterializationSubmission::Ptr) const override { throw std::logic_error("Result belongs to actual driver"); }
-};
 struct CoalescedDriverFacts { size_t jobs=0, proposals=0, installed=0, results=0; bool final=false; };
 class RecordedCoalescedRevision final : public NativeAdaptiveRevisionDriver {
 public:
@@ -619,7 +606,7 @@ private:
 };
 void source_coalesced_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
         DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap) {
-    for (int mode=0;mode<3;++mode) {
+    for (int mode=0;mode<7;++mode) {
         auto facts=std::make_shared<CoalescedDriverFacts>();
         std::optional<NativeRDDExecution> execution;
         std::shared_ptr<const ResultActionFactory> factory;
@@ -632,9 +619,9 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
             auto connection=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
             auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
             conf->set_conf_string("spark.sql.shuffle.partitions","4");
-            conf->set_conf_string("spark.sql.adaptive.enabled","true");
-            conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",mode==2?"false":"true");
-            conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst","false");
+            conf->set_conf_string("spark.sql.adaptive.enabled",mode==5?"false":"true");
+            conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",(mode==2 || mode==6)?"false":"true");
+            conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst",mode==3?"true":"false");
             conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
             NativeReadSessionOptions options;
             options.planner.join_selection.join_selection.num_shuffle_partitions=4;
@@ -656,7 +643,28 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
             auto revisions=[facts](auto &access,auto controller,auto base) {
                 return std::make_unique<RecordedCoalescedRevision>(access,controller,std::move(base),facts);
             };
-            factory=make_native_adaptive_result_action_factory(access,*execution,view,qe,make<CoalescedResultServices>(),{},revisions,
+            auto plan_services=make_native_row_adaptive_plan_services(access,qe);
+            auto aqe_context=make<e::adaptive::AdaptiveExecutionContext>(session,qe);
+            auto rules=plan_services->preprocessing_rules(aqe_context);
+            check(rules.size()==1 && rules[0]->rule_name()=="org.apache.spark.sql.execution.adaptive.PlanAdaptiveSubqueries" &&
+                plan_services->post_stage_creation(view->region(),false)==view->region(),
+                "real row services must expose the source preprocessing rule and preserve native identity after validation");
+            rejects([&] { (void)plan_services->post_stage_creation(view->region(),true); });
+            auto native_root=access.cast<const NativeBatchPlanningRDD>(access.cast<const e::SQLPlanningRDD>(view)->sql_rdd());
+            while(auto narrow=access.cast<const NativeNarrowPlanningRDD>(native_root)) native_root=narrow->parent();
+            auto final_node=access.cast<const e::aggregate::HashAggregateExec>(native_root->region());
+            auto hash_input=final_node ? access.cast<const e::exchange::ShuffleExchangeExec>(final_node->child()) :
+                Borrow<e::exchange::ShuffleExchangeExec>{};
+            check(final_node && hash_input,"row service fixture requires its actual grouped Hash Final input");
+            auto broken=final_node->make_copy({hash_input->child()});
+            rejects([&] { (void)plan_services->post_stage_creation(broken,false); });
+            auto foreign=session->execute_plan(qe->logical());
+            auto wrong_context=make<e::adaptive::AdaptiveExecutionContext>(session,foreign);
+            rejects([&] { (void)plan_services->preprocessing_rules(wrong_context); });
+            if(mode>=4) {
+                factory=session->make_source_coalesced_result_action(*execution,qe,PlanningRequestContext::capture(context,conf));
+                rejects([&] { (void)session->make_source_coalesced_result_action(*execution,foreign,PlanningRequestContext::capture(context,conf)); });
+            } else factory=make_native_adaptive_result_action_factory(access,*execution,view,qe,plan_services,{},revisions,
                 PlanningRequestContext::capture(context,conf));
         });
         NetworkOptions options;options.aqe_enabled=mode!=1;options.timeout_ms=60000;options.shuffle_batch_bytes=0;
@@ -667,11 +675,61 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
         const auto expected="SELECT key,count(*) FROM "+source+" GROUP BY key";
         check(oracle.query("SELECT * FROM ((SELECT * FROM read_parquet("+sql_string(result.artifact.string())+") EXCEPT ALL "+expected+") UNION ALL ("+expected+
             " EXCEPT ALL SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")))").rows==0,"source coalesced result differs from oracle");
-        check(facts->jobs==1 && facts->results==1 && facts->final && facts->proposals==size_t(mode==0) && facts->installed==size_t(mode==0),
-            "source coalescing lost its one-Job/one-Result admission boundary");
+        if(mode<4) check(facts->jobs==1 && facts->results==1 && facts->final && facts->proposals==size_t(mode==0 || mode==3) &&
+            facts->installed==size_t(mode==0 || mode==3),"real source services lost their one-Job/one-Result admission boundary");
+        else {
+            size_t selected=0;
+            for(const auto &attempt:coordinator.attempts())
+                selected+=attempt.state=="selected" && attempt.identity.stage_id==execution->query.result_stage;
+            check(facts->jobs==1 && selected==size_t(mode==4?1:4),
+                "explicit Session source entry lost its admitted or disabled conservative Task domain");
+        }
         action.reset();factory={};execution.reset();heap.collect();
         check(runtime_probe.expired(),"source coalescing retained native Runtime after action close");
     }
+}
+
+// Exercise the public application configuration, without a fixture service or
+// custom revision provider. The existing Coordinator invokes the actual action.
+void source_application_entry(const Directory &directory,const TableDefinition &fixed,const std::string &source,
+        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers) {
+    auto runtime=NativePlanningRuntime::create_native_safe();
+    auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+    NativeReadPlanningApplication application(runtime,context);
+    auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+    conf->set_conf_string("spark.sql.shuffle.partitions","4");
+    conf->set_conf_string("spark.sql.adaptive.enabled","true");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","true");
+    conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
+    conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst","true");
+    auto query=test::scan_query_fixture("orders",fixed);
+    auto &block=query.native_blocks.front();
+    const auto key=test::query_column(query,1,"key");
+    block.aggregation=true;block.groups={key};
+    block.aggregates={{"count_star",{TypeKind::BigInt},{}}};
+    test::query_outputs(query,{{"key",key},{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+    const auto configuration=[](e::PlanningOwnerAccess &) {
+        NativeReadPlanningConfiguration value;value.source_coalesced_aqe=true;
+        value.session.planner.join_selection.join_selection.num_shuffle_partitions=4;
+        value.session.preparations.requirements.num_shuffle_partitions=4;
+        value.session.preparations.requirements.default_num_shuffle_partitions=4;
+        return value;
+    };
+    auto execution=application.compile(query,{{"orders",fixed}},conf,configuration,
+        {p::PlanId(190),0},p::SessionId(191),[] {},block.output_schema);
+    check(bool(execution.query.result_action_factory),"explicit application source mode did not install its actual Result action");
+    NetworkOptions options;options.timeout_ms=60000;options.shuffle_batch_bytes=0;
+    test::RegisteredCoordinator coordinator(directory.path/"source-application-entry",workers,options);
+    auto result=coordinator.execute_result(execution.query,QueryResultDelivery::LocalFile);
+    size_t selected=0;
+    for(const auto &attempt:coordinator.attempts())
+        selected+=attempt.state=="selected" && attempt.identity.stage_id==execution.query.result_stage;
+    check(selected==1,"explicit application source mode did not install source coalesced Tasks");
+    const auto expected="SELECT key,count(*) FROM "+source+" GROUP BY key";
+    check(oracle.query("SELECT * FROM ((SELECT * FROM read_parquet("+sql_string(result.artifact.string())+") EXCEPT ALL "+expected+") UNION ALL ("+expected+
+        " EXCEPT ALL SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")))").rows==0,"source application result differs from oracle");
+    auto scan=test::scan_query_fixture("orders",fixed);
+    rejects([&] { (void)application.compile(scan,{{"orders",fixed}},conf,configuration,{p::PlanId(192),0},p::SessionId(193),[] {}); });
 }
 
 void source_result_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
@@ -772,6 +830,7 @@ void run(const Directory &directory) {
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     source_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
     source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
+    source_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
     // Separate real Stage -> handler -> Future -> publication executions.
     // Keep every original sealed-artifact Runtime-release assertion above.
     for (const auto &mode : std::vector<std::pair<bool, QueryResultDelivery>>{

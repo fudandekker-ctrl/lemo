@@ -98,6 +98,9 @@ NativeAdaptiveSparkPlanExec::ActionProgress NativeAdaptiveSparkPlanExec::resolve
     pending_result_.get<0>() = nullptr; pending_result_.get<1>() = nullptr;
     return progress;
 }
+int32_t NativeAdaptiveSparkPlanExec::runtime_default_parallelism() const {
+    return services()->runtime_default_parallelism();
+}
 NativeAdaptiveSparkPlanExec::PhysicalRules NativeAdaptiveSparkPlanExec::preprocessing_rules() const {
     return services()->preprocessing_rules(context());
 }

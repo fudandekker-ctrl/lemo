@@ -57,9 +57,9 @@ AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_stage_optimize
     if (!optimizer_rules_initialized_) {
         auto active = context()->session()->activate();
         const auto session = context()->session();
-        using Captures = std::tuple<QueryExecutionSession::Ptr>;
-        auto parallelism = CoalesceShufflePartitions::DefaultParallelism::make(access, Captures{session},
-            +[](PlanningOwnerAccess &, const Captures &captures) { return std::get<0>(captures)->adaptive_default_parallelism(); });
+        using Captures = std::tuple<PlanningBorrow<const AdaptiveSparkPlanExec>>;
+        auto parallelism = CoalesceShufflePartitions::DefaultParallelism::make(access, Captures{local_self<AdaptiveSparkPlanExec>()},
+            +[](PlanningOwnerAccess &, const Captures &captures) { return std::get<0>(captures)->runtime_default_parallelism(); });
         PhysicalRules rules{
             c::NodeFactory<PlanAdaptiveDynamicPruningFilters>::make(access, local_self<AdaptiveSparkPlanExec>()),
             c::NodeFactory<ReuseAdaptiveSubquery>::make(access, context()),
