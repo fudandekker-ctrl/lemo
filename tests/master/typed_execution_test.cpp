@@ -457,6 +457,14 @@ void source_partition_spec_contract() {
         auto reader=access.cast<const NativeShuffledPlanningRDD>(backend->shuffle_exchange(shuffle,parent));
         auto actual=access.cast<const e::exchange::ShuffleExchangeLike>(reader->region());
         auto compiled=lower_native_rdd_execution(make<e::SQLPlanningRDD>(reader,*conf),{physical::PlanId(990),0},physical::SessionId(991),{},access.dispatcher());
+        const auto issued=compiled.result_plan.source_shuffle(access,reader,compiled.query);
+        require(issued.exchange==actual && issued.reader==reader && issued.buckets==5,
+            "source binding must come from actual lowering even without optional read policy");
+        auto foreign_reader=access.cast<const NativeShuffledPlanningRDD>(backend->shuffle_exchange(shuffle,parent));
+        bool foreign_rejected=false;
+        try { (void)compiled.result_plan.source_shuffle(access,foreign_reader,compiled.query); }
+        catch (const std::exception &) { foreign_rejected=true; }
+        require(foreign_rejected,"equivalent foreign Shuffle RDD cannot borrow lowering identity");
         definition=std::move(compiled.query).bind_execution("source-partition-spec").plan;
         size_t found=0;
         for(const auto &producer:definition->plan().stages)for(const auto &edge:producer.exchanges)if(edge.kind==ExchangeKind::Hash) {
@@ -505,6 +513,8 @@ void source_partition_spec_contract() {
     };
     host.invoke([&](e::PlanningOwnerAccess &access) {
         old_read=read(access,specs);const auto parts=old_read->partitions();
+        require(old_read->matches_source(first) && !old_read->matches_source(std::make_shared<const Materialization>(*first)),
+            "equal copied source cannot substitute actual selected generation ownership");
         require(parts->size()==4 && !old_read->partitioner() && old_read->dependencies()->at(0)==old_read->original()->dependency(),
             "four source spec kinds retain exact original Shuffle dependency, without a false partitioner");
         auto a=old_read->selected_inputs(*parts->at(0));auto b=old_read->selected_inputs(*parts->at(1));
@@ -579,8 +589,36 @@ void shuffle_read_contract(const fs::path &root) {
         const auto candidate = coalesce_shuffle_reads(plan,3,source,nullptr,64ULL*1024*1024,nullptr,&proof);
         require(candidate && candidate->snapshot && candidate->task_groups == std::vector<std::vector<uint32_t>>{{0,1,2,3,4}},
             "Shuffle read did not coalesce with original snapshot proof");
+        // Explicit source boundaries intentionally differ from native size policy.
+        const auto source_boundaries = coalesce_shuffle_reads_to_boundaries(proof.snapshot(),3,source,{0,2,5});
+        require(source_boundaries && source_boundaries->snapshot &&
+            source_boundaries->task_groups == std::vector<std::vector<uint32_t>>{{0,1},{2,3,4}} &&
+            source_boundaries->snapshot->plan().stages.back().shuffle_reads.front().boundaries == std::vector<uint32_t>{0,2,5},
+            "source boundaries were replaced by native policy");
+        require(!coalesce_shuffle_reads_to_boundaries(proof.snapshot(),3,source,{0,1,2,3,4,5}),
+            "unchanged source intervals must not create a revision");
+        for (const auto &bad : std::vector<std::vector<uint32_t>>{{},{1,5},{0,2,2,5},{0,4,3,5},{0,6}}) {
+            bool refused = false;
+            try { (void)coalesce_shuffle_reads_to_boundaries(proof.snapshot(),3,source,bad); }
+            catch (const std::exception &) { refused = true; }
+            require(refused,"malformed source intervals crossed lowering");
+        }
+        {
+            auto sparse = plan;
+            const std::vector<uint32_t> ids{11,23,37,41,73};
+            for (size_t i=0;i<ids.size();++i) sparse.stages.back().tasks[i].id=ids[i];
+            sparse.stages.back().shuffle_reads=analyze_physical_shuffle_reads(sparse,sparse.stages.back()).groups;
+            // EP storage order is deliberately unrelated to source spec order.
+            std::reverse(sparse.stages.back().tasks.begin(),sparse.stages.back().tasks.end());
+            const auto sparse_base=make_plan_snapshot(sparse,query);
+            auto ordered=coalesce_shuffle_reads_to_boundaries(sparse_base,3,materialization(sparse),{0,2,5});
+            require(ordered && ordered->task_groups==std::vector<std::vector<uint32_t>>{{11,23},{37,41,73}} &&
+                ordered->snapshot->plan().stages.back().tasks[0].id==11 && ordered->snapshot->plan().stages.back().tasks[1].id==37,
+                "source partition order must preserve actual sparse TaskIds rather than EP storage order");
+        }
         // Source supplies the decision; admission must not re-run native selection.
         {
+            const auto &candidate = source_boundaries;
             AdaptivePlanState source_state(proof.snapshot());
             auto selected = std::make_shared<const Materialization>(source);
             auto current = selected;

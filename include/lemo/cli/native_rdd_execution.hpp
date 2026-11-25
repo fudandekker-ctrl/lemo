@@ -8,6 +8,8 @@
 namespace duckdb { class DataChunk; }
 namespace lemo {
 struct NativeRDDExecution;
+struct NativeShuffleQueryStageBinding;
+class NativeShuffledPlanningRDD;
 // Non-retaining association minted by actual lowering. It proves which live
 // physical plan produced this validated EP, without rooting that graph in the
 // sealed artifact or creating another planning/selection authority.
@@ -15,7 +17,15 @@ class NativeResultPlanBinding final {
 public:
     NativeResultPlanBinding() = default;
     bool matches(execution::PlanningOwnerAccess &, execution::PlanningBorrow<const execution::SparkPlan>, const CompiledQuery &) const;
+    NativeShuffleQueryStageBinding source_shuffle(execution::PlanningOwnerAccess &,
+        execution::PlanningBorrow<const NativeShuffledPlanningRDD>, const CompiledQuery &) const;
 private:
+    struct ShuffleBinding {
+        execution::PlanningObjectIdentity reader, exchange;
+        int32_t shuffle;
+        uint32_t id, producer, port, buckets;
+    };
+    std::vector<ShuffleBinding> shuffles_;
     friend NativeRDDExecution lower_native_rdd_execution(execution::PlanningRDD::Ptr,
         physical::PlanIdentity, physical::SessionId, const std::optional<Schema> &, execution::PlanningDispatcher);
     NativeResultPlanBinding(execution::PlanningObjectIdentity plan, std::shared_ptr<const ExecutionPlanValidation> validation)

@@ -11,6 +11,13 @@ namespace lemo {
 class NativeAdaptiveRevisionDriver {
 public:
     virtual ~NativeAdaptiveRevisionDriver() = default;
+    virtual bool needs_result_admission() const { return false; }
+    virtual void set_replanning_enabled(bool) {}
+    virtual void completed(uint32_t, std::shared_ptr<const Materialization>) {}
+    virtual void invalidated(const TaskIdentity &) {}
+    // A one-shot receipt after no-change/rejection or an actual finish callback.
+    virtual std::optional<bool> take_result_admission() { return {}; }
+    virtual execution::SparkPlan::Ptr result_fallback(execution::PlanningOwnerAccess &) const { return {}; }
     virtual std::unique_ptr<SourceAdaptiveRevision> prepare(
         execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
         std::shared_ptr<const ExecutionPlanSnapshot>, uint32_t stage, uint32_t parallelism) = 0;
@@ -27,6 +34,11 @@ public:
 using NativeAdaptiveRevisionDriverFactory = std::function<std::unique_ptr<NativeAdaptiveRevisionDriver>(
     execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
     std::shared_ptr<const ExecutionPlanSnapshot>)>;
+
+// Concrete single terminal Hash consumer adapter. Source rules choose specs;
+// lowering preserves computation/producer contracts and delegates installation
+// to existing TaskBase admission. Unsupported families keep the original plan.
+NativeAdaptiveRevisionDriverFactory make_native_coalesced_revision_driver_factory();
 
 // Explicit source action composition, not the default native read entry.
 // Each action gets a fresh registry/context/controller. Exactly one existing

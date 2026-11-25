@@ -1046,7 +1046,7 @@ Coordinator 在 consumer Stage 的 prepare 回合优先检查该模式；source 
 
 固定来源仍为上述 Spark withFinalPlanUpdate 的 source 成本采用/事件回合，以及项目现有 AdaptivePlanState prepare/commit、observer authentication 和 Coordinator install；这里采用 Spark 决策与 native admission/安装分离，不迁入 JVM 同步等待，不新增文件/wire 编码、Stage 类型或恢复账本。已读取现有 typed_execution 的真实 EP coalesce/materialization 断言，并补 source Worker 拒绝、伪造 base/复制 source、generation 错误、声明缺失、admission 中 source 变化、commit 前失效、单次安装和 stale proposal 拒绝断言。未编译、未运行测试/--list/文档或模块检查器；断言存在不是通过，没有本批运行报告。
 
-实际 Stage registry/completion queue 现已接下述[同实例投递组件](#source-shuffle-stage-registry)，候选 PP→EP lowering 和 NativeSparkPlanRDDBackend collection 仍未安装。现有 observer 仍为原 native 路径建 Stage，source 模式不能同时复用该建 Stage 行为。后续必须提供实际单一 Stage/publication 接线并完成 generation/close/late event 合同，才能启用 source 模式和移除相应 native 准备拒绝；不得用空候选或 fake completion 宣称已经完成该接入。
+实际 Stage registry/completion queue 现已接下述[同实例投递组件](#source-shuffle-stage-registry)，普通 coalesced PP→EP lowering 已有[显式适配](#native-coalesced-revision)，默认生产安装和 NativeSparkPlanRDDBackend collection 仍未闭合。现有 observer 仍为原 native 路径建 Stage，source 模式不能同时复用该建 Stage 行为。后续必须提供实际单一 Stage/publication 接线并完成 generation/close/late event 合同，才能启用 source 模式和移除相应 native 准备拒绝；不得用空候选或 fake completion 宣称已经完成该接入。
 
 
 <a id="source-shuffle-stage-registry"></a>
@@ -1066,7 +1066,7 @@ Coordinator 在 consumer Stage 的 prepare 回合优先检查该模式；source 
 
 现有 typed_execution 夹具补实际 ASPE 阶段创建/提交、同实例 Future→队列→source publication、Source Stage ID 计数、ready 后 reuse 登记、pending reuse 的 cleanup 异常 fanout、重复 claim/完成、其它 Stage 提示与 foreign query 拒绝、伪造摘要拒绝、失效撤销、显式 controller 换代与旧事件隔离、决策/回执转发、pending close 原因与启动 abort。夹具的具体 controller 只提供明确的规划/runtime 依赖，并在 source 发布后停止重规划；同 context 的退休/换代断言现见下一节，仍不证明生产 cache 恢复。测试目标仅增加 lemo_entry 链接以调用实际 entry observer；生产模块依赖、Task wire、DAG/OutputTracker 权威未变。所有断言未编译/运行，未执行 --list 或文档/模块检查器，无本批运行报告。
 
-该显式 source observer 工厂尚未由 NativeReadSession/生产 Result action 默认安装；旧工厂仍供原 native 路径并保留其原 Stage 行为，二者不能对同一 source 查询重复挂接。concrete controller 和同 action 当前图/cache 退休见[下一节](#native-source-controller-factory)；完整生产 services/Result driver 组合、AQE PartitionSpec RDD、PP→EP candidate lowering 与 collection backend 仍是后续接线，生产 AQE 门禁未放开。
+该显式 source observer 工厂尚未由 NativeReadSession/生产 Result action 默认安装；旧工厂仍供原 native 路径并保留其原 Stage 行为，二者不能对同一 source 查询重复挂接。concrete controller 和同 action 当前图/cache 退休见[下一节](#native-source-controller-factory)；完整生产 services/默认安装与 collection backend 仍是后续接线；显式 Result driver、PartitionSpec RDD 和单 terminal coalesced candidate 见后文，生产 AQE 门禁未放开。
 
 <a id="native-source-controller-factory"></a>
 ### Native source controller factory 与同 context 失效退休（代码已接，未编译/运行）
@@ -1079,9 +1079,9 @@ Coordinator 在 consumer Stage 的 prepare 回合优先检查该模式；source 
 
 `recover_invalidated_shuffles` 仅从该 registry 获取实际被撤销的 Stage。它要求 source action 处于挂起回合；evict 同一 context 中共享旧 outcome 的 stage cache 项，将当前可见的失效 Shuffle wrapper 还原为其实际 Exchange，再沿源创建/提交新 Stage。历史 publication 不改写，健康的下游 Stage 作为叶子保留，其历史子计划提到失效上游不意味着下游输出失效。恢复使用同一 action queue，保留其它 pending Stage 的事件；恢复的 ReusedExchange wrapper 按原 output/ExprIds 沿 source 新建 reuse Stage，并分享新 outcome，不把 raw ReusedExchange leaf 当作已经完成的 Stage。每个 controller 记录自己退休的 outcome，后续恢复不会再次处理同一旧代；退休 outcome 的旧队列事件（含 failure）被排除，整批只有退休事件时不触发重规划。logical 回合从原始输入重新建立，保留当前健康 Stage 的替换链接，避免旧 LogicalQueryStage 继续提供撤销的统计。新 Stage/outcome 仍须由 registry 接收严格更新的 native generation。
 
-依赖失效 Stage 的既有 AQEShuffleRead 会在变更图/cache 前明确拒绝，不能沿用旧 PartitionSpec 或把 Exchange 直接塞入旧 reader；reader 重建仍属后续范围。恢复已进入 ResultQueryStage 的图也会明确拒绝，避免规划回调重提已经运行的 Result handler；这时的读取恢复属于 native runtime，完整默认组合尚未提供。共享 context 中其它 controller/subquery 的当前图仍需各自 driver 调用恢复；cache eviction 不等于其它 controller 已恢复。关闭、实际工作取消和 provisional PP 候选的 installed/rejected 回执仍由现有 observer/外部 driver/唯一 native admission 拥有；本类不擅自安装 EP；实际 Result driver 见下一节，候选 lowering 仍未提供。
+依赖失效 Stage 的既有 AQEShuffleRead 会在变更图/cache 前明确拒绝，不能沿用旧 PartitionSpec 或把 Exchange 直接塞入旧 reader；reader 重建仍属后续范围。恢复已进入 ResultQueryStage 的图也会明确拒绝，避免规划回调重提已经运行的 Result handler；这时的读取恢复属于 native runtime，完整默认组合尚未提供。共享 context 中其它 controller/subquery 的当前图仍需各自 driver 调用恢复；cache eviction 不等于其它 controller 已恢复。关闭、实际工作取消和 provisional PP 候选的 installed/rejected 回执仍由现有 observer/外部 driver/唯一 native admission 拥有；本类不擅自安装 EP；实际 Result driver 见下一节，普通 coalesced 候选 lowering 见[准入适配](#native-coalesced-revision)。
 
-typed_execution 补 concrete controller 构造/copy/缺 services 拒绝，以及两个共享 registry/context 的 fixture controller 依次退休/换代、cache/各自 queue、复用 wrapper 输出保留、重复旧失效、新 Stage 创建、历史 publication 保留和旧事件隔离断言；恢复夹具仍显式隔离优化器和后端，不证明完整 factory→Result driver→Worker 执行。未编译、未运行测试、--list 或文档/模块检查器。显式 Result driver 现见下一节；完整生产 services、默认安装、Result 提交后恢复、跨 controller/subquery 驱动、AQE reader、candidate lowering 和 collection 仍未闭合。
+typed_execution 补 concrete controller 构造/copy/缺 services 拒绝，以及两个共享 registry/context 的 fixture controller 依次退休/换代、cache/各自 queue、复用 wrapper 输出保留、重复旧失效、新 Stage 创建、历史 publication 保留和旧事件隔离断言；恢复夹具仍显式隔离优化器和后端，不证明完整 factory→Result driver→Worker 执行。未编译、未运行测试、--list 或文档/模块检查器。显式 Result driver 现见下一节；完整生产 services、默认安装、Result 提交后恢复、跨 controller/subquery 驱动、其它 candidate 家族和 collection 仍未闭合。
 
 
 <a id="native-source-result-driver"></a>
@@ -1132,6 +1132,20 @@ source Runtime.get_shuffle_rdd 生成真实 `NativeAQEShuffleReadRDD` 和 owner-
 
 `selected_inputs` 严格核对真实 RDD Partition 对象，返回原 mapper 顺序的 reducer-domain slices 及该区间内实际非空 payloads；空桶保持区间中的隐式已认证空坐标，避免按 maps×reducers 展开。spec 与 partitioner/partition 数是历史声明；实际输入选取在前后核对该代当前资格。invalidation 和 query close 撤销同一 generation，释放其 payload snapshot（在途选择仅保留自己的临时 shared view），旧缓存/外发 core 后续选取均失败。显式新 Stage/新 native generation 使用新对象，旧 DTO 不会被重新激活；现有 registry 对旧完成/重复通知的围栏保留。失效不会改写历史 Source Stage publication。
 
-实际数据通道仍是原 Worker EP Shuffle IO。该 RDD 是规格/选中输入域视图，**本批未把这些 specs 降低进消费 Task，也未形成数据读取闭环**；native direct compute 和 locality lookup 保留明确拒绝，不提供第二个行 reader、Codec、任务执行阶段或 SparkEnv IO 后端。后续 PP→EP candidate lowering 必须消费此域，并复用原 SourceAdaptiveRevision 的 exact snapshot/generation/selected fences 和 Worker TaskBase admission；这些 owned descriptors 本身不签发调度/读取权限。默认生产入口和旧 AQEShuffleRead 恢复拒绝仍保留，不能把构造 RDD/选取元数据写成 SQL 或 Worker 行读取已通过。
+实际数据通道仍是原 Worker EP Shuffle IO。该 RDD 是规格/选中输入域视图，四类 specs 中仅普通完整 coalesced 区间有[消费 Task lowering](#native-coalesced-revision)，其余规格尚未降低；数据读取未运行验证；native direct compute 和 locality lookup 保留明确拒绝，不提供第二个行 reader、Codec、任务执行阶段或 SparkEnv IO 后端。已有普通 coalesced PP→EP candidate lowering 消费此域，并复用原 SourceAdaptiveRevision 的 exact snapshot/generation/selected fences 和 Worker TaskBase admission；这些 owned descriptors 本身不签发调度/读取权限。默认生产入口和旧 AQEShuffleRead 恢复拒绝仍保留，不能把构造 RDD/选取元数据写成 SQL 或 Worker 行读取已通过。
 
 typed_execution 增写 actual native Range→Hash RDD/原 EP lowering→source controller/Future→materialization 认证→runtime.get_shuffle_rdd 的静态夹具；选中 manifest 是明确的元数据夹具，不实际生成/读取这些 Parquet payload。断言覆盖四类 spec 的实际 map/reducer 区间、重排 manifest 不改变 mapper slot、empty 坐标、原依赖同实例、coalesced/重复 starts partitioner、越界/foreign Partition 拒绝、失效/新代 Attempts/关闭后旧 core 拒绝，以及不携 planning lease 的外发 core 跨 heap close。fixture 在实际 Source publication 后停止优化器，不证明完整 AQE replan 或 reader-aware candidate 安装。所有新增断言未编译/运行，未执行 --list、文档/模块检查器，无本批运行报告。
+
+
+<a id="native-coalesced-revision"></a>
+### 普通 coalesced 候选 lowering 与 Result 准入（代码已接，未编译/运行）
+
+`make_native_coalesced_revision_driver_factory` 为显式 source Result action 提供实际候选适配器：仅接受一个 terminal Hash consumer、一个已声明普通 read group、完整原始 map 域和有序连续全覆盖的 CoalescedPartitionSpec。Spark 已翻译规则选择 reducer 区间；entry 不再运行 native 字节/并行度策略。`coalesce_shuffle_reads_to_boundaries` 只按该区间合并原 Task 输入，保留计算、producer Exchange、原 TaskId/Attempt 和 table/result 契约，输出 SourceAdaptiveRevision 交原 Coordinator→AdaptivePlanState→Worker TaskBase admission。非 terminal、双输入、skew/local-read、带空区间/省略空 reducer 的 specs 及其它计算改写保留原合法计划，不扩成本批已支持域。
+
+实际 lowering 在 NativeResultPlanBinding 中额外签发不保活的原 reader/Exchange 身份及最终 EP exchange/stage/port 映射，独立于可选 coalescing 开关。source factory 沿同一次实际 PlanningRDD 的 child 位置重组物理祖先，保留精确 Exchange；每一 child 必须与真实父 RDD 的原 region 相符，禁止按名称、canonical hash、schema 或 Task 数猜映射。首次入口仍先验证原 Result 计划/EP 同次 lowering。当前自动 lineage 绑定只覆盖一个 Hash cut 的 unary/leaf 链，拒绝 nested/multiple Shuffle 及没有精确 child 对应的区域；未改变旧默认入口。Native reader generation 仅额外保存实际物化的 weak ownership 标记，以拒绝等值拷贝；不保活全量 Master snapshot，不产生新的输出选择权。
+
+source Result 的最终优化和 post-stage 准备先产生 provisional PP，native adapter 启用的提交门控暂不创建 Result Stage、handler future 或 native Job。消费 Stage prepare 生成候选后，installed/rejected 回执必须匹配 exact base/proposed snapshot。安装后提交已准入的同一个 PP；拒绝/不适用时使用原始 lowering 计算与当前已物化 source Stage 重建保守 PP，保留必需 post-stage 准备，再提交唯一一次 handler。Coordinator AQE 开关关闭时仍完成此保守提交；SQL coalescing 关闭时也不需要可选 read-group 才能绑定 Stage。source 仍拥有 Stage/ID/队列与结果 publication；native DAG/OutputTracker/TaskBase admission 保留安装与 selected Attempt 的唯一权威。门控前的 generation invalidation 清除 provisional 候选并沿原恢复入口换代；Result 已提交后的恢复拒绝、默认 production services/collection 和其它候选家族仍未闭合。
+
+上游依据为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：实际读取 CoalesceShufflePartitions.apply 的 specsMap/updateShuffleReads、ShuffledRowRDD 的 dependency/spec 解释、AdaptiveSparkPlanExec.newResultQueryStage 的 optimize/post-stage→handler 顺序，以及 ShufflePartitionsUtilSuite 的 `1 shuffle` 和 `do not create partition spec for 0-size partitions`。保留 source 决策和原依赖语义；native 差异是现有 EP 安装先于唯一 Result handler 提交。源允许省略零字节 reducer 的非全覆盖 specs，本批明确保守拒绝，不擅自填补或重选边界。未读取或迁移其它家族的完整 lowering/recovery。
+
+新增静态断言覆盖 source 指定 `{0,2,5}` 与 native size 策略不同、非法/无变化边界、原 SourceAdaptiveRevision 的拒绝/失效/安装围栏，以及实际 native Session/QE/Hash 聚合 source action 的候选前无 Result Stage、安装回执、一 Job/一 Result、Coordinator/SQL 开关关闭的保守路径、oracle 结果与资源释放。测试中的 post-stage/preprocessing services 明确为夹具，不能替代完整生产实现。所有断言均未编译或运行；未执行 --list、文档/模块检查器，无本批测试报告。默认生产入口未启用，不能据静态代码宣称 SQL/Worker 闭环已验证。

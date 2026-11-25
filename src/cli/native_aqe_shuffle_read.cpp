@@ -35,9 +35,9 @@ NativeAQEShuffleReadGeneration::NativeAQEShuffleReadGeneration(uint64_t generati
     : generation_(generation), port_(port), reducers_(reducers), mappers_count_(int32_t(maps.size())),
       mappers_(std::make_shared<const std::vector<Mapper>>(std::move(maps))) {}
 std::shared_ptr<NativeAQEShuffleReadGeneration> NativeAQEShuffleReadGeneration::from_authenticated(
-        const Materialization &source, const std::vector<uint32_t> &map_tasks, uint32_t port, int32_t reducers) {
+        const std::shared_ptr<const Materialization> &source, const std::vector<uint32_t> &map_tasks, uint32_t port, int32_t reducers) {
     std::map<uint32_t, const ResultManifest *> manifests;
-    for (const auto &manifest : source.blocks.producers) manifests.emplace(manifest->identity.task_id, manifest.get());
+    for (const auto &manifest : source->blocks.producers) manifests.emplace(manifest->identity.task_id, manifest.get());
     std::vector<Mapper> maps;
     for (auto task : map_tasks) {
         const auto &manifest = *manifests.at(task);
@@ -46,7 +46,14 @@ std::shared_ptr<NativeAQEShuffleReadGeneration> NativeAQEShuffleReadGeneration::
             map.payloads.emplace(file.partition,file);
         maps.push_back(std::move(map));
     }
-    return std::shared_ptr<NativeAQEShuffleReadGeneration>(new NativeAQEShuffleReadGeneration(source.generation,port,reducers,std::move(maps)));
+    auto result = std::shared_ptr<NativeAQEShuffleReadGeneration>(new NativeAQEShuffleReadGeneration(source->generation,port,reducers,std::move(maps)));
+    result->source_ = source;
+    return result;
+}
+bool NativeAQEShuffleReadGeneration::matches_source(const std::shared_ptr<const Materialization> &source) const {
+    assert_current(); auto actual = source_.lock();
+    return actual && actual == source && !actual.owner_before(source) && !source.owner_before(actual) &&
+        source->generation == generation_;
 }
 void NativeAQEShuffleReadGeneration::assert_current() const {
     if (!current_.load()) throw std::logic_error("native AQE Shuffle read generation was invalidated or closed");

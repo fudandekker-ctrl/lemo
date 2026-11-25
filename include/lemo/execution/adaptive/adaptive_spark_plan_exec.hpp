@@ -85,6 +85,10 @@ protected:
     CreateStageResult create_non_result_query_stages(SparkPlan::Ptr) const;
     PlanningBorrow<const QueryStageExec> new_query_stage(SparkPlan::Ptr) const;
     PlanningBorrow<const ResultQueryStageExec> new_result_query_stage(ResultQueryStageExec::Handler, SparkPlan::Ptr) const;
+    // Native installation barrier: the optimized PP is provisional until the
+    // existing Coordinator admits its EP. Default source execution is unchanged.
+    virtual bool defer_result_stage(SparkPlan::Ptr, SparkPlan::Ptr) const { return false; }
+    ActionProgress resume_prepared_result_stage(SparkPlan::Ptr prepared, SparkPlan::Ptr logical_source) const;
     PlanningBorrow<const ExchangeQueryStageExec> reuse_query_stage(
         PlanningBorrow<const ExchangeQueryStageExec>, PlanningBorrow<const exchange::Exchange>) const;
     static void set_logical_link_for_new_query_stage(PlanningBorrow<const QueryStageExec>, SparkPlan::Ptr);

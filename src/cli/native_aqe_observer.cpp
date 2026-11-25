@@ -69,7 +69,7 @@ public:
         validate_native_aqe_shuffle_reader(exchange,source,shuffle_id_,mappers_,reducers_);
         return NativeAQEShuffleReadPlanningRDD::create(access,source,reader_generation_,specs);
     }
-    void select_reader_source(const Materialization &source, const std::vector<uint32_t> &maps, uint32_t port) {
+    void select_reader_source(const std::shared_ptr<const Materialization> &source, const std::vector<uint32_t> &maps, uint32_t port) {
         require(revocable_ && !reader_generation_,"source Shuffle read generation already issued");
         reader_generation_ = NativeAQEShuffleReadGeneration::from_authenticated(source,maps,port,reducers_);
     }
@@ -630,7 +630,7 @@ public:
             value.submission->statistics(std::move(total), std::move(rows),
                 NativeShuffleMapSizes::create(*source, fields_.get<3>().at(b.exchange_id), b.output_port, static_cast<int32_t>(b.buckets)));
             if (fields_.get<8>().count(b.exchange_id))
-                value.submission->select_reader_source(*source,fields_.get<3>().at(b.exchange_id),b.output_port);
+                value.submission->select_reader_source(source,fields_.get<3>().at(b.exchange_id),b.output_port);
             value.producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats)));
             value.source = source; value.generation = source->generation;
             changed = true;
@@ -708,6 +708,9 @@ NativeSourceShuffleStageRegistry::GCArgs NativeSourceShuffleStageRegistry::prepa
 NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::create(e::PlanningOwnerAccess &access,
         std::shared_ptr<const ExecutionPlanSnapshot> definition, std::vector<NativeShuffleQueryStageBinding> bindings) {
     return c::NodeFactory<NativeSourceShuffleStageRegistry>::make(access,std::move(definition),std::move(bindings));
+}
+NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::binding_for(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
+    return e::CurrentAccess::get().local(state_)->binding(exchange);
 }
 NativeSourceShuffleStageRegistry::ShuffleRuntime NativeSourceShuffleStageRegistry::runtime_for(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
     return e::CurrentAccess::get().local(state_)->runtime_for(exchange);

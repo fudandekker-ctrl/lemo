@@ -313,9 +313,11 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_query_sta
     auto result = create_non_result_query_stages(plan);
     if (result.new_stages.empty() && result.all_child_stages_materialized) {
         auto stage = new_result_query_stage(handler, result.new_plan);
-        result.new_plan = stage;
         result.all_child_stages_materialized = false;
-        result.new_stages.push_back(stage);
+        if (stage) {
+            result.new_plan = stage;
+            result.new_stages.push_back(stage);
+        }
     }
     return result;
 }
@@ -411,11 +413,29 @@ PlanningBorrow<const QueryStageExec> AdaptiveSparkPlanExec::new_query_stage(Spar
 PlanningBorrow<const ResultQueryStageExec> AdaptiveSparkPlanExec::new_result_query_stage(
         ResultQueryStageExec::Handler handler, SparkPlan::Ptr plan) const {
     const auto optimized = apply_post_stage_creation_rules(optimize_query_stage(plan, true), supports_columnar());
+    if (defer_result_stage(plan, optimized)) return {};
     auto access = c::CurrentAccess::get();
     auto stage = c::NodeFactory<ResultQueryStageExec>::make(access, stage_ids()->current_id(), optimized, handler);
     stage_ids()->next_id();
     set_logical_link_for_new_query_stage(stage, plan);
     return stage;
+}
+AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::resume_prepared_result_stage(
+        SparkPlan::Ptr prepared, SparkPlan::Ptr logical_source) const {
+    if (!source_action_suspended() || !prepared || !logical_source ||
+            c::CurrentAccess::get().cast<const ResultQueryStageExec>(executed_plan()))
+        throw std::logic_error("native Result admission requires a suspended provisional source plan");
+    action_turn_active_ = true;
+    try {
+        auto active = context()->session()->activate();
+        auto access = c::CurrentAccess::get();
+        auto stage = c::NodeFactory<ResultQueryStageExec>::make(access,stage_ids()->current_id(),prepared,action_handler());
+        stage_ids()->next_id();
+        set_logical_link_for_new_query_stage(stage,logical_source);
+        auto progress = continue_final_plan_update({stage,false,{stage}});
+        action_turn_active_ = false;
+        return progress;
+    } catch (...) { release_action_state(); throw; }
 }
 PlanningBorrow<const ExchangeQueryStageExec> AdaptiveSparkPlanExec::reuse_query_stage(
         PlanningBorrow<const ExchangeQueryStageExec> existing, PlanningBorrow<const exchange::Exchange> exchange_plan) const {

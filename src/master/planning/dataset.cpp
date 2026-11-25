@@ -14,6 +14,38 @@ namespace {
 void require(bool condition, const char *message) {
     if (!condition) throw std::runtime_error(std::string("dataset graph: ") + message);
 }
+bool assemble_coalesced_tasks(const PlanStage &sink, PlanStage &updated,
+        const std::map<uint32_t,std::vector<uint32_t>> &merges, const std::set<uint32_t> &removed,
+        std::vector<std::vector<uint32_t>> &task_groups) {
+    using Block = std::tuple<uint32_t,uint32_t,uint32_t,uint32_t>;
+    std::map<uint32_t,const PlanTask *> originals;
+    for (const auto &task : sink.tasks) originals.emplace(task.id,&task);
+    updated.tasks.clear();
+    for (const auto &original : sink.tasks) {
+        if (removed.count(original.id)) continue;
+        auto member = merges.find(original.id);
+        const auto ids = member == merges.end() ? std::vector<uint32_t>{original.id} : member->second;
+        PlanTask task = original; task.inputs.clear();
+        for (auto &port : task.input_ports) {
+            port.inputs.clear(); std::set<Block> unique;
+            for (auto id : ids) {
+                const auto &other = *originals.at(id);
+                require(other.native_variant == task.native_variant,"merged different computations");
+                const auto input = std::find_if(other.input_ports.begin(),other.input_ports.end(),[&](const auto &p){return p.port == port.port;});
+                require(input != other.input_ports.end(),"incompatible merged input ports");
+                for (auto index : input->inputs) {
+                    const auto &value = other.inputs.at(index); require(value.producer.has_value(),"coalesce requires immutable producer blocks");
+                    const auto &ref = *value.producer;
+                    if (!value.shuffle && !unique.emplace(ref.stage_id,ref.task_id,ref.port,ref.partition).second) continue;
+                    append_shared_plan_input(task,port,value);
+                }
+            }
+        }
+        if (task.inputs.size() > 10000) return false;
+        updated.tasks.push_back(std::move(task)); task_groups.push_back(ids);
+    }
+    return true;
+}
 bool remap_consumer_chain(const ExecutionPlan &plan, AdaptiveResultPlan &result) {
     // Preserve the operator acceptance boundary. Downstream one-to-one
     // row-wise consumers get matching task groups and read each merged output
@@ -270,30 +302,7 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
         changed = true;
     }
     if (!changed) return skip("no-reduction-or-missing-compatible-source");
-    updated.tasks.clear();
-    for (const auto &original : sink->tasks) {
-        if (removed.count(original.id)) continue;
-        auto member = merges.find(original.id);
-        const auto ids = member == merges.end() ? std::vector<uint32_t>{original.id} : member->second;
-        PlanTask task = original; task.inputs.clear();
-        for (auto &port : task.input_ports) {
-            port.inputs.clear(); std::set<Block> unique;
-            for (auto id : ids) {
-                const auto &other = *originals.at(id);
-                require(other.native_variant == task.native_variant,"merged different computations");
-                const auto input = std::find_if(other.input_ports.begin(),other.input_ports.end(),[&](const auto &p){return p.port == port.port;});
-                require(input != other.input_ports.end(),"incompatible merged input ports");
-                for (auto index : input->inputs) {
-                    const auto &value = other.inputs.at(index); require(value.producer.has_value(),"coalesce requires immutable producer blocks");
-                    const auto &ref = *value.producer;
-                    if (!value.shuffle && !unique.emplace(ref.stage_id,ref.task_id,ref.port,ref.partition).second) continue;
-                    append_shared_plan_input(task,port,value);
-                }
-            }
-        }
-        if (task.inputs.size() > 10000) return skip("input-binding-budget");
-        updated.tasks.push_back(std::move(task)); result.task_groups.push_back(ids);
-    }
+    if (!assemble_coalesced_tasks(*sink,updated,merges,removed,result.task_groups)) return skip("input-binding-budget");
     if (sink->exchanges.empty()) {
         if (!remap_consumer_chain(plan,result)) return skip("unproved-narrow-consumer-domain");
     } else {
@@ -334,6 +343,93 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
     if (validated) result.snapshot = make_plan_snapshot(std::move(result.plan),result.query_id,validated->snapshot());
     else validate_plan(result.plan);
     if (reason) *reason = "selected-read-groups";
+    return result;
+}
+
+// Only lower an already chosen source decision. No size/parallelism policy is
+// consulted here. Restrict this increment to one terminal, ordinary read group.
+std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
+        std::shared_ptr<const ExecutionPlanSnapshot> base, uint32_t stage_id,
+        const Materialization &producer, const std::vector<uint32_t> &boundaries) {
+    require(bool(base), "source coalescing requires its actual EP base");
+    const auto &plan = base->plan();
+    require(base->query() == producer.statistics.query_id && base->sha256() == producer.statistics.plan_sha256 && producer.generation > 0,
+        "source coalescing uses another query/unversioned producer");
+    const auto checked = summarize_materialized_stage(plan,producer);
+    require(checked.selected == producer.statistics.selected &&
+        encode_stage_statistics(checked) == encode_stage_statistics(producer.statistics),
+        "source coalescing statistics differ from complete selected blocks");
+    const auto sink = std::find_if(plan.stages.begin(),plan.stages.end(),[&](const auto &s) { return s.id == stage_id; });
+    require(sink != plan.stages.end(), "unknown source coalescing consumer");
+    if (stage_id != plan.result_stage || !sink->exchanges.empty() || sink->table_output ||
+            sink->shuffle_reads.size() != 1) return {};
+    const auto &read = sink->shuffle_reads.front();
+    if (read.revision || read.inputs.size() != 1 || read.tasks.size() != sink->tasks.size() ||
+            read.tasks.size() != read.buckets || read.boundaries.size() != read.tasks.size()+1) return {};
+    for (size_t i = 0; i < read.boundaries.size(); ++i) if (read.boundaries[i] != i) return {};
+    require(boundaries.size() >= 2 && boundaries.front() == 0 && boundaries.back() == read.buckets,
+        "source coalescing must cover the complete original reducer domain");
+    for (size_t i = 1; i < boundaries.size(); ++i)
+        require(boundaries[i-1] < boundaries[i], "source coalescing boundaries must be strictly increasing");
+    // Prove the declared input really belongs to the supplied immutable source.
+    const PlanShuffleDomains domains(plan);
+    for (const auto &task : sink->tasks) {
+        if (task.input_ports.size() != 1 || task.input_ports[0].port != read.inputs[0].port ||
+                task.input_ports[0].kind != PartitionReadKind::Shuffle ||
+                task.input_ports[0].exchange != read.inputs[0].exchange) return {};
+        auto position = std::find(read.tasks.begin(),read.tasks.end(),task.id);
+        require(position != read.tasks.end(),"source coalescing task outside declared reducer domain");
+        const auto bucket = uint32_t(position-read.tasks.begin());
+        std::set<uint32_t> explicit_maps;
+        SharedShuffleCoverage coverage;
+        const PlanShuffleDomains::Domain *domain = nullptr;
+        bool shared = false, explicit_read = false;
+        for (const auto &input : task.inputs) {
+            require(input.producer && input.producer->stage_id == producer.statistics.stage_id &&
+                input.producer->partition == bucket,"source coalescing input differs from selected producer/reducer");
+            domain = &domains.domain(*input.producer);
+            require(domain->exchange == read.inputs[0].exchange,"source coalescing input changed Exchange");
+            if (input.shuffle) { domains.check(input); coverage.add(*domain,input,task.id); shared = true; }
+            else {
+                explicit_read = true;
+                require(explicit_maps.insert(input.producer->task_id).second,"duplicate source coalescing mapper");
+            }
+        }
+        if (!domain || (shared && explicit_read)) return {};
+        if (shared) { if (!coverage.complete(bucket,bucket+1,true)) return {}; }
+        else if (explicit_maps != std::set<uint32_t>(domain->maps->begin(),domain->maps->end())) return {};
+    }
+    if (boundaries.size() == read.boundaries.size()) return {};
+    AdaptiveResultPlan result{plan,producer.statistics.stage_id,producer.generation,producer.statistics.query_id,
+        producer.statistics.plan_sha256,producer.statistics.selected,{}};
+    result.consumer_stage = stage_id; result.revised_stages = {stage_id};
+    auto &updated = *std::find_if(result.plan.stages.begin(),result.plan.stages.end(),[&](const auto &s) { return s.id == stage_id; });
+    auto &revised = updated.shuffle_reads.front();
+    revised.tasks.clear(); revised.boundaries = boundaries; revised.revision = 1;
+    std::map<uint32_t,std::vector<uint32_t>> merges;
+    std::set<uint32_t> removed;
+    for (size_t i = 0; i+1 < boundaries.size(); ++i) {
+        const auto first = read.tasks.at(boundaries[i]);
+        revised.tasks.push_back(first);
+        auto &members = merges[first];
+        for (uint32_t bucket = boundaries[i]; bucket < boundaries[i+1]; ++bucket) {
+            const auto task = read.tasks.at(bucket); members.push_back(task);
+            if (task != first) removed.insert(task);
+        }
+    }
+    if (!assemble_coalesced_tasks(*sink,updated,merges,removed,result.task_groups)) return {};
+    // RDD partition order is source-spec order, independent of TaskId or the
+    // original EP vector's iteration order.
+    auto tasks = std::move(updated.tasks);
+    auto groups = std::move(result.task_groups);
+    updated.tasks.clear(); result.task_groups.clear();
+    for (auto task : revised.tasks) {
+        auto found = std::find_if(tasks.begin(),tasks.end(),[&](const auto &t) { return t.id == task; });
+        require(found != tasks.end(),"source coalescing lost surviving Task identity");
+        const auto index = size_t(found-tasks.begin());
+        updated.tasks.push_back(std::move(*found)); result.task_groups.push_back(std::move(groups[index]));
+    }
+    result.snapshot = make_plan_snapshot(std::move(result.plan),result.query_id,base);
     return result;
 }
 

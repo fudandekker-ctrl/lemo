@@ -182,9 +182,10 @@ public:
                 return call && call->mode() == c::AggregateMode::PartialMerge && !call->is_distinct();
             });
         const auto mode = keys_only ? c::AggregateMode::Partial : request.aggregate_expressions.front()->mode();
+        const bool mixed_two_distinct = native_mixed_two_count_distinct_phase(*connection,request);
         for (const auto &call:request.aggregate_expressions) {
             const auto function=call?access.cast<const c::NativeAggregateFunction>(call->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>();
-            if (!call || (!mixed && call->mode()!=mode) || !function || function->order_dependent() ||
+            if (!call || (!mixed && call->mode()!=mode) || !function || (function->order_dependent() && !mixed_two_distinct) ||
                     (mode!=c::AggregateMode::Partial && mode!=c::AggregateMode::PartialMerge && mode!=c::AggregateMode::Final))
                 throw e::UnsupportedQueryExecutionPath("native read aggregation requires certified order-independent batch phases");
         }

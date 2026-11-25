@@ -120,6 +120,19 @@ struct State {
     std::exception_ptr error;
     bool claimed = false, detached = false, revisions_closed = false, active = false, result_settled = false;
     std::optional<a::NativeMaterializationResult> result;
+    std::shared_ptr<const ExecutionPlanSnapshot> initial_definition;
+    bool replanning_enabled = true;
+    void resolve_admission(e::PlanningOwnerAccess &access) {
+        if (auto receipt = revisions->take_result_admission())
+            accept(access,access.borrow(controller)->resolve_result_admission(*receipt,revisions->result_fallback(access)));
+    }
+    void resolve_disabled_admission(e::PlanningOwnerAccess &access) {
+        if (replanning_enabled || !revisions->needs_result_admission() ||
+                !access.borrow(controller)->provisional_result_plan()) return;
+        auto candidate = revisions->prepare(access,access.borrow(controller),initial_definition,initial_definition->plan().result_stage,1);
+        if (candidate) throw std::logic_error("disabled source adapter proposed an EP revision");
+        resolve_admission(access);
+    }
     template<class F> void owner_turn(F &&f) {
         input->owner.invoke([&](e::PlanningOwnerAccess &access) {
             auto captured = input->request.activate_captured();
@@ -137,14 +150,17 @@ struct State {
         }
         if (progress.result) { result = progress.result; active = false; }
     }
-    void begin(e::PlanningOwnerAccess &access, std::shared_ptr<const ExecutionPlanSnapshot> definition) {
+    void begin(e::PlanningOwnerAccess &access, std::shared_ptr<const ExecutionPlanSnapshot> definition, bool enabled) {
+        initial_definition = definition; replanning_enabled = enabled;
         auto context = c::NodeFactory<a::AdaptiveExecutionContext>::make(access, access.borrow(input->qe)->session(), access.borrow(input->qe));
         auto services = c::NodeFactory<DriverServices>::make(access, access.borrow(input->services), dispatch);
         auto plan = make_native_adaptive_spark_plan(access, input->execution, access.borrow(input->source)->region(), context,
-            definition, *input->ids, input->bindings(access), services);
+            definition, *input->ids, input->bindings(access), services, access.borrow(input->source));
         controller = access.export_root(plan);
         revisions = input->revisions(access, plan, definition);
         if (!revisions) throw std::invalid_argument("native source revision factory returned no actual adapter");
+        revisions->set_replanning_enabled(enabled);
+        if (revisions->needs_result_admission()) plan->enable_result_admission();
         using Capture = std::tuple<c::QualifiedNative<std::shared_ptr<ResultDispatch>>>;
         auto handler = a::ResultQueryStageExec::Handler::make(access, Capture{c::qualify_native(dispatch)},
             +[](e::PlanningOwnerAccess &access, const Capture &capture, e::SparkPlan::Ptr actual) {
@@ -159,6 +175,7 @@ struct State {
         auto progress = plan->begin_final_plan_update(handler);
         active = true;
         accept(access, progress);
+        resolve_disabled_admission(access);
     }
     void advance(e::PlanningOwnerAccess &access) {
         if (!active) return;
@@ -166,6 +183,7 @@ struct State {
         try { progress = access.borrow(controller)->advance_final_plan_update(); }
         catch (...) { active = false; throw; }
         accept(access, progress);
+        resolve_disabled_admission(access);
     }
     void fail(e::PlanningOwnerAccess &access, std::exception_ptr failure) {
         if (!error) error = failure;
@@ -202,12 +220,18 @@ class Observer final : public AdaptiveMaterializationObserver {
 public:
     explicit Observer(std::weak_ptr<State> state) : state_(std::move(state)) {}
     bool source_controls_replanning() const noexcept override { return true; }
-    void completed(uint32_t, std::shared_ptr<const Materialization>) override {
-        auto state = get(); state->owner_turn([&](e::PlanningOwnerAccess &access) { if (!state->detached) state->advance(access); });
-    }
-    void invalidated(const TaskIdentity &, const std::string &) override {
+    void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
         auto state = get(); state->owner_turn([&](e::PlanningOwnerAccess &access) {
-            if (!state->detached) state->accept(access, access.borrow(state->controller)->recover_invalidated_shuffles());
+            if (!state->detached) { state->revisions->completed(stage,std::move(source)); state->advance(access); }
+        });
+    }
+    void invalidated(const TaskIdentity &identity, const std::string &) override {
+        auto state = get(); state->owner_turn([&](e::PlanningOwnerAccess &access) {
+            if (!state->detached) {
+                state->revisions->invalidated(identity);
+                state->accept(access, access.borrow(state->controller)->recover_invalidated_shuffles());
+                state->resolve_disabled_admission(access);
+            }
         });
     }
     std::optional<AdaptiveShuffleStatistics> shuffle_statistics(std::shared_ptr<const Materialization>, uint32_t) override {
@@ -217,11 +241,13 @@ public:
         auto state = get(); std::unique_ptr<SourceAdaptiveRevision> result;
         state->owner_turn([&](e::PlanningOwnerAccess &access) {
             result = state->revisions->prepare(access, access.borrow(state->controller), std::move(base), stage, parallelism);
+            if (!result) state->resolve_admission(access);
         }); return result;
     }
     void finish_source_revision(std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed, bool installed) override {
         auto state = get(); state->owner_turn([&](e::PlanningOwnerAccess &access) {
             state->revisions->finish(access, access.borrow(state->controller), std::move(base), std::move(proposed), installed);
+            state->resolve_admission(access);
         });
     }
     void close(std::exception_ptr error) override {
@@ -250,7 +276,7 @@ public:
             throw std::invalid_argument("native adaptive Result action received another lowering/query/controller");
         auto state = std::make_shared<State>(input_);
         try {
-            state->owner_turn([&](e::PlanningOwnerAccess &access) { state->begin(access, definition.plan); });
+            state->owner_turn([&](e::PlanningOwnerAccess &access) { state->begin(access, definition.plan, coordinator.adaptive_replanning_enabled()); });
             NativeMaterializationObserverFactory factory;
             const std::weak_ptr<State> weak = state;
             state->owner_turn([&](e::PlanningOwnerAccess &access) {

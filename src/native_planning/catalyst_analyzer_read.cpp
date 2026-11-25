@@ -30,6 +30,7 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/catalyst/expressions/coalesce.hpp"
 #include <typeinfo>
 #include <unordered_set>
 namespace lemo {
@@ -141,12 +142,12 @@ void check_attribute(const c::AttributeReference &attribute, const Attributes &v
     }
     require(found, "native analysis attribute escapes its input scope");
 }
-void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false, bool column_offset_scope = false) {
+void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false, bool column_offset_scope = false, bool mixed_distinct_scope = false) {
     require(bool(expression), "null native analysis expression");
     if (const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression)) {
         const auto function=c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
         if (!aggregate_scope || aggregate->mode()!=c::AggregateMode::Complete ||
-                !function || function->order_dependent())
+                !function || (function->order_dependent() && !mixed_distinct_scope))
             unsupported("native read Aggregate requires ordinary order-independent bound native functions");
         if (aggregate->is_distinct()) {
             const auto args = function->children();
@@ -174,7 +175,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     }
     if (exact<c::AttributeReference>(*expression)) {
         check_attribute(static_cast<const c::AttributeReference &>(*expression), visible);
-    } else if (exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
+    } else if ((mixed_distinct_scope && exact<c::Coalesce>(*expression)) || exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
         exact<c::Or>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // These are the real permanent classes emitted by the PG/native adapter.
     } else if (exact<c::Cast>(*expression)) {
@@ -213,7 +214,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else unsupported("native read analysis expression family is not yet supported");
     // Validate descendants explicitly: a resolved parent must not hide a UDF,
     // object expression, subquery, Cast, or stale reference inside its children.
-    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope,column_offset_scope || exact<c::SortOrder>(*expression));
+    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope,column_offset_scope || exact<c::SortOrder>(*expression),mixed_distinct_scope);
     require(expression->resolved(), "native analysis expression is unresolved");
 }
 void check_window_group_limit(const c::WindowGroupLimit &node, duckdb::Connection &connection) {
@@ -382,9 +383,12 @@ void check_source(const execution::PlanningBorrow<const c::DataSourceV2Relation>
 } // namespace
 void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP &plan) {
     require(bool(plan), "null native read analysis input");
-    std::unordered_set<const c::LogicalPlan *> two_distinct_keys;
+    std::unordered_set<const c::LogicalPlan *> two_distinct_keys, mixed_distinct_outers;
     plan->foreach_up([&](const LP &node) {
         const auto outer = c::CurrentAccess::get().cast<const c::Aggregate>(node);
+        if (outer && native_mixed_two_count_distinct_rewrite(connection,*outer)) {
+            mixed_distinct_outers.insert(&*outer);
+        }
         if (outer && native_two_count_distinct_rewrite(*outer)) {
             const auto inner = c::CurrentAccess::get().cast<const c::Aggregate>(outer->child());
             two_distinct_keys.insert(&*inner);
@@ -520,7 +524,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                     ++calls; if (call->is_distinct()) ++distinct_calls;
                 }
             });
-            if (distinct_calls) require(native_two_count_distinct_input(*aggregate) ||
+            if (distinct_calls) require(native_two_count_distinct_input(*aggregate) || native_mixed_two_count_distinct_input(*aggregate) ||
                 (aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && calls >= 1 &&
                  aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + calls),
                 "native DISTINCT requires one DISTINCT COUNT with ordinary COUNTs and at most one grouping key");
@@ -565,7 +569,7 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             const bool projected_offset=exact<c::Project>(*node) && alias && c::is_bound_bigint_column_offset(*alias->child());
             check_expression(expression, visible, compiler,connection,bool(aggregate),
                 exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node),
-                projected_offset || exact<c::Filter>(*node));
+                projected_offset || exact<c::Filter>(*node),mixed_distinct_outers.count(&*node) != 0);
             if (aggregate && c::AggregateExpression::contains_aggregate(*expression)) continue;
             // Expression binding only. The native compiler checks exact column
             // identities/positions and original native facts; no rows are read.

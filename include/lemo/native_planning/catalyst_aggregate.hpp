@@ -29,6 +29,15 @@ enum class NativeCountRole { None, Arguments, Star };
 NativeCountRole native_count_role(const catalyst::AggregateFunction &);
 // Exact two-set COUNT DISTINCT closure: two integer columns, no SQL FILTER,
 // regular aggregates, at most one integer grouping key. Uses identities, never names.
+// Exact two-DISTINCT plus one COUNT(*) rewrite with at most one integer group, including gid=0.
+bool native_mixed_two_count_distinct_input(const catalyst::Aggregate &);
+bool native_mixed_two_count_distinct_expansion(const catalyst::Expand::Projections &,
+    const catalyst::LogicalPlan::Attributes &, const catalyst::LogicalPlan::Attributes &);
+bool native_mixed_two_count_distinct_filters(duckdb::Connection &,
+    const std::vector<catalyst::PlanningBorrow<const catalyst::AggregateExpression>> &,
+    const catalyst::LogicalPlan::Attributes &);
+bool native_mixed_two_count_distinct_inner(const catalyst::Aggregate &);
+bool native_mixed_two_count_distinct_rewrite(duckdb::Connection &, const catalyst::Aggregate &);
 bool native_two_count_distinct_input(const catalyst::Aggregate &);
 bool native_two_count_distinct_expansion(const catalyst::Expand::Projections &,
     const catalyst::LogicalPlan::Attributes &, const catalyst::LogicalPlan::Attributes &);
