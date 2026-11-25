@@ -13,6 +13,156 @@ import native_package
 
 
 class Contracts(unittest.TestCase):
+    def test_component_concurrent_publication_and_failed_build(self):
+        import component_package as package
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        import time
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp); root = base / 'repo'; root.mkdir(); cache = base / 'cache'
+            expected = {'component': 'grpc', 'version': 1}
+            def environment():
+                return SimpleNamespace(root=root, args=SimpleNamespace(build_type='Debug'), component_package_info={})
+            def copy(env, source, target, name):
+                time.sleep(0.05); (target / 'lib.a').write_bytes(b'fixed')
+            with patch.object(package, 'identity', return_value=expected), \
+                    patch.object(package, 'producer', return_value=base) as producer, \
+                    patch.object(package, 'copy_component', side_effect=copy), \
+                    patch.object(native_package, 'preflight'):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    results = list(pool.map(lambda _: package.acquire(environment(), cache, 'grpc', True), range(2)))
+                self.assertEqual(results[0], results[1])
+                producer.assert_called_once()
+                self.assertTrue(native_package.verify(results[0], expected))
+            with patch.object(package, 'identity', return_value=dict(expected, version=2)), \
+                    patch.object(package, 'producer', side_effect=RuntimeError('build failed')), \
+                    patch.object(native_package, 'preflight'):
+                with self.assertRaisesRegex(RuntimeError, 'build failed'):
+                    package.acquire(environment(), cache, 'grpc', True)
+            self.assertEqual(len(list((cache / 'components-v1/grpc').glob('*/package.json'))), 1)
+
+    def test_component_imports_only_compatible_bytes_from_old_kit(self):
+        import component_package as package
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp); root = base / 'repo'; root.mkdir(); cache = base / 'cache'
+            old = cache / 'old'; grpc = old / 'grpc'; grpc.mkdir(parents=True)
+            (grpc / 'lib.a').write_bytes(b'old fixed binary')
+            recorded = {'compiler': 'fixed'}
+            (grpc / 'cspark-build-receipt.json').write_text(json.dumps({
+                'identity': recorded, 'files': {'lib.a': build_cache.sha(grpc / 'lib.a')}}))
+            (old / 'pg').mkdir(); (old / 'pg/unused').write_text('unrelated component')
+            native_package.seal(old, {'format': 1, 'grpc': recorded})
+            # Another component's corruption must not invalidate a good gRPC.
+            unused = old / 'pg/unused'; unused.chmod(0o644); unused.write_text('changed')
+            expected = {'component': 'grpc', 'inputs': recorded}
+            env = SimpleNamespace(root=root, args=SimpleNamespace(build_type='Debug'), component_package_info={})
+            with patch.object(package, 'identity', return_value=expected), \
+                    patch.object(package, 'producer', side_effect=AssertionError('must import')), \
+                    patch.object(native_package, 'preflight'):
+                target = package.acquire(env, cache, 'grpc', True)
+            self.assertEqual((target / 'lib.a').read_bytes(), b'old fixed binary')
+            self.assertEqual(env.component_package_info['grpc']['status'], 'imported')
+            self.assertTrue(build_cache.verified(target, recorded))
+            artifact = grpc / 'lib.a'; artifact.chmod(0o644); artifact.write_text('corrupt')
+            self.assertFalse(package.old_component_matches(root, old, 'grpc', expected))
+
+    def test_component_pg_build_receipt_and_parent_symlinks(self):
+        import component_package as package
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp); root = base / 'repo'; root.mkdir(); source = base / 'source'
+            (source / 'install/lib').mkdir(parents=True)
+            library = source / 'install/lib/pg.so'; library.write_bytes(b'fixed')
+            (source / 'portal-build.json').write_text('{}')
+            expected = {'component': 'pg'}
+            stamp = {'identity': expected, 'files': {
+                'install/lib/pg.so': build_cache.sha(library),
+                'portal-build.json': build_cache.sha(source / 'portal-build.json')}}
+            (source / 'component-build.json').write_text(json.dumps(stamp))
+            with patch('test_environment.verify_pg', return_value=True):
+                self.assertTrue(package.pg_producer_matches(source, expected, root))
+                library.write_bytes(b'corrupt')
+                self.assertFalse(package.pg_producer_matches(source, expected, root))
+            cache = base / 'cache'; cache.mkdir(); outside = base / 'outside'; outside.mkdir()
+            (cache / 'components-v1').symlink_to(outside, target_is_directory=True)
+            env = SimpleNamespace(root=root, args=SimpleNamespace(build_type='Debug'), component_package_info={})
+            with patch.object(package, 'identity', return_value=expected):
+                with self.assertRaisesRegex(native_package.PackageError, 'symlink'):
+                    package.acquire(env, cache, 'pg', True)
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_component_identities_are_independent(self):
+        import component_package as package
+        import shutil
+        original = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ['scripts', 'patches', 'cmake']:
+                shutil.copytree(original / name, root / name)
+            with patch.object(package.duckdb_adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}), \
+                    patch.object(build_cache, 'identity', side_effect=lambda root, mode: {'recipe': build_cache.sha(root / 'scripts/grpc-build-recipe.json')}):
+                before = {n: package.identity(root, n, 'Debug') for n in ('duckdb', 'pg', 'grpc')}
+                for changed, path in [('duckdb', 'patches/duckdb/0001-request-cancellation.patch'),
+                                      ('pg', 'scripts/bootstrap_pg.py'), ('grpc', 'scripts/grpc-build-recipe.json')]:
+                    target = root / path
+                    old = target.read_bytes(); target.write_bytes(old + b'\n')
+                    after = {n: package.identity(root, n, 'Debug') for n in before}
+                    self.assertEqual([n for n in before if before[n] != after[n]], [changed])
+                    target.write_bytes(old)
+                (root / 'scripts/build_cache.py').write_text('cache handling only')
+                self.assertEqual(before['duckdb'], package.identity(root, 'duckdb', 'Debug'))
+
+    def test_component_cross_worktree_hits_changes_and_corruption(self):
+        import component_package as package
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import shutil
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp); cache = base / 'cache'
+            calls = []
+            versions = dict.fromkeys(('duckdb', 'pg', 'grpc'), 1)
+            def expected(root, name, mode):
+                return {'component': name, 'version': versions[name]}
+            def copy(env, source, target, name):
+                calls.append(name); (target / 'lib').write_text(name)
+            def environment(name):
+                root = base / name; root.mkdir()
+                return SimpleNamespace(root=root, args=SimpleNamespace(build_type='Debug', dependency_cache=cache),
+                    component_package_info={})
+            first, second = environment('one'), environment('two')
+            with patch.object(package, 'identity', side_effect=expected), \
+                    patch.object(package, 'copy_component', side_effect=copy), \
+                    patch.object(package, 'producer', return_value=base), \
+                    patch.object(native_package, 'preflight'), \
+                    patch.object(package, 'checkouts', side_effect=lambda root: [root]):
+                paths = package.acquire_all(first, True)
+                self.assertEqual(calls, ['duckdb', 'pg', 'grpc'])
+                shutil.rmtree(first.root)
+                self.assertEqual(package.acquire_all(second, False), paths)
+                self.assertEqual(len(calls), 3)
+                versions['pg'] += 1
+                with self.assertRaisesRegex(native_package.PackageError, 'missing'):
+                    package.acquire_all(second, False)
+                updated = package.acquire_all(second, True)
+                self.assertEqual(calls, ['duckdb', 'pg', 'grpc', 'pg'])
+                self.assertEqual(updated['duckdb'], paths['duckdb'])
+                self.assertEqual(updated['grpc'], paths['grpc'])
+                artifact = updated['pg'] / 'lib'; artifact.chmod(0o644); artifact.write_text('bad')
+                with self.assertRaisesRegex(native_package.PackageError, 'modified'):
+                    package.acquire_all(second, True)
+                self.assertEqual(artifact.read_text(), 'bad')
+                self.assertEqual(len(calls), 4)
+
+    def test_legacy_pg_toolchain_is_not_invented(self):
+        import component_package as package
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); (root / 'pg').mkdir()
+            (root / 'pg/portal-build.json').write_text('{}')
+            (root / 'package.json').write_text(json.dumps({'identity': {'format': 1, 'grpc': {}}, 'files': {}}))
+            self.assertFalse(package.old_component_matches(root, root, 'pg', {'inputs': {}}))
+
+
     def test_pinned_ccache_installer_rejects_corrupt_archive_and_binary(self):
         from nightly import install_ccache as installer
         import io
@@ -430,12 +580,15 @@ class Contracts(unittest.TestCase):
         import copy
         root = Path(build_cache.__file__).resolve().parents[1]
         expected = build_cache.identity(root, 'Debug')
+        current = copy.deepcopy(expected)
+        expected['sources']['scripts/grpc-build-recipe.json'] = build_cache.LEGACY_GRPC_RECIPE_SHA256
         recorded = copy.deepcopy(expected)
         recorded['sources'].pop('scripts/grpc-build-recipe.json')
         recorded['sources'].update({
             'scripts/bootstrap_grpc.py': 'adce363f132003b34d449203cad251a9a27d5e66435cf26028f69dd679095a70',
             'scripts/build_cache.py': '347ca523534ddf6df6e8438ffae27a4b651f12915ecf07247568d53b13b9ec6c'})
         self.assertTrue(build_cache.matching_identity(recorded, expected))
+        self.assertFalse(build_cache.matching_identity(recorded, current))
         with tempfile.TemporaryDirectory() as temp:
             prefix = Path(temp) / '.deps/test-runner/grpc-builds/legacy/install'
             prefix.mkdir(parents=True)
@@ -463,10 +616,10 @@ class Contracts(unittest.TestCase):
             changed[field] = 'different'
             self.assertFalse(build_cache.matching_identity(recorded, changed))
 
-    def test_grpc_recipe_preserves_preexisting_build_contract(self):
+    def test_grpc_recipe_uses_current_cmake_install_contract(self):
         root = Path(build_cache.__file__).resolve().parents[1]
         recipe = json.loads((root / 'scripts/grpc-build-recipe.json').read_text())
-        self.assertEqual(build_cache.sha(root / 'scripts/grpc-build-recipe.json'),
+        self.assertNotEqual(build_cache.sha(root / 'scripts/grpc-build-recipe.json'),
                          build_cache.LEGACY_GRPC_RECIPE_SHA256)
         self.assertEqual(recipe['project'].format_map({'root': '/project'}),
                          'cmake_minimum_required(VERSION 3.20)\nproject(lemo_grpc LANGUAGES C CXX)\n'
@@ -474,7 +627,7 @@ class Contracts(unittest.TestCase):
                          'set(LEMO_GRPC_INSTALL ON)\ninclude("/project/cmake/GrpcSource.cmake")\n')
         self.assertEqual(recipe['configure'], ['cmake', '-S', '{project}', '-B', '{build}', '-G', 'Ninja',
                          '-DCMAKE_BUILD_TYPE={build_type}', '-DCMAKE_INSTALL_PREFIX={prefix}',
-                         '-DCSPARK_GRPC_SOURCE={source}', '-DCMAKE_C_COMPILER={cc}', '-DCMAKE_CXX_COMPILER={cxx}',
+                         '-DLEMO_GRPC_SOURCE={source}', '-DCMAKE_C_COMPILER={cc}', '-DCMAKE_CXX_COMPILER={cxx}',
                          '-DCMAKE_C_COMPILER_LAUNCHER={launcher}', '-DCMAKE_CXX_COMPILER_LAUNCHER={launcher}'])
         self.assertEqual(recipe['build'], ['cmake', '--build', '{build}', '-j', '{jobs}', '--target', 'install'])
 

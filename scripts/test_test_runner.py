@@ -446,6 +446,7 @@ class Contracts(unittest.TestCase):
                 instance = runner.Runner(root, args)
                 env = Mock(grpc_prefix='/verified/grpc')
                 env.identity.return_value = {}
+                del env.component_package_info
                 del env.package_info
                 del env.metadata_package_info
                 del env.duckdb_package_info
@@ -1053,12 +1054,12 @@ class Contracts(unittest.TestCase):
                 env.ensure({'native'}, prepare=False)
 
     def test_native_reuse_skips_bootstrap_and_protects_foreign_install(self):
-        import native_package
+        import component_package
         args = runner.parser().parse_args([])
         calls = []
         env = environment.Environment(runner.ROOT, args, lambda command: calls.append(command))
         foreign = Path('/verified/foreign')
-        with patch.object(native_package, 'acquire', return_value=foreign), \
+        with patch.object(component_package, 'acquire_all', return_value={name: foreign / name for name in ('duckdb', 'pg', 'grpc')}), \
                 patch.object(environment, 'verify_boost', return_value=True), \
                 patch.object(env, 'bootstrap', side_effect=AssertionError('must not bootstrap a cache hit')):
             env.ensure({'native'}, prepare=False)

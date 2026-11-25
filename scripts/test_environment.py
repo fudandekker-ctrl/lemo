@@ -307,9 +307,14 @@ class Environment:
                             and self.args.grpc_build == 'cached'
                             and not (self.args.duckdb_root or self.args.pg_deps or explicit_grpc or self.diagnostic_source or duckdb_cache))
             if package_mode:
-                from native_package import acquire
-                kit = acquire(self, prepare)
-                self.duckdb, self.pg, self.grpc_prefix = kit / 'duckdb', kit / 'pg', str(kit / 'grpc')
+                if getattr(self.args, 'dependency_archive', None) or getattr(self.args, 'native_package_only', False):
+                    from native_package import acquire
+                    kit = acquire(self, prepare)
+                    self.duckdb, self.pg, self.grpc_prefix = kit / 'duckdb', kit / 'pg', str(kit / 'grpc')
+                else:
+                    from component_package import acquire_all
+                    components = acquire_all(self, prepare)
+                    self.duckdb, self.pg, self.grpc_prefix = components['duckdb'], components['pg'], str(components['grpc'])
                 native_verified = {'duckdb_root', 'pg_deps'}
                 self.reused = {'duckdb_root': str(self.duckdb), 'pg_deps': str(self.pg)}
             elif self.args.grpc_build == 'cached':
