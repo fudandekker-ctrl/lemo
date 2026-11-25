@@ -2658,7 +2658,7 @@ if(BUILD_TESTING)
   add_test(NAME plan_service COMMAND plan_service_test)
   set_tests_properties(plan_service PROPERTIES TIMEOUT 30)
   add_executable(typed_execution_test tests/master/typed_execution_test.cpp)
-  target_link_libraries(typed_execution_test PRIVATE lemo_master lemo_worker)
+  target_link_libraries(typed_execution_test PRIVATE lemo_master lemo_worker lemo_entry)
   target_compile_options(typed_execution_test PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME typed_execution COMMAND typed_execution_test)
   # This fixture deletes a selected on-disk partition to prove recomputation.

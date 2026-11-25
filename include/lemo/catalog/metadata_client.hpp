@@ -177,7 +177,7 @@ class MetadataClient {
     MetadataMaintenance maintenance_status(const MetadataTable &, const std::string &operation);
     explicit MetadataClient(Endpoint endpoint) : endpoint_(std::move(endpoint)) {}
     MetadataCatalogDescription describe_catalog_v2(const std::string &);
-    MetadataTableDescription describe_table_v2(const MetadataTable &);
+    MetadataTableDescription describe_table_v2(const MetadataTable &, const CancellationContext & = {});
     MetadataTableDescription describe_table_version(const MetadataTable &, const std::string &metadata_uri);
     MetadataTableDescription describe_layout(const MetadataTable &,const std::string &metadata_uri);
     void attach_catalog(const std::string &name, const std::string &connector,
@@ -197,11 +197,12 @@ class MetadataClient {
                                       const std::string &operation, const MetadataProperties &properties);
     void drop_namespace(const std::string &catalog, const std::string &ns, const std::string &operation);
     std::vector<MetadataTable> list_tables(const std::string &catalog, const std::string &ns, int timeout_ms = 300000);
-    MetadataTableInfo describe_table(const MetadataTable &);
+    MetadataTableInfo describe_table(const MetadataTable &, const CancellationContext & = {});
     bool table_exists(const MetadataTable &);
     MetadataRead create(const MetadataTable &, const std::string &operation, const Schema &);
     MetadataRead begin_read_transaction(const MetadataTable &, const std::string &transaction_id, int64_t revision = 0, const std::string &expected_table_id = {},
-                                         std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false);
+                                         std::optional<MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
+                                         const CancellationContext & = {});
     void commit_read_transaction(const MetadataTable &, const std::string &transaction_id);
     void abort_read_transaction(const MetadataTable &, const std::string &transaction_id);
     void cancel_read_acquisition(const MetadataTable &, const std::string &transaction_id);

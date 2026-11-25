@@ -356,6 +356,8 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cartesian_prod
     require(node && left && right && left->context() == context() && right->context() == context() &&
         left->services() == services() && right->services() == services(),
         "Cartesian requires same-query fixed-source inputs");
+    if (left->get_num_partitions()==0 || right->get_num_partitions()==0)
+        return c::NodeFactory<NativeEmptyPlanningRDD>::make(access,node,services_attachment(),left,right);
     const auto qualify = [&](NativeBatchPlanningRDD::Ptr parent) {
         require(parent->get_num_partitions() > 0 && !parent->region()->output().empty(),
             "Cartesian requires a positive source partition domain and business columns");

@@ -75,9 +75,9 @@ def configure_metadata(build, compiler, build_type, hudi_bridge, compiler_launch
     expected = {'CMAKE_BUILD_TYPE': build_type, 'CMAKE_CXX_COMPILER': compiler,
                 'CMAKE_C_COMPILER_LAUNCHER': compiler_launcher,
                 'CMAKE_CXX_COMPILER_LAUNCHER': compiler_launcher,
-                'CSPARK_METADATA_PREFIX': str(dependency_prefix)}
+                'LEMO_METADATA_PREFIX': str(dependency_prefix)}
     if hudi_bridge:
-        expected['CSPARK_HUDI_BRIDGE'] = str(hudi_bridge.resolve())
+        expected['LEMO_HUDI_BRIDGE'] = str(hudi_bridge.resolve())
     command = ['cmake', '-S', str(ROOT / 'services/catalog'), '-B', str(build), '-G', 'Ninja',
                *['-D' + name + '=' + value for name, value in expected.items()]]
     cache = build / 'CMakeCache.txt'

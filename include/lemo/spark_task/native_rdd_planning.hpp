@@ -155,7 +155,7 @@ class NativeEmptyPlanningRDD final : public NativeBatchPlanningRDD {
     using GCArgs = BaseGCArgs;
     friend struct catalyst::NodeFactory<NativeEmptyPlanningRDD>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr,
-        NativePlanningServicesAttachment, NativeBatchPlanningRDD::Ptr = {});
+        NativePlanningServicesAttachment, NativeBatchPlanningRDD::Ptr = {}, NativeBatchPlanningRDD::Ptr = {});
 public:
     NativeEmptyPlanningRDD(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : NativeBatchPlanningRDD(access, std::move(args)) {}

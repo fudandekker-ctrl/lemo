@@ -135,11 +135,12 @@ MetadataRead MetadataClient::create(const MetadataTable &t,const std::string &op
     auto r=exchange<wire::MetadataRead>(endpoint_,q,&wire::Metadata::Stub::CreateTable);return protobuf::from_wire(r);
 }
 MetadataRead MetadataClient::begin_read_transaction(const MetadataTable &t,const std::string &id,int64_t revision,const std::string &expected_id,
-                                                    std::optional<MetadataIntegerEquality> equality, bool snapshot_only) {
+                                                    std::optional<MetadataIntegerEquality> equality, bool snapshot_only,
+                                                    const CancellationContext &cancelled) {
     wire::MetadataBeginReadTransactionRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_transaction_id(id);q.set_revision(revision);
     if(!expected_id.empty())q.set_expected_table_id(expected_id);
     else {
-        try {q.set_expected_table_id(describe_table(t).table_id);}
+        try {q.set_expected_table_id(describe_table(t,cancelled).table_id);}
         catch(const MetadataError &e) {if(e.code!=MetadataErrorCode::NotFound && e.code!=MetadataErrorCode::Unsupported)throw;q.set_expected_table_id("unresolved");}
     }
     if (equality) {
@@ -147,7 +148,7 @@ MetadataRead MetadataClient::begin_read_transaction(const MetadataTable &t,const
         q.mutable_integer_equality()->set_value(equality->value);
     }
     if (snapshot_only) q.set_snapshot_only(true);
-    auto r=exchange<wire::MetadataRead>(endpoint_,q,&wire::Metadata::Stub::BeginReadTransaction);return protobuf::from_wire(r);
+    auto r=exchange<wire::MetadataRead>(endpoint_,q,&wire::Metadata::Stub::BeginReadTransaction,300000,cancelled);return protobuf::from_wire(r);
 }
 void MetadataClient::commit_read_transaction(const MetadataTable &t,const std::string &id) {
     wire::MetadataReadTransactionRequest q;*q.mutable_table()=protobuf::to_wire(t);q.set_transaction_id(id);
@@ -219,9 +220,9 @@ MetadataTableDescription MetadataClient::describe_layout(const MetadataTable &ta
     wire::MetadataLayoutRequest request;*request.mutable_table()=protobuf::to_wire(table);request.set_metadata_uri(metadata_uri);
     return protobuf::from_wire(exchange<wire::MetadataTableDescription>(endpoint_,request,&wire::Metadata::Stub::DescribeLayout));
 }
-MetadataTableDescription MetadataClient::describe_table_v2(const MetadataTable &t) {
+MetadataTableDescription MetadataClient::describe_table_v2(const MetadataTable &t, const CancellationContext &cancelled) {
     auto q=protobuf::to_wire(t);
-    auto r=exchange<wire::MetadataTableDescription>(endpoint_,q,&wire::Metadata::Stub::DescribeTable);return protobuf::from_wire(r);
+    auto r=exchange<wire::MetadataTableDescription>(endpoint_,q,&wire::Metadata::Stub::DescribeTable,300000,cancelled);return protobuf::from_wire(r);
 }
 MetadataTableDescription MetadataClient::describe_table_version(const MetadataTable &table,const std::string &metadata_uri) {
     wire::MetadataDescribeVersionRequest request;*request.mutable_table()=protobuf::to_wire(table);request.set_metadata_uri(metadata_uri);
@@ -288,7 +289,7 @@ std::vector<MetadataTable> MetadataClient::list_tables(const std::string &catalo
     std::vector<MetadataTable> result;for(const auto &item:r.tables())result.push_back(protobuf::from_wire(item));return result;
 }
 MetadataCatalog MetadataClient::describe_catalog(const std::string &name){return describe_catalog_v2(name).catalog;}
-MetadataTableInfo MetadataClient::describe_table(const MetadataTable &t){return describe_table_v2(t).table;}
+MetadataTableInfo MetadataClient::describe_table(const MetadataTable &t,const CancellationContext &cancelled){return describe_table_v2(t,cancelled).table;}
 void MetadataClient::create_catalog(const std::string &name,const std::string &op){manage(endpoint_,"catalog-create",op,name);}
 void MetadataClient::rename_catalog(const std::string &name,const std::string &replacement,const std::string &op){manage(endpoint_,"catalog-rename",op,name,replacement);}
 void MetadataClient::drop_catalog(const std::string &name,const std::string &op){manage(endpoint_,"catalog-drop",op,name);}

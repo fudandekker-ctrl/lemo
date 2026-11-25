@@ -624,16 +624,18 @@ e::PlanningBorrow<const NativeAggregatePlanningRDD> global_distinct_keys_produce
     const auto shuffle = access.cast<const NativeShuffledPlanningRDD>(parent);
     const auto producer = access.cast<const NativeAggregatePlanningRDD>(shuffle ? shuffle->parent() : parent);
     require(producer && producer->context() == parent->context() && producer->services() == parent->services() &&
-        producer->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys && producer->region()->output().size() == 1 &&
+        producer->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys && !producer->region()->output().empty() && producer->region()->output().size() <= 2 &&
         same_attributes(parent->region()->output(), producer->region()->output()),
         "DISTINCT global keys require their actual local key producer");
     if (shuffle) {
         const auto hash = access.cast<const c::HashPartitioning>(shuffle->region()->output_partitioning());
-        require(hash && shuffle->hash_binding() && shuffle->hash_binding()->input_ordinals() == std::vector<uint32_t>{0} &&
-            hash->num_partitions() == shuffle->get_num_partitions(), "DISTINCT keys require a complete single-key Hash Shuffle");
+        require(hash && shuffle->hash_binding() && shuffle->hash_binding()->input_ordinals().size() == producer->region()->output().size() &&
+            hash->num_partitions() == shuffle->get_num_partitions(), "DISTINCT keys require a complete Hash Shuffle");
         shuffle->handle()->validate(shuffle->dependency());
         shuffle->hash_binding()->validate(*hash, producer->region()->output(), shuffle->input_schema());
-        require(shuffle->hash_binding()->matches_key(0, *producer->region()->output()[0]), "DISTINCT Hash key identity differs");
+        for (size_t i = 0; i < producer->region()->output().size(); ++i)
+            require(shuffle->hash_binding()->input_ordinals()[i] == uint32_t(c::AttributeSeq(producer->region()->output()).index_of(producer->region()->output()[i]->expr_id())) &&
+                shuffle->hash_binding()->matches_key(i, *producer->region()->output()[i]), "DISTINCT Hash key identity/order differs");
     } else {
         require(access.cast<const c::SinglePartition>(parent->region()->output_partitioning()) && parent->get_num_partitions() == 1,
             "local DISTINCT keys require an actual Single input domain");
@@ -648,7 +650,7 @@ void validate_distinct_producer(NativeCountDistinctRole role,
     } else if (role == NativeCountDistinctRole::PartialCount) {
         const auto actual = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(parent);
         require(actual && actual == producer && actual->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
-            actual->region()->output().size() == 1, "DISTINCT COUNT lost its complete deduplicated key input");
+            !actual->region()->output().empty() && actual->region()->output().size() <= 2, "DISTINCT COUNT lost its complete deduplicated key input");
         const auto source = actual->phase_binding()->input_layout()->owner();
         validate_distinct_producer(NativeCountDistinctRole::GlobalKeys, source, actual->phase_binding()->distinct_producer());
     } else if (role == NativeCountDistinctRole::FinalCount) {
@@ -657,6 +659,37 @@ void validate_distinct_producer(NativeCountDistinctRole role,
         validate_distinct_producer(NativeCountDistinctRole::PartialCount, producer->parent(), producer->phase_binding()->distinct_producer());
     }
 }
+void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent,
+        const e::PlanningBorrow<const NativeAggregatePlanningRDD> &partial,
+        NativeCountDistinctRole role, const std::vector<e::PlanningBorrow<const c::NamedExpression>> &groups) {
+    auto access = e::CurrentAccess::get();
+    const bool single = bool(access.cast<const c::SinglePartition>(parent->region()->output_partitioning())) &&
+        bool(access.cast<const c::SinglePartition>(partial->region()->output_partitioning()));
+    const auto current = parent->partitions(), produced = partial->partitions();
+    if (single) {
+        require(current->size() == 1 && produced->size() == 1, "local Single Final has an invalid partition domain");
+    } else {
+        // Only the same-column DISTINCT path may finalize in its existing
+        // complete Hash buckets. No generic local grouped Final is authorized.
+        require(parent == partial && role == NativeCountDistinctRole::FinalCount && groups.size() == 1 &&
+            partial->phase_binding()->distinct_role() == NativeCountDistinctRole::PartialCount,
+            "local Hash Final requires its actual prepared DISTINCT Partial");
+        validate_distinct_producer(NativeCountDistinctRole::PartialCount, partial->parent(),
+            partial->phase_binding()->distinct_producer());
+        const auto keys = partial->parent()->region()->output();
+        require(keys.size() == 2 && keys[0]->expr_id() == keys[1]->expr_id() &&
+            groups[0]->semantic_equals(*keys[0]), "local Hash Final requires identical grouping and DISTINCT keys");
+        const auto hash = access.cast<const c::HashPartitioning>(partial->region()->output_partitioning());
+        require(hash && !hash->expressions().empty() && hash->num_partitions() == partial->get_num_partitions() &&
+            current->size() == produced->size() && !produced->empty(), "local Hash Final partition domain differs");
+        for (const auto &key : hash->expressions())
+            require(key->semantic_equals(*groups[0]), "local Hash Final partitions by an unrelated key");
+    }
+    for (size_t i = 0; i < current->size(); ++i)
+        require(current->at(i) == produced->at(i) && current->at(i)->index() == int32_t(i),
+            "local Final changed its actual Partial partition mapping");
+}
+
 }
 NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare(e::PlanningOwnerAccess &access, d::Connection &connection,
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node,
@@ -687,19 +720,30 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     NativeCountDistinctRole distinct_role = NativeCountDistinctRole::None;
     e::PlanningBorrow<const NativeAggregatePlanningRDD> distinct_producer;
     if (keys_only) {
-        const auto key = request.grouping_expressions.size() == 1 ?
-            access.cast<const c::AttributeReference>(request.grouping_expressions[0]) : e::PlanningBorrow<const c::AttributeReference>{};
-        require(!is_sort && key && distinct_integer_key(*key) && request.aggregate_attributes.empty() &&
-            request.result_expressions.size() == 1 && request.result_expressions[0]->to_attribute()->fast_equals(*key),
-            "DISTINCT key phase requires exactly one INTEGER/BIGINT key output");
+        const auto width = request.grouping_expressions.size();
+        require(!is_sort && width > 0 && width <= 2 && request.aggregate_attributes.empty() &&
+            request.result_expressions.size() == width, "DISTINCT key phase requires one or two key outputs");
+        for (size_t i = 0; i < width; ++i) {
+            const auto key = access.cast<const c::AttributeReference>(request.grouping_expressions[i]);
+            require(key && distinct_integer_key(*key) && request.result_expressions[i]->to_attribute()->fast_equals(*key),
+                "DISTINCT keys must retain exact INTEGER/BIGINT attributes");
+        }
         if (!request.required_child_distribution_expressions) {
             require(request.initial_input_buffer_offset == 0, "DISTINCT local keys have invalid buffer offset");
             distinct_role = NativeCountDistinctRole::LocalKeys;
         } else {
-            require(request.initial_input_buffer_offset == 1 && request.required_child_distribution_expressions->size() == 1 &&
-                request.required_child_distribution_expressions->at(0)->semantic_equals(*key), "DISTINCT global key distribution differs");
+            require(request.initial_input_buffer_offset == int32_t(width) && request.required_child_distribution_expressions->size() == width,
+                "DISTINCT global key distribution width differs");
+            for (size_t i = 0; i < width; ++i)
+                require(request.required_child_distribution_expressions->at(i)->semantic_equals(*request.grouping_expressions[i]),
+                    "DISTINCT global key distribution order differs");
             distinct_role = NativeCountDistinctRole::GlobalKeys;
             distinct_producer = global_distinct_keys_producer(parent);
+            const auto produced = distinct_producer->region()->output();
+            require(produced.size() == width, "DISTINCT global keys dropped part of the local key tuple");
+            for (size_t i = 0; i < width; ++i)
+                require(request.grouping_expressions[i]->to_attribute()->fast_equals(*produced[i]),
+                    "DISTINCT global keys changed the local key tuple order/identity");
         }
     } else require(bool(request.aggregate_expressions.front()), "null native aggregate phase");
     require(request.child->fast_equals(*parent->region()) && same_attributes(request.child->output(),input),
@@ -756,15 +800,22 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         if (expression->is_distinct()) {
             const auto args = expression->aggregate_function()->children();
             const auto key = args.size() == 1 ? access.cast<const c::AttributeReference>(args[0]) : e::PlanningBorrow<const c::AttributeReference>{};
-            require(!is_sort && request.aggregate_expressions.size() == 1 && groups.empty() && !expression->filter() &&
+            require(!is_sort && request.aggregate_expressions.size() == 1 && groups.size() <= 1 && !expression->filter() &&
                 native_count_role(*expression->aggregate_function()) == NativeCountRole::Arguments && key && distinct_integer_key(*key),
-                "DISTINCT phase requires one global native COUNT column");
+                "DISTINCT phase requires one native COUNT column with at most one grouping key");
+            for (const auto &group : request.grouping_expressions) {
+                const auto attribute = access.cast<const c::AttributeReference>(group);
+                require(attribute && distinct_integer_key(*attribute), "DISTINCT grouping requires INTEGER/BIGINT columns");
+            }
             if (phase == c::AggregateMode::Partial) {
-                require(!request.required_child_distribution_expressions && request.initial_input_buffer_offset == 1 && input.size() == 1 &&
-                    same_key_reference(*key, *input[0]), "DISTINCT COUNT key input/offset differs");
+                require(!request.required_child_distribution_expressions && request.initial_input_buffer_offset == int32_t(groups.size() + 1) && input.size() == groups.size() + 1 &&
+                    same_key_reference(*key, *input.back()), "DISTINCT COUNT key input/offset differs");
                 distinct_role = NativeCountDistinctRole::PartialCount;
                 distinct_producer = access.cast<const NativeAggregatePlanningRDD>(parent);
                 validate_distinct_producer(distinct_role, parent, distinct_producer);
+                for (size_t i = 0; i < groups.size(); ++i)
+                    require(groups[i] == i && same_key_reference(*request.grouping_expressions[i]->to_attribute(), *input[i]),
+                        "DISTINCT COUNT grouping must retain the deduplicated key prefix");
             } else distinct_role = NativeCountDistinctRole::FinalCount;
         }
         const auto function=access.cast<const c::NativeAggregateFunction>(expression->aggregate_function());
@@ -790,7 +841,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     }
     if(phase==c::AggregateMode::Partial) {
         require(!request.required_child_distribution_expressions &&
-            request.initial_input_buffer_offset==(distinct_role == NativeCountDistinctRole::PartialCount ? 1 : 0) &&
+            request.initial_input_buffer_offset==(distinct_role == NativeCountDistinctRole::PartialCount ? int32_t(groups.size() + 1) : 0) &&
             output.size()==groups.size()+states.size(),"native Partial requires original AggUtils state layout");
         for(size_t i=0;i<groups.size();++i)
             require(output[i]->fast_equals(*request.grouping_expressions[i]->to_attribute()),
@@ -824,13 +875,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         require(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial,
             "native Final requires its actual Partial producer");
         if (!shuffle) {
-            require(access.cast<const c::SinglePartition>(parent->region()->output_partitioning()) &&
-                access.cast<const c::SinglePartition>(partial->region()->output_partitioning()),
-                "native local Final requires actual prepared Single properties");
-            const auto inputs=parent->partitions(), producer_parts=partial->partitions();
-            require(inputs->size()==1 && producer_parts->size()==1 && inputs->at(0)==producer_parts->at(0) &&
-                inputs->at(0)->index()==0,
-                "native local Final requires exact Single Partial partition mapping");
+            validate_local_final_domain(parent, partial, distinct_role, request.grouping_expressions);
             local_partial=partial;
         }
         if (distinct_role == NativeCountDistinctRole::FinalCount) {
@@ -957,12 +1002,7 @@ void NativeAggregatePhaseBinding::validate_actual(const e::SparkPlan &node,
     layout->validate(*layout->owner(), schema);
     require(e::exchange::ValidateRequirements::validate_node(node), "native aggregate requirements changed after qualification");
     if (auto partial = local_partial_producer()) {
-        const auto owner = layout->owner();
-        const auto current = owner->partitions(), producer = partial->partitions();
-        require(access.cast<const c::SinglePartition>(owner->region()->output_partitioning()) &&
-            access.cast<const c::SinglePartition>(partial->region()->output_partitioning()) &&
-            current->size() == 1 && producer->size() == 1 && current->at(0) == producer->at(0),
-            "native local Final Partial partition mapping changed after qualification");
+        validate_local_final_domain(layout->owner(), partial, distinct_role(), request().grouping_expressions);
     }
     validate_distinct_producer(distinct_role(), layout->owner(), distinct_producer());
     if (is_sort_aggregate()) require(c::SortOrder::ordering_satisfies(node.children()[0]->output_ordering(), required_input_ordering()),

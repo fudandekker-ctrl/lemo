@@ -280,8 +280,8 @@ private:
         // These native adapters additionally qualify the fixed kernel identity.
         for (const auto &call:block.aggregates) {
             require(!call.filter, "Catalyst ingress aggregate FILTER is not yet supported");
-            if (call.distinct) require(call.function == "count" && block.groups.empty() && block.grouping_sets.empty() &&
-                block.aggregates.size() == 1, "native DISTINCT requires one global single-column COUNT");
+            if (call.distinct) require(call.function == "count" && block.groups.size() <= 1 && block.grouping_sets.empty() &&
+                block.aggregates.size() == 1, "native DISTINCT requires one single-column COUNT with at most one grouping key");
             execution::PlanningBorrow<const c::NativeAggregateFunction> function;
             if (call.function=="count") {
                 require(call.arguments.size()==1 && call.arguments[0] && call.arguments[0]->kind==ExpressionKind::Column &&

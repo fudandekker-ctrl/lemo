@@ -97,7 +97,9 @@ struct BucketGroup {
     std::vector<uint32_t> buckets;
 };
 enum class DistributionKind { Any, Single, Clustered, Broadcast, Ordered };
-enum class KeyMatch { Exact, ProvenSingleKeyAlternative };
+// RepeatedSingleKey proves group completeness only. It retains the full
+// two-key Hash contract and never declares single-key bucket routing.
+enum class KeyMatch { Exact, ProvenSingleKeyAlternative, RepeatedSingleKey };
 enum class ConsumptionDomain { PerPartition, CoPartitioned, Complete, ReplicatedBuild };
 enum class InputKind { Data, Metadata, Shared };
 struct DistributionRequirement {

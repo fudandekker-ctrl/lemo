@@ -981,7 +981,8 @@ bool run_cluster_cli(int argc,char **argv) {
         enum class SourceAccess { Describe, Read };
         const auto resolve=[tables,catalog_tables,catalog_endpoint,extensions,iceberg_metadata,internal_tables,managed_target](const std::string &name,const std::optional<lemo::SourceSnapshot> &snapshot,SourceAccess access,const std::shared_ptr<lemo::MetadataReadScope> &scope = {},
             std::optional<lemo::MetadataIntegerEquality> equality = {}, bool snapshot_only = false,
-            const lemo::IcebergPartitionDomains &partitions = {}, lemo::PartitionFileSelectors *selectors = nullptr) {
+            const lemo::IcebergPartitionDomains &partitions = {}, lemo::PartitionFileSelectors *selectors = nullptr,
+            const lemo::PlanningCheck &check_cancelled = {}) {
             const auto revision=snapshot?std::optional<int64_t>(snapshot->catalog_revision):std::nullopt;
             const auto local=tables.find(name);
             if(local!=tables.end()){require(!revision,"local source cannot have Catalog revision");return local->second;}
@@ -997,8 +998,8 @@ bool run_cluster_cli(int argc,char **argv) {
                     result.snapshot=lemo::SourceSnapshot{description.table_id,description.revision,description.metadata,description.snapshot};return result;
                 }
                 require(bool(scope),"missing execution read scope");
-                auto read=scope->acquire(id,revision.value_or(0),snapshot?snapshot->table_id:client.describe_table(id).table_id,
-                                              equality,snapshot_only);
+                auto read=scope->acquire(id,revision.value_or(0),snapshot?snapshot->table_id:client.describe_table(id,check_cancelled).table_id,
+                                              equality,snapshot_only,check_cancelled);
                 const lemo::SourceSnapshot fixed{read.table_id,read.revision,read.metadata,read.snapshot};
                 if (!read.pinned_iceberg_uuid.empty()) {
                     lemo::StartupTrace timing("master","query.managed_manifest");
@@ -1035,7 +1036,7 @@ bool run_cluster_cli(int argc,char **argv) {
                     } catch (const lemo::IcebergManifestScanLimit &limit) {
                         // Replay the original transaction. A new acquisition
                         // could be denied after a concurrent drop or expiry.
-                        auto fallback = client.begin_read_transaction(id,read.transaction_id,read.revision,read.table_id);
+                        auto fallback = client.begin_read_transaction(id,read.transaction_id,read.revision,read.table_id,{},false,check_cancelled);
                         require(fallback.transaction_id == read.transaction_id && fallback.table_id == read.table_id &&
                             fallback.revision == read.revision && fallback.metadata == read.metadata &&
                             fallback.snapshot == read.snapshot && fallback.schema_id == read.schema_id &&
@@ -1093,7 +1094,7 @@ bool run_cluster_cli(int argc,char **argv) {
                     const auto pruning = per_source.find(name);
                     return resolve(name,snapshot,access,scope,snapshot ? equality : std::nullopt,master_scan,
                                    pruning == per_source.end() ? no_partitions : pruning->second,
-                                   iceberg_partition_pruning ? selectors : nullptr);
+                                   iceberg_partition_pruning ? selectors : nullptr,check_cancelled);
                 },check_cancelled);
             };
         auto planning_runtime=lemo::NativePlanningRuntime::create_native_safe(native_optimizer);

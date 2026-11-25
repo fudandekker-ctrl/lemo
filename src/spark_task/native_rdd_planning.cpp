@@ -23,6 +23,7 @@
 
 namespace lemo {
 namespace {
+bool same_attributes(const execution::SparkPlan::Attributes &, const execution::SparkPlan::Attributes &);
 namespace e = execution;
 namespace c = catalyst;
 void require(bool value, const char *message) { if (!value) throw std::invalid_argument(message); }
@@ -257,9 +258,17 @@ execution::PlanningBorrow<const NativeOneRowPlanningRDD> find_native_one_row_inp
     return access.cast<const NativeOneRowPlanningRDD>(current);
 }
 NativeEmptyPlanningRDD::GCArgs NativeEmptyPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
-        execution::SparkPlan::Ptr node, NativePlanningServicesAttachment services, Ptr parent) {
+        execution::SparkPlan::Ptr node, NativePlanningServicesAttachment services, Ptr parent, Ptr right) {
     const auto collect=access.cast<const execution::CollectLimitExec>(node);
-    if (collect) {
+    if (const auto cartesian=access.cast<const execution::joins::CartesianProductExec>(node)) {
+        require(parent && right && parent->context()==services.context() && right->context()==services.context() &&
+            parent->services()==services.get() && right->services()==services.get() &&
+            (parent->get_num_partitions()==0 || right->get_num_partitions()==0) &&
+            cartesian->left()->fast_equals(*parent->region()) && cartesian->right()->fast_equals(*right->region()) &&
+            same_attributes(cartesian->left()->output(),parent->region()->output()) &&
+            same_attributes(cartesian->right()->output(),right->region()->output()),
+            "native empty Cartesian requires its actual same-query zero-partition parent pair");
+    } else if (collect) {
         require(parent && parent->context()==services.context() && parent->services()==services.get() &&
             collect->child()->fast_equals(*parent->region()) &&
             ((collect->limit() >= 0 && collect->offset() >= collect->limit()) || parent->get_num_partitions()==0), "native empty Collect has no actual empty branch");

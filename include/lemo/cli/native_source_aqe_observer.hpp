@@ -1,0 +1,39 @@
+#pragma once
+#include "lemo/cli/native_aqe_observer.hpp"
+#include "lemo/execution/adaptive/stage_materialization_event.hpp"
+namespace lemo::native_aqe_detail { struct SourceObserverEnvelope; class SourceOwnerObserver; }
+namespace lemo {
+// One execution's owner-local registry. It issues real native runtimes but never
+// constructs/publishes QueryStages; the source controller supplies its records.
+class NativeSourceShuffleStageRegistry final : public execution::PlanningHeapObject {
+    struct State;
+    struct GCArgs { cppgc::Member<const State> state; };
+    friend struct catalyst::NodeFactory<NativeSourceShuffleStageRegistry>;
+    friend struct native_aqe_detail::SourceObserverEnvelope;
+    friend class native_aqe_detail::SourceOwnerObserver;
+    static GCArgs prepare(execution::PlanningOwnerAccess &, std::shared_ptr<const ExecutionPlanSnapshot>,
+        std::vector<NativeShuffleQueryStageBinding>);
+public:
+    using Ptr = execution::PlanningBorrow<const NativeSourceShuffleStageRegistry>;
+    struct ShuffleRuntime {
+        execution::adaptive::NativeShuffleRuntime runtime;
+        execution::adaptive::MaterializationOutcome::Ptr outcome;
+    };
+    static Ptr create(execution::PlanningOwnerAccess &, std::shared_ptr<const ExecutionPlanSnapshot>,
+        std::vector<NativeShuffleQueryStageBinding>);
+    NativeSourceShuffleStageRegistry(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : PlanningHeapObject(access), state_(args.state) {}
+    ShuffleRuntime runtime_for(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const;
+    void attach(execution::adaptive::StageMaterializationSubmission::Ptr) const;
+    void abort_before_observer(std::exception_ptr) const;
+    void Trace(cppgc::Visitor *) const override;
+private:
+    cppgc::Member<const State> state_;
+};
+// Bound to one registry/query. A replay must create a fresh controller/registry.
+// decision_owner creates the actual source adapter; no empty decision provider
+// or legacy observer may stand in for it. All callbacks stay nonblocking.
+NativeMaterializationObserverFactory make_native_source_shuffle_query_stage_observer(
+    execution::PlanningOwnerAccess &, NativeSourceShuffleStageRegistry::Ptr,
+    NativeMaterializationObserverFactory decision_owner);
+} // namespace lemo

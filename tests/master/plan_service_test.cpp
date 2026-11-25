@@ -6,6 +6,7 @@
 #include "lemo/worker/client.hpp"
 #include "lemo/master/query_service.hpp"
 #include "lemo/cli/sql_execution.hpp"
+#include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/master/planning.hpp"
 #include "../native_query_fixture.hpp"
@@ -422,6 +423,163 @@ void planning_cancellation_contract(const fs::path &root, const fs::path &file) 
         check(call("release \"planning\"")=="released","planning caller did not drain before release");
     }
 }
+
+// A real gRPC peer that can commit the acquisition either before or after its
+// reply gate. Client cancellation must not be mistaken for remote rollback.
+class ReadAcquisitionPeer final : public wire::Metadata::Service {
+public:
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool entered=false, opened=false, returned=false;
+    bool pin_before_reply=true;
+    bool hold_description=false;
+    std::string transaction;
+    std::map<std::string,std::string> states;
+    unsigned cancellations=0, begins=0;
+    void open() {
+        std::lock_guard<std::mutex> lock(mutex);opened=true;changed.notify_all();
+    }
+    void await(const std::function<bool()> &ready, const char *message) {
+        std::unique_lock<std::mutex> lock(mutex);
+        check(changed.wait_for(lock,std::chrono::seconds(5),ready),message);
+    }
+    grpc::Status DescribeTable(grpc::ServerContext *,const wire::MetadataTable *request,
+                               wire::MetadataTableDescription *reply) override {
+        std::unique_lock<std::mutex> lock(mutex);
+        if(hold_description) {
+            entered=true;changed.notify_all();changed.wait(lock,[&]{return opened;});
+        }
+        *reply->mutable_table()->mutable_table()=*request;
+        reply->mutable_table()->set_table_id("fixed-table");
+        return grpc::Status::OK;
+    }
+    grpc::Status BeginReadTransaction(grpc::ServerContext *,const wire::MetadataBeginReadTransactionRequest *request,
+                                     wire::MetadataRead *reply) override {
+        std::unique_lock<std::mutex> lock(mutex);
+        ++begins;transaction=request->transaction_id();
+        if(pin_before_reply)states.emplace(transaction,"active");
+        entered=true;changed.notify_all();changed.wait(lock,[&]{return opened;});
+        // Like CancelReadAcquisition's existing TM tombstone, a late Begin
+        // cannot revive an identity already cancelled by journal recovery.
+        auto [state,inserted]=states.emplace(transaction,"active");(void)inserted;
+        returned=true;changed.notify_all();
+        if(state->second=="aborted")return {grpc::StatusCode::INVALID_ARGUMENT,"acquisition cancelled"};
+        *reply->mutable_table()=request->table();reply->set_table_id(request->expected_table_id());
+        reply->set_transaction_id(transaction);reply->set_revision(request->revision());
+        reply->set_metadata("/fixed-metadata");
+        return grpc::Status::OK;
+    }
+    grpc::Status CancelReadAcquisition(grpc::ServerContext *,const wire::MetadataReadTransactionRequest *request,
+                                      wire::Empty *) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        states[request->transaction_id()]="aborted";++cancellations;changed.notify_all();
+        return grpc::Status::OK;
+    }
+};
+void planning_read_rpc_cancellation_contract(const fs::path &root,const fs::path &file) {
+    const auto query=test::scan_query_fixture("a",TableDefinition({file},{{1,"k",{TypeKind::BigInt},false}}));
+    for(bool writing:{false,true}) for(unsigned mode:{0u,1u,2u}) for(bool pin_first:{false,true}) {
+        // mode 0: normal reply; mode 1: explicit cancel; mode 2: service shutdown.
+        const auto directory=root/(std::to_string(writing)+"-"+std::to_string(mode)+"-"+std::to_string(pin_first));
+        ReadAcquisitionPeer peer;peer.pin_before_reply=pin_first;
+        grpc::ServerBuilder builder;int port=0;
+        builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
+        builder.RegisterService(&peer);auto rpc=builder.BuildAndStart();
+        check(bool(rpc) && port>0,"read acquisition peer did not listen");
+        struct StopPeer {ReadAcquisitionPeer &peer;grpc::Server &rpc;
+            ~StopPeer(){peer.open();rpc.Shutdown();rpc.Wait();}} stop_peer{peer,*rpc};
+        const Endpoint endpoint{"127.0.0.1",static_cast<uint16_t>(port)};
+        auto manager=std::make_unique<MetadataReadManager>(endpoint,directory/"metadata-reads");
+        manager->activate([](const auto &,const auto &,auto){throw std::runtime_error("unexpected remote participant");});
+        auto scope=manager->create();
+        manager->stop(); // Preserve the pending journal for a real manager restart.
+        std::atomic<unsigned> acquired{0},published{0};
+        const auto lower=[&](const NativeQuery &,uint32_t,const std::string &,const PlanningCheck &cancelled)->CompiledQuery {
+            try {
+                const auto read=scope->acquire({"local","default","a"},7,"fixed-table",{},false,cancelled);
+                check(read.transaction_id==peer.transaction && read.revision==7,"read RPC changed acquisition identity");
+                ++acquired;
+                throw std::runtime_error("control stops before compilation");
+            } catch(...) {scope->finish(false);throw;}
+        };
+        auto service=std::make_unique<ClusterQueryService>(Endpoint{"127.0.0.1",0},"127.0.0.1",directory/"master",
+            NetworkOptions{},5000,lower,QueryConsumptionOptions{},ClusterReadContextResolver{},std::vector<ClusterCatalogSource>{},
+            [&](const StatementPlan &statement,uint32_t partitions,const std::string &principal,
+                const std::string &,bool,const PlanningCheck &cancelled)->PreparedClusterWrite {
+                auto compiled=lower(statement.query,partitions,principal,cancelled);
+                return {std::move(compiled),[&](const auto &,const auto &)->WriteResult {++published;return {};}};
+            });
+        // On any failed assertion, unblock the server before joining callers.
+        struct OpenGate {ReadAcquisitionPeer &peer;~OpenGate(){peer.open();}} gate{peer};
+        ClusterClient client(service->endpoint(),1000);
+        SourceBinding target{"target",{{1,"k",{TypeKind::BigInt},false}},SourceSnapshot{"target",1,"/target",1}};
+        const auto id=writing?client.submit_write("read-rpc",1,"reader",{query,target}):client.submit_plan(1,"reader",query);
+        peer.await([&]{return peer.entered;},"planning did not enter acquisition RPC");
+        if(mode==0)peer.open();
+        else if(mode==1)client.cancel_query(id);
+        else {
+            auto stopped=std::async(std::launch::async,[&]{service.reset();});
+            const bool ready=stopped.wait_for(std::chrono::seconds(5))==std::future_status::ready;
+            if(!ready)peer.open();
+            stopped.get();check(ready,"shutdown waited for metadata reply instead of cancelling RPC");
+        }
+        if(service) {
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            for(;;) {
+                const auto status=query_status_until([&]{return client.wait_query(id,100);},deadline);
+                if(status.state=="failed" || status.state=="cancelled") {
+                    check(status.state==(mode?"cancelled":"failed"),"read cancellation changed query outcome");
+                    if(mode)check(status.sqlstate=="57014","read RPC cancellation lost SQLSTATE");
+                    break;
+                }
+            }
+            client.release_query(id);
+        }
+        check(acquired==(mode?0u:1u) && !published,"cancelled read reached downstream planning/publication");
+        {
+            std::lock_guard<std::mutex> lock(peer.mutex);
+            check(!peer.cancellations && (!mode || !peer.returned),"client cancel assumed remote exit or lost journal isolation");
+        }
+        unsigned journals=0;
+        for(const auto &entry:fs::directory_iterator(directory/"metadata-reads"))if(entry.path().extension()==".read")++journals;
+        check(journals==1,"unknown read acquisition lost its durable recovery identity");
+        service.reset();scope.reset();manager.reset();
+        MetadataReadManager recovered(endpoint,directory/"metadata-reads");
+        recovered.activate([](const auto &,const auto &,auto){throw std::runtime_error("unexpected recovered participant");});
+        peer.await([&]{return peer.cancellations>0;},"recovered acquisition did not finish by original identity");
+        recovered.stop();peer.open();
+        peer.await([&]{return peer.returned;},"late acquisition did not leave its reply gate");
+        {
+            std::lock_guard<std::mutex> lock(peer.mutex);
+            check(peer.begins==1 && peer.states.size()==1 && peer.states.at(peer.transaction)=="aborted",
+                "late read revived a cancelled identity or recovery used another identity");
+        }
+        for(const auto &entry:fs::directory_iterator(directory/"metadata-reads"))
+            check(entry.path().extension()!=".read","confirmed acquisition retained a pending journal");
+    }
+    // The identity lookup before BeginReadTransaction is also a blocking RPC.
+    ReadAcquisitionPeer peer;peer.hold_description=true;
+    grpc::ServerBuilder builder;int port=0;
+    builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
+    builder.RegisterService(&peer);auto rpc=builder.BuildAndStart();
+    check(bool(rpc) && port>0,"description peer did not listen");
+    struct StopPeer {ReadAcquisitionPeer &peer;grpc::Server &rpc;
+        ~StopPeer(){peer.open();rpc.Shutdown();rpc.Wait();}} stop_peer{peer,*rpc};
+    CancellationSource cancellation;
+    auto lookup=std::async(std::launch::async,[&] {
+        try {
+            MetadataClient({"127.0.0.1",static_cast<uint16_t>(port)}).begin_read_transaction(
+                {"local","default","a"},"description",0,{}, {},false,CancellationContext{}.with(cancellation.token()));
+            return false;
+        } catch(const Cancelled &) {return true;}
+    });
+    struct OpenLookup {ReadAcquisitionPeer &peer;~OpenLookup(){peer.open();}} open_lookup{peer};
+    peer.await([&]{return peer.entered;},"read identity lookup did not enter RPC");
+    cancellation.cancel();
+    const bool ready=lookup.wait_for(std::chrono::seconds(5))==std::future_status::ready;
+    peer.open();check(lookup.get() && ready,"read identity lookup ignored cancellation");
+    check(!peer.begins,"cancelled identity lookup started a read acquisition");
+}
 }
 int main() {
     struct TraceCapture {
@@ -443,6 +601,7 @@ int main() {
         status_polling_contract();
         fixed_source_reuse_contract(planning_source);
         planning_cancellation_contract(root/"planning-cancellation",planning_source);
+        planning_read_rpc_cancellation_contract(root/"planning-read-rpc",planning_source);
         // Two physical files retain the former 33-occurrence bag without
         // depending on the retired source-partition callback to pack it.
         std::vector<fs::path> scan_files;

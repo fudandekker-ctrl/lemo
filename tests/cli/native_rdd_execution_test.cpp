@@ -10,6 +10,7 @@
 #include "../catalyst/planner_conf_fixture.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
+#include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/rdd/dependency.hpp"
 #include "lemo/cli/native_rdd_execution.hpp"
 #include "lemo/master/execution_regions.hpp"
@@ -626,6 +627,25 @@ void cartesian_partition_pairs(const Directory &directory, const TableDefinition
     auto captured=left_wrapper->sql_core()->captured_execution_conf_scope();
     auto left=cast<NativeBatchPlanningRDD>(left_wrapper->sql_rdd());
     const auto right=cast<NativeBatchPlanningRDD>(right_wrapper->sql_rdd());
+    auto empty_left_node=make<e::EmptyRelationExec>(make<c::LocalRelation>(left->region()->output()));
+    auto empty_right_node=make<e::EmptyRelationExec>(make<c::LocalRelation>(right->region()->output()));
+    const auto empty_left=cast<NativeBatchPlanningRDD>(session->native_backend()->empty_relation(empty_left_node));
+    const auto empty_right=cast<NativeBatchPlanningRDD>(session->native_backend()->empty_relation(empty_right_node));
+    for(unsigned side=0;side<3;++side) {
+        const auto l=side==1?left:empty_left;
+        const auto r=side==0?right:empty_right;
+        auto physical=make<e::joins::CartesianProductExec>(l->region(),r->region(),std::nullopt);
+        auto result=session->native_backend()->cartesian_product(physical,l,r);
+        auto empty=cast<NativeEmptyPlanningRDD>(result);
+        check(empty && empty->get_num_partitions()==0 && empty->dependencies()->empty() &&
+            empty->inputs().empty() && empty->region()->fast_equals(*physical),
+            "zero-partition Cartesian must retain schema and prune all execution dependencies");
+        auto wrapped=make<e::SQLPlanningRDD>(empty,*session->conf());
+        auto plan=lower_native_rdd_execution(wrapped,{p::PlanId(600+side),0},p::SessionId(610+side));
+        check(plan.query.stages.size()==1 && plan.query.stages.front().tasks.empty() &&
+            plan.query.stages.front().exchanges.empty() && plan.result.columns.size()==physical->output().size(),
+            "zero-partition Cartesian created Tasks or Shuffle preparation");
+    }
     const auto input_attributes=left->region()->output();
     auto input_project=make<e::ProjectExec>(e::ProjectExec::NamedList{input_attributes[1],input_attributes[0]},left->region());
     left=cast<NativeBatchPlanningRDD>(session->native_backend()->project(input_project,left));

@@ -547,8 +547,13 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                     ++calls; if (call->is_distinct()) ++distinct_calls;
                 }
             });
-            if (distinct_calls) require(aggregate->grouping_expressions().empty() && distinct_calls == 1 && calls == 1 &&
-                aggregate->aggregate_expressions().size() == 1, "native DISTINCT requires a single global COUNT result");
+            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && calls == 1 &&
+                aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + 1,
+                "native DISTINCT requires one COUNT result and at most one grouping key");
+            if (distinct_calls) for (const auto &group : aggregate->grouping_expressions())
+                require(exact<c::AttributeReference>(*group) && !group->type_annotations() && !group->data_type().HasAlias() &&
+                    (group->data_type() == duckdb::LogicalType::INTEGER || group->data_type() == duckdb::LogicalType::BIGINT),
+                    "DISTINCT grouping requires one actual INTEGER/BIGINT column");
             if (aggregate->grouping_expressions().size() > 1) {
                 auto input = aggregate->child();
                 while ((exact<c::Project>(*input) || exact<c::Filter>(*input)) && input->children().size() == 1)
