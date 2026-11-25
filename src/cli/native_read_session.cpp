@@ -18,6 +18,7 @@
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/cli/native_scalar_subquery_runtime.hpp"
 #include "lemo/cli/native_in_subquery_runtime.hpp"
+#include <algorithm>
 #include "lemo/native_planning/catalyst_analyzer_settings.hpp"
 #include "lemo/native_planning/catalyst_optimizer_settings.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
@@ -174,10 +175,12 @@ public:
         }
         if (!keys_only && !request.aggregate_expressions.front())
             throw e::UnsupportedQueryExecutionPath("null native read aggregate phase");
-        const bool mixed = request.aggregate_expressions.size() == 2 && request.grouping_expressions.size() <= 1 &&
-            request.aggregate_expressions[0] && request.aggregate_expressions[1] &&
-            request.aggregate_expressions[0]->mode() == c::AggregateMode::PartialMerge && !request.aggregate_expressions[0]->is_distinct() &&
-            request.aggregate_expressions[1]->mode() == c::AggregateMode::Partial && request.aggregate_expressions[1]->is_distinct();
+        const bool mixed = request.aggregate_expressions.size() >= 2 && request.grouping_expressions.size() <= 1 &&
+            request.aggregate_expressions.back() && request.aggregate_expressions.back()->mode() == c::AggregateMode::Partial &&
+            request.aggregate_expressions.back()->is_distinct() &&
+            std::all_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end()-1,[](const auto &call) {
+                return call && call->mode() == c::AggregateMode::PartialMerge && !call->is_distinct();
+            });
         const auto mode = keys_only ? c::AggregateMode::Partial : request.aggregate_expressions.front()->mode();
         for (const auto &call:request.aggregate_expressions) {
             const auto function=call?access.cast<const c::NativeAggregateFunction>(call->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>();
@@ -187,7 +190,7 @@ public:
         }
         for (const auto &call : request.aggregate_expressions) if (call->is_distinct()) {
             const auto args = call->aggregate_function()->children();
-            if (request.aggregate_expressions.size() > 2 || request.grouping_expressions.size() > 1 || call->filter() ||
+            if (request.grouping_expressions.size() > 1 || call->filter() ||
                 native_count_role(*call->aggregate_function()) != NativeCountRole::Arguments || args.size() != 1 ||
                 !access.cast<const c::AttributeReference>(args[0]) || args[0]->type_annotations() || args[0]->data_type().HasAlias() ||
                 (args[0]->data_type() != duckdb::LogicalType::INTEGER && args[0]->data_type() != duckdb::LogicalType::BIGINT))

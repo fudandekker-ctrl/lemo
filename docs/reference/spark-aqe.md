@@ -1079,9 +1079,27 @@ Coordinator 在 consumer Stage 的 prepare 回合优先检查该模式；source 
 
 `recover_invalidated_shuffles` 仅从该 registry 获取实际被撤销的 Stage。它要求 source action 处于挂起回合；evict 同一 context 中共享旧 outcome 的 stage cache 项，将当前可见的失效 Shuffle wrapper 还原为其实际 Exchange，再沿源创建/提交新 Stage。历史 publication 不改写，健康的下游 Stage 作为叶子保留，其历史子计划提到失效上游不意味着下游输出失效。恢复使用同一 action queue，保留其它 pending Stage 的事件；恢复的 ReusedExchange wrapper 按原 output/ExprIds 沿 source 新建 reuse Stage，并分享新 outcome，不把 raw ReusedExchange leaf 当作已经完成的 Stage。每个 controller 记录自己退休的 outcome，后续恢复不会再次处理同一旧代；退休 outcome 的旧队列事件（含 failure）被排除，整批只有退休事件时不触发重规划。logical 回合从原始输入重新建立，保留当前健康 Stage 的替换链接，避免旧 LogicalQueryStage 继续提供撤销的统计。新 Stage/outcome 仍须由 registry 接收严格更新的 native generation。
 
-依赖失效 Stage 的既有 AQEShuffleRead 会在变更图/cache 前明确拒绝，不能沿用旧 PartitionSpec 或把 Exchange 直接塞入旧 reader；reader 重建仍属后续范围。恢复已进入 ResultQueryStage 的图也会明确拒绝，避免规划回调重提已经运行的 Result handler；这时的读取恢复属于 native runtime，完整默认组合尚未提供。共享 context 中其它 controller/subquery 的当前图仍需各自 driver 调用恢复；cache eviction 不等于其它 controller 已恢复。关闭、实际工作取消和 provisional PP 候选的 installed/rejected 回执仍由现有 observer/外部 driver/唯一 native admission 拥有；本类不擅自安装 EP，也未提供完整 Result driver 或候选 lowering。
+依赖失效 Stage 的既有 AQEShuffleRead 会在变更图/cache 前明确拒绝，不能沿用旧 PartitionSpec 或把 Exchange 直接塞入旧 reader；reader 重建仍属后续范围。恢复已进入 ResultQueryStage 的图也会明确拒绝，避免规划回调重提已经运行的 Result handler；这时的读取恢复属于 native runtime，完整默认组合尚未提供。共享 context 中其它 controller/subquery 的当前图仍需各自 driver 调用恢复；cache eviction 不等于其它 controller 已恢复。关闭、实际工作取消和 provisional PP 候选的 installed/rejected 回执仍由现有 observer/外部 driver/唯一 native admission 拥有；本类不擅自安装 EP；实际 Result driver 见下一节，候选 lowering 仍未提供。
 
-typed_execution 补 concrete controller 构造/copy/缺 services 拒绝，以及两个共享 registry/context 的 fixture controller 依次退休/换代、cache/各自 queue、复用 wrapper 输出保留、重复旧失效、新 Stage 创建、历史 publication 保留和旧事件隔离断言；恢复夹具仍显式隔离优化器和后端，不证明完整 factory→Result driver→Worker 执行。未编译、未运行测试、--list 或文档/模块检查器。完整生产 services、默认安装、Result 提交后恢复、跨 controller 驱动、AQE reader、candidate lowering 和 collection 仍未闭合。
+typed_execution 补 concrete controller 构造/copy/缺 services 拒绝，以及两个共享 registry/context 的 fixture controller 依次退休/换代、cache/各自 queue、复用 wrapper 输出保留、重复旧失效、新 Stage 创建、历史 publication 保留和旧事件隔离断言；恢复夹具仍显式隔离优化器和后端，不证明完整 factory→Result driver→Worker 执行。未编译、未运行测试、--list 或文档/模块检查器。显式 Result driver 现见下一节；完整生产 services、默认安装、Result 提交后恢复、跨 controller/subquery 驱动、AQE reader、candidate lowering 和 collection 仍未闭合。
+
+
+<a id="native-source-result-driver"></a>
+### Source Result action driver（代码已接，未编译/运行）
+
+`make_native_adaptive_result_action_factory` 是显式 entry 组合：核对实际 lowering/NativeResultPlanBinding、exact QueryExecution.toRDD/source、captured request 与该 Session 的 SQLConf shared identity、原 native Job 和完整 services/候选适配工厂；缺失则拒绝。每次 create 的 action 仅执行一次，native Job 的实际对象及 shared owner、执行定义、query 和 controller 域均须匹配；重放建立新的 AdaptiveExecutionContext、registry 和 concrete controller，共享的仅是原 Result controller 的 Stage ID 发行域，不跨执行复用旧选中结果。默认 NativeReadSession/原 Result 工厂尚未切到本入口。
+
+driver 在同一规划 owner 的 captured request/Session 内调用 source begin；已登记 Shuffle 完成回调只推进同一 source advance，失效回调沿已有同 action recovery。源规则、成本选择、Stage 创建与 Publication 均仍归 ASPE。外部执行线程只调用一次原 `execute_native_result_handler`，沿既有 Coordinator/native Job 取得真实 DeliveredQueryResult 与 terminal receipt；没有嵌套执行、另建线程池/Job、轮询 Future 或阻塞规划 owner。进入 action 的线程检查先于执行互斥锁，防止重入 owner 等待执行线程。
+
+Source Result handler 只发行真实 signal/outcome，向 source-issued native outbox 写入不可解引用的弱 plan identity 和 signal。managed DriverServices 转发实际 preprocessing/post-stage/broadcast providers，仅接管本 driver 的真实 Result Submission，不转给另一个 Result provider；其它非 Shuffle 提交沿原 services。外部 state 从实际 ActionProgress 导出 exact Submission Root、取得同 signal 的 ProducerGuard，先绑定失败结算资格再校验 Result plan。真实 `NativeAdaptiveRevisionDriver` 必须认证当前已准入 EP 对应的 Result PP；prepare/finish 委派同一实际适配器，保留 provisional/安装回执合同。它不在 driver 内选规则或签发输出，缺候选 lowering 不替代为空候选。
+
+Coordinator 会在原生 handler 返回前关闭 observer，因此正常 observer detach 与 Result terminal 分开：正常 detach 不关闭 pending Result Future；原生返回后，driver 将唯一真实 NativeResultHandlerValue 填入该 Future、经实际 Submission 入源队列，再调 advance，由 source 发布/消费同一 payload instance，最后关闭候选适配器。没有对应 Result Submission、未收到正常 detach 或 source 未消费实际值均明确失败。源 controller 的最终标记只能来自真实 Result 事件，而非 native completed 提示或数值统计。
+
+原生执行失败或取消沿实际 exception_ptr 回到同一 Future/源失败队列，保持 Cancelled 的原类型；失败 abort 也恢复同一 captured request/Session，关闭/revisions close 单次执行，cleanup/适配器关闭错误不替代原失败；适配器 terminal close 仅为清理通知，其异常也不能覆盖已发布的成功。尚未创建 observer 的启动失败由 registry.abort_before_observer 结算已登记的 Shuffle；已 claim 的执行由既有 observer close 管理。成功 observer detach 后晚事件由原 registry 围栏，不再驱动 source。外部 state/observer factory 使用 weak 连接，managed 图不持有 dispatcher、外部 Root、ProducerGuard 或 revision driver；释放 factory/action 后才能回收其必要 Session/PP 根。源 registry 允许真实无 Shuffle 执行的空绑定，原 legacy Shuffle observer 的空绑定拒绝保留；source observer 从 factory registry 显式重新 export Root，不复制不可复制的 Root facade。
+
+固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：已核读 ASPE.withFinalPlanUpdate 的 handler→materialize→StageSuccess/Failure→take result、QueryStageExec.scala 的 ResultQueryStageExec captured-thread-local handler/Future 完成，以及 AdaptiveQueryExecSuite 的 SPARK-30291/SPARK-47148 失败/取消边界。适配保留原 native 执行线程和已存在 PlanningRequestContext，使用 owner 分回合推进代替 JVM blocking queue/thread pool；实际 Worker 计算、取消裁决、结果租约与 receipt 认证沿既有实现。未核对/迁入 JVM UI、codegen 或线程池。
+
+native_aqe_rdd_execution 增写实际 no-Shuffle NativeReadSession→QE→lowering→factory→Coordinator 的 local/remote、factory replay fresh context、单 action/单 Job、真实取消、Result-plan 拒绝先于 native dispatch、缺 revision provider/foreign QE/foreign request 拒绝、成功失败关闭的 actual Session/request、source final、单次 close/close 异常保留成功及 Root/Runtime 释放断言。fixture 明确只提供已降低固定 PP 的 post-stage 适配，网络 AQE 修订关闭时其候选 provider 若被调用即抛错；它不证明 Shuffle 后重规划、candidate lowering、完整 preprocessing/broadcast/collection 或跨 controller 恢复。所有断言未编译、未运行，未运行 --list 或任何文档/模块检查器，无本批运行报告。默认生产门禁保留；下一步仍需真实 AQE PartitionSpec reader、candidate lowering 与完整 services，不能据显式 driver 的存在宣称完整生产 AQE 已启用。
 
 <a id="plan-adaptive-subqueries"></a>
 ### PlanAdaptiveSubqueries 完整模块

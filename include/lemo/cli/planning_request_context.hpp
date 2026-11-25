@@ -35,6 +35,9 @@ public:
     // Explicit SQLExecution.withThreadLocalCaptured-style scope on an already
     // bound execution thread. The original binding/configuration is restored.
     OwnerScope activate_captured() const;
+    // Bind explicit execution adapters to the Session whose real SQLConf was
+    // captured; equal configuration values cannot substitute its identity.
+    bool matches_sql_conf(const std::shared_ptr<const sql::internal::SQLConf> &) const noexcept;
     // Inline reentrancy captures and activates in this one call, so an older
     // snapshot can never be mixed with a different current DynamicVariable scope.
     static OwnerScope activate_current(std::shared_ptr<NativeSparkContext>, sql::internal::SQLConf::Ptr);

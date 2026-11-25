@@ -27,7 +27,6 @@
 #include "lemo/catalog/metadata_client.hpp"
 #include "lemo/cli/metadata_read_scope.hpp"
 #include "lemo/transaction/internal.hpp"
-#include "lemo/cli/internal_execution.hpp"
 #include "lemo/cli/metadata_execution.hpp"
 #include "lemo/common/floating_point.hpp"
 #include <duckdb/common/types/date.hpp>
@@ -1409,7 +1408,7 @@ bool run_cluster_cli(int argc,char **argv) {
                 check_cancelled();
                 auto plan=lower_duckdb(statement.query,partitions,principal,check_cancelled);
                 check_cancelled();
-                lemo::append_internal_table_sink(plan,base.schema);
+                lemo::plan_table_output(plan,base.schema);
                 return lemo::PreparedClusterWrite{std::move(plan),
                     [base,operation,catalog_endpoint,internal_warehouse,transaction_cleanup](const std::vector<lemo::ResultManifest> &selected,const std::string &query) {
                         lemo::CatalogClient client(*catalog_endpoint);lemo::InternalTransaction tx(client,internal_warehouse);

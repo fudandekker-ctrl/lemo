@@ -430,7 +430,7 @@ QueryService 的 `cancel_execution` 统一显式取消、消费过期和停服�
 
 `plan/statement.*` 是查询侧公共逻辑 Statement（输入 NativeQuery 与单一可选 SourceBinding INSERT 目标），`protocol/write_result.*` 是提交结果编码；二者属于 frontend-only 构建闭包，不依赖 DuckDB 或角色实现。`pg/plan_adapter.c` 保存 SELECT 输入与目标权限，`runtime.c` 运行无行描述的写 Portal，`pg_gateway.cpp` 刷新输入/目标上下文、传入独立 operation ID、单次提交并等待事务回执。
 
-master 的 ClusterWriteResolver 只返回执行计划和有效结果发布回调；CLI cluster 负责内部表注册、Writer sink 及 transaction 组合。master 在 Query 锁下裁决取消与 publication，在锁外执行发布，不链接 Catalog/TX 实现。`append_internal_table_sink` 由常驻 master 的入口组合层使用。PG core 补丁只允许非 RETURNING INSERT 走既有外部 Portal 策略，不引入 PG ModifyTable/业务 Executor。
+master 的 ClusterWriteResolver 只返回执行计划和有效结果发布回调；CLI cluster 负责内部表注册、Writer sink 及 transaction 组合。master 在 Query 锁下裁决取消与 publication，在锁外执行发布，不链接 Catalog/TX 实现。常驻 master 的入口组合层直接调用 `plan_table_output` 配置表输出。PG core 补丁只允许非 RETURNING INSERT 走既有外部 Portal 策略，不引入 PG ModifyTable/业务 Executor。
 
 T05 Catalog 在原持久化后端中维护不可变 URI 引用组及操作/快照关联，提供封存、原子提交与可达性围栏；不解析 manifest 或依赖 table/transaction 实现。内部 transaction 解析/验证 manifest 并登记成员，复用已登记旧组。平铺存储、seal、历史回填、提交与 GC 保留；旧平铺只读查询已退役，查询入口和拒绝契约见[Catalog 接口](compatibility/catalog.md#两层引用索引t05)，角色依赖不变。
 
@@ -960,3 +960,5 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 `cli/native_source_aqe_observer.hpp` 及 `native_aqe_observer.cpp` 的显式 source registry/observer 归 `lemo_entry`，沿原 selected Materialization 认证、原 source Submission 队列和同一规划 owner；不在 execution/rdd 底层引入 master 或 entry 依赖。仅已有 typed_execution 测试目标新增 lemo_entry 以消费实际适配，合同与未安装边界见[同实例投递](spark-aqe.md#source-shuffle-stage-registry)。
 
 `cli/native_adaptive_spark_plan.hpp/.cpp` 的 concrete controller/factory 归 `lemo_entry`，通过 managed services 适配 preprocessing/post-stage、广播和非 Shuffle 提交；完整默认规则和成本采用仍由 `lemo_spark_execution` 的 AdaptiveSparkPlanExec 拥有。execution 层仅增加提交钩子、同 action 的失效 Stage 退休和 context cache eviction，不反向依赖 entry。实际组合与恢复限制见[controller factory](spark-aqe.md#native-source-controller-factory)。
+
+`cli/native_adaptive_result_action.hpp/.cpp` 归 `lemo_entry`，沿原 ResultActionFactory/Coordinator/execute_native_result_handler 组合非阻塞 source action 驱动。managed DriverServices 仅保留原 services 的 Member 和经签发的 native signal outbox；外部 action 持有 Root/ProducerGuard/候选适配器，不进入 native RDD 或 execution 底层。实际生命周期及未安装边界见[source Result driver](spark-aqe.md#native-source-result-driver)。

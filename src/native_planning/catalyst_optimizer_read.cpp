@@ -555,15 +555,15 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                     ++calls; if (call->is_distinct()) ++distinct_calls;
                 }
             });
-            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && (calls == 1 || calls == 2) &&
+            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && calls >= 1 &&
                 aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + calls,
-                "native DISTINCT requires one DISTINCT COUNT and optionally one ordinary COUNT with at most one grouping key");
-            if (distinct_calls && calls == 2) for (const auto &result : aggregate->aggregate_expressions())
+                "native DISTINCT requires one DISTINCT COUNT with ordinary COUNTs and at most one grouping key");
+            if (distinct_calls && calls > 1) for (const auto &result : aggregate->aggregate_expressions())
                 result->foreach([&](const Expr &value) {
                     if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
                         const auto function = c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(call->aggregate_function());
                         require(function && !call->filter() && native_count_role(*function) != NativeCountRole::None,
-                            "mixed DISTINCT supports only one ordinary native COUNT without FILTER");
+                            "mixed DISTINCT supports ordinary native COUNTs without FILTER only");
                         for (const auto &arg : function->children())
                             require(exact<c::AttributeReference>(*arg) && !arg->type_annotations() && !arg->data_type().HasAlias() &&
                                 (arg->data_type() == duckdb::LogicalType::INTEGER || arg->data_type() == duckdb::LogicalType::BIGINT),
@@ -593,12 +593,16 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                 functions|=c::AggregateExpression::contains_aggregate(*result);
             if (!functions) unsupported("native read Aggregate requires a nonempty native function phase");
         }
+        if (const auto filter=c::CurrentAccess::get().cast<const c::Filter>(node))
+            require(filter->condition()->data_type()==duckdb::LogicalType::BOOLEAN,
+                "native read Filter requires a BOOLEAN condition");
         CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
         for (const auto &expression : node->expressions()) {
             const auto alias=c::CurrentAccess::get().cast<const c::Alias>(expression);
             const bool projected_offset=exact<c::Project>(*node) && alias && c::is_bound_bigint_column_offset(*alias->child());
             check_expression(expression, visible, compiler,connection,bool(aggregate),
-                exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node),projected_offset);
+                exact<c::LocalLimit>(*node) || exact<c::GlobalLimit>(*node) || exact<c::Offset>(*node),
+                projected_offset || exact<c::Filter>(*node));
             if (aggregate && c::AggregateExpression::contains_aggregate(*expression)) continue;
             if (const auto order=c::CurrentAccess::get().cast<const c::SortOrder>(expression))
                 (void)compiler.compile_order(*order);
