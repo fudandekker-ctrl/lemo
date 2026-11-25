@@ -574,6 +574,10 @@ int main() {
                 auto downgraded=encode_task_spec(selected);
                 downgraded.replace(0,std::string("LEMO_TASK 84").size(),"LEMO_TASK 83");
                 rejects([&]{decode_task_spec(downgraded);});
+                for(uint32_t format:{68u,70u,74u}) {
+                    auto mixed=collection;mixed.format_version=format;mixed.values=true;
+                    rejects([&]{validate_native_task_fragment(mixed);});
+                }
                 collection.collection_partitions=0;rejects([&]{validate_native_task_fragment(collection);});
             }
             {
