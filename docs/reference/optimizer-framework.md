@@ -340,8 +340,33 @@ TIMESTAMP_TZ 目录常量要求实际 TimeZone 与源要求相同，缺失/不�
 
 Bloom 的构建、NULL/空输入、merge、最终二进制、成员查询和 hash 必须由同一经资格确认的 DuckDB 内核族承担。RuntimeFilterBackend 只绑定真实表达式/聚合并报告已有谓词的实际 pre-hash key；不能按函数显示名字猜测 XxHash64/might_contain，不能用不兼容的 hash 或序列化造成 false negative。源 unary XxHash64 默认 seed=42；BloomFilterAggregate 忽略 NULL 更新、空集合结果为 NULL，MightContain 的空 filter/空 value 仍为 NULL。源码已读取这些约束，没有复制 JVM BitSet/Bloom bytes、C++ 逐行聚合或另加 Task codec。
 
-SparkOptimizer 的原 InjectRuntimeFilter/FixedPoint(1) 批次现无条件装入真实规则，移除无 Join read-profile 的空批次替代。规则保顶层 correlated Subquery/配置关闭分支；当前实际 native RuntimeFilterBackend 未安装，或键域不获资格时保原合法计划，不生成假 filter、不消费预算、不宣称创建/应用成功。provider 声明可绑定后，错误的 hash/聚合/谓词类型与实际绑定异常不能吞成优化不适用。ScalarSubquery 的真实 collection backend、原生 Bloom/Hash family 及 Worker 执行仍未据此验收，MergeScalarSubqueries 等其他默认优化器依赖仍在推进。
+SparkOptimizer 的原 InjectRuntimeFilter/FixedPoint(1) 批次现无条件装入真实规则，移除无 Join read-profile 的空批次替代。规则保顶层 correlated Subquery/配置关闭分支；当前实际 native RuntimeFilterBackend 未安装，或键域不获资格时保原合法计划，不生成假 filter、不消费预算、不宣称创建/应用成功。provider 声明可绑定后，错误的 hash/聚合/谓词类型与实际绑定异常不能吞成优化不适用。ScalarSubquery 的真实 collection backend、原生 Bloom/Hash family 及 Worker 执行仍未据此验收，MergeScalarSubqueries 的后续源码已接入，见[合并 owner](#scalar-subquery-merging)，其他默认优化器依赖仍在推进。
 
 来源实际核读固定 InjectRuntimeFilter 全文、BloomFilterAggregate.scala 的构造/检查/NULL/merge/输出段、BloomFilterMightContain.scala 的输入/NULL/lookup 合同、hash.scala 的 XxHash64/seed，以及 common/sketch/BloomFilter.java 的 sizing 算法。固定源码 bare cache 的 HEAD 已核为上述精确 commit；没有引入 JVM 生产依赖。测试源码实读 sql/core 的 InjectRuntimeFilterSuite 300–331、390–420、421–443、444–520、520–558 的基本/传递 join、预算/DPP/阈值/复杂表达式/LeftSemi/Aggregate/Window 主题；BloomFilterAggregateQuerySuite 64–86/354–378 的参数、空输入/NULL/局部聚合主题。仅源码阅读，未运行上游 suites。
 
 按用户要求本批仅写代码，未编译、测试、新增 tests 或独立 review；不把规则存在、缺 provider 时返回原计划或历史 Native SEMI 结果登记为生产 Bloom 闭合。
+
+<a id="scalar-subquery-merging"></a>
+## MergeScalarSubqueries 与临时引用（仅源码）
+
+按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 MergeScalarSubqueries.scala 全文翻译规则、Header 缓存和 ScalarSubqueryReference。缓存只活在一次 apply 的当前 owner frame，保存输出属性、计划、独立 merged 标记及传递 reference 集合；不成为跨查询缓存、调度状态、已完成结果或新的物化权威。
+
+第一遍按 transformUpWithSubqueries / transformExpressionsUp 访问确定、非相关 ScalarSubquery，先查 canonical-identical 计划，再尝试递归合并；缓存索引与 header ordinal 由临时叶子表达式保留，原 ExprId/native type/annotations 不丢失。候选在自身直接或传递 reference 集合中时不合并；相同计划只复用映射，真正结构合并才更新 merged 和属性集合。merged 不能由属性数量推断：不同 Project 可合并成只有一个成员的 header。临时引用无执行/eval API，不得成为 EP 计算表达式。
+
+| 递归合并 | 源约束 |
+|---|---|
+| canonical-identical | 新输出与 cached 输出按位置建立 AttributeMap，复用原 cached plan |
+| Project/两侧只一侧 Project | 先合并 child，再应用属性映射；只去掉一层 Alias 做 semanticEquals，cached 列优先，未出现的表达式追加 |
+| Aggregate | 先证明两计划同一实现类别，随后合并 child；映射后的 grouping canonical 序列必须逐项且顺序一致，不为合并重排分组键；结果列表按同一 named-expression 算法合并 |
+| Filter | child 合并后映射 new condition，再与 cached condition canonical 比较；不同谓词拒绝 |
+| Join | join type 与 hint 相同；左右分别合并、按源合并 output maps，再比较可选 condition canonical 值；保 cached join 其余字段 |
+
+第二遍按源缓存顺序移除临时引用；merged header 包装为 CreateNamedStruct(name/value...) AS mergedValue 的 Project，再生成 underSubquery=true 的 CTERelationDef。引用恢复为 GetStructField(ScalarSubquery(CTERelationRef(...), 原 ExprId), headerOrdinal)，未合并项恢复普通 ScalarSubquery；最后仅在存在 merged defs 时包装 WithCTE。CTE ID 用原 CTERelationDef.new_id 分配，不用缓存 index 假扮 CTE ID。保源临时 hint 丢弃范围，非相关 scalar 不因此转 Join。
+
+规则保 subqueryReuse 禁用、顶层 Subquery 和顶层 WithCTE 的源跳过条件。SparkOptimizer 的 Once 批次现按源装配 MergeScalarSubqueries → RewriteDistinctAggregates，移除此前 read-profile 仅含后一条规则的替代；这不代表完整默认优化器其余缺口或实际子查询 collection 已关闭。
+
+原 CreateNamedStruct 的计算类型由 DuckDB 绑定，本批复用既有 normalize_floating_numbers.bind_named_struct 服务，不另造计算器/类型表/codec。缺该可选 binder 时保原计划；已安装 binder 必须返回保持字段顺序、原属性身份且匹配实际 native binding 的 struct，实际错误不吞成优化不适用。Source supportsHashAggregate/支持 ObjectHash 的 UnsafeRow/JVM 对象条件不能当成 DuckDB 状态证据；Session 可提供 ScalarSubqueryAggregateSupport 的 Hash/ObjectHash/Sort 分类事实，规则只比较相等，不选择物理算子。unknown 不当作 Sort；当前该原生分类 provider 未装，需实现分类比较的结构 Aggregate 合并保守拒绝，canonical-identical 及其他可证明分支不据此伪造资格。聚合阶段与状态继续由原 planner/DuckDB 拥有。
+
+来源实读固定 MergeScalarSubqueries 全文、basicLogicalOperators.scala 1175–1207 的实现支持条件、SparkOptimizer.scala 64–66 的批次顺序，以及本项目 QueryPlan 的子查询遍历、CTE、属性映射、ScalarSubquery 和原生 struct 绑定合同。测试源码核读 MergeScalarSubqueriesSuite 53–137、203–213、254–298、329–346、403–498、548–623 的 Project/Aggregate、混合实现/顺序、条件/类型差异、非确定性和不同位置合并主题。仅源码阅读，未执行上游 tests。
+
+本批按用户要求仅写代码，未编译、测试、新增 tests 或独立 review；嵌套 reference 图寿命、默认 PG/多 Worker、实际 CTE/ScalarSubquery collection 和 native 分类适配未由此验收。不将源码两遍改写或可选分支未命中登记为生产重复计算已消除。

@@ -2395,7 +2395,7 @@
       "published": true,
       "accepted": false,
       "delivery": "b14551173已推送main；仅源码发布，未编译/测试/review。",
-      "next": "按固定源继续MergeScalarSubqueries完整模块及后续批次，nativeBloom/hash provider仍待绑定。",
+      "next": "MergeScalarSubqueries源码已接入，继续剩余默认批次及nativeBloom/hash绑定。",
       "note": "固定一轮批次真实组装；nativebackend未装，缺资格保原合法计划；无新Task/wire/状态权威，不登记生产Bloom闭合。",
       "documents": [
         "docs/reference/optimizer-framework.md#runtime-filter-injection"
@@ -2403,6 +2403,37 @@
       "related_task_ids": [],
       "depends_on": [
         "CORE-LOGICAL-PARTITION-PRUNING"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-MERGE-SCALAR-SUBQUERIES",
+      "title": "翻译完整 MergeScalarSubqueries 与临时引用及 CTE 缓存改写",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-MERGE-SCALAR-SUBQUERIES",
+      "source": "固定Spark4.0.1 MergeScalarSubqueries全文、Aggregate实现支持条件与SparkOptimizer批次。",
+      "goal": "保两遍状态、传递references、ordered grouping、属性/ExprId映射和CTE引用恢复，复用native struct绑定。",
+      "acceptance": "Source完整规则和批次接入；unknown native实现不假定Sort，不将临时引用或缓存当执行结果。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "按固定源继续剩余SparkOptimizer模块；native聚合分类/实际collection及图寿命验证待后续。",
+      "note": "Once批次现为真实MergeScalarSubqueries→RewriteDistinctAggregates；struct绑定复用，缺binder保原计划，分类provider未装不做未知实现的结构聚合合并。仅源码，非生产复用闭合。",
+      "documents": [
+        "docs/reference/optimizer-framework.md#scalar-subquery-merging"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-EXECUTION-SUBQUERIES"
       ],
       "reports": [],
       "updated": "2026-11-26"

@@ -29,6 +29,7 @@
 #include "lemo/catalyst/optimizer/check_cartesian_products.hpp"
 #include "lemo/catalyst/optimizer/column_pruning.hpp"
 #include "lemo/catalyst/optimizer/inject_runtime_filter.hpp"
+#include "lemo/catalyst/optimizer/merge_scalar_subqueries.hpp"
 #include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
 #include "lemo/catalyst/optimizer/push_projection_through_limit.hpp"
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
@@ -143,9 +144,12 @@ SparkOptimizer::Batch SparkOptimizer::inject_runtime_filter_batch() const {
 }
 SparkOptimizer::Batch SparkOptimizer::merge_scalar_subqueries_batch() const {
     auto access = catalyst::CurrentAccess::get();
-    if (has_read_profile()) return {"MergeScalarSubqueries", once,
-        {catalyst::NodeFactory<catalyst::RewriteDistinctAggregates>::make(access, services().distinct_aggregates)}};
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer MergeScalarSubqueries: MergeScalarSubqueries is not ported; RewriteDistinctAggregates alone is not this batch");
+    const auto session = QueryExecutionSession::active_session();
+    return {"MergeScalarSubqueries", once, {
+        catalyst::NodeFactory<catalyst::MergeScalarSubqueries>::make(access,
+            services().normalize_floating_numbers.bind_named_struct,
+            session ? session->scalar_subquery_aggregate_support() : catalyst::ScalarSubqueryAggregateSupport::Ptr{}),
+        catalyst::NodeFactory<catalyst::RewriteDistinctAggregates>::make(access, services().distinct_aggregates)}};
 }
 SparkOptimizer::Batch SparkOptimizer::pushdown_partition_pruning_filters_batch() const {
     auto access = catalyst::CurrentAccess::get();
