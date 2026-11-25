@@ -265,6 +265,12 @@ void native_nodes() {
     rejects([&] { bad->observe_native_attempt(1, 1); }, "registered metrics");
     check(!bad->native_round() && !bad->latest_info()->task_metrics, "invalid metrics cannot become an observed native attempt");
     rejects([&] { s::NativeStageInput invalid(p, std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{{1, {}}, {1, {}}})); }, "duplicate Task");
+    auto empty_input = std::make_shared<s::NativeStageInput>(p,
+        std::make_shared<Domain>(std::vector<s::NativeExecutionPartition>{}));
+    auto empty_result = std::make_shared<s::ResultStage>(44, empty_input, std::vector<int32_t>{},
+        std::vector<s::Stage::Ptr>{}, 9);
+    check(empty_result->num_partitions == 0 && empty_result->num_tasks == 0,
+        "native zero Stage fabricated an execution partition");
     rejects([&] { s::ResultStage invalid(43, input, std::vector<int32_t>{1}, std::vector<s::Stage::Ptr>{}, 9); }, "outside unique dense domain");
 }
 

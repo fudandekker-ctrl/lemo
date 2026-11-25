@@ -117,15 +117,21 @@ NativeRangeRDD::NativeRangeRDD(std::shared_ptr<SparkContext> context, std::share
     : NativeBatchRDD(std::move(context), {}, std::move(services)) {
     partitions_.push_back(std::make_shared<NativeRangeRDDPartition>());
 }
+NativeEmptyRDD::NativeEmptyRDD(std::shared_ptr<SparkContext> context,
+    std::shared_ptr<const NativeRDDPlanningServices> services, bool single)
+    : NativeBatchRDD(std::move(context), {}, std::move(services)) {
+    if (single) partitions_.push_back(std::make_shared<NativeRangeRDDPartition>());
+}
 NativeLocalTableRDDPartition::NativeLocalTableRDDPartition(uint64_t count) : count_(count) {
     require(count_ > 0, "native LocalTableScan requires a nonempty slice");
 }
 NativeLocalTableRDD::NativeLocalTableRDD(std::shared_ptr<SparkContext> context,
         std::shared_ptr<const NativeRDDPlanningServices> services, std::shared_ptr<const NativeLocalRelationData> data, int32_t parallelism)
     : NativeBatchRDD(std::move(context), {}, std::move(services)), data_(std::move(data)), parallelism_(parallelism) {
-    require(data_ && data_->has_controlled_native_owner() && parallelism_ > 0,
+    require((!data_ || data_->has_controlled_native_owner()) && (!data_ || !data_->row_count() || parallelism_ > 0),
         "native LocalTableScan requires its original controlled collection and parallelism");
-    partitions_.push_back(std::make_shared<NativeLocalTableRDDPartition>(data_->row_count()));
+    if (data_ && data_->row_count())
+        partitions_.push_back(std::make_shared<NativeLocalTableRDDPartition>(data_->row_count()));
 }
 NativeSourceRDDPartition::NativeSourceRDDPartition(int32_t index, NativeFixedInputUris input, std::vector<std::string> locations)
     : index_(index), input_(std::move(input)), locations_(std::move(locations)) {

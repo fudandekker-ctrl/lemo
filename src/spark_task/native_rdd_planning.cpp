@@ -8,6 +8,7 @@
 #include <numeric>
 #include <climits>
 #include "lemo/execution/exchange/validate_requirements.hpp"
+#include "lemo/execution/empty_relation_exec.hpp"
 #include <limits>
 
 namespace lemo {
@@ -19,7 +20,7 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
     require(bool(root), "native RDD requires a detached physical region");
     std::vector<e::SparkPlan::Ptr> result;
     const auto visit = [&](const auto &self, const e::SparkPlan::Ptr &node) -> void {
-        if (execution::CurrentAccess::get().cast<const e::LocalTableScanExec>(node) || execution::CurrentAccess::get().cast<const e::RangeExec>(node)) {
+        if (execution::CurrentAccess::get().cast<const e::EmptyRelationExec>(node) || execution::CurrentAccess::get().cast<const e::LocalTableScanExec>(node) || execution::CurrentAccess::get().cast<const e::RangeExec>(node)) {
             require(node->children().empty(), "native LocalTableScan must remain a leaf");return;
         }
         if (execution::CurrentAccess::get().cast<const e::datasources::v2::BatchScanExec>(node) ||
@@ -103,16 +104,19 @@ namespace {
 namespace d = duckdb;
 std::shared_ptr<const NativeLocalRelationData> qualified_local_data(execution::PlanningBorrow<const e::LocalTableScanExec> scan) {
     require(scan && !scan->get_stream(), "native LocalTableScan requires a batch leaf");
-    require(!scan->output().empty(), "native LocalTableScan zero-column leaf is not supported");
-    require(scan->rows() && scan->row_count()>0, "native LocalTableScan empty/zero-partition domain is not supported");
-    const auto data=native_local_relation_data(*scan->rows());
+    require(!scan->output().empty() || !scan->row_count(), "native LocalTableScan zero-column leaf is not supported");
+    auto data=scan->rows()?native_local_relation_data(*scan->rows()):std::shared_ptr<const NativeLocalRelationData>{};
+    if (!data) {
+        require(scan->row_count()==0, "native empty LocalTableScan cardinality differs");
+        return {};
+    }
     const auto parallelism=scan->leaf_node_default_parallelism();
-    require(parallelism && *parallelism>0, "native LocalTableScan requires query-owned leafNodeDefaultParallelism");
-    require(std::min<uint64_t>(data->row_count(),uint64_t(*parallelism))==1,
+    require(!data->row_count() || (parallelism && *parallelism>0), "native LocalTableScan requires query-owned leafNodeDefaultParallelism");
+    require(!data->row_count() || std::min<uint64_t>(data->row_count(),uint64_t(*parallelism))==1,
         "native LocalTableScan multiple slices are not yet supported");
     require(data->types().size()==scan->output().size() && data->row_count()==scan->row_count(),
         "native LocalTableScan collection schema/cardinality differs");
-    require(data->types().size()<=10000 && data->row_count()<=10000/data->types().size(),
+    require(data->types().size()<=10000 && (data->types().empty() ? data->row_count()==0 : data->row_count()<=10000/data->types().size()),
         "native LocalTableScan collection exceeds native fragment cell budget");
     const auto output=scan->output();
     std::vector<size_t> nonnull;
@@ -161,13 +165,26 @@ std::shared_ptr<NativeRangeRDD> NativeRangePlanningRDD::typed_core() const {
 execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeRangePlanningRDD::source_rdd() const {
     throw std::logic_error("native Range owns an internal generator, not a fixed file source");
 }
+NativeEmptyPlanningRDD::GCArgs NativeEmptyPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
+        execution::SparkPlan::Ptr node, NativePlanningServicesAttachment services, Ptr parent) {
+    const auto collect=access.cast<const execution::CollectLimitExec>(node);
+    if (collect) {
+        require(parent && parent->context()==services.context() && parent->services()==services.get() &&
+            collect->child()->fast_equals(*parent->region()) &&
+            (collect->limit()==0 || parent->get_num_partitions()==0), "native empty Collect has no actual empty branch");
+    } else require(bool(access.cast<const execution::EmptyRelationExec>(node)), "native empty leaf has no source proof");
+    auto core=std::shared_ptr<NativeEmptyRDD>(new NativeEmptyRDD(services.context(),services.get(),bool(collect)));
+    auto base=prepare_base(access,node->clone(),{},NativeRDDCoreAttachment(std::move(core)));
+    std::get<3>(base).clear();
+    return base;
+}
 NativeLocalTablePlanningRDD::GCArgs NativeLocalTablePlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const execution::LocalTableScanExec> node, NativePlanningServicesAttachment services) {
     require(bool(node), "native LocalTableScan requires its actual physical node");
     auto region = access.cast<const execution::LocalTableScanExec>(node->clone());
     auto data = qualified_local_data(region);
     auto core = std::shared_ptr<NativeLocalTableRDD>(new NativeLocalTableRDD(services.context(), services.get(),
-        std::move(data), *region->leaf_node_default_parallelism()));
+        std::move(data), region->leaf_node_default_parallelism().value_or(0)));
     return prepare_base(access, region, {}, NativeRDDCoreAttachment(std::move(core)));
 }
 execution::PlanningBorrow<const execution::LocalTableScanExec> NativeLocalTablePlanningRDD::scan() const {

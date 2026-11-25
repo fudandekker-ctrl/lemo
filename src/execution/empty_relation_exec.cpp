@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/empty_relation_exec.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 namespace lemo::execution {
 EmptyRelationExec::Prepared EmptyRelationExec::prepare(PlanningOwnerAccess &access,
@@ -43,9 +44,9 @@ SparkPlan::Ptr EmptyRelationExec::do_canonicalize() const {
     return catalyst::NodeFactory<EmptyRelationExec>::make(access, empty->canonicalized());
 }
 PlanningRDD::Ptr EmptyRelationExec::do_execute() const {
-    throw std::logic_error("EmptyRelation requires the distributed empty RDD backend");
+    return rdd_backend()->empty_relation(catalyst::CurrentAccess::get().cast<const EmptyRelationExec>(self()));
 }
 PlanningRDD::Ptr EmptyRelationExec::do_execute_columnar() const {
-    throw std::logic_error("EmptyRelation requires the distributed empty RDD backend");
+    return rdd_backend()->empty_relation(catalyst::CurrentAccess::get().cast<const EmptyRelationExec>(self()));
 }
 } // namespace lemo::execution

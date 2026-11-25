@@ -21,7 +21,10 @@ PhysicalShuffleReadAnalysis analyze_physical_shuffle_reads(const ExecutionPlan &
 }
 
 void validate_plan_header(const ExecutionPlan &plan) {
-    require(plan.partition_count > 0 && plan.partition_count <= 10000 &&
+    const bool zero_result = std::any_of(plan.stages.begin(), plan.stages.end(), [&](const auto &stage) {
+        return stage.id == plan.result_stage && stage.tasks.empty() && !stage.table_output;
+    });
+    require((plan.partition_count > 0 || zero_result) && plan.partition_count <= 10000 &&
             plan.partition_rule == PartitionRule::DuckDBHash, "unsupported partition specification");
     for (const auto &snapshot : plan.snapshots)
         require(!snapshot.table_id.empty() && snapshot.catalog_revision > 0 && snapshot.snapshot_id >= 0 &&

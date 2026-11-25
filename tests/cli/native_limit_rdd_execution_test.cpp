@@ -171,7 +171,7 @@ Built compile(const TableDefinition &fixed,Case scenario,bool collect_root=false
     if(scenario.optimizations_off)
         conf->set_conf_string("spark.sql.optimizer.excludedRules",
             conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
-            ",org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.LimitPushDown");
+            ",org.apache.spark.sql.catalyst.optimizer.ConstantFolding,org.apache.spark.sql.catalyst.optimizer.LimitPushDown,org.apache.spark.sql.catalyst.optimizer.EliminateLimits");
     if(scenario.alias_chain)
         conf->set_conf_string("spark.sql.optimizer.excludedRules",
             conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
@@ -234,6 +234,11 @@ Built compile(const TableDefinition &fixed,Case scenario,bool collect_root=false
     auto wrapper=cast<e::SQLPlanningRDD>(qe->to_rdd());
     check(bool(wrapper),"Limit did not use original QueryExecution/SQLExecutionRDD");
     auto root=cast<NativeBatchPlanningRDD>(wrapper->sql_rdd());check(bool(root),"Limit native root missing");
+    if (scenario.shape==Shape::Local && scenario.count==0 && !scenario.optimizations_off) {
+        auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(150),0},p::SessionId(151));
+        built.emplace(Built{std::move(execution),connection,runtime,false,scenario});
+        return;
+    }
     auto current=root;unsigned local=0,global=0;bool alias_order=false,intermediate_alias=false;Borrow<NativeDataSourcePlanningRDD> source;
     while(current) {
         if(auto narrow=cast<NativeNarrowPlanningRDD>(current)) {
@@ -283,6 +288,8 @@ Built compile(const TableDefinition &fixed,Case scenario,bool collect_root=false
         execution.output_expr_ids[0]!=execution.output_expr_ids[1],"duplicate aliases lost distinct public ExprIds/labels");
     for(const auto &stage:execution.query.stages) {
         check(stage.tasks.size()==(stage.id==execution.query.result_stage?1U:3U),"Limit changed selected map/reducer domains");
+        if(scenario.shape==Shape::Local && scenario.count==0 && stage.id!=execution.query.result_stage)
+            check(native_task_protocol(*stage.native_fragment)==83,"zero LocalLimit admitted an old Worker");
         if(stage.id!=execution.query.result_stage)check(stage.exchanges.size()==1 && stage.exchanges[0].kind==ExchangeKind::Gather,
             "Limit did not retain its actual singleton Exchange writer");
     }
@@ -321,8 +328,10 @@ void run(const Directory &directory) {
     for(size_t i=plans.size()-3;i<plans.size();++i)
         check(plans[i].session_connection.expired() && plans[i].runtime.expired() && plans[i].planning_heap_closed,
             "alias-ordered Limit EP retained its planning owners");
+    plans.push_back(compile(fixed,{Shape::Local,false,0,0,false,true}));
     // Root Collect is now exercised positively by native_collect_limit_rdd_execution.
-    rejects([&]{(void)compile(fixed,{Shape::Local,false,0,0});},"native LocalTableScan empty/zero-partition input is not yet supported"); // Original optimizer selects LocalTableScan.
+    const auto zero=compile(fixed,{Shape::Local,false,0,0});
+    check(zero.execution.query.stages.back().tasks.empty(),"default LIMIT0 did not retain its zero-partition LocalTableScan");
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     for(size_t iteration=0;iteration<plans.size()+1;++iteration) {

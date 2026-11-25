@@ -1,4 +1,5 @@
 #include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
@@ -61,6 +62,11 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::range(e::Plann
     auto access = e::CurrentAccess::get();
     return c::NodeFactory<NativeRangePlanningRDD>::make(access, node, services_attachment());
 }
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::empty_relation(
+        execution::PlanningBorrow<const execution::EmptyRelationExec> node) const {
+    auto access=e::CurrentAccess::get();
+    return c::NodeFactory<NativeEmptyPlanningRDD>::make(access,node,services_attachment());
+}
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::local_table_scan(e::PlanningBorrow<const e::LocalTableScanExec> node) const {
     auto access = e::CurrentAccess::get();
     return c::NodeFactory<NativeLocalTablePlanningRDD>::make(access, node, services_attachment());
@@ -104,7 +110,9 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     require(node && parent && (access.cast<const NativeDataSourcePlanningRDD>(parent) || access.cast<const NativeNarrowPlanningRDD>(parent) ||
         access.cast<const NativeShuffledPlanningRDD>(parent) || access.cast<const NativeJoinPlanningRDD>(parent) ||
-        access.cast<const NativeAggregatePlanningRDD>(parent)) && parent->services() == services() && parent->context() == context(),
+        access.cast<const NativeAggregatePlanningRDD>(parent) ||
+        (access.cast<const NativeLocalTablePlanningRDD>(parent) && !parent->get_num_partitions()) ||
+        access.cast<const NativeEmptyPlanningRDD>(parent)) && parent->services() == services() && parent->context() == context(),
         "native Gather requires its actual same-query parent RDD");
     auto single = access.cast<const c::SinglePartition>(node->output_partitioning());
     auto hash = access.cast<const c::HashPartitioning>(node->output_partitioning());
@@ -154,6 +162,8 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_limit(
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     require(node && parent && parent->services() == services() && parent->context() == context(),
         "native Collect requires its actual same-query parent RDD");
+    if (node->limit()==0 || parent->get_num_partitions()==0)
+        return c::NodeFactory<NativeEmptyPlanningRDD>::make(access,node,services_attachment(),parent);
     NativeCollectLimitBinding::validate_source(*node, *parent);
     const auto phase = [&](NativeCollectLimitScope scope, NativeBatchPlanningRDD::Ptr actual) -> NativeBatchPlanningRDD::Ptr {
         auto binding = c::NodeFactory<NativeCollectLimitBinding>::make(access, node, scope, actual);

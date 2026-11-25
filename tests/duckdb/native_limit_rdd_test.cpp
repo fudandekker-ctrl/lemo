@@ -156,7 +156,23 @@ void exercise(const TableDefinition &fixed,const fs::path &directory) {
         auto actual_global_cut=compile_native_rdd_region(NativeRDDRegionSelection{another_global,{{another_global->region()->children()[0],global,native_rdd_task_output_schema(*global)}}});
         check(bool(actual_global_cut.computation),"actual preceding Global phase cutoff failed");
         rejects([&]{backend->limit(test::native_rdd::make<e::GlobalLimitExec>(3,source->region()),source);},"physical requirements");
-        rejects([&]{backend->limit(test::native_rdd::make<e::LocalLimitExec>(0,source->region()),source);},"positive bound");
+        auto zero_limit=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->limit(test::native_rdd::make<e::LocalLimitExec>(0,source->region()),source));
+        check(zero_limit->get_num_partitions()==source->get_num_partitions() && zero_limit->limit_binding()->count()==std::optional<uint64_t>(0),
+            "LocalLimit0 changed parent partitions or its native zero bound");
+        auto zero_code=compile_native_rdd_region(*zero_limit);
+        check(zero_code.computation->fragment().format_version==67 &&
+            native_task_protocol(zero_code.computation->fragment())==83,"LocalLimit0 lost its required restore capability");
+        auto zero_engine=std::make_shared<DuckDBExecutor>((directory/"zero-limit").string());
+        auto zero_uri=native_fixed_uri_input(*source->source_partitions()[0],zero_code.source_port);
+        StorageScanSession zero_lease(*zero_engine,zero_uri.selected_uris());
+        auto zero_files=zero_uri.resolve_locations([&](const std::string &selected){return zero_lease.location(selected);});
+        auto downgraded=zero_code.computation->fragment();downgraded.format_version=39;
+        rejects([&]{
+            DuckDBPlan bad{[downgraded,zero_files](d::Connection &worker){
+                return restore_native_task(worker,downgraded,{zero_files});}};
+            auto stream=NativeQueryStream::open(zero_engine,bad);
+            while(stream->fetch()){}stream->close();
+        },"Limit bounds/role");
         auto zero=test::native_rdd::cast<NativeNarrowPlanningRDD>(backend->project(test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},source->region()),source));
         rejects([&]{backend->limit(test::native_rdd::make<e::LocalLimitExec>(2,zero->region()),zero);},"zero-business Limit");
         auto other_services=Services::create(host);auto other=test::native_rdd::backend(other_services);

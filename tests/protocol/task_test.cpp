@@ -489,6 +489,30 @@ int main() {
             const auto query = test::scan_query_fixture("region_input",definition);
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
+            // Protocol metadata only; native restore independently proves the
+            // source-free tree is an actual EmptyResult, not a global operator.
+            auto empty=identity;empty.sources.clear();empty.partitioning={NativePartitionScope::RowLocal,{}};
+            for(bool regional:{false,true}) {
+                auto selected=task;
+                selected.native_fragment=regional?make_native_region_base({{{1,empty,{}}},{{0,1}}},{})->fragment():empty;
+                require(native_task_protocol(*selected.native_fragment)==83 && required_task_protocol(selected)==83 &&
+                    !task_protocol_compatible(selected,82) && task_protocol_compatible(selected,83),
+                    "source-free empty computation admitted an old Worker");
+                sparse_roundtrip(selected);
+                auto based=selected;based.computation_base=make_task_computation_base(*selected.native_fragment);
+                based.native_fragment.reset();sparse_roundtrip(based);
+                RemoteTask remote;remote.spec=based;
+                const auto wire=encode_remote_task(remote);
+                require(encode_remote_task(make_remote_task_snapshot(remote))==wire &&
+                    encode_remote_task(decode_remote_task(wire))==wire &&
+                    encode_remote_task(protobuf::from_wire(protobuf::to_wire(remote)))==wire,
+                    "source-free Task83 changed in Remote/base/snapshot codecs");
+                auto downgraded=encode_task_spec(selected);
+                downgraded.replace(0,std::string("LEMO_TASK 83").size(),"LEMO_TASK 82");
+                rejects([&]{decode_task_spec(downgraded);});
+                auto table=selected;table.table_output=TableOutput{0,empty.output_schema,"/iceberg/data/operation"};
+                rejects([&]{encode_task_spec(table);});
+            }
             auto scan=task;scan.native_fragment=identity;
             scan.inputs={{{},0,{},true}};scan.input_ports={{identity.sources.front().port,{0}}};
             RemoteTask wide;
@@ -858,6 +882,14 @@ int main() {
                 wrong=local; wrong.subqueries=true; rejects([&]{validate_native_task_fragment(wrong);});
                 wrong=local; wrong.sources.push_back(local.sources.front()); wrong.sources.back().port=2;
                 rejects([&]{validate_native_task_fragment(wrong);});
+                auto zero=local;zero.format_version=67;selected.native_fragment=zero;
+                require(native_task_protocol(zero)==83 && !task_protocol_compatible(selected,82),
+                    "zero-bound local pipeline admitted an old Worker");
+                sparse_roundtrip(selected);
+                auto region=make_native_region_base({{{1,zero,{{zero.sources.front().port,0,zero.sources.front().port,{}}}}},{{0,1}}},zero.sources)->fragment();
+                selected.native_fragment=region;sparse_roundtrip(selected);
+                selected.computation_base=make_task_computation_base(region);selected.native_fragment.reset();
+                sparse_roundtrip(selected);
             }
             for(const bool codec:{false,true}) {
                 // Protocol metadata only: native restore separately authenticates

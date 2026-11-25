@@ -29,6 +29,7 @@ struct DeliveredQueryResult {
     // Local payload fingerprint, or deterministic in-memory remote metadata fingerprint.
     uint64_t bytes = 0;
     std::string sha256;
+    bool sealed_empty = false; // Validated zero-task result, not a missing payload.
 };
 using TableAttemptObserver = std::function<void(const TaskSpec &, const SchedulingWorker &, const ResultManifest *,
                                                 const std::optional<SchedulingWorker> &, int, const CancellationContext &)>;

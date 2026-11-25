@@ -720,9 +720,9 @@ void lemo_pg_register_ddl(void) {
 }
 
 /* Legacy SQL function bindings retain their C entry points. */
-PG_FUNCTION_INFO_V1(lemo_ddl_initialize);
-Datum lemo_ddl_initialize(PG_FUNCTION_ARGS) { return lemo_ddl_initialize(fcinfo); }
-PG_FUNCTION_INFO_V1(lemo_recover_ddl);
-Datum lemo_recover_ddl(PG_FUNCTION_ARGS) { return lemo_recover_ddl(fcinfo); }
-PG_FUNCTION_INFO_V1(lemo_ddl_status);
-Datum lemo_ddl_status(PG_FUNCTION_ARGS) { return lemo_ddl_status(fcinfo); }
+PG_FUNCTION_INFO_V1(cspark_ddl_initialize);
+Datum cspark_ddl_initialize(PG_FUNCTION_ARGS) { return lemo_ddl_initialize(fcinfo); }
+PG_FUNCTION_INFO_V1(cspark_recover_ddl);
+Datum cspark_recover_ddl(PG_FUNCTION_ARGS) { return lemo_recover_ddl(fcinfo); }
+PG_FUNCTION_INFO_V1(cspark_ddl_status);
+Datum cspark_ddl_status(PG_FUNCTION_ARGS) { return lemo_ddl_status(fcinfo); }

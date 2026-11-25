@@ -208,5 +208,5 @@ static const PortalEngineMethods methods={.start=start,.run=run,.cleanup=portal_
 void lemo_pg_register_runtime(void) {portal_engine_methods=&methods;}
 
 /* Legacy SQL function bindings retain their C entry points. */
-PG_FUNCTION_INFO_V1(lemo_execution_stats);
-Datum lemo_execution_stats(PG_FUNCTION_ARGS) { return lemo_execution_stats(fcinfo); }
+PG_FUNCTION_INFO_V1(cspark_execution_stats);
+Datum cspark_execution_stats(PG_FUNCTION_ARGS) { return lemo_execution_stats(fcinfo); }

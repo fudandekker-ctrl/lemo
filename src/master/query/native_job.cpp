@@ -41,7 +41,7 @@ public:
     void validate_binding() const override {
         require(!snapshot_->query().empty(), "native Stage domain missing query");
         const auto &tasks = stage_definition(*snapshot_, stage_).tasks;
-        require(tasks.size() == partitions_.size() && !tasks.empty(), "native Stage domain changed");
+        require(tasks.size() == partitions_.size(), "native Stage domain changed");
         std::set<uint32_t> ids;
         for (size_t i = 0; i < tasks.size(); ++i) {
             const auto certified = snapshot_->find_task(stage_, tasks[i].id);
@@ -368,6 +368,9 @@ void NativeJobExecution::published(const FileFingerprint &receipt, bool remote) 
     auto definition = std::move(impl_->prepared_definition);
     // Spark ResultTask success: record outputId, and on the last output clean
     // registration/emit JobEnd before invoking that final listener callback.
+    if (results.empty()) {
+        impl_->unlink(job); impl_->event("native_job_succeeded");
+    }
     for (size_t i = 0; i < results.size(); ++i) {
         job->finished[i] = true; ++job->num_finished;
         if (job->num_finished == job->num_partitions) {

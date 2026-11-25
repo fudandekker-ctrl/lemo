@@ -44,6 +44,23 @@ ExecutionPlan shape_plan(uint32_t maps,uint32_t buckets) {
     plan.stages={std::move(producer),std::move(consumer)};return plan;
 }
 void shape_contracts() {
+    {
+        auto zero=shape_plan(0,3);
+        for(auto &task:zero.stages.back().tasks)task.inputs[0].producer->task_id=0;
+        validate_plan(zero);
+        const auto wire=encode_plan(zero,"zero-map");
+        check(encode_plan(decode_plan(wire,"zero-map"),"zero-map")==wire,"zero-map Exchange codec lost its domain");
+        auto bad=zero;bad.stages.back().tasks[0].inputs[0].producer->task_id=7;rejects([&]{validate_plan(bad);});
+        bad=zero;bad.stages.back().tasks[0].inputs[0].shuffle->map_end=1;rejects([&]{validate_plan(bad);});
+        bad=zero;bad.stages.back().tasks.erase(bad.stages.back().tasks.begin()+1);rejects([&]{validate_plan(bad);});
+        bad=zero;bad.stages.back().tasks[0].inputs[0].shuffle->bucket_end=4;rejects([&]{validate_plan(bad);});
+        bad=zero;bad.partition_count=0;rejects([&]{validate_plan(bad);});
+        auto empty=zero;empty.stages.resize(1);empty.stages.front().exchanges.clear();
+        empty.result_stage=3;empty.partition_count=0;validate_plan(empty);
+        const auto empty_wire=encode_plan(empty,"zero-result");
+        check(encode_plan(decode_plan(empty_wire,"zero-result"),"zero-result")==empty_wire,
+            "zero-partition result codec lost its domain");
+    }
     for(const auto dimensions:{std::pair<uint32_t,uint32_t>{1280,256},{4096,256},{10001,1}}) {
         const auto plan=shape_plan(dimensions.first,dimensions.second);validate_plan(plan);
         const auto wire=encode_plan(plan,"shared-shape");check(wire.rfind("LEMO_EXECUTION_PLAN 25\n",0)==0,"shared plan lost codec capability");

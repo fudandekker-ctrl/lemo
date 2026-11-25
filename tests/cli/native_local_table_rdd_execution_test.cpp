@@ -1,3 +1,14 @@
+#include "lemo/master/query_service.hpp"
+#include "lemo/client/cluster.hpp"
+#include "lemo/common/environment.hpp"
+#include "../../src/common/durable_metadata.hpp"
+#include <transport.pb.h>
+#include <chrono>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <cerrno>
+extern char **environ;
+#include <thread>
 #include <cstdlib>
 #include <unistd.h>
 #include "../registered_cluster_fixture.hpp"
@@ -8,6 +19,8 @@
 #include "lemo/duckdb/local_relation_data.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
+#include "lemo/execution/empty_relation_exec.hpp"
+#include "lemo/execution/limit.hpp"
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
@@ -174,7 +187,7 @@ public:
     }
     bool equals(const c::LocalRelationData &other) const override { return this==&other; }
 };
-enum class Negative { None, Foreign, Streaming, ZeroColumns, Shuffle, Project };
+enum class Negative { None, Foreign, Streaming, ZeroColumns, Shuffle, Project, EmptyRelation, CollectZero, CollectEmpty, ZeroProject, ZeroFilter, ZeroLimit, ZeroBaseLimit };
 struct Built {
     NativeRDDExecution execution;
     std::weak_ptr<d::Connection> session_connection;
@@ -216,7 +229,13 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     if(negative==Negative::Shuffle)logical=make<c::Repartition>(1,true,logical);
     if(negative==Negative::Project)logical=make<c::Project>(c::Project::ProjectList{
         make<c::Alias>(attributes.at(0),"changed"),attributes.at(1)},logical);
+    if(negative==Negative::ZeroProject)logical=make<c::Project>(c::Project::ProjectList{make<c::Alias>(attributes[0],"changed"),attributes[1]},logical);
+    if(negative==Negative::ZeroFilter)logical=make<c::Filter>(make<c::IsNotNull>(attributes[0]),logical);
+    if(negative==Negative::ZeroLimit)logical=c::Limit::apply(make<c::Literal>(d::Value::INTEGER(0)),logical);
     auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+    if(negative==Negative::ZeroProject || negative==Negative::ZeroFilter || negative==Negative::ZeroLimit)
+        conf->set_conf_string("spark.sql.optimizer.excludedRules",conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
+            ",org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation,org.apache.spark.sql.catalyst.optimizer.EliminateLimits");
     if(negative==Negative::Project)conf->set_conf_string("spark.sql.optimizer.excludedRules",
         conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or(std::string{})+",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation");
     NativeReadSessionOptions options;options.planner.leaf_node_default_parallelism=parallelism;
@@ -231,6 +250,24 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     catch(const std::exception &error) { throw ObservedFailure(Phase::ToRDD,error.what()); }
     const Schema storage{{17,"stored_key",encode_duckdb_type(d::LogicalType::BIGINT),true},
         {83,"stored_value",encode_duckdb_type(d::LogicalType::VARCHAR),true}};
+    if(negative==Negative::EmptyRelation || negative==Negative::CollectZero || negative==Negative::CollectEmpty ||
+        negative==Negative::ZeroProject || negative==Negative::ZeroFilter || negative==Negative::ZeroLimit || negative==Negative::ZeroBaseLimit) {
+        if(negative==Negative::EmptyRelation || negative==Negative::CollectZero || negative==Negative::CollectEmpty || negative==Negative::ZeroBaseLimit) {
+            auto backend=make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services)));
+            e::SparkPlan::Ptr physical;
+            if(negative==Negative::EmptyRelation)physical=make<e::EmptyRelationExec>(logical);
+            else if(negative==Negative::ZeroBaseLimit)physical=make<e::LocalLimitExec>(0,wrapper->sql_rdd()->region());
+            else physical=make<e::CollectLimitExec>(negative==Negative::CollectZero?0:2,wrapper->sql_rdd()->region());
+            physical->bind_rdd_backend(backend);
+            wrapper=make<e::SQLPlanningRDD>(physical->execute(),*conf);
+        }
+        auto execution=lower_native_rdd_execution(wrapper,{p::PlanId(170),0},p::SessionId(171),storage);
+        const bool single=negative==Negative::CollectZero || negative==Negative::CollectEmpty || negative==Negative::ZeroLimit;
+        check(execution.query.stages.size()==1 && execution.query.stages.front().tasks.size()==size_t(single?1:0),
+            "empty PP/optional-off chain changed Spark partition semantics");
+        built.emplace(Built{std::move(execution),connection,runtime,snapshot_connection,data,{},sql,false});
+        return;
+    }
     if(negative==Negative::Shuffle || negative==Negative::Project) {
         try { (void)lower_native_rdd_execution(wrapper,{p::PlanId(170),0},p::SessionId(171),storage); }
         catch(const std::exception &error) { throw ObservedFailure(Phase::Lower,error.what()); }
@@ -242,10 +279,11 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
         local->native_data()==native_local_relation_data(*rows) && local->native_data()->shares_backing(*data) && local->dependencies()->empty() && local->task_inputs().empty(),
         "LocalTable root is not its actual independent native-owned RDD");
     check(parallelism && *parallelism>0 && local->leaf_node_default_parallelism()==*parallelism &&
-        local->slice_offset()==0 && local->slice_count()==data->row_count() && local->get_num_partitions()==1,
+        local->slice_offset()==0 && local->slice_count()==data->row_count() && local->get_num_partitions()==(data->row_count()?1:0),
         "LocalTable changed explicit leaf parallelism or its real full slice");
-    const auto parts=local->partitions();const auto part=std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->at(0));
-    check(parts->size()==1 && part && part->index()==0 && part->offset()==0 && part->count()==data->row_count(),
+    const auto parts=local->partitions();
+    const auto part=parts->empty()?nullptr:std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->at(0));
+    check(data->row_count() ? (parts->size()==1 && part && part->index()==0 && part->offset()==0 && part->count()==data->row_count()) : parts->empty(),
         "LocalTable RDD lost its single actual partition");
     const auto partitioning=cast<const c::UnknownPartitioning>(local->scan()->output_partitioning());
     check(bool(partitioning),"single-slice adapter rewrote Spark LocalTableScan UnknownPartitioning");
@@ -263,12 +301,14 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     check(execution.query.validation && validate_plan(execution.query).size()==1 && execution.query.stages.size()==1,
         "independent LocalTable acquired extra Stage or failed formal validation");
     const auto &stage=execution.query.stages.front();
-    check(stage.id==execution.query.result_stage && stage.tasks.size()==1 && stage.exchanges.empty() && stage.native_fragment &&
+    check(stage.id==execution.query.result_stage && stage.tasks.size()==size_t(data->row_count()?1:0) && stage.exchanges.empty() && stage.native_fragment &&
         stage.native_fragment->sources.empty() && stage.native_fragment->output_schema==storage,
         "LocalTable Values has an external source, Exchange or changed storage schema");
-    const auto &task=stage.tasks.front();
-    check(task.id==0 && task.partition_id==0 && task.inputs.empty() && task.input_ports.empty(),
-        "LocalTable Task has dummy input/port or a false partition domain");
+    if (!stage.tasks.empty()) {
+        const auto &task=stage.tasks.front();
+        check(task.id==0 && task.partition_id==0 && task.inputs.empty() && task.input_ports.empty(),
+            "LocalTable Task has dummy input/port or a false partition domain");
+    }
     check(execution.public_schema.fields.size()==2 && execution.output_expr_ids.size()==2 &&
         execution.public_schema.fields[0].name=="duplicate" && execution.public_schema.fields[1].name=="duplicate" &&
         execution.output_expr_ids[0]==attributes[0]->expr_id() && execution.output_expr_ids[1]==attributes[1]->expr_id() &&
@@ -282,7 +322,109 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     built->planning_heap_closed = true;
     return std::move(*built);
 }
-void run(const Directory &directory) {
+struct SavedEnvironment {
+    std::string name;std::optional<std::string> previous;
+    SavedEnvironment(const char *key,const char *value) : name(key) {
+        if(const auto old=std::getenv(key))previous=old;
+        if(value)setenv(key,value,1);else unsetenv(key);
+    }
+    ~SavedEnvironment(){if(previous)setenv(name.c_str(),previous->c_str(),1);else unsetenv(name.c_str());}
+};
+void zero_result_service(const Directory &directory,const CompiledQuery &plan,const fs::path &cli) {
+    const auto schema=stage_output_schema(plan.stages.back(),plan.result_port);
+    const auto query=test::scan_query_fixture("orders",TableDefinition({directory.path/"unused-description.parquet"},schema));
+    for(bool retained:{false,true}) {
+        SavedEnvironment mode("LEMO_STORAGE_RESULT_MODE",retained?"cluster":"local");
+        SavedEnvironment uri("LEMO_STORAGE_RESULT_ROOT_URI",retained?"hdfs://zero-contract/results":nullptr);
+        const auto root=directory.path/(retained?"empty-retained-service":"empty-local-service");
+        std::atomic<bool> entered{false};
+        const auto start=[&] {
+            return std::make_unique<ClusterQueryService>(Endpoint{"127.0.0.1",0},"127.0.0.1",root,NetworkOptions{},5000,
+                [&](const NativeQuery &,uint32_t,const std::string &principal,const PlanningCheck &check_cancelled) {
+                    if(principal=="cancel") {entered=true;for(;;){check_cancelled();std::this_thread::sleep_for(std::chrono::milliseconds(1));}}
+                    return plan;
+                });
+        };
+        auto service=start();
+        const auto wait=[&](const std::string &id,const char *expected) {
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+            for(;;) {
+                const auto status=ClusterClient(service->endpoint(),3000).query_status(id);
+                if(status.state==expected)return;
+                check(status.state!="failed",status.message.c_str());
+                check(std::chrono::steady_clock::now()<deadline,"zero result service deadline");
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        };
+        const auto read=[&](const std::string &id,const char *cursor) {
+            ClusterClient client(service->endpoint(),3000);
+            auto descriptor=client.open_result(id,cursor,{2,1024});
+            check(descriptor.schema==schema,"zero result lost sealed schema on open/restart");
+            const auto first=client.fetch_batch(id,cursor,0),again=client.fetch_batch(id,cursor,0);
+            check(first.has_batch() && first.batch().end() && !first.batch().rows_size() &&
+                first.batch().columns()==schema.size() && first.SerializeAsString()==again.SerializeAsString(),
+                "empty EOF lost schema or replay identity");
+            client.close_result(id,cursor);client.release_query(id);
+        };
+        // Pre-publication cancellation must not become an empty success.
+        auto id=ClusterClient(service->endpoint(),3000).submit_plan(1,"cancel",query,true);
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(!entered) {check(std::chrono::steady_clock::now()<deadline,"cancel gate not entered");std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        check(ClusterClient(service->endpoint(),3000).cancel_query(id),"zero query cancellation not accepted");
+        wait(id,"cancelled");ClusterClient(service->endpoint(),3000).release_query(id);
+        for(bool remote:{false,true}) {
+            if(retained && !remote)continue;
+            id=ClusterClient(service->endpoint(),3000).submit_plan(1,"reader",query,remote);wait(id,"succeeded");
+            if(retained) {
+                const auto history=root/"result-history"/(id+".pb");wire::StoredQueryResult record;
+                check(record.ParseFromString(durable_metadata::read(history)) && record.committed() && record.sealed_empty() && !record.files_size(),
+                    "empty archive is not an explicit durable no-file success");
+                service.reset();service=start();
+            }
+            const auto artifact=ClusterClient(service->endpoint(),3000).query_artifact(id);
+            check(artifact.sealed_empty() && artifact.has_empty_result(),"artifact API omitted explicit empty qualification");
+            const auto destination=root/(remote?"remote-export.parquet":"local-export.parquet");
+            std::vector<std::string> args{cli.string(),"cluster-result",service->endpoint().str(),id,destination.string()};
+            std::vector<char *> argv;for(auto &arg:args)argv.push_back(arg.data());argv.push_back(nullptr);
+            pid_t child=0;check(posix_spawn(&child,cli.c_str(),nullptr,nullptr,argv.data(),environ)==0,"cannot start actual CLI export");
+            int status=0;while(waitpid(child,&status,0)<0)check(errno==EINTR,"cannot wait for CLI export");
+            check(WIFEXITED(status) && WEXITSTATUS(status)==0,"actual CLI empty Parquet export failed");
+            DuckDBExecutor oracle((root/"export-oracle").string());
+            check(oracle.query("SELECT * FROM read_parquet("+sql_string(destination.string())+")").rows==0,"CLI export invented rows");
+            const auto exported=discover_parquet_table({destination}).schema;
+            check(exported.size()==schema.size(),"CLI export lost empty schema width");
+            for(size_t i=0;i<schema.size();++i)check(exported[i].name==schema[i].name && exported[i].type==schema[i].type,"CLI export changed schema");
+            read(id,retained?"restored":"empty");
+            if(retained) {
+                // Persisted uncertainty remains a failure; missing flags and
+                // corrupted schema receipts cannot be restored as empty success.
+                const auto history=root/"result-history"/(id+".pb");wire::StoredQueryResult valid;
+                check(valid.ParseFromString(durable_metadata::read(history)),"empty history missing after release");
+                service.reset();auto pending=valid;pending.set_committed(false);durable_metadata::write(history,pending.SerializeAsString());
+                service=start();
+                std::string pending_state;
+                try {pending_state=ClusterClient(service->endpoint(),3000).query_status(id).state;}
+                catch(const std::exception &error) {
+                    check(std::string(error.what()).find("unknown query")!=std::string::npos,
+                        "unexpected pending-history status failure");
+                }
+                check(pending_state.empty() || pending_state=="failed","pending empty archive restored as success");
+                bool refused=false;try{ClusterClient(service->endpoint(),3000).open_result(id,"pending",{2,1024});}catch(const std::exception &){refused=true;}
+                check(refused,"pending empty archive opened a cursor");service.reset();
+                for(bool missing_flag:{false,true}) {
+                    auto broken=valid;
+                    if(missing_flag)broken.set_sealed_empty(false);
+                    else broken.set_sha256(std::string(64,'f'));
+                    durable_metadata::write(history,broken.SerializeAsString());
+                    refused=false;try{auto invalid=start();}catch(const std::exception &){refused=true;}
+                    check(refused,"corrupt/unqualified empty history restored as success");
+                }
+                durable_metadata::write(history,valid.SerializeAsString());service=start();read(id,"restored-again");
+            }
+        }
+    }
+}
+void run(const Directory &directory,const fs::path &cli) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const std::string three="SELECT * FROM (VALUES (1::BIGINT,'x'::VARCHAR),(1,'x'),(NULL,NULL))t(k,v)";
     const std::string one="SELECT NULL::BIGINT AS k,'singleton'::VARCHAR AS v";
@@ -295,8 +437,8 @@ void run(const Directory &directory) {
     rejects(Phase::ToRDD,"native LocalTableScan requires leafNodeDefaultParallelism",[&]{(void)compile(three,{});});
     rejects(Phase::Session,"SparkPlanner partition counts must be positive",[&]{(void)compile(three,0);});
     rejects(Phase::ToRDD,"native LocalTableScan multiple slices are not yet supported",[&]{(void)compile(three,3);});
-    rejects(Phase::ToRDD,"native LocalTableScan empty/zero-partition input is not yet supported",
-        [&]{(void)compile("SELECT 1::BIGINT AS k,'x'::VARCHAR AS v WHERE false",1);});
+    auto empty=compile("SELECT 1::BIGINT AS k,'x'::VARCHAR AS v WHERE false",1);
+    check(empty.execution.query.stages.front().tasks.empty(),"empty LocalRelation invented a Task");
     rejects(Phase::ToRDD,"native LocalTableScan zero-column output is not yet supported",[&]{(void)compile(three,1,Negative::ZeroColumns);});
     rejects(Phase::ToRDD,"unported LocalRelation data provider",[&]{(void)compile(three,1,Negative::Foreign);});
     rejects(Phase::ToRDD,"native read LocalRelation has a streaming source",[&]{(void)compile(three,1,Negative::Streaming);});
@@ -304,10 +446,31 @@ void run(const Directory &directory) {
     rejects(Phase::ToRDD,"native narrow backend requires its real same-query parent RDD",[&]{(void)compile(three,1,Negative::Project);});
     rejects(Phase::ToRDD,"native LocalTableScan collection exceeds native fragment cell budget",
         [&]{(void)compile("SELECT i::BIGINT AS k,'x'::VARCHAR AS v FROM range(5001)t(i)",1);});
+    zero_result_service(directory,empty.execution.query,cli);
+    std::vector<Built> empty_branches;
+    for(auto kind:{Negative::EmptyRelation,Negative::CollectEmpty,Negative::ZeroProject,Negative::ZeroFilter,Negative::ZeroLimit,Negative::ZeroBaseLimit})
+        empty_branches.push_back(compile("SELECT 1::BIGINT AS k,'x'::VARCHAR AS v WHERE false",1,kind));
+    empty_branches.push_back(compile(three,1,Negative::CollectZero));
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
+    for(size_t i=0;i<empty_branches.size();++i) {
+        test::RegisteredCoordinator coordinator(directory.path/("empty-branch-"+std::to_string(i)),{first.endpoint(),second.endpoint()});
+        const auto &query=empty_branches[i].execution.query;
+        auto result=coordinator.execute_result(query,QueryResultDelivery::LocalFile);
+        const auto tasks=query.stages.front().tasks.size();
+        check(coordinator.attempts().size()==tasks,"empty branch fabricated or omitted an Attempt");
+        if(tasks)check(!result.sealed_empty && oracle.query("SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")").rows==0,
+            "Collect explicit empty partition produced rows");
+        else check(result.sealed_empty && result.artifact.empty(),"zero-partition empty branch lost sealed result");
+    }
     // Two complete EP replays per collection after every planning/snapshot
     // owner has expired; only the native serialized collection remains.
+    for (auto delivery : {QueryResultDelivery::LocalFile, QueryResultDelivery::RemotePartitions}) {
+        test::RegisteredCoordinator coordinator(directory.path/(delivery==QueryResultDelivery::LocalFile?"zero-local":"zero-remote"),{});
+        auto delivered=coordinator.execute_result(empty.execution.query,delivery);
+        check(delivered.sealed_empty && delivered.artifact.empty() && delivered.remote_files.empty() &&
+            delivered.sha256.size()==64 && coordinator.attempts().empty() && !coordinator.request_cancel(),"zero result fabricated payload or Attempt");
+    }
     for(size_t iteration=0;iteration<4;++iteration) {
         const auto &built=plans[iteration%plans.size()];
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
@@ -324,12 +487,12 @@ void run(const Directory &directory) {
     }
 }
 }
-int main() {
+int main(int argc,char **argv) {
     try {
         install_native_planning_sql_conf_runtime(internal::config::SystemProvider([](const std::string &key) {
             return internal::config::EnvProvider{}.get(key);
         }));
-        auto binding=util::ThreadContext::bind_root();Directory directory;run(directory);directory.success=true;
+        auto binding=util::ThreadContext::bind_root();Directory directory;check(argc==2,"actual CLI executable argument missing");run(directory,fs::absolute(argv[1]));directory.success=true;
         std::cout<<"Native LocalTable single-slice/default Session/Worker collection replay passed\n";return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

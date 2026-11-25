@@ -13,6 +13,7 @@ class ProjectExec;
 class UnionExec;
 class CoalesceExec;
 class LocalTableScanExec;
+class EmptyRelationExec;
 class RangeExec;
 class FilterExec;
 class SortExec;
@@ -30,6 +31,9 @@ public:
     using Ptr = PlanningBorrow<const SparkPlanRDDBackend>;
     using BatchRDDPtr = PlanningRDD::Ptr;
     ~SparkPlanRDDBackend() noexcept override = default;
+    virtual BatchRDDPtr empty_relation(PlanningBorrow<const EmptyRelationExec>) const {
+        throw std::logic_error("native empty RDD backend unavailable");
+    }
     virtual BatchRDDPtr local_table_scan(PlanningBorrow<const LocalTableScanExec>) const {
         throw std::logic_error("LocalTableScan requires the actual native collection RDD backend");
     }

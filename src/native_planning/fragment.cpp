@@ -1228,6 +1228,10 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
     auto *op = &root;bool filtered=false;
     while ((op->type == d::LogicalOperatorType::LOGICAL_PROJECTION || op->type == d::LogicalOperatorType::LOGICAL_FILTER) &&
         op->children.size() == 1) {filtered=filtered || op->type==d::LogicalOperatorType::LOGICAL_FILTER;op = op->children[0].get();}
+    // An actual EmptyResult produces no rows independently in any partition.
+    // Do not apply this to DummyScan or aggregates over an empty child.
+    if (op->type == d::LogicalOperatorType::LOGICAL_EMPTY_RESULT && op->children.empty())
+        return {NativePartitionScope::RowLocal, {}};
     if ((op->type==d::LogicalOperatorType::LOGICAL_INTERSECT || op->type==d::LogicalOperatorType::LOGICAL_EXCEPT) && op->children.size()==2) {
         const auto requirements=native_distribution_requirements(*op,1,false,false,false,false,composite_set_keys).front().children;
         std::vector<NativeHashKey> keys;
@@ -1508,7 +1512,19 @@ NativePartitionContract seeded_generator_contract(d::LogicalOperator &root) {
         "partitioned Generator requires one materialized seed input");
     return {NativePartitionScope::RowLocal,{}};
 }
-NativePartitionContract local_pipeline_contract(d::LogicalOperator &root) {
+bool local_pipeline_zero_limit(d::LogicalOperator &root) {
+    auto *node = &root;
+    for (;;) {
+        if (node->type == d::LogicalOperatorType::LOGICAL_LIMIT) {
+            const auto &limit = node->Cast<d::LogicalLimit>();
+            return limit.limit_val.Type() == d::LimitNodeType::CONSTANT_VALUE &&
+                limit.limit_val.GetConstantValue() == 0;
+        }
+        if (node->children.size() != 1) return false;
+        node = node->children.front().get();
+    }
+}
+NativePartitionContract local_pipeline_contract(d::LogicalOperator &root, bool zero_limit = false) {
     auto *node = &root;
     size_t limits = 0, orders = 0;
     while (node->type != d::LogicalOperatorType::LOGICAL_GET) {
@@ -1521,7 +1537,8 @@ NativePartitionContract local_pipeline_contract(d::LogicalOperator &root) {
             const auto &limit = node->Cast<d::LogicalLimit>();
             require(++limits == 1 && !limit.unpruned_offset.IsValid() &&
                 limit.limit_val.Type() == d::LimitNodeType::CONSTANT_VALUE &&
-                limit.limit_val.GetConstantValue() > 0 && limit.limit_val.GetConstantValue() <= uint64_t(INT64_MAX) &&
+                (zero_limit || limit.limit_val.GetConstantValue() > 0) &&
+                limit.limit_val.GetConstantValue() <= uint64_t(INT64_MAX) &&
                 (limit.offset_val.Type() == d::LimitNodeType::UNSET ||
                  (limit.offset_val.Type() == d::LimitNodeType::CONSTANT_VALUE && limit.offset_val.GetConstantValue() == 0)),
                 "local pipeline Limit bounds/role");
@@ -1534,6 +1551,7 @@ NativePartitionContract local_pipeline_contract(d::LogicalOperator &root) {
     std::vector<uint32_t> ports;
     require((limits || orders) && row_local(*node,ports) && ports.size() == 1,
         "local pipeline has no selected local operation or unique source");
+    require(local_pipeline_zero_limit(root) == zero_limit, "local pipeline zero-bound capability mismatch");
     return {NativePartitionScope::RowLocal,{}};
 }
 NativeTopNContract topn_contract(d::LogicalOperator &root,NativeTopNRole role,bool codec_candidate=false) {
@@ -2140,7 +2158,8 @@ NativeFragment serialize_native_local_pipeline_fragment(d::Connection &connectio
     require(!result.composition && !result.window && !result.any_join && !result.set_operations &&
         !result.subqueries && !result.generators && !result.values && !result.join_keys && !result.topn && !result.range,
         "local pipeline mixed capabilities");
-    result.partitioning = local_pipeline_contract(*plan.root);
+    result.zero_limit = local_pipeline_zero_limit(*plan.root);
+    result.partitioning = local_pipeline_contract(*plan.root, result.zero_limit);
     result.local_pipeline = true;
     return result;
 }
@@ -2345,7 +2364,9 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             require(bool(complete),"complete state export has no proven grouping domain");
             actual_partition=*complete;
         }
-        if(fragment.local_pipeline) actual_partition = local_pipeline_contract(*root);
+        require(!fragment.zero_limit || (fragment.local_pipeline && !fragment.local_sort_lineage),
+            "zero-bound capability requires an ordinary local pipeline");
+        if(fragment.local_pipeline) actual_partition = local_pipeline_contract(*root, fragment.zero_limit);
         if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || (fragment.set_operations && actual_partition.scope!=NativePartitionScope::HashSet) || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct && actual_partition.scope!=NativePartitionScope::HashSet && actual_partition.scope!=NativePartitionScope::UnionLocal && actual_partition.scope!=NativePartitionScope::GroupedUnionLocal))actual_partition=NativePartitionContract{};
         if (fragment.seeded_generator) {
             require(fragment.generators && !fragment.subqueries && !fragment.values && !fragment.composition && !fragment.window &&

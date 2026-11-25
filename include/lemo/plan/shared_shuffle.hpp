@@ -21,7 +21,7 @@ public:
             auto maps = std::make_shared<std::vector<uint32_t>>();
             for (const auto &task : stage.tasks) maps->push_back(task.id);
             std::sort(maps->begin(),maps->end());
-            require(!maps->empty() && std::adjacent_find(maps->begin(),maps->end()) == maps->end(),
+            require(std::adjacent_find(maps->begin(),maps->end()) == maps->end(),
                 "invalid producer Task domain");
             for (const auto &exchange : stage.exchanges) {
                 Domain domain{stage.id,exchange.port,exchange.id,exchange.buckets,exchange.kind,maps};
@@ -41,8 +41,9 @@ public:
         const auto &producer = *input.producer;
         const auto &read = *input.shuffle;
         const auto &value = domain(producer);
-        require(read.map_begin < read.map_end && read.map_end <= value.maps->size(),"shared map range outside domain");
-        require(producer.task_id == value.maps->at(read.map_begin),"shared map anchor differs from stable domain");
+        require(read.map_begin <= read.map_end && read.map_end <= value.maps->size() &&
+            (read.map_begin < read.map_end || value.maps->empty()),"shared map range outside domain");
+        require(value.maps->empty() ? producer.task_id == 0 : producer.task_id == value.maps->at(read.map_begin),"shared map anchor differs from stable domain");
         require(producer.partition < read.bucket_end && read.bucket_end <= value.buckets,
             "shared bucket range outside Exchange");
         return value;
@@ -96,7 +97,7 @@ public:
         uint64_t covered = 0; uint32_t previous = first;
         for (const auto &event : events) {
             if (event.bucket != previous) {
-                if (covered != domain_->maps->size() || (one_consumer_per_bucket && consumers.size() != 1)) return false;
+                if (consumers.empty() || covered != domain_->maps->size() || (one_consumer_per_bucket && consumers.size() != 1)) return false;
                 previous = event.bucket;
             }
             const auto &read = reads_[event.read];
