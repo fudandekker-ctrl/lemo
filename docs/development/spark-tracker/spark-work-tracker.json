@@ -2358,9 +2358,9 @@
       "goal": "保请求/ordinal映射、默认值/整struct/NULL/动态路径分支、属性身份及源规则顺序。",
       "acceptance": "默认关闭与实际native host资格分开；不以格式名、空规则或未命中路径声称reader成功。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "569fed59f已推送main；仅源码发布，未编译/测试/review。",
       "next": "按固定源继续其余SparkOptimizer批次，native函数/reader provider按现有边界后续接入。",
       "note": "完整early八规则现无条件按源组装；实际VariantScanHost/PG producer/native编译未装，默认false。仅源码，非完整默认优化器或生产读写闭合。",
       "documents": [
