@@ -312,7 +312,8 @@ void require_take_ordered_child(const e::TakeOrderedAndProjectExec &node,const N
     auto access=e::CurrentAccess::get();
     auto current=parent.self();
     while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current))current=narrow->parent();
-    require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)),"native TakeOrdered requires its actual fixed-source unary chain");
+    require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)) || bool(find_native_partition_input(parent)),
+        "native TakeOrdered requires its actual fixed-source unary chain or partition-input chain");
 }
 std::vector<uint32_t> take_ordered_ordinals(const e::TakeOrderedAndProjectExec &node) {
     require(!node.sort_order().empty(),"native TakeOrdered requires ordering keys");
@@ -1033,9 +1034,10 @@ void NativeCollectLimitBinding::validate_source(const execution::CollectLimitExe
 }
 void NativeTakeOrderedBinding::validate_source(const execution::TakeOrderedAndProjectExec &node, const NativeBatchPlanningRDD &parent) {
     (void)take_ordered_bounds(node, NativeTakeOrderedScope::Candidate);
+    (void)take_ordered_ordinals(node);
     require_take_ordered_child(node, parent);
-    require(!node.child()->output().empty() && !node.output().empty() && parent.get_num_partitions() > 0,
-        "native TakeOrdered requires nonempty partition and business domains");
+    require(!node.child()->output().empty() && !node.output().empty() && parent.get_num_partitions() >= 0,
+        "native TakeOrdered requires its actual partition and business domains");
 }
 void NativeWindowBinding::validate_source(const execution::window::WindowExec &node, const NativeBatchPlanningRDD &parent) {
     (void)window_parent_scope(node, parent);

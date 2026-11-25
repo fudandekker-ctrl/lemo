@@ -25,6 +25,7 @@ public:
     std::optional<std::pair<duckdb::Value,int>> rounded_decimal_literal(
         const execution::PlanningBorrow<const catalyst::Cast> &,
         const execution::PlanningBorrow<const catalyst::Literal> &) const;
+    bool is_lossless_integral_decimal_cast(const execution::PlanningBorrow<const catalyst::Cast> &) const;
     bool is_lossless_decimal_widening(const execution::PlanningBorrow<const catalyst::Cast> &) const;
     std::optional<duckdb::Value> unwrap_decimal_literal(
         const execution::PlanningBorrow<const catalyst::Cast> &,

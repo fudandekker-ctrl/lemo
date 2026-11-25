@@ -70,7 +70,7 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
     if (!comparison) return unwrap_membership(expression);
     if (!comparison->binding_matches_input() || !comparison->deterministic()) return expression;
     const auto decimal_cast=access.cast<const Cast>(access.cast<const Literal>(comparison->left())?comparison->right():comparison->left());
-    if (decimal_cast && decimal_cast->data_type().id()==Id::DECIMAL && decimal_cast->child()->data_type().id()==Id::DECIMAL)
+    if (decimal_cast && decimal_cast->data_type().id()==Id::DECIMAL && (decimal_cast->child()->data_type().id()==Id::DECIMAL || signed_width(decimal_cast->child()->data_type())))
         return unwrap_decimal(comparison);
     const bool boolean_decimal=decimal_cast && decimal_cast->data_type().id()==Id::DECIMAL &&
         decimal_cast->child()->data_type()==duckdb::LogicalType::BOOLEAN;
@@ -233,6 +233,8 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_decimal(const PlanningBorro
     auto value=proof(conversion,literal);
     int rounding=0;
     if (!value) {
+        // Signed integral -> Decimal is currently the exact-only source slice.
+        if (conversion->child()->data_type().id()!=Id::DECIMAL) return comparison;
         const auto rounded=FieldRead<RoundedDecimalStored>::read(access,fields_.get<11>());
         if (!rounded) return comparison;
         const auto result=rounded(conversion,literal);
@@ -279,7 +281,8 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
             conversion->child()->foldable()) return expression;
     const auto source = conversion->child();
-    const bool decimal=source->data_type().id()==Id::DECIMAL && conversion->data_type().id()==Id::DECIMAL;
+    const bool decimal=conversion->data_type().id()==Id::DECIMAL &&
+        (source->data_type().id()==Id::DECIMAL || signed_width(source->data_type()));
     const bool boolean_decimal=source->data_type()==duckdb::LogicalType::BOOLEAN && conversion->data_type().id()==Id::DECIMAL;
     if (decimal || boolean_decimal) {
         if (source->throwable() || (in?in->native_binding()->can_throw:set->native_binding()->can_throw)) return expression;

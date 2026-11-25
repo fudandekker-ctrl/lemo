@@ -509,7 +509,7 @@ void unwrap_integral_comparisons(Fixture &f) {
             -> std::optional<d::Value> {return compiler_for(capture).unwrap_decimal_literal(conversion,literal);});
     auto decimal_qualification=Rule::DecimalQualification::make(access,c::qualify_native(f.owner),
         [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion) {
-            return compiler_for(capture).is_lossless_decimal_widening(conversion);
+            return compiler_for(capture).is_lossless_decimal_widening(conversion) || compiler_for(capture).is_lossless_integral_decimal_cast(conversion);
         });
     auto decimal_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,decimal,decimal_qualification);
     auto decimal_rounding=Rule::RoundedDecimal::make(access,c::qualify_native(f.owner),
@@ -687,6 +687,81 @@ void unwrap_integral_comparisons(Fixture &f) {
         }
         const auto original=project(comparison(0,conversion,literal(high)),local);
         check(endpoint_rule->apply(original)==original,"Boolean Decimal without optional proof retains original");
+    }
+    for(size_t index=0;index<types.size();++index) {
+        const auto target=d::LogicalType::DECIMAL(index==0?5:index==1?7:index==2?12:22,2);
+        auto column=attr("integral_decimal",true,types[index]);auto local=planning_node<c::LocalRelation>(Attrs{column});auto conversion=cast(f,column,target);
+        check(f.compiler.is_lossless_integral_decimal_cast(conversion) && conversion->throwable(),"integral Decimal edge independently qualifies without changing throwable");
+        const std::vector<int64_t> lows{-128,-32768,std::numeric_limits<int32_t>::min(),std::numeric_limits<int64_t>::min()};
+        const std::vector<int64_t> highs{127,32767,std::numeric_limits<int32_t>::max(),std::numeric_limits<int64_t>::max()};
+        std::vector<d::Value> rows{d::Value(types[index]),d::Value::BIGINT(lows[index]).DefaultCastAs(types[index]),
+            d::Value::INTEGER(-1).DefaultCastAs(types[index]),d::Value::INTEGER(0).DefaultCastAs(types[index]),d::Value::INTEGER(1).DefaultCastAs(types[index]),d::Value::BIGINT(highs[index]).DefaultCastAs(types[index])};
+        d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{types[index]});
+        for(size_t row=0;row<rows.size();++row)input.SetValue(0,row,rows[row]);input.SetCardinality(rows.size());
+        const auto execute=[&](const Expr &expression){
+            lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({column}));auto native=compiler.compile(expression);
+            auto output=d::make_uniq<d::DataChunk>();output->Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
+            f.connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*f.connection.context,*native);executor.Execute(input,*output);});return output;
+        };
+        for(const auto &row:rows)for(int op=0;op<6;++op)for(bool reverse:{false,true}) {
+            const Expr bound=literal(row.DefaultCastAs(target));const Expr before=comparison(op,reverse?bound:Expr(conversion),reverse?Expr(conversion):bound);
+            const auto original=project(before,local);const auto rewritten=decimal_rule->apply(original);const auto after=value(rewritten);
+            check(row.IsNull()?after==before:!after->fast_equals(*before),"integral Decimal exact-only rewrite and NULL literal boundary");
+            const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size() && after->resolved() && original->same_output(*rewritten),"integral Decimal metadata");
+            for(size_t n=0;n<rows.size();++n)check(d::Value::NotDistinctFrom(expected->GetValue(0,n),actual->GetValue(0,n)),"integral Decimal preserves NULL and full signed-range comparisons");
+            check(decimal_rule->apply(rewritten)->fast_equals(*rewritten),"integral Decimal exact rewrite converges");
+        }
+        for(const char *text:{"0.5","-0.5"}) {
+            const auto original=project(comparison(0,conversion,literal(d::Value(text).DefaultCastAs(target))),local);
+            check(rounded_decimal_rule->apply(original)==original,"integral Decimal nonexact constants do not enter Decimal-source rounding slice");
+        }
+        const auto overflow=d::Value(index==0?"128":index==1?"32768":index==2?"2147483648":"9223372036854775808").DefaultCastAs(target);
+        const auto overflow_plan=project(comparison(0,conversion,literal(overflow)),local);
+        check(decimal_rule->apply(overflow_plan)==overflow_plan,"integral Decimal inverse overflow preserves original comparison");
+        const auto nonexact=d::Value("0.5").DefaultCastAs(target);
+        const auto valid=d::Value::INTEGER(1).DefaultCastAs(target);
+        const d::Value missing(target);
+        const std::vector<std::vector<d::Value>> lists{{},{missing},{missing,missing},{valid,valid},{nonexact},{overflow},
+            {nonexact,overflow},{missing,nonexact,overflow},{missing,valid,nonexact,overflow},
+            {d::Value::BIGINT(lows[index]).DefaultCastAs(target),d::Value::BIGINT(highs[index]).DefaultCastAs(target)}};
+        const auto membership=[&](const std::vector<d::Value> &items,bool hashed,bool legacy)->Expr {
+            if(hashed)return f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items),legacy));
+            c::Expression::Children values;for(const auto &item:items)values.push_back(literal(item));
+            return f.compiler.bind_in(planning_node<c::In>(conversion,values,legacy));
+        };
+        for(size_t shape=0;shape<lists.size();++shape)for(bool hashed:{false,true})for(bool legacy:{false,true})for(bool negate:{false,true}) {
+            const Expr member=membership(lists[shape],hashed,legacy),before=negate?Expr(planning_node<c::Not>(member)):member;
+            const auto original=project(before,local);const auto rewritten=decimal_rule->apply(original);const auto after=value(rewritten);
+            check(shape==0?after==before:!after->fast_equals(*before),"qualified nonempty integral Decimal membership actually unwraps");
+            check(after->resolved() && original->same_output(*rewritten),"integral Decimal membership binding and identity");
+            const Expr result=negate?planning_cast<const c::Not>(after)->child():after;
+            if(shape>=4 && shape<=6)check(result->node_name()=="And","noninteger and overflow items use falseIfNotNull after qualification");
+            size_t uses=0;after->foreach([&](const Expr &item){if(item->fast_equals(*column))++uses;});check(uses==1,"integral Decimal membership retains one source use");
+            const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size(),"integral Decimal membership cardinality");
+            for(size_t row=0;row<rows.size();++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),
+                "integral Decimal IN/INSET/NOT preserves full-range native NULL/duplicate/legacy semantics");
+            check(decimal_rule->apply(rewritten)->fast_equals(*rewritten),"integral Decimal membership converges");
+        }
+        auto false_qualification=Rule::DecimalQualification::make(access,std::tuple<>{},
+            [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>){return false;});
+        auto failing_literal=Rule::DecimalLiteral::make(access,std::tuple<>{},
+            [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>)->std::optional<d::Value>{throw std::runtime_error("integral-decimal-literal-error");});
+        for(bool hashed:{false,true}) {
+            const auto no_service=project(membership({missing},hashed,false),local);
+            check(planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,decimal)->apply(no_service)==no_service,
+                "integral Decimal NULL-only membership requires separate column qualification");
+            const auto rejected=project(membership({valid},hashed,false),local);
+            check(planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,failing_literal,false_qualification)->apply(rejected)==rejected,
+                "unqualified column cannot call constant proof or discard items");
+            const auto bad=project(membership({valid},hashed,false),local);
+            rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,failing_literal,decimal_qualification)->apply(bad);},"integral-decimal-literal-error");
+            const auto only_null=project(membership({missing},hashed,false),local);
+            check(value(planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,failing_literal,decimal_qualification)->apply(only_null))->resolved(),
+                "qualified NULL-only list does not invoke nonnull literal proof");
+        }
+        const auto narrow=d::LogicalType::DECIMAL(index==0?2:index==1?4:index==2?9:18,0);
+        const auto rejected=project(comparison(0,cast(f,column,narrow),literal(d::Value("1").DefaultCastAs(narrow))),local);
+        check(decimal_rule->apply(rejected)==rejected,"Decimal target without full signed-range capacity is not qualified");
     }
     const std::vector<std::pair<d::LogicalType,d::LogicalType>> pairs{
         {d::LogicalType::TINYINT,d::LogicalType::FLOAT},{d::LogicalType::SMALLINT,d::LogicalType::FLOAT},

@@ -419,6 +419,27 @@ namespace {
 NativeRDDCompiledRegion compile_take_ordered_phase(const NativeTakeOrderedPlanningRDD &rdd,const NativeRDDRegionSelection &selection,
         const std::optional<Schema> &storage_schema) {
     const auto actual=e::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(rdd.region());
+    if(const auto input=find_native_partition_input(*rdd.parent())) {
+        require(actual && selection.inputs.empty(), "source TopK cannot acquire an external cutoff");
+        const auto &binding=*rdd.phase_binding();binding.validate(*actual,*rdd.parent());
+        auto parent=compile_native_rdd_region(*rdd.parent());
+        require(parent.ports.empty() && parent.computation->fragment().sources.empty(), "source TopK parent acquired external inputs");
+        auto session=rdd.planning_services()->open_compile_session();require(bool(session),"source TopK compile session unavailable");
+        auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
+        auto plan=restore_native_task_plan(connection,parent.computation->fragment());
+        plan=copy_native_logical_plan(*binder,plan);
+        plan.root=compile_native_take_ordered(connection,binding,std::move(plan.root),binder->GenerateTableIndex());
+        auto layout=native_rdd_output_layout(rdd.self(),storage_schema);
+        const auto proof=retain_native_row_domains(plan.root,*binder);layout->validate_native(rdd,*plan.root,proof);
+        plan.root->ResolveOperatorTypes();plan.types=plan.root->types;plan.names.clear();
+        for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
+        const bool parallel=input->get_num_partitions()>1;
+        auto fragment=parallel?(e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(input)?
+            serialize_native_range_input_fragment(connection,plan,*parent.computation->fragment().range_input,false,true,true):
+            serialize_native_collection_fragment(connection,plan,uint32_t(input->get_num_partitions()),false,true,true)):
+            serialize_native_fragment(connection,plan);
+        return {finalize_native_task_fragment(fragment,{},layout->storage_schema()),0,{},std::move(layout)};
+    }
     require(actual && selection.inputs.size()==1 && selection.inputs[0].owner==rdd.parent() &&
         selection.inputs[0].boundary==rdd.region()->children()[0],"native TakeOrdered requires its exact actual phase input owner");
     const auto &input=selection.inputs[0];
@@ -1215,7 +1236,8 @@ void NativeBatchPlanningRDD::seal_for_execution() const {
         std::shared_ptr<const NativeRDDSealedCompute> capsule;
         std::vector<NativeFixedInputUris> inputs;
         std::shared_ptr<const NativeBatchRDD> boundary;
-        if (find_native_partition_input(*this) || find_native_one_row_input(*this) || inputless_empty_chain(*this) || dynamic_cast<const NativeLocalTablePlanningRDD *>(this) || dynamic_cast<const NativeRangePlanningRDD *>(this)) {
+        const auto source_topk=access.cast<const NativeTakeOrderedPlanningRDD>(self());
+        if ((source_topk && find_native_partition_input(*source_topk->parent())) || find_native_partition_input(*this) || find_native_one_row_input(*this) || inputless_empty_chain(*this) || dynamic_cast<const NativeLocalTablePlanningRDD *>(this) || dynamic_cast<const NativeRangePlanningRDD *>(this)) {
             auto compiled = compile_native_rdd_region(*this);
             auto checked = std::move(compiled.computation);
             require(compiled.ports.empty() && compiled.source_port == 0 && checked->fragment().sources.empty(),
