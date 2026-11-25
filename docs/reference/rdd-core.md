@@ -975,3 +975,8 @@ LocalTable/Range 的实际 P/F 窄依赖可接 `SortExec(global=false)`，父 Pa
 来源 P/F/LocalLimit/片内 Sort 仍合成一个 source-free 原生 pipeline，可保留排序上下方的窄依赖 P/F，不新增 Task 物化边界。来源的真实 Sort binding 在 CLI facts 与编译处重证；Range 自身用来生成步长顺序的内部 Order 与新增 Sort 分别认证，不能把 Range 固有 Order 当作用户的局部排序。多片使用 [format80/81、Task92](protocols/task.md#partition-input-local-sort)，共享既有集合/Range recipe 和真实分片索引；单片沿既有完整 Single 能力。旧纯来源、P/F、Limit、TopK 格式的原生证明保持严格；集合精确叶子的 VALUES 分类、cell/ordinal/Task 容量、NULL/重复和重试输入定义不变。Collect 的已有候选 Limit 仍须保留下方实际局部排序，不据此新增任意 TopK/Sort/Join 组合能力。
 
 本轮未编译、未运行任何测试。已补测试源码：Range 默认 Session 的 local logical Sort 及 prepared PP 的 1/多片、真空片、Filter 全空、零域、升降序；LocalTable 的双键/NULL/重复值与按 Spark floor 切片后逐片排序的独立 SQL 序列；两次 Worker 重放、owner 释放和真实 Task 数；直接 RDD 比较原 Partition 对象、每片 DESC 精确序列及重试，旧格式拒绝显式 Sort、伪造新格式但无 Sort 拒绝、常量 native key/全局 Sort 拒绝；Task92 沿缓存、snapshot、protobuf、Remote、结果端口及旧 Worker 拒绝的 codec 断言。上述是源码覆盖和待运行验证范围，不能作为结果/性能或分布式全局排序已通过的证明。
+
+<a id="native-expand-rdd"></a>
+## Expand 的真实窄依赖
+
+首域沿实际 ExpandExec 的 typed backend 复用 NativeNarrowRDD/OneToOneDependency，保留父 Partition 与正分区域；Narrow 不承诺行数或值不变。只准固定 Source 及确定性 P/F 输入，根 Expand 的每个输出位置均为新值，不传播 Hash/排序；其它消费者仍拒绝。RDD→EP 使用实际 Generator 描述与原 Task 编译/生命周期，不增加 Shuffle 或物化。范围、Spark/DuckDB 依据、版本化资格及未执行断言统一见 [Expand owner](spark-plan.md#native-expand-codec-decision)。源码已接入，未编译、未运行验收。

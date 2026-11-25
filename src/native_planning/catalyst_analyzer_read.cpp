@@ -307,6 +307,37 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
     std::function<void(const LP &)> visit;
     visit = [&](const LP &node) {
         require(bool(node), "null native read analysis node");
+        if (const auto expand = c::CurrentAccess::get().cast<const c::Expand>(node)) {
+            if (node != plan || expand->output().empty() || expand->projections().empty())
+                unsupported("native read Expand requires its actual nonzero root");
+            auto seed = expand->child();
+            while (exact<c::Project>(*seed) || exact<c::Filter>(*seed) || exact<c::SubqueryAlias>(*seed)) {
+                for (const auto &expression : seed->expressions())
+                    if (!expression || !expression->deterministic())
+                        unsupported("native read Expand requires deterministic Project/Filter input");
+                require(seed->children().size() == 1, "Expand seed has invalid unary arity");
+                seed = seed->children()[0];
+            }
+            if (!(exact<c::DataSourceV2Relation>(*seed) || exact<c::DataSourceV2ScanRelation>(*seed)))
+                unsupported("native read Expand requires its actual fixed-source seed");
+            visit(expand->child());
+            const auto visible = expand->child()->output();
+            const auto output = expand->output();
+            CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
+            for (const auto &projection : expand->projections()) {
+                require(projection.size() == output.size(), "Expand projection/output width differs");
+                for (size_t i = 0; i < projection.size(); ++i) {
+                    const auto &expression = projection[i];
+                    require(expression && expression->deterministic() &&
+                        expression->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
+                        c::same_type_annotations(expression->type_annotations(), output[i]->type_annotations()) &&
+                        (output[i]->nullable() || !expression->nullable()), "Expand projection type/nullability differs");
+                    check_expression(expression, visible, compiler, connection);
+                    (void)compiler.compile(expression);
+                }
+            }
+            return; // Declared output attributes are not references to seed columns.
+        }
         if (const auto window=c::CurrentAccess::get().cast<const c::Window>(node)) {
             check_window(*window,plan,connection);
             visit(window->child());

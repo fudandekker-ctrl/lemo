@@ -1,3 +1,4 @@
+#include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
@@ -59,7 +60,7 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             self(self,merge->left());self(self,merge->right());return;
         }
         const auto join = execution::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node);
-        require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
+        require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ExpandExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
             (join && (execution::CurrentAccess::get().cast<const c::Inner>(join->join_type()) ||
                 execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()) || (execution::CurrentAccess::get().cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft) || execution::CurrentAccess::get().cast<const c::FullOuter>(join->join_type()) || ((execution::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type()) || execution::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && !join->is_skew_join()),
             "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner/LeftOuter/RightOuter-BuildLeft/FullOuter/LeftSemi/LeftAnti ShuffledHashJoin regions");
@@ -297,7 +298,7 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
     auto region = node->clone();
     require(region->children().size() == 1 && (access.cast<const execution::ProjectExec>(region) ||
         access.cast<const execution::FilterExec>(region) || access.cast<const execution::SortExec>(region) ||
-        access.cast<const execution::BaseLimitExec>(region)), "native narrow RDD requires its Project/Filter/Sort/Limit region");
+        access.cast<const execution::BaseLimitExec>(region) || access.cast<const execution::ExpandExec>(region)), "native narrow RDD requires its actual supported unary region");
     require(services.get() == parent->services(), "native narrow parent belongs to different Task services");
     auto sort = access.cast<const execution::SortExec>(region);
     require(bool(sort) == bool(sort_binding), "native Sort RDD requires its actual immutable ordering certificate");

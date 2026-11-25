@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include "lemo/catalyst/plans/expression_fields.hpp"
 namespace lemo::execution {
 ExpandExec::Prepared ExpandExec::prepare(PlanningOwnerAccess &access,
@@ -75,5 +76,10 @@ std::string ExpandExec::arg_string(size_t fields) const {
     std::string result;for(size_t i=0;i<std::min(fields,projections().size());++i){if(i)result+=", ";result+='[';
         for(size_t j=0;j<std::min(fields,projections()[i].size());++j){if(j)result+=", ";result+=projections()[i][j]->simple_string(fields);}result+=']';}return result;
 }
-PlanningRDD::Ptr ExpandExec::do_execute() const {throw std::logic_error("Expand requires the complete DuckDB Task backend");}
+PlanningRDD::Ptr ExpandExec::do_execute() const {
+    auto access = catalyst::CurrentAccess::get();
+    auto result = rdd_backend()->expand(access.cast<const ExpandExec>(self()), child()->execute());
+    if (!result) throw std::logic_error("Expand RDD backend returned null");
+    return result;
+}
 } // namespace lemo::execution

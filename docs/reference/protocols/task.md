@@ -902,3 +902,10 @@ format78 为 LocalTable Candidate，format79 为 Range Candidate。最低 Task91
 format80 为 LocalTable 的 P/F/局部 Limit/Sort pipeline，format81 为对应 Range pipeline，最低要求 Task92。复用 collection_partitions/range_input、Task collection_partition/range_partition 的原定义与位置，不新增 Protobuf 字段；计算所需版本与 Task92 必须匹配，旧 Worker 拒绝。保持独立 source-free RowLocal 图，不能嵌入通用 region 或混入通用 VALUES、TopN、Join、聚合、外部来源等能力。
 
 恢复端要求至少一个显式 LogicalOrder，每个显式 Order 保完整输出、一个实际 child、非空直接列排序键，按绑定身份与精确类型重证 ASC/DESC、NULL FIRST/LAST；允许同一实际 unary pipeline 的 P/F 和无 offset 常量局部 Limit。集合按原完整列布局/容量证明选择本片；Range 末端固有的步长 Order 必须再通过旧纯 Range 证明，不能替代显式 Sort，也不能作为任意 Order 的逃逸口。缺少 Sort、投影映射、错列/类型、混合能力或非法分片仍拒绝。执行语义、上游证据、适配差异和未运行验收范围归 [RDD owner](../rdd-core.md#native-partition-local-sort)。
+
+<a id="native-expand"></a>
+### 分区内 Expand：format82 / Task93
+
+源码已接入，未编译、未运行测试。format82 是独立的 Spark Expand 原生树资格：恰好一个来源、非零业务输出、RowLocal 且无分布键/输出 lineage，不携聚合状态、Window、Join、其它 Generator、Range 或 TopN 能力。实际 payload 的 builtin、UNNEST、类型/槽及确定性证明由 [Expand owner](../spark-plan.md#native-expand-codec-decision)维护，并在 native 编码与 Worker 恢复两端重证；transport 的元数据校验不替代 native 树证明。
+
+最低 Task93 从 format82 及其 Region/缓存计算定义传播至派发、文本/Protobuf、结果与 sparse 封套；Worker92 不具备该能力。旧格式不能因 Task header 升级而获得 Expand 资格，Task93 与实际计算能力不一致必须拒绝。本首域不接受表输出或 Parquet 字段映射封套，不修改旧 codec 准入、行数据编码或 Attempt/选中输出权威。协议、原生片段与真实 RDD/网络用例仅写入源码，尚无本批运行报告。

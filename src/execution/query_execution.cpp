@@ -1,3 +1,4 @@
+#include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/joins/native_broadcast_join.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
@@ -71,6 +72,27 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     std::function<void(const SparkPlan::Ptr &)> visit;
     visit = [&](const SparkPlan::Ptr &node) {
         if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
+        if (const auto expand = plan_cast<const ExpandExec>(node)) {
+            if (node != root || expand->output().empty() || expand->projections().empty())
+                throw UnsupportedQueryExecutionPath("native Expand requires its actual nonzero root");
+            auto input = expand->child();
+            while (plan_cast<const ProjectExec>(input) || plan_cast<const FilterExec>(input)) {
+                for (const auto &expression : input->expressions())
+                    if (!expression || !expression->deterministic())
+                        throw UnsupportedQueryExecutionPath("native Expand seed requires deterministic Project/Filter");
+                if (input->children().size() != 1)
+                    throw UnsupportedQueryExecutionPath("native Expand seed has invalid unary arity");
+                input = input->children()[0];
+            }
+            if (!plan_cast<const datasources::v2::BatchScanExec>(input))
+                throw UnsupportedQueryExecutionPath("native Expand requires its actual fixed-source seed");
+            for (const auto &projection : expand->projections())
+                for (const auto &expression : projection)
+                    if (!expression || !expression->deterministic())
+                        throw UnsupportedQueryExecutionPath("native Expand requires deterministic projections");
+            visit(expand->child());
+            return;
+        }
         if(const auto window_node=plan_cast<const window::WindowExec>(node)) {
             auto consumer=root;
             while(consumer!=node) {

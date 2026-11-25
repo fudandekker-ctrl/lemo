@@ -2,6 +2,7 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
@@ -36,6 +37,13 @@ NativePartitionCoalescer::Groups NativeContiguousPartitionCoalescer::coalesce(in
 }
 namespace {
 void require_non_one_row_parent(const NativeBatchPlanningRDD::Ptr &parent) {
+    for (auto input = parent; input;) {
+        require(!e::CurrentAccess::get().cast<const e::ExpandExec>(input->region()),
+            "Expand consumers require a separate execution qualification");
+        const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(input);
+        if (!narrow) break;
+        input = narrow->parent();
+    }
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
     if(partition_input && (e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
         require(parent==partition_input,"partition input supports actual Project/Filter consumers only");
@@ -106,6 +114,9 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::narrow(const e
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     NativeNarrowPlanningRDD::validate_input(node, parent, sort_binding, limit_binding, services(), context());
     return c::NodeFactory<NativeNarrowPlanningRDD>::make(access, node, parent, services_attachment(), sort_binding, limit_binding);
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::expand(e::PlanningBorrow<const e::ExpandExec> node, BatchRDDPtr input) const {
+    return narrow(node, input);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::project(e::PlanningBorrow<const e::ProjectExec> node, BatchRDDPtr input) const {
     return narrow(node, input);

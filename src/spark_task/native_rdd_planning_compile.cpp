@@ -7,6 +7,7 @@
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/common/cancelled.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/execution/expand_exec.hpp"
 #include "lemo/spark_task/empty_relation.hpp"
 
 #include "lemo/spark_task/scan.hpp"
@@ -985,7 +986,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
     if(broadcast)broadcast->validate();
     const auto broadcast_roles=broadcast?NativeBroadcastJoin{broadcast->sides().build_index+1,broadcast->sides().stream_index+1}:NativeBroadcastJoin{};
-    auto fragment=ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
+    auto fragment=e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
         serialize_native_broadcast_fragment(connection,plan,broadcast_roles)) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
@@ -1308,6 +1309,42 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         NativeSortBinding::Ptr sort_binding, NativeLimitBinding::Ptr limit_binding,
         const std::shared_ptr<const NativeRDDPlanningServices> &services, const std::shared_ptr<SparkContext> &context) {
     auto access = e::CurrentAccess::get();
+    // This increment admits only an actual Expand root over a fixed-source
+    // P/F chain. Narrow refers to partition dependency, not row cardinality.
+    for (auto input = parent; input;) {
+        if (access.cast<const e::ExpandExec>(input->region()))
+            throw std::invalid_argument("Expand consumers require a separate execution qualification");
+        const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input);
+        if (!narrow) break;
+        input = narrow->parent();
+    }
+    if (const auto expand = access.cast<const e::ExpandExec>(node)) {
+        require(parent && parent->services() == services && parent->context() == context &&
+            parent->get_num_partitions() > 0 && !expand->output().empty() && !expand->projections().empty() &&
+            !sort_binding && !limit_binding, "Expand requires a positive fixed-source partition domain and business output");
+        auto input = parent;
+        while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(input)) {
+            require(access.cast<const e::ProjectExec>(input->region()) || access.cast<const e::FilterExec>(input->region()),
+                "Expand seed supports actual Project/Filter only");
+            for (const auto &expression : input->region()->expressions())
+                require(expression && expression->deterministic(), "Expand seed requires deterministic expressions");
+            input = narrow->parent();
+        }
+        require(bool(access.cast<const NativeDataSourcePlanningRDD>(input)), "Expand requires its actual fixed-source RDD");
+        const auto output = expand->output();
+        for (const auto &attribute : output)
+            require(attribute && !native_value_codec_type(attribute->data_type()),
+                "Expand requires direct native scalar output storage");
+        for (const auto &projection : expand->projections()) {
+            require(projection.size() == output.size(), "Expand projection width differs from output");
+            for (size_t i = 0; i < projection.size(); ++i)
+                require(projection[i] && projection[i]->resolved() && projection[i]->deterministic() &&
+                    projection[i]->data_type().EqualsIncludingCollation(output[i]->data_type()) &&
+                    c::same_type_annotations(projection[i]->type_annotations(), output[i]->type_annotations()) &&
+                    (output[i]->nullable() || !projection[i]->nullable()), "Expand projection type/nullability is not qualified");
+        }
+        return;
+    }
     const auto topk = e::CurrentAccess::get().cast<const NativeTakeOrderedPlanningRDD>(parent);
     const auto coalesced = parent ? find_native_coalesced_input(*parent) : nullptr;
     const auto union_rdd = parent ? find_native_union_input(*parent) : nullptr;

@@ -1,3 +1,4 @@
+#include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
@@ -339,7 +340,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 one_to_one(narrow,narrow->parent());
                 require(physical->children().size()==1 &&
                     (e::CurrentAccess::get().cast<const e::ProjectExec>(physical) || e::CurrentAccess::get().cast<const e::FilterExec>(physical) ||
-                     e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical)) &&
+                     e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || e::CurrentAccess::get().cast<const e::ExpandExec>(physical)) &&
                     physical->children()[0]->fast_equals(*narrow->parent()->region()) &&
                     same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
                 // Only certified ordered P/F needs a one-step property cut.
@@ -1137,6 +1138,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         const auto local_mapping=local_owner && !find_native_partition_input(*region.root) && !window_after_cutoff?native_ordered_local_input_mapping(*local_owner):
             std::optional<std::vector<std::optional<uint32_t>>>{};
         const bool local_body=region.root==region.boundary && bool(local_mapping);
+        const auto expand=e::CurrentAccess::get().cast<const e::ExpandExec>(region.root->region());
         const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary);
         const bool aggregate_body=aggregate && region.root==aggregate;
         const bool final_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Final;
@@ -1245,6 +1247,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     "native local expression provenance differs from its actual child output");
                 if(const auto project=e::CurrentAccess::get().cast<const e::ProjectExec>(step))
                     value_references=projected_references(project->project_list(),current,value_references);
+                else if (e::CurrentAccess::get().cast<const e::ExpandExec>(step))
+                    value_references.assign(step->output().size(), {}); // Every expanded value is a fresh occurrence.
                 else require(bool(e::CurrentAccess::get().cast<const e::FilterExec>(step)) ||
                     bool(e::CurrentAccess::get().cast<const e::BaseLimitExec>(step)) || bool(e::CurrentAccess::get().cast<const e::SortExec>(step)) ||
                     bool(e::CurrentAccess::get().cast<const e::CollectLimitExec>(step)),
@@ -1392,7 +1396,23 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     p::ConsumptionDomain::Complete:p::ConsumptionDomain::CoPartitioned):p::ConsumptionDomain::PerPartition;
                 add_input(0,parent.ref,parent.output,parent.schema,domain);
             }
-            if(window_body) {
+            if (expand) {
+                require(source && region.root->get_num_partitions() > 0 && !region.steps.empty() &&
+                    region.steps.back() == region.root->region() && description.inputs.size() == 1,
+                    "Expand requires its actual root and fixed-source partition domain");
+                const p::RegionRef expressions{session, p::RegionId(next_region++)};
+                description.regions.push_back(expressions);
+                duckdb::child_list_t<duckdb::LogicalType> fields;
+                for (const auto &column : description.outputs[0].columns) fields.emplace_back(column.name, column.type);
+                p::GeneratorSpec spec;
+                spec.function = "spark_expand";
+                spec.parameters = expressions;
+                spec.seed = p::SeedMode::PerSeedRow;
+                spec.result_type = duckdb::LogicalType::STRUCT(std::move(fields));
+                spec.partitioned_seed = true;
+                request.kind = p::PhysicalNodeKind::Generator;
+                request.selected_node = std::make_shared<p::GeneratorNode>(description, std::move(spec));
+            } else if(window_body) {
                 window->validate();
                 const auto &binding=*window->window_binding();
                 const auto &actual=*binding.actual();

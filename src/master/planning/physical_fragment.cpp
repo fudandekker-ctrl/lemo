@@ -242,7 +242,10 @@ EncodedPhysicalFragment compile_fragment(const FragmentRequest &request, const N
             require(encoded.fragment.partitioning.scope==NativePartitionScope::PartialGroups,"local grouping lost its native proof");
         const bool seeded_generator=request.kind==PhysicalNodeKind::Generator &&
             dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().partitioned_seed;
-        require(seeded_generator==(encoded.fragment.format_version==41 || encoded.fragment.format_version==42),
+        const bool expand = seeded_generator &&
+            dynamic_cast<const GeneratorNode &>(*request.selected_node).parameters().function == "spark_expand";
+        require(expand == (encoded.fragment.format_version == 82), "native codec changed selected Expand role");
+        require(seeded_generator == (expand || encoded.fragment.format_version==41 || encoded.fragment.format_version==42),
             "native codec changed selected Generator seed domain");
         const bool selected_range_sort = request.kind==PhysicalNodeKind::Sort &&
             request.range && request.range->role==NativeRangeRole::Sort;

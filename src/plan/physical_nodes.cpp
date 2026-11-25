@@ -548,6 +548,20 @@ void validate_parameters(const GeneratorSpec &spec, const NodeDescription &node,
         require(spec.seed == SeedMode::PerSeedRow && node.inputs.size() == 1 &&
             node.inputs.front().domain == ConsumptionDomain::PerPartition, "partitioned Generator seed domain");
     else check_complete_domain(node);
+    if (spec.function == "spark_expand") {
+        require(spec.partitioned_seed && !spec.ordinality && node.outputs.size() == 1 &&
+            !node.outputs[0].columns.empty() && spec.result_type.id() == duckdb::LogicalTypeId::STRUCT &&
+            duckdb::StructType::GetChildCount(spec.result_type) == node.outputs[0].columns.size(),
+            "Expand requires a partition-local generated row schema");
+        for (size_t i = 0; i < node.outputs[0].columns.size(); ++i) {
+            const auto &column = node.outputs[0].columns[i];
+            require(column.role == ValueRole::Business &&
+                column.type.EqualsIncludingCollation(duckdb::StructType::GetChildType(spec.result_type, i)),
+                "Expand generated output type/role differs");
+            for (const auto &input : node.inputs[0].columns)
+                require(column.value != input.value, "Expand cannot inherit seed value identity");
+        }
+    }
     if (spec.ordinality) check_output_value(*spec.ordinality, node, ValueRole::Business);
 }
 void validate_parameters(const LocalRegionSpec &spec, const NodeDescription &node, PhysicalNodeKind) {

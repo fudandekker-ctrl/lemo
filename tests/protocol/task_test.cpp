@@ -490,6 +490,39 @@ int main() {
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
             {
+                // Metadata-only fixture. spark_native_expand independently
+                // proves the payload's generated row shape and builtin identities.
+                auto expand=identity;expand.format_version=82;
+                expand.partitioning={NativePartitionScope::RowLocal,{}};
+                const auto port=expand.sources[0].port;
+                auto selected=task;selected.native_fragment=expand;
+                TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{port,{0}}};
+                check_fragment_size(expand);
+                require(native_task_protocol(expand)==93 && required_task_protocol(selected)==93 &&
+                    !task_protocol_compatible(selected,92) && task_protocol_compatible(selected,93),
+                    "Expand admitted a Worker without its native proof capability");
+                sparse_roundtrip(selected);result_port_roundtrip(selected);
+                const auto region=make_native_region_base({{{1,expand,{{port,0,port,{}}}}},{{0,1}}},expand.sources)->fragment();
+                require(native_task_protocol(region)==93,"region hid Expand's required capability");
+                auto wrapped=selected;wrapped.native_fragment=region;result_port_roundtrip(wrapped);
+                for(bool cached:{false,true}) {
+                    auto bound=selected;
+                    if(cached){bound.computation_base=make_task_computation_base(expand);bound.native_fragment.reset();}
+                    const auto wire=encode_task_spec(bound);
+                    require(encode_task_spec(decode_task_spec(wire))==wire &&
+                        encode_task_spec(make_task_spec_snapshot(bound))==wire &&
+                        encode_task_spec(protobuf::from_wire(protobuf::to_wire(bound)))==wire,
+                        "Expand changed in Task/base/snapshot/Protobuf codecs");
+                }
+                auto downgraded=encode_task_spec(selected);
+                downgraded.replace(0,std::string("LEMO_TASK 93").size(),"LEMO_TASK 92");
+                rejects([&]{decode_task_spec(downgraded);});
+                auto mixed=expand;mixed.values=true;rejects([&]{validate_native_task_fragment(mixed);});
+                mixed=expand;mixed.sources.push_back(mixed.sources[0]);rejects([&]{validate_native_task_fragment(mixed);});
+                auto mapped=selected;mapped.inputs[0].parquet_read_schema=expand.sources[0].schema;
+                rejects([&]{encode_task_spec(mapped);});
+            }
+            {
                 for(unsigned kind:{0u,1u,2u,3u}) {
                     // Metadata transport only; the codec suite independently proves
                     // both sorted inputs and the actual Inner/LEFT/output Order graph.

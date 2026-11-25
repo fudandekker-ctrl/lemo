@@ -10,6 +10,7 @@ namespace exchange { class ShuffleExchangeExec; class BroadcastExchangeExec; }
 namespace joins { class BroadcastNestedLoopJoinExec; class SortMergeJoinExec; class ShuffledHashJoinExec; class BroadcastHashJoinExec; }
 namespace aggregate { class HashAggregateExec; class SortAggregateExec; }
 namespace window { class WindowExec; }
+class ExpandExec;
 class ProjectExec;
 class UnionExec;
 class CoalesceExec;
@@ -51,6 +52,9 @@ public:
     }
     virtual BatchRDDPtr coalesce(PlanningBorrow<const CoalesceExec>, BatchRDDPtr) const {
         throw std::logic_error("Coalesce requires its actual native narrow dependency backend");
+    }
+    virtual BatchRDDPtr expand(PlanningBorrow<const ExpandExec>, BatchRDDPtr) const {
+        throw std::logic_error("Expand requires its native partition-local RDD backend");
     }
     virtual BatchRDDPtr project(PlanningBorrow<const ProjectExec>, BatchRDDPtr parent) const = 0;
     virtual BatchRDDPtr shuffle_exchange(PlanningBorrow<const exchange::ShuffleExchangeExec>, BatchRDDPtr) const {
