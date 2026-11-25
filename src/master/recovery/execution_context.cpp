@@ -1,6 +1,8 @@
 #include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/master/planning.hpp"
 #include <iomanip>
+#include <algorithm>
+#include <set>
 #include <sstream>
 
 namespace lemo {
@@ -97,12 +99,107 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_re
         ValidatedAdaptivePlan(decision->snapshot, current_state_, computations), payload_size, revision);
 }
 
+std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_source_revision(
+        SourceAdaptiveRevision source_candidate, const CurrentMaterialization &current_source,
+        const std::function<bool(AdaptivePlanRevision)> &admit, AdaptiveDecisionDiagnostic *diagnostic) const {
+    if (diagnostic) *diagnostic = {};
+    if (revisions_ >= 64) { if (diagnostic) diagnostic->outcome = "revision-count-limit"; return {}; }
+    const auto base = current_state_;
+    const auto revision = revisions_;
+    auto &decision = source_candidate.decision;
+    require(source_candidate.base == base && decision.snapshot && decision.snapshot->query() == query_,
+        "source candidate does not follow the current EP snapshot");
+    require(decision.query_id == query_ && decision.original_plan_sha256 == original_sha256_,
+        "source candidate changed query/original definition identity");
+    require(bool(current_source) && !source_candidate.sources.empty(), "source candidate requires actual selected materializations");
+    std::set<uint32_t> source_ids;
+    std::vector<std::string> evidence;
+    for (const auto &source : source_candidate.sources) {
+        require(source && source->generation && source->statistics.query_id == query_ &&
+            source_ids.insert(source->statistics.stage_id).second &&
+            current_source(source->statistics.stage_id) == source, "source candidate uses stale or foreign materialization");
+        evidence.push_back(materialization_evidence(*source));
+    }
+    const auto primary = std::find_if(source_candidate.sources.begin(), source_candidate.sources.end(), [&](const auto &source) {
+        return source->statistics.stage_id == decision.producer_stage;
+    });
+    require(primary != source_candidate.sources.end() && (*primary)->generation == decision.producer_generation &&
+        (*primary)->statistics.selected == decision.selected, "source primary materialization binding differs");
+    if (decision.secondary_source) {
+        const auto &binding = *decision.secondary_source;
+        const auto secondary = std::find_if(source_candidate.sources.begin(), source_candidate.sources.end(), [&](const auto &source) {
+            return source->statistics.stage_id == binding.stage;
+        });
+        require(secondary != source_candidate.sources.end() && (*secondary)->generation == binding.generation &&
+            (*secondary)->statistics.selected == binding.selected, "source secondary materialization binding differs");
+    }
+    require(decision.rule == AdaptiveRule::Coalesce || decision.rule == AdaptiveRule::Broadcast ||
+        decision.rule == AdaptiveRule::Skew || decision.rule == AdaptiveRule::NonEquiSplit,
+        "source candidate has no supported revision kind");
+    std::set<uint32_t> revised;
+    for (auto id : decision.revised_stages) require(revised.insert(id).second, "duplicate source revised stage");
+    require(!revised.empty() && revised.count(decision.consumer_stage), "source candidate omits its consumer stage");
+    using Comparison = plan_comparison_detail::Comparison;
+    require(Comparison::same_header(base->plan(), decision.snapshot->plan()) &&
+        base->plan().stages.size() == decision.snapshot->plan().stages.size(), "source candidate changed the closed EP stage/header domain");
+    std::set<uint32_t> computations;
+    for (auto id : source_candidate.changed_computations)
+        require(revised.count(id) && computations.insert(id).second, "source computation domain differs from revised stages");
+    std::set<uint32_t> found;
+    for (const auto &old : base->plan().stages) {
+        const auto next = std::find_if(decision.snapshot->plan().stages.begin(), decision.snapshot->plan().stages.end(),
+            [&](const auto &stage) { return stage.id == old.id; });
+        require(next != decision.snapshot->plan().stages.end(), "source candidate changed Stage identity");
+        if (!revised.count(old.id)) require(Comparison::same(old, *next), "source candidate changed an undeclared Stage");
+        else {
+            found.insert(old.id);
+            require(Comparison::sequence(old.exchanges, next->exchanges) && Comparison::optional(old.table_output, next->table_output),
+                "source candidate changed a producer layout or table action");
+            if (!computations.count(old.id)) require(Comparison::optional(old.native_fragment, next->native_fragment) &&
+                Comparison::sequence(old.native_variants, next->native_variants), "source candidate changed undeclared computation");
+        }
+    }
+    require(found == revised, "source candidate declares an absent revised Stage");
+    AdaptivePlanRevision candidate{decision.snapshot, decision.revised_stages, decision.rule};
+    if (diagnostic) diagnostic->candidate = decision.rule;
+    const bool admitted = !admit || admit(candidate);
+    require(current_state_ == base && revisions_ == revision, "source candidate base changed during admission");
+    for (size_t i = 0; i < source_candidate.sources.size(); ++i) {
+        const auto &source = source_candidate.sources[i];
+        require(current_source(source->statistics.stage_id) == source && materialization_evidence(*source) == evidence[i],
+            "source selected materialization changed during admission");
+    }
+    if (!admitted) { if (diagnostic) diagnostic->outcome = "worker-capability-rejected"; return {}; }
+    const auto payload_size = revision_size(decision);
+    if (payload_size > adaptive_file_limit || payload_size > adaptive_total_limit - bytes_) {
+        if (diagnostic) diagnostic->outcome = "revision-byte-limit";
+        return {};
+    }
+    if (diagnostic) diagnostic->outcome = "admitted";
+    PreparedRevision prepared(this, std::move(candidate),
+        ValidatedAdaptivePlan(decision.snapshot, base, source_candidate.changed_computations), payload_size, revision);
+    for (auto &source : source_candidate.sources) {
+        const auto stage = source->statistics.stage_id;
+        const auto generation = source->generation;
+        auto selected = source->statistics.selected;
+        prepared.source_fences_.push_back({std::move(source), stage, generation, std::move(selected)});
+    }
+    return prepared;
+}
+
 void AdaptivePlanState::commit_revision(PreparedRevision prepared,
-    const std::function<void(const PreparedRevision &)> &install) {
+    const std::function<void(const PreparedRevision &)> &install, const CurrentMaterialization &current_source) {
     require(prepared.owner_ == this && prepared.base_revision_ == revisions_ &&
         prepared.proof_.base_ == current_state_ && prepared.proof_.snapshot_,
         "prepared revision no longer follows installed plan");
     require(bool(install), "missing revision installation");
+    if (!prepared.source_fences_.empty()) {
+        require(bool(current_source), "source revision commit requires fresh materialization checks");
+        for (const auto &fence : prepared.source_fences_)
+            require(current_source(fence.stage) == fence.source && fence.source->generation == fence.generation &&
+                fence.source->statistics.stage_id == fence.stage && fence.source->statistics.selected == fence.selected,
+                "source materialization invalidated before revision commit");
+    }
     install(prepared);
     previous_state_ = std::move(current_state_);
     current_state_ = std::move(prepared.proof_.snapshot_);

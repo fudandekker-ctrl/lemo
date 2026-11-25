@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/execution/planning_rdd.hpp"
+#include "lemo/execution/collected_subquery_result.hpp"
 #include <stdexcept>
 #include <any>
 #include <vector>
@@ -20,6 +21,7 @@ class RDDScanExec;
 class RangeExec;
 class FileSourceScanExec;
 class DeserializeToObjectExec;
+class CollectedSubqueryExec;
 class FilterExec;
 class SortExec;
 class BaseLimitExec;
@@ -49,6 +51,15 @@ public:
         throw std::logic_error("Range requires the actual native single-slice RDD backend");
     }
     virtual BatchRDDPtr data_source(PlanningBorrow<const datasources::v2::BatchScanExec>) const = 0;
+    // Submit once through SparkPlan.prepare; never block the planning owner.
+    // Native broadcast extraction must select requested typed keys and DISTINCT
+    // them unless full-key uniqueness proves it unnecessary. No packed JVM keys.
+    virtual void prepare_subquery(PlanningBorrow<const CollectedSubqueryExec>) const {
+        throw std::logic_error("native subquery collection submission backend unavailable");
+    }
+    virtual CollectedSubqueryResult::Ptr collect_subquery_ready(PlanningBorrow<const CollectedSubqueryExec>) const {
+        throw std::logic_error("native completed subquery collection backend unavailable");
+    }
     virtual BatchRDDPtr file_source_scan(PlanningBorrow<const FileSourceScanExec>, bool) const {
         throw std::logic_error("FileSourceScan requires its authenticated native file-layout backend");
     }

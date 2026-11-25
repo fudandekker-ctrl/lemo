@@ -937,7 +937,7 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 
 普通 Inner/LeftOuter/LeftSemi/LeftAnti SMJ 沿原 execution→spark_task→entry→Task 合同接入：`NativeJoinRDD` 的实际父节点扩为原生 BatchRDD，以保留两侧真实局部 Sort 窄依赖；planning view 单独回溯原 Hash Shuffle，core 不持有 PP。未新增库或链接边，PG 与 DuckDB 内核未改；Inner format65/Task86、LeftOuter format72/Task88、Semi/Anti format76/74及Task90 合同归[SMJ owner](spark-plan.md#ordered-hash-join-codec-decision)，当前未编译/测试。
 
-`execution/subquery_adaptive_broadcast_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，沿 BaseSubqueryExec 和永久逻辑/物理树保存 [DPP 不可执行中间节点](spark-aqe.md#adaptive-broadcast-subquery-placeholder)；不新增到 master/Worker 的依赖边，广播键收集和完整 DPP 规则仍未接。
+`execution/subquery_adaptive_broadcast_exec.hpp/.cpp` 归既有 `lemo_spark_execution`，沿 BaseSubqueryExec 和永久逻辑/物理树保存 [DPP 不可执行中间节点](spark-aqe.md#adaptive-broadcast-subquery-placeholder)；不新增到 master/Worker 的依赖边，完整 DPP 规划规则及具体 Subquery 节点现归同一模块，见[阶段优化组](spark-aqe.md#adaptive-stage-optimizer-dpp)；实际广播键收集 backend 仍未安装。
 
 `catalyst/expressions/dynamic_pruning.hpp` 归 `lemo_catalyst_expressions`，只定义 [planned DPP marker](spark-aqe.md#dynamic-pruning-expression-marker)；`native_planning/catalyst_expression.cpp` 在既有桥接模块中直接委托 DuckDB child 编译，不新增依赖边或子查询结果权威。
 
@@ -950,3 +950,5 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 `execution/adaptive/stage_materialization_event.hpp/.cpp`、`stage_materialization_exception.hpp/.cpp` 归原 `lemo_spark_execution`；阶段完成队列沿 planning owner 的 Member/Trace 保存，复用原 PlanningFailure 的 cause/suppressed 记录，不新增 wire 或执行权威。真实回调/生产安装尚未接，见[阶段事件推进](spark-aqe.md#adaptive-stage-event-processing)。
 
 `native_planning/catalyst_query.cpp` 的 `lower_native_count_grouping_sets` 归现有 native 规划桥接，接收 owned Catalyst 节点并输出普通 Aggregate/Union；entry 的 NativeReadSession 调用它后沿原分析链。原始来源/分布/计算权威不变，限定范围见[GroupingSets COUNT](spark-plan.md#native-count-grouping-sets)。
+
+`execution/subquery_exec.hpp/.cpp`、`execution/adaptive/plan_adaptive_dynamic_pruning_filters.hpp/.cpp` 归原 `lemo_spark_execution`，沿既有 Session/SparkPlanRDDBackend 组合规划/完成结果适配；不链接原生引擎实现，不新增执行阶段、wire 或选中输出权威。默认阶段优化组及缺失生产 provider 见[唯一 owner](spark-aqe.md#adaptive-stage-optimizer-dpp)。
