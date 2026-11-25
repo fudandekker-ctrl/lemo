@@ -159,11 +159,11 @@ NativeRangePlanningRDD::GCArgs NativeRangePlanningRDD::prepare(execution::Planni
         execution::PlanningBorrow<const execution::RangeExec> node, NativePlanningServicesAttachment services) {
     require(bool(node), "native Range requires its actual physical node");
     auto region = access.cast<const execution::RangeExec>(node->clone());
-    auto core = std::shared_ptr<NativeRangeRDD>(new NativeRangeRDD(services.context(), services.get()));
     require(region && !region->range()->is_streaming(), "native Range requires a batch leaf");
-    require(region->range()->num_slices() && *region->range()->num_slices() == 1 && region->num_slices() == 1,
-        "native Range requires explicit numSlices=1");
-    require(!region->is_empty_range() && region->num_elements() > 0, "native Range empty/zero-partition domain is not supported");
+    require(region->is_empty_range() || (region->num_slices()>0 && region->num_slices()<=10000),
+        "native Range requires a positive numSlices within partition capacity");
+    auto core = std::shared_ptr<NativeRangeRDD>(new NativeRangeRDD(services.context(), services.get(),
+        region->is_empty_range()?0:region->num_slices()));
     require(region->output().size() == 1 && region->output()[0] && region->output()[0]->resolved() &&
         region->output()[0]->data_type() == d::LogicalType::BIGINT, "native Range requires one resolved BIGINT output");
     auto attribute = region->output()[0];

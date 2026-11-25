@@ -150,6 +150,7 @@ message NativeRankContract {
   repeated string key_types = 6;
   repeated NativeRankFunction functions = 7;
 }
+message NativeRangeInputContract { sint64 start = 1; sint64 end = 2; sint64 step = 3; uint32 partitions = 4; }
 message NativeTaskFragment {
   uint32 format_version = 1;
   string engine_version = 2;
@@ -177,6 +178,7 @@ message NativeTaskFragment {
   NativeOffsetContract offset = 24;
   NativeRankContract rank = 25;
   uint32 collection_partitions = 26;
+  NativeRangeInputContract range_input = 27;
 }
 message TaskSpec {
   TaskIdentity identity = 1;
@@ -194,6 +196,7 @@ message TaskSpec {
   bool sparse_shuffle = 11;
   optional uint32 result_port = 12;
   optional uint32 collection_partition = 13;
+  optional uint32 range_partition = 14;
 }
 message OutputFile {
   uint32 partition = 1;

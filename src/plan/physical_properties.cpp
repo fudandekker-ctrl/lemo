@@ -251,7 +251,8 @@ public:
         }
         if (spec.reason != SingleRegionReason::SourceFree || !node.inputs().empty())
             throw PhysicalCapabilityUnavailable("SingleRegion family properties are not connected");
-        establish_single(context(ctx));
+        if(spec.source_partitions==1)establish_single(context(ctx));
+        else context(ctx).output.partitioning.partitions=spec.source_partitions;
     }
     void visit(const PartitionLocalNode &node, VisitContext &ctx) override {
         auto &c = context(ctx);

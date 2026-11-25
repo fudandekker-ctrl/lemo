@@ -355,16 +355,19 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             require(current==root && current==boundary && region.steps.empty() && region.parents.empty() &&
                 (node ? &*node : nullptr)==(physical ? &*physical : nullptr) && range->dependencies()->empty() && range->task_inputs().empty(),
                 "native Range EP supports only its actual independent root leaf");
-            require(node && node->range()->num_slices()==std::optional<int32_t>(1) && node->num_slices()==1 &&
-                !node->range()->is_streaming() && !node->is_empty_range() && node->num_elements()>0 &&
-                node->output().size()==1 && node->output()[0]->data_type()==duckdb::LogicalType::BIGINT &&
-                !node->output()[0]->nullable() &&
-                bool(e::CurrentAccess::get().cast<const c::SinglePartition>(node->output_partitioning())),
-                "native Range EP requires its explicit nonempty batch Single BIGINT leaf");
+            require(node && !node->range()->is_streaming() && node->output().size()==1 &&
+                node->output()[0]->data_type()==duckdb::LogicalType::BIGINT && !node->output()[0]->nullable(),
+                "native Range EP requires its batch BIGINT leaf");
             const auto parts=range->partitions();
-            require(parts->size()==1 && range->get_num_partitions()==1 &&
-                bool(std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->front())) && parts->front()->index()==0,
-                "native Range EP partition differs from its actual full slice");
+            require(parts->size()==size_t(node->is_empty_range()?0:node->num_slices()) &&
+                range->get_num_partitions()==int32_t(parts->size()),"native Range EP changed its actual partition domain");
+            const auto partitioning=node->output_partitioning();
+            require(node->is_empty_range()?partitioning->num_partitions()==0:
+                node->num_slices()==1?bool(e::CurrentAccess::get().cast<const c::SinglePartition>(partitioning)):
+                bool(e::CurrentAccess::get().cast<const c::RangePartitioning>(partitioning)),"native Range EP changed its Spark distribution");
+            for(size_t i=0;i<parts->size();++i)
+                require(std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->at(i)) && parts->at(i)->index()==int32_t(i),
+                    "native Range EP lost its actual indexed Partition");
         } else if (const auto local=e::CurrentAccess::get().cast<const NativeLocalTablePlanningRDD>(boundary)) {
             require((current==boundary || local->slice_count()==0) && region.parents.empty() &&
                 local->scan()->fast_equals(*physical) && local->dependencies()->empty(),
@@ -1293,6 +1296,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             const p::RegionRef computation{session,p::RegionId(next_region++)};description.regions.push_back(computation);
             p::SingleRegionSpec spec;spec.reason=p::SingleRegionReason::SourceFree;spec.computation=computation;
             spec.closure_reason="self-contained native ordered root";spec.semantic_families={"source_free_ordered"};
+            spec.source_partitions=uint32_t(range->get_num_partitions());
             request.kind=p::PhysicalNodeKind::SingleRegion;
             request.selected_node=std::make_shared<p::SingleRegionNode>(description,std::move(spec));
         } else if(local_table || empty_branch || one_row) {

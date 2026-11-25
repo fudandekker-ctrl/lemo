@@ -769,7 +769,7 @@ DuckDB实际核读`LogicalEmptyResult`、`plan_empty_result.cpp`和`PhysicalEmpt
 
 [逻辑实现](../../src/catalyst/plans/logical/range.cpp)采用原六字段及BigInt公式，保留方向不符时可能为负的numElements、long可表示性判断和每片ceil上界。min/max统计使用BigInt中间结果及明确64-bit wrap，避免C++有符号溢出；只计算规划统计，不产生数据行。输出默认为新ExprId的非空BIGINT id；newInstance刷新输出，copy/canonical沿正式树机制。源表达式构造重载与toSQL/源simpleString格式仍待补，不能将numeric构造已支持扩写成前端参数绑定完成。
 
-[物理实现](../../src/execution/range_exec.cpp)保留range为源Product身份，查询默认值快照仅供derived numSlices与复制使用，不额外进入该身份。BasicOperators无默认快照且LP无显式numSlices时抛错，显式值可独立规划；无猜测1或200。非空整体范围按源保留所有切片，包括空片；partition_bounds使用BigInt ordinal式及safe margin，检查Task索引与正分片数，全局空范围拒绝生成不存在的Task边界。RangeExec::execute现交真实typed backend；非空显式单slice路径已沿[RDD/EP](rdd-core.md#native-range-rdd)完成限定验证，空域、多slice及缺省slice执行仍拒绝；显式分片原生生成接口见下节。
+[物理实现](../../src/execution/range_exec.cpp)保留range为源Product身份，查询默认值快照仅供derived numSlices与复制使用，不额外进入该身份。BasicOperators无默认快照且LP无显式numSlices时抛错，显式值可独立规划；无猜测1或200。非空整体范围按源保留所有切片，包括空片；partition_bounds使用BigInt ordinal式及safe margin，检查Task索引与正分片数，全局空范围拒绝生成不存在的Task边界。RangeExec::execute现交真实typed backend；默认分片、多分片和空范围的真实接入与验证状态归[RDD/EP owner](rdd-core.md#native-range-rdd)；显式分片原生生成接口见下节。
 
 StatisticsOptions加入源SQLConf的histogram_enabled=false、histogram_num_bins=254配置快照字段。当前非零numElements且开启直方图明确拒绝，零count沿源提前返回零统计；直方图函数及配置解析资格仍是所属optimizer/statistics模块待办，不将未实现路径静默当成禁用。
 
@@ -789,7 +789,7 @@ StatisticsOptions加入源SQLConf的histogram_enabled=false、histogram_num_bins
 [spark_native_range](../../tests/duckdb/spark_range_test.cpp)使用真实DuckDB执行，覆盖正负step、多片/空片、多批次、极端端点与饱和、两种插入顺序设置及编译后变更设置；真实Planner加Project/Filter/LocalLimit在共享index域形成一棵Task树。拒绝重复索引、无效分片、streaming/类型不符和原生ordinal超域。仅显式选择Task，无调度器替身；最终运行证据见本批runner报告。
 
 <a id="native-task-shuffle-handoff"></a>
-规划图迁移分支已适配原spark_native_range注册夹具：LP/RangeExec/Planner统一经NodeFactory，原分片选择保持同frame Borrow，native输入绑定仍同步编译原Task Region。原8处check、8处rejects及全部字符串预期保留，覆盖正负步长、稀疏分片、极值/饱和、多批次和streaming/类型/容量拒绝。未改产品Range或默认值/多slice生产支持域；collector2e89a208a的Range/Local/Sort首轮记录中Range构建及原完整场景通过；Local单独后继修正不影响本项源码，新独立审查未执行。
+规划图迁移分支已适配原spark_native_range注册夹具：LP/RangeExec/Planner统一经NodeFactory，原分片选择保持同frame Borrow，native输入绑定仍同步编译原Task Region。原8处check、8处rejects及全部字符串预期保留，覆盖正负步长、稀疏分片、极值/饱和、多批次和streaming/类型/容量拒绝。该历史夹具证据不证明后继默认值/多slice制品已通过；collector2e89a208a的Range/Local/Sort首轮记录中Range构建及原完整场景通过；Local单独后继修正不影响本项源码，新独立审查未执行。
 
 ## 完整原生Task到既有Shuffle writer的交接验证
 
@@ -1091,7 +1091,7 @@ DuckDB 2.0.0 的实际 `LogicalEmptyResult`（包括其 Project/Filter 包装）
 
 `limit.scala:70–100` 有独立边界：CollectLimit 的 child 零分区或 limit=0 时，返回一个真实空 partition；LocalLimit(0) 则保留 parent partition 域并交原生 LogicalLimit。默认 EliminateLimits 可以把 LIMIT0 化为零分区 LocalRelation；关闭该可选规则后，保留的 LIMIT 仍须有合法执行路径，不能混淆两个 partition 合同。
 
-终端零 Task 的读 Stage 由已验证定义、完成事实及 sealed schema 发布显式 empty receipt；没有选中 Attempt 或 Worker 文件。游标、持久化、恢复及显式文件导出归[结果 owner](result-storage.md#sealed-empty-result)。该空域范围不包括表提交、Range 多 slice、完整 AQE 控制器或缓存/检查点；这些保持原有资格边界。
+终端零 Task 的读 Stage 由已验证定义、完成事实及 sealed schema 发布显式 empty receipt；没有选中 Attempt 或 Worker 文件。游标、持久化、恢复及显式文件导出归[结果 owner](result-storage.md#sealed-empty-result)。Range 空输入及自然分片另归[RDD owner](rdd-core.md#native-range-rdd)。该空域范围不包括表提交、完整 AQE 控制器或缓存/检查点；这些保持原有资格边界。
 
 验证入口为 `python3 scripts/run_tests.py --tests native_local_table_rdd_execution native_aggregate_rdd_execution native_limit_rdd_execution native_collect_limit_rdd task_protocol shared_shuffle native_job stage_core`，另以 `module_boundaries` 核对模块边界。场景包括真实零父域、独立 Collect 单空分区、关闭 EliminateLimits 后非空父域三个 LocalLimit(0) map 与一个 reducer、零 map 全局/分组聚合，以及结果游标、恢复和导出。运行报告与逐次修订记录归交付说明，不作为仓库长期合同的本地链接。
 
@@ -1116,6 +1116,6 @@ OneRowRelation 已接入 BasicOperators → 受限 `RDDScanExec` → `NativeOneR
 
 实际 Project/Filter 链完整编译给 DuckDB；叶子是零列 Projection over LogicalDummyScan，沿既有 native row-domain 机制增加私有传输槽。它保留真实单行基数，公开列来自实际投影，不伪造业务源、文件、输入端口或结果行；过滤为 false 时仍保留原单分区，由真实 Task 产生零行。无外部输入的原生片段保持现有 Single 完整域能力，不增加协议号、执行阶段或状态权威。公开零列结果仍不开放。
 
-实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SparkStrategies.scala:693,1038–1039`、`ExistingRDD.scala:276–320` 和 SQLQuerySuite 的无表常量查询，以及固定 DuckDB 2.0.0 的 LogicalDummyScan 定义。采用 Spark 的真实 singleton 和元数据合同，局部计算由 DuckDB 承担，不移植 JVM UnsafeProjection/逐行 iterator。后继范围包括通用 RDDScanExec、聚合/Sort/Limit/Shuffle 组合、Range 多 slice，均未由本接缝开放；独立 LocalTableScan 自然分片另归 [RDD owner](rdd-core.md#native-local-table-rdd)；消费入口与 planning view 构造均按真实 OneRow lineage 拒绝这些组合，不能经 Project/Filter 包装绕过。
+实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `SparkStrategies.scala:693,1038–1039`、`ExistingRDD.scala:276–320` 和 SQLQuerySuite 的无表常量查询，以及固定 DuckDB 2.0.0 的 LogicalDummyScan 定义。采用 Spark 的真实 singleton 和元数据合同，局部计算由 DuckDB 承担，不移植 JVM UnsafeProjection/逐行 iterator。后继范围包括通用 RDDScanExec、聚合/Sort/Limit/Shuffle 组合，均未由本接缝开放；独立 Range 分片另归[RDD owner](rdd-core.md#native-range-rdd)；独立 LocalTableScan 自然分片另归 [RDD owner](rdd-core.md#native-local-table-rdd)；消费入口与 planning view 构造均按真实 OneRow lineage 拒绝这些组合，不能经 Project/Filter 包装绕过。
 
 实现和断言已加入，尚未编译或运行测试。源码断言入口为 `spark_query_execution_native` 和 `native_local_table_rdd_execution`：区分空关系零分区和单行输入单分区，覆盖常量、类型化 NULL、关闭空关系优化后的 Filter(false)、无输入的一 Task EP，以及规划 owner 释放后的 Worker 结果与独立 DuckDB 行袋对照。用户本轮明确要求不编译、不跑测试，测试代码存在不表示运行验证通过。

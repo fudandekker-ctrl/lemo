@@ -218,11 +218,10 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         if (plan_cast<const datasources::v2::BatchScanExec>(node)) return;
         if(const auto range=plan_cast<const RangeExec>(node)) {
             const auto logical=range->range();
-            if(logical && !logical->is_streaming() && logical->num_slices() && *logical->num_slices()==1 &&
-                range->num_slices()==1 && !range->is_empty_range() && range->num_elements()>0 &&
-                node->children().empty() && node->output().size()==1 &&
-                plan_cast<const c::SinglePartition>(node->output_partitioning()))return;
-            throw UnsupportedQueryExecutionPath("native Range requires its nonempty batch explicit single-slice leaf");
+            if(logical && !logical->is_streaming() && (range->is_empty_range() ||
+                    (range->num_slices()>0 && range->num_slices()<=10000)) &&
+                node->children().empty() && node->output().size()==1)return;
+            throw UnsupportedQueryExecutionPath("native Range requires its batch leaf and legal partition domain");
         }
         if(const auto local=plan_cast<const LocalTableScanExec>(node)) {
             // PP keeps its source UnknownPartitioning. This admission only

@@ -865,10 +865,17 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     }
     if (range) {
         const auto node=range->range();const auto parts=range->partitions();
-        require(node==range->region() && node->range()->num_slices() && *node->range()->num_slices()==1 &&
-            node->num_slices()==1 && !node->is_empty_range() && parts->size()==1 &&
-            std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->front()) && parts->front()->index()==0,
-            "native Range internal slice differs from its actual owner");
+        require(node==range->region() && !node->is_empty_range() && node->num_slices()>0 &&
+            parts->size()==size_t(node->num_slices()), "native Range internal domain differs from its actual owner");
+        const NativeRangeInputContract recipe{node->start(),node->end(),node->step(),uint32_t(node->num_slices())};
+        for(size_t i=0;i<parts->size();++i) {
+            require(std::dynamic_pointer_cast<const NativeRangeRDDPartition>(parts->at(i)) && parts->at(i)->index()==int32_t(i),
+                "native Range lost its actual indexed Partition");
+            const auto expected=node->partition_bounds(int32_t(i));
+            const auto actual=native_range_input_bounds(recipe,uint32_t(i));
+            require(actual[0]==expected.start && actual[1]==expected.end && actual[2]==expected.step,
+                "native Range parameter recipe differs from Spark BigInt boundaries");
+        }
         const auto slice=parts->front();
         bindings.push_back({node,[node,slice](d::Connection &target,const NativeTaskIndexAllocator &allocate) {
             const auto seed=allocate(), parameters=allocate(), output=allocate();
@@ -921,6 +928,8 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         window_hash && window_hash->input_ordinals().size()>1 ? serialize_native_composite_window_fragment(connection,plan) :
         local_pipeline ? serialize_native_local_pipeline_fragment(connection,plan) :
         composite_join ? serialize_native_composite_join_fragment(connection,plan) :
+        range && range->get_num_partitions()>1 ? serialize_native_range_input_fragment(connection,plan,
+            {range->range()->start(),range->range()->end(),range->range()->step(),uint32_t(range->get_num_partitions())}) :
         local && local->get_num_partitions()>1 ? serialize_native_collection_fragment(connection,plan,uint32_t(local->get_num_partitions())) :
         serialize_native_fragment(connection,plan);
     if(lineage==NativeRegionLineage::FinalAggregate)attach_native_aggregate_lineage(fragment,plan);
@@ -1171,7 +1180,8 @@ void NativeBatchPlanningRDD::seal_for_execution() const {
                 "native inputless leaf computation fabricated external inputs");
             capsule = NativeRDDSealedCompute::prepare(std::move(checked), NativeRDDSealedCompute::Input::None,
                 compiled.source_port, compiled.output_layout->storage_schema());
-            domain = capsule->computation()->fragment().collection_partitions ? Domain::LocalCollection : Domain::Inputless;
+            domain = capsule->computation()->fragment().range_input ? Domain::Range :
+                capsule->computation()->fragment().collection_partitions ? Domain::LocalCollection : Domain::Inputless;
         } else if (const auto window = find_native_window_input(*this)) {
             domain = Domain::Window; boundary = window->native_core();
         } else if (const auto coalesced = find_native_coalesced_input(*this)) {

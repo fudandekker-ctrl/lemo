@@ -35,7 +35,7 @@ protected:
     NativeBatchRDD(std::shared_ptr<SparkContext>, Dependencies, std::shared_ptr<const NativeRDDPlanningServices>);
 private:
     friend class NativeBatchPlanningRDD;
-    enum class DirectDomain { Inputless, LocalCollection, FixedSource, Window, Coalesced, Union, Shuffle };
+    enum class DirectDomain { Inputless, LocalCollection, Range, FixedSource, Window, Coalesced, Union, Shuffle };
     struct DirectCompute {
         DirectDomain domain;
         std::shared_ptr<const NativeRDDSealedCompute> computation;
@@ -51,7 +51,10 @@ private:
 
 class NativeRangeRDDPartition final : public rdd::Partition {
 public:
-    int32_t index() const override { return 0; }
+    explicit NativeRangeRDDPartition(int32_t index = 0) : index_(index) {}
+    int32_t index() const override { return index_; }
+private:
+    const int32_t index_;
 };
 class NativeRangeRDD final : public NativeBatchRDD {
 public:
@@ -60,7 +63,7 @@ protected:
     Partitions get_partitions() const override { return partitions_; }
 private:
     friend class NativeRangePlanningRDD;
-    NativeRangeRDD(std::shared_ptr<SparkContext>, std::shared_ptr<const NativeRDDPlanningServices>);
+    NativeRangeRDD(std::shared_ptr<SparkContext>, std::shared_ptr<const NativeRDDPlanningServices>, int32_t partitions);
     Partitions partitions_;
 };
 class NativeOneRowRDD final : public NativeBatchRDD {
