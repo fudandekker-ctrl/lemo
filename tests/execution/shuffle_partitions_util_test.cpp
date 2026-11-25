@@ -53,6 +53,37 @@ int main() {
         auto unexpected = a; unexpected[0] = std::make_shared<const PartialMapperPartitionSpec>(0,0,1);
         check(ShufflePartitionsUtil::coalesce_partitions(values,{unexpected,b},100,1,0).empty(), "unexpected skew partition types keep input");
         check(ShufflePartitionsUtil::coalesce_partitions(values,{a,PartitionSpecs{range(0,1,10)}},100,1,0).empty(), "different skew indices keep input");
+        const std::vector<std::pair<std::vector<int64_t>,std::vector<int32_t>>> split_cases{
+            {{15,90,15,15,15,90,15},{0,2,5}}, {{30,15,90,10,90,15,30},{0,2,4,5}},
+            {{15,1000,15,1000},{0,3}}, {{35,75,90,20,35,25,35},{0,2,3}}};
+        for (const auto &test : split_cases)
+            check(ShufflePartitionsUtil::split_size_list_by_target_size(test.first,100,0.2) == test.second,
+                "fixed upstream splitSizeListByTargetSize small/merged partition cases");
+        const std::vector<std::pair<std::vector<int64_t>,std::vector<int32_t>>> factor_cases{
+            {{50,50,40,5},{0}}, {{40,5,50,45},{0}}, {{50,50,10,40,5},{0,2}}, {{10,40,5,50,50},{0,3}}};
+        for (const auto &test : factor_cases)
+            check(ShufflePartitionsUtil::split_size_list_by_target_size(test.first,100,0.5) == test.second,
+                "fixed upstream factor=0.5 cases");
+        check(ShufflePartitionsUtil::split_size_list_by_target_size({},100,0.2) == std::vector<int32_t>{0},
+            "source empty list keeps the initial start index");
+        std::vector<int64_t> map_sizes{10,20}; int reads = 0;
+        auto provider = [&](int32_t shuffle, int32_t reducer) {
+            check(shuffle == 10 && reducer == 0, "utility preserves the actual requested shuffle/reducer IDs");
+            ++reads; return map_sizes;
+        };
+        auto split = ShufflePartitionsUtil::create_skew_partition_specs(10,0,2,provider);
+        check(bool(split), "SPARK-36228 complete map statuses can split");
+        same({*split},{{partial(0,0,1,10),partial(0,1,2,20)}});
+        map_sizes[0] = -1;
+        check(!ShufflePartitionsUtil::create_skew_partition_specs(10,0,2,provider) && reads == 2,
+            "SPARK-36228 missing map output returns None and is not treated as zero");
+        map_sizes = {88,97,97};
+        check(!ShufflePartitionsUtil::create_skew_partition_specs(10,0,200,provider,0.5), "factor 0.5 forces merge and cannot split");
+        auto factor_split = ShufflePartitionsUtil::create_skew_partition_specs(10,0,200,provider,0.2);
+        check(bool(factor_split), "factor 0.2 allows source split");
+        same({*factor_split},{{partial(0,0,2,185),partial(0,2,3,97)}});
+        map_sizes.clear();
+        check(!ShufflePartitionsUtil::create_skew_partition_specs(10,0,100,provider), "zero-map list cannot split");
         bool rejected = false;
         try { ShufflePartitionsUtil::coalesce_partitions(values,{},100,1,0); }
         catch (const std::logic_error &) { rejected = true; }

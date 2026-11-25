@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89：v89 对应[有序 Semi/Anti Join](#ordered-existence-join)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90：v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -854,9 +854,9 @@ Task84 文本在 `computation_task_protocol` 后编码 `collection_partition`；
 Region 取子计算最高能力；普通、计算定义、结果端口和 sparse 封套保留86，Worker85 在派发前拒绝。使用原 WorkerInventory.task_protocol 上限，不新增 Protobuf 字段、数据传输或执行阶段。本批拒绝表写和 mapped-read 封套组合，能力计算不能被较旧封套遮蔽。当前源码与配套用例已写入，用户要求不编译、不运行测试；往返与拒绝尚无本次运行证据。
 
 <a id="ordered-existence-join"></a>
-### 有序 Semi/Anti Join：format73/74 / Task89
+### 有序 Semi/Anti Join：format76/77 / Task90
 
-format73 严格 native SEMI，format74 严格 native ANTI；两者最低Task89。恢复时分别重证实际类型、隔离来源、完整同序Hash键、双侧局部Sort和左键输出排序；互改73/74或降级成65/72均拒绝。输出仅左schema，不使用null-aware Anti合同。Inner65/86、LEFT72/88及输入P/F70/71/87保持。普通/Region/计算定义/结果/sparse保留89，Worker88在派发前拒绝，表写/mapped-read组合继续拒绝。无新行编码、Protobuf字段或Stage；语义和未验证范围归[SMJ owner](../spark-plan.md#ordered-hash-join-codec-decision)，本批未编译/未测试。
+format76 严格 native SEMI，format77 严格 native ANTI；两者最低Task90。恢复时分别重证实际类型、隔离来源、完整同序Hash键、双侧局部Sort和左键输出排序；互改76/77或降级成65/72均拒绝。输出仅左schema，不使用null-aware Anti合同。Inner65/86、LEFT72/88及输入P/F70/71/87保持。普通/Region/计算定义/结果/sparse保留90，Worker89在派发前拒绝，表写/mapped-read组合继续拒绝。无新行编码、Protobuf字段或Stage；语义和未验证范围归[SMJ owner](../spark-plan.md#ordered-hash-join-codec-decision)，本批未编译/未测试。
 
 <a id="ordered-left-join"></a>
 ### LeftOuter 有序 Join：format72 / Task88
@@ -879,3 +879,10 @@ format69 专用于独立非空多分片 Range 叶子；shared range_input 保存
 format70 是多片 LocalTable 的 Project/Filter pipeline，format71 是多片 Range 的 Project/Filter pipeline。沿用 format68 的 collection_partitions 与 format69 的 range_input 定义及 TaskSpec optional 索引字段，不新增 Protobuf 消息字段。Task87 文本复用现有 collection_partition / range_partition 字段名及索引，不增加区分字段，且不能同时携带两类索引。范围、缺失、越界、能力混合、缓存及 Stage 完整覆盖仍由原合同验证。
 
 Worker 在执行 P/F 前选定本片原生输入；恢复证明只接受单输入 Project/Filter 外层及原来的集合/Range 内层，不接受全局算子或混合状态能力。旧 format68/69 不放宽。最低能力87经缓存、Remote、快照和结果端口传播，Worker86在派发前拒绝；Region 内嵌、表写和 sparse/mapped-read 组合继续拒绝。源码依据、原生适配差异及未运行验证状态归[分片 evaluator owner](../rdd-core.md#native-partition-input-pipeline)。
+
+<a id="partition-input-limit-evaluator"></a>
+### 分片输入的局部 LIMIT evaluator
+
+format74 为多片 LocalTable 的 P/F/LocalLimit 或 Collect Candidate，format75 为对应 Range 输入。两者最低要求 Task89；旧 format68/69 纯叶子与 format70/71 P/F 证明不放宽。延用 collection_partitions/range_input 和 TaskSpec 的 collection_partition/range_partition，不新增 Protobuf 字段。Task89 文本沿用 Task87 分片字段位置和编码，须与计算最低版本精确匹配；缓存、Remote、结果端口包装及重试保留相同实际分片索引。
+
+原生恢复重新证明 unary P/F/LogicalLimit 链落在原受证叶子：Limit 必须是非负常量、最多 INT64_MAX，offset 为未设置或常量零。先按 Task 的真实索引绑定源分片，再由 DuckDB 执行 Limit，不允许每片应用全局 offset。Single Collect Final 和其 Gather 沿现有格式；新格式仍是独立计算，不可混入通用 region、Join、聚合或新增 Sort。超过容量、缺少/重复/越界索引和旧 Worker 均沿现有入口拒绝。执行语义、上游依据及未运行验证范围见 [RDD LIMIT 合同](../rdd-core.md#native-partition-input-limit)。

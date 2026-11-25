@@ -14,7 +14,7 @@ PG已经完成的常量折叠、历史数值/文本规则及无符号整数的PG
 
 后端计算计划统一使用固定 DuckDB 的 `LogicalType`：原生 LP、分布式 PhysicalPlan 的列/Hash/Generator/聚合状态签名，以及 Worker 构图后的树 Schema、输出 Writer 和结果流均保存原生类型值。`LogicalType` 的复制不携带 Connection、Binder 或运行状态；字段 ID、nullable、比较域及分布合同继续由 lemo 拥有。
 
-公共`DataType`仅作为 PG 接入描述、协议与持久 Schema 的稳定表示，使用自有kind及必要参数，不序列化DuckDB枚举、对象、指针或内存布局。当前仅有`kind/precision/scale`，非Decimal参数必须为0；`ColumnField`另存字段ID、名称及nullable，表达式也携带结果类型/nullable。nullable表示是否可能缺失，真实值是否NULL由独立有效位/协议标记表达。嵌套类型未来还需要递归子类型和各层NULL合同，当前结构不足以表达。
+公共`DataType`仅作为 PG 接入描述、协议与持久 Schema 的稳定表示，使用自有kind及必要参数，不序列化DuckDB枚举、对象、指针或内存布局。公共标量使用`kind/precision/scale`，非Decimal参数必须为0；内部 Task 存储另有 `InternalStruct` 的 `child_names/children` 递归描述，不作为公共 SQL 嵌套类型开放；`ColumnField`另存字段ID、名称及nullable，表达式也携带结果类型/nullable。nullable表示是否可能缺失，真实值是否NULL由独立有效位/协议标记表达。嵌套类型未来还需要递归子类型和各层NULL合同，当前公共标量合同不足以表达。
 
 | 公共kind / ID | DuckDB逻辑类型 | DuckDB物理表示 | PG可见类型 / OID |
 |---|---|---|---|
@@ -51,6 +51,42 @@ NativeQuery 和 Catalog 值是接入/交接描述，不作为另一套 DuckDB LP
 显式兼容合同继续保留：整数 SUM 的公开 DECIMAL(38,0) 检查型 CAST、SIGN/整数 FLOOR/CEIL/TRUNC 的已登记公开结果域、文本长度/日期提取的 INTEGER 结果及私有守卫的 NULL/身份合同。它们是已登记的边界适配，不是另一套通用类型提升。原生整数 SUM 仍使用 HUGEINT，仅在最终受检公开边界转换。不含本层排序、DISTINCT 或分层求值的直接公开有符号整数 SUM（普通及窗口）在 Describe 和执行共用的原生查询绑定入口建立该边界；内部表达式继续按原生类型求值。与 DISTINCT 混合产生的共享 CTE/单行聚合分支同样留在闭合区域，详见[聚合收尾](planning/operators.md#global-aggregate-finalize)。
 
 物理列仅描述固定DuckDB实现，不成为公共wire编码。原生源码完整枚举、向量形式与扩展入口见[源码梳理](../work-items/duckdb-type-compute-source-review.md)。
+
+### 四层类型表示与分布式交接
+
+存储 Schema/文件编码、引擎逻辑类型、引擎物理载荷、分布式交接合同分别回答不同问题。TIME 的逻辑身份为 `LogicalType::TIME`，INT64 是微秒日内时间的内存载荷；选择整数载荷不是 SQL `CAST(TIME AS BIGINT)`，不能丢弃单位、比较或函数语义。存储 Schema 还须与具体文件编码区分，Reader 按完整类型解释载荷。
+
+| 层次 | 当前职责与表示 | 不可据此推导 |
+|---|---|---|
+| 来源/存储 | Catalog 固定 Schema，文件格式保存值和必要类型注释，Reader 核对实际 Schema | 文件里使用整数编码不表示业务列是整数 |
+| 计算逻辑类型 | Catalyst Expression、物理计划列和键保存 DuckDB LogicalType | 类型名相同不证明 Spark/PG/DuckDB 运算完全等价 |
+| 内存物理表示 | DuckDB Vector 的固定宽度、变长或嵌套载荷及有效位 | 相同物理宽度不赋予相同 CAST、排序或 Hash 语义 |
+| 分布式交接 | 计算类型、稳定存储 Schema、必要原始类型元数据及字段/NULL/Hash 合同 | 存储载体相同不允许交换类型身份或复用分区 |
+
+普通标量在边界保留同名逻辑类型。特殊内部值按 `LogicalType → native_boundary_storage_type → encode_duckdb_storage_type → DataType` 生成存储 Schema；HUGEINT/UHUGEINT 使用 UUID 16 字节载体，受限 STRUCT 递归映射，合格 AggregateState 使用已证明的原生标量/结构布局。此映射是可逆 I/O 适配，不向计算计划引入 UUID 业务运算，也不新增公共类型支持。
+
+2026-11-25 对 `edb8d5a90` 的静态核查：真实 RDD 边界由 [NativeRDDOutputLayout](../../src/spark_task/native_rdd_planning_bindings.cpp) 生成；[Task 协议](../../src/protocol/task.cpp)编码字段 ID、名称、kind/参数、内部结构及 nullable；[state.cpp](../../src/native_planning/state.cpp)保存并校验原始类型、边界版本与构建身份。特殊值缺少已验证文件元数据或类型不符时拒绝解码。普通标量编码要求完整类型精确往返，不能静默丢弃 collation/alias。
+
+[Worker 普通输出与原生路由](../../src/worker/fragment_execution.cpp)对特殊值采用存储适配后 Hash；分布式路由不要求与单机 Hash Join 的内部桶号相同，但所有参与同一分布合同的生产者必须对等价值一致分桶。[Hash 合同复用](../../src/plan/physical_properties.cpp)比较引擎版本、算法、桶映射、完整键类型及比较语义。[Range Writer](../../src/worker/duckdb_shuffle_writer.cpp)先按原始输入路由，再转换存储载体，不能按 UUID 业务顺序替代宽整数数值顺序。上述是已读路径，不代表所有模式和恢复组合已运行验证；剩余证据见[类型交接待办](#type-boundary-followups)。
+
+### 与 Spark 类型的对应边界
+
+这里对应类型类别，不承诺 Spark SQL 计算兼容。固定依据为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [DataType.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/scala/org/apache/spark/sql/types/DataType.scala)、[TimestampType](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/scala/org/apache/spark/sql/types/TimestampType.scala) 与 [TimestampNTZType](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/api/src/main/scala/org/apache/spark/sql/types/TimestampNTZType.scala)。本次读取类型定义，未核对 Spark 全部函数、转换、Hash 和对应测试。
+
+| 当前公共类型（共19种） | Spark 类型类别 | 等价范围限制 |
+|---|---|---|
+| Boolean | BooleanType | 表示对应不替代逐操作语义核验 |
+| TinyInt / SmallInt / Integer / BigInt | ByteType / ShortType / IntegerType / LongType | PG 来源拓宽和溢出规则另受原合同约束 |
+| UTinyInt / USmallInt / UInteger / UBigInt | 无直接内建无符号整数类型 | 不能用同宽有符号整数替代 |
+| Decimal | DecimalType | 精度、scale、提升、舍入和溢出须分别核验 |
+| Float / Double | FloatType / DoubleType | NaN、正负零、CAST 和错误语义不能从名称推导 |
+| Varchar / Blob | StringType / BinaryType | 文本 collation、长度及 CHAR 规则不自动等价 |
+| Uuid / Time | 无直接内建 UUID/独立 TIME 类型 | 不退成文本或整数后宣称同义 |
+| Date | DateType | 当前公开值域和日期操作准入分别核对 |
+| Timestamp | TimestampNTZType | 均为微秒无时区类别，不保证全部值域/函数同义 |
+| TimestampTz | TimestampType | 均为微秒时间点类别，不保存输入时区身份，不保证全部解析/显示同义 |
+
+Spark ArrayType/MapType/StructType、Interval 家族、VariantType、CharType/VarcharType 及 UDT 不能由上述标量对应推导为已开放。DuckDB 内存类型可表达、跨 Task 可无损交接、公共列可读写返回是三个独立完成条件；后端仍以 DuckDB 为计算语义权威。
 
 ## 3. 映射、值与计算边界
 
@@ -105,7 +141,7 @@ DuckDB通常按DataChunk/Vector执行，可使用flat/constant/dictionary及有�
 <a id="4-为什么剩余类型暂不实现"></a>
 ## 4. 类型扩展的表示约束
 
-类型扩展必须证明来源、Shuffle、持久输出与客户端之间的无损表示；仅验证 DuckDB 内存 SELECT 不足以覆盖文件往返。下表保留既有[原生类型分析](../work-items/duckdb-type-compute-source-review.md)提出的表示风险与设计前提，属于待闭合问题，不将历史探针观测推广为当前版本所有路径的运行结论。
+未完整开放多数是 lemo 公共编码、存储往返或 PG 边界尚未闭合，并非 DuckDB 缺少原生类型。LIST/ARRAY/MAP/STRUCT、宽整数、INTERVAL、ENUM 等已有原生类型；有类型枚举仍不证明所有函数或格式支持。类型扩展必须证明来源、Shuffle、持久输出与客户端之间的无损表示；仅验证 DuckDB 内存 SELECT 不足以覆盖文件往返。下表保留既有[原生类型分析](../work-items/duckdb-type-compute-source-review.md)提出的表示风险与设计前提，属于待闭合问题，不将历史探针观测推广为当前版本所有路径的运行结论。
 
 | 类型 | 表示风险或设计缺口 | 接入前须明确 |
 |---|---|---|
@@ -115,9 +151,9 @@ DuckDB通常按DataChunk/Vector执行，可使用flat/constant/dictionary及有�
 | INTERVAL | 1微秒经当前Parquet写读变成零 | 无损月/日/微秒三分量表示及PG映射；确认比较/Hash归一化和时间算术，不用固定秒数替代月份 |
 | TIME_TZ / TIMETZ | Parquet写读丢偏移量，12:00+05:30成为12:00+00 | 同时保存本地时间和偏移量，并证明比较、排序、Hash及PG二进制等价 |
 | TIME_NS | Parquet变VARCHAR，PG TIME只有微秒 | 纳秒存储身份、无损PG表示及精度运算合同 |
-| TIMESTAMP_NS | Parquet可保留9位，但PG timestamp只有6位 | 单独决定PG公开表示/协议、绑定和精度运算；不能截断成微秒后宣称接通 |
+| TIMESTAMP_NS / TIMESTAMP_TZ_NS | TIMESTAMP_NS已有历史Parquet九位精度观察；TIMESTAMP_TZ_NS文件往返尚未核实。PG timestamp只有6位 | 单独决定PG公开表示/协议、绑定和精度运算；不能截断成微秒后宣称接通 |
 | TIMESTAMP_SEC / TIMESTAMP_MS | Parquet读取提升为已有TIMESTAMP；值可读，独立秒/毫秒类型身份不能保持 | 若确需独立kind，保存/恢复精度身份；仅值读取继续用现有微秒类型，不重复造假身份 |
-| LIST / ARRAY / STRUCT / MAP | DataType不能描述递归元素/字段、固定长度和嵌套NULL | 递归Schema、字段/元素身份与边界、全部持久编码、PG数组/复合或其他明确表示及逐操作能力 |
+| LIST / ARRAY / STRUCT / TUPLE / MAP | 公共DataType尚未开放递归元素/字段、固定长度和嵌套NULL；内部InternalStruct不等于一般公共支持 | 递归Schema、字段/元素身份与边界、全部持久编码、PG数组/复合或其他明确表示及逐操作能力 |
 | UNION / VARIANT | 除递归结构外还缺变体标签、缺失/NULL和值访问合同 | 标签/Schema演进、编码及比较/Hash能力门禁；不能因为物理上类似STRUCT就等同处理 |
 | ENUM | 字典、类型身份、顺序和元信息版本未定义 | 稳定字典与类型权威、演进/恢复及PG映射；不传裸物理码或退成文本 |
 | CHAR | 固定DuckDB兼容/内部枚举不等于独立PG bpchar语义 | 有实际定长补空格需求时单独定义；当前继续只声明VARCHAR能力 |
@@ -131,6 +167,19 @@ SQLNULL/UNKNOWN/ANY/USER/TEMPLATE/STRING_LITERAL/INTEGER_LITERAL/TABLE/LAMBDA/PO
 兼容路径按依赖推进：先确定无损表示及PG边界，再定公共参数/子结构和稳定编码，随后接原生绑定与操作，最后验证分布/持久重放。INTERVAL可作为未来无损存储切片的候选；纳秒、大整数、嵌套/枚举各需独立合同。此处只记录前提，不排期、不继续实现，也不预选新的文件格式或建立旁路执行链路。
 
 新增公共 kind 只能追加稳定 ID，并在相应查询、Task 和结果协议中声明能力要求；具体版本由协议参考维护。解码、表达式、派发及持久输出均须核对类型身份、精度、Hash 和函数实现版本，接收端明确拒绝未知能力，不由本节承诺混版本运行。
+
+<a id="type-boundary-followups"></a>
+### 类型交接待办与证据缺口
+
+主 owner 为本文；处理层级均为 L2 专项分析，接收人待分配，未排期。记录不授权实现或运行产品验证。基线为 `edb8d5a90`（2026-11-25 静态核查）；本次未确认 Hash/排序产品缺陷，未运行引擎或恢复测试。
+
+| 标识/分类/状态 | 已知依据与反证 | 剩余范围、最小下一步与完成条件 |
+|---|---|---|
+| TYPE-CAPABILITY-MATRIX / 证据缺口 / 待核实 | 公共19种标量及内部特殊载体已有实现；现有能力声明不覆盖每种操作。编码拒绝不是引擎不支持的证明 | 沿原能力owner补齐来源/文件往返、参数/结果、CAST、比较、Hash/Join/分组、排序、聚合及格式的逐类型矩阵，分别标注实现、验证、拒绝条件；不因矩阵缺失先建立新注册框架 |
+| TYPE-BOUNDARY-CONSISTENCY / 证据缺口 / 待核实 | 常规Writer与原生路由均对特殊值先适配后Hash，Range先路由后适配，分区复用检查完整类型合同；暂未发现前述载体改变顺序/分桶的可操作缺陷 | 先核对常规Writer、原生COPY、原生存储及复用消费者，再选HUGEINT/UHUGEINT极值、NULL、重复值、复合键、受限STRUCT父/子NULL，比较各路径同合同桶号和单机结果；覆盖适用的AQE、Attempt重试及受支持恢复路径，不扩大恢复能力声明 |
+| TYPE-PUBLIC-EXTENSION / 未实现目标 / 待讨论 | 第4节列出表示约束；内部宽值/STRUCT已有适配反证，不能归结为DuckDB不支持。历史Parquet探针不是固定2.0.0全路径验证 | 每次只选一个类型切片，先复核固定DuckDB源码/测试与现有格式路径，再决定无损表示、公共Schema、PG边界、操作准入和必要版本；实现前单独确认范围。GEOMETRY/一般扩展类型仍需先核实引擎/扩展能力，不从枚举推导支持 |
+
+已有 [state_codec_contracts](../../tests/native_planning/state_codec_contracts.hpp) 断言覆盖宽整数极值/NULL往返、原始身份错配和缺元数据拒绝，以及NULL STRUCT隐藏子字段Hash一致性；读取断言不是本次运行证据。取得上述最终行为与必要验证后在本owner更新或移除活动项，能力页只保留导航。
 
 ## 函数扩展的前置契约（目标，尚未实现）
 

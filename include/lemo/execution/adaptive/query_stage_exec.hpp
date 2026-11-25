@@ -115,6 +115,11 @@ public:
     virtual int32_t num_partitions(const ShufflePtr &) const {
         throw std::logic_error("actual Shuffle partitioner count provider unavailable");
     }
+    // Source getMapSizesForReduceId: one size per original map slot, -1 when
+    // the current selected view is unavailable. No output selection authority.
+    virtual std::vector<int64_t> map_sizes_for_reduce_id(const ShufflePtr &, int32_t, int32_t) const {
+        throw std::logic_error("actual per-map Shuffle block sizes provider unavailable");
+    }
     // Native equivalent of stage.shuffle.getShuffleRDD(specs), owner-local only.
     // It must use the existing selected-output/Shuffle backend. No static read
     // fallback may ignore the arrangement when the backend is not installed.

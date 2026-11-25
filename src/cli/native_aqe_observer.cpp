@@ -1,4 +1,5 @@
 #include "lemo/cli/native_aqe_observer.hpp"
+#include "lemo/cli/native_shuffle_map_sizes.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
 #include "lemo/catalyst/trees/planning_fields.hpp"
@@ -25,8 +26,8 @@ void add(uint64_t &sum, uint64_t value) {
 // but cannot retain, borrow or recover it. Statistics contain no AttributeMap.
 class Submission final : public aq::ShuffleExchangeRuntime {
 public:
-    static std::shared_ptr<Submission> create(e::PlanningObjectIdentity key, int32_t mappers, int32_t reducers) {
-        auto value = std::shared_ptr<Submission>(new Submission(std::move(key), mappers, reducers));
+    static std::shared_ptr<Submission> create(e::PlanningObjectIdentity key, int32_t mappers, int32_t reducers, int32_t shuffle) {
+        auto value = std::shared_ptr<Submission>(new Submission(std::move(key), mappers, reducers, shuffle));
         value->issued_ = value;
         return value;
     }
@@ -50,19 +51,27 @@ public:
     }
     int32_t num_mappers(const ShufflePtr &exchange) const override { check(exchange); return mappers_; }
     int32_t num_partitions(const ShufflePtr &exchange) const override { check(exchange); return reducers_; }
-    void statistics(c::BigInt bytes, c::BigInt rows) {
+    std::vector<int64_t> map_sizes_for_reduce_id(const ShufflePtr &exchange, int32_t shuffle, int32_t reducer) const override {
+        check(exchange);
+        require(shuffle == shuffle_id_ && reducer >= 0 && reducer < reducers_, "foreign native Shuffle map-size request");
+        return map_sizes_ ? map_sizes_->for_reducer(reducer) : std::vector<int64_t>(mappers_, -1);
+    }
+    void invalidate_map_sizes() { map_sizes_.reset(); } // Revoke derived statistics only, never outputs.
+    void statistics(c::BigInt bytes, c::BigInt rows, NativeShuffleMapSizes map_sizes) {
         require(!statistics_, "native Shuffle statistics already settled");
         statistics_.emplace(std::move(bytes), std::move(rows));
+        map_sizes_.emplace(std::move(map_sizes));
     }
 private:
-    explicit Submission(e::PlanningObjectIdentity key, int32_t mappers, int32_t reducers)
-        : key_(std::move(key)), signal_(aq::NativeMaterializationSignal::create()), mappers_(mappers), reducers_(reducers) {}
+    explicit Submission(e::PlanningObjectIdentity key, int32_t mappers, int32_t reducers, int32_t shuffle)
+        : key_(std::move(key)), signal_(aq::NativeMaterializationSignal::create()), mappers_(mappers), reducers_(reducers), shuffle_id_(shuffle) {}
     void check(const ShufflePtr &exchange) const {
         require(e::CurrentAccess::get().matches_identity(key_, exchange), "foreign native Shuffle runtime");
     }
     const e::PlanningObjectIdentity key_;
     const aq::NativeMaterializationSignal signal_;
-    const int32_t mappers_, reducers_;
+    const int32_t mappers_, reducers_, shuffle_id_;
+    std::optional<NativeShuffleMapSizes> map_sizes_;
     std::weak_ptr<Submission> issued_;
     std::optional<std::pair<c::BigInt, c::BigInt>> statistics_;
 };
@@ -172,7 +181,10 @@ public:
         for (auto &entry : runtime.entries) {
             auto &value = entry.second;
             if (value.source && std::find(value.source->statistics.selected.begin(), value.source->statistics.selected.end(), identity)
-                    != value.source->statistics.selected.end()) value.invalidated = true;
+                    != value.source->statistics.selected.end()) {
+                value.invalidated = true;
+                value.submission->invalidate_map_sizes();
+            }
         }
     }
     std::optional<AdaptiveShuffleStatistics> shuffle_statistics(Runtime &runtime,
@@ -214,6 +226,7 @@ public:
                     }
                     aq::ShuffleQueryStageCompletion::failure(*current, current->outcome()->failure());
                 }
+                entry.second.submission->invalidate_map_sizes();
                 entry.second.source.reset();
             }
             runtime.closed = true;
@@ -242,7 +255,7 @@ private:
         // The original immutable producer layout owns the map count. Attempts,
         // selected manifests and recovery generations never redefine it.
         value.submission = Submission::create(access.identity_key(binding.exchange),
-            static_cast<int32_t>(source->tasks.size()), static_cast<int32_t>(binding.buckets));
+            static_cast<int32_t>(source->tasks.size()), static_cast<int32_t>(binding.buckets), binding.shuffle_id);
         c::PlanningFailure::Ptr closed;
         try { throw std::runtime_error("native AQE query closed before Shuffle completion"); }
         catch (...) { closed = c::PlanningFailure::capture_current(access); }
@@ -251,6 +264,7 @@ private:
         auto current = c::NodeFactory<aq::ShuffleQueryStageExec>::make(access, next_stage, binding.exchange,
             binding.exchange->canonicalized(), aq::NativeShuffleRuntime::make(c::qualify_native(value.submission)), outcome);
         (void)current->materialize();
+        if (auto old = runtime.entries.find(binding.exchange_id); old != runtime.entries.end()) old->second.submission->invalidate_map_sizes();
         fields_.get<1>()[binding.exchange_id] = access.member(current);
         runtime.entries.insert_or_assign(binding.exchange_id, std::move(value));
     }
@@ -309,7 +323,13 @@ private:
             bytes.push_back(part.stored_bytes); total_bytes += part.stored_bytes; rows += part.rows;
         }
         auto stats = aq::NativeMaterializationMapStats::create(binding.shuffle_id, std::move(bytes));
-        value.submission->statistics(std::move(total_bytes), std::move(rows));
+        const auto &definitions = runtime.definition->plan().stages;
+        const auto producer = std::find_if(definitions.begin(), definitions.end(), [&](const auto &s) { return s.id == binding.producer_stage; });
+        require(producer != definitions.end(), "native Shuffle producer layout disappeared");
+        std::vector<uint32_t> map_tasks;
+        for (const auto &task : producer->tasks) map_tasks.push_back(task.id);
+        auto map_sizes = NativeShuffleMapSizes::create(*source, map_tasks, binding.output_port, static_cast<int32_t>(binding.buckets));
+        value.submission->statistics(std::move(total_bytes), std::move(rows), std::move(map_sizes));
         value.producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats)));
         aq::ShuffleQueryStageCompletion::success(*stage(binding.exchange_id), stats);
         value.source = source; value.generation = source->generation;

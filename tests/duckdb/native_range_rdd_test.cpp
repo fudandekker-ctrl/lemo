@@ -3,6 +3,7 @@
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/protocol/task.hpp"
+#include "lemo/execution/limit.hpp"
 #include "lemo/native_planning/fragment.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -199,6 +200,34 @@ int main() {
         run_partitions(heap,services,0,5,-1,3,1,{});
         run_partitions(heap,services,low,high,high,3,1,{{low},{-1},{high-1}});
         run_partitions(heap,services,high,low,low,3,1,{{},{high},{-1}});
+        // Spark BaseLimitExec.doExecute takes N from each original partition.
+        for(int bound:{0,2,20}) {
+            std::shared_ptr<NativeBatchRDD> limited_core;
+            heap.invoke([&](e::PlanningOwnerAccess &) {
+                auto thread_root=util::ThreadContext::bind_root();auto input=make_range(services,0,10,1,3);
+                auto backend=test::native_rdd::backend(services);
+                auto projected=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->project(
+                    test::native_rdd::make<e::ProjectExec>(c::Project::ProjectList{input->region()->output()[0]},input->region()),input));
+                auto limited=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->limit(
+                    test::native_rdd::make<e::LocalLimitExec>(bound,projected->region()),projected));
+                check(*limited->partitions()==*input->partitions(),"Range LocalLimit changed its parent partitions");
+                auto fragment=compile_native_rdd_region(*limited).computation->fragment();
+                check(fragment.format_version==75 && native_task_protocol(fragment)==89,"Range Limit lost its Worker capability");
+                auto old=fragment;old.format_version=71;auto verify=services->open_compile_session();
+                rejects([&]{restore_native_task_plan(verify->connection(),old);},"actual native ordering");
+                limited_core=test::native_rdd::export_core<NativeBatchRDD>(limited);
+            });
+            heap.collect();
+            const std::vector<std::vector<int64_t>> expected=bound==0?std::vector<std::vector<int64_t>>(3):
+                bound==2?std::vector<std::vector<int64_t>>{{0,1},{3,4},{6,7}}:
+                std::vector<std::vector<int64_t>>{{0,1,2},{3,4,5},{6,7,8,9}};
+            for(size_t i=0;i<expected.size();++i)for(int attempt=0;attempt<2;++attempt) {
+                auto task=std::make_shared<Context>(int32_t(i));auto stream=limited_core->iterator(*limited_core->partitions()->at(i),*task);
+                std::vector<int64_t> actual;
+                while(stream->has_next()) {auto chunk=stream->next();for(d::idx_t row=0;row<chunk->size();++row)actual.push_back(chunk->GetValue(0,row).GetValue<int64_t>());}
+                check(actual==expected[i],"Range LocalLimit crossed partition bounds or changed retry output");task->mark_task_completed();
+            }
+        }
         std::shared_ptr<NativeBatchRDD> empty_filtered;
         heap.invoke([&](e::PlanningOwnerAccess &) {
             auto thread_root=util::ThreadContext::bind_root();

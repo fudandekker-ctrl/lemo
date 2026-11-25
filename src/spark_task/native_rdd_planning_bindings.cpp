@@ -297,12 +297,13 @@ NativeLimitBounds collect_bounds(const e::CollectLimitExec &node,NativeCollectLi
 void require_collect_child(const e::CollectLimitExec &node,const NativeBatchPlanningRDD &parent) {
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()),
         "native Collect parent differs from actual child computation");
-    // This increment accepts the genuine fixed-source chain only. Merely
-    // advertising Single or matching attributes does not qualify another leaf.
+    // Authenticate the actual fixed source or supported source evaluator chain.
+    // A Single property or matching attributes alone does not qualify a leaf.
     auto access=e::CurrentAccess::get();
     auto current=parent.self();
     while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current))current=narrow->parent();
-    require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)),"native Collect requires its actual fixed-source chain");
+    require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)) || bool(find_native_partition_input(parent)),
+        "native Collect requires its actual fixed-source or partition-input chain");
 }
 
 void require_take_ordered_child(const e::TakeOrderedAndProjectExec &node,const NativeBatchPlanningRDD &parent) {

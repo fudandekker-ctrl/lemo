@@ -12,6 +12,7 @@
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/protocol/task.hpp"
+#include "lemo/execution/limit.hpp"
 #include <duckdb.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <atomic>
@@ -220,8 +221,46 @@ void exercise(const fs::path &root){
                 test::native_rdd::make<c::Alias>(filtered->region()->output()[0],"renamed"),filtered->region()->output()[1]},filtered->region()),filtered));
         check(*projected->partitions()==*input->partitions() && projected->dependencies()->size()==1,
             "P/F did not preserve the actual parent Partition vector and narrow dependency");
-        rejects([&]{backend->collect_limit(test::native_rdd::make<e::CollectLimitExec>(0,projected->region()),projected);},
-            "Project/Filter consumers only");
+        auto collect_zero=test::native_rdd::cast<NativeEmptyPlanningRDD>(backend->collect_limit(
+            test::native_rdd::make<e::CollectLimitExec>(0,projected->region()),projected));
+        check(collect_zero && collect_zero->get_num_partitions()==1,"CollectLimit zero must own one real empty partition");
+        for(int bound:{0,1,2}) {
+            auto limited=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->limit(
+                test::native_rdd::make<e::LocalLimitExec>(bound,projected->region()),projected));
+            check(*limited->partitions()==*input->partitions(),"LocalLimit changed parent partitions");
+            auto compiled=compile_native_rdd_region(*limited);
+            check(compiled.computation->fragment().format_version==74 && native_task_protocol(compiled.computation->fragment())==89,
+                "collection Limit lost its distinct Worker capability");
+            auto old=compiled.computation->fragment();old.format_version=70;
+            auto verify=services->open_compile_session();
+            rejects([&]{restore_native_task_plan(verify->connection(),old);},"standalone native scan");
+            auto core=test::native_rdd::export_core<NativeBatchRDD>(limited);
+            native_actions.push_back([core,bound] {
+                const std::vector<Rows> expected=bound?std::vector<Rows>{{{"1","x"}},{},{{"1","x"}}}:std::vector<Rows>(3);
+                for(size_t i=0;i<expected.size();++i) for(int attempt=0;attempt<2;++attempt) {
+                    auto task=std::make_shared<Context>(int32_t(i));auto stream=core->iterator(*core->partitions()->at(i),*task);
+                    check(drain(stream)==expected[i],"collection LocalLimit crossed a partition or ran before Filter");task->mark_task_completed();
+                }
+            });
+        }
+        auto final=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(backend->collect_limit(
+            test::native_rdd::make<e::CollectLimitExec>(2,projected->region(),1),projected));
+        auto gathered=test::native_rdd::cast<NativeShuffledPlanningRDD>(final->parent());
+        auto candidate=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(gathered->parent());
+        check(final->get_num_partitions()==1 && candidate->get_num_partitions()==3 &&
+            candidate->phase_binding()->count()==std::optional<uint64_t>{2} && candidate->phase_binding()->skip()==0 &&
+            final->phase_binding()->count()==std::optional<uint64_t>{1} && final->phase_binding()->skip()==1,
+            "Collect changed Spark's local upper bound or global offset");
+        check(compile_native_rdd_region(*candidate).computation->fragment().format_version==74,
+            "collection Collect candidate lost its partition evaluator");
+        auto candidate_core=test::native_rdd::export_core<NativeBatchRDD>(candidate);
+        native_actions.push_back([candidate_core] {
+            const std::vector<Rows> expected{{{"1","x"}},{},{{"1","x"}}};
+            for(size_t i=0;i<expected.size();++i) {
+                auto task=std::make_shared<Context>(int32_t(i));auto stream=candidate_core->iterator(*candidate_core->partitions()->at(i),*task);
+                check(drain(stream)==expected[i],"Collect applied offset before its Single Shuffle");task->mark_task_completed();
+            }
+        });
         auto pipeline=compile_native_rdd_region(*projected);
         check(pipeline.computation->fragment().format_version==70,"Local P/F lost its pipeline proof");
         auto old=pipeline.computation->fragment();old.format_version=68;

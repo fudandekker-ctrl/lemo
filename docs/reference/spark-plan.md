@@ -1096,11 +1096,11 @@ LeftOuter 使用独立 **format72 / Task88**，原实现基线 current Task86、
 新增 `native_left_outer_sort_merge_join_rdd_execution` 沿资源4/180秒双Worker，定义9场景和基础重放，含显式MERGE及无hint（禁自动广播）、复合/残余ON、NULL/重复、空左右/双侧、IS NULL、公开右nullable和完整三Stage分区域。codec补Inner/LEFT双格式、实际NULLS FIRST左键顺序、行袋与互改格式/非法类型/Sort/键拒绝；protocol补Task88旧Worker87拒绝与封套往返。**所有新增/修改用例未编译、未运行**，无运行正确性、恢复/取消或性能证据。
 
 
-普通 LeftSemi / LeftAnti SMJ 增量采用独立 **format73 / format74，最低 Task89**（实施基线格式上限72、Task88）。保留 Inner65/86、LeftOuter72/88 的 exact matcher；Semi73 与 Anti74 恢复时必须分别为 native SEMI、ANTI，互改格式或降成旧格式均拒绝。沿同一完整 Hash tuple、双侧真实 ASC NULLS FIRST、同 reducer 配对、左键输出 Sort 证明，无新 Stage、数据通道或输出权威。Task89 的普通/Region/计算定义/结果/sparse 封套保留最低89，旧Worker88派发前拒绝；表写/mapped-read组合继续拒绝。
+普通 LeftSemi / LeftAnti SMJ 增量采用独立 **format76 / format77，最低 Task90**（原实现基线格式上限72、Task88；集成保留远端输入LIMIT的74/75、Task89，SMJ顺延76/77、Task90）。保留 Inner65/86、LeftOuter72/88 的 exact matcher；Semi76 与 Anti77 恢复时必须分别为 native SEMI、ANTI，互改格式或降成旧格式均拒绝。沿同一完整 Hash tuple、双侧真实 ASC NULLS FIRST、同 reducer 配对、左键输出 Sort 证明，无新 Stage、数据通道或输出权威。Task90 的普通/Region/计算定义/结果/sparse 封套保留最低90，旧Worker89派发前拒绝；表写/mapped-read组合继续拒绝。
 
 本批实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 SortMergeJoinEvaluatorFactory.scala 的 LeftSemi 与 LeftAnti 分支、SortMergeJoinExec 已有 required/output ordering 与左stream/右buffer选择，以及 ExistenceJoinSuite.scala 的 SMJ、重复、NULL、完整残余 ON 期望。Semi 从等键候选中发现完整 ON 为 TRUE 才输出一次原左行；普通 Anti 在没有这样的匹配时输出原左行，NULL/UNKNOWN不算匹配。右重复不放大结果，左重复仍按行袋保留，空RHS时Semi为空、Anti保左。输出仅原左属性/类型/nullable及左分区/键排序；不开放 ExistenceJoin、null-aware NOT IN、Right/Full/skew，DuckDB仍承担本地 SEMI/ANTI、算法选择、内存及spill，不移植Spark逐行扫描/缓冲。
 
-新增 `native_left_semi_sort_merge_join_rdd_execution` / `native_left_anti_sort_merge_join_rdd_execution` 沿双Worker、资源4/180秒，各定义9场景和基础重放：显式MERGE及无hint（禁自动广播）、单/复合键、残余ON、NULL/重复、空左右/双侧、Project/IS NULL、仅左输出/分区与完整三Stage域。codec将Inner/LEFT/Semi/Anti分别对照独立SQL行袋、实际NULLS FIRST键顺序、仅左schema、错标/键/排序拒绝；protocol增加73/74→89、旧Worker88及Region/结果/sparse/定义往返断言。**本批未编译、未运行这些用例**；无运行正确性、恢复/取消或性能证据，PG和DuckDB内核未改。
+新增 `native_left_semi_sort_merge_join_rdd_execution` / `native_left_anti_sort_merge_join_rdd_execution` 沿双Worker、资源4/180秒，各定义9场景和基础重放：显式MERGE及无hint（禁自动广播）、单/复合键、残余ON、NULL/重复、空左右/双侧、Project/IS NULL、仅左输出/分区与完整三Stage域。codec将Inner/LEFT/Semi/Anti分别对照独立SQL行袋、实际NULLS FIRST键顺序、仅左schema、错标/键/排序拒绝；protocol增加76/77→90、旧Worker89及Region/结果/sparse/定义往返断言。**本批未编译、未运行这些用例**；无运行正确性、恢复/取消或性能证据，PG和DuckDB内核未改。
 
 
 ### 零业务列与私有 RowWitness 的 EP 槽

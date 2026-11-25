@@ -493,8 +493,8 @@ int main() {
                 for(unsigned kind:{0u,1u,2u,3u}) {
                     // Metadata transport only; the codec suite independently proves
                     // both sorted inputs and the actual Inner/LEFT/output Order graph.
-                    const uint32_t required=kind>=2?89:kind==1?88:86;
-                    auto ordered=identity;ordered.format_version=kind>=2?71+kind:kind==1?72:65;ordered.join_keys=true;
+                    const uint32_t required=kind>=2?90:kind==1?88:86;
+                    auto ordered=identity;ordered.format_version=kind>=2?74+kind:kind==1?72:65;ordered.join_keys=true;
                     auto right=ordered.sources.front();right.port=ordered.sources.front().port+1;right.identity+="-right";
                     ordered.sources.push_back(right);
                     const auto l=ordered.sources[0].port,r=ordered.sources[1].port;
@@ -609,14 +609,14 @@ int main() {
                 malformed=range;malformed.generators=false;rejects([&]{validate_native_task_fragment(malformed);});
                 rejects([&]{make_native_region_base({{{1,range,{}}},{{0,1}}},{});});
             }
-            for(bool is_range:{false,true}) {
+            for(bool with_limit:{false,true}) for(bool is_range:{false,true}) {
                 auto pipeline=identity;pipeline.sources.clear();pipeline.partitioning={NativePartitionScope::RowLocal,{}};
-                pipeline.format_version=is_range?71:70;pipeline.generators=is_range;
+                pipeline.format_version=with_limit?(is_range?75:74):(is_range?71:70);pipeline.generators=is_range;
                 if(is_range)pipeline.range_input=NativeRangeInputContract{0,10,1,3};else pipeline.collection_partitions=3;
                 check_fragment_size(pipeline);
                 auto selected=task;selected.native_fragment=pipeline;
                 if(is_range)selected.range_partition=0;else selected.collection_partition=0;
-                require(required_task_protocol(selected)==87 && !task_protocol_compatible(selected,86),
+                require(required_task_protocol(selected)==(with_limit?89u:87u) && !task_protocol_compatible(selected,with_limit?88:86),
                     "input evaluator admitted a Worker that only supports pure leaves");
                 result_port_roundtrip(selected);
                 for(bool cached:{false,true}) {

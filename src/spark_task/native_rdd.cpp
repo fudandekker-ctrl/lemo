@@ -231,7 +231,8 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_aggregate
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_limit(
         e::PlanningBorrow<const e::CollectLimitExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    require_non_one_row_parent(parent);
+    require(!parent || !find_native_one_row_input(*parent),
+        "OneRowRelation supports actual Project/Filter consumers only");
     require(node && parent && parent->services() == services() && parent->context() == context(),
         "native Collect requires its actual same-query parent RDD");
     if (node->limit()==0 || parent->get_num_partitions()==0)
@@ -275,7 +276,8 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::take_ordered(
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::limit(e::PlanningBorrow<const e::BaseLimitExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    require_non_one_row_parent(parent);
+    require(!parent || !find_native_one_row_input(*parent),
+        "OneRowRelation supports actual Project/Filter consumers only");
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native Limit backend requires its actual same-query parent RDD");
     auto binding = c::NodeFactory<NativeLimitBinding>::make(access, node, parent);
