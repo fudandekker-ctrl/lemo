@@ -127,10 +127,27 @@ bool CatalystExpressionCompiler::is_lossless_decimal_widening(
     });
     return result;
 }
+bool CatalystExpressionCompiler::is_lossless_integral_decimal_cast(
+        const execution::PlanningBorrow<const c::Cast> &conversion) const {
+    if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
+            !conversion->deterministic() || conversion->child()->throwable() || conversion->child()->foldable() ||
+            !conversion->native_binding()->null_intolerant) return false;
+    const auto source=conversion->child()->data_type(),target=conversion->data_type();
+    using Id=d::LogicalTypeId;
+    if ((source.id()!=Id::TINYINT && source.id()!=Id::SMALLINT && source.id()!=Id::INTEGER && source.id()!=Id::BIGINT) ||
+            source.HasAlias() || target.HasAlias() || target.id()!=Id::DECIMAL) return false;
+    bool result=false;
+    connection_.context->RunFunctionInTransaction([&] {
+        const auto &casts=d::CastFunctionSet::Get(*connection_.context);
+        result=!casts.CanOverrideDefaultCast(source,target) && !casts.CanOverrideDefaultCast(target,source) &&
+            d::BoundCastExpression::CastIsInvertible(source,target);
+    });
+    return result;
+}
 std::optional<d::Value> CatalystExpressionCompiler::unwrap_decimal_literal(
         const execution::PlanningBorrow<const c::Cast> &conversion,
         const execution::PlanningBorrow<const c::Literal> &literal) const {
-    if (!literal || literal->value().IsNull() || !is_lossless_decimal_widening(conversion)) return {};
+    if (!literal || literal->value().IsNull() || (!is_lossless_decimal_widening(conversion) && !is_lossless_integral_decimal_cast(conversion))) return {};
     const auto source=conversion->child()->data_type(), target=conversion->data_type();
     if (!target.EqualsIncludingCollation(literal->data_type())) return {};
     std::optional<d::Value> result;

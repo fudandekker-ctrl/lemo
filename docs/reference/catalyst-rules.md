@@ -1152,6 +1152,10 @@ Boolean→Decimal 候选按固定 DuckDB 的实际映射实现，不预设 true=
 
 新增boolean_numeric_literal_order服务对目标Decimal/FLOAT/DOUBLE使用ValueOperations比较常量与实际映射；原floating接口仍仅开放原两浮点目标。Boolean Comparison与IN/InSet共用合法五种顺序关系、NULL/legacy/重绑/单source机制，非匹配Decimal项剔除，绝不反向Cast常量到Boolean。新增五种Decimal形状含p=s和p>s、跨存储宽度的原生两端点、六比较双向、NULL/小数/负值及IN/InSet/NOT空集和重复矩阵；原式与改写式均由原生向量执行器作为对照。仅编写未编译/运行，默认排除不变；固定DuckDB源码行为为语义依据，不将Spark固定0/1假设覆盖其映射。
 
+整数→Decimal 的首批数值比较源分支已补，限定 TINYINT/SMALLINT/INTEGER/BIGINT，列侧由新 native is_lossless_integral_decimal_cast 复用 DuckDB CastIsInvertible 的完整源域容量证明，排除正反 custom Cast、TRY、alias、foldable/throwable source。复用 DecimalLiteral 常量精确往返服务及重绑定路径，仅消除独立证明安全的 Decimal Cast 保守异常标记，算子和来源错误仍拦截。整数来源尚不进入 Decimal 舍入、端点或 IN/InSet 分支；非精确、逆转换溢出、NULL字面量和资格不足保留原式。
+
+新增四种signed源、Decimal不同宽度的六比较双方向向量对照，覆盖NULL、最小/最大整数及内部值；补非整数常量、逆转换溢出和目标容量不足保留，已有Decimal source路径不扩大。依据为固定Spark数值分支canUpCast/精确roundtrip和固定DuckDB CastIsInvertible/原生常量转换，不另写整数或Decimal计算。仅编写未编译/运行，默认排除不变，不宣称此候选已验证。
+
 ## SimplifyCasts
 
 [接口](../../include/lemo/catalyst/optimizer/simplify_casts.hpp)/[实现](../../src/catalyst/optimizer/simplify_casts.cpp)按固定 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `optimizer/expressions.scala:1100–1121` 完整 object 核读并移植分支与机制。实际核读 SimplifyCastsSuite 全部141行、Cast.canUpCast、UpCastRule 和 DecimalType 相关规则；未运行 JVM suites。保留 transformAllExpressionsWithPruning、CAST 模式、同一 ruleId 和原分支顺序，不跨嵌入子查询作用域另作规划。
