@@ -19,18 +19,20 @@ public:
     void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
         require(source && source->statistics.stage_id == stage && source->statistics.query_id == initial_->query(),
             "native source receipt uses another execution");
-        if (stage == initial_->plan().result_stage) return;
+        if (stage == initial_->plan().result_stage || result_submitted_) return;
         require(source->statistics.plan_sha256 == initial_->sha256(),"native source producer uses another original definition");
         sources_.insert_or_assign(stage,std::move(source));
     }
     void invalidated(const TaskIdentity &identity) override {
         sources_.erase(identity.stage_id);
+        if (result_submitted_) return; // Fixed admitted PP; native DAG retries its inputs.
         pending_.reset(); candidate_ = {}; fallback_ = {}; receipt_.reset();
     }
     std::unique_ptr<SourceAdaptiveRevision> prepare(e::PlanningOwnerAccess &access,
             NativeAdaptiveSparkPlanExec::NativePtr controller, std::shared_ptr<const ExecutionPlanSnapshot> base,
             uint32_t stage, uint32_t) override {
         require(!closed_ && base == admitted_,"source candidate uses another admitted EP");
+        if (result_submitted_) return {};
         if (stage != base->plan().result_stage) return {};
         auto provisional = controller->provisional_result_plan();
         require(provisional && !pending_ && !receipt_,"source Result candidate is missing or already awaiting a receipt");
@@ -100,7 +102,7 @@ public:
     }
     void finish(e::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
             std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed, bool installed) override {
-        require(!closed_ && pending_ && base == admitted_ && proposed == pending_ && !receipt_,
+        require(!closed_ && !result_submitted_ && pending_ && base == admitted_ && proposed == pending_ && !receipt_,
             "source admission receipt does not identify its exact pending candidate");
         if (installed) admitted_ = proposed;
         installed_ = installed; receipt_ = installed; pending_.reset();
@@ -121,6 +123,15 @@ public:
                 "rejected source candidate did not preserve the original native computation");
         }
     }
+    bool result_submitted(e::PlanningOwnerAccess &access, NativeAdaptiveSparkPlanExec::NativePtr controller,
+            a::StageMaterializationSubmission::Ptr record) override {
+        require(!result_submitted_ && record && record->stage() == controller->executed_plan(),
+            "source read recovery requires the actual unique Result record");
+        validate_result_plan(access,record->stage()->plan());
+        result_submitted_ = true;
+        sources_.clear(); // Native OutputTracker owns replacement materializations.
+        return true;
+    }
     void close(std::exception_ptr) override {
         closed_ = true; pending_.reset(); sources_.clear(); candidate_ = {}; fallback_ = {}; original_ = {};
     }
@@ -130,7 +141,7 @@ private:
     std::shared_ptr<const ExecutionPlanSnapshot> admitted_, pending_;
     std::map<uint32_t,std::shared_ptr<const Materialization>> sources_;
     std::optional<bool> receipt_;
-    bool enabled_ = true, installed_ = false, closed_ = false;
+    bool enabled_ = true, installed_ = false, closed_ = false, result_submitted_ = false;
 };
 }
 NativeAdaptiveRevisionDriverFactory make_native_coalesced_revision_driver_factory() {

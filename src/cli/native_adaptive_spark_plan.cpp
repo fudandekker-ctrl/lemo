@@ -128,6 +128,20 @@ void NativeAdaptiveSparkPlanExec::on_stage_submitted(a::StageMaterializationSubm
     if (e::CurrentAccess::get().cast<const a::ShuffleQueryStageExec>(submission->stage())) registry()->attach(submission);
     else services()->register_non_shuffle_submission(submission);
 }
+void NativeAdaptiveSparkPlanExec::handoff_result_read_recovery(a::StageMaterializationSubmission::Ptr record) const {
+    auto access = e::CurrentAccess::get();
+    if (result_read_recovery_ || !source_action_suspended() || !record || record->stage() != executed_plan() ||
+            !access.cast<const a::ResultQueryStageExec>(executed_plan()))
+        throw std::logic_error("native read recovery requires this controller's unique pending Result submission");
+    registry()->handoff_result_reads(record);
+    result_read_recovery_ = true;
+}
+void NativeAdaptiveSparkPlanExec::invalidate_result_reads() const {
+    if (!result_read_recovery_) throw std::logic_error("native Result read recovery was not admitted");
+    auto stages = registry()->invalidated_stages();
+    stages.erase(std::remove_if(stages.begin(),stages.end(),[&](const auto &stage) { return shuffle_stage_retired(stage); }),stages.end());
+    retire_result_read_outcomes(stages);
+}
 NativeAdaptiveSparkPlanExec::ActionProgress NativeAdaptiveSparkPlanExec::recover_invalidated_shuffles() const {
     auto stages = registry()->invalidated_stages();
     stages.erase(std::remove_if(stages.begin(), stages.end(), [&](const auto &stage) { return shuffle_stage_retired(stage); }), stages.end());

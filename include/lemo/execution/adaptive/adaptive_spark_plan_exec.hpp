@@ -119,6 +119,9 @@ protected:
     // retired outcomes cannot publish into the rebuilt graph.
     void retire_shuffle_stages(const std::vector<PlanningBorrow<const ShuffleQueryStageExec>> &) const;
     ActionProgress resume_after_shuffle_invalidation() const;
+    // Historical source publications stay immutable while the already-running
+    // Result handler's native DAG repairs its fixed ordinary read domain.
+    void retire_result_read_outcomes(const std::vector<PlanningBorrow<const ShuffleQueryStageExec>> &) const;
     bool source_action_suspended() const { return action_active_ && !action_turn_active_; }
     bool shuffle_stage_retired(PlanningBorrow<const ShuffleQueryStageExec>) const;
     // Non-blocking owner turn: no event means no state advance. The external

@@ -12,6 +12,9 @@
 #include "lemo/cli/native_result_action.hpp"
 #include "lemo/cli/native_result_stage.hpp"
 #include "lemo/cli/native_adaptive_result_action.hpp"
+#include "lemo/cli/native_aqe_shuffle_read.hpp"
+#include "lemo/cli/native_materialization_failure.hpp"
+#include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/planning_heap.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -19,6 +22,7 @@
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/master/planning.hpp"
 #include "lemo/master/materialization.hpp"
+#include "lemo/master/adaptive_plan_state.hpp"
 #include "lemo/master/native_job.hpp"
 #include "lemo/scheduler/active_job.hpp"
 #include "lemo/scheduler/result_stage.hpp"
@@ -558,7 +562,131 @@ private:
     const NativeRDDExecution execution_;
     const std::shared_ptr<ResultDriverFacts> facts_;
 };
-struct CoalescedDriverFacts { size_t jobs=0, proposals=0, installed=0, results=0; bool final=false; };
+// Metadata-only lifecycle fixture. Uses actual source controller, native reader,
+// authentication and admission; it does not claim Worker payload execution.
+class RecoveryMetadataOwner final : public AdaptiveMaterializationObserver {
+public:
+    bool source_controls_replanning() const noexcept override { return true; }
+    void completed(uint32_t,std::shared_ptr<const Materialization>) override {}
+    void invalidated(const TaskIdentity &,const std::string &) override {}
+    std::optional<AdaptiveShuffleStatistics> shuffle_statistics(std::shared_ptr<const Materialization>,uint32_t) override {
+        throw std::logic_error("metadata fixture must not issue an alternative statistics view");
+    }
+    void close(std::exception_ptr) override {}
+};
+void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDExecution &lowered,
+        e::QueryExecution::Ptr qe,bool cancel) {
+    namespace aq=e::adaptive;
+    auto definition=lowered.query.bind_execution(cancel?"source-meta-cancel":"source-meta-repair").plan;
+    auto services=make_native_row_adaptive_plan_services(access,qe);
+    auto context=make<aq::AdaptiveExecutionContext>(qe->session(),qe);
+    auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
+    auto controller=make_native_adaptive_spark_plan(access,lowered,qe->to_rdd()->region(),context,definition,*ids,{},services,qe->to_rdd());
+    auto driver=make_native_coalesced_revision_driver_factory()(access,controller,definition);
+    controller->enable_result_admission();
+    c::PlanningFailure::Ptr closed;
+    try { throw std::runtime_error("metadata Result fixture closed"); } catch(...) { closed=c::PlanningFailure::capture_current(access); }
+    auto signal=aq::NativeMaterializationSignal::create();
+    auto outcome=aq::MaterializationOutcome::from_signal(access,signal,closed);
+    auto producer=aq::MaterializationProducerGuard::create(access,outcome);
+    using Capture=std::tuple<aq::MaterializationOutcome::Ptr>;
+    auto handler=aq::ResultQueryStageExec::Handler::make(access,Capture{outcome},
+        +[](e::PlanningOwnerAccess &,const Capture &capture,e::SparkPlan::Ptr) { return aq::MaterializationFuture(std::get<0>(capture)); });
+    auto begun=controller->begin_final_plan_update(handler);
+    check(begun.submissions.size()==1,"recovery fixture must begin with one actual source Shuffle submission");
+    auto original_stage=access.cast<const aq::ShuffleQueryStageExec>(begun.submissions[0]->stage());
+    auto binding=controller->registry()->binding_for(original_stage->shuffle());
+    const auto selected=[&](uint64_t generation,uint32_t attempt) {
+        auto value=std::make_shared<Materialization>();value->generation=generation;
+        std::vector<ResultManifest> manifests;
+        for(const auto &stage:definition->plan().stages)if(stage.id==binding.producer_stage)for(const auto &task:stage.tasks) {
+            ResultManifest manifest{{definition->query(),stage.id,task.id,task.id==stage.tasks.front().id?attempt:0},{}};
+            for(uint32_t bucket=0;bucket<binding.buckets;++bucket)
+                manifest.outputs.push_back({bucket,"/tmp/source-recovery-metadata-"+std::to_string(task.id)+"-"+std::to_string(bucket),1,10,binding.output_port});
+            value->blocks.producers.push_back(std::make_shared<const ResultManifest>(manifest));manifests.push_back(std::move(manifest));
+        }
+        value->statistics=summarize_stage(definition->plan(),definition->query(),definition->sha256(),binding.producer_stage,manifests);
+        return std::shared_ptr<const Materialization>(std::move(value));
+    };
+    auto factory=make_native_source_shuffle_query_stage_observer(access,controller->registry(),
+        [](auto,auto) { return std::make_unique<RecoveryMetadataOwner>(); });
+    auto observer=factory(definition,{});
+    auto first=selected(1,0);observer->completed(binding.producer_stage,first);driver->completed(binding.producer_stage,first);
+    check(controller->advance_final_plan_update().submissions.empty() && controller->provisional_result_plan(),
+        "provisional source PP must not submit its Result handler");
+    auto proposal=driver->prepare(access,controller,definition,definition->plan().result_stage,1);
+    check(bool(proposal),"metadata fixture must have an actual source coalesced candidate");
+    Borrow<aq::AQEShuffleReadExec> read;
+    controller->provisional_result_plan()->foreach([&](const auto &node) {
+        if(auto actual=access.cast<const aq::AQEShuffleReadExec>(node))read=actual;
+    });
+    auto old_core=access.cast<const NativeAQEShuffleReadPlanningRDD>(read->execute())->read_core();
+    observer->invalidated(first->statistics.selected.front(),"fixture pre-Result generation loss");
+    driver->invalidated(first->statistics.selected.front());
+    auto renewed=controller->recover_invalidated_shuffles();
+    check(renewed.submissions.size()==1 && !controller->provisional_result_plan() && !driver->take_result_admission(),
+        "pre-Result loss must withdraw the pending candidate and rebuild only its Shuffle Stage");
+    rejects([&] { old_core->assert_current(); });
+    rejects([&] { driver->finish(access,controller,definition,proposal->decision.snapshot,true); });
+    AdaptivePlanState admission(definition);
+    std::shared_ptr<const Materialization> current;
+    const AdaptivePlanState::CurrentMaterialization lookup=[&](uint32_t stage) {
+        return stage==binding.producer_stage?current:std::shared_ptr<const Materialization>{};
+    };
+    rejects([&] { (void)admission.prepare_source_revision(*proposal,lookup,[](const auto &) { return true; }); });
+    observer->completed(binding.producer_stage,first); // Late old generation cannot settle the new Future.
+    auto fresh=selected(2,1);observer->completed(binding.producer_stage,fresh);driver->completed(binding.producer_stage,fresh);
+    check(controller->advance_final_plan_update().submissions.empty(),"renewed source plan must still await admission");
+    auto next=driver->prepare(access,controller,definition,definition->plan().result_stage,1);
+    check(next && next->sources[0]==fresh,"renewed candidate must use the replacement selected snapshot");
+    current=fresh;
+    auto prepared=admission.prepare_source_revision(*next,lookup,[](const auto &) { return true; });
+    check(bool(prepared),"fresh metadata candidate must pass the existing admission owner");
+    admission.commit_revision(std::move(*prepared),[](const auto &) {},lookup);
+    check(admission.validated_plan().snapshot()==next->decision.snapshot,"fresh candidate must be installed before its source receipt");
+    driver->finish(access,controller,definition,next->decision.snapshot,true);
+    auto receipt=driver->take_result_admission();check(receipt && *receipt,"renewed candidate lost its installed receipt");
+    auto submitted=controller->resolve_result_admission(*receipt,driver->result_fallback(access));
+    check(submitted.submissions.size()==1,"admitted source Result must have exactly one submission");
+    auto result=submitted.submissions[0];driver->validate_result_plan(access,result->stage()->plan());
+    check(driver->result_submitted(access,controller,result),"ordinary source read domain must opt into native recovery");
+    controller->handoff_result_read_recovery(result);
+    const auto count=ids->ids(access,*definition)->current_id();
+    observer->invalidated(fresh->statistics.selected.front(),"fixture in-flight Result generation loss");
+    driver->invalidated(fresh->statistics.selected.front());controller->invalidate_result_reads();
+    auto replacement=selected(3,2);observer->completed(binding.producer_stage,replacement);driver->completed(binding.producer_stage,replacement);
+    observer->completed(binding.producer_stage,fresh); // A late previous completion cannot republish.
+    auto progress=controller->advance_final_plan_update();
+    check(progress.submissions.empty() && !progress.result && controller->executed_plan()==result->stage() &&
+        ids->ids(access,*definition)->current_id()==count && !result->future().ready(),
+        "native replacement must not allocate a source Stage/Result or settle the running handler");
+    rejects([&] { observer->completed(binding.producer_stage,std::make_shared<const Materialization>(*replacement)); });
+    rejects([&] { (void)observer->shuffle_statistics(replacement,binding.output_port); });
+    rejects([&] { (void)controller->registry()->runtime_for(original_stage->shuffle()); });
+    if(cancel) {
+        auto failure=std::make_exception_ptr(Cancelled());
+        producer.failure(c::PlanningFailure::export_handle(access,capture_native_materialization_failure(access,failure)));
+        result->deliver_ready();bool cancelled=false;
+        try { (void)controller->advance_final_plan_update(); } catch(const Cancelled &) { cancelled=true; }
+        check(cancelled && !controller->is_final_plan(),"recovery cancellation must settle the same source Result with its original Cancelled type");
+        observer->close(failure);driver->close(failure);
+    } else {
+        auto value=aq::NativeMaterializationResult::from(c::qualify_native(aq::NativeMaterializationMapStats::create(binding.shuffle_id,{1})));
+        producer.success(value);result->deliver_ready();auto final=controller->advance_final_plan_update();
+        check(final.result && final.result->same_instance(value) && controller->is_final_plan(),"only the existing handler payload may finish source recovery");
+        observer->close({});driver->close({});
+    }
+}
+
+struct CoalescedDriverFacts {
+    size_t jobs=0, proposals=0, installed=0, results=0, submitted=0;
+    uint32_t result_stage=0;
+    bool final=false;
+    std::exception_ptr error;
+    e::PlanningObjectIdentity result_identity;
+    std::vector<std::shared_ptr<const Materialization>> generations;
+    std::vector<TaskIdentity> invalidated;
+};
 class RecordedCoalescedRevision final : public NativeAdaptiveRevisionDriver {
 public:
     RecordedCoalescedRevision(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
@@ -567,8 +695,22 @@ public:
           controller_(access.export_root(controller)),facts_(std::move(facts)) {}
     bool needs_result_admission() const override { return next_->needs_result_admission(); }
     void set_replanning_enabled(bool enabled) override { next_->set_replanning_enabled(enabled); }
-    void completed(uint32_t stage,std::shared_ptr<const Materialization> source) override { next_->completed(stage,std::move(source)); }
-    void invalidated(const TaskIdentity &id) override { next_->invalidated(id); }
+    void completed(uint32_t stage,std::shared_ptr<const Materialization> source) override {
+        if(stage!=facts_->result_stage)facts_->generations.push_back(source);
+        if(facts_->submitted) {
+            auto access=e::CurrentAccess::get();
+            check(access.matches_identity(facts_->result_identity,access.borrow(controller_)->executed_plan()),
+                "native recovery replaced the pending source Result Stage");
+        }
+        next_->completed(stage,std::move(source));
+    }
+    void invalidated(const TaskIdentity &id) override { facts_->invalidated.push_back(id);next_->invalidated(id); }
+    bool result_submitted(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
+            e::adaptive::StageMaterializationSubmission::Ptr record) override {
+        const bool supported=next_->result_submitted(access,controller,record);
+        if(supported) { ++facts_->submitted;facts_->result_identity=access.identity_key(record->stage()); }
+        return supported;
+    }
     std::optional<bool> take_result_admission() override { return next_->take_result_admission(); }
     e::SparkPlan::Ptr result_fallback(e::PlanningOwnerAccess &access) const override { return next_->result_fallback(access); }
     std::unique_ptr<SourceAdaptiveRevision> prepare(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
@@ -597,7 +739,7 @@ public:
         ++facts_->results; next_->validate_result_plan(access,plan);
     }
     void close(std::exception_ptr error) override {
-        facts_->final=e::CurrentAccess::get().borrow(controller_)->is_final_plan(); next_->close(error);
+        facts_->final=e::CurrentAccess::get().borrow(controller_)->is_final_plan();facts_->error=error; next_->close(error);
     }
 private:
     std::unique_ptr<NativeAdaptiveRevisionDriver> next_;
@@ -605,8 +747,9 @@ private:
     std::shared_ptr<CoalescedDriverFacts> facts_;
 };
 void source_coalesced_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
-        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap) {
-    for (int mode=0;mode<7;++mode) {
+        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap,
+        const std::vector<std::pair<fs::path,std::string>> &loss_workers={},bool exhaust=false) {
+    for (int mode=0;mode<(loss_workers.empty()?7:1);++mode) {
         auto facts=std::make_shared<CoalescedDriverFacts>();
         std::optional<NativeRDDExecution> execution;
         std::shared_ptr<const ResultActionFactory> factory;
@@ -638,6 +781,11 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
                 attrs[0],make<c::Alias>(bind_native_count_star(*connection.get())->to_aggregate_expression(),"row_count")},logical);
             auto qe=session->execute_plan(logical);auto view=qe->to_rdd();
             execution=lower_native_rdd_execution(view,{p::PlanId(170+mode),0},p::SessionId(180+mode),{},access.dispatcher());
+            if(mode==0 && loss_workers.empty()) {
+                source_recovery_boundaries(access,*execution,qe,false);
+                source_recovery_boundaries(access,*execution,qe,true);
+            }
+            facts->result_stage=execution->query.result_stage;
             auto job=std::make_shared<NativeJobCompilation>(*execution->query.native_job);
             job->registered=[facts](const auto &) { ++facts->jobs; };execution->query.native_job=std::move(job);
             auto revisions=[facts](auto &access,auto controller,auto base) {
@@ -668,13 +816,59 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
                 PlanningRequestContext::capture(context,conf));
         });
         NetworkOptions options;options.aqe_enabled=mode!=1;options.timeout_ms=60000;options.shuffle_batch_bytes=0;
-        test::RegisteredCoordinator coordinator(directory.path/("source-coalesced-driver-"+std::to_string(mode)),workers,options);
+        if(exhaust)options.max_attempts=2;
+        std::set<uint32_t> injected;
+        std::vector<TaskIdentity> removed;
+        SchedulingHooks hooks;
+        hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
+            if(loss_workers.empty() || consumer.stage_id!=facts->result_stage ||
+                    (!exhaust && !removed.empty()) || !injected.insert(consumer.attempt_id).second)return true;
+            check(facts->submitted==1 && !facts->generations.empty(),"fetch loss must follow the actual unique source Result submission");
+            const auto &current=facts->generations.back();
+            for(const auto &manifest:current->blocks.producers)for(const auto &file:manifest->outputs) {
+                if(!file.rows || !file.bytes)continue;
+                for(const auto &worker:loss_workers) {
+                    const auto path=worker.first/("session-"+worker.second)/"tasks"/remote_task_key(manifest->identity)/"output"/
+                        output_file_name(file.port,file.partition);
+                    if(fs::is_regular_file(path)) {
+                        check(fs::remove(path),"cannot remove exact selected source Shuffle payload");
+                        removed.push_back(manifest->identity);return true;
+                    }
+                }
+            }
+            check(false,"source recovery found no actual selected file-backed Shuffle payload");return false;
+        };
+        const auto suffix=loss_workers.empty()?std::to_string(mode):(exhaust?"fetch-exhausted":"fetch-repaired");
+        test::RegisteredCoordinator coordinator(directory.path/("source-coalesced-driver-"+suffix),workers,options,hooks);
         auto definition=execution->query.bind_execution(coordinator.query_id());definition.result_action_factory={};
         auto action=factory->create();
+        if(exhaust) {
+            rejects([&] { (void)action->execute(coordinator,std::move(definition),QueryResultDelivery::LocalFile); });
+            check(removed.size()==2 && facts->generations.size()==2 && facts->jobs==1 && facts->results==1 &&
+                facts->submitted==1 && facts->error && !facts->final,
+                "native retry exhaustion must fail the original source Result Future without resubmission");
+            action.reset();factory={};execution.reset();heap.collect();
+            check(runtime_probe.expired(),"failed source recovery retained its native Runtime");continue;
+        }
         auto result=action->execute(coordinator,std::move(definition),QueryResultDelivery::LocalFile);
         const auto expected="SELECT key,count(*) FROM "+source+" GROUP BY key";
         check(oracle.query("SELECT * FROM ((SELECT * FROM read_parquet("+sql_string(result.artifact.string())+") EXCEPT ALL "+expected+") UNION ALL ("+expected+
             " EXCEPT ALL SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")))").rows==0,"source coalesced result differs from oracle");
+        if(!loss_workers.empty()) {
+            bool fetched=false,repaired=false,reduced=false;
+            check(removed.size()==1 && facts->generations.size()==2 &&
+                facts->generations[1]->generation>facts->generations[0]->generation && facts->submitted==1,
+                "source recovery did not authenticate a replacement generation under the same Result submission");
+            check(std::find(facts->invalidated.begin(),facts->invalidated.end(),removed.front())!=facts->invalidated.end(),
+                "source recovery failed to revoke the exact lost selected Attempt");
+            for(const auto &attempt:coordinator.attempts()) {
+                fetched|=attempt.identity.stage_id==facts->result_stage && attempt.state=="fetch_failed";
+                repaired|=attempt.identity.stage_id==removed[0].stage_id && attempt.identity.task_id==removed[0].task_id &&
+                    attempt.identity.attempt_id==removed[0].attempt_id+1 && attempt.state=="selected";
+                reduced|=attempt.identity.stage_id==facts->result_stage && attempt.identity.attempt_id==1 && attempt.state=="selected";
+            }
+            check(fetched && repaired && reduced,"source recovery lacks actual FetchFailed/map retry/consumer retry evidence");
+        }
         if(mode<4) check(facts->jobs==1 && facts->results==1 && facts->final && facts->proposals==size_t(mode==0 || mode==3) &&
             facts->installed==size_t(mode==0 || mode==3),"real source services lost their one-Job/one-Result admission boundary");
         else {
@@ -687,6 +881,21 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
         action.reset();factory={};execution.reset();heap.collect();
         check(runtime_probe.expired(),"source coalescing retained native Runtime after action close");
     }
+}
+
+void source_shuffle_recovery(const Directory &directory) {
+    DuckDBExecutor oracle((directory.path/"source-recovery-oracle").string());
+    const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
+    const auto fixed=discover_parquet_table({a,b,a});
+    const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
+    FileBackedShuffleFixture outputs;
+    const auto first_root=directory.path/"source-recovery-worker-a",second_root=directory.path/"source-recovery-worker-b";
+    WorkerServer first({"127.0.0.1",0},"127.0.0.1",first_root),second({"127.0.0.1",0},"127.0.0.1",second_root);
+    outputs.restore();first.start();second.start();
+    e::PlanningHeapHost heap;
+    const std::vector<std::pair<fs::path,std::string>> files{{first_root,first.incarnation()},{second_root,second.incarnation()}};
+    source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files);
+    source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,true);
 }
 
 // Exercise the public application configuration, without a fixture service or
@@ -1383,7 +1592,7 @@ int main() {
             return internal::config::EnvProvider{}.get(key);
         }));
         auto root=util::ThreadContext::bind_root();Directory directory;run(directory);
-        generation_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);final_result_recovery(directory,QueryResultDelivery::RemotePartitions);running_job_cancellation(directory);native_task_context_lifecycle(directory);directory.success=true;
+        generation_recovery(directory);source_shuffle_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);final_result_recovery(directory,QueryResultDelivery::RemotePartitions);running_job_cancellation(directory);native_task_context_lifecycle(directory);directory.success=true;
         std::cout<<"Native AQE qualified read-domain on/off/explicit-origin and artifact replay passed\n";return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }
