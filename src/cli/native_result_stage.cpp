@@ -1,4 +1,5 @@
 #include "lemo/cli/native_result_stage.hpp"
+#include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
 #include "lemo/execution/adaptive/result_query_stage_exec.hpp"
 #include <mutex>
@@ -172,5 +173,64 @@ c::PlanningFailureHandle NativeResultStageExecution::failure() const {
             result = c::PlanningFailure::export_handle(access, failure);
     });
     return result;
+}
+namespace {
+class NativeResultAction final : public ResultAction {
+public:
+    NativeResultAction(NativeResultStageExecution stage, std::shared_ptr<const NativeAQEControllerContext> controller)
+        : stage_(std::move(stage)), controller_(std::move(controller)) {}
+    DeliveredQueryResult execute(NetworkCoordinator &coordinator, QueryExecutionDefinition definition,
+            QueryResultDelivery delivery) override {
+        if (definition.result_action_factory)
+            throw std::invalid_argument("Result action factory must be extracted before execution");
+        if (definition.adaptive_controller && definition.adaptive_controller != controller_)
+            throw std::invalid_argument("Result action received a foreign controller");
+        definition.adaptive_controller = controller_;
+        auto value = stage_.execute(coordinator, std::move(definition), delivery);
+        return value.get<NativeResultHandlerValue>().result();
+    }
+private:
+    NativeResultStageExecution stage_;
+    std::shared_ptr<const NativeAQEControllerContext> controller_;
+};
+class NativeResultFactory final : public ResultActionFactory {
+public:
+    NativeResultFactory(e::PlanningOwnerAccess &access, const NativeRDDExecution &execution,
+            e::PlanningRDD::Ptr source, e::PlanningBorrow<const e::QueryExecutionSession> session,
+            PlanningRequestContext request)
+        : owner_(access.dispatcher()), execution_(execution), source_(access.export_root(source)),
+          session_(access.export_root(session)), request_(std::move(request)),
+          controller_(NativeAQEControllerContext::create(access, execution.query.validation)) {
+        if (!source || !session || !execution.query.native_job || execution.query.result_action_factory ||
+            !execution.result_plan.matches(access, source->region(), execution.query))
+            throw std::invalid_argument("Result factory requires its original lowered source and Session");
+    }
+    std::unique_ptr<ResultAction> create() const override {
+        std::unique_ptr<ResultAction> result;
+        owner_.invoke([&](e::PlanningOwnerAccess &access) {
+            auto captured = request_.activate_captured();
+            auto active = access.borrow(session_)->activate();
+            auto stage = NativeResultStageExecution::create(access, controller_->next_id(access), execution_,
+                access.borrow(source_), access.borrow(session_), request_);
+            result = std::make_unique<NativeResultAction>(std::move(stage), controller_);
+        });
+        return result;
+    }
+private:
+    e::PlanningDispatcher owner_;
+    // Captured before attaching this factory, without a reference back to it.
+    // Existing observer attachments remain external; the sealed RDD core has
+    // no graph edge.
+    NativeRDDExecution execution_;
+    e::PlanningRoot<const e::PlanningRDD> source_;
+    e::PlanningRoot<const e::QueryExecutionSession> session_;
+    PlanningRequestContext request_;
+    std::shared_ptr<const NativeAQEControllerContext> controller_;
+};
+}
+std::shared_ptr<const ResultActionFactory> make_native_result_action_factory(
+        e::PlanningOwnerAccess &access, const NativeRDDExecution &execution, e::PlanningRDD::Ptr source,
+        e::PlanningBorrow<const e::QueryExecutionSession> session, PlanningRequestContext request) {
+    return std::make_shared<NativeResultFactory>(access, execution, source, session, std::move(request));
 }
 } // namespace lemo

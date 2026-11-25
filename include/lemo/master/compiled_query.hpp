@@ -10,6 +10,16 @@ namespace lemo {
 using PlanningCheck = std::function<void()>;
 struct AdaptivePhysicalPlan;
 struct NativeJobCompilation;
+class NetworkCoordinator;
+struct DeliveredQueryResult;
+enum class QueryResultDelivery;
+class ResultActionFactory;
+// Opaque per-controller attachment. Native planning owns its concrete identity
+// and Stage-id generator; master only carries it to the observer factory.
+class AdaptiveControllerContext {
+public:
+    virtual ~AdaptiveControllerContext() = default;
+};
 // Query-bound execution input. The plan snapshot and its compilation
 // attachments travel together when the service hands off to the coordinator.
 struct QueryExecutionDefinition {
@@ -17,6 +27,18 @@ struct QueryExecutionDefinition {
     std::shared_ptr<const AdaptivePhysicalPlan> adaptive;
     ExecutionPreparationFactory preparation;
     std::shared_ptr<const NativeJobCompilation> native_job;
+    std::shared_ptr<const ResultActionFactory> result_action_factory;
+    std::shared_ptr<const AdaptiveControllerContext> adaptive_controller;
+};
+class ResultAction {
+public:
+    virtual ~ResultAction() = default;
+    virtual DeliveredQueryResult execute(NetworkCoordinator &, QueryExecutionDefinition, QueryResultDelivery) = 0;
+};
+class ResultActionFactory {
+public:
+    virtual ~ResultActionFactory() = default;
+    virtual std::unique_ptr<ResultAction> create() const = 0;
 };
 // Opaque resource lifecycle attachment: no table/transaction identity enters plans.
 class ExecutionLifecycle {
@@ -36,12 +58,14 @@ struct CompiledQuery : ExecutionPlan {
     ExecutionPreparationFactory preparation;
     std::shared_ptr<ExecutionLifecycle> lifecycle;
     std::shared_ptr<const NativeJobCompilation> native_job;
+    std::shared_ptr<const ResultActionFactory> result_action_factory;
     CompiledQuery(ExecutionPlan plan) : ExecutionPlan(std::move(plan)) {}
 
     QueryExecutionDefinition bind_execution(const std::string &query) && {
         auto snapshot = make_plan_snapshot_from_validation(std::move(static_cast<ExecutionPlan &>(*this)),
             query, validation);
-        return {std::move(snapshot), std::move(adaptive), std::move(preparation), std::move(native_job)};
+        return {std::move(snapshot), std::move(adaptive), std::move(preparation), std::move(native_job),
+            std::move(result_action_factory), {}};
     }
 };
 } // namespace lemo

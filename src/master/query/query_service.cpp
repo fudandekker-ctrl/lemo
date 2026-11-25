@@ -1530,8 +1530,14 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 result_schema=stage_output_schema(*stage,plan.result_port);validate_schema(result_schema);
             }
 
-            auto delivered = execution->execute_result(std::move(definition), q->partitioned_result ?
-                QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile);
+            const auto delivery = q->partitioned_result ? QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile;
+            auto delivered = [&] {
+                auto result_factory = std::move(definition.result_action_factory);
+                if (!result_factory) return execution->execute_result(std::move(definition), delivery);
+                auto action = result_factory->create();
+                require(bool(action), "Result action factory returned null");
+                return action->execute(*execution, std::move(definition), delivery);
+            }();
 
             if(lifecycle_guard.lifecycle)lifecycle_guard.lifecycle->finish(true);
             auto remote_files = std::move(delivered.remote_files);

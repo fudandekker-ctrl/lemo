@@ -24,4 +24,9 @@ private:
     explicit NativeResultStageExecution(std::shared_ptr<Impl> value) : impl_(std::move(value)) {}
     std::shared_ptr<Impl> impl_;
 };
+// Install only while the actual source/Session are live on their planning owner.
+// Every create() produces a fresh action; the factory owns the shared controller.
+std::shared_ptr<const ResultActionFactory> make_native_result_action_factory(
+    execution::PlanningOwnerAccess &, const NativeRDDExecution &, execution::PlanningRDD::Ptr,
+    execution::PlanningBorrow<const execution::QueryExecutionSession>, PlanningRequestContext);
 } // namespace lemo

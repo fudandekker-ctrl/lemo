@@ -8,6 +8,7 @@
 #include "lemo/master/adaptive_options.hpp"
 
 namespace lemo {
+class AdaptiveControllerContext;
 // Configure the existing result tasks to write table candidates. No new Stage,
 // shuffle, or transaction commit is introduced. Target constraints are checked
 // by the output writer, independently of the fragment's inferred nullability.
@@ -121,7 +122,7 @@ struct AdaptivePhysicalPlan {
     std::optional<AdaptiveShuffleReadPolicy> shuffle_read_policy;
     // Immutable factory only: compiled-query replay creates a fresh host/cells.
     std::function<std::unique_ptr<AdaptiveMaterializationObserver>(
-        std::shared_ptr<const ExecutionPlanSnapshot>)> materialization_observer;
+        std::shared_ptr<const ExecutionPlanSnapshot>, std::shared_ptr<const AdaptiveControllerContext>)> materialization_observer;
 };
 std::optional<AdaptiveResultPlan> replan_physical_stage(const AdaptivePhysicalPlan &,
     const ExecutionPlan &, uint32_t, const Materialization &, const Materialization &,
