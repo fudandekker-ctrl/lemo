@@ -193,18 +193,97 @@ void in_shapes(Fixture &f){
     auto in=f.compiler.bind_in(planning_node<c::In>(f.a,c::Expression::Children{},false));auto no_signal=project(in,f.leaf);check(f.rule()->apply(no_signal)==no_signal,"source exact pruning does not independently add IN pattern");
     auto mismatch=f.compiler.bind_in(planning_node<c::In>(null(),c::Expression::Children{},true));rejects([&]{f.rule()->apply(project(mismatch,f.leaf));},"configuration differ");
     auto inner=planning_node<c::LocalRelation>(Attrs{attr("v")});auto hint=std::make_shared<c::HintInfo>(c::HintInfo{c::BROADCAST});
-    auto q=planning_node<c::ListQuery>(inner,c::Expression::Children{f.a},c::ExprId::new_expr_id(),1,c::Expression::Children{},hint);
+    auto q=planning_node<c::ListQuery>(inner,c::Expression::Children{},c::ExprId::new_expr_id(),1,c::Expression::Children{},hint);
     auto predicate=f.compiler.bind_in_subquery(planning_node<c::InSubquery>(c::Expression::Children{null()},q));
     auto result=planning_cast<const c::If>(value(f.rule()->apply(project(predicate,f.leaf))));auto exists=planning_cast<const c::Exists>(result->predicate());
-    check(exists&&exists->plan()==inner&&exists->outer_attrs().empty()&&exists->join_cond().empty()&&!exists->hint(),"new IN subquery rule constructs fresh Exists(plan) without copying outer attrs/hint");
+    check(exists&&exists->plan()==inner&&exists->outer_attrs().empty()&&exists->join_cond().empty()&&!exists->hint(),"qualified uncorrelated IN subquery constructs fresh Exists(plan) without a join hint");
     check(dynamic_cast<const c::Literal *>((&*result->true_value()))&&result->true_value()->nullable()&&result->false_value()->fast_equals(*c::Literal::false_literal()),"NULL IN subquery distinguishes empty result via conditional NULL/false");
     auto correlated=planning_node<c::ListQuery>(inner,c::Expression::Children{},c::ExprId::new_expr_id(),1,c::Expression::Children{c::Literal::true_literal()});
     auto protected_in=f.compiler.bind_in_subquery(planning_node<c::InSubquery>(c::Expression::Children{null()},correlated));auto protected_plan=project(protected_in,f.leaf);check(f.rule()->apply(protected_plan)==protected_plan,"new behavior keeps IN subquery with join conditions");
     // Rule ineffectiveness is query-scoped, so a different SQLConf snapshot needs a fresh tree.
     auto legacy_query=planning_node<c::ListQuery>(inner,c::Expression::Children{},c::ExprId::new_expr_id(),1,c::Expression::Children{c::Literal::true_literal()});
     auto legacy_in=f.compiler.bind_in_subquery(planning_node<c::InSubquery>(c::Expression::Children{null()},legacy_query));
-    c::NullPropagation::Options legacy;legacy.legacy_null_in_empty_behavior=true;auto legacy_result=value(f.rule(legacy)->apply(project(legacy_in,f.leaf)));
-    check(legacy_result->nullable()&&dynamic_cast<const c::Literal *>((&*legacy_result)),"legacy NULL IN subquery folds before join-condition guard");
+    c::NullPropagation::Options legacy;legacy.legacy_null_in_empty_behavior=true;
+    auto legacy_plan=project(legacy_in,f.leaf);
+    check(f.rule(legacy)->apply(legacy_plan)==legacy_plan,"legacy NULL IN subquery retains join conditions");
+}
+// Structural rule qualification only: these cases do not execute a Window or subquery backend.
+void window_and_subquery_qualification(Fixture &f) {
+    const auto random = planning_node<c::ApplyFunctionExpression>(
+        lemo::bind_native_scalar_function(f.connection, "main", "random", {}), c::Expression::Children{});
+    const auto frame = planning_node<c::SpecifiedWindowFrame>(c::RowFrame,
+        planning_node<c::UnboundedPreceding>(), planning_node<c::UnboundedFollowing>());
+    const auto count_null = lemo::bind_native_count(f.connection, null())->to_aggregate_expression();
+    for (bool throwing : {false, true}) for (bool ordering : {false, true}) {
+        const Expr key = throwing ? Expr(planning_node<c::AssertNotNull>(f.a)) : Expr(random);
+        const auto spec = planning_node<c::WindowSpecDefinition>(
+            ordering ? c::Expression::Children{} : c::Expression::Children{key},
+            ordering ? c::SortOrder::Ordering{planning_node<c::SortOrder>(key, c::SortDirection::ascending())} : c::SortOrder::Ordering{}, frame);
+        check(throwing ? spec->throwable() : (!spec->deterministic() && !spec->throwable()),
+            "Window partition/order independently expose throwable or real native volatile computation");
+        const auto window = planning_node<c::WindowExpression>(count_null, spec);
+        const auto input = project(window, f.leaf);
+        const auto retained = f.rule()->apply(input);
+        check(retained == input && f.rule()->apply(retained) == retained,
+            "ineligible Window retains its original Count(NULL) before child rewriting and stays stable");
+        const auto retained_window = planning_cast<const c::WindowExpression>(value(retained));
+        check(retained_window && retained_window->window_function() == count_null && retained_window->window_spec() == spec,
+            "Window guard preserves aggregate identity and specification rather than leaving a scalar function");
+        const auto combined = planning_node<c::Project>(c::Project::ProjectList{
+            planning_node<c::Alias>(window, "window_result"), planning_node<c::Alias>(count_null, "ordinary_count")}, f.leaf);
+        const auto rewritten = planning_cast<const c::Project>(f.rule()->apply(combined));
+        const auto ordinary = planning_cast<const c::Alias>(rewritten->project_list()[1])->child();
+        check(planning_cast<const c::Alias>(rewritten->project_list()[0])->child() == window &&
+            planning_cast<const c::Cast>(ordinary) && f.compiler.evaluate_constant(ordinary).GetValue<int64_t>() == 0,
+            "skipping a Window does not mark its shared Count ineffective outside that Window");
+        const auto fresh_window = planning_node<c::WindowExpression>(count_null, spec);
+        const auto fixed = planning_node<InExecutor>(f, false)->execute(project(fresh_window, f.leaf));
+        const auto fixed_window = planning_cast<const c::WindowExpression>(value(fixed));
+        check(fixed_window && fixed_window->window_function() == count_null && fixed_window->window_spec() == spec,
+            "original four-rule fixed point does not leave Window(Cast(0L), spec)");
+        const auto scalar_window = planning_node<c::WindowExpression>(
+            f.compiler.bind_cast(planning_node<c::Cast>(literal(d::Value::BIGINT(0)), d::LogicalType::BIGINT)), spec);
+        const auto scalar_plan = project(scalar_window, f.leaf);
+        check(f.rule()->apply(scalar_plan) == scalar_plan, "existing scalar-zero Window also retains ineligible specification");
+    }
+    const auto inner = planning_node<c::LocalRelation>(Attrs{attr("v")});
+    const auto volatile_plan = project(random, inner);
+    for (bool legacy : {false, true}) {
+        c::NullPropagation::Options options; options.legacy_null_in_empty_behavior = legacy;
+        for (int shape = 0; shape < 4; ++shape) {
+            const Plan plan = shape == 3 ? Plan(volatile_plan) : Plan(inner);
+            const auto id = c::ExprId::new_expr_id();
+            const auto query = planning_node<c::ListQuery>(plan,
+                shape == 1 ? c::Expression::Children{f.a} : c::Expression::Children{}, id, 1,
+                shape == 2 ? c::Expression::Children{c::Literal::true_literal()} : c::Expression::Children{});
+            check(query->is_correlated() == (shape == 1) && query->join_cond().empty() == (shape != 2) &&
+                query->deterministic() == (shape != 3), "subquery fixtures isolate outer metadata, join conditions and plan volatility");
+            const Expr probe = shape == 3 ? literal(d::Value(d::LogicalType::DOUBLE)) : null();
+            const auto membership = f.compiler.bind_in_subquery(planning_node<c::InSubquery>(c::Expression::Children{probe}, query));
+            const auto input = project(membership, f.leaf);
+            const auto rewritten = f.rule(options)->apply(input);
+            if (shape != 0) {
+                check(rewritten == input && f.rule(options)->apply(rewritten) == rewritten,
+                    "both legacy modes retain correlated, conditioned and volatile NULL-probe subqueries");
+                const auto fresh_membership = f.compiler.bind_in_subquery(
+                    planning_node<c::InSubquery>(c::Expression::Children{probe}, query));
+                const auto negated = project(planning_node<c::Not>(fresh_membership), f.leaf);
+                check(f.rule(options)->apply(negated) == negated, "fresh NOT wrapper cannot bypass subquery qualification");
+            } else if (legacy) {
+                const auto result = value(rewritten);
+                check(planning_cast<const c::Literal>(result) && result->data_type() == d::LogicalType::BOOLEAN &&
+                    f.compiler.evaluate_constant(result).IsNull(), "qualified legacy NULL IN subquery still folds to BOOLEAN NULL");
+            } else {
+                const auto result = planning_cast<const c::If>(value(rewritten));
+                check(bool(result), "qualified nonlegacy subquery retains existence-based result");
+                const auto exists = planning_cast<const c::Exists>(result->predicate());
+                check(exists && exists->plan() == plan && exists->expr_id() != id && exists->outer_attrs().empty() &&
+                    exists->join_cond().empty() && result->true_value()->fast_equals(*literal(d::Value(d::LogicalType::BOOLEAN))) &&
+                    result->false_value()->fast_equals(*c::Literal::false_literal()),
+                    "qualified nonlegacy result uses fresh Exists and exact NULL/false branches");
+            }
+        }
+    }
 }
 // Spark In skips the list for a NULL probe; native DuckDB IN executes it.
 // Only deterministic, nonthrowing native membership may be eliminated.
@@ -530,4 +609,4 @@ void native_aggregates(Fixture &f){
 
 }
 } // namespace
-int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;scalar_shapes(f);count_and_window(f);count_elimination_qualification(f);in_shapes(f);source_in_batch(f);null_probe_qualification(f);scalar_elimination_qualification(f);native_scalars(f);native_aggregates(f);});std::cout<<"NullPropagation source branches and native scalar/aggregate plans passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){lemo::test::initialize_planner_conf();try{lemo::test::physical::owner_run([]{Fixture f;scalar_shapes(f);count_and_window(f);count_elimination_qualification(f);in_shapes(f);source_in_batch(f);window_and_subquery_qualification(f);null_probe_qualification(f);scalar_elimination_qualification(f);native_scalars(f);native_aggregates(f);});std::cout<<"NullPropagation source branches and native scalar/aggregate plans passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
