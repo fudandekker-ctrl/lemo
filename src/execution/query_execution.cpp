@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 /*
@@ -237,6 +238,12 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             if(parallelism && *parallelism<=0)throw UnsupportedQueryExecutionPath("native LocalTableScan leafNodeDefaultParallelism must be positive");
             if(!node->children().empty())throw UnsupportedQueryExecutionPath("native LocalTableScan must retain its actual leaf shape");
             return;
+        }
+        if (const auto join=plan_cast<const joins::BroadcastNestedLoopJoinExec>(node)) {
+            const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->right());
+            if(plan_cast<const c::Inner>(join->join_type()) && join->build_side()==c::BuildRight && build) {
+                visit(join->left());visit(build->child());return;
+            }
         }
         if (const auto join = plan_cast<const joins::BroadcastHashJoinExec>(node)) {
             const auto build=plan_cast<const exchange::BroadcastExchangeExec>(join->right());

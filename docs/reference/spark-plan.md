@@ -454,6 +454,17 @@ LeftOuter 增量只扩展原 BHJ execute、QueryExecution native-ready、RDD 输
 剩余：本批限定之外的 build/stream 父族、其他 JoinType/BuildLeft、null-aware anti、共享哈希状态、广播专用统计/限制/期限、AQE 和宽域取消/恢复实证；无 hint PG Join 仍无本批验收。完整 statement properties、BindingEnvironment 与类型/函数全域资格沿现有 Task 依赖；PG 源码和 DuckDB 内核未改。
 
 
+<a id="native-broadcast-nested-loop-rdd"></a>
+#### 普通 Inner BuildRight BroadcastNestedLoopJoin（源码接入，未编译/未测试）
+
+`BroadcastNestedLoopJoinExec::do_execute` 按固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的广播先于 streamed 初始化顺序，经原 backend、`NativeBroadcastJoinPlanningRDD` 和 `NativeBroadcastJoinRDD` 进入真实 EP。只开放普通 Inner + BuildRight；两侧仍要求正分区域、非零业务列、无缓存/Checkpoint、固定 Scan 与确定性 Project/Filter。`IdentityBroadcastMode` 与 BHJ 的 `HashedRelationBroadcastMode` 分别复验，不借等值键或伪造 Hash family 来表示非等值 Join。BuildLeft、Cross 类型及 Outer/Semi/Anti/Existence 等 BNLJ 仍在 execute 边界拒绝；本增量不实现全局 build-match 协调。
+
+上游实际核读 `BroadcastNestedLoopJoinExec.scala` 的 requiredChildDistribution/output 属性、boundCondition、innerJoin、doExecute 和 defaultJoin 的 matched-bitset/fold 分界；`sql/catalyst/.../physical/broadcastMode.scala` 的 Identity 原始行数组；`BroadcastExchangeExec.scala` 的 collect→mode.transform→broadcast、异常 promise 与超时取消；`InnerJoinSuite.scala` 的 BuildRight BNLJ、单匹配、重复匹配、无匹配及 NULL fixture。采用完整 build 输入、逐 streamed 分区独立计算、完整 ON/NULL 非 TRUE 不匹配、重复行袋和 streamed 分区域。未运行上游测试，也未迁移 JVM 数组、逐行嵌套循环、codegen/numOutputRows metrics、Driver 数据收集及 Spark 专属广播行数/大小/超时控制；这些控制项与已有广播适配的差异保持。本地算法、内存及 spill 仍归 DuckDB。
+
+EP 使用已有 `PartitionedNestedLoopJoinNode`（stream0、replica1、cartesian=false）与原 Broadcast Exchange，Task 编译复用 `compile_native_broadcast_nested_loop_join` 和现有 partitioned nested-loop codec（native ports probe1/build2）。没有新增 wire、Stage、数据编码或匹配状态权威；广播 collection ResultStage/ActiveJob、选中完整 map 域、失败/取消与释放沿[既有 collection Job](spark-scheduler.md#native-broadcast-collection-job)。Master 不收集业务表行，Worker 消费完整选中 build 输入；probe 保留原源分片且无 Shuffle。
+
+配套源码用例：`native_join_rdd` 覆盖实际 identity 声明、单 streamed 依赖、无 Hash 键的 Task 资格、伪造/外来 build、BNLJ 错误 hashed mode、BHJ 错误 identity mode 和越界 Join 类型；`native_broadcast_nested_loop_join_rdd_execution` 复用资源4/180秒双 Worker fixture，定义13场景与基础场景重放（`<`、`>`、`<=`、复合/残余 ON、OR、闭区间、NULL/重复、空左右/双侧、上方 Project/IS NULL），用独立 SQL 双向 EXCEPT ALL 核行袋、完整 build map 域与2Stage。还复用本次计划上的 collection 生命周期断言。本批网络用例通过逻辑 BROADCAST hint 选择 BNLJ；不宣称无 hint/PG Join 的运行覆盖。以上全部用例均未运行；当前无编译或运行正确性、性能证据。PG 源码与 DuckDB 内核未改。
+
 <a id="join-selection"></a>
 ## SparkStrategies.JoinSelection
 

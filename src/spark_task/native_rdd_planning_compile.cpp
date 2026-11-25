@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include <duckdb/planner/operator/logical_dummy_scan.hpp>
@@ -899,6 +900,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         if(const auto join=e::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node)) {
             any_join=true;composite_join|=join->left_keys().size()>1;
         }
+        if(e::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(node))any_join=true;
         if(const auto join=e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(node)) {
             any_join=true;composite_join|=join->left_keys().size()>1;
         }
@@ -923,7 +925,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     const auto window_hash=window?window->window_binding()->hash_binding():NativeHashShuffleBinding::Ptr{};
     const auto broadcast=dynamic_cast<const NativeBroadcastJoinPlanningRDD *>(&rdd);
     if(broadcast)broadcast->validate();
-    auto fragment=ordered_join ? serialize_native_ordered_join_fragment(connection,plan) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,NativeBroadcastJoin{2,1}) :
+    auto fragment=ordered_join ? serialize_native_ordered_join_fragment(connection,plan) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,NativeBroadcastJoin{2,1}) :
         serialize_native_broadcast_fragment(connection,plan,NativeBroadcastJoin{2,1})) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :

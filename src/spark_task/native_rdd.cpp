@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
@@ -156,11 +157,23 @@ std::any NativeSparkPlanRDDBackend::broadcast_exchange(
         e::PlanningBorrow<const e::exchange::BroadcastExchangeExec> node, BatchRDDPtr input) const {
     auto access=e::CurrentAccess::get();auto parent=access.cast<const NativeBatchPlanningRDD>(input);
     const auto mode=node?access.cast<const e::joins::HashedRelationBroadcastMode>(node->mode()):nullptr;
-    require(node && parent && mode && !mode->is_null_aware() && parent->context()==context() && parent->services()==services() &&
+    const bool identity=node && bool(access.cast<const c::IdentityBroadcastMode>(node->mode()));
+    require(node && parent && (identity || (mode && !mode->is_null_aware())) && parent->context()==context() && parent->services()==services() &&
         node->child()->fast_equals(*parent->region()) && same_attributes(node->output(),parent->region()->output()),
-        "native BroadcastExchange requires its actual same-query hashed build child");
+        "native BroadcastExchange requires its actual same-query hashed/identity build child");
     NativeBroadcastBuild value(parent->native_core(),native_rdd_task_output_schema(*parent));
     return e::NativeBroadcastPayload::make(c::qualify_native(std::move(value)));
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nested_loop_join(
+        e::PlanningBorrow<const e::joins::BroadcastNestedLoopJoinExec> node, BatchRDDPtr input, const std::any &payload) const {
+    auto access=e::CurrentAccess::get();auto stream=access.cast<const NativeBatchPlanningRDD>(input);
+    require(node && payload.type()==typeid(NativeBroadcastBuild),"native BNLJ requires its closed build declaration");
+    const auto exchange=access.cast<const e::exchange::BroadcastExchangeExec>(node->right());
+    require(bool(exchange),"native BNLJ requires its actual BroadcastExchange");
+    const auto build=access.cast<const NativeBatchPlanningRDD>(exchange->child()->execute());
+    auto result=c::NodeFactory<NativeBroadcastJoinPlanningRDD>::make(access,node,stream,build,
+        std::any_cast<const NativeBroadcastBuild &>(payload),services_attachment());
+    result->validate();return result;
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_hash_join(
         e::PlanningBorrow<const e::joins::BroadcastHashJoinExec> node, BatchRDDPtr input, const std::any &payload) const {

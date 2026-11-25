@@ -1,3 +1,5 @@
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
+#include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "native_rdd_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/rdd/native_spark_context.hpp"
@@ -281,7 +283,36 @@ void exercise(const TableDefinition &fixed) {
         null_aware->bind_rdd_backend(backend);rejects([&]{null_aware->execute();},"BuildRight");
         auto identity=test::native_rdd::make<e::exchange::BroadcastExchangeExec>(test::native_rdd::make<c::IdentityBroadcastMode>(),build_scan);
         identity->bind_rdd_backend(backend);
-        rejects([&]{identity->execute_broadcast_value();},"hashed build child");
+        check(identity->execute_broadcast_value().type()==typeid(NativeBroadcastBuild),"identity mode did not retain the native build declaration");
+        const auto condition=test::native_rdd::make<c::LessThan>(probe_scan->output()[0],build_scan->output()[0]);
+        auto bnlj=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(probe_scan,identity,c::BuildRight,
+            test::native_rdd::make<c::Inner>(),condition);
+        bnlj->bind_rdd_backend(backend);
+        auto loop=test::native_rdd::cast<NativeBroadcastJoinPlanningRDD>(bnlj->execute());
+        loop->validate();
+        check(loop->is_nested_loop() && loop->dependencies()->size()==1 &&
+            *loop->partitions()==*loop->stream()->partitions() && loop->declaration().parent()==loop->build()->native_core(),
+            "BNLJ lost streamed narrow domain or complete broadcast declaration");
+        const auto encoded=compile_native_rdd_region(*loop).computation->fragment();
+        check(encoded.format_version==20 && encoded.partitioning.scope==NativePartitionScope::PartitionedNestedLoopJoin &&
+            encoded.partitioning.keys.empty() && encoded.partitioning.broadcast &&
+            encoded.partitioning.broadcast->build_port==2 && encoded.partitioning.broadcast->probe_port==1,
+            "BNLJ fabricated Hash keys or changed broadcast roles");
+        rejects([&]{backend->broadcast_nested_loop_join(bnlj,loop->stream(),std::any(std::string("fake")));},"closed build declaration");
+        rejects([&]{backend->broadcast_nested_loop_join(bnlj,loop->stream(),foreign_exchange->execute_broadcast_value());},"ownership or schema");
+        auto wrong_mode=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(probe_scan,exchange,c::BuildRight,
+            test::native_rdd::make<c::Inner>(),condition);
+        wrong_mode->bind_rdd_backend(backend);rejects([&]{wrong_mode->execute();},"Join/mode/children");
+        auto wrong_hash=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(bhj->left_keys(),bhj->right_keys(),
+            bhj->join_type(),c::BuildRight,std::nullopt,probe_scan,identity);
+        wrong_hash->bind_rdd_backend(backend);rejects([&]{wrong_hash->execute();},"Join/mode/children");
+        for(const auto type:{c::JoinType::Ptr(test::native_rdd::make<c::LeftOuter>()),c::JoinType::Ptr(test::native_rdd::make<c::FullOuter>())}) {
+            auto unsupported=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(probe_scan,identity,c::BuildRight,type,condition);
+            unsupported->bind_rdd_backend(backend);rejects([&]{unsupported->execute();},"ordinary Inner BuildRight");
+        }
+        auto build_left=test::native_rdd::make<e::joins::BroadcastNestedLoopJoinExec>(identity,probe_scan,c::BuildLeft,
+            test::native_rdd::make<c::Inner>(),condition);
+        build_left->bind_rdd_backend(backend);rejects([&]{build_left->execute();},"ordinary Inner BuildRight");
         auto core=test::native_rdd::export_core<NativeJoinRDD>(join);
         native_actions.push_back([core,services] {
             const auto compiled_count=services->compilations;

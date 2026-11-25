@@ -1,3 +1,4 @@
+#include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
@@ -40,6 +41,11 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         const auto sort_aggregate=execution::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(node);
         if (const auto broadcast = execution::CurrentAccess::get().cast<const e::exchange::BroadcastExchangeExec>(node)) {
             result.push_back(broadcast); return;
+        }
+        if (const auto join=execution::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(node)) {
+            require(execution::CurrentAccess::get().cast<const c::Inner>(join->join_type()) && join->build_side()==c::BuildRight,
+                "native BNLJ region requires ordinary Inner BuildRight");
+            self(self,join->left());self(self,join->right());return;
         }
         if (const auto broadcast = execution::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(node)) {
             require((execution::CurrentAccess::get().cast<const c::Inner>(broadcast->join_type()) ||
@@ -681,8 +687,9 @@ NativeBroadcastJoinPlanningRDD::GCArgs NativeBroadcastJoinPlanningRDD::prepare(e
         stream->context()==build->context() && declaration.parent()==build->native_core() &&
         declaration.schema()==native_rdd_task_output_schema(*build),"native broadcast mixes query/build ownership or schema");
     qualify_broadcast_parent(stream);qualify_broadcast_parent(build);
-    auto region=access.cast<const e::joins::BroadcastHashJoinExec>(node->clone());
-    require(bool(region),"native broadcast requires an actual BroadcastHashJoinExec");
+    auto region=node->clone();
+    require(access.cast<const e::joins::BroadcastHashJoinExec>(region) || access.cast<const e::joins::BroadcastNestedLoopJoinExec>(region),
+        "native broadcast requires its selected Hash/NestedLoop physical Join");
     auto core=std::shared_ptr<NativeBroadcastJoinRDD>(new NativeBroadcastJoinRDD(stream->native_core(),declaration,services.get()));
     return {prepare_base(access,region,{stream},NativeRDDCoreAttachment(std::move(core))),
         {access.member(build),c::qualify_native(std::move(declaration))}};
@@ -692,6 +699,9 @@ NativeBatchPlanningRDD::Ptr NativeBroadcastJoinPlanningRDD::stream() const {
 }
 NativeBatchPlanningRDD::Ptr NativeBroadcastJoinPlanningRDD::build() const {
     return execution::CurrentAccess::get().local(fields_.get<0>());
+}
+bool NativeBroadcastJoinPlanningRDD::is_nested_loop() const {
+    return bool(execution::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(region()));
 }
 std::vector<uint32_t> NativeBroadcastJoinPlanningRDD::key_ordinals(bool build_side) const {
     auto access=execution::CurrentAccess::get();
@@ -714,17 +724,21 @@ std::vector<uint32_t> NativeBroadcastJoinPlanningRDD::key_ordinals(bool build_si
 }
 void NativeBroadcastJoinPlanningRDD::validate() const {
     auto access=execution::CurrentAccess::get();
-    const auto join=access.cast<const e::joins::BroadcastHashJoinExec>(region());
+    const auto hash=access.cast<const e::joins::BroadcastHashJoinExec>(region());
+    const auto loop=access.cast<const e::joins::BroadcastNestedLoopJoinExec>(region());
+    const auto join=access.cast<const e::joins::BaseJoinExec>(region());
     const auto exchange=join?access.cast<const e::exchange::BroadcastExchangeExec>(join->right()):nullptr;
     const auto mode=exchange?access.cast<const e::joins::HashedRelationBroadcastMode>(exchange->mode()):nullptr;
-    require(join && (access.cast<const c::Inner>(join->join_type()) || access.cast<const c::LeftOuter>(join->join_type()) ||
-        c::LeftSemiOrAnti::unapply(join->join_type())) &&
-        join->build_side()==c::BuildRight &&
-        !join->is_null_aware_anti_join() && exchange && mode && !mode->is_null_aware() &&
+    const bool hash_valid=hash && (access.cast<const c::Inner>(hash->join_type()) || access.cast<const c::LeftOuter>(hash->join_type()) ||
+        c::LeftSemiOrAnti::unapply(hash->join_type())) && hash->build_side()==c::BuildRight && !hash->is_null_aware_anti_join() &&
+        mode && !mode->is_null_aware();
+    const bool loop_valid=loop && access.cast<const c::Inner>(loop->join_type()) && loop->build_side()==c::BuildRight &&
+        exchange && access.cast<const c::IdentityBroadcastMode>(exchange->mode());
+    require(join && (hash_valid || loop_valid) && exchange &&
         join->left()->fast_equals(*stream()->region()) && exchange->child()->fast_equals(*build()->region()) &&
         same_attributes(join->left()->output(),stream()->region()->output()) &&
         same_attributes(exchange->output(),build()->region()->output()) &&
-        e::exchange::ValidateRequirements::validate_node(*join),"native broadcast differs from actual Inner/LeftOuter/LeftSemi/LeftAnti BuildRight/mode/children");
+        e::exchange::ValidateRequirements::validate_node(*join),"native broadcast differs from its supported Join/mode/children");
     qualify_broadcast_parent(stream());qualify_broadcast_parent(build());
     const auto core=std::dynamic_pointer_cast<NativeBroadcastJoinRDD>(native_core());
     require(core && core->stream()==stream()->native_core() && core->build().parent()==declaration().parent() &&
@@ -735,11 +749,12 @@ void NativeBroadcastJoinPlanningRDD::validate() const {
     require(deps->size()==1 && std::dynamic_pointer_cast<rdd::OneToOneDependency<duckdb::DataChunk>>(deps->front()) &&
         deps->front()->rdd_node()==stream()->native_core() && *partitions()==*stream()->partitions(),
         "native broadcast must retain only its actual streamed narrow RDD dependency");
+    if(loop)return; // Identity mode has no equi-key or hash-family contract.
     const auto left=key_ordinals(false),right=key_ordinals(true);
     require(!left.empty() && left.size()==right.size(),"native broadcast requires nonempty paired keys");
     for(size_t i=0;i<left.size();++i)
-        require(join->left_keys()[i]->data_type().EqualsIncludingCollation(join->right_keys()[i]->data_type()) &&
-            c::same_type_annotations(join->left_keys()[i]->type_annotations(),join->right_keys()[i]->type_annotations()),
+        require(hash->left_keys()[i]->data_type().EqualsIncludingCollation(hash->right_keys()[i]->data_type()) &&
+            c::same_type_annotations(hash->left_keys()[i]->type_annotations(),hash->right_keys()[i]->type_annotations()),
             "native broadcast key types/annotations differ");
 }
 NativeBatchPlanningRDD::Ptr NativeBroadcastJoinPlanningRDD::boundary_rdd() const {
