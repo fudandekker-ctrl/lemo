@@ -37,6 +37,10 @@
 #include "lemo/catalyst/expressions/expression_set.hpp"
 #include "lemo/catalyst/expressions/sort_order.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/execution/command/executed_command_exec.hpp"
+#include "lemo/execution/command/data_writing_command_exec.hpp"
+#include "lemo/execution/command_result.hpp"
+#include "lemo/execution/command_result_exec.hpp"
 #include <limits>
 namespace lemo::execution {
 namespace {
@@ -196,6 +200,21 @@ SpecialLimits::Candidates SpecialLimits::apply(const catalyst::LogicalPlan::Ptr 
 BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Ptr &plan) const {
     auto access = catalyst::CurrentAccess::get();
     namespace c=catalyst;
+    if (const auto writing = access.cast<const command::DataWritingCommand>(plan)) {
+        const auto session = QueryExecutionSession::active_session();
+        if (!session) throw UnsupportedQueryExecutionPath("command planning requires its active query Session");
+        return {c::NodeFactory<command::DataWritingCommandExec>::make(access, writing, plan_later(writing->query()), session)};
+    }
+    if (const auto runnable = access.cast<const command::RunnableCommand>(plan)) {
+        const auto session = QueryExecutionSession::active_session();
+        if (!session) throw UnsupportedQueryExecutionPath("command planning requires its active query Session");
+        return {c::NodeFactory<command::ExecutedCommandExec>::make(access, runnable, session)};
+    }
+    if (const auto result = access.cast<const c::CommandResult>(plan)) {
+        const auto session = QueryExecutionSession::active_session();
+        if (!session) throw UnsupportedQueryExecutionPath("command result planning requires its active query Session");
+        return {c::NodeFactory<CommandResultExec>::make(access, result->output(), result->command_physical_plan(), result->rows(), session)};
+    }
     if (auto object = access.cast<const c::DeserializeToObject>(plan))
         return {c::NodeFactory<DeserializeToObjectExec>::make(access, object->deserializer(), object->output_obj_attr(), plan_later(object->child()))};
     if(const auto sort=catalyst::CurrentAccess::get().cast<const c::Sort>(plan))return {catalyst::NodeFactory<SortExec>::make(access, sort->order(),sort->global(),plan_later(sort->child()))};

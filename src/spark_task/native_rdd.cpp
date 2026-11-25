@@ -5,7 +5,7 @@
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
-#include "lemo/plan/capacity.hpp"
+#include "lemo/protocol/execution_capacity.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"

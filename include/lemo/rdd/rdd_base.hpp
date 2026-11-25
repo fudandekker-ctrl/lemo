@@ -31,6 +31,7 @@
 #include <vector>
 
 namespace lemo {
+namespace scheduler { class LiveListenerBus; }
 namespace resource { class ResourceProfile; class ResourceProfileManager; }
 class SparkConf;
 class SparkEnv;
@@ -44,6 +45,10 @@ class SparkContext : public std::enable_shared_from_this<SparkContext> {
 public:
     virtual ~SparkContext() = default;
     virtual int32_t new_rdd_id() = 0;
+    // SQL driver observation events use this Context's original listener bus.
+    virtual std::shared_ptr<scheduler::LiveListenerBus> listener_bus() const {
+        throw std::logic_error("SparkContext listener bus is not connected");
+    }
     // SparkContext.scala:2278-2291. Native daemon keeps this same Context alive.
     virtual void stop_in_new_thread();
     // The full Context shutdown state machine is not installed. Its consumer

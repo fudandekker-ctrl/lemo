@@ -59,11 +59,65 @@
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "lemo/catalyst/plans/logical/command.hpp"
 #include "lemo/catalyst/plans/logical/return_answer.hpp"
+#include "lemo/execution/command_result.hpp"
+#include "lemo/execution/sql_execution.hpp"
 #include "lemo/common/cancelled.hpp"
 #include <algorithm>
 #include <atomic>
 #include <unordered_set>
 namespace lemo::execution {
+namespace {
+const QueryExecutionSession *&active_query_session() {
+    static thread_local const QueryExecutionSession *value = nullptr;
+    return value;
+}
+class ActiveQueryScope final : public QueryExecutionSession::ActiveScope {
+public:
+    ActiveQueryScope(const QueryExecutionSession *session,
+            std::unique_ptr<QueryExecutionSession::ActiveScope> native)
+        : previous_(active_query_session()), current_(session), native_(std::move(native)) {
+        active_query_session() = current_;
+    }
+    ~ActiveQueryScope() override {
+        if (active_query_session() != current_) std::terminate();
+        native_.reset();
+        active_query_session() = previous_;
+    }
+private:
+    const QueryExecutionSession *previous_, *current_;
+    std::unique_ptr<QueryExecutionSession::ActiveScope> native_;
+};
+}
+std::unique_ptr<QueryExecutionSession::ActiveScope> QueryExecutionSession::activate_query() const {
+    auto native = activate();
+    if (!native) throw UnsupportedQueryExecutionPath("actual query Session activation unavailable");
+    return std::make_unique<ActiveQueryScope>(this, std::move(native));
+}
+QueryExecutionSession::Ptr QueryExecutionSession::active_session() {
+    const auto *active = active_query_session();
+    return active ? active->local_self<QueryExecutionSession>() : Ptr{};
+}
+PlanningBorrow<const QueryExecution> QueryExecutionSession::execute_plan(LogicalPtr logical,
+        CommandExecutionMode mode) const {
+    auto access = catalyst::CurrentAccess::get();
+    return catalyst::NodeFactory<QueryExecution>::make(access,
+        local_self<QueryExecutionSession>(), logical, catalyst::QueryPlanningTracker::Ptr{}, mode);
+}
+std::shared_ptr<SparkContext> QueryExecutionSession::spark_context() const {
+    const auto backend = native_rdd_backend();
+    if (!backend) throw UnsupportedQueryExecutionPath("actual Session SparkContext backend unavailable");
+    const auto context = backend->spark_context();
+    if (!context) throw std::logic_error("Session native backend returned no actual SparkContext");
+    return context;
+}
+int32_t QueryExecutionSession::leaf_node_default_parallelism() const {
+    const auto selected = planner();
+    if (!selected) throw UnsupportedQueryExecutionPath("Session leaf parallelism requires its actual planner");
+    const auto value = selected->settings().leaf_node_default_parallelism;
+    if (!value || *value <= 0)
+        throw UnsupportedQueryExecutionPath("actual Session leafNodeDefaultParallelism unavailable");
+    return *value;
+}
 QueryExecution::PhysicalRules QueryExecution::preparations(QueryExecutionSession::Ptr session,
         PlanningBorrow<const catalyst::Rule<SparkPlan>> adaptive_rule, bool subquery) {
     if (!session) throw std::invalid_argument("physical preparations require their actual Session");
@@ -111,7 +165,7 @@ QueryExecution::PhysicalRules QueryExecution::preparations(QueryExecutionSession
 }
 QueryExecution::PhysicalPtr QueryExecution::prepare_executed_plan(QueryExecutionSession::Ptr session, PhysicalPtr plan) {
     if (!session || !plan) throw std::invalid_argument("subquery preparation requires its actual Session and physical plan");
-    auto active = session->activate();
+    auto active = session->activate_query();
     if (!active) throw UnsupportedQueryExecutionPath("subquery Session activation unavailable");
     const auto rules = preparations(session, {}, true);
     const auto conf = session->sql_conf();
@@ -121,7 +175,7 @@ QueryExecution::PhysicalPtr QueryExecution::prepare_executed_plan(QueryExecution
 }
 QueryExecution::PhysicalPtr QueryExecution::prepare_executed_plan(QueryExecutionSession::Ptr session, LogicalPtr logical) {
     if (!session || !logical) throw std::invalid_argument("subquery preparation requires its actual Session and logical plan");
-    auto active = session->activate();
+    auto active = session->activate_query();
     if (!active) throw UnsupportedQueryExecutionPath("subquery Session activation unavailable");
     auto planner = session->planner();
     if (!planner) throw UnsupportedQueryExecutionPath("subquery planner unavailable");
@@ -132,7 +186,7 @@ QueryExecution::PhysicalPtr QueryExecution::prepare_executed_plan(QueryExecution
         LogicalPtr logical, PlanningBorrow<const adaptive::AdaptiveExecutionContext> context) {
     if (!session || !logical || !context || context->session() != session)
         throw std::invalid_argument("adaptive subquery requires its actual Session and shared context");
-    auto active = session->activate();
+    auto active = session->activate_query();
     if (!active) throw UnsupportedQueryExecutionPath("adaptive subquery Session activation unavailable");
     auto planner = session->planner();
     if (!planner) throw UnsupportedQueryExecutionPath("adaptive subquery planner unavailable");
@@ -637,7 +691,7 @@ QueryExecution::LogicalPtr QueryExecution::normalized() const {
 }
 QueryExecution::LogicalPtr QueryExecution::with_cached_data() const {
     return cached_.get([&] {
-        auto active = session()->activate();
+        auto active = session()->activate_query();
         if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
         assert_analyzed(); assert_supported();
         return require_logical(session()->use_cached_data(normalized()->clone()));
@@ -682,7 +736,7 @@ PlanningRDD::Ptr QueryExecution::to_rdd() const {
         auto plan = executed_plan();
         const auto profile = native_batch_profile();
         if (profile->options()) {
-            auto active = session()->activate();
+            auto active = session()->activate_query();
             if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
             require_native_rdd_plan(plan);
             plan->bind_rdd_backend(require(profile->backend(), "native RDD backend unavailable"));
@@ -731,9 +785,31 @@ void QueryExecution::assert_supported() const {
     if (session()->unsupported_operation_check_enabled()) session()->check_for_batch(analyzed());
 }
 QueryExecution::LogicalPtr QueryExecution::eagerly_execute_commands(const LogicalPtr &plan) const {
-    if (plan->tree_pattern_bits().contains_pattern(c::TreePattern::COMMAND))
-        throw UnsupportedQueryExecutionPath("eager CommandResult/native command collection unavailable");
-    return plan;
+    auto access = CurrentAccess::get();
+    const auto eagerly_execute = [&](const LogicalPtr &command, const std::string &name,
+            CommandExecutionMode mode) -> LogicalPtr {
+        tracker()->set_ready_for_execution();
+        const auto execution = session()->execute_plan(command, mode);
+        if (!execution) throw std::logic_error("Session executePlan returned no command QueryExecution");
+        const auto result = SQLExecution::with_new_execution_id(execution, std::optional<std::string>{name}, [&] {
+            return execution->executed_plan()->execute_collect();
+        });
+        if (!result) throw std::logic_error("eager command returned no completed result");
+        return c::NodeFactory<c::CommandResult>::make(access, execution->analyzed()->output(),
+            execution->command_executed(), execution->executed_plan(), result);
+    };
+    return plan->transform_down([&](const LogicalPtr &node) -> std::optional<LogicalPtr> {
+        if (const auto multiple = access.cast<const c::Union>(node)) {
+            const auto children = multiple->children();
+            if (std::all_of(children.begin(), children.end(), [&](const LogicalPtr &child) {
+                    return bool(access.cast<const c::Command>(child));
+                }))
+                return eagerly_execute(node, "multi-commands", CommandExecutionMode::Skip);
+        }
+        if (access.cast<const c::Command>(node))
+            return eagerly_execute(node, "command", CommandExecutionMode::NonRoot);
+        return {};
+    });
 }
 PlanningBorrow<const SparkPlanner> QueryExecution::planner() const { return session()->planner(); }
 QueryExecution::PhysicalRules QueryExecution::preparations() const {

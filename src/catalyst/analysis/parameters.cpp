@@ -61,14 +61,14 @@ LogicalPlan::Ptr MoveParameterizedQueriesDown::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null parameter movement plan");
     return plan->resolve_operators_with_pruning([](const TreePatternBits &bits){return bits.contains_pattern(TreePattern::PARAMETERIZED_QUERY);},unknown_rule_id,[](const Ptr &node)->std::optional<Ptr> {
         const auto pq=CurrentAccess::get().cast<const ParameterizedQuery>(node);
-        if (!pq || !pq->exists([](const Ptr &p){return p->tree_pattern_bits().contains_pattern(TreePattern::COMMAND)&&dynamic_cast<const SupervisingCommand *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());})) return {};
+        if (!pq || !pq->exists([](const Ptr &p){return p->tree_pattern_bits().contains_pattern(TreePattern::COMMAND)&&dynamic_cast<const SupervisingCommandRole *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }());})) return {};
         std::function<Ptr(const Ptr &)> transform;
         transform=[&](const Ptr &p)->Ptr {
-            if (const auto *command=dynamic_cast<const SupervisingCommand *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return command->with_transformed_supervised_plan(transform);
+            if (const auto *command=dynamic_cast<const SupervisingCommandRole *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return command->with_transformed_supervised_plan(transform);
             return pq->with_new_children({p});
         };
         return pq->child()->resolve_operators_with_pruning([](const TreePatternBits &bits){return bits.contains_pattern(TreePattern::COMMAND);},unknown_rule_id,[&](const Ptr &p)->std::optional<Ptr> {
-            if (dynamic_cast<const SupervisingCommand *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return transform(p);
+            if (dynamic_cast<const SupervisingCommandRole *>([&] { const auto planning_checked_borrow = p; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return transform(p);
             return {};
         });
     });

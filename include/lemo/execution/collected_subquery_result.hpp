@@ -17,28 +17,8 @@
 // Native adaptation of Spark 4.0.1 subquery.scala executeCollect result,
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e. In-process only.
 #pragma once
-#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/execution/collected_plan_result.hpp"
 namespace lemo::execution {
-// A completed immutable result, not a future, publication cell, LP, or
-// selection authority. A non-null zero-row value is a real completed empty
-// collection. The native backing uses the existing LocalRelationData storage
-// abstraction without creating a LocalRelation plan or an extra data copy.
-class CollectedSubqueryResult final : public PlanningHeapObject {
-    struct GCArgs { std::tuple<cppgc::Member<const catalyst::LocalRelationData>> fields; };
-    friend struct catalyst::NodeFactory<CollectedSubqueryResult>;
-    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const catalyst::LocalRelationData> data) {
-        if (!data) throw std::invalid_argument("collected subquery result requires completed native data");
-        return {{access.member(data)}};
-    }
-public:
-    using Ptr = PlanningBorrow<const CollectedSubqueryResult>;
-    CollectedSubqueryResult(PlanningOwnerAccess &access, GCArgs &&args) noexcept
-        : PlanningHeapObject(access), fields_(std::move(args.fields)) {}
-    PlanningBorrow<const catalyst::LocalRelationData> data() const { return catalyst::CurrentAccess::get().local(fields_.get<0>()); }
-    uint64_t row_count() const { return data()->row_count(); }
-    const duckdb::vector<duckdb::LogicalType> &types() const { return data()->types(); }
-    void Trace(cppgc::Visitor *visitor) const override { PlanningHeapObject::Trace(visitor); fields_.Trace(visitor); }
-private:
-    catalyst::PlanningFields<cppgc::Member<const catalyst::LocalRelationData>> fields_;
-};
+// Compatibility spelling, not another result representation or wrapper.
+using CollectedSubqueryResult = CollectedPlanResult;
 } // namespace lemo::execution

@@ -19,7 +19,9 @@
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include "lemo/catalyst/analysis/multi_instance_relation.hpp"
 #include "lemo/catalyst/plans/logical/stream_source_aware_logical_plan.hpp"
+#include "lemo/common/native_batch_iterator.hpp"
 namespace lemo::catalyst {
+using LocalRelationDataIterator = ::lemo::NativeBatchIterator;
 // Read-only data identity contract. Concrete native storage and scans belong
 // to the upper backend adapter, outside the planning library.
 class LocalRelationData : public execution::PlanningHeapObject {
@@ -30,6 +32,12 @@ public:
     virtual uint64_t row_count() const = 0;
     virtual const duckdb::vector<duckdb::LogicalType> &types() const = 0;
     virtual bool equals(const LocalRelationData &) const = 0;
+    virtual execution::PlanningBorrow<const LocalRelationData> slice(uint64_t, uint64_t) const {
+        throw std::logic_error("completed native data slicing provider unavailable");
+    }
+    virtual NativeBatchIteratorPtr to_iterator() const {
+        throw std::logic_error("completed native data batch iterator provider unavailable");
+    }
 };
 class LocalRelation final : public LeafNode, public MultiInstanceRelation, public StreamSourceAwareLogicalPlan {
 private:

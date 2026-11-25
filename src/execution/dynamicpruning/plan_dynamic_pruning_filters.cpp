@@ -41,7 +41,7 @@ PlanDynamicPruningFilters::Ptr PlanDynamicPruningFilters::apply(const Ptr &plan)
     }, c::unknown_rule_id, [&](const c::Expression::Ptr &expression) -> std::optional<c::Expression::Ptr> {
         auto pruning = access.cast<const c::DynamicPruningSubquery>(expression);
         if (!pruning) return {};
-        auto active = session()->activate();
+        auto active = session()->activate_query();
         if (!active) throw UnsupportedQueryExecutionPath("DPP Session activation unavailable");
         auto planner = session()->planner();
         if (!planner) throw UnsupportedQueryExecutionPath("DPP planner unavailable");

@@ -60,7 +60,7 @@ SparkPlan::Ptr PlanAdaptiveSubqueries::apply(const Ptr &plan) const {
     const auto owner = session();
     // The source obtains these native collaborators through SparkPlan.session.
     // They adapt value binding/collection, never compile or replace map entries.
-    auto active = owner->activate();
+    auto active = owner->activate_query();
     if (!active) throw UnsupportedQueryExecutionPath("adaptive subquery Session activation unavailable");
     const auto bind_collection = [&](PlanningBorrow<const SubqueryExec> value) {
         if (const auto backend = owner->native_rdd_backend()) value->bind_rdd_backend(backend);

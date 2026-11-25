@@ -128,6 +128,7 @@ public:
     std::optional<int32_t> coalesce_partitions_initial_partition_num() const;
     int64_t max_single_partition_bytes() const;
     bool require_all_cluster_keys_for_co_partition() const;
+    bool allow_non_empty_location_in_ctas() const;
     bool remove_redundant_projects() const;
     bool remove_redundant_sorts() const;
     bool replace_hash_with_sort_agg() const;

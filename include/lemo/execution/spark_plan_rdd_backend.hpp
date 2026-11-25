@@ -5,6 +5,7 @@
 #include <any>
 #include <vector>
 namespace duckdb { class DataChunk; }
+namespace lemo { class SparkContext; }
 namespace lemo::rdd { template<class T> class RDD; }
 namespace lemo::execution {
 namespace exchange { class ShuffleExchangeExec; class BroadcastExchangeExec; }
@@ -39,6 +40,9 @@ public:
     using Ptr = PlanningBorrow<const SparkPlanRDDBackend>;
     using BatchRDDPtr = PlanningRDD::Ptr;
     ~SparkPlanRDDBackend() noexcept override = default;
+    virtual std::shared_ptr<::lemo::SparkContext> spark_context() const {
+        throw std::logic_error("SparkPlan actual application SparkContext unavailable");
+    }
     virtual BatchRDDPtr one_row(PlanningBorrow<const RDDScanExec>) const {
         throw std::logic_error("OneRowRelation requires the actual native singleton RDD backend");
     }
@@ -52,6 +56,23 @@ public:
         throw std::logic_error("Range requires the actual native single-slice RDD backend");
     }
     virtual BatchRDDPtr data_source(PlanningBorrow<const datasources::v2::BatchScanExec>) const = 0;
+    // These consume an actual execution RDD and an already-completed native
+    // result. Implementations must preserve partition order and bounded take/
+    // tail selection; missing collection never becomes a successful empty.
+    virtual CollectedPlanResult::Ptr collect_plan_ready(PlanningBorrow<const SparkPlan>, BatchRDDPtr) const {
+        throw std::logic_error("SparkPlan completed collection backend unavailable");
+    }
+    // Zero count carries no RDD, matching SparkPlan's no-execution branch.
+    // Negative counts yield zero rows, as source array-buffer selection does.
+    virtual CollectedPlanResult::Ptr take_plan_ready(PlanningBorrow<const SparkPlan>, BatchRDDPtr, int32_t, bool) const {
+        throw std::logic_error("SparkPlan bounded take/tail backend unavailable");
+    }
+    virtual CollectedPlanResult::IteratorPtr plan_iterator_ready(PlanningBorrow<const SparkPlan>, BatchRDDPtr) const {
+        throw std::logic_error("SparkPlan native partition iterator backend unavailable");
+    }
+    virtual BatchRDDPtr completed_result_rdd(PlanningBorrow<const SparkPlan>, CollectedPlanResult::Ptr, int32_t) const {
+        throw std::logic_error("completed result parallel collection RDD backend unavailable");
+    }
     // Submit once through SparkPlan.prepare; never block the planning owner.
     // Native broadcast extraction must select requested typed keys and DISTINCT
     // them unless full-key uniqueness proves it unnecessary. No packed JVM keys.

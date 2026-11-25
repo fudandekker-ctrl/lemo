@@ -3,7 +3,7 @@
 #include "lemo/rdd/task_context.hpp"
 #include "lemo/rdd/coalesced_partitioner.hpp"
 #include <limits>
-#include "lemo/plan/capacity.hpp"
+#include "lemo/protocol/execution_capacity.hpp"
 #include <algorithm>
 
 namespace lemo {

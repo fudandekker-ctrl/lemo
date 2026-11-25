@@ -696,7 +696,7 @@ RewriteCorrelatedScalarSubquery 规则主体归 lemo_catalyst_optimizer；evalAg
 RewritePredicateSubquery 归 lemo_catalyst_optimizer；SubqueryExpression 的 LogicalPlan 检测 helper 定义归 lemo_catalyst_plans，通用表达式头仅声明，不建立反向链接。原生比较/First 由 query-owned 服务注入，NULL 值域资格与后续接口见[唯一合同](catalyst-rules.md#rewrite-predicate-subquery)。
 
 
-[QueryExecution阶段合同](spark-plan.md#query-execution)：`execution/query_execution.hpp/.cpp`归既有`lemo_spark_execution`，复用其原有optimizer→analysis、plans及RDD依赖，不增加库或逆向边。QueryExecutionSession仅为PG会话/查询配置、cache/checker及事件所有者的typed组合接口；阶段顺序和惰性结果权威留在QueryExecution，不委托旧全局planner。SQLExecutionRDD限定配置交接已接；默认preparations、eager命令结果与真实会话装配仍拒绝或待接入。
+[QueryExecution阶段合同](spark-plan.md#query-execution)：`execution/query_execution.hpp/.cpp`归既有`lemo_spark_execution`，复用其原有optimizer→analysis、plans及RDD依赖，不增加库或逆向边。QueryExecutionSession仅为PG会话/查询配置、cache/checker及事件所有者的typed组合接口；阶段顺序和惰性结果权威留在QueryExecution，不委托旧全局planner。SQLExecutionRDD限定配置交接已接；普通preparations静态组装与eager命令结果已加入源码，完整准备/真实会话和运行验收范围见阶段owner。
 
 
 [物理准备三规则](spark-plan.md#physical-preparation-rules)：`execution/remove_redundant_projects.hpp/.cpp`、`replace_hash_with_sort_agg.hpp/.cpp`与`remove_redundant_sorts.hpp/.cpp`归`lemo_spark_execution`，只消费既有LP/PP属性和聚合描述；SortAggregateExec两字段copy留在其原类，不增加库或依赖边。计算/输出排序继续由既有`lemo_spark_task`原生区域负责；完整默认准备、未迁移节点族与生产交接见同一owner待办。
@@ -820,7 +820,7 @@ RDD<T>的persist/cache/unpersist及SparkContext/ContextCleaner注册角色仍归
 
 [SQLConf Task/作用域](catalyst-catalog.md#sqlconf-core-port-map)：`sql/internal/read_only_sql_conf.hpp/.cpp`与`sql_conf_scope.cpp`归lemo_sql_configuration；`catalyst/sql_conf_helper.hpp`归lemo_catalyst。TaskContext的shared所有权能力仍归lemo_rdd，只支撑原引用生命周期，不新增SQL配置状态或执行权威。
 
-[SQLExecutionRDD](spark-plan.md#sql-execution-rdd)：`execution/sql_execution_rdd.hpp/.cpp`和`sql_execution.hpp`的两项ID常量归lemo_spark_execution；QueryExecution新增typed SQLConf访问仍在同一QueryExecutionSession。仅消费现有RDD/SQL配置与原生批次角色，不增加Task/Shuffle/提交权威或lemo_rdd到SQL的反向边。完整SQLExecution生命周期仍未移植。
+[SQLExecutionRDD](spark-plan.md#sql-execution-rdd)：`execution/sql_execution_rdd.hpp/.cpp`、`sql_execution.hpp/.cpp`及`execution/ui/sql_execution_events.hpp`归lemo_spark_execution；QueryExecution的typed SQLConf、Context与活动Session仍在同一QueryExecutionSession。SQLExecution借现有host service保存query-owned登记、沿同一LiveListenerBus发布事件，捕获线程上下文经宿主executor交接；不增加线程池、Task/Shuffle/提交权威或lemo_rdd到SQL的反向边。生命周期已加入源码，生产装配和验证限制见[阶段owner](spark-plan.md#query-execution)。
 
 [SQL API配置层次](catalyst-catalog.md#sql-api-配置层次与-typed-声明)：`sql/internal/sql_api_conf.hpp`、`sql_api_conf_helper.hpp`、`sql_conf_module.hpp`及对应两个cpp、canonical `sql/internal/legacy_behavior_policy.hpp`归`lemo_sql_configuration`；SQLConf继承API，原Catalyst枚举头仅类型别名。配置层仍只单向依赖configuration/RDD，以前置声明持有真实DuckDB类型引用，不导入SDK/引擎依赖。API getter与17项typed声明已有真实SQLConf/Task配置夹具，真实PG/session/native语义接线仍待原owner。
 
@@ -962,3 +962,11 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 `cli/native_adaptive_spark_plan.hpp/.cpp` 的 concrete controller/factory 归 `lemo_entry`，通过 managed services 适配 preprocessing/post-stage、广播和非 Shuffle 提交；完整默认规则和成本采用仍由 `lemo_spark_execution` 的 AdaptiveSparkPlanExec 拥有。execution 层仅增加提交钩子、同 action 的失效 Stage 退休和 context cache eviction，不反向依赖 entry。实际组合与恢复限制见[controller factory](spark-aqe.md#native-source-controller-factory)。
 
 `cli/native_adaptive_result_action.hpp/.cpp` 归 `lemo_entry`，沿原 ResultActionFactory/Coordinator/execute_native_result_handler 组合非阻塞 source action 驱动。managed DriverServices 仅保留原 services 的 Member 和经签发的 native signal outbox；外部 action 持有 Root/ProducerGuard/候选适配器，不进入 native RDD 或 execution 底层。实际生命周期及未安装边界见[source Result driver](spark-aqe.md#native-source-result-driver)。
+
+## 命令执行与完成结果归属
+
+`execution/command/`、`datasources/v2/v2_command_exec`、`command_result`及`command_result_exec`归既有lemo_spark_execution。逻辑CommandResult虽使用catalyst命名空间，其固定Spark来源也位于sql/core；保留在execution桥接，避免plans反向依赖物理SparkPlan。命令逻辑标记及ExecutableDuringAnalysis归plans；SaveMode/CTAS getter沿原SQL配置边界。监督命令用独立typed role消除C++双LogicalPlan基类，原参数监督消费者直接消费该role。
+
+`execution/collected_plan_result`为完成结果描述，旧CollectedSubqueryResult是其兼容别名；`common/native_batch_iterator`只交接DuckDB原生批次。实际完成数据与切片、迭代器归`duckdb/local_relation_data`，沿既有lemo_catalyst_duckdb；`spark_task/completed_result`归lemo_spark_task，通过closed native data lease构造真实分区计算，不保存规划Root或添加row/value编码。入口适配`cli/native_plan_result`及外部命令文本适配沿lemo_entry；普通runJob收集与完整执行组合仍见[阶段owner](spark-plan.md)。
+
+`execution/metric/sql_metrics`、`datasources/basic_write_job_stats_tracker`归lemo_spark_execution，复用既有Accumulator和同一Context事件总线。SQLMetricMapLease剥离调用方shared_ptr控制块，只保留封闭工厂原生metric handle；Task使用注册副本，不直接更新driver状态。文件大小查询由只读provider供给，未安装provider明确拒绝，不建立第二套表提交或远端文件系统权威。本批新增源与测试已登记，运行验收另记。

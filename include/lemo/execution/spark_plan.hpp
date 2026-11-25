@@ -23,6 +23,7 @@
 #include "lemo/execution/planning_rdd.hpp"
 #include "lemo/execution/collected_subquery_result.hpp"
 #include "lemo/rdd/rdd.hpp"
+#include "lemo/execution/metric/sql_metrics.hpp"
 #include <any>
 #include <mutex>
 
@@ -67,8 +68,16 @@ public:
         return std::any_cast<std::shared_ptr<broadcast::Broadcast<T>>>(execute_broadcast_value());
     }
     virtual WriteRDDPtr execute_write(const WriteFilesSpec &) const;
+    virtual CollectedPlanResult::Ptr execute_collect() const;
+    virtual CollectedPlanResult::Ptr execute_take(int32_t) const;
+    virtual CollectedPlanResult::Ptr execute_tail(int32_t) const;
+    virtual CollectedPlanResult::IteratorPtr execute_to_iterator() const;
+    virtual std::pair<uint64_t, CollectedPlanResult::IteratorPtr> execute_collect_iterator() const;
     virtual void prepare() const final;
     virtual void cleanup_resources() const;
+    virtual metric::SQLMetricMap metrics() const { return {}; }
+    void reset_metrics() const;
+    metric::SQLMetric::Ptr long_metric(const std::string &name) const { return metrics().at(name); }
 protected:
     SparkPlan(PlanningOwnerAccess &, PreparedOrigin &&) noexcept;
     template<class Function> decltype(auto) execute_query(Function &&query) const {
@@ -164,7 +173,7 @@ public:
     // Owner-local acquisition of an actual completed collection. Providers
     // must never wait for external execution on this owner. No provider is
     // not an empty result, and this API does not submit a job or select output.
-    virtual CollectedSubqueryResult::Ptr execute_collect() const {
+    CollectedSubqueryResult::Ptr execute_collect() const override {
         throw std::logic_error("subquery completed native collection provider unavailable");
     }
     virtual const std::string &name() const = 0;

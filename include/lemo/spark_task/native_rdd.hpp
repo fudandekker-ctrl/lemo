@@ -37,6 +37,8 @@ class NativeSparkPlanRDDBackend final : public execution::SparkPlanRDDBackend {
 public:
     NativeSparkPlanRDDBackend(execution::PlanningOwnerAccess &, GCArgs &&) noexcept;
     void Trace(cppgc::Visitor *) const override;
+    std::shared_ptr<SparkContext> spark_context() const override { return context(); }
+    BatchRDDPtr completed_result_rdd(execution::SparkPlan::Ptr, execution::CollectedPlanResult::Ptr, int32_t) const override;
     void install_range_shuffle(NativeRangeShuffleBinding::Ptr) const;
     NativeRangeShuffleBinding::Ptr range_shuffle(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeExec>) const;
     BatchRDDPtr coalesce(execution::PlanningBorrow<const execution::CoalesceExec>, BatchRDDPtr) const override;

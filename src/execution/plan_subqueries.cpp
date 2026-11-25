@@ -28,7 +28,7 @@ SparkPlan::Ptr PlanSubqueries::apply(const Ptr &plan) const {
     const auto session = access.local(session_);
     // SparkPlan.session is ambient in the source. The C++ owner retains and
     // activates the actual query Session rather than copying its settings.
-    auto active = session->activate();
+    auto active = session->activate_query();
     if (!active) throw UnsupportedQueryExecutionPath("PlanSubqueries Session activation unavailable");
     const auto bind_collection = [&](PlanningBorrow<const SubqueryExec> subquery) {
         if (const auto backend = session->native_rdd_backend()) subquery->bind_rdd_backend(backend);

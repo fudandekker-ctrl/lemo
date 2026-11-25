@@ -113,7 +113,7 @@ aq::NativeMaterializationResult NativeResultStageExecution::execute(NetworkCoord
     aq::MaterializationProducerGuard producer;
     state->owner.invoke([&](e::PlanningOwnerAccess &access) {
         auto captured = state->request.activate_captured();
-        auto active = access.borrow(state->session)->activate();
+        auto active = access.borrow(state->session)->activate_query();
         const auto stage = access.borrow(state->stage);
         if (stage->is_materialized() || stage->has_failed() || !state->dispatch->empty())
             throw std::logic_error("native Result action already consumed or has an unclaimed request");
@@ -139,7 +139,7 @@ aq::NativeMaterializationResult NativeResultStageExecution::execute(NetworkCoord
             try {
                 state->owner.invoke([&](e::PlanningOwnerAccess &access) {
                     auto captured = state->request.activate_captured();
-                    auto active = access.borrow(state->session)->activate();
+                    auto active = access.borrow(state->session)->activate_query();
                     failure = c::PlanningFailure::export_handle(access,
                         capture_native_materialization_failure(access, original));
                 });
@@ -209,7 +209,7 @@ public:
         std::unique_ptr<ResultAction> result;
         owner_.invoke([&](e::PlanningOwnerAccess &access) {
             auto captured = request_.activate_captured();
-            auto active = access.borrow(session_)->activate();
+            auto active = access.borrow(session_)->activate_query();
             auto stage = NativeResultStageExecution::create(access, controller_->next_id(access), execution_,
                 access.borrow(source_), access.borrow(session_), request_);
             result = std::make_unique<NativeResultAction>(std::move(stage), controller_);

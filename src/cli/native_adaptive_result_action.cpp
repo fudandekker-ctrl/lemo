@@ -116,7 +116,7 @@ struct State {
     template<class F> void owner_turn(F &&f) {
         input->owner.invoke([&](e::PlanningOwnerAccess &access) {
             auto captured = input->request.activate_captured();
-            auto session = access.borrow(input->qe)->session()->activate();
+            auto session = access.borrow(input->qe)->session()->activate_query();
             f(access);
         });
     }

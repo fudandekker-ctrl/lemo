@@ -99,6 +99,11 @@ lemo_label_tests(resource_1
   spark_native_range
   spark_native_empty_relation
   spark_reuse_exchange_and_subquery
+  completed_plan_result
+  command_result
+  spark_command_exec
+  sql_metrics
+  spark_sql_execution
   spark_scalar_subquery
   spark_plan_subqueries
   spark_plan_dynamic_pruning_filters

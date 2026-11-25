@@ -161,6 +161,55 @@ std::any SparkPlan::execute_broadcast_value() const {
 SparkPlan::WriteRDDPtr SparkPlan::execute_write(const WriteFilesSpec &spec) const {
     return execute_query([&] { reject_canonicalized_execution(); return do_execute_write(spec); });
 }
+CollectedPlanResult::Ptr SparkPlan::execute_collect() const {
+    reject_canonicalized_execution();
+    auto result = rdd_backend()->collect_plan_ready(local_self<SparkPlan>(), execute());
+    if (!result) throw std::logic_error("SparkPlan collection backend returned no completed result");
+    const auto attrs = output();
+    if (result->types().size() != attrs.size()) throw std::logic_error("collected plan result column count differs");
+    for (size_t i = 0; i < attrs.size(); ++i)
+        if (!attrs[i]->data_type().EqualsIncludingCollation(result->types()[i]))
+            throw std::logic_error("collected plan result native type differs");
+    return result;
+}
+CollectedPlanResult::Ptr SparkPlan::execute_take(int32_t count) const {
+    reject_canonicalized_execution();
+    auto result = rdd_backend()->take_plan_ready(local_self<SparkPlan>(), count == 0 ? PlanningRDD::Ptr{} : execute(), count, false);
+    if (!result || result->row_count() > uint64_t(std::max(0, count)))
+        throw std::logic_error("SparkPlan take backend returned an invalid completed row domain");
+    const auto attrs = output();
+    if (result->types().size() != attrs.size()) throw std::logic_error("taken plan result column count differs");
+    for (size_t i = 0; i < attrs.size(); ++i)
+        if (!attrs[i]->data_type().EqualsIncludingCollation(result->types()[i])) throw std::logic_error("taken plan result native type differs");
+    return result;
+}
+CollectedPlanResult::Ptr SparkPlan::execute_tail(int32_t count) const {
+    reject_canonicalized_execution();
+    auto result = rdd_backend()->take_plan_ready(local_self<SparkPlan>(), count == 0 ? PlanningRDD::Ptr{} : execute(), count, true);
+    if (!result || result->row_count() > uint64_t(std::max(0, count)))
+        throw std::logic_error("SparkPlan tail backend returned an invalid completed row domain");
+    const auto attrs = output();
+    if (result->types().size() != attrs.size()) throw std::logic_error("tail plan result column count differs");
+    for (size_t i = 0; i < attrs.size(); ++i)
+        if (!attrs[i]->data_type().EqualsIncludingCollation(result->types()[i])) throw std::logic_error("tail plan result native type differs");
+    return result;
+}
+CollectedPlanResult::IteratorPtr SparkPlan::execute_to_iterator() const {
+    reject_canonicalized_execution();
+    auto result = rdd_backend()->plan_iterator_ready(local_self<SparkPlan>(), execute());
+    if (!result) throw std::logic_error("SparkPlan iterator backend returned no actual partition iterator");
+    return result;
+}
+std::pair<uint64_t, CollectedPlanResult::IteratorPtr> SparkPlan::execute_collect_iterator() const {
+    // Source getByteArrayRdd().collect() executes the RDD path; it must not
+    // dispatch to a command's direct executeCollect completed-row shortcut.
+    const auto result = SparkPlan::execute_collect();
+    return {result->row_count(), result->to_iterator()};
+}
+void SparkPlan::reset_metrics() const {
+    for (const auto &entry : metrics()) entry.second->reset();
+    for (const auto &child : children()) child->reset_metrics();
+}
 void SparkPlan::prepare() const {
     for (const auto &child : children()) child->prepare();
     std::lock_guard<std::recursive_mutex> lock(preparation_mutex_);

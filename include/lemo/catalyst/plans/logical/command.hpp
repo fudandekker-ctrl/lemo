@@ -59,7 +59,13 @@ protected:
         : LeafLike(access, std::move(origin), std::move(children)) {}
 };
 // Source LeafCommand role. The transformer is synchronous and is not retained.
-class SupervisingCommand : public LeafCommand {
+class SupervisingCommandRole {
+public:
+    virtual ~SupervisingCommandRole() = default;
+    virtual LogicalPlan::Ptr with_transformed_supervised_plan(
+        const std::function<LogicalPlan::Ptr(const LogicalPlan::Ptr &)> &) const = 0;
+};
+class SupervisingCommand : public LeafCommand, public SupervisingCommandRole {
 protected:
     using LeafCommand::LeafCommand;
 public:

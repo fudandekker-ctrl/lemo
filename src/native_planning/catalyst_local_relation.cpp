@@ -17,6 +17,10 @@ public:
         const auto *native = dynamic_cast<const NativeData *>(&other);
         return native && native_data()->equals(*native->native_data());
     }
+    execution::PlanningBorrow<const catalyst::LocalRelationData> slice(uint64_t offset, uint64_t count) const override {
+        return catalyst_local_relation_data(native_data()->slice(offset, count));
+    }
+    NativeBatchIteratorPtr to_iterator() const override { return native_data()->to_iterator(); }
     void Trace(cppgc::Visitor *visitor) const override { LocalRelationData::Trace(visitor); fields_.Trace(visitor); }
 private:
     catalyst::PlanningFields<catalyst::QualifiedNative<NativeLocalRelationSnapshot>> fields_;

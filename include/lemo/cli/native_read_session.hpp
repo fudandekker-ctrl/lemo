@@ -73,6 +73,7 @@ public:
         NativeReadCachePolicy, NativeReadSessionOptions);
     execution::QueryExecution::Ptr execute_plan(LogicalPtr,
         catalyst::QueryPlanningTracker::Ptr = {}) const;
+    execution::QueryExecution::Ptr execute_plan(LogicalPtr, execution::CommandExecutionMode) const override;
     static Ptr active_session();
     std::unique_ptr<ActiveScope> activate() const override;
     execution::PlanningBorrow<const catalyst::Analyzer> analyzer() const override;

@@ -55,7 +55,7 @@ PlanningBorrow<const AdaptiveSparkPlanExec> AdaptiveSparkPlanExec::with_input_pl
 AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_stage_optimizer_rules() const {
     auto access = c::CurrentAccess::get();
     if (!optimizer_rules_initialized_) {
-        auto active = context()->session()->activate();
+        auto active = context()->session()->activate_query();
         const auto session = context()->session();
         using Captures = std::tuple<QueryExecutionSession::Ptr>;
         auto parallelism = CoalesceShufflePartitions::DefaultParallelism::make(access, Captures{session},
@@ -91,7 +91,7 @@ AdaptiveRulesHolder::Ptr AdaptiveSparkPlanExec::adaptive_extensions() const {
 PlanningBorrow<const AQEOptimizer> AdaptiveSparkPlanExec::replanning_optimizer() const {
     auto access = c::CurrentAccess::get();
     if (!assembly_fields_.get<1>()) {
-        auto active = context()->session()->activate();
+        auto active = context()->session()->activate_query();
         auto conf = std::const_pointer_cast<sql::internal::SQLConf>(context()->session()->sql_conf());
         auto optimizer = c::NodeFactory<AQEOptimizer>::make(access, c::NativeSQLConfLease::acquire(conf),
             context()->session()->adaptive_optimizer_inputs(), adaptive_extensions()->runtime_optimizer_rules());
@@ -102,7 +102,7 @@ PlanningBorrow<const AQEOptimizer> AdaptiveSparkPlanExec::replanning_optimizer()
 CostEvaluator::Ptr AdaptiveSparkPlanExec::replanning_cost_evaluator() const {
     auto access = c::CurrentAccess::get();
     if (!assembly_fields_.get<2>()) {
-        auto active = context()->session()->activate();
+        auto active = context()->session()->activate_query();
         const auto conf = context()->session()->sql_conf();
         CostEvaluator::Ptr evaluator;
         if (auto name = conf->adaptive_custom_cost_evaluator_class())
@@ -119,7 +119,7 @@ AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_post_planner_s
 std::optional<PlanningBorrow<const c::Distribution>> AdaptiveSparkPlanExec::required_distribution() const {
     auto access = c::CurrentAccess::get();
     if (!distribution_initialized_) {
-        auto active = context()->session()->activate();
+        auto active = context()->session()->activate_query();
         auto required = is_subquery_ ? std::optional<PlanningBorrow<const c::Distribution>>(
             c::NodeFactory<c::UnspecifiedDistribution>::make(access)) : AQEUtils::get_required_distribution(input_plan());
         assembly_fields_.get<3>() = access.member(required ? *required : PlanningBorrow<const c::Distribution>{});
@@ -131,7 +131,7 @@ std::optional<PlanningBorrow<const c::Distribution>> AdaptiveSparkPlanExec::requ
 AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_stage_preparation_rules() const {
     auto access = c::CurrentAccess::get();
     if (!preparation_rules_initialized_) {
-        auto active = context()->session()->activate();
+        auto active = context()->session()->activate_query();
         const auto conf = context()->session()->sql_conf();
         auto required = required_distribution();
         // Adapt source SQLConf into the existing native rule's immutable options.
@@ -171,7 +171,7 @@ AdaptiveSparkPlanExec::PhysicalRules AdaptiveSparkPlanExec::query_stage_preparat
 SparkPlan::Ptr AdaptiveSparkPlanExec::prepare_initial_plan() const {
     auto access = c::CurrentAccess::get();
     if (action_fields_.get<1>()) return access.local(action_fields_.get<1>());
-    auto active = context()->session()->activate();
+    auto active = context()->session()->activate_query();
     const auto conf = std::const_pointer_cast<sql::internal::SQLConf>(context()->session()->sql_conf());
     c::PlanChangeLogger<SparkPlan> logger(c::rule_executor_settings_from_sql_conf(conf).plan_change_log);
     const auto apply = [&](SparkPlan::Ptr plan, const PhysicalRules &rules, const std::string &batch) {
@@ -214,7 +214,7 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::begin_final_plan_up
     is_final_plan_ = false;
     action_fields_.get<0>() = std::move(stored);
     try {
-        auto active = context()->session()->activate();
+        auto active = context()->session()->activate_query();
         // Capture source optimizer/cost/distribution vals before starting any
         // initial physical rule or asynchronous materialization.
         (void)replanning_optimizer();
@@ -240,7 +240,7 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::advance_final_plan_
     if (action_turn_active_) throw std::logic_error("AQE final plan action cannot reenter its owner turn");
     action_turn_active_ = true;
     try {
-        auto active = context()->session()->activate();
+        auto active = context()->session()->activate_query();
         auto next = process_materialization_events(action_handler());
         auto progress = next ? continue_final_plan_update(*next) : ActionProgress{};
         action_turn_active_ = false;
@@ -507,7 +507,7 @@ AdaptiveSparkPlanExec::LogicalPtr AdaptiveSparkPlanExec::replace_with_query_stag
 }
 PlanningBorrow<const SparkPlanner> AdaptiveSparkPlanExec::replanning_planner() const { return context()->session()->planner(); }
 std::optional<AdaptiveSparkPlanExec::ReoptimizedPlan> AdaptiveSparkPlanExec::re_optimize(LogicalPtr logical) const {
-    auto active = context()->session()->activate();
+    auto active = context()->session()->activate_query();
     try {
         if (!logical) throw std::invalid_argument("AQE reOptimize requires a logical plan");
         logical->invalidate_stats_cache();
@@ -547,7 +547,7 @@ std::optional<AdaptiveSparkPlanExec::ReoptimizedPlan> AdaptiveSparkPlanExec::re_
 }
 bool AdaptiveSparkPlanExec::replan_and_adopt() const {
     auto access = c::CurrentAccess::get();
-    auto active = context()->session()->activate();
+    auto active = context()->session()->activate_query();
     auto old_physical = executed_plan(); auto old_logical = current_logical_plan();
     if (!old_physical || !old_logical) throw std::logic_error("AQE replanning state not initialized");
     if (access.cast<const ResultQueryStageExec>(old_physical)) return false;
@@ -573,7 +573,7 @@ std::vector<StageMaterializationSubmission::Ptr> AdaptiveSparkPlanExec::material
         const CreateStageResult &result) const {
     auto access=c::CurrentAccess::get();
     if (!fields_.get<7>() || !current_logical_plan()) throw std::logic_error("AQE event action not initialized");
-    auto active=context()->session()->activate();
+    auto active=context()->session()->activate_query();
     record_created_stages(result);
     auto stages=result.new_stages;
     std::stable_partition(stages.begin(),stages.end(),[&](const auto &stage) {
@@ -613,7 +613,7 @@ std::optional<AdaptiveSparkPlanExec::CreateStageResult> AdaptiveSparkPlanExec::p
     if (!fields_.get<7>()) throw std::logic_error("AQE event action not initialized");
     auto events=access.local(fields_.get<7>())->drain();
     if (events.empty()) return {};
-    auto active=context()->session()->activate();
+    auto active=context()->session()->activate_query();
     std::vector<c::PlanningFailure::Ptr> errors;
     bool current_event = false;
     for (auto event : events) {
@@ -704,7 +704,7 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::resume_after_shuffl
         throw std::logic_error("native Shuffle recovery requires an active suspended source action");
     action_turn_active_ = true;
     try {
-        auto active = context()->session()->activate();
+        auto active = context()->session()->activate_query();
         auto progress = continue_final_plan_update(create_query_stages(action_handler(), executed_plan(), false));
         action_turn_active_ = false;
         return progress;

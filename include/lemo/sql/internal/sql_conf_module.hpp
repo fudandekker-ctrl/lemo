@@ -61,6 +61,7 @@ public:
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<int32_t>> coalesce_partitions_initial_partition_num;
     const Entry<int64_t> max_single_partition_bytes;
     const Entry<bool> require_all_cluster_keys_for_co_partition;
+    const Entry<bool> allow_non_empty_location_in_ctas;
     const Entry<bool> remove_redundant_projects;
     const Entry<bool> remove_redundant_sorts;
     const Entry<bool> replace_hash_with_sort_agg;

@@ -44,6 +44,7 @@ template<> struct NativeQualification<execution::UnsupportedQueryExecutionPath> 
 namespace lemo::execution {
 class SparkPlanner;
 class QueryExecution;
+class SQLExecution;
 class ScalarSubqueryRuntime;
 class InSubqueryRuntime;
 class UnsupportedQueryExecutionPath : public std::runtime_error,
@@ -62,9 +63,18 @@ public:
     class ActiveScope { public: virtual ~ActiveScope() = default; };
     virtual ~QueryExecutionSession() = default;
     virtual std::unique_ptr<ActiveScope> activate() const = 0;
+    // SparkSession.withActive: lexical owner-thread binding around the native
+    // Session/SQLConf scope. It is never an inherited Task-thread attachment.
+    std::unique_ptr<ActiveScope> activate_query() const;
+    static Ptr active_session();
     virtual PlanningBorrow<const catalyst::Analyzer> analyzer() const = 0;
     virtual PlanningBorrow<const catalyst::Optimizer> optimizer() const = 0;
     virtual PlanningBorrow<const SparkPlanner> planner() const = 0;
+    // Source SessionState.executePlan and SparkSession.sparkContext. These
+    // retain the real query host; nested commands do not create a new runtime.
+    virtual PlanningBorrow<const QueryExecution> execute_plan(LogicalPtr, CommandExecutionMode) const;
+    virtual std::shared_ptr<SparkContext> spark_context() const;
+    virtual int32_t leaf_node_default_parallelism() const;
     virtual std::optional<NativeBatchPreparationOptions> native_batch_preparation_options() const { return {}; }
     virtual PlanningBorrow<const SparkPlanRDDBackend> native_rdd_backend() const { return {}; }
     virtual std::shared_ptr<const sql::internal::SQLConf> sql_conf() const = 0;
@@ -153,12 +163,13 @@ protected:
     virtual PlanningBorrow<const SparkPlanner> planner() const;
     virtual PhysicalRules preparations() const;
     template<class F> decltype(auto) execute_phase(const std::string &phase, F &&action) const {
-        auto active = session()->activate();
+        auto active = session()->activate_query();
         if (!active) throw UnsupportedQueryExecutionPath("session activation scope unavailable");
         return tracker()->measure_phase(phase, std::forward<F>(action));
     }
 private:
     friend class adaptive::AdaptiveExecutionContext;
+    friend class SQLExecution;
     class NativeBatchProfile final : public PlanningHeapObject {
     public:
         std::optional<NativeBatchPreparationOptions> options() const;

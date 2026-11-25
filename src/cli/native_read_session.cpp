@@ -351,6 +351,12 @@ e::QueryExecution::Ptr NativeReadSession::execute_plan(LogicalPtr logical, c::Qu
     return c::NodeFactory<e::QueryExecution>::make(access, access.cast<const e::QueryExecutionSession>(local_self<NativeReadSession>()),
         lower_native_count_grouping_sets(logical), tracker);
 }
+e::QueryExecution::Ptr NativeReadSession::execute_plan(LogicalPtr logical, e::CommandExecutionMode mode) const {
+    auto access = e::CurrentAccess::get();
+    return c::NodeFactory<e::QueryExecution>::make(access,
+        access.cast<const e::QueryExecutionSession>(local_self<NativeReadSession>()),
+        lower_native_count_grouping_sets(logical), c::QueryPlanningTracker::Ptr{}, mode);
+}
 e::PlanningBorrow<const c::Analyzer> NativeReadSession::analyzer() const {
     auto access = e::CurrentAccess::get(); return access.local(fields_.get<8>());
 }

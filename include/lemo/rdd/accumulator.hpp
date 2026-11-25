@@ -49,8 +49,8 @@ public:
     // Source package-private mutable metadata: TaskMetrics and native transport
     // restore the real source identity, without registering a second original.
     void set_metadata(std::optional<AccumulatorMetadata> value) { metadata_ = std::move(value); }
-    scheduler::AccumulableInfo to_info(std::optional<std::any> update, std::optional<std::any> value) const;
-    scheduler::AccumulableInfo to_info_update() const;
+    virtual scheduler::AccumulableInfo to_info(std::optional<std::any> update, std::optional<std::any> value) const;
+    virtual scheduler::AccumulableInfo to_info_update() const;
     bool is_at_driver_side() const { return at_driver_side_; }
     virtual bool is_zero() const = 0;
     virtual Ptr copy_node() const = 0;

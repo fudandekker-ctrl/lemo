@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <vector>
+#include "lemo/common/native_batch_iterator.hpp"
 
 namespace lemo {
 class NativePlanningConnection;
@@ -23,14 +24,20 @@ public:
     const duckdb::vector<duckdb::LogicalType> &types() const;
     duckdb::idx_t row_count() const;
     bool equals(const NativeLocalRelationData &) const;
+    std::shared_ptr<const NativeLocalRelationData> slice(uint64_t offset, uint64_t count) const;
+    NativeBatchIteratorPtr to_iterator() const;
     // Borrowed chunks are only valid during their callback. Keeping a reference
     // or modifying the chunk/storage is outside this read-only interface.
     // Stop before scanning further batches once this row prefix is covered.
-    // The final borrowed batch may extend beyond row_limit; caller slices it.
+    // The final borrowed view is clipped to the requested row prefix.
     void for_each_chunk(const std::function<void(const duckdb::DataChunk &)> &,
                         std::optional<duckdb::idx_t> row_limit = {}) const;
 private:
     struct Impl;
+    class Cursor;
+    NativeLocalRelationData(std::shared_ptr<const Impl>, uint64_t, uint64_t);
     const std::shared_ptr<const Impl> impl_;
+    const uint64_t offset_ = 0;
+    const uint64_t count_;
 };
 } // namespace lemo
