@@ -153,6 +153,7 @@ struct NativeTaskFragment {
     std::vector<NativeOutputLineage> output_lineage; // Explicit proof formats; format66 is local Sort lineage with a state flag.
     std::optional<NativeOffsetContract> offset;
     std::optional<NativeRankContract> rank;
+    uint32_t collection_partitions = 0; // Format68: Spark parallel collection domain.
 };
 // Exact owned-value equality; this does not establish protocol validity.
 inline bool same_native_task_fragment(const NativeTaskFragment &a, const NativeTaskFragment &b) {
@@ -161,7 +162,7 @@ inline bool same_native_task_fragment(const NativeTaskFragment &a, const NativeT
         sources_equal = a.sources[i].port == b.sources[i].port &&
             a.sources[i].identity == b.sources[i].identity && a.sources[i].schema == b.sources[i].schema;
     // Equality of owned values is not a second validation/serialization pass.
-    return a.format_version == b.format_version && a.engine_version == b.engine_version &&
+    return a.format_version == b.format_version && a.collection_partitions == b.collection_partitions && a.engine_version == b.engine_version &&
         a.build_id == b.build_id && a.payload == b.payload && sources_equal &&
         a.output_schema == b.output_schema && a.partitioning == b.partitioning &&
         a.state_codec == b.state_codec && a.topn == b.topn && a.composition == b.composition &&

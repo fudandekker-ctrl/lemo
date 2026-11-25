@@ -630,17 +630,19 @@ Task编译仍消费原完整native region/既有codec。普通Source/Shuffle边�
 
 
 <a id="native-local-table-rdd"></a>
-## 自然单 slice 的本地集合 RDD
+## 按 Spark 自然分片的本地集合 RDD
 
-2026-11-24 已集成并通过聚焦验证；8bc8c087产品快照及90d585f9测试/证据收尾差异均完成独立静态审查，未发现可操作问题（reviewer未自行运行测试）。真实LocalTableScanExec经typed backend建立NativeLocalTableRDD，按固定Spark 4.0.1 `LocalTableScanExec.scala:54–67`保留非空集合的`min(rows,leafNodeDefaultParallelism)`；首批仅此值自然等于1，分区对象为实际index0/offset0/countN。P由query-owned Planner settings交接，不从Worker数量或Shuffle分区数推导；PP保持源UnknownPartitioning，不能用已知RDD分片数改写原分布保证。
+真实 LocalTableScanExec 经 typed backend 创建 NativeLocalTableRDD。非空集合的真实分片数为 `P=min(N,leafNodeDefaultParallelism)`，第 i 片为 `[floor(i*N/P),floor((i+1)*N/P))`；空集合仍为零分片。P 来自 query-owned Planner settings，不从 Worker 数或 Shuffle 桶数推导。PP 保持 Spark 的 UnknownPartitioning，不用已知 RDD 分片数改写分布保证。
 
-叶子复用既有NativeLocalRelationData及`compile_native_local_table_scan`，按native batch复制本次真实slice到目标连接。内部绑定按实际Local PP定位，不注册外部NativeTaskSource、文件URI、SourceId或dummy input。native collection沿DuckDB原生LogicalColumnDataGet序列化恢复；本地compute沿原NativeTaskIterator/TaskContext取消及完成清理，零外部文件输入且不请求lease。规划服务不能冒充Task executor。
+一个独立 LocalTableScan 对应一个 Stage，每个真实 Partition 对应一个 Task，Task/Attempt 身份与 Partition 索引分别保存。Stage 共享一份不可变原生计算定义；EP 校验分片完整且不重复，Task 经现有 PlanTask.partition_id 绑定索引，直接 RDD compute 额外核对实际 Partition 对象和 TaskContext。重试复用同一分片定义，不重新切片，不引入计算变体或额外 Stage。
 
-Session Analyzer仅允许真实native-owned LocalRelation，Optimizer沿原LocalRelation证明；QE保持物理结构门禁、backend重核真实data/类型/分片域。非空首域仍只处理独立非零业务leaf；零集合及其Narrow/Shuffle/聚合组合由[零域合同](spark-plan.md#source-free-zero-partition-boundary)补齐，零字段 OneRow 的独立接入见[OneRow 合同](spark-plan.md#one-row-native-input)；多 slice 及 PG ingress 不因此开放。EP采用已有Values Independent角色、template_rows=N及唯一真实Task，不增加协议、Stage类型或输出选择权威。原生局部计算及collection存储仍归DuckDB，原JVM UnsafeRow/driver收集及SQL metrics不移植为C++行实现。
+原生适配差异：Spark 的 ParallelCollectionPartition 携带该片集合，并由 ResultTask 调用 `rdd.iterator(partition,context)`；本项目保留有界 native-owned 集合的完整序列化快照作为共享计算定义，Worker 恢复后用 DuckDB ColumnDataCollection 的 Scan/Slice/Copy 仅选择当前片供执行。这里传递原生集合快照和分片索引，不移植 JVM 闭包/UnsafeRow 或自建逐行 serde；不宣称与 Spark 的数据传输成本相同。既有单片格式保持不变，多片使用 [format68/Task84](protocols/task.md#parallel-collection-partition)。单机计算、集合分配及 Task 清理仍归 DuckDB/既有 NativeTaskIterator；无外部 Source、伪文件或 input lease。
 
-不能称全绿。未改产品资格或放宽异常捕获；固定13项按影响复用，不写成最终全量重跑。
+范围仍是独立、非零业务列的非空 LocalTableScan 叶子；P/F、聚合、Sort、Limit、Shuffle、Union 组合及 PG ingress 沿原有资格限制。空集合及其组合见[零域合同](spark-plan.md#source-free-zero-partition-boundary)，OneRow 独立接入见[OneRow 合同](spark-plan.md#one-row-native-input)。保留原生集合的 10000 cell、payload 和 Task 域容量限制，分片数不受 native_variants 的 128 个变体限制。
 
-网络为N1/P3与N3/P1，保NULL/重复值、重复公开标签和非连续storage IDs；Session/RDD/native snapshot连接全部释放后，各执行与重放一次，共四次/四个selected Tasks，均真实1Stage/1Task、零external inputs。单测另核源数据库释放后的原生restore、foreign partition/TaskContext、规划服务拒compute、预取消及编译/执行器失败、消费完成与始终零lease。中途取消/提前完成、完整恢复/PG/多slice未据此验证。
+源码依据实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 LocalTableScanExec.scala:54–69、ParallelCollectionRDD.scala:96–127、DAGScheduler.scala:1654–1718、ResultTask.scala:78–93，及 ParallelCollectionSplitSuite 的等分、非等分、单元素分片和非法分片数断言；DuckDB 2.0.0 的 ColumnDataCollection Scan/Append、LogicalColumnDataGet 和原生批次 Slice/Copy。采用分片公式、真实 Partition→Task 绑定和分片计算约束，不修改 Stage 定义或选中 Attempt 的唯一权威。
+
+验证状态：本次多分片实现及配套测试源码未编译、未执行。测试入口仍为 `scripts/run_tests.py` 下已登记的 native_local_table_rdd、native_local_table_rdd_execution 和 task_protocol 相关测试；拟覆盖自然分片、NULL/重复值、owner 释放后执行、真实每片计算与重放、协议/缓存往返、非法分片及旧 Worker 拒绝。旧单片证据不能证明本次多片制品已通过。
 
 
 <a id="native-range-rdd"></a>

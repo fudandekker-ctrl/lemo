@@ -1,6 +1,9 @@
 #include <duckdb/main/http/http_transport_manager.hpp>
 #include <duckdb/common/vector/flat_vector.hpp>
 #include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/operator/logical_column_data_get.hpp>
+#include <duckdb/common/types/column/column_data_collection.hpp>
+#include <duckdb/common/types/column/column_data_scan_states.hpp>
 #include <duckdb/parser/tableref/table_function_ref.hpp>
 #include <duckdb/parser/query_node/set_operation_node.hpp>
 #include <duckdb/parser/expression/function_expression.hpp>
@@ -309,6 +312,7 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
         lineage.output=static_cast<uint32_t>(output-fragment.output_schema.begin());
     }
     result.state_codec=fragment.format_version==3 || ((fragment.format_version==5 || fragment.format_version==6 || fragment.format_version==8 || fragment.format_version==9 || fragment.format_version==10 || fragment.format_version==11 || fragment.format_version==12 || fragment.format_version==13 || fragment.format_version==14 || fragment.format_version==15 || fragment.format_version==16 || fragment.format_version==17 || fragment.format_version==22 || fragment.format_version==23 || fragment.format_version==24 || fragment.format_version==28 || fragment.format_version==29 || fragment.format_version==30 || fragment.format_version==32 || fragment.format_version==33 || fragment.format_version==35 || fragment.format_version==36 || fragment.format_version==38 || fragment.format_version==40 || fragment.format_version==42 || fragment.format_version==44 || fragment.format_version==45 || fragment.format_version==48 || fragment.format_version==49 || fragment.format_version==50 || fragment.format_version==51 || fragment.format_version==52 || fragment.format_version==53 || fragment.format_version==54 || fragment.format_version==55 || fragment.format_version==56 || fragment.format_version==57 || fragment.format_version==58 || fragment.format_version==59 || fragment.format_version==60 || fragment.format_version==61 || fragment.format_version==62 || fragment.format_version==63 || fragment.format_version==64 || fragment.format_version==66 || fragment.format_version==67) && fragment.state_codec);
+    result.collection_partitions=fragment.collection_partitions;
     result.state_window=fragment.format_version==49;
     result.topn=fragment.topn;result.range=fragment.range;result.offset=fragment.offset;result.rank=fragment.rank;
     result.topn_codec_candidate=fragment.format_version==32;
@@ -421,6 +425,7 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
         (fragment.partitioning->scope==NativePartitionScope::HashDistinct && fragment.state_codec && !fragment.ordered_distinct))) result.format_version=30;
     if(fragment.partitioned_subquery)result.format_version=fragment.state_codec?38:37;
     if(fragment.local_pipeline) {result.format_version=fragment.state_codec?40:39;result.state_codec=fragment.state_codec;}
+    if(fragment.collection_partitions) {result.format_version=68;result.collection_partitions=fragment.collection_partitions;}
     if(fragment.zero_limit) {
         if(!fragment.local_pipeline || fragment.local_sort_lineage)
             throw std::invalid_argument("zero-bound capability requires an ordinary local pipeline");
@@ -1174,11 +1179,52 @@ void prepare_native_scan_filters(d::Connection &connection) {
 }
 d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
-    const NativeTaskOutputFactory &outputs, std::shared_ptr<const TaskComputationBase> computation) {
+    const NativeTaskOutputFactory &outputs, std::shared_ptr<const TaskComputationBase> computation,
+    std::optional<uint32_t> collection_partition) {
     if(computation && &computation->fragment()!=&fragment && !same_native_task_fragment(computation->fragment(),fragment))
         throw std::invalid_argument("native computation cache mismatch");
+    if (bool(collection_partition) != bool(fragment.collection_partitions) ||
+        (collection_partition && *collection_partition >= fragment.collection_partitions))
+        throw std::invalid_argument("native collection Task has a missing or foreign Partition");
     if (is_native_region(fragment)) return restore_execution_region(connection,fragment,inputs,false,outputs,
         computation?computation->region().get():nullptr);
-    return restore_task_node(connection, fragment, inputs, {}, false);
+    auto root = restore_task_node(connection, fragment, inputs, {}, false);
+    if (collection_partition) {
+        // The immutable Stage recipe is shared. Only this Task's actual
+        // Partition is exposed to DuckDB execution, like RDD.iterator(split).
+        connection.context->RunFunctionInTransaction([&] {
+            auto &scan = native_collection_partition_scan(*root, fragment.collection_partitions).Cast<d::LogicalColumnDataGet>();
+            const auto rows = scan.collection->Count();
+            const uint64_t count = fragment.collection_partitions, index = *collection_partition;
+            const auto begin = (index * rows) / count, end = ((index + 1) * rows) / count;
+            auto selected = d::make_uniq<d::ColumnDataCollection>(*connection.context, scan.chunk_types);
+            d::ColumnDataScanState state;
+            scan.collection->InitializeScan(state);
+            d::DataChunk source;
+            scan.collection->InitializeScanChunk(source);
+            uint64_t consumed = 0;
+            while (consumed < end && scan.collection->Scan(state, source)) {
+                const auto skip = std::min<uint64_t>(begin > consumed ? begin - consumed : 0, source.size());
+                const auto take = std::min<uint64_t>(end > consumed + skip ? end - consumed - skip : 0, source.size() - skip);
+                consumed += source.size();
+                if (!take) continue;
+                d::DataChunk view, owned;
+                view.InitializeEmpty(scan.chunk_types);
+                view.Slice(source, d::idx_t(skip), d::idx_t(skip + take));
+                owned.Initialize(*connection.context, scan.chunk_types);
+                view.Copy(owned);
+                owned.SetChildCardinality(d::idx_t(take));
+                selected->Append(owned);
+            }
+            if (selected->Count() != end - begin)
+                throw std::invalid_argument("native collection Partition cardinality differs");
+            scan.collection = std::move(selected);
+            scan.estimated_cardinality = end - begin;
+            scan.has_estimated_cardinality = true;
+            root->estimated_cardinality = end - begin;
+            root->has_estimated_cardinality = true;
+        });
+    }
+    return root;
 }
 } // namespace lemo

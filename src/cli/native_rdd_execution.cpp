@@ -372,16 +372,19 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             require((!physical->output().empty() || !count) && !local->scan()->get_stream() &&
                 local->slice_offset()==0 && (!local->native_data() || count==local->native_data()->row_count()) &&
                 count==local->scan()->row_count() &&
-                (!count || (parallelism>0 && std::min<uint64_t>(count,uint64_t(parallelism))==1)),
-                "native LocalTableScan EP requires its native-owned zero or single slice");
+                (!count || parallelism>0),
+                "native LocalTableScan EP requires its native-owned collection");
             const auto parts=local->partitions();
-            require(parts->size()==size_t(count?1:0) && local->get_num_partitions()==int32_t(parts->size()),
+            require(parts->size()==size_t(count?std::min<uint64_t>(count,uint64_t(parallelism)):0) && local->get_num_partitions()==int32_t(parts->size()),
                 "native LocalTableScan EP partition count differs");
             if (count) {
                 require(current==root && region.steps.empty(), "nonempty LocalTableScan composition is not qualified");
-                const auto part=std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->front());
-                require(part && part->index()==0 && part->offset()==0 && part->count()==count,
-                    "native LocalTableScan EP partition differs from its actual full slice");
+                for(size_t i=0;i<parts->size();++i) {
+                    const auto part=std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->at(i));
+                    const auto begin=(uint64_t(i)*count)/parts->size(), end=(uint64_t(i+1)*count)/parts->size();
+                    require(part && part->index()==int32_t(i) && part->offset()==begin && part->count()==end-begin,
+                        "native LocalTableScan EP partition differs from its actual Spark slice");
+                }
             }
         } else if (const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(boundary)) {
             require((current==root || (current==window && native_window_input(*root)==window)) &&
@@ -1537,9 +1540,11 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         request.selected_node->validate(validation);
         pc::PhysicalComputation computation;computation.id=next_computation++;computation.request=request;
         if((local_table || range || empty_branch || one_row) && region.root->get_num_partitions()) {
-            pc::ComputationPartition part;part.id=0;part.partition_id=0;
-            part.output_ports={{0,OutputLayout::Single,1,0,0}};
-            computation.partitions.push_back(std::move(part));
+            for(int32_t i=0;i<region.root->get_num_partitions();++i) {
+                pc::ComputationPartition part;part.id=uint32_t(i);part.partition_id=uint32_t(i);
+                part.output_ports={{0,OutputLayout::Single,1,0,0}};
+                computation.partitions.push_back(std::move(part));
+            }
         } else if(source) {
             const auto splits=coalesced?coalesced_source_splits(*coalesced,*source):source_splits(*source);
             const p::SourcePartitionDomain domain(source->input()->ranges(),source->input()->definition().empty_source);

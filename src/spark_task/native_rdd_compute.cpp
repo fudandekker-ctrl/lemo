@@ -54,7 +54,7 @@ std::shared_ptr<const NativeRDDSealedCompute> NativeRDDSealedCompute::prepare(
 }
 std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(TaskContext &task,
         std::shared_ptr<const NativeRDDTaskServices> services,
-        std::optional<NativeFixedInputUris> selected) const {
+        std::optional<NativeFixedInputUris> selected, std::optional<uint32_t> collection_partition) const {
     std::shared_ptr<TaskContext> context;
     try { context = task.shared_from_this(); }
     catch (const std::bad_weak_ptr &) { throw std::invalid_argument("native RDD compute requires a shared TaskContext"); }
@@ -82,8 +82,8 @@ std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(Tas
         }));
     }
     auto checked = computation_;
-    DuckDBPlan native{[checked, files = std::move(files)](duckdb::Connection &worker) {
-        return restore_native_task(worker, checked->fragment(), files, {}, checked);
+    DuckDBPlan native{[checked, files = std::move(files), collection_partition](duckdb::Connection &worker) {
+        return restore_native_task(worker, checked->fragment(), files, {}, checked, collection_partition);
     }};
     // Register before the stream listener. Original LIFO completion closes the
     // stream before lease release, including interruption while opening it.

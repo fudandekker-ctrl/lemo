@@ -5,6 +5,7 @@
 #include "../../src/common/durable_metadata.hpp"
 #include <transport.pb.h>
 #include <chrono>
+#include <algorithm>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <cerrno>
@@ -320,14 +321,17 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
         local->native_data()==native_local_relation_data(*rows) && local->native_data()->shares_backing(*data) && local->dependencies()->empty() && local->task_inputs().empty(),
         "LocalTable root is not its actual independent native-owned RDD");
     check(parallelism && *parallelism>0 && local->leaf_node_default_parallelism()==*parallelism &&
-        local->slice_offset()==0 && local->slice_count()==data->row_count() && local->get_num_partitions()==(data->row_count()?1:0),
+        local->slice_offset()==0 && local->slice_count()==data->row_count() && local->get_num_partitions()==int32_t(data->row_count()?std::min<uint64_t>(data->row_count(),uint64_t(*parallelism)):0),
         "LocalTable changed explicit leaf parallelism or its real full slice");
     const auto parts=local->partitions();
-    const auto part=parts->empty()?nullptr:std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->at(0));
-    check(data->row_count() ? (parts->size()==1 && part && part->index()==0 && part->offset()==0 && part->count()==data->row_count()) : parts->empty(),
-        "LocalTable RDD lost its single actual partition");
+    for(size_t i=0;i<parts->size();++i) {
+        const auto part=std::dynamic_pointer_cast<const NativeLocalTableRDDPartition>(parts->at(i));
+        const auto begin=(uint64_t(i)*data->row_count())/parts->size(), end=(uint64_t(i+1)*data->row_count())/parts->size();
+        check(part && part->index()==int32_t(i) && part->offset()==begin && part->count()==end-begin,
+            "LocalTable RDD lost its actual Spark Partition");
+    }
     const auto partitioning=cast<const c::UnknownPartitioning>(local->scan()->output_partitioning());
-    check(bool(partitioning),"single-slice adapter rewrote Spark LocalTableScan UnknownPartitioning");
+    check(bool(partitioning),"collection adapter rewrote Spark LocalTableScan UnknownPartitioning");
     check(services->compilations == 0, "independent planning view must not compile before export");
     auto execution=[&] {
         try {
@@ -342,13 +346,40 @@ Built compile(const std::string &sql,std::optional<int32_t> parallelism,Negative
     check(execution.query.validation && validate_plan(execution.query).size()==1 && execution.query.stages.size()==1,
         "independent LocalTable acquired extra Stage or failed formal validation");
     const auto &stage=execution.query.stages.front();
-    check(stage.id==execution.query.result_stage && stage.tasks.size()==size_t(data->row_count()?1:0) && stage.exchanges.empty() && stage.native_fragment &&
+    check(stage.id==execution.query.result_stage && stage.tasks.size()==parts->size() && stage.exchanges.empty() && stage.native_fragment &&
         stage.native_fragment->sources.empty() && stage.native_fragment->output_schema==storage,
         "LocalTable Values has an external source, Exchange or changed storage schema");
-    if (!stage.tasks.empty()) {
-        const auto &task=stage.tasks.front();
-        check(task.id==0 && task.partition_id==0 && task.inputs.empty() && task.input_ports.empty(),
-            "LocalTable Task has dummy input/port or a false partition domain");
+    for(size_t i=0;i<stage.tasks.size();++i) {
+        const auto &task=stage.tasks[i];
+        check(task.id==i && task.partition_id==i && task.inputs.empty() && task.input_ports.empty() && !task.native_variant,
+            "LocalTable Task has dummy input/port, variant or a false partition domain");
+        auto spec=StageTaskBase(stage).bind(task,{"collection",stage.id,task.id,0},"/tmp/collection-task");
+        const auto decoded=decode_task_spec(encode_task_spec(spec));
+        check(decoded.collection_partition==spec.collection_partition && stage.native_variants.empty(),
+            "collection Task wire lost its Partition or created per-partition computation variants");
+        if(stage.tasks.size()>1) {
+            check(spec.collection_partition==i && required_task_protocol(spec)==84 && !task_protocol_compatible(spec,83),
+                "collection Task dispatch admitted an old Worker or lost its real index");
+            auto retry=spec;retry.identity.attempt_id=1;
+            check(decode_task_spec(encode_task_spec(retry)).collection_partition==i,"retry changed collection Partition");
+            auto invalid=spec;invalid.collection_partition.reset();
+            bool refused=false;try{validate_task_spec(invalid);}catch(const std::runtime_error &error){
+                check(std::string(error.what()).find("requires its actual Task Partition")!=std::string::npos,
+                    "missing Partition failed at an unrelated boundary");refused=true;
+            }
+            check(refused,"collection Task without a Partition was accepted");
+            invalid=spec;invalid.collection_partition=uint32_t(stage.tasks.size());refused=false;
+            try{validate_task_spec(invalid);}catch(const std::runtime_error &error){
+                check(std::string(error.what()).find("invalid parallel collection Task binding")!=std::string::npos,
+                    "foreign Partition failed at an unrelated boundary");refused=true;
+            }
+            check(refused,"collection Task outside the RDD domain was accepted");
+        }
+    }
+    if(stage.tasks.size()>1) {
+        auto invalid=execution.query;invalid.validation.reset();invalid.stages.front().tasks[1].partition_id=0;
+        bool refused=false;try{validate_plan(invalid);}catch(const std::invalid_argument &){refused=true;}
+        check(refused,"collection Stage accepted duplicate Partition coverage");
     }
     check(execution.public_schema.fields.size()==2 && execution.output_expr_ids.size()==2 &&
         execution.public_schema.fields[0].name=="duplicate" && execution.public_schema.fields[1].name=="duplicate" &&
@@ -477,7 +508,13 @@ void run(const Directory &directory,const fs::path &cli) {
         "persisted LocalTable EP retained a Session/RDD/native snapshot connection owner");
     rejects(Phase::ToRDD,"native LocalTableScan requires leafNodeDefaultParallelism",[&]{(void)compile(three,{});});
     rejects(Phase::Session,"SparkPlanner partition counts must be positive",[&]{(void)compile(three,0);});
-    rejects(Phase::ToRDD,"native LocalTableScan multiple slices are not yet supported",[&]{(void)compile(three,3);});
+    plans.push_back(compile(three,3));
+    plans.push_back(compile(three,8)); // P is min(N, configured parallelism).
+    plans.push_back(compile("SELECT i::BIGINT k,'x'::VARCHAR v FROM range(10)t(i)",3));
+    plans.push_back(compile("SELECT i::BIGINT k,'x'::VARCHAR v FROM range(130)t(i)",130)); // No variant-count partition cap.
+    for(const auto &built:plans)check(built.planning_heap_closed && built.session_connection.expired() && built.runtime.expired() &&
+        built.snapshot_connection.expired() && built.data.expired() && built.rdd.expired(),
+        "multi-partition LocalTable EP retained a planning or collection owner");
     auto empty=compile("SELECT 1::BIGINT AS k,'x'::VARCHAR AS v WHERE false",1);
     check(empty.execution.query.stages.front().tasks.empty(),"empty LocalRelation invented a Task");
     rejects(Phase::ToRDD,"native LocalTableScan zero-column output is not yet supported",[&]{(void)compile(three,1,Negative::ZeroColumns);});
@@ -529,7 +566,7 @@ void run(const Directory &directory,const fs::path &cli) {
         check(delivered.sealed_empty && delivered.artifact.empty() && delivered.remote_files.empty() &&
             delivered.sha256.size()==64 && coordinator.attempts().empty() && !coordinator.request_cancel(),"zero result fabricated payload or Attempt");
     }
-    for(size_t iteration=0;iteration<4;++iteration) {
+    for(size_t iteration=0;iteration<plans.size()*2;++iteration) {
         const auto &built=plans[iteration%plans.size()];
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
         const auto result=coordinator.execute(built.execution.query);
@@ -538,10 +575,10 @@ void run(const Directory &directory,const fs::path &cli) {
             "UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "Worker restored LocalTable native collection differs from independent DuckDB row bag");
         unsigned selected=0;for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
-            ++selected;check(attempt.identity.stage_id==built.execution.query.result_stage && attempt.identity.task_id==0,
+            ++selected;check(attempt.identity.stage_id==built.execution.query.result_stage && attempt.identity.task_id<built.execution.query.stages.front().tasks.size(),
                 "source-free LocalTable selected a false Task identity");
         }
-        check(selected==1,"source-free LocalTable did not dispatch exactly one actual Task");
+        check(selected==built.execution.query.stages.front().tasks.size(),"source-free LocalTable did not dispatch one actual Task per Partition");
     }
 }
 }
@@ -551,6 +588,6 @@ int main(int argc,char **argv) {
             return internal::config::EnvProvider{}.get(key);
         }));
         auto binding=util::ThreadContext::bind_root();Directory directory;check(argc==2,"actual CLI executable argument missing");run(directory,fs::absolute(argv[1]));directory.success=true;
-        std::cout<<"Native LocalTable single-slice/default Session/Worker collection replay passed\n";return 0;
+        std::cout<<"Native LocalTable Spark slices/default Session/Worker collection replay passed\n";return 0;
     }catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}
 }

@@ -117,8 +117,6 @@ std::shared_ptr<const NativeLocalRelationData> qualified_local_data(execution::P
     }
     const auto parallelism=scan->leaf_node_default_parallelism();
     require(!data->row_count() || (parallelism && *parallelism>0), "native LocalTableScan requires query-owned leafNodeDefaultParallelism");
-    require(!data->row_count() || std::min<uint64_t>(data->row_count(),uint64_t(*parallelism))==1,
-        "native LocalTableScan multiple slices are not yet supported");
     require(data->types().size()==scan->output().size() && data->row_count()==scan->row_count(),
         "native LocalTableScan collection schema/cardinality differs");
     require(data->types().size()<=10000 && (data->types().empty() ? data->row_count()==0 : data->row_count()<=10000/data->types().size()),

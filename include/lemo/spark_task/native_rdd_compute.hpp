@@ -28,7 +28,8 @@ public:
     // checked by the real RDD core before entering this native-only body.
     std::shared_ptr<Iterator<duckdb::DataChunk>> execute(TaskContext &,
         std::shared_ptr<const NativeRDDTaskServices>,
-        std::optional<NativeFixedInputUris> selected = {}) const;
+        std::optional<NativeFixedInputUris> selected = {},
+        std::optional<uint32_t> collection_partition = {}) const;
 private:
     NativeRDDSealedCompute(std::shared_ptr<const TaskComputationBase>, Input, uint32_t, Schema) noexcept;
     const std::shared_ptr<const TaskComputationBase> computation_;

@@ -112,6 +112,7 @@ struct NativeFragment {
     bool aggregate_lineage = false; // Format54: ordinary single grouping-key output proof.
     bool preserved_join_lineage = false; // Format50 / Task61: proven preserved-side Join lineage.
     bool local_pipeline = false; // Explicit partition-local Order/Limit capability.
+    uint32_t collection_partitions = 0; // Pure LocalTableScan; Task selects its actual Partition.
     bool zero_limit = false; // Format67: actual partition-local LIMIT 0.
     bool local_sort_lineage = false; // Format66 / Task82: bound-slot lineage through an actual local Sort.
     bool partitioned_subquery = false;
@@ -129,6 +130,9 @@ bool native_generator_graph(duckdb::LogicalOperator &root);
 bool native_grouped_union_graph(duckdb::LogicalOperator &root);
 bool native_generator_output_nonnull(duckdb::LogicalOperator &root, size_t ordinal);
 NativeFragment serialize_native_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
+NativeFragment serialize_native_collection_fragment(duckdb::Connection &, NativeLogicalPlan &, uint32_t partitions);
+// Re-prove the standalone scan and its optional ordinal-only output projection.
+duckdb::LogicalOperator &native_collection_partition_scan(duckdb::LogicalOperator &, uint32_t partitions);
 // State export describes a value, not a distributed Partial execution phase.
 NativeFragment serialize_native_partial_groups_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);

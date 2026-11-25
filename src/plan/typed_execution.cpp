@@ -365,6 +365,7 @@ TaskSpec plan_task_spec(const ExecutionPlan &, const PlanStage &stage, const Pla
     require(stage.native_fragment.has_value(), "native Stage fragment required");
     auto spec = task_binding(task, identity, directory);
     spec.native_fragment = plan_native_fragment(stage, task);
+    if(spec.native_fragment->collection_partitions)spec.collection_partition=task.partition_id;
     spec.table_output = stage.table_output;
     return spec;
 }
@@ -385,6 +386,7 @@ TaskSpec StageTaskBase::bind(const PlanTask &task, const TaskIdentity &identity,
     require(task.native_variant == native_variant_ && identity.stage_id == stage_id_, "Task differs from Stage base");
     auto spec = task_binding(task, identity, directory);
     spec.computation_base = computation_;
+    if(computation_->fragment().collection_partitions)spec.collection_partition=task.partition_id;
     spec.table_output = table_output_;
     return spec;
 }
@@ -755,6 +757,16 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             require(exchange.key_fields.size()<=10000 && (exchange.kind==ExchangeKind::Hash ? !exchange.key_fields.empty() : exchange.kind==ExchangeKind::Range ? exchange.key_fields.size()==1 : exchange.key_fields.empty()), "invalid composite exchange keys");
             require(exchange.buckets > 0 && exchange.buckets <= 10000, "invalid exchange layout");
             require(partitioned_exchange(exchange.kind) || (!exchange.single_key() && exchange.key_fields.empty() && exchange.buckets == 1), "non-hash exchange layout");
+        }
+        if(stage.native_fragment && stage.native_fragment->collection_partitions) {
+            require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output &&
+                stage.tasks.size()==stage.native_fragment->collection_partitions,
+                "parallel collection Stage must cover its actual standalone RDD domain");
+            std::set<uint32_t> partitions;
+            for(const auto &task:stage.tasks)
+                require(task.partition_id && *task.partition_id<stage.native_fragment->collection_partitions &&
+                    partitions.insert(*task.partition_id).second && !task.native_variant && task.inputs.empty() &&
+                    task.input_ports.empty(), "parallel collection Stage repeats or changes a Partition");
         }
         require(stage.native_variants.size() <= 128,
             "native variant limit");

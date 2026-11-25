@@ -176,6 +176,7 @@ message NativeTaskFragment {
   bool partition_pairs = 23;
   NativeOffsetContract offset = 24;
   NativeRankContract rank = 25;
+  uint32 collection_partitions = 26;
 }
 message TaskSpec {
   TaskIdentity identity = 1;
@@ -192,6 +193,7 @@ message TaskSpec {
   NativeTaskFragment native_fragment = 10;
   bool sparse_shuffle = 11;
   optional uint32 result_port = 12;
+  optional uint32 collection_partition = 13;
 }
 message OutputFile {
   uint32 partition = 1;
