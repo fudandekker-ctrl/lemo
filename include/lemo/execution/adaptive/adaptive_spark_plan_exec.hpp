@@ -56,6 +56,7 @@ public:
     std::string node_name() const override { return "AdaptiveSparkPlan"; }
     void Trace(cppgc::Visitor *visitor) const override {
         LeafExecNode::Trace(visitor); fields_.Trace(visitor); action_fields_.Trace(visitor); assembly_fields_.Trace(visitor);
+        for (auto rule : preparation_rules_) visitor->Trace(rule);
     }
 protected:
     struct BaseGCArgs {
@@ -121,7 +122,7 @@ protected:
     virtual PhysicalRules query_stage_optimizer_rules() const = 0;
     virtual PhysicalRules query_post_planner_strategy_rules() const;
     virtual PhysicalRules preprocessing_rules() const { throw std::logic_error("AQE preprocessing rules unavailable"); }
-    virtual PhysicalRules query_stage_preparation_rules() const { throw std::logic_error("complete AQE stage preparation rules unavailable"); }
+    virtual PhysicalRules query_stage_preparation_rules() const;
     virtual void log_replanning_rejection(const std::string &, catalyst::AnyTreeNode::AnyPtr) const {}
     virtual std::optional<PlanningBorrow<const catalyst::Distribution>> required_distribution() const;
     virtual SparkPlan::Ptr apply_post_stage_creation_rules(SparkPlan::Ptr, bool outputs_columnar) const = 0;
@@ -159,6 +160,8 @@ private:
         cppgc::Member<const CostEvaluator>, cppgc::Member<const catalyst::Distribution>> assembly_fields_{
         std::tuple<cppgc::Member<const AdaptiveRulesHolder>, cppgc::Member<const AQEOptimizer>,
             cppgc::Member<const CostEvaluator>, cppgc::Member<const catalyst::Distribution>>{}};
+    mutable std::vector<cppgc::Member<const catalyst::Rule<SparkPlan>>> preparation_rules_;
+    mutable bool preparation_rules_initialized_ = false;
     mutable bool distribution_initialized_ = false;
     const bool is_subquery_;
 };

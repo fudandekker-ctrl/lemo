@@ -855,6 +855,7 @@ public:
     auto cost() const { return replanning_cost_evaluator(); }
     auto distribution() const { return required_distribution(); }
     auto post_rules() const { return query_post_planner_strategy_rules(); }
+    auto preparation_rules() const { return query_stage_preparation_rules(); }
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return {}; }
     JsonFields json_fields() const override { return {}; }
@@ -899,6 +900,18 @@ void adaptive_assembly_dependencies() {
     auto session = make<CreationSession>(evaluator, holder);
     auto context = make<aq::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, lp));
     auto controller = make<AssemblyPlan>(input, context);
+    const auto preparations = controller->preparation_rules();
+    const std::vector<std::string> preparation_names{
+        "CoalesceBucketsInJoin", "RemoveRedundantProjects", "EnsureRequirements", "InsertSortForLimitAndOffset",
+        "AdjustShuffleExchangePosition", "ValidateSparkPlan", "ReplaceHashWithSortAgg", "RemoveRedundantSorts",
+        "RemoveRedundantWindowGroupLimits", "DisableUnnecessaryBucketedScan", "OptimizeSkewedJoin"};
+    check(preparations.size() == preparation_names.size() + 1 && preparations.back() == prep,
+        "all source preparations precede ordered Session extensions");
+    for (size_t i = 0; i < preparation_names.size(); ++i) {
+        const auto name = preparations[i]->rule_name();
+        check(name.substr(name.find_last_of('.') + 1) == preparation_names[i], "source stage preparation order");
+    }
+    check(controller->preparation_rules() == preparations, "one retained preparation list per controller");
     auto optimizer = controller->optimizer();
     check(controller->optimizer() == optimizer && session->input_calls == 1 &&
         controller->post_rules() == aq::AdaptiveRulesHolder::PhysicalRules{post},
@@ -1025,6 +1038,7 @@ void adaptive_assembly_lifetime() {
         auto context = make<aq::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, lp));
         auto controller = make<AssemblyPlan>(input, context);
         (void)controller->optimizer(); (void)controller->cost(); (void)controller->distribution();
+        (void)controller->preparation_rules();
         root = access.export_root(controller);
     });
     host.collect();
@@ -1032,6 +1046,10 @@ void adaptive_assembly_lifetime() {
         auto controller = access.borrow(root);
         auto session = cast<CreationSession>(controller->context()->session());
         auto extension = cast<RuntimeExtension>(session->adaptive_rules_holder()->runtime_optimizer_rules()[0]);
+        const auto preparations = controller->preparation_rules();
+        check(preparations.size() == 11 && preparations.back()->rule_name() ==
+            "org.apache.spark.sql.execution.adaptive.OptimizeSkewedJoin",
+            "complete retained preparation rules survive collection across frames");
         auto row = make<c::OneRowRelation>();
         check(controller->optimizer()->execute(row)->fast_equals(*row) && session->input_calls == 1 && extension->calls > 0,
             "controller retains the same native optimizer and traced Session runtime extensions across collection");

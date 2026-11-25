@@ -87,6 +87,19 @@ SQLConfModule::SQLConfModule()
       adaptive_execution_enabled(declaration("spark.sql.adaptive.enabled", "When true, enable adaptive query execution, which re-optimizes the query plan in the middle of query execution, based on accurate runtime statistics.", "1.6.0", false)->boolean_conf().create_with_default(true)),
       adaptive_apply_final_stage_shuffle_optimizations(declaration("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "Whether adaptive query execution applies shuffle coalescing and local shuffle read optimization for the final query stage.", "3.4.2", true)->boolean_conf().create_with_default(true)),
       adaptive_force_optimize_skewed_join(declaration("spark.sql.adaptive.forceOptimizeSkewedJoin", "When true, force enable OptimizeSkewedJoin even if it introduces extra shuffle.", "3.3.0", false)->boolean_conf().create_with_default(false)),
+      bucketing_enabled(declaration("spark.sql.sources.bucketing.enabled", "Use bucket metadata for eligible file scans.", "2.0.0", false)->boolean_conf().create_with_default(true)),
+      auto_bucketed_scan_enabled(declaration("spark.sql.sources.bucketing.autoBucketedScan.enabled", "Disable bucketed scans when their partitioning is unnecessary.", "3.1.0", false)->boolean_conf().create_with_default(true)),
+      legacy_bucketed_table_scan_output_ordering(declaration("spark.sql.legacy.bucketedTableScan.outputOrdering", "Derive legacy scan ordering from sorted single-file buckets.", "3.0.0", true)->boolean_conf().create_with_default(false)),
+      coalesce_buckets_in_join_enabled(declaration("spark.sql.bucketing.coalesceBucketsInJoin.enabled", "Coalesce compatible bucket counts before join distribution preparation.", "3.1.0", false)->boolean_conf().create_with_default(false)),
+      coalesce_buckets_in_join_max_bucket_ratio(declaration("spark.sql.bucketing.coalesceBucketsInJoin.maxBucketRatio", "Maximum ratio between join bucket counts eligible for coalescing.", "3.1.0", false)->int_conf().check_value([](int32_t value) { return value > 0; }, "must be positive").create_with_default(4)),
+      default_num_shuffle_partitions(declaration("spark.sql.shuffle.partitions", "Default number of partitions for joins and aggregations.", "1.1.0", false)->int_conf().check_value([](int32_t value) { return value > 0; }, "must be positive").create_with_default(200)),
+      coalesce_partitions_initial_partition_num(declaration("spark.sql.adaptive.coalescePartitions.initialPartitionNum", "Initial shuffle partition count when AQE partition coalescing is enabled.", "3.0.0", false)->int_conf().check_value([](int32_t value) { return value > 0; }, "must be positive").create_optional()),
+      max_single_partition_bytes(declaration("spark.sql.maxSinglePartitionBytes", "Maximum single-partition bytes before introducing shuffle for parallelism.", "3.4.0", false)->bytes_conf(lemo::network::util::ByteUnit::BYTE).create_with_default_string("128m")),
+      require_all_cluster_keys_for_co_partition(declaration("spark.sql.requireAllClusterKeysForCoPartition", "Require all clustering keys when proving children are co-partitioned.", "3.3.0", true)->boolean_conf().create_with_default(true)),
+      remove_redundant_projects(declaration("spark.sql.execution.removeRedundantProjects", "Remove redundant physical Project operators.", "3.1.0", true)->boolean_conf().create_with_default(true)),
+      remove_redundant_sorts(declaration("spark.sql.execution.removeRedundantSorts", "Remove physical Sort operators whose requirements are already satisfied.", "2.4.8", true)->boolean_conf().create_with_default(true)),
+      replace_hash_with_sort_agg(declaration("spark.sql.execution.replaceHashWithSortAgg", "Replace eligible hash aggregates with sort aggregates.", "3.3.0", true)->boolean_conf().create_with_default(false)),
+      ordering_aware_limit_offset(declaration("spark.sql.orderingAwareLimitOffset", "Preserve required ordering for Limit and Offset.", "4.0.0", true)->boolean_conf().create_with_default(true)),
       skew_join_enabled(declaration("spark.sql.adaptive.skewJoin.enabled", "When AQE is enabled, handle skew in sort-merge and shuffled hash joins by splitting and replicating skewed partitions.", "3.0.0", false)->boolean_conf().create_with_default(true)),
       skew_join_skewed_partition_factor(declaration("spark.sql.adaptive.skewJoin.skewedPartitionFactor", "A skewed partition must exceed both this factor times the median partition size and the skewed partition byte threshold.", "3.0.0", false)->double_conf().check_value([](double value) { return value >= 0; }, "The skew factor cannot be negative.").create_with_default(5.0)),
       skew_join_skewed_partition_threshold(declaration("spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes", "A skewed partition must exceed this byte threshold and the median partition size times skewedPartitionFactor.", "3.0.0", false)->bytes_conf(lemo::network::util::ByteUnit::BYTE).create_with_default_string("256MB")),
@@ -153,6 +166,24 @@ bool SQLConf::subquery_reuse_enabled() const { return get_conf(*SQLConfModule::g
 bool SQLConf::adaptive_execution_enabled() const { return get_conf(*SQLConfModule::get().adaptive_execution_enabled); }
 bool SQLConf::adaptive_apply_final_stage_shuffle_optimizations() const { return get_conf(*SQLConfModule::get().adaptive_apply_final_stage_shuffle_optimizations); }
 bool SQLConf::adaptive_force_optimize_skewed_join() const { return get_conf(*SQLConfModule::get().adaptive_force_optimize_skewed_join); }
+bool SQLConf::bucketing_enabled() const { return get_conf(*SQLConfModule::get().bucketing_enabled); }
+bool SQLConf::auto_bucketed_scan_enabled() const { return get_conf(*SQLConfModule::get().auto_bucketed_scan_enabled); }
+bool SQLConf::legacy_bucketed_table_scan_output_ordering() const { return get_conf(*SQLConfModule::get().legacy_bucketed_table_scan_output_ordering); }
+bool SQLConf::coalesce_buckets_in_join_enabled() const { return get_conf(*SQLConfModule::get().coalesce_buckets_in_join_enabled); }
+int32_t SQLConf::coalesce_buckets_in_join_max_bucket_ratio() const { return get_conf(*SQLConfModule::get().coalesce_buckets_in_join_max_bucket_ratio); }
+int32_t SQLConf::default_num_shuffle_partitions() const { return get_conf(*SQLConfModule::get().default_num_shuffle_partitions); }
+std::optional<int32_t> SQLConf::coalesce_partitions_initial_partition_num() const { return get_conf(*SQLConfModule::get().coalesce_partitions_initial_partition_num); }
+int64_t SQLConf::max_single_partition_bytes() const { return get_conf(*SQLConfModule::get().max_single_partition_bytes); }
+bool SQLConf::require_all_cluster_keys_for_co_partition() const { return get_conf(*SQLConfModule::get().require_all_cluster_keys_for_co_partition); }
+bool SQLConf::remove_redundant_projects() const { return get_conf(*SQLConfModule::get().remove_redundant_projects); }
+bool SQLConf::remove_redundant_sorts() const { return get_conf(*SQLConfModule::get().remove_redundant_sorts); }
+bool SQLConf::replace_hash_with_sort_agg() const { return get_conf(*SQLConfModule::get().replace_hash_with_sort_agg); }
+bool SQLConf::ordering_aware_limit_offset() const { return get_conf(*SQLConfModule::get().ordering_aware_limit_offset); }
+int32_t SQLConf::num_shuffle_partitions() const {
+    if (adaptive_execution_enabled() && coalesce_shuffle_partitions_enabled())
+        return coalesce_partitions_initial_partition_num().value_or(default_num_shuffle_partitions());
+    return default_num_shuffle_partitions();
+}
 bool SQLConf::skew_join_enabled() const { return get_conf(*SQLConfModule::get().skew_join_enabled); }
 double SQLConf::skew_join_skewed_partition_factor() const { return get_conf(*SQLConfModule::get().skew_join_skewed_partition_factor); }
 int64_t SQLConf::skew_join_skewed_partition_threshold() const { return get_conf(*SQLConfModule::get().skew_join_skewed_partition_threshold); }
