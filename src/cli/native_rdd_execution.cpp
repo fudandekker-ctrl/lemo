@@ -504,7 +504,10 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             join->validate();one_to_one(join,join->stream());
             if(current!=join) {
                 gray.erase({scope,(join ? &*join : nullptr)});path.pop_back();region.parents={scoped_visit(join)};
-            } else region.parents={scoped_visit(join->stream()),visit(join->build(),next_evaluation_scope++)};
+            } else {
+                const auto stream=scoped_visit(join->stream()),build=visit(join->build(),next_evaluation_scope++);
+                region.parents=join->build_left()?std::vector<size_t>{build,stream}:std::vector<size_t>{stream,build};
+            }
         } else if (const auto join=e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(boundary)) {
             validate_join(join);
             if (current!=join) {
@@ -1355,11 +1358,11 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 broadcast->validate();
                 for(size_t side=0;side<2;++side) {
                     const auto &parent=outputs.at(region.parents.at(side));
-                    const auto input=side?broadcast->build():broadcast->stream();
+                    const auto input=broadcast->logical_input(side!=0);
                     require(parent.layout->owner()==input && parent.schema==native_rdd_task_output_schema(*input),
                         "native broadcast input lost its complete actual producer layout");
                     add_input(uint32_t(side),parent.ref,parent.output,parent.schema,
-                        side?p::ConsumptionDomain::ReplicatedBuild:p::ConsumptionDomain::PerPartition);
+                        (side==size_t(broadcast->build_left()?0:1))?p::ConsumptionDomain::ReplicatedBuild:p::ConsumptionDomain::PerPartition);
                 }
             } else if(join_body) {
                 for(size_t side=0;side<2;++side) {
@@ -1552,21 +1555,24 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 if(broadcast->is_nested_loop()) {
                     const p::RegionRef predicate{session,p::RegionId(next_region++)};description.regions.push_back(predicate);
                     request.kind=p::PhysicalNodeKind::PartitionedNestedLoopJoin;
-                    request.broadcast=p::PhysicalBroadcastPorts{1,0};
+                    const uint32_t build_port=broadcast->build_left()?0:1,probe_port=1-build_port;
+                    request.broadcast=p::PhysicalBroadcastPorts{build_port,probe_port};
                     const auto physical=e::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(broadcast->region());
                     const auto type=e::CurrentAccess::get().cast<const c::LeftSemi>(physical->join_type())?p::JoinType::LeftSemi:
                         e::CurrentAccess::get().cast<const c::LeftAnti>(physical->join_type())?p::JoinType::LeftAnti:
+                        e::CurrentAccess::get().cast<const c::RightOuter>(physical->join_type())?p::JoinType::Right:
                         e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())?p::JoinType::Left:p::JoinType::Inner;
                     request.selected_node=std::make_shared<p::PartitionedNestedLoopJoinNode>(description,
-                        p::PartitionedNestedLoopJoinSpec{type,predicate,0,1,false});
+                        p::PartitionedNestedLoopJoinSpec{type,predicate,probe_port,build_port,false});
                 } else {
                     const auto physical=e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(broadcast->region());
                     p::JoinSpec spec;
                     if(e::CurrentAccess::get().cast<const c::LeftSemi>(physical->join_type()))spec.type=p::JoinType::LeftSemi;
                     else if(e::CurrentAccess::get().cast<const c::LeftAnti>(physical->join_type()))spec.type=p::JoinType::LeftAnti;
+                    else if(e::CurrentAccess::get().cast<const c::RightOuter>(physical->join_type()))spec.type=p::JoinType::Right;
                     else spec.type=e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())?p::JoinType::Left:p::JoinType::Inner;
                     spec.buckets=uint32_t(broadcast->get_num_partitions());
-                    const auto left=broadcast->key_ordinals(false),right=broadcast->key_ordinals(true);
+                    const auto left=broadcast->key_ordinals(broadcast->build_left()),right=broadcast->key_ordinals(!broadcast->build_left());
                     std::vector<duckdb::LogicalType> types;
                     const auto left_layout=outputs.at(region.parents[0]).layout,right_layout=outputs.at(region.parents[1]).layout;
                     for(size_t i=0;i<left.size();++i) {
@@ -1579,8 +1585,9 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     for(uint32_t side=0;side<2;++side)for(const auto &key:spec.keys)
                         request.partition_keys.push_back({side,side?key.right.ordinal:key.left.ordinal});
                     spec.predicate={session,p::RegionId(next_region++)};description.regions.push_back(spec.predicate);
-                    request.kind=p::PhysicalNodeKind::BroadcastJoin;request.broadcast=p::PhysicalBroadcastPorts{1,0};
-                    request.selected_node=std::make_shared<p::BroadcastJoinNode>(description,p::BroadcastJoinSpec{std::move(spec),1,0});
+                    const uint32_t build_port=broadcast->build_left()?0:1,probe_port=1-build_port;
+                    request.kind=p::PhysicalNodeKind::BroadcastJoin;request.broadcast=p::PhysicalBroadcastPorts{build_port,probe_port};
+                    request.selected_node=std::make_shared<p::BroadcastJoinNode>(description,p::BroadcastJoinSpec{std::move(spec),build_port,probe_port});
                 }
             } else if(join_body) {
                 const auto physical=e::CurrentAccess::get().cast<const e::joins::ShuffledJoin>(join->region());
@@ -1667,8 +1674,9 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         } else for(uint32_t bucket=0;bucket<uint32_t(region.root->get_num_partitions());++bucket) {
             pc::ComputationPartition part;part.id=bucket;part.partition_id=bucket;
             if(broadcast_body) {
-                const auto &probe=graph.computations.at(outputs.at(region.parents[0]).computation);
-                auto &build=graph.computations.at(outputs.at(region.parents[1]).computation);
+                const uint32_t build_port=broadcast->build_left()?0:1,probe_port=1-build_port;
+                const auto &probe=graph.computations.at(outputs.at(region.parents[probe_port]).computation);
+                auto &build=graph.computations.at(outputs.at(region.parents[build_port]).computation);
                 require(probe.partitions.size()==size_t(broadcast->get_num_partitions()) && !build.partitions.empty(),
                     "native broadcast changed its actual stream/build domain");
                 uint32_t exchange;
@@ -1687,7 +1695,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 part.inputs.push_back(std::move(stream));
                 PlanInput complete;complete.producer=ProducerPartition{build.id,build.partitions.front().id,0,0};
                 complete.shuffle=SharedShuffleRead{0,uint32_t(build.partitions.size()),1};part.inputs.push_back(std::move(complete));
-                part.input_ports={{0,{0},PartitionReadKind::Narrow,0},{1,{1},PartitionReadKind::Broadcast,exchange}};
+                part.input_ports={{probe_port,{0},PartitionReadKind::Narrow,0},{build_port,{1},PartitionReadKind::Broadcast,exchange}};
             } else if(join_body) {
                 shuffle_read(part,0,join->left(),region.parents[0],bucket);
                 shuffle_read(part,1,join->right(),region.parents[1],bucket);
@@ -1710,7 +1718,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             const auto physical=broadcast->region();
             selection=NativeRDDRegionSelection{region.root,{}};
             for(size_t side=0;side<2;++side) {
-                const auto input=side?broadcast->build():broadcast->stream();
+                const auto input=broadcast->logical_input(side!=0);
                 selection->inputs.push_back({physical->children()[side],input,outputs.at(region.parents[side]).schema,
                     e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(input)?NativeRDDRegionInputRole::SourceComputationOutput:NativeRDDRegionInputRole::Boundary});
             }

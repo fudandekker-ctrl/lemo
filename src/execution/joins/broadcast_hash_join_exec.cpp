@@ -184,13 +184,15 @@ SparkPlan::JsonFields BroadcastHashJoinExec::json_fields() const {
     return fields;
 }
 PlanningRDD::Ptr BroadcastHashJoinExec::do_execute() const {
-    if (!(c::CurrentAccess::get().cast<const c::Inner>(join_type()) ||
-            c::CurrentAccess::get().cast<const c::LeftOuter>(join_type()) || c::LeftSemiOrAnti::unapply(join_type())) || !(build_side() == c::BuildRight) || is_null_aware_anti_join())
-        throw std::invalid_argument("native BroadcastHashJoin requires ordinary Inner/LeftOuter/LeftSemi/LeftAnti BuildRight");
+    const bool supported = ((c::CurrentAccess::get().cast<const c::Inner>(join_type()) ||
+        c::CurrentAccess::get().cast<const c::LeftOuter>(join_type()) || c::LeftSemiOrAnti::unapply(join_type())) && build_side()==c::BuildRight) ||
+        (c::CurrentAccess::get().cast<const c::RightOuter>(join_type()) && build_side()==c::BuildLeft);
+    if (!supported || is_null_aware_anti_join())
+        throw std::invalid_argument("native BroadcastHashJoin requires ordinary Inner/LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
     // Source evaluates executeBroadcast before the streamed execute. The native
     // value declares a complete build job; only the DAG materializes its data.
-    auto build = right()->execute_broadcast_value();
-    auto stream = left()->execute();
+    auto build = build_plan()->execute_broadcast_value();
+    auto stream = streamed_plan()->execute();
     return rdd_backend()->broadcast_hash_join(c::CurrentAccess::get().cast<const BroadcastHashJoinExec>(self()),
         std::move(stream), build);
 }
