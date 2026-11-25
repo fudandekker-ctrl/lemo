@@ -160,7 +160,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 嵌套字段裁剪/SelectedField/ProjectionOverSchema按[固定 owner](../reference/spark-plan.md#nested-schema-pruning)成包接入实际文件关系与ElementAt；未安装真实文件投影provider，本轮只写代码，未编译/测试/review。
+2026-11-26 嵌套字段裁剪/SelectedField/ProjectionOverSchema源码 `b95eb6526` 已推送 main，按[固定 owner](../reference/spark-plan.md#nested-schema-pruning)成包接入实际文件关系与ElementAt；未安装真实文件投影provider，本轮只写代码，未编译/测试/review。
 
 2026-11-26 ElementAt 源AST与原生编译 `d64e43317` 已推送 main，按[表达式 owner](../reference/catalyst-expressions.md#element-at-native)接入，支持 SchemaPruning 的正式依赖；常量nullable精度与类型策略缺口单列，本包未编译/测试/review。
 

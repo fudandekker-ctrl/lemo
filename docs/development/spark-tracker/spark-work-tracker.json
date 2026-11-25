@@ -2009,9 +2009,9 @@
       "goal": "保叶子数资格、schema顺序/合并、Attribute身份/metadata和嵌套ordinal/过滤顺序，局部计算交DuckDB。",
       "acceptance": "源码和生产文件投影provider分开验收；开关关闭保合法保守计划，按未来授权验证。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "完整源码包待提交发布，未编译/测试/review。",
+      "delivery": "b95eb6526已推送main；仅源码发布，未编译/测试/review。",
       "next": "沿固定源继续剩余early-pushdown依赖及真实文件/列投影provider；当前只写代码。",
       "note": "完整四模块算法已接真实关系和ElementAt节点；数据与metadata资格独立，expr库无LP反向依赖。未安装具体生产reader裁剪provider；未编译/测试/新增tests/review，不登记运行闭合。",
       "documents": [
