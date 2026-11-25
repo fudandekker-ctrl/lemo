@@ -194,6 +194,16 @@ class Environment:
         for option in ('--destination', '--deps', '--build-dir'):
             if option in arguments:
                 local_path(self.root, arguments[arguments.index(option) + 1])
+        if name == 'bootstrap_cppgc.py':
+            from cppgc_materials import ensure_source_material
+            destination = Path(arguments[arguments.index('--destination') + 1])
+            pins = json.loads((self.root / 'scripts/cppgc-sources.json').read_text())
+            ensure_source_material(self.root, destination.parent / 'cppgc-material', pins)
+            arguments = [*arguments, '--offline']
+            offline = dict(os.environ, GIT_ALLOW_PROTOCOL='', GIT_NO_LAZY_FETCH='1',
+                           GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+            self.command([sys.executable, self.root / 'scripts' / name, *arguments], env=offline)
+            return
         self.command([sys.executable, self.root / 'scripts' / name, *arguments])
 
     def provision(self, option, name, arguments):
@@ -211,7 +221,7 @@ class Environment:
             return
         cache = Path(cache).resolve()
         targets = [(self.deps / 'grpc-downloads', cache, tuple(pin['archive'] for pin in json.loads((self.root / 'scripts/grpc-sources.json').read_text()))),
-                   (self.deps / 'boost-downloads', cache, ('multiprecision-*.tar.gz', 'config-*.tar.gz')),
+                   (self.deps / 'boost-downloads', cache, ('multiprecision-*.tar.gz', 'config-*.tar.gz', 'boost-*.tar.gz')),
                    (self.duckdb, cache / 'duckdb', ('*.tar.gz',)),
                    (self.pg, cache, ('postgresql-*.tar.bz2',)),
                    (self.pg, cache / 'pg', ('postgresql-*.tar.bz2',)),

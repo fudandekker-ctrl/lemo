@@ -52,6 +52,7 @@ AUXILIARY = {
     'deployment': ('tooling', 'test_deploy_cluster.py'),
     'runner': ('tooling', 'test_test_runner.py'),
     'boost_headers': ('tooling', 'test_bootstrap_boost.py'),
+    'native_preflight': ('tooling', 'test_native_preflight.py'),
     'cppgc_package': ('tooling', 'test_cppgc_package.py'),
     'build_cache': ('tooling', 'test_build_cache.py'),
     'trace_context': ('tooling', 'test_trace_context.py'),
@@ -303,6 +304,8 @@ def parser():
     modes.add_argument('--prepare-only', action='store_true', help='Prepare, build and validate registration without running tests')
     modes.add_argument('--environment-only', action='store_true', help='Prepare selected dependencies without configuring or building project targets')
     modes.add_argument('--build-only', action='store_true', help='Build selected targets using verified existing dependencies')
+    modes.add_argument('--preflight-only', action='store_true', help='Validate all selected native inputs without preparing or compiling')
+    modes.add_argument('--prepare-materials-only', action='store_true', help='Explicitly fetch and register fixed cppgc source materials; never compile')
     modes.add_argument('--execute-only', action='store_true', help='Execute tests using verified existing dependencies and build')
     result.add_argument('--pg-source-archive', type=Path, help='Read-only PostgreSQL source archive for offline preparation')
     result.add_argument('--prepare-target', action='append', type=lambda value: {'cspark': 'lemo', 'cspark_pg': 'lemo_pg'}.get(value, value), choices=['lemo', 'lemo_pg', 'cspark', 'cspark_pg', 'cluster_membership_server_fixture', 'cluster_service_fixture', 'output_benchmark'], default=[],
@@ -673,11 +676,11 @@ class Runner:
         return all(r['status'] == 'passed' for r in self.report['results'])
 
     def run(self):
-        if self.args.native_package_only and not (self.args.prepare_only or self.args.list):
+        if self.args.native_package_only and not (self.args.prepare_only or self.args.list or self.args.preflight_only):
             raise EnvironmentError('--native-package-only requires --prepare-only')
         if self.args.nightly and (self.args.environment_only or self.args.build_only or self.args.execute_only):
             raise EnvironmentError('nightly uses --prepare-only for explicit preparation and --nightly-prepared for execution')
-        if self.args.prepare_target and not (self.args.prepare_only or self.args.build_only or self.args.environment_only or self.args.list):
+        if self.args.prepare_target and not (self.args.prepare_only or self.args.build_only or self.args.environment_only or self.args.list or self.args.preflight_only or self.args.prepare_materials_only):
             raise EnvironmentError('--prepare-target requires --prepare-only')
         commands, selection = self.selection()
         if self.args.prepare_target and not selection['main']:
@@ -700,6 +703,8 @@ class Runner:
         if self.args.list:
             print(json.dumps(self.report, indent=2))
             return 0
+        if (self.args.preflight_only or self.args.prepare_materials_only) and (self.args.nightly or self.args.tpcds_trace or self.args.tpcds_cspark_once):
+            raise EnvironmentError('Native preflight/material modes cannot run remote SQL workflows')
         if self.args.tpcds_trace or self.args.tpcds_cspark_once or (self.args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')):
             from nightly_remote import workflow
             # The built-in path owns its isolated remote build and evidence.
@@ -734,7 +739,7 @@ class Runner:
         lock = (self.root / 'runs/.test-runner.lock').open('a')
         try:
             try:
-                if needs_engine or 'runner' in selection['auxiliary']:
+                if (needs_engine or 'runner' in selection['auxiliary']) and not self.args.prepare_materials_only:
                     self.report['tools'] = require_tools('metadata' in features)
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -747,6 +752,21 @@ class Runner:
             try:
                 self.report['timings'] = {}
                 phase_started = time.monotonic()
+                if self.args.prepare_materials_only:
+                    material_report = self.output / 'material-exports.json'
+                    self.command([sys.executable, self.root / 'scripts/cppgc_materials.py', '--result', material_report])
+                    self.report['material_exports'] = json.loads(material_report.read_text())
+                    self.report['status'] = 'materials-prepared'
+                    return 0
+                if (features & {'native', 'cppgc'}) and not (self.args.build_only or self.args.execute_only):
+                    import native_preflight
+                    self.report['dependency_preflight'] = native_preflight.inspect(environment, features)
+                    native_preflight.require(self.report['dependency_preflight'])
+                if self.args.preflight_only:
+                    if not (features & {'native', 'cppgc'}):
+                        raise EnvironmentError('--preflight-only requires selected native artifacts')
+                    self.report['status'] = 'preflighted'
+                    return 0
                 if features:
                     environment.ensure(features, prepare=not (self.args.build_only or self.args.execute_only))
                     if ('native' in features and self.args.grpc_build == 'cached'
@@ -801,7 +821,7 @@ class Runner:
             except KeyboardInterrupt:
                 self.report['status'] = 'interrupted'
                 raise
-            except (EnvironmentError, build_cache.BuildCacheError, OSError, ValueError) as error:
+            except (EnvironmentError, build_cache.BuildCacheError, OSError, ValueError, subprocess.SubprocessError) as error:
                 self.report['status'] = 'environment-failure'
                 self.report['error'] = str(error)
                 raise

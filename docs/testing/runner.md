@@ -4,7 +4,7 @@
 
 HDFS 原生结果写出为可选依赖，通过 `--with-hdfs-writer` 接入日常准备或测试；只读外部安装使用 `--hdfs-writer-root` 并核对来源回执。固定来源、锁定的 Rust 依赖及工作区内工具链由 `bootstrap_hdfs_extension.py` 准备，不使用系统包管理器。归档的连接错误、短传输和固定 SHA256 不匹配均使用同一有界重试；摘要通过后才发布缓存，持续失败保留 `.download` 现场。`hdfs_result_contract` 自动选择此依赖，模拟 native 调用并使用真实 DuckDB writer 验证候选生命周期；真实 HDFS 原生协议仍需独立实例验收。
 
-生产 NativeRead 与 AQE observer 共享正式 HeapHost，完整 native 主工程配置自动选择 standalone cppgc，日常 `prepare_dev.py` 无需再指定 `--with-cppgc`（兼容参数保留）。主工程内的聚焦测试也配置同一链接图；独立 `LEMO_FRONTEND_ONLY`、script-only、metadata 和辅助 SDK 合同不因此准备 cppgc。`bootstrap_cppgc.py` 固定 V8/GN 来源，以独立 C++17 配方构建完整 collector，不安装 JavaScript runtime；主工程仍为 C++17。默认独立缓存为 `~/.cache/lemo/cppgc-v1`，可用 `--cppgc-dependency-cache` 指定；`--dependency-reuse off` 使用 checkout 内安装。`--cppgc-root` 只读消费带完整包回执的安装，来源、工具链、SDK、配置或实际文件不匹配即拒绝，不能借另一个 checkout 的 build。CMake 仅消费包导出的 `lemo_cppgc` 目标、公共头及固定 ABI 配置；正常准备沿现 immutable cache 的来源/工具链/官方 RTTI 回执核验复用，不改配方或关闭缓存。完整 native 配置缺失该包即拒绝，`lemo_entry` 公开链接 `lemo_planning_heap`，不退回第二 executor。环境准备、构建和执行仍按下述正式阶段分开；依赖合同测试不证明 LP/PP 全图已迁移，也不解除 AQE 回链保护。
+生产 NativeRead 与 AQE observer 共享正式 HeapHost，完整 native 主工程配置自动选择 standalone cppgc，日常 `prepare_dev.py` 无需再指定 `--with-cppgc`（兼容参数保留）。主工程内的聚焦测试也配置同一链接图；独立 `LEMO_FRONTEND_ONLY`、script-only、metadata 和辅助 SDK 合同不因此准备 cppgc。`bootstrap_cppgc.py` 固定 V8/GN 来源，以独立 C++17 配方构建完整 collector，不安装 JavaScript runtime；主工程仍为 C++17。默认独立缓存为 `~/.cache/cspark/cppgc-v1`，可用 `--cppgc-dependency-cache` 指定；`--dependency-reuse off` 使用 checkout 内安装。`--cppgc-root` 只读消费带完整包回执的安装，来源、工具链、SDK、配置或实际文件不匹配即拒绝，不能借另一个 checkout 的 build。CMake 仅消费包导出的 `lemo_cppgc` 目标、公共头及固定 ABI 配置；正常准备沿现 immutable cache 的来源/工具链/官方 RTTI 回执核验复用，不改配方或关闭缓存。完整 native 配置缺失该包即拒绝，`lemo_entry` 公开链接 `lemo_planning_heap`，不退回第二 executor。环境准备、构建和执行仍按下述正式阶段分开；依赖合同测试不证明 LP/PP 全图已迁移，也不解除 AQE 回链保护。
 
 日常 C++ + PG 开发准备只需从仓库根目录执行：
 
@@ -13,6 +13,14 @@ python3 scripts/prepare_dev.py
 ```
 
 该固定入口先调用 runner 的 `--list`，再以 `--prepare-only` 在同一进程中依次准备依赖和构建 `build/test-runner/lemo` 与 `build/test-runner/lemo_pg.so`，核对 `module_boundaries` 注册，不执行测试。默认 Debug、自动资源预算、已有 ccache 与独立依赖包；不准备 Python 测试包、DuckDB 扩展、Iceberg/Hudi。只需要环境时用 `--phase environment`（兼容 `--dependencies-only`），只构建已有环境用 `--phase build`。只准备环境时它不配置或编译项目，不声明运行制品就绪。可用 `--build-jobs N`、`--build-type TYPE` 覆盖。重复执行走同一构建目录的增量构建，输出总耗时、依赖包命中耗时及独立报告。后续测试仍按所改行为使用 runner 选择，复用同一依赖包；不由模型重新拼装 bootstrap 流程。根 CMake 配置检查 runner 注入的 `LEMO_MANAGED_BUILD`，拒绝意外绕过；这不是防恶意绕过的安全边界。
+
+日常准备在任何依赖编译、GN backend probe 或主工程构建前，统一核验五项基础依赖（DuckDB、PG、gRPC、Boost、cppgc）的可复用安装或必需材料。只校验本次尚需准备的输入，已有合格安装不因材料目录缺文件而强制重建。报告 `dependency_preflight` 按组件列出 reuse/prepare/prepare-headers/blocked、来源和全部阻塞原因；缺料、摘要/LFS/工具链或显式路径不合格时聚合报告并停止，不先编完其它依赖再发现后续缺项。该门禁属于日常 native 基础依赖；独立 metadata、可选表格式/HDFS 工具仍沿其现有专项准备合同。
+
+只检查能否开始准备而不构建，执行 `python3 scripts/prepare_dev.py --preflight-only`。它先预览选择，再只读验证缓存或材料，保存 `preflighted` / `environment-failure` 报告；不调用 bootstrap、环境安装、编译或 CTest。与需要已有完整制品的 `--check-only` 不同，它允许冷启动时只持有源码材料。`--phase build` / `--execute-only` 仍只消费已有制品，不隐式准备材料。`--list` 仍只预览选择。
+
+cppgc 缺少可复用包时，默认准备从材料清单逻辑项 `cppgc-sources.tar.gz` 导入固定 Git 对象；逐仓库校验 commit/fsck，GN 额外核验完整祖先、官方 initial-commit 标签对象和根提交，全部满足后才探测 backend、生成和构建。材料归档只含受控 Git 源对象，不含编译结果；正常入口调用原 bootstrap 时强制 `--offline`，不自动 Git fetch。已有私有源码目录也须通过同样检查，不覆盖损坏现场。源码获取与 collector 构建配方分离，不因此使已有合格 collector 包失效。
+
+需要首次取得或更新这份源码材料时，显式运行 `python3 scripts/prepare_dev.py --prepare-materials-only`。这是允许联网的材料操作，使用原固定来源/commit，按正式 runner 的超时和子进程组管理获取，不执行 CMake/GN/编译。它核验并生成内容命名归档，最后原子更新所选材料目录的 `manifest.json`；只有该显式模式可写材料目录。源码获取失败报告为环境失败，不生成虚假的完整归档。归档是 Git LFS 材料，发布该材料时需连同清单保留；本地缓存命中不证明仓库已经备齐冷启动归档。
 
 集中收集编译错误时，可显式使用 `python3 scripts/prepare_dev.py --build-keep-going`，或在已有 runner 选择上追加 `--build-keep-going`。该开关仅给主工程 Ninja 构建传入 `-- -k 0`，使错误后仍可推进独立构建边；默认命令不变，`--build-jobs`、准备超时和依赖/制品回执校验保持原合同。构建失败仍以非零状态退出并记录原始命令、日志和失败，不执行后续测试；依赖和独立 metadata 等辅助构建不受影响。`--list`、`--check-only`、`--execute-only` 不因此触发构建，nightly/CI 策略不由此改变。
 
@@ -46,7 +54,7 @@ native 准备包含 Boost 1.84.0 standalone Multiprecision/Config 头文件快�
 
 `prepare_dev.py` 和 runner 自动调用固定配方，按配方/清单摘要安装到本 checkout `.deps/test-runner/boost-1.84.0-*`，以 `LEMO_BOOST_ROOT` 传给 CMake。每个源对象先核对大小和 Git blob，安装原子发布后保存源/输出 SHA256 回执；复用逐字节核验，额外文件、符号链接或损坏目的目录拒绝并保留。`boost_headers` 是离线来源/安装合同测试。
 
-可通过 `--cache-from` 只读导入 `multiprecision-<commit>.tar.gz` / `config-<commit>.tar.gz` 源归档，或复用本 checkout 已核验的下载对象。归档仅供提取完整源对象，每个对象仍须通过固定 Git blob；归档不完整不代表 SDK 可用，缺少对象必须补齐校验才能发布。网络取固定 commit 的官方 raw 文件，失败可回退同 commit 的 GitHub contents API；均保持 TLS 校验。无需下载或编译完整 Boost SDK，不复用其他 checkout 的可写安装。
+默认从统一材料目录中逻辑项 `boost.tar.bz2`（固定 Boost 1.84.0 完整源归档）提取所需头文件和许可证，并对全部 183 个对象继续核对 Git blob/大小；不编译完整 Boost SDK、不修改原归档。也可通过 `--cache-from` 只读导入已有固定源对象；显式 `--downloads-dir` 不回退其它下载目录。默认安装不逐文件访问 raw GitHub/API；缺项、错误对象或损坏归档在构建前失败。`boost_headers` 及 `native_preflight` 覆盖离线安装、冷输入、缺项和拒绝边界。
 
 <a id="repository-downloads"></a>
 ## 仓库内固定下载材料

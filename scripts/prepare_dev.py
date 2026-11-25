@@ -37,6 +37,9 @@ def main(argv=None):
     parser.add_argument('--hdfspp-archive-cache', type=Path)
     parser.add_argument('--dependencies-only', action='store_true', help='Prepare the independent dependency kit without compiling lemo')
     parser.add_argument('--debug-link-mode', choices=['standard', 'fast'], default='fast')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--preflight-only', action='store_true')
+    modes.add_argument('--prepare-materials-only', action='store_true')
     parser.add_argument('--phase', choices=['all', 'environment', 'build'], default='all')
     parser.add_argument('--jobs', type=positive, default=default_jobs()[0])
     parser.add_argument('--report-dir', type=Path, help='Exact report directory for the requested phase/composition')
@@ -45,6 +48,8 @@ def main(argv=None):
         parser.add_argument('--' + name, type=Path)
     parser.add_argument('--cache-from', type=Path, action='append')
     args = parser.parse_args(argv)
+    if (args.preflight_only or args.prepare_materials_only) and (args.phase != 'all' or args.dependencies_only):
+        parser.error('preflight/material modes cannot be combined with --phase or --dependencies-only')
     root = Path(__file__).resolve().parents[1]
     report = Path('runs/dev-prepare') / uuid.uuid4().hex[:12]
     command = [sys.executable, str(root / 'scripts/run_tests.py'),
@@ -74,8 +79,9 @@ def main(argv=None):
     # Python/Java oracle packages are pulled into daily development setup.
     started = time.monotonic()
     phase = 'environment' if args.dependencies_only else args.phase
-    modes = {'all': ['--prepare-only'],
-             'environment': ['--environment-only'], 'build': ['--build-only']}[phase]
+    modes = (['--preflight-only'] if args.preflight_only else ['--prepare-materials-only'] if args.prepare_materials_only else
+             {'all': ['--prepare-only'],
+             'environment': ['--environment-only'], 'build': ['--build-only']}[phase])
     for mode in ['--list', *modes]:
         invocation = list(command)
         invocation[invocation.index('--report-dir') + 1] = (str(args.report_dir)
@@ -83,7 +89,7 @@ def main(argv=None):
         result = subprocess.run([*invocation, mode], cwd=root)
         if result.returncode:
             return result.returncode
-    scope = 'Native dependencies' if phase == 'environment' else 'Daily C++/PG artifacts'
+    scope = 'Native input preflight' if args.preflight_only else 'Source materials' if args.prepare_materials_only else 'Native dependencies' if phase == 'environment' else 'Daily C++/PG artifacts'
     print('%s ready in %.1fs' % (scope, time.monotonic() - started), flush=True)
     path = root / (args.report_dir or (str(report) + '-' + modes[-1][2:])) / 'report.json'
     if path.is_file():
