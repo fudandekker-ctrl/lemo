@@ -322,3 +322,26 @@ SessionCatalog 的 listPartitions/listPartitionsByFilter 为真实目录 provide
 TIMESTAMP_TZ 目录常量要求实际 TimeZone 与源要求相同，缺失/不同时明确拒绝，不修改共享连接 setting。Hive 的真实目录 provider 尚未装配；FS 来源依实际 FileIndex，未提供假分区列表。原生 materializer 是已有边界的具体代码，不等于生产元信息查询已验收。
 
 实际实读固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` OptimizeMetadataOnlyQuery 全文（SHA256 `80c50f41c0cead9d5857c6962bf9d955204f17e173ed2f16250721032f7e1aef`）及对应 suite 全文（SHA256 `22a75dba5133ce25c5ad59cf0aa641c57e9a1470b48eb06e2b94f336de47089a`），均核 inventory。测试源码主题包括开关、partition/distinct、Min/Max/First/Last、非分区/普通聚合/GroupingSet/Union 排除、子查询过滤、分区列顺序与千分区边界；未运行。固定 DuckDB 2.0.0 first_last_any/minmax 实际 factory 与原生常量 Cast/collection.Append 已核读。本包只写代码，未编译、测试、新增 tests 或 review，真实 catalog/文件生产链及相关运行验证未关闭。
+
+<a id="runtime-filter-injection"></a>
+## 固定 Spark 运行时 Bloom 注入规则（仅源码）
+
+按固定 Apache Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 InjectRuntimeFilter.scala 全文翻译。该规则拥有选择创建侧/应用侧、等值 join 传递、便宜表达式资格、统计阈值、已有 DPP/Bloom 去重和单查询计数；不会拥有调度、Attempt、物化 ready 或数据源元信息提交。它与本页既有广播文件 + Native SEMI 生产路径分别核验；既有生产路径的结果不能证明本源码批次的 Bloom 实现。
+
+| 源决策 | 当前源码合同 |
+|---|---|
+| 选择性创建侧 | Project 只传播过滤实际引用的便宜表达式；Filter 要求简单表达式和至少一次 isLikelySelective；join 重置旧谓词引用，仅在 join type 允许时沿等价键取另一侧的超集，stream 创建侧拒绝 |
+| 应用侧成本 | 先确认键 lineage 可追至单一 leaf；取应用侧各 leaf scan 的最大字节数，未知默认大小当 0，不把 UNION 多个小扫描相加；creation plan 另按实际 sizeInBytes 与阈值判断 |
+| Shuffle 条件 | 复用 JoinSelectionHelper 的 broadcast hints/大小与运行时 adaptive threshold；当前 join 或下方 Join/Aggregate/Window 需有可能的 shuffle |
+| 防重复与预算 | 根 Filter 链按源检查同键 DynamicPruningSubquery；全子树按源 conjunct 检查已有真实 Bloom+单键 hash；左侧成功后不再尝试右侧，只有计划实际改变才增加计数 |
+| 子查询 | 创建侧 hash → native Bloom AggregateExpression → Alias(bloomFilter) → Aggregate → ColumnPruning → ConstantFolding → 无相关 ScalarSubquery；应用侧 hash/membership 形成 Filter，沿原 ScalarSubquery 物化准备链消费 |
+
+统计 rowCount 只在源 BigInt.longValue 的有符号低 64 位大于 0 时作为 estimatedNumItems，未定义/非正则使用源默认构造路径；不做有溢出 UB 的 C++ 截断或把未知行数伪装成 1。源参数策略通过 RuntimeBloomFilterSizing 传给实际原生绑定：expectedNumItems=1,000,000、maxNumItems=4,000,000、numBits=8,388,608、maxNumBits=67,108,864。typed 配置还保 runtimeFilter.number.threshold=10 且 >=0、bloomFilter.enabled=true、creationSideThreshold=10MB、applicationSideScanSizeThreshold=10GB，以及普通 broadcast=10MB/adaptive optional fallback；其版本/internal 性质按固定 SQLConf 登记。新 typed broadcast getter 本批只为该规则判定接线，不据此声称所有 planner 配置消费者已重接。
+
+Bloom 的构建、NULL/空输入、merge、最终二进制、成员查询和 hash 必须由同一经资格确认的 DuckDB 内核族承担。RuntimeFilterBackend 只绑定真实表达式/聚合并报告已有谓词的实际 pre-hash key；不能按函数显示名字猜测 XxHash64/might_contain，不能用不兼容的 hash 或序列化造成 false negative。源 unary XxHash64 默认 seed=42；BloomFilterAggregate 忽略 NULL 更新、空集合结果为 NULL，MightContain 的空 filter/空 value 仍为 NULL。源码已读取这些约束，没有复制 JVM BitSet/Bloom bytes、C++ 逐行聚合或另加 Task codec。
+
+SparkOptimizer 的原 InjectRuntimeFilter/FixedPoint(1) 批次现无条件装入真实规则，移除无 Join read-profile 的空批次替代。规则保顶层 correlated Subquery/配置关闭分支；当前实际 native RuntimeFilterBackend 未安装，或键域不获资格时保原合法计划，不生成假 filter、不消费预算、不宣称创建/应用成功。provider 声明可绑定后，错误的 hash/聚合/谓词类型与实际绑定异常不能吞成优化不适用。ScalarSubquery 的真实 collection backend、原生 Bloom/Hash family 及 Worker 执行仍未据此验收，MergeScalarSubqueries 等其他默认优化器依赖仍在推进。
+
+来源实际核读固定 InjectRuntimeFilter 全文、BloomFilterAggregate.scala 的构造/检查/NULL/merge/输出段、BloomFilterMightContain.scala 的输入/NULL/lookup 合同、hash.scala 的 XxHash64/seed，以及 common/sketch/BloomFilter.java 的 sizing 算法。固定源码 bare cache 的 HEAD 已核为上述精确 commit；没有引入 JVM 生产依赖。测试源码实读 sql/core 的 InjectRuntimeFilterSuite 300–331、390–420、421–443、444–520、520–558 的基本/传递 join、预算/DPP/阈值/复杂表达式/LeftSemi/Aggregate/Window 主题；BloomFilterAggregateQuerySuite 64–86/354–378 的参数、空输入/NULL/局部聚合主题。仅源码阅读，未运行上游 suites。
+
+按用户要求本批仅写代码，未编译、测试、新增 tests 或独立 review；不把规则存在、缺 provider 时返回原计划或历史 Native SEMI 结果登记为生产 Bloom 闭合。

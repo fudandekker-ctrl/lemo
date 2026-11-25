@@ -27,7 +27,7 @@
 #include "lemo/execution/planning_rdd.hpp"
 #include "lemo/execution/spark_plan_rdd_backend.hpp"
 #include <optional>
-namespace lemo::catalyst { class Analyzer; class Optimizer; }
+namespace lemo::catalyst { class Analyzer; class Optimizer; class RuntimeFilterBackend; }
 namespace lemo::sql::internal { class SQLConf; }
 namespace lemo::execution { class UnsupportedQueryExecutionPath; }
 namespace lemo::execution::adaptive {
@@ -112,6 +112,7 @@ public:
     virtual PlanningBorrow<const CacheManager> cache_manager() const;
     virtual PlanningBorrow<const CacheManagerHost> cache_manager_host() const { return {}; }
     virtual PlanningBorrow<const MetadataOnlyQueryHost> metadata_only_query_host() const { return {}; }
+    virtual PlanningBorrow<const catalyst::RuntimeFilterBackend> runtime_filter_backend() const { return {}; }
     virtual PlanningBorrow<const datasources::VariantScanHost> variant_scan_host() const { return {}; }
     virtual PlanningBorrow<const datasources::v2::ScanAggregatePushdownResolution> scan_aggregate_pushdown_resolution() const { return {}; }
     virtual PlanningBorrow<const datasources::v2::LegacyFilterTranslation> legacy_scan_filter_translation() const { return {}; }

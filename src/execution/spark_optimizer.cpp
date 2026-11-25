@@ -28,6 +28,7 @@
 #include "lemo/catalyst/optimizer/rewrite_distinct_aggregates.hpp"
 #include "lemo/catalyst/optimizer/check_cartesian_products.hpp"
 #include "lemo/catalyst/optimizer/column_pruning.hpp"
+#include "lemo/catalyst/optimizer/inject_runtime_filter.hpp"
 #include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
 #include "lemo/catalyst/optimizer/push_projection_through_limit.hpp"
 #include "lemo/catalyst/optimizer/remove_noop_operators.hpp"
@@ -132,8 +133,13 @@ SparkOptimizer::Batch SparkOptimizer::partition_pruning_batch() const {
             services().predicate_subqueries)}};
 }
 SparkOptimizer::Batch SparkOptimizer::inject_runtime_filter_batch() const {
-    if (has_read_profile()) return {"InjectRuntimeFilter", fixed_point(1), {}}; // No Join.
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer InjectRuntimeFilter/FixedPoint(1): InjectRuntimeFilter is not ported");
+    auto access = catalyst::CurrentAccess::get();
+    const auto session = QueryExecutionSession::active_session();
+    return {"InjectRuntimeFilter", fixed_point(1), {
+        catalyst::NodeFactory<catalyst::InjectRuntimeFilter>::make(access,
+            session ? session->runtime_filter_backend() : catalyst::RuntimeFilterBackend::Ptr{},
+            services().statistics, services().normalize_floating_numbers.default_literal,
+            services().column_pruning, services().constant_evaluator)}};
 }
 SparkOptimizer::Batch SparkOptimizer::merge_scalar_subqueries_batch() const {
     auto access = catalyst::CurrentAccess::get();

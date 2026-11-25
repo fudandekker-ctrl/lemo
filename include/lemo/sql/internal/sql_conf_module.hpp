@@ -53,6 +53,16 @@ public:
     const Entry<bool> adaptive_execution_enabled;
     const Entry<bool> adaptive_apply_final_stage_shuffle_optimizations;
     const Entry<bool> adaptive_force_optimize_skewed_join;
+    const Entry<int64_t> auto_broadcast_join_threshold;
+    const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<int64_t>> adaptive_auto_broadcast_join_threshold;
+    const Entry<int32_t> runtime_filter_number_threshold;
+    const Entry<bool> runtime_filter_bloom_filter_enabled;
+    const Entry<int64_t> runtime_filter_creation_side_threshold;
+    const Entry<int64_t> runtime_bloom_filter_application_side_scan_size_threshold;
+    const Entry<int64_t> runtime_bloom_filter_expected_num_items;
+    const Entry<int64_t> runtime_bloom_filter_max_num_items;
+    const Entry<int64_t> runtime_bloom_filter_num_bits;
+    const Entry<int64_t> runtime_bloom_filter_max_num_bits;
     const Entry<bool> runtime_row_level_operation_group_filter_enabled;
     const Entry<bool> dynamic_partition_pruning_enabled;
     const Entry<bool> dynamic_partition_pruning_use_stats;

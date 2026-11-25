@@ -40,6 +40,8 @@ V2 七阶段扫描规则、ScanBuilderHolder、PushedDownOperators、V1ScanWrapp
 
 VariantGet AST/VariantPathParser 归 `lemo_catalyst_expressions`；VariantMetadata/VariantInRelation/PushVariantIntoScan 归 `lemo_spark_execution`，原生 Parquet/default/path 求值通过 Session host 适配，无 plans/expressions → execution 反链，见[variant owner](spark-plan.md#variant-scan-pushdown)。
 
+InjectRuntimeFilter 与 RuntimeFilterBackend 规划绑定角色归 `lemo_catalyst_optimizer`；SparkOptimizer 的批次和 Session 注入归 execution，实际 hash/Bloom 状态与内核归 DuckDB 原生边界，见[运行时过滤 owner](optimizer-framework.md#runtime-filter-injection)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

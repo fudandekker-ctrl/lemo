@@ -160,6 +160,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 InjectRuntimeFilter 的完整选侧/提取/阈值/去重/计数/子查询规则及 typed 配置按固定源写入，原 FixedPoint(1) 批次装入真实规则，见[原 owner](../reference/optimizer-framework.md#runtime-filter-injection)。实际 DuckDB hash/Bloom backend 未装，保合法原计划；不以历史 Native SEMI 结果代替本批证明。本轮不编译/测试/review。
+
 2026-11-26 PushVariantIntoScan 的元信息、请求映射与改写整模块及 VariantGet/路径 AST 配套源码 `569fed59f` 已推送main，完整 early-scan 八规则按源无条件组装，见[原 owner](../reference/spark-plan.md#variant-scan-pushdown)。配置保默认关闭；真实 reader/default/path host 未装，不登记生产 variant 扫描闭合。本轮不编译/测试/review。
 
 2026-11-26 V2ScanRelationPushDown 七阶段主体与 ScanBuilderHolder/PushedDownOperators/V1 wrapper 完整配套源码 `9e922f316` 已推送main，见[原 owner](../reference/spark-plan.md#v2-scan-pushdown-driver)。保 residual/AVG/部分聚合/TopN/offset/列裁剪顺序；native 聚合映射与 AVG provider 未装，early 八规则组装已由[后续源码包](../reference/spark-plan.md#variant-scan-pushdown)补齐，其他默认优化器缺口仍在。本轮不编译/测试/review，不沿用历史保守扫描通过作为新证据。

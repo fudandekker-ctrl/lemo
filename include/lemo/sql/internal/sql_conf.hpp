@@ -119,6 +119,16 @@ public:
     bool adaptive_execution_enabled() const;
     bool adaptive_apply_final_stage_shuffle_optimizations() const;
     bool adaptive_force_optimize_skewed_join() const;
+    int64_t auto_broadcast_join_threshold() const;
+    std::optional<int64_t> adaptive_auto_broadcast_join_threshold() const;
+    int32_t runtime_filter_number_threshold() const;
+    bool runtime_filter_bloom_filter_enabled() const;
+    int64_t runtime_filter_creation_side_threshold() const;
+    int64_t runtime_bloom_filter_application_side_scan_size_threshold() const;
+    int64_t runtime_bloom_filter_expected_num_items() const;
+    int64_t runtime_bloom_filter_max_num_items() const;
+    int64_t runtime_bloom_filter_num_bits() const;
+    int64_t runtime_bloom_filter_max_num_bits() const;
     bool runtime_row_level_operation_group_filter_enabled() const;
     bool dynamic_partition_pruning_enabled() const;
     bool dynamic_partition_pruning_use_stats() const;

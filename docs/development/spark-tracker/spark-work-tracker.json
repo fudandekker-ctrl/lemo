@@ -2361,7 +2361,7 @@
       "published": true,
       "accepted": false,
       "delivery": "569fed59f已推送main；仅源码发布，未编译/测试/review。",
-      "next": "按固定源继续其余SparkOptimizer批次，native函数/reader provider按现有边界后续接入。",
+      "next": "后续InjectRuntimeFilter批次源码已接入，继续MergeScalarSubqueries等默认批次及原生provider。",
       "note": "完整early八规则现无条件按源组装；实际VariantScanHost/PG producer/native编译未装，默认false。仅源码，非完整默认优化器或生产读写闭合。",
       "documents": [
         "docs/reference/spark-plan.md#variant-scan-pushdown",
@@ -2372,6 +2372,37 @@
         "CORE-V2-SCAN-PUSHDOWN-DRIVER",
         "CORE-NESTED-SCHEMA-PRUNING",
         "CORE-V1-FILE-RELATION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-RUNTIME-FILTER-INJECTION",
+      "title": "翻译完整 InjectRuntimeFilter 规则与批次及配置依赖",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-RUNTIME-FILTER-INJECTION",
+      "source": "固定Spark4.0.1 InjectRuntimeFilter全文，Bloom/Hash与SQLConf约束，core两个suite相关源段。",
+      "goal": "保join选侧/超集提取、lineage、scan最大size、DPP/Bloom去重与实际注入计数，内核归DuckDB。",
+      "acceptance": "真实规则替代空批次；原生kernel资格和实际执行分开，不伪造Bloom或消费预算。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "按固定源继续MergeScalarSubqueries完整模块及后续批次，nativeBloom/hash provider仍待绑定。",
+      "note": "固定一轮批次真实组装；nativebackend未装，缺资格保原合法计划；无新Task/wire/状态权威，不登记生产Bloom闭合。",
+      "documents": [
+        "docs/reference/optimizer-framework.md#runtime-filter-injection"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-LOGICAL-PARTITION-PRUNING"
       ],
       "reports": [],
       "updated": "2026-11-26"
