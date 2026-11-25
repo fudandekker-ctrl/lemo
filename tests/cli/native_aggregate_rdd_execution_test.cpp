@@ -103,13 +103,14 @@ struct Built {
     unsigned grouping_syntax=0;
     bool count_distinct=false, all_null=false, same_distinct_key=false;
     uint32_t distinct_buckets=4;
+    unsigned mixed_distinct=0;
 };
-Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false,bool star_only=false,bool mixed_false=false,bool owner_call=false,bool zero_domain=false,unsigned expanded=0,bool distinct_only=false,bool same_distinct_key=false,uint32_t distinct_buckets=4) {
+Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false,bool star_only=false,bool mixed_false=false,bool owner_call=false,bool zero_domain=false,unsigned expanded=0,bool distinct_only=false,bool same_distinct_key=false,uint32_t distinct_buckets=4,unsigned mixed_distinct=0) {
     if (!owner_call) {
         e::PlanningHeapHost host; std::optional<Built> result;
         host.invoke([&](e::PlanningOwnerAccess &) {
             auto binding=util::ThreadContext::bind_root();
-            result.emplace(compile(fixed,grouped,projected,empty,huge_sum,star_only,mixed_false,true,zero_domain,expanded,distinct_only,same_distinct_key,distinct_buckets));
+            result.emplace(compile(fixed,grouped,projected,empty,huge_sum,star_only,mixed_false,true,zero_domain,expanded,distinct_only,same_distinct_key,distinct_buckets,mixed_distinct));
         });
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
@@ -191,6 +192,11 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     } else if (distinct_only) {
         check(!projected && !expanded, "DISTINCT fixture is single-column");
         results.push_back(make<c::Alias>(count, "distinct_count"));
+        if (mixed_distinct) {
+            check(grouped, "mixed DISTINCT fixture requires one grouping key");
+            results.push_back(make<c::Alias>(mixed_distinct == 1 ? star :
+                bind_native_count(*connection,attributes[1])->to_aggregate_expression(),"ordinary_count"));
+        }
     } else {
         if(!star_only)results.push_back(make<c::Alias>(count,"nonnull_count"));
         results.push_back(make<c::Alias>(star,"row_count"));
@@ -229,9 +235,14 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         auto &block = descriptor.native_blocks[0]; block.aggregation = true;
         if (grouped) block.groups = {test::query_column(descriptor,1,"key")};
         block.aggregates = {{"count", {TypeKind::BigInt}, {test::query_column(descriptor,1,same_distinct_key?"key":"value")}, true}};
+        if (mixed_distinct == 1) block.aggregates.push_back({"count_star",{TypeKind::BigInt},{}});
+        else if (mixed_distinct == 2) block.aggregates.push_back({"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"value")}});
         if (grouped) test::query_outputs(descriptor, {{"key",test::query_column(descriptor,1,"key")},
             {"distinct_count",test::aggregate_reference({TypeKind::BigInt},1)}});
         else test::query_outputs(descriptor, {{"distinct_count", test::aggregate_reference({TypeKind::BigInt},1)}});
+        if (mixed_distinct) test::query_outputs(descriptor, {{"key",test::query_column(descriptor,1,"key")},
+            {"distinct_count",test::aggregate_reference({TypeKind::BigInt},1)},
+            {"ordinary_count",test::aggregate_reference({TypeKind::BigInt},2)}});
         logical = build_catalyst_query(*connection, descriptor, provider);
         auto grouped_descriptor = descriptor; grouped_descriptor.native_blocks[0].groups = {test::query_column(descriptor,1,"key"),test::query_column(descriptor,1,"value")};
         rejects([&] { build_catalyst_query(*connection, grouped_descriptor, provider); });
@@ -239,7 +250,14 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,{TypeKind::Boolean},false});
         rejects([&] { build_catalyst_query(*connection, filtered_descriptor, provider); });
         auto mixed_descriptor = descriptor; mixed_descriptor.native_blocks[0].aggregates.push_back({"count_star",{TypeKind::BigInt},{}});
+        if (mixed_descriptor.native_blocks[0].aggregates.size() == 2)
+            mixed_descriptor.native_blocks[0].aggregates.push_back({"count_star",{TypeKind::BigInt},{}});
         rejects([&] { build_catalyst_query(*connection, mixed_descriptor, provider); });
+        auto multiple_distinct = descriptor;
+        multiple_distinct.native_blocks[0].aggregates = {
+            {"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"key")},true},
+            {"count",{TypeKind::BigInt},{test::query_column(descriptor,1,"value")},true}};
+        rejects([&] { build_catalyst_query(*connection,multiple_distinct,provider); });
     }
     if(projected) {
         const auto output=logical->output();c::Project::ProjectList projection;
@@ -341,9 +359,10 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         check(global_keys && local_keys && key_shuffle->hash_binding() &&
             global_keys->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
             local_keys->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys &&
-            local_keys->phase_binding()->states().empty() && global_keys->phase_binding()->states().empty() &&
+            local_keys->phase_binding()->states().size() == (mixed_distinct?1U:0U) &&
+            global_keys->phase_binding()->states().size() == (mixed_distinct?1U:0U) &&
             key_shuffle->get_num_partitions() == int32_t(distinct_buckets) && partial->get_num_partitions() == int32_t(distinct_buckets),
-            "DISTINCT must deduplicate across all maps before COUNT, with no aggregate state in key phases");
+            "DISTINCT key phases must retain complete dedup and exact ordinary-state layout");
         // Local dedup alone is insufficient: the same value can occur in
         // different source partitions. Only the actual global-key parent qualifies.
         const auto partial_node = cast<e::aggregate::HashAggregateExec>(partial->region());
@@ -353,9 +372,22 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             make<NativeAggregatePhaseBinding>(*connection, unprepared, local_keys,
                 native_rdd_task_output_schema(*local_keys));
         });
-        check(partial->phase_binding()->states().size() == 1 && final->phase_binding()->states().size() == 1 &&
-            partial->phase_binding()->states()[0]->equals(*final->phase_binding()->states()[0]),
-            "DISTINCT Final must consume the exact prepared COUNT state");
+        check(partial->phase_binding()->states().size() == (mixed_distinct?2U:1U) &&
+            final->phase_binding()->states().size() == partial->phase_binding()->states().size(),
+            "DISTINCT Final lost aggregate states");
+        for (size_t i = 0; i < partial->phase_binding()->states().size(); ++i)
+            check(partial->phase_binding()->states()[i]->equals(*final->phase_binding()->states()[i]),
+                "DISTINCT Final must consume exact prepared state identities");
+        if (mixed_distinct) {
+            check(global_keys->phase_binding()->buffer_input_ordinals().size() == 1 &&
+                global_keys->phase_binding()->buffer_output_ordinals().size() == 1 &&
+                partial->phase_binding()->buffer_input_ordinals().size() == 1 &&
+                partial->phase_binding()->buffer_output_ordinals().size() == 2,
+                "mixed COUNT must merge one prior state and emit two independent states");
+            check(local_keys->phase_binding()->states()[0]->equals(*global_keys->phase_binding()->states()[0]) &&
+                global_keys->phase_binding()->states()[0]->equals(*partial->phase_binding()->states()[0]),
+                "ordinary COUNT state identity changed across key dedup and mixed PartialMerge");
+        }
         if (same_distinct_key) check(final->phase_binding()->local_partial_producer() == partial && !shuffle,
             "same-key DISTINCT must retain its actual local Hash Partial producer");
         auto execution = lower_native_rdd_execution(view, {p::PlanId(120),0}, p::SessionId(121));
@@ -368,10 +400,10 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             if (exchange.kind == ExchangeKind::Hash && exchange.buckets == distinct_buckets) ++hash_exchanges;
             gather |= exchange.kind == ExchangeKind::Gather && exchange.buckets == 1;
         }
-        check(hash && (grouped ? hash_exchanges == (same_distinct_key?1U:2U) : gather) && execution.public_schema.fields.size() == (grouped ? 2 : 1),
+        check(hash && (grouped ? hash_exchanges == (same_distinct_key?1U:2U) : gather) && execution.public_schema.fields.size() == (grouped ? (mixed_distinct?3:2) : 1),
             "DISTINCT must retain both actual exchanges and its public result layout");
         Built result{std::move(execution),false,runtime,grouped,false,empty};
-        result.zero_domain = zero_domain; result.count_distinct = true; result.same_distinct_key = same_distinct_key; result.distinct_buckets = distinct_buckets; return result;
+        result.zero_domain = zero_domain; result.count_distinct = true; result.same_distinct_key = same_distinct_key; result.distinct_buckets = distinct_buckets; result.mixed_distinct = mixed_distinct; return result;
     }
     if(star_only && !expanded) {
         check(!grouped && partial->parent()->region()->output().empty() &&
@@ -679,12 +711,20 @@ void run(const Directory &directory) {
         plans.push_back(compile(fixed,true,false,empty,false,false,false,false,false,0,true,true));
     plans.push_back(compile(fixed32,true,false,false,false,false,false,false,false,0,true,true));
     plans.push_back(compile(fixed,true,false,false,false,false,false,false,false,0,true,true,1));
+    const size_t mixed_distinct_begin = plans.size();
+    for (unsigned ordinary : {1U,2U}) for (bool empty : {false,true})
+        plans.push_back(compile(fixed,true,false,empty,false,false,false,false,false,0,true,false,4,ordinary));
+    plans.push_back(compile(fixed32,true,false,false,false,false,false,false,false,0,true,false,4,1));
+    plans.push_back(compile(fixed,true,false,false,false,false,false,false,false,0,true,true,4,1));
+    plans.push_back(compile(fixed,true,false,false,false,false,false,false,false,0,true,true,1,2));
+    plans.push_back(compile(fixed_nulls,true,false,false,false,false,false,false,false,0,true,false,4,2));
+    plans.back().all_null = true;
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     // Reuse exactly the compiled artifact for replay; there is no live planner
     // or compile Connection when any Worker begins to execute it.
     const std::vector<size_t> replay{0,mixed_begin,mixed_begin+1,mixed_begin+2,mixed_begin+3,
-        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7,distinct_begin,distinct_begin+3,plans.size()-8,plans.size()-4,plans.size()-1};
+        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7,distinct_begin,distinct_begin+3,mixed_distinct_begin-8,mixed_distinct_begin-4,mixed_distinct_begin-1,mixed_distinct_begin,mixed_distinct_begin+5,mixed_distinct_begin+6};
     for(size_t iteration=0;iteration<plans.size()+replay.size();++iteration) {
         const auto plan_index = iteration < plans.size() ? iteration : replay.at(iteration-plans.size());
         const auto &built=plans[plan_index];
@@ -694,6 +734,9 @@ void run(const Directory &directory) {
         if (built.count_distinct) expected = std::string(built.grouped ? "SELECT key,count(DISTINCT " : "SELECT count(DISTINCT ") +
             (built.all_null ? "NULL::BIGINT" : built.same_distinct_key ? "key" : "value") + ") FROM " + source +
             (built.empty ? " WHERE value < -1000" : "") + (built.grouped ? " GROUP BY key" : "");
+        if (built.mixed_distinct) expected = "SELECT key,count(DISTINCT " + std::string(built.all_null?"NULL::BIGINT":built.same_distinct_key?"key":"value") +
+            ")," + (built.mixed_distinct == 1 ? "count(*)" : built.all_null ? "count(NULL::BIGINT)" : "count(value)") + " FROM " + source +
+            (built.empty ? " WHERE value < -1000" : "") + " GROUP BY key";
         if (built.expanded && built.expanded < 5) {
             auto seed = "SELECT key,value FROM " + source;
             if (built.empty) seed += " WHERE value < -1000";
