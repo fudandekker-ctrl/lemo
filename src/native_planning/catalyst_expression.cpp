@@ -111,7 +111,7 @@ std::optional<bool> CatalystExpressionCompiler::qualify_up_cast(const d::Logical
     });
     return qualification;
 }
-bool CatalystExpressionCompiler::is_lossless_boolean_integral_cast(
+bool CatalystExpressionCompiler::is_lossless_boolean_numeric_cast(
         const execution::PlanningBorrow<const c::Cast> &conversion) const {
     if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
             !conversion->deterministic() || conversion->throwable() || conversion->child()->foldable() ||
@@ -119,12 +119,41 @@ bool CatalystExpressionCompiler::is_lossless_boolean_integral_cast(
     const auto source = conversion->child()->data_type(), target = conversion->data_type();
     if (source != d::LogicalType::BOOLEAN || target.HasAlias()) return false;
     using Id = d::LogicalTypeId;
-    if (target.id()!=Id::TINYINT && target.id()!=Id::SMALLINT && target.id()!=Id::INTEGER && target.id()!=Id::BIGINT) return false;
+    if (target.id()!=Id::TINYINT && target.id()!=Id::SMALLINT && target.id()!=Id::INTEGER && target.id()!=Id::BIGINT && target.id()!=Id::FLOAT && target.id()!=Id::DOUBLE) return false;
     bool qualified = false;
     connection_.context->RunFunctionInTransaction([&] {
         qualified = !d::CastFunctionSet::Get(*connection_.context).CanOverrideDefaultCast(source,target);
     });
     return qualified;
+}
+bool CatalystExpressionCompiler::is_lossless_boolean_integral_cast(
+        const execution::PlanningBorrow<const c::Cast> &conversion) const {
+    if (!conversion) return false;
+    const auto id=conversion->data_type().id();
+    if (id!=d::LogicalTypeId::TINYINT && id!=d::LogicalTypeId::SMALLINT && id!=d::LogicalTypeId::INTEGER && id!=d::LogicalTypeId::BIGINT) return false;
+    return is_lossless_boolean_numeric_cast(conversion);
+}
+std::optional<std::pair<int,int>> CatalystExpressionCompiler::boolean_floating_literal_order(
+        const execution::PlanningBorrow<const c::Cast> &conversion,
+        const execution::PlanningBorrow<const c::Literal> &literal) const {
+    if (!literal || literal->value().IsNull() || !is_lossless_boolean_numeric_cast(conversion)) return {};
+    const auto target=conversion->data_type();
+    if ((target!=d::LogicalType::FLOAT && target!=d::LogicalType::DOUBLE) || !target.EqualsIncludingCollation(literal->data_type())) return {};
+    std::optional<std::pair<int,int>> result;
+    connection_.context->RunFunctionInTransaction([&] {
+        if (d::CastFunctionSet::Get(*connection_.context).CanOverrideDefaultCast(d::LogicalType::BOOLEAN,target)) return;
+        std::string error;
+        const auto zero=d::Value::BOOLEAN(false).TryCastAs(*connection_.context,target,&error,true);
+        const auto one=d::Value::BOOLEAN(true).TryCastAs(*connection_.context,target,&error,true);
+        if (!zero || !one || zero->IsNull() || one->IsNull()) return;
+        const auto compare=[&](const d::Value &bound) {
+            if (d::ValueOperations::LessThan(literal->value(),bound)) return -1;
+            if (d::ValueOperations::GreaterThan(literal->value(),bound)) return 1;
+            return 0;
+        };
+        result=std::make_pair(compare(*zero),compare(*one));
+    });
+    return result;
 }
 bool CatalystExpressionCompiler::is_lossless_floating_widening(
         const execution::PlanningBorrow<const c::Cast> &conversion) const {
