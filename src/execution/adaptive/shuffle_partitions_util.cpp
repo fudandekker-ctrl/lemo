@@ -147,4 +147,40 @@ std::vector<PartitionSpecs> ShufflePartitionsUtil::coalesce_partitions(const Sta
     const bool no_skew = std::all_of(input.begin(), input.end(), [](const auto &p) { return !p; });
     return no_skew ? without_skew(stats, target, minimum) : with_skew(stats, input, target, minimum);
 }
+std::vector<int32_t> ShufflePartitionsUtil::split_size_list_by_target_size(
+        const std::vector<int64_t> &sizes, int64_t target, double small_factor) {
+    if (sizes.size() > size_t(INT32_MAX)) throw std::overflow_error("map size list exceeds Spark Int domain");
+    std::vector<int32_t> starts{0};
+    int64_t current = 0, last = -1;
+    const auto merge = [&] {
+        const bool should_merge = last > -1 &&
+            (spark_long_add(current, last) < target * merged_partition_factor ||
+             current < target * small_factor || last < target * small_factor);
+        if (should_merge) { starts.pop_back(); last = spark_long_add(last, current); }
+        else last = current;
+    };
+    for (size_t i = 0; i < sizes.size(); ++i) {
+        if (i > 0 && spark_long_add(current, sizes[i]) > target) {
+            merge(); starts.push_back(static_cast<int32_t>(i)); current = sizes[i];
+        } else current = spark_long_add(current, sizes[i]);
+    }
+    merge();
+    return starts;
+}
+std::optional<PartitionSpecs> ShufflePartitionsUtil::create_skew_partition_specs(
+        int32_t shuffle, int32_t reducer, int64_t target, const MapSizesProvider &provider, double small_factor) {
+    if (!provider) throw std::logic_error("skew partition splitting requires actual MapOutputTracker sizes");
+    const auto sizes = provider(shuffle, reducer);
+    if (std::any_of(sizes.begin(), sizes.end(), [](int64_t size) { return size < 0; })) return {};
+    const auto starts = split_size_list_by_target_size(sizes, target, small_factor);
+    if (starts.size() <= 1) return {};
+    PartitionSpecs specs;
+    for (size_t i = 0; i < starts.size(); ++i) {
+        const auto end = i + 1 == starts.size() ? static_cast<int32_t>(sizes.size()) : starts[i + 1];
+        int64_t bytes = 0;
+        for (int32_t map = starts[i]; map < end; ++map) bytes = spark_long_add(bytes, sizes[map]);
+        specs.push_back(std::make_shared<const PartialReducerPartitionSpec>(reducer, starts[i], end, bytes));
+    }
+    return specs;
+}
 } // namespace lemo::execution::adaptive

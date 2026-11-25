@@ -103,6 +103,7 @@ lemo_label_tests(ut
   spark_query_stage
   spark_aqe_optimizer
   spark_shuffle_partitions_util
+  native_shuffle_map_sizes
   spark_special_limits
   spark_window_planning
   spark_union_repartition
@@ -696,6 +697,7 @@ lemo_label_tests(plan
   spark_query_stage
   spark_aqe_optimizer
   spark_shuffle_partitions_util
+  native_shuffle_map_sizes
   spark_special_limits
   spark_window_planning
   spark_union_repartition
