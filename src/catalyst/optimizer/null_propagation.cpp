@@ -95,6 +95,15 @@ std::optional<Expression::Ptr> NullPropagation::propagate(const Expr &expression
             // Neither elimination nor a fresh Exists may discard correlation
             // metadata or a nondeterministic subquery computation.
             if (query->is_correlated() || !query->join_cond().empty() || !query->deterministic()) return {};
+            // Plan references are not ordinary expression children. Protect
+            // known expression errors, including those in nested subqueries;
+            // this does not certify scans or other operator failures.
+            bool has_throwable_expression = false;
+            query->plan()->foreach_with_subqueries([&](const Ptr &node) {
+                for (const auto &item : node->expressions())
+                    has_throwable_expression |= item->throwable();
+            });
+            if (has_throwable_expression) return {};
             if (options_value().legacy()) return typed_null(expression);
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<If>::make(access, [&] { auto access = CurrentAccess::get(); return NodeFactory<Exists>::make(access, query->plan()); }(), typed_null(expression), Literal::false_literal()); }();
         }
