@@ -2607,9 +2607,9 @@
       "goal": "保原PP身份和父域约束，复用真实函数/参数列/链计算/输出与原RDD生命周期。",
       "acceptance": "限定native函数定义的完整源码接线；运行、异常/ND与PG可达性另验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "5f8c1470d已推送main；仅源码发布，未编译/测试/review。",
       "next": "继续UDTF原生完整模块、TABLE/多态分析及剩余主干集成；当前native scalar代码待集中编译/验证。",
       "note": "参数先求值一次再列引用；无全局UDF编译放行、无新Stage/协议/serde。Named和非eager绑定拒绝；原父域确定性限制保留。",
       "documents": [
