@@ -584,6 +584,7 @@ std::optional<AdaptiveSparkPlanExec::ReoptimizedPlan> AdaptiveSparkPlanExec::re_
         if (auto broadcast = access.cast<const exchange::BroadcastExchangeLike>(input_plan()); broadcast &&
                 !access.cast<const exchange::BroadcastExchangeLike>(physical))
             physical = broadcast->with_new_children({physical});
+        validate_reoptimized_plan(physical);
         return ReoptimizedPlan{physical,optimized};
     } catch (const InvalidAQEPlanException &error) {
         log_replanning_rejection(error.what(),error.plan()); return {};
@@ -736,6 +737,23 @@ void AdaptiveSparkPlanExec::retire_shuffle_stages(
     retired_shuffle_outcomes_ = std::move(retired);
     restored_reuse_plans_ = std::move(restored_reuses);
     is_final_plan_ = false;
+}
+void AdaptiveSparkPlanExec::retire_result_read_outcomes(
+        const std::vector<PlanningBorrow<const ShuffleQueryStageExec>> &stages) const {
+    auto access = c::CurrentAccess::get();
+    if (!source_action_suspended() || !access.cast<const ResultQueryStageExec>(executed_plan()))
+        throw std::logic_error("native Result read recovery requires its suspended Result action");
+    auto retired = retired_shuffle_outcomes_;
+    for (auto stage : stages) {
+        if (!stage || !stage->outcome() || !stage->outcome()->ready())
+            throw std::invalid_argument("native Result read invalidation requires settled source stages");
+        const auto outcome = access.member(stage->outcome());
+        if (std::find(retired.begin(),retired.end(),outcome) == retired.end()) retired.push_back(outcome);
+    }
+    for (auto outcome : retired) context()->evict_stage(access.local(outcome));
+    retired_shuffle_outcomes_ = std::move(retired);
+    // Keep the exact Result Stage, handler/Future, queue and current graph.
+    // Late Shuffle events cannot publish; native recovery owns all new work.
 }
 bool AdaptiveSparkPlanExec::shuffle_stage_retired(PlanningBorrow<const ShuffleQueryStageExec> stage) const {
     auto access = c::CurrentAccess::get();

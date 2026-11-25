@@ -71,6 +71,7 @@ public:
     Rules preprocessing_rules(a::AdaptiveExecutionContext::Ptr context) const override { return services()->preprocessing_rules(context); }
     e::SparkPlan::Ptr post_stage_creation(e::SparkPlan::Ptr plan, bool columnar) const override { return services()->post_stage_creation(plan, columnar); }
     BroadcastRuntime broadcast_runtime(e::PlanningBorrow<const e::exchange::BroadcastExchangeLike> exchange) const override { return services()->broadcast_runtime(exchange); }
+    a::TableCacheQueryStageExec::Handler table_cache_materialization_handler() const override { return services()->table_cache_materialization_handler(); }
     void register_non_shuffle_submission(a::StageMaterializationSubmission::Ptr submission) const override {
         if (e::CurrentAccess::get().cast<const a::ResultQueryStageExec>(submission->stage()))
             (void)fields_.get<1>().get()->authenticate(submission->stage()->plan());
@@ -132,6 +133,7 @@ struct State {
     std::unique_ptr<NativeAdaptiveRevisionDriver> revisions;
     std::exception_ptr error;
     bool claimed = false, detached = false, revisions_closed = false, active = false, result_settled = false;
+    bool native_result_read_recovery = false;
     std::optional<a::NativeMaterializationResult> result;
     std::shared_ptr<const ExecutionPlanSnapshot> initial_definition;
     bool replanning_enabled = true;
@@ -160,6 +162,10 @@ struct State {
             result_producer = a::MaterializationProducerGuard::create(access, submission->future(), signal);
             result_submission = access.export_root(submission);
             revisions->validate_result_plan(access, submission->stage()->plan());
+            if (revisions->result_submitted(access,access.borrow(controller),submission)) {
+                access.borrow(controller)->handoff_result_read_recovery(submission);
+                native_result_read_recovery = true;
+            }
         }
         if (progress.result) { result = progress.result; active = false; }
     }
@@ -253,8 +259,11 @@ public:
             if (!state->detached) {
                 access.borrow(state->services)->set_parallelism(parallelism);
                 state->revisions->invalidated(identity);
-                state->accept(access, access.borrow(state->controller)->recover_invalidated_shuffles());
-                state->resolve_disabled_admission(access);
+                if (state->native_result_read_recovery) access.borrow(state->controller)->invalidate_result_reads();
+                else {
+                    state->accept(access, access.borrow(state->controller)->recover_invalidated_shuffles());
+                    state->resolve_disabled_admission(access);
+                }
             }
         });
     }

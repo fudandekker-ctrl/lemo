@@ -15,6 +15,10 @@ public:
     virtual void set_replanning_enabled(bool) {}
     virtual void completed(uint32_t, std::shared_ptr<const Materialization>) {}
     virtual void invalidated(const TaskIdentity &) {}
+    // Called only for the authenticated, unique source Result submission.
+    // Opt in only when the admitted read domain survives native map retries.
+    virtual bool result_submitted(execution::PlanningOwnerAccess &,
+        NativeAdaptiveSparkPlanExec::NativePtr, execution::adaptive::StageMaterializationSubmission::Ptr) { return false; }
     // A one-shot receipt after no-change/rejection or an actual finish callback.
     virtual std::optional<bool> take_result_admission() { return {}; }
     virtual execution::SparkPlan::Ptr result_fallback(execution::PlanningOwnerAccess &) const { return {}; }

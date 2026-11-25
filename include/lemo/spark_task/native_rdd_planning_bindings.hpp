@@ -296,7 +296,7 @@ class NativeAggregatePhaseBinding final : public execution::PlanningHeapObject {
         StoredRequest, StoredAttributes, catalyst::QualifiedNative<Schema>, cppgc::Member<const NativeRDDOutputLayout>,
         catalyst::AggregateMode, std::vector<uint32_t>, std::vector<uint32_t>, std::vector<uint32_t>,
         StoredAttributes, StoredAttributes, StoredStates, cppgc::Member<const NativeAggregatePlanningRDD>,
-        NativeCountDistinctRole, cppgc::Member<const NativeAggregatePlanningRDD>>;
+        NativeCountDistinctRole, cppgc::Member<const NativeAggregatePlanningRDD>, bool>;
     struct GCArgs { Stored fields; };
     friend struct catalyst::NodeFactory<NativeAggregatePhaseBinding>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, duckdb::Connection &,
@@ -325,6 +325,8 @@ public:
     bool prepared_distinct_input() const {
         return distinct_role() == NativeCountDistinctRole::PartialCount || distinct_role() == NativeCountDistinctRole::FinalCount;
     }
+    // Issued only after authenticating the actual multi-DISTINCT Partial/Final input.
+    bool multi_distinct_count_upper() const { return std::get<18>(fields_.get<0>()); }
     bool distinct_key_merge() const { return distinct_role() == NativeCountDistinctRole::GlobalKeys; }
     execution::PlanningBorrow<const NativeAggregatePlanningRDD> distinct_producer() const;
 

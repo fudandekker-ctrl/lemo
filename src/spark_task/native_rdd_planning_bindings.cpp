@@ -672,10 +672,13 @@ void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanni
         NativeCountDistinctRole role, const std::vector<e::PlanningBorrow<const c::NamedExpression>> &groups) {
     auto access = e::CurrentAccess::get();
     const auto expanded_keys = access.cast<const NativeAggregatePlanningRDD>(partial->parent());
-    const bool expanded_counts = groups.size() <= 1 && expanded_keys &&
+    const auto expanded_output = expanded_keys ? expanded_keys->region()->output() : e::SparkPlan::Attributes{};
+    bool same_groups = expanded_output.size() >= groups.size();
+    for (size_t i = 0; same_groups && i < groups.size(); ++i)
+        same_groups = groups[i]->semantic_equals(*expanded_output[i]);
+    const bool expanded_counts = expanded_keys && same_groups &&
         expanded_keys->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
         expanded_keys->phase_binding()->group_input_ordinals().size() >= groups.size() + 3 &&
-        (groups.empty() || groups[0]->semantic_equals(*expanded_keys->region()->output()[0])) &&
         (native_multi_count_distinct_filters(partial->phase_binding()->request().aggregate_expressions,expanded_keys->region()->output()) ||
          // The immutable Partial was qualified against its entire physical
          // mixed profile at construction. This check proves its input domain;
@@ -758,6 +761,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             return call && call->mode() == c::AggregateMode::PartialMerge && !call->is_distinct();
         });
     NativeCountDistinctRole distinct_role = NativeCountDistinctRole::None;
+    bool multi_distinct_upper = false;
     e::PlanningBorrow<const NativeAggregatePlanningRDD> distinct_producer;
     if (keys_only) {
         const auto width = request.grouping_expressions.size();
@@ -912,11 +916,19 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     if (mixed) for (size_t i = 0; i + 1 < request.aggregate_expressions.size(); ++i)
         require(ordinary_count(request.aggregate_expressions[i]), "mixed PartialMerge supports native COUNT columns without FILTER only");
     const bool mixed_two_distinct = native_mixed_multi_count_distinct_phase(connection,request);
-    if (mixed_two_distinct && phase == c::AggregateMode::Partial) {
+    if (!is_sort && phase == c::AggregateMode::Partial) {
         const auto producer = access.cast<const NativeAggregatePlanningRDD>(parent);
-        require(producer && producer->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys,
-            "mixed multiple DISTINCT First requires its actual global COUNT keys");
-        validate_distinct_producer(NativeCountDistinctRole::GlobalKeys,producer->parent(),producer->phase_binding()->distinct_producer());
+        const bool pure_multi = producer && producer->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
+            producer->phase_binding()->states().empty() && input.size() == request.grouping_expressions.size() + request.aggregate_expressions.size() + 1 &&
+            native_multi_count_distinct_filters(request.aggregate_expressions,input);
+        if (mixed_two_distinct || pure_multi) {
+            require(producer && producer->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys,
+                "multi-DISTINCT counters require their actual global key producer");
+            for (size_t i = 0; i < request.grouping_expressions.size(); ++i)
+                require(request.grouping_expressions[i]->fast_equals(*input[i]), "multi-DISTINCT counters changed their grouping tuple");
+            validate_distinct_producer(NativeCountDistinctRole::GlobalKeys,producer->parent(),producer->phase_binding()->distinct_producer());
+            multi_distinct_upper = true;
+        }
     }
     const auto output=node.output();
     for(size_t i=0;i<request.aggregate_expressions.size();++i) {
@@ -1027,6 +1039,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             access.cast<const NativeAggregatePlanningRDD>(shuffle_parent);
         require(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial,
             "native Final requires its actual Partial producer");
+        multi_distinct_upper = !is_sort && partial->phase_binding()->multi_distinct_count_upper();
         if (!shuffle) {
             validate_local_final_domain(parent, partial, distinct_role, request.grouping_expressions);
             local_partial=partial;
@@ -1092,7 +1105,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     return {{access.member(actual), is_sort, std::move(stored_input_order), std::move(stored_output_order),
         std::move(stored_request), std::move(stored_input), c::qualify_native(std::move(schema)), access.member(input_layout), phase,
         std::move(groups), std::move(inputs), std::move(outputs), std::move(stored_functions), std::move(stored_producers),
-        std::move(stored_states), access.member(local_partial), distinct_role, access.member(distinct_producer)}};
+        std::move(stored_states), access.member(local_partial), distinct_role, access.member(distinct_producer), multi_distinct_upper}};
 }
 NativeAggregatePhaseBinding::StoredRequest NativeAggregatePhaseBinding::store_request(e::PlanningOwnerAccess &access, const Request &value) {
     return {c::FieldCodec<std::optional<e::SparkPlan::Expressions>>::store(access, value.required_child_distribution_expressions),

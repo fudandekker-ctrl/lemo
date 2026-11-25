@@ -3,6 +3,8 @@
 #include "lemo/cli/native_aqe_shuffle_read.hpp"
 #include "lemo/cli/native_shuffle_map_sizes.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
+#include "lemo/execution/adaptive/result_query_stage_exec.hpp"
+#include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_id_generator.hpp"
 #include "lemo/catalyst/trees/planning_fields.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
@@ -72,6 +74,10 @@ public:
     void select_reader_source(const std::shared_ptr<const Materialization> &source, const std::vector<uint32_t> &maps, uint32_t port) {
         require(revocable_ && !reader_generation_,"source Shuffle read generation already issued");
         reader_generation_ = NativeAQEShuffleReadGeneration::from_authenticated(source,maps,port,reducers_);
+    }
+    void assert_reader_current() const {
+        require(bool(reader_generation_),"native Result handoff requires an authenticated full-map reader generation");
+        reader_generation_->assert_current();
     }
     void revoke() {
         require(revocable_, "only source-owned runtime may be revoked"); revoked_ = true; map_sizes_.reset();
@@ -528,7 +534,7 @@ public:
         claimed_ = true;
     }
     ShuffleRuntime runtime_for(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
-        nd::require(!closed_, "source registry is closed");
+        nd::require(!closed_ && !result_reads_, "source runtime creation is closed after native Result read handoff");
         auto access = e::CurrentAccess::get(); const auto b = binding(exchange);
         auto found = fields_.get<4>().find(b.exchange_id);
         if (found == fields_.get<4>().end() || fields_.get<6>().count(b.exchange_id)) {
@@ -550,7 +556,7 @@ public:
             source == fields_.get<8>().end() ? e::PlanningRDD::Ptr{} : access.local(source->second)};
     }
     void attach(aq::StageMaterializationSubmission::Ptr record) const {
-        nd::require(!closed_ && bool(record), "source registry requires a live controller submission");
+        nd::require(!closed_ && !result_reads_ && bool(record), "source registry requires a live controller submission before Result handoff");
         auto access = e::CurrentAccess::get(); auto stage = access.cast<const aq::ShuffleQueryStageExec>(record->stage());
         nd::require(bool(stage), "source registry accepts only actual Shuffle stage records");
         const auto b = binding(stage->shuffle()); const auto found = fields_.get<4>().find(b.exchange_id);
@@ -566,6 +572,51 @@ public:
         // A reused controller can register after the native Future completed
         // but before publication. Source onComplete must still reach its queue.
         if (stage->outcome()->ready()) record->deliver_ready();
+    }
+    void handoff_result_reads(aq::StageMaterializationSubmission::Ptr record) const {
+        auto access = e::CurrentAccess::get();
+        const auto result = record ? access.cast<const aq::ResultQueryStageExec>(record->stage()) :
+            e::PlanningBorrow<const aq::ResultQueryStageExec>{};
+        nd::require(!closed_ && !result_reads_ && result && !result->is_materialized(),
+            "native Result handoff requires one pending source Result submission");
+        const auto values = bindings();
+        nd::require(values.size() <= 1 && fields_.get<6>().empty(),
+            "native Result recovery requires one current ordinary Hash read domain");
+        std::set<uint32_t> sources;
+        result->plan()->foreach([&](const e::SparkPlan::Ptr &node) {
+            if (const auto read = access.cast<const aq::AQEShuffleReadExec>(node)) {
+                const auto stage = access.cast<const aq::ShuffleQueryStageExec>(read->child());
+                nd::require(bool(stage),"native Result read has no actual Shuffle Stage");
+                const auto b = binding(stage->shuffle());
+                uint32_t end = 0;
+                for (const auto &spec : read->partition_specs()) {
+                    const auto *coalesced = dynamic_cast<const e::CoalescedPartitionSpec *>(spec.get());
+                    nd::require(coalesced && coalesced->start_reducer_index >= 0 &&
+                        uint32_t(coalesced->start_reducer_index) == end &&
+                        coalesced->end_reducer_index > coalesced->start_reducer_index &&
+                        uint32_t(coalesced->end_reducer_index) <= b.buckets,
+                        "native Result recovery cannot freeze skew/local/partial reducer domains");
+                    end = uint32_t(coalesced->end_reducer_index);
+                }
+                nd::require(end == b.buckets,"native Result recovery requires complete reducer coverage");
+            }
+            if (const auto stage = access.cast<const aq::ShuffleQueryStageExec>(node)) {
+                const auto b = binding(stage->shuffle());
+                const auto entry = fields_.get<4>().find(b.exchange_id);
+                const auto records = fields_.get<5>().find(b.exchange_id);
+                nd::require(stage->is_materialized() && entry != fields_.get<4>().end() && records != fields_.get<5>().end() &&
+                    stage->runtime() == std::get<0>(entry->second).get() && stage->outcome() == access.local(std::get<1>(entry->second)) &&
+                    std::any_of(records->second.begin(),records->second.end(),[&](const auto &registered) { return access.local(registered.first) == stage; }),
+                    "native Result handoff lost its actual current source publication");
+                const auto reader = fields_.get<8>().find(b.exchange_id);
+                nd::require(reader != fields_.get<8>().end() && stage->read_source() == access.local(reader->second),
+                    "native Result recovery requires the original lowered reader lineage");
+                std::get<0>(entry->second).get()->assert_reader_current();
+                sources.insert(b.exchange_id);
+            }
+        });
+        nd::require(sources.size() == values.size(),"native Result handoff omitted a registered source domain");
+        result_reads_ = true;
     }
     bool handles(uint32_t stage) const {
         const auto values = bindings();
@@ -619,6 +670,17 @@ public:
             auto &value = synchronize(runtime, b.exchange_id);
             if (source->generation < value.generation || (!value.source && source->generation == value.generation)) continue;
             if (value.source == source) continue; // Duplicate/invalidated old completion never re-delivers.
+            if (result_reads_) {
+                // The Result handler is already running in the existing native
+                // Job. Authenticate its replacement selected generation only;
+                // never reactivate the revoked reader, refill the old Future
+                // or publish a replacement source Stage behind that handler.
+                nd::require(value.source && value.invalidated && source->generation > value.generation,
+                    "native Result replacement requires an invalidated older selected generation");
+                value.source = source; value.generation = source->generation; value.invalidated = false;
+                changed = true;
+                continue;
+            }
             nd::require(!value.source && !value.invalidated && source->generation > value.generation,
                 "source controller must renew its runtime and Stage for a new generation");
             std::vector<uint64_t> bytes; c::BigInt total = 0, rows = 0;
@@ -656,6 +718,7 @@ public:
     }
     std::optional<AdaptiveShuffleStatistics> statistics(nd::Runtime &runtime, std::shared_ptr<const Materialization> source, uint32_t port) const {
         if (closed_ || !source) return {};
+        nd::require(!result_reads_,"source statistics are sealed after native Result read handoff");
         for (const auto &b : bindings()) if (b.producer_stage == source->statistics.stage_id && b.output_port == port) {
             nd::authenticate_source(*runtime.definition, b, *source);
             const auto found = runtime.entries.find(b.exchange_id);
@@ -699,7 +762,7 @@ public:
     }
 private:
     mutable c::PlanningFields<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages, Readers> fields_;
-    mutable bool claimed_ = false, closed_ = false;
+    mutable bool claimed_ = false, closed_ = false, result_reads_ = false;
 };
 NativeSourceShuffleStageRegistry::GCArgs NativeSourceShuffleStageRegistry::prepare(e::PlanningOwnerAccess &access,
         std::shared_ptr<const ExecutionPlanSnapshot> definition, std::vector<NativeShuffleQueryStageBinding> bindings) {
@@ -708,6 +771,9 @@ NativeSourceShuffleStageRegistry::GCArgs NativeSourceShuffleStageRegistry::prepa
 NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::create(e::PlanningOwnerAccess &access,
         std::shared_ptr<const ExecutionPlanSnapshot> definition, std::vector<NativeShuffleQueryStageBinding> bindings) {
     return c::NodeFactory<NativeSourceShuffleStageRegistry>::make(access,std::move(definition),std::move(bindings));
+}
+void NativeSourceShuffleStageRegistry::handoff_result_reads(aq::StageMaterializationSubmission::Ptr record) const {
+    e::CurrentAccess::get().local(state_)->handoff_result_reads(record);
 }
 NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::binding_for(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
     return e::CurrentAccess::get().local(state_)->binding(exchange);

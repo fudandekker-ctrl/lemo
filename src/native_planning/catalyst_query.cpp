@@ -305,7 +305,7 @@ private:
             return !call.distinct && !call.filter && ((call.function == "count_star" && call.arguments.empty()) ||
                 (call.function == "count" && call.arguments.size() == 1));
         });
-        const bool multi_distinct = block.groups.size() <= 1 && block.grouping_sets.empty() && distincts >= 2 &&
+        const bool multi_distinct = block.grouping_sets.empty() && distincts >= 2 &&
             size_t(distincts + regulars) == block.aggregates.size();
         if (multi_distinct) {
             std::vector<c::Expression::Ptr> arguments;
@@ -321,8 +321,9 @@ private:
         // These native adapters additionally qualify the fixed kernel identity.
         for (const auto &call:block.aggregates) {
             require(!call.filter, "Catalyst ingress aggregate FILTER is not yet supported");
-            if (call.distinct) require(call.function == "count" && block.groups.size() <= 1 && block.grouping_sets.empty() &&
-                (multi_distinct || std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &value){return value.distinct;}) == 1),
+            if (call.distinct) require(call.function == "count" && block.grouping_sets.empty() &&
+                (multi_distinct || (block.groups.size() <= 1 &&
+                 std::count_if(block.aggregates.begin(),block.aggregates.end(),[](const auto &value){return value.distinct;}) == 1)),
                 "native DISTINCT requires one DISTINCT COUNT with ordinary COUNTs and at most one grouping key");
             execution::PlanningBorrow<const c::NativeAggregateFunction> function;
             if (call.function=="count") {

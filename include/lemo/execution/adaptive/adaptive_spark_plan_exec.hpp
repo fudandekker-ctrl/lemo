@@ -119,6 +119,9 @@ protected:
     // retired outcomes cannot publish into the rebuilt graph.
     void retire_shuffle_stages(const std::vector<PlanningBorrow<const ShuffleQueryStageExec>> &) const;
     ActionProgress resume_after_shuffle_invalidation() const;
+    // Historical source publications stay immutable while the already-running
+    // Result handler's native DAG repairs its fixed ordinary read domain.
+    void retire_result_read_outcomes(const std::vector<PlanningBorrow<const ShuffleQueryStageExec>> &) const;
     bool source_action_suspended() const { return action_active_ && !action_turn_active_; }
     bool shuffle_stage_retired(PlanningBorrow<const ShuffleQueryStageExec>) const;
     // Non-blocking owner turn: no event means no state advance. The external
@@ -154,6 +157,10 @@ protected:
     virtual PhysicalRules query_stage_optimizer_rules() const;
     virtual PhysicalRules query_post_planner_strategy_rules() const;
     virtual PhysicalRules preprocessing_rules() const { throw std::logic_error("AQE preprocessing rules unavailable"); }
+    // Native backends may reject an optional physical rewrite with
+    // InvalidAQEPlanException before cost adoption or new Stage allocation.
+    // Other failures must propagate through the normal action boundary.
+    virtual void validate_reoptimized_plan(SparkPlan::Ptr) const {}
     virtual PhysicalRules query_stage_preparation_rules() const;
     virtual void log_replanning_rejection(const std::string &, catalyst::AnyTreeNode::AnyPtr) const {}
     virtual std::optional<PlanningBorrow<const catalyst::Distribution>> required_distribution() const;

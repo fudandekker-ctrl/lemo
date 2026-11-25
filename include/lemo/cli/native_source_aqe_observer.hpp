@@ -27,6 +27,9 @@ public:
     ShuffleRuntime runtime_for(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const;
     NativeShuffleQueryStageBinding binding_for(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const;
     void attach(execution::adaptive::StageMaterializationSubmission::Ptr) const;
+    // Freeze one ordinary full-map read domain after its Result was admitted.
+    // Replacement native generations never republish the old source Future.
+    void handoff_result_reads(execution::adaptive::StageMaterializationSubmission::Ptr) const;
     std::vector<execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>> invalidated_stages() const;
     void abort_before_observer(std::exception_ptr) const;
     void Trace(cppgc::Visitor *) const override;

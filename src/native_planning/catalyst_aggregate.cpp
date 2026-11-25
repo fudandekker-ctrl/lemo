@@ -334,10 +334,11 @@ bool distinct_count_results(const c::Aggregate::AggregateList &results) {
 }
 bool native_multi_count_distinct_input(const c::Aggregate &node) {
     const auto groups = node.grouping_expressions().size();
-    if (groups > 1 || node.aggregate_expressions().size() < groups + 2) return false;
-    if (groups && (!c::CurrentAccess::get().cast<const c::AttributeReference>(node.grouping_expressions()[0]) ||
-            !distinct_integer(node.grouping_expressions()[0]) ||
-            !node.aggregate_expressions()[0]->fast_equals(*node.grouping_expressions()[0]))) return false;
+    if (node.aggregate_expressions().size() < groups + 2) return false;
+    for (size_t i = 0; i < groups; ++i)
+        if (!c::CurrentAccess::get().cast<const c::AttributeReference>(node.grouping_expressions()[i]) ||
+                !distinct_integer(node.grouping_expressions()[i]) ||
+                !node.aggregate_expressions()[i]->fast_equals(*node.grouping_expressions()[i])) return false;
     const auto results = node.aggregate_expressions();
     return distinct_count_results(c::Aggregate::AggregateList(results.begin()+groups,results.end()));
 }
@@ -346,9 +347,10 @@ bool native_multi_count_distinct_expansion(const c::Expand::Projections &rows,
     const size_t distincts = rows.size();
     if (distincts < 2 || distincts > size_t(std::numeric_limits<int32_t>::max()) || output.size() < distincts + 1) return false;
     const size_t groups = output.size() - distincts - 1, gid = output.size() - 1;
-    if (groups > 1 || (groups && !distinct_integer(output[0])) || !output[gid] ||
+    if (!output[gid] ||
             output[gid]->data_type() != d::LogicalType::INTEGER || output[gid]->nullable() ||
             output[gid]->type_annotations() || output[gid]->data_type().HasAlias()) return false;
+    for (size_t i = 0; i < groups; ++i) if (!distinct_integer(output[i])) return false;
     for (size_t i = groups; i < gid; ++i) if (!distinct_integer(output[i]) || !output[i]->nullable()) return false;
     auto access = c::CurrentAccess::get();
     const auto actual_input = [&](const auto &arg) {
@@ -360,9 +362,9 @@ bool native_multi_count_distinct_expansion(const c::Expand::Projections &rows,
     std::vector<c::Expression::Ptr> active;
     for (size_t row = 0; row < distincts; ++row) {
         if (rows[row].size() != output.size() || !integer_literal(rows[row][gid], int32_t(row+1))) return false;
-        if (groups) {
-            const auto key = access.cast<const c::AttributeReference>(rows[row][0]);
-            if (!key || !distinct_integer(key) || !actual_input(key) || !key->fast_equals(*output[0])) return false;
+        for (size_t i = 0; i < groups; ++i) {
+            const auto key = access.cast<const c::AttributeReference>(rows[row][i]);
+            if (!key || !distinct_integer(key) || !actual_input(key) || !key->fast_equals(*output[i])) return false;
         }
         for (size_t column = 0; column < distincts; ++column) {
             if (column == row) continue;
@@ -382,7 +384,7 @@ bool native_multi_count_distinct_expansion(const c::Expand::Projections &rows,
 bool native_multi_count_distinct_rewrite(const c::Aggregate &outer) {
     auto access = c::CurrentAccess::get();
     const auto groups = outer.grouping_expressions().size();
-    if (groups > 1 || outer.aggregate_expressions().size() < groups + 2) return false;
+    if (outer.aggregate_expressions().size() < groups + 2) return false;
     const auto inner = access.cast<const c::Aggregate>(outer.child());
     const auto expand = inner ? access.cast<const c::Expand>(inner->child()) : c::PlanningBorrow<const c::Expand>{};
     const size_t width = outer.aggregate_expressions().size() + 1;
@@ -392,8 +394,9 @@ bool native_multi_count_distinct_rewrite(const c::Aggregate &outer) {
     for (size_t i = 0; i < keys.size(); ++i)
         if (!inner->grouping_expressions()[i]->semantic_equals(*keys[i]) ||
                 !inner->aggregate_expressions()[i]->fast_equals(*keys[i])) return false;
-    if (groups && (!outer.grouping_expressions()[0]->fast_equals(*keys[0]) ||
-            !outer.aggregate_expressions()[0]->fast_equals(*keys[0]))) return false;
+    for (size_t i = 0; i < groups; ++i)
+        if (!outer.grouping_expressions()[i]->fast_equals(*keys[i]) ||
+                !outer.aggregate_expressions()[i]->fast_equals(*keys[i])) return false;
     std::vector<c::PlanningBorrow<const c::AggregateExpression>> calls;
     for (size_t i = groups; i < outer.aggregate_expressions().size(); ++i) {
         const auto call = count_result(outer.aggregate_expressions()[i]);
@@ -407,10 +410,10 @@ bool native_multi_count_distinct_filters(const std::vector<c::PlanningBorrow<con
     const size_t distincts = calls.size();
     if (distincts < 2 || distincts > size_t(std::numeric_limits<int32_t>::max()) || keys.size() < distincts + 1) return false;
     const size_t groups = keys.size() - distincts - 1, gid = keys.size() - 1;
-    if (groups > 1 || (groups && !distinct_integer(keys[0])) || !keys[gid] ||
+    if (!keys[gid] ||
             keys[gid]->data_type() != d::LogicalType::INTEGER || keys[gid]->nullable() ||
             keys[gid]->type_annotations() || keys[gid]->data_type().HasAlias()) return false;
-    for (size_t i = groups; i < gid; ++i) if (!distinct_integer(keys[i])) return false;
+    for (size_t i = 0; i < gid; ++i) if (!distinct_integer(keys[i])) return false;
     auto access = c::CurrentAccess::get();
     std::vector<bool> seen(distincts,false);
     for (const auto &call : calls) {
@@ -433,10 +436,11 @@ bool native_multi_count_distinct_filters(const std::vector<c::PlanningBorrow<con
 
 bool native_mixed_multi_count_distinct_input(const c::Aggregate &node) {
     const auto groups = node.grouping_expressions().size();
-    if (groups > 1 || node.aggregate_expressions().size() < groups + 3) return false;
-    if (groups && (!c::CurrentAccess::get().cast<const c::AttributeReference>(node.grouping_expressions()[0]) ||
-            !distinct_integer(node.grouping_expressions()[0]) ||
-            !node.aggregate_expressions()[0]->fast_equals(*node.grouping_expressions()[0]))) return false;
+    if (node.aggregate_expressions().size() < groups + 3) return false;
+    for (size_t i = 0; i < groups; ++i)
+        if (!c::CurrentAccess::get().cast<const c::AttributeReference>(node.grouping_expressions()[i]) ||
+                !distinct_integer(node.grouping_expressions()[i]) ||
+                !node.aggregate_expressions()[i]->fast_equals(*node.grouping_expressions()[i])) return false;
     c::Aggregate::AggregateList distinct;
     size_t regulars = 0;
     for (size_t i = groups; i < node.aggregate_expressions().size(); ++i) {
@@ -457,11 +461,13 @@ std::optional<size_t> native_mixed_multi_count_distinct_keys(const c::Expand::Pr
     const size_t distincts = rows.size() - 1;
     for (const auto &row : rows) if (row.size() != output.size()) return {};
     auto access = c::CurrentAccess::get();
-    for (size_t groups = 0; groups <= 1; ++groups) {
+    for (size_t groups = 0; groups + distincts < output.size(); ++groups) {
         const size_t keys = groups + distincts + 1;
         if (output.size() < keys || !integer_literal(rows[0][keys-1],0)) continue;
-        if (groups && (!rows[0][0] || !output[0] || !rows[0][0]->fast_equals(*output[0]))) continue;
         bool valid = true;
+        for (size_t i = 0; i < groups; ++i)
+            valid &= rows[0][i] && output[i] && rows[0][i]->fast_equals(*output[i]);
+        if (!valid) continue;
         for (size_t i = groups; i < groups + distincts; ++i) {
             const auto nil = access.cast<const c::Literal>(rows[0][i]);
             valid &= nil && nil->value().IsNull() && output[i] && nil->data_type().EqualsIncludingCollation(output[i]->data_type());
@@ -504,15 +510,16 @@ bool native_mixed_multi_count_distinct_regular(const c::AggregateExpression &cal
 }
 bool native_mixed_multi_count_distinct_filters(d::Connection &connection,
         const std::vector<c::PlanningBorrow<const c::AggregateExpression>> &calls, const c::LogicalPlan::Attributes &input, size_t groups) {
-    if (groups > 1 || calls.size() < 3) return false;
+    if (groups > input.size() || calls.size() < 3) return false;
     std::vector<c::PlanningBorrow<const c::AggregateExpression>> counts, firsts;
     for (const auto &call : calls) {
         if (!call || call->is_distinct() || !call->filter() ||
                 (call->mode() != c::AggregateMode::Complete && call->mode() != c::AggregateMode::Partial)) return false;
         (native_count_role(*call->aggregate_function()) == NativeCountRole::Arguments ? counts : firsts).push_back(call);
     }
+    if (counts.size() < 2 || firsts.empty() || counts.size() > input.size() - groups ||
+            input.size() - groups - counts.size() <= 1) return false;
     const size_t gid = groups + counts.size(), regular = gid + 1;
-    if (counts.size() < 2 || firsts.empty() || input.size() <= regular) return false;
     for (size_t i = regular; i < input.size(); ++i)
         if (!input[i] || input[i]->data_type() != d::LogicalType::BIGINT || input[i]->type_annotations() || input[i]->data_type().HasAlias()) return false;
     for (const auto &call : firsts) {
@@ -547,11 +554,12 @@ bool native_mixed_multi_count_distinct_inner(const c::Aggregate &inner) {
 bool native_mixed_multi_count_distinct_rewrite(d::Connection &connection, const c::Aggregate &outer) {
     auto access = c::CurrentAccess::get();
     const auto groups = outer.grouping_expressions().size();
-    if (groups > 1 || outer.aggregate_expressions().size() < groups + 3) return false;
+    if (outer.aggregate_expressions().size() < groups + 3) return false;
     const auto inner = access.cast<const c::Aggregate>(outer.child());
     if (!inner || !native_mixed_multi_count_distinct_inner(*inner) || inner->output().size() < groups + 4) return false;
-    if (groups && (!outer.grouping_expressions()[0]->fast_equals(*inner->output()[0]) ||
-            !outer.aggregate_expressions()[0]->fast_equals(*inner->output()[0]))) return false;
+    for (size_t i = 0; i < groups; ++i)
+        if (!outer.grouping_expressions()[i]->fast_equals(*inner->output()[i]) ||
+                !outer.aggregate_expressions()[i]->fast_equals(*inner->output()[i])) return false;
     std::vector<c::PlanningBorrow<const c::AggregateExpression>> calls;
     size_t defaults = 0;
     for (size_t i = groups; i < outer.aggregate_expressions().size(); ++i) {
