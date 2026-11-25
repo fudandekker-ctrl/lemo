@@ -8,6 +8,8 @@ V1 文件写入源码归 `lemo_spark_execution`：`V1Writes`、`InsertIntoHadoop
 
 V2 扫描报告的 connector descriptors/traits 归 Catalyst，`TransformExpression` 与纯 `BoundFunction` 默认实现归 `lemo_catalyst_expressions`，resolved LP 转换及 `V2ScanPartitioningAndOrdering` 归 `lemo_spark_execution`；不新增 expressions → plans/analyzer 依赖，见[报告属性 owner](spark-plan.md#v2-scan-reported-properties)。
 
+V2 写入分布配置的 connector 描述归 Catalyst；`V2ExpressionUtils` 与 `DistributionAndOrderingUtils` 归 `lemo_spark_execution`，共享 resolved 转换并保实际类型规则提供边界，见[写入准备 owner](spark-plan.md#v2-write-distribution-preparation)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

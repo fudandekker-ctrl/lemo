@@ -1002,6 +1002,18 @@ CacheStatisticsCounters/CacheScanCounters是专属native工厂产生的typed附�
 
 
 <a id="physical-preparation-rules"></a>
+<a id="v2-write-distribution-preparation"></a>
+
+## V2 写入分布与排序准备
+
+固定 Spark 4.0.1 的 `DistributionAndOrderingUtils.scala` 全文 prepareQuery 已译入 `execution/datasources/v2`。connector Distribution/Clustered/Ordered/Unspecified 与 Write/RequiresDistributionAndOrdering 是受管描述和配置角色，不是物理 Distribution，也不代表 BatchWrite/DataWriter 运行时已经接通。
+
+普通 Write 保留原 query；有要求的 Write 按源转换分布、严格要求用 RepartitionByExpression、尽力要求用 RebalancePartitions，保数量/建议分区大小、ordered range/clustered hash 的实际表达式，再按需插入局部 Sort。未指定分布却指定数量/大小，以及严格要求下非法组合，保源错误分支。转换函数共享此前扫描规则的 resolved V2ExpressionUtils，扫描仍消费同一逻辑，不复制另套解析器；该帮助模块归 execution，避免引用 LP/catalog 的转换反向进入 expressions 库。
+
+TransformExpression 的实际 ScalarFunction 沿既有 NativeScalarFunction/ApplyFunctionExpression 准备；类型转换在之后由真实 RuleExecutor 按两组源批次运行类型规则和 ResolveTimeZone。ANSI/非 ANSI 的完整规则列表由受管 DistributionAndOrderingResolution 供给；缺 provider 或返回空规则时明确拒绝，不能调用限定 read profile 的完整 Analyzer 冒充此阶段。
+
+来源：固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 DistributionAndOrderingUtils 全文 SHA256 `04f12cd9f4b646acfe43558b9dfebea9c8bf06386d91c2a3f2f5bd8ccd52d685`、Write/RequiresDistributionAndOrdering、5个 distributions Java 角色及 distributions.scala 已读并核 inventory；测试源码实读 WriteDistributionAndOrderingSuite 50–170、640–810、1315–1385 与 DataSourceV2OptionSuite 98–205 的严格/尽力分布、数量/大小及排序主题，未运行。resolved V2ExpressionUtils 为现有子集提取，不宣称全部 general scalar 转换已迁移。本包未编译、测试、增加 tests 或 review；实际类型规则 provider 尚未安装，V2Writes、metadata-delete 及 V2 写 Task/commit 留在后续依赖包。
+
 <a id="v1-file-writes"></a>
 
 ## V1 文件写入准备与文件生命周期

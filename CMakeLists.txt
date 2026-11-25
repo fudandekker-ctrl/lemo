@@ -186,6 +186,8 @@ lemo_module(lemo_spark_execution
   src/execution/datasources/basic_write_job_stats_tracker.cpp
   src/execution/datasources/v1_writes.cpp
   src/execution/datasources/v2/v2_scan_partitioning_and_ordering.cpp
+  src/execution/datasources/v2/v2_expression_utils.cpp
+  src/execution/datasources/v2/distribution_and_ordering_utils.cpp
   src/execution/datasources/insert_into_hadoop_fs_relation_command.cpp
   src/execution/datasources/write_files.cpp
   src/execution/datasources/write_job_description.cpp
