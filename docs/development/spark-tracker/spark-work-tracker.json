@@ -2545,9 +2545,9 @@
       "goal": "保结果/函数身份、schema/分析元数据/索引、requiredChildOutput、封闭evalType与提取顺序。",
       "acceptance": "完整UDTF描述/逻辑节点/规则与源11条Once批次装配；实际分析/计算另验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "7dee5a741已推送main；仅源码发布，未编译/测试/review。",
       "next": "按固定源依赖继续物理Eval、分析与原生绑定完整模块，不能以逻辑批次装配宣称运行完成。",
       "note": "复用BaseEvalUDTF/Generator与单一UserDefinedExpression；身份基类无执行职责；多态/TABLE分析与计算provider未接。",
       "documents": [
