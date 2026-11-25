@@ -707,3 +707,11 @@ QueryStage ID归属核正与首包（已实现，限定验证见下）：本次�
 
 
 Remote/ID组件里程碑：collector固定9df63a0d9，正式runner [20261125-result-stage-remote-ids-r1](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-result-stage-remote-ids-r1/report.json)全部目标构建及三项通过：module_boundaries 0.50s、spark_query_stage 0.57s、native_aqe_rdd_execution 22.05s。后者保原整项并实际执行local/remote成功与预取消，remote在真实规划owner释放后仍能续租、下载、核SHA及完整行袋，并由原消费者RPC释放租约；原54 Attempts/恢复及sealed-artifact释放断言保持。前者Stage实际核每controller ID跨frame/GC、64 owner排队分配唯一及新controller从0独立开始。此证据不包含默认Result factory/observer新签名（尚未实施）、统一Result+Shuffle创建上下文、全局事件重规划或跨子查询共享缓存；不以ID原语通过认证这些尚无消费者的合同。无新增独立审查，默认factory确认仍是其对应主路径的前置决定，其他已批准范围可继续。
+
+
+<a id="aqe-propagate-empty-relation"></a>
+### AQE 空关系传播（已实现，未验证）
+
+按固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `AQEPropagateEmptyRelation.scala`、Catalyst `PropagateEmptyRelation.scala`，及实际读取的 `PropagateEmptyRelationSuite.scala`、`AdaptiveQueryExecSuite.scala` 空关系/聚合/重分区与 SPARK-48155 用例迁移。复用原规则基类，只有实际已发布 QueryStage 的运行时行数才参与判定；直接 Stage、unknown、全局聚合保留，分组聚合只读取紧邻 Stage。运行时可变就绪状态不使用 ineffective-rule 缓存。保原 root repartition 和 Broadcast 不可独立成为幸存 Join 输入的约束，EmptyRelation 保留原 LP/输出身份。
+
+广播全 NULL 键通过显式受管 PlanningClosure 适配事实；没有 provider 时跳过可选 NAAJ 改写，不导入 JVM HashedRelation，也不新增计算、物化或状态权威。实际原生 Broadcast producer、默认 AQEOptimizer 安装及完整控制器仍待原 owner 后续实现。本包扩展原 Stage 夹具覆盖发布前后同树重试、unknown、分组/全局聚合、根重分区、NAAJ provider/关闭/错误及 Broadcast 幸存侧；**仅源码收尾，未构建、未执行测试、无独立审查**，不计作主干里程碑验收通过。

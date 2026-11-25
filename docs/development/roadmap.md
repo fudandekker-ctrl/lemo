@@ -2,6 +2,8 @@
 
 目标职责和不变量以[标准设计](../design/README.md)为准；本页维护阶段、依赖与验收条件，[研发入口](README.md)提供活动问题导航，[能力矩阵](capabilities.md)维护当前支持范围。具体实现顺序由用户指定范围和源码差距确定，候选项不自动构成实施授权。
 
+本轮按用户要求停止扩展并准备发布到 `develop-spark`：Result action 同链/远端寿命与 controller ID 的限定证据仍以原 AQE owner 为准；新增 [AQE 空关系传播](../reference/spark-aqe.md#aqe-propagate-empty-relation)源码和夹具已收尾、尚未构建验证。默认 Result factory 提案未确认、未实现；完整 AQE 重规划/回链、原三个注册失败及最终集成验收仍未关闭。发布不代表迁移完成或最终整合制品回归通过。
+
 ## 阶段与依赖
 
 | 阶段/方向 | 状态与范围 | 依赖与验收条件 |

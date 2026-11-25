@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "cspark/catalyst/optimizer/propagate_empty_relation.hpp"
+#include "cspark/catalyst/plans/logical/logical_query_stage.hpp"
 #include "cspark/catalyst/expressions/literal.hpp"
 #include "cspark/catalyst/expressions/generators.hpp"
 #include <algorithm>
@@ -105,6 +106,8 @@ std::optional<LogicalPlan::Ptr> PropagateEmptyRelationBase::common_apply_func(co
         }
         return plan;
     }
+    if (const auto stage = CurrentAccess::get().cast<const LogicalQueryStage>(plan))
+        if (is_empty(plan) && !stage->is_direct_stage()) return empty(plan);
     const auto unary = CurrentAccess::get().cast<const UnaryNode>(plan);
     if (!unary || !is_empty(unary->child())) return {};
     if (CurrentAccess::get().cast<const Project>(unary) || CurrentAccess::get().cast<const Filter>(unary) ||
@@ -124,7 +127,6 @@ std::optional<LogicalPlan::Ptr> PropagateEmptyRelationBase::common_apply_func(co
     if (const auto generate = CurrentAccess::get().cast<const Generate>(unary)) {
         if (CurrentAccess::get().cast<const Explode>(generate->generator())) return empty(plan);
     }
-    // The typed LogicalQueryStage exists; its empty-propagation branch is not wired yet.
     return plan;
 }
 bool PropagateEmptyRelationBase::user_specified_repartition(const Ptr &plan) const {

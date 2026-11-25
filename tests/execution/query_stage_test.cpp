@@ -23,6 +23,8 @@
 #include <array>
 #include "cspark/execution/adaptive/logical_query_stage.hpp"
 #include "cspark/execution/adaptive/logical_query_stage_strategy.hpp"
+#include "cspark/execution/adaptive/aqe_propagate_empty_relation.hpp"
+#include "cspark/catalyst/plans/logical/empty_relation.hpp"
 #include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "cspark/execution/aggregate/sort_aggregate_exec.hpp"
 #include "cspark/execution/aggregate/hash_aggregate_exec.hpp"
@@ -359,9 +361,10 @@ public:
         check(actual->id()==expected_,"runtime cancellation lost actual Exchange identity");++cancellations;cancel_reason=reason;cancelled_=true;
     }
     c::Statistics runtime_statistics(const ShufflePtr &actual) const override {
-        check(actual->id()==expected_,"runtime statistics lost actual Exchange identity");++statistics_reads;return c::Statistics(8,c::BigInt(7));
+        check(actual->id()==expected_,"runtime statistics lost actual Exchange identity");++statistics_reads;return c::Statistics(8,row_count);
     }
     int submissions=0,jobs=0,cancellations=0;
+    c::BigInt row_count = 7;
     mutable int statistics_reads=0;
     bool fail_submit=false;
     std::string cancel_reason;
@@ -605,6 +608,82 @@ void logical_stage_strategy() {
         "stage planning must not submit jobs or fabricate materialization");
 }
 
+void adaptive_empty_propagation() {
+    auto access = e::CurrentAccess::get();
+    auto k = attribute(); auto b = make<c::AttributeReference>("b", duckdb::LogicalType::INTEGER);
+    auto logical = make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
+    auto input = make<Input>(e::SparkPlan::Attributes{k});
+    auto stage = make_stage(91, input, c::Statistics(0, c::BigInt(0)));
+    auto bridge = make<aq::LogicalQueryStage>(logical, stage);
+    auto project = make<c::Project>(c::Project::ProjectList{k}, bridge);
+    auto rule = make<aq::AQEPropagateEmptyRelation>();
+    check(rule->apply(project) == project && stage->statistics_reads == 0,
+        "AQE empty propagation must not treat ready but unpublished stage as empty");
+    stage->publish(native(TestValue{0}));
+    const auto eliminated = cast<c::EmptyRelation>(rule->apply(project));
+    check(eliminated && eliminated->logical() == project && eliminated->output() == project->output(),
+        "same previously ineffective plan must use newly published runtime rows without rule cache suppression");
+    check(rule->apply(bridge) == bridge, "direct Stage leaf is retained when no ordinary operator can be reduced");
+    check(make<c::PropagateEmptyRelation>()->apply(project) == project,
+        "normal optimizer must not adopt AQE runtime emptiness accidentally");
+    auto unknown = make_stage(92, input, c::Statistics(1)); unknown->publish(native(TestValue{1}));
+    auto unknown_bridge = make<aq::LogicalQueryStage>(logical, unknown);
+    auto unknown_project = make<c::Project>(c::Project::ProjectList{k}, unknown_bridge);
+    check(rule->apply(unknown_project) == unknown_project, "unknown runtime count stays unknown");
+    auto grouped = make<e::aggregate::SortAggregateExec>(std::nullopt, false, std::nullopt,
+        e::aggregate::SortAggregateExec::NamedList{k}, e::aggregate::SortAggregateExec::AggregateList{}, e::SparkPlan::Attributes{}, 0,
+        e::aggregate::SortAggregateExec::NamedList{k}, stage);
+    auto grouped_bridge = make<aq::LogicalQueryStage>(logical, grouped);
+    check(bool(cast<c::EmptyRelation>(rule->apply(grouped_bridge))), "grouped aggregate immediately above zero-row Stage can be eliminated");
+    auto global = make<e::aggregate::SortAggregateExec>(std::nullopt, false, std::nullopt,
+        e::aggregate::SortAggregateExec::NamedList{}, e::aggregate::SortAggregateExec::AggregateList{}, e::SparkPlan::Attributes{}, 0,
+        e::aggregate::SortAggregateExec::NamedList{}, stage);
+    auto global_bridge = make<aq::LogicalQueryStage>(make<c::LocalRelation>(c::LogicalPlan::Attributes{}), global);
+    check(rule->apply(global_bridge) == global_bridge, "global aggregate over empty input must preserve its one-row semantics");
+    auto shuffle = make<e::exchange::ShuffleExchangeExec>(c::SinglePartition::instance(), input,
+        e::exchange::ShuffleOrigin::REPARTITION_BY_NUM, std::nullopt);
+    ShuffleSource partitioned(93, shuffle, shuffle->canonicalized()); partitioned.runtime->row_count = 0;
+    const auto map_stats = aq::NativeMaterializationMapStats::create(0, {0});
+    partitioned.finish(map_stats); aq::ShuffleQueryStageCompletion::success(*partitioned.stage, map_stats);
+    auto root_repartition = make<aq::LogicalQueryStage>(make<c::Repartition>(3, true, logical), partitioned.stage);
+    auto root_project = make<c::Project>(c::Project::ProjectList{k}, root_repartition);
+    check(rule->apply(root_project) == root_project && root_repartition->get_tag_value(c::PropagateEmptyRelationBase::root_repartition),
+        "user-specified root Shuffle repartition remains despite zero runtime rows");
+
+    auto live = make_stage(94, input, c::Statistics(10, c::BigInt(3))); live->publish(native(TestValue{3}));
+    auto left = make<aq::LogicalQueryStage>(logical, live);
+    auto right_logical = make<c::LocalRelation>(c::LogicalPlan::Attributes{b});
+    auto broadcast = make<e::exchange::BroadcastExchangeExec>(c::IdentityBroadcastMode::instance(), make<Input>(e::SparkPlan::Attributes{b}));
+    BroadcastSource source(broadcast);
+    const auto payload = native(e::NativeBroadcastPayload::make(c::qualify_native(TestValue{-1})));
+    source.producer.success(payload); aq::BroadcastQueryStageCompletion::success(*source.stage, payload);
+    auto right = make<aq::LogicalQueryStage>(right_logical, source.stage);
+    c::NativeComparisonBinding binding; binding.input_type = duckdb::LogicalType::INTEGER;
+    binding.consistent = true; binding.volatile_expression = false; binding.can_throw = false;
+    binding.null_intolerant = true; binding.substitution_safe = true;
+    auto equal = make<c::EqualTo>(k, b, binding);
+    auto condition = make<c::Or>(equal, make<c::IsNull>(equal));
+    auto anti = make<c::Join>(left, right, make<c::LeftAnti>(), condition, c::JoinHint::NONE);
+    auto fact = aq::AQEPropagateEmptyRelation::AllNullKeys::make(access, std::tuple<>{},
+        [](e::PlanningOwnerAccess &, const std::tuple<> &, e::PlanningBorrow<const aq::BroadcastQueryStageExec> stage) {
+            const auto value = stage->outcome()->get_ready();
+            return std::any_cast<TestValue>(value.get<e::NativeBroadcastPayload>().value()).value == -1;
+        });
+    check(rule->apply(anti) == anti, "missing native all-NULL fact provider leaves a legal unchanged anti join");
+    check(bool(cast<c::EmptyRelation>(make<aq::AQEPropagateEmptyRelation>(fact)->apply(anti))),
+        "published typed all-NULL broadcast fact eliminates single-column null-aware anti join");
+    check(make<aq::AQEPropagateEmptyRelation>(fact, false)->apply(anti) == anti,
+        "disabled null-aware optimization must not consume the optional native fact");
+    auto throwing_fact = aq::AQEPropagateEmptyRelation::AllNullKeys::make(access, std::tuple<>{},
+        [](e::PlanningOwnerAccess &, const std::tuple<> &, e::PlanningBorrow<const aq::BroadcastQueryStageExec>) -> bool {
+            throw Error("native all-NULL fact failure");
+        });
+    rejects([&] { (void)make<aq::AQEPropagateEmptyRelation>(throwing_fact)->apply(anti); });
+    auto semi = make<c::Join>(right, left, make<c::LeftSemi>(), c::Expression::Ptr{}, c::JoinHint::NONE);
+    check(rule->apply(semi) == semi, "broadcast Stage cannot be returned as an executable standalone surviving join side");
+    check(source.runtime->jobs == 1 && input->rows == 0 && input->columns == 0,
+        "AQE logical rewrite must not resubmit materialization or execute payload computation");
+}
 void logical_stats() {
     auto k = attribute(); auto logical = make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
     c::StatisticsOptions options; options.local_relation_row_count_in_tests = true;
@@ -798,7 +877,7 @@ void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::vali
 int main() {
     try {
         cspark::execution::PlanningHeapHost host;
-        host.invoke([](cspark::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::logical_stats();});
+        host.invoke([](cspark::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
         host.collect();host.close();
         stage_fixture::query_stage_id_scope();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

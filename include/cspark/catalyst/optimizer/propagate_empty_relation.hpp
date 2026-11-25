@@ -42,10 +42,10 @@ protected:
         : Rule(access, std::move(args.name)), CastSupport(access, std::move(args.cast)), fields_(std::move(args.fields)) {}
     virtual bool is_empty(const Ptr &) const;
     virtual bool non_empty(const Ptr &) const;
-    Ptr empty(const Ptr &) const;
+    virtual Ptr empty(const Ptr &) const;
     virtual bool can_execute_without_join(const Ptr &) const { return true; }
     std::optional<Ptr> common_apply_func(const Ptr &) const;
-    bool user_specified_repartition(const Ptr &) const;
+    virtual bool user_specified_repartition(const Ptr &) const;
     virtual Ptr apply_internal(const Ptr &) const = 0;
 private:
     Ptr add_tag_for_root_repartition(const Ptr &) const;
