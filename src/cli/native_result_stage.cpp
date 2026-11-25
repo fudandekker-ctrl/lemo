@@ -79,15 +79,16 @@ NativeResultStageExecution NativeResultStageExecution::create(e::PlanningOwnerAc
         throw std::invalid_argument("native Result stage plan differs from its actual lowering binding");
     (void)access.member(plan); (void)access.member(session);
     auto dispatch = native_result_stage_detail::Dispatch::create(access.identity_key(plan));
-    auto handler = aq::ResultQueryStageExec::Handler::make(access, std::tuple{dispatch},
-        [](e::PlanningOwnerAccess &access, const std::tuple<std::shared_ptr<native_result_stage_detail::Dispatch>> &source,
+    using Capture = std::tuple<c::QualifiedNative<std::shared_ptr<native_result_stage_detail::Dispatch>>>;
+    auto handler = aq::ResultQueryStageExec::Handler::make(access, Capture{c::qualify_native(dispatch)},
+        [](e::PlanningOwnerAccess &access, const Capture &source,
                 e::SparkPlan::Ptr actual) {
             c::PlanningFailure::Ptr closed;
             try { throw std::runtime_error("native Result stage source closed before handler completion"); }
             catch (...) { closed = c::PlanningFailure::capture_current(access); }
             auto signal = aq::NativeMaterializationSignal::create();
             auto outcome = aq::MaterializationOutcome::from_signal(access, signal, closed);
-            std::get<0>(source)->submit(actual, signal);
+            std::get<0>(source).get()->submit(actual, signal);
             return aq::MaterializationFuture(outcome);
         });
     auto stage = c::NodeFactory<aq::ResultQueryStageExec>::make(access, stage_id, plan, handler);
