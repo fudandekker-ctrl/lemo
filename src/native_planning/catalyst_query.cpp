@@ -4,6 +4,7 @@
 #include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
@@ -130,9 +131,19 @@ private:
             c::SortOrder::Ordering order;
             bool missing=false;
             for(const auto &key:block.order) {
-                require(key.expression && key.expression->kind==ExpressionKind::Column && key.expression->children.empty(),
+                require(bool(key.expression),"Catalyst ingress ORDER BY requires an expression");
+                const bool arithmetic=key.expression->kind==ExpressionKind::Add || key.expression->kind==ExpressionKind::Subtract;
+                const auto &descriptor=key.expression;
+                require(!arithmetic || (descriptor->children.size()==2 && descriptor->children[0] &&
+                    descriptor->children[1] && descriptor->children[1]->kind==ExpressionKind::Integer &&
+                    descriptor->children[1]->children.empty() &&
+                    (descriptor->children[1]->type.kind==TypeKind::Integer || descriptor->children[1]->type.kind==TypeKind::BigInt) &&
+                    decode_duckdb_type(descriptor->type)==d::LogicalType::BIGINT),
+                    "Catalyst ingress ORDER BY requires BIGINT column +/- integer constant");
+                const auto column=arithmetic?descriptor->children[0]:descriptor;
+                require(column->kind==ExpressionKind::Column && column->children.empty(),
                     "Catalyst ingress ORDER BY requires an actual direct projected attribute");
-                const auto source=access.cast<const c::AttributeReference>(scalar(key.expression,input));
+                const auto source=access.cast<const c::AttributeReference>(scalar(column,input));
                 require(bool(source),"Catalyst ingress ORDER BY source is not an actual attribute");
                 c::AttributePtr selected;
                 for(size_t i=0;i<project->project_list().size();++i) {
@@ -145,7 +156,18 @@ private:
                 }
                 // PG has already resolved its source occurrence/column ID. Resolve
                 // that actual value to Project output, never an alias label/slot.
-                order.push_back(c::NodeFactory<c::SortOrder>::make(access, selected,
+                c::Expression::Ptr ordering=selected;
+                if(arithmetic) {
+                    require(source->data_type()==d::LogicalType::BIGINT && !source->type_annotations(),
+                        "Catalyst ingress ORDER BY arithmetic requires BIGINT input");
+                    // Validate the PG literal before widening int4 to the native int8 overload.
+                    const auto literal=access.cast<const c::Literal>(scalar(descriptor->children[1],input));
+                    auto right=c::NodeFactory<c::Literal>::make(access,literal->value().DefaultCastAs(d::LogicalType::BIGINT));
+                    if(descriptor->kind==ExpressionKind::Add)
+                        ordering=bind_native_binary_arithmetic(connection_,c::NodeFactory<c::Add>::make(access,selected,right));
+                    else ordering=bind_native_binary_arithmetic(connection_,c::NodeFactory<c::Subtract>::make(access,selected,right));
+                }
+                order.push_back(c::NodeFactory<c::SortOrder>::make(access, ordering,
                     key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
                     key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last()));
             }
