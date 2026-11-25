@@ -856,11 +856,11 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     const auto expanded_owner = native_expand_input(*parent);
     const auto expanded_node = expanded_owner ? access.cast<const e::ExpandExec>(expanded_owner->region()) : e::PlanningBorrow<const e::ExpandExec>{};
     const bool regular_keys = !is_sort && (groups.size() == 3 || groups.size() == 4) && request.aggregate_expressions.size() == 1 &&
-        ordinary_count(request.aggregate_expressions[0]) &&
-        native_count_role(*request.aggregate_expressions[0]->aggregate_function()) == NativeCountRole::Star;
+        ordinary_count(request.aggregate_expressions[0]);
     if (regular_keys && phase == c::AggregateMode::Partial && expanded_node &&
-            native_mixed_two_count_distinct_expansion(expanded_node->projections(),expanded_node->output(),expanded_node->child()->output())) {
-        require(expanded_node->output().size() == groups.size(), "mixed DISTINCT key width differs");
+            native_mixed_two_count_distinct_regular(*request.aggregate_expressions[0],expanded_node->projections(),expanded_node->output(),expanded_node->child()->output())) {
+        require(native_mixed_two_count_distinct_keys(expanded_node->projections(),expanded_node->output(),expanded_node->child()->output()) ==
+            std::optional<size_t>(groups.size()), "mixed DISTINCT key width differs");
         for (size_t i = 0; i < groups.size(); ++i) require(request.grouping_expressions[i]->fast_equals(*expanded_node->output()[i]),
             "mixed two-DISTINCT COUNT dropped its gid key tuple");
         distinct_role = NativeCountDistinctRole::LocalKeys;
@@ -870,7 +870,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         const auto owner = candidate ? native_expand_input(*candidate->parent()) : e::PlanningBorrow<const NativeNarrowPlanningRDD>{};
         const auto expand = owner ? access.cast<const e::ExpandExec>(owner->region()) : e::PlanningBorrow<const e::ExpandExec>{};
         if (candidate && candidate->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys &&
-                expand && native_mixed_two_count_distinct_expansion(expand->projections(),expand->output(),expand->child()->output())) {
+                expand && native_mixed_two_count_distinct_regular(*request.aggregate_expressions[0],expand->projections(),expand->output(),expand->child()->output())) {
             const auto producer = global_distinct_keys_producer(parent);
             require(producer->phase_binding()->group_input_ordinals().size() == groups.size() && producer->phase_binding()->states().size() == 1,
                 "mixed two-DISTINCT merge lost its regular COUNT producer");
