@@ -21,9 +21,10 @@ class NativeAQEShuffleReadGeneration final {
     friend class native_aqe_detail::Submission;
     struct Mapper { TaskIdentity producer; std::map<uint32_t, OutputFile> payloads; };
     static std::shared_ptr<NativeAQEShuffleReadGeneration> from_authenticated(
-        const Materialization &, const std::vector<uint32_t> &, uint32_t port, int32_t reducers);
+        const std::shared_ptr<const Materialization> &, const std::vector<uint32_t> &, uint32_t port, int32_t reducers);
     NativeAQEShuffleReadGeneration(uint64_t, uint32_t, int32_t, std::vector<Mapper>);
 public:
+    bool matches_source(const std::shared_ptr<const Materialization> &) const;
     void assert_current() const;
     void revoke() noexcept;
     uint64_t generation() const { return generation_; }
@@ -31,6 +32,7 @@ public:
     int32_t num_reducers() const { return reducers_; }
     std::vector<NativeAQEShuffleReadSlice> select(const NativeAQEShuffleReadRange &) const;
 private:
+    std::weak_ptr<const Materialization> source_;
     const uint64_t generation_;
     const uint32_t port_;
     const int32_t reducers_;
@@ -64,6 +66,7 @@ public:
     static bool is_issued(const std::shared_ptr<NativeAQEShuffleReadRDD> &);
     void assert_current() const { generation_->assert_current(); }
     uint64_t generation() const { return generation_->generation(); }
+    bool matches_source(const std::shared_ptr<const Materialization> &source) const { return generation_->matches_source(source); }
     const execution::PartitionSpecs &partition_specs() const { return specs_; }
     const std::shared_ptr<NativeShuffledRDD> &original() const { return original_; }
     std::vector<NativeAQEShuffleReadSlice> selected_inputs(const rdd::Partition &) const;

@@ -558,6 +558,122 @@ private:
     const NativeRDDExecution execution_;
     const std::shared_ptr<ResultDriverFacts> facts_;
 };
+// Explicit fixture services: no JVM post-stage transformations are simulated.
+class CoalescedResultServices final : public NativeAdaptivePlanServices {
+    using GCArgs = std::tuple<>; friend struct c::NodeFactory<CoalescedResultServices>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
+public:
+    CoalescedResultServices(e::PlanningOwnerAccess &access,GCArgs &&) noexcept : NativeAdaptivePlanServices(access) {}
+    Rules preprocessing_rules(e::adaptive::AdaptiveExecutionContext::Ptr) const override { return {}; }
+    e::SparkPlan::Ptr post_stage_creation(e::SparkPlan::Ptr plan,bool columnar) const override {
+        check(!columnar,"fixture only lowers row-mode native Tasks"); return plan;
+    }
+    BroadcastRuntime broadcast_runtime(Borrow<e::exchange::BroadcastExchangeLike>) const override { throw std::logic_error("fixture has no broadcast"); }
+    void register_non_shuffle_submission(e::adaptive::StageMaterializationSubmission::Ptr) const override { throw std::logic_error("Result belongs to actual driver"); }
+};
+struct CoalescedDriverFacts { size_t jobs=0, proposals=0, installed=0, results=0; bool final=false; };
+class RecordedCoalescedRevision final : public NativeAdaptiveRevisionDriver {
+public:
+    RecordedCoalescedRevision(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
+            std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<CoalescedDriverFacts> facts)
+        : next_(make_native_coalesced_revision_driver_factory()(access,controller,std::move(base))),
+          controller_(access.export_root(controller)),facts_(std::move(facts)) {}
+    bool needs_result_admission() const override { return next_->needs_result_admission(); }
+    void set_replanning_enabled(bool enabled) override { next_->set_replanning_enabled(enabled); }
+    void completed(uint32_t stage,std::shared_ptr<const Materialization> source) override { next_->completed(stage,std::move(source)); }
+    void invalidated(const TaskIdentity &id) override { next_->invalidated(id); }
+    std::optional<bool> take_result_admission() override { return next_->take_result_admission(); }
+    e::SparkPlan::Ptr result_fallback(e::PlanningOwnerAccess &access) const override { return next_->result_fallback(access); }
+    std::unique_ptr<SourceAdaptiveRevision> prepare(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
+            std::shared_ptr<const ExecutionPlanSnapshot> base,uint32_t stage,uint32_t parallelism) override {
+        if (stage==base->plan().result_stage) {
+            check(controller->provisional_result_plan() &&
+                !access.cast<const e::adaptive::ResultQueryStageExec>(controller->executed_plan()),
+                "Result handler was submitted before native admission");
+        }
+        auto result=next_->prepare(access,controller,std::move(base),stage,parallelism);
+        if(result) {
+            ++facts_->proposals;
+            check(result->decision.task_groups.size()==1 && result->sources.size()==1 && result->changed_computations.empty(),
+                "ordinary source coalescing changed computation or selected-source authority");
+        }
+        return result;
+    }
+    void finish(e::PlanningOwnerAccess &access,NativeAdaptiveSparkPlanExec::NativePtr controller,
+            std::shared_ptr<const ExecutionPlanSnapshot> base,std::shared_ptr<const ExecutionPlanSnapshot> proposed,bool installed) override {
+        check(!access.cast<const e::adaptive::ResultQueryStageExec>(controller->executed_plan()),
+            "source Result precedes its installed/rejected receipt");
+        facts_->installed+=installed;
+        next_->finish(access,controller,std::move(base),std::move(proposed),installed);
+    }
+    void validate_result_plan(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) override {
+        ++facts_->results; next_->validate_result_plan(access,plan);
+    }
+    void close(std::exception_ptr error) override {
+        facts_->final=e::CurrentAccess::get().borrow(controller_)->is_final_plan(); next_->close(error);
+    }
+private:
+    std::unique_ptr<NativeAdaptiveRevisionDriver> next_;
+    e::PlanningRoot<const NativeAdaptiveSparkPlanExec> controller_;
+    std::shared_ptr<CoalescedDriverFacts> facts_;
+};
+void source_coalesced_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
+        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap) {
+    for (int mode=0;mode<3;++mode) {
+        auto facts=std::make_shared<CoalescedDriverFacts>();
+        std::optional<NativeRDDExecution> execution;
+        std::shared_ptr<const ResultActionFactory> factory;
+        std::weak_ptr<NativePlanningRuntime> runtime_probe;
+        heap.invoke([&](e::PlanningOwnerAccess &access) {
+            auto thread=util::ThreadContext::bind_root();
+            auto runtime=NativePlanningRuntime::create_native_safe();runtime_probe=runtime;
+            auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
+            auto services=Services::create(runtime,context);
+            auto connection=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
+            auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+            conf->set_conf_string("spark.sql.shuffle.partitions","4");
+            conf->set_conf_string("spark.sql.adaptive.enabled","true");
+            conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled",mode==2?"false":"true");
+            conf->set_conf_string("spark.sql.adaptive.coalescePartitions.parallelismFirst","false");
+            conf->set_conf_string("spark.sql.adaptive.applyFinalStageShuffleOptimizations","true");
+            NativeReadSessionOptions options;
+            options.planner.join_selection.join_selection.num_shuffle_partitions=4;
+            options.preparations.requirements.num_shuffle_partitions=4;
+            options.preparations.requirements.default_num_shuffle_partitions=4;
+            auto session=NativeReadSession::create(access,connection,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
+                make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),
+                make_native_read_log_diagnostics(access),NativeReadCachePolicy::DisabledRegistration,options);
+            auto query=test::scan_query_fixture("orders",fixed);
+            test::query_outputs(query,{{"key",test::query_column(query,1,"key")},{"value",test::query_column(query,1,"value")}});
+            auto logical=build_catalyst_query(*connection.get(),query,make_native_fixed_read_builder(access,{{"orders",fixed}}));
+            const auto attrs=logical->output();
+            logical=make<c::Aggregate>(c::LogicalPlan::Expressions{attrs[0]},c::Aggregate::AggregateList{
+                attrs[0],make<c::Alias>(bind_native_count_star(*connection.get())->to_aggregate_expression(),"row_count")},logical);
+            auto qe=session->execute_plan(logical);auto view=qe->to_rdd();
+            execution=lower_native_rdd_execution(view,{p::PlanId(170+mode),0},p::SessionId(180+mode),{},access.dispatcher());
+            auto job=std::make_shared<NativeJobCompilation>(*execution->query.native_job);
+            job->registered=[facts](const auto &) { ++facts->jobs; };execution->query.native_job=std::move(job);
+            auto revisions=[facts](auto &access,auto controller,auto base) {
+                return std::make_unique<RecordedCoalescedRevision>(access,controller,std::move(base),facts);
+            };
+            factory=make_native_adaptive_result_action_factory(access,*execution,view,qe,make<CoalescedResultServices>(),{},revisions,
+                PlanningRequestContext::capture(context,conf));
+        });
+        NetworkOptions options;options.aqe_enabled=mode!=1;options.timeout_ms=60000;options.shuffle_batch_bytes=0;
+        test::RegisteredCoordinator coordinator(directory.path/("source-coalesced-driver-"+std::to_string(mode)),workers,options);
+        auto definition=execution->query.bind_execution(coordinator.query_id());definition.result_action_factory={};
+        auto action=factory->create();
+        auto result=action->execute(coordinator,std::move(definition),QueryResultDelivery::LocalFile);
+        const auto expected="SELECT key,count(*) FROM "+source+" GROUP BY key";
+        check(oracle.query("SELECT * FROM ((SELECT * FROM read_parquet("+sql_string(result.artifact.string())+") EXCEPT ALL "+expected+") UNION ALL ("+expected+
+            " EXCEPT ALL SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")))").rows==0,"source coalesced result differs from oracle");
+        check(facts->jobs==1 && facts->results==1 && facts->final && facts->proposals==size_t(mode==0) && facts->installed==size_t(mode==0),
+            "source coalescing lost its one-Job/one-Result admission boundary");
+        action.reset();factory={};execution.reset();heap.collect();
+        check(runtime_probe.expired(),"source coalescing retained native Runtime after action close");
+    }
+}
+
 void source_result_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
         DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap) {
     std::optional<NativeRDDExecution> execution;
@@ -655,6 +771,7 @@ void run(const Directory &directory) {
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     source_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
+    source_coalesced_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap);
     // Separate real Stage -> handler -> Future -> publication executions.
     // Keep every original sealed-artifact Runtime-release assertion above.
     for (const auto &mode : std::vector<std::pair<bool, QueryResultDelivery>>{

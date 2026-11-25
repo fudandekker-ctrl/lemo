@@ -1208,9 +1208,9 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 require(actual->shuffle_origin()==e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS && bool(hash),
                     "native AQE Exchange qualification changed during lowering");
                 coalescible_exchanges.insert(id);
-                actual_shuffle_bindings.emplace(id,NativeShuffleQueryStageBinding{
-                    actual,shuffle->handle()->shuffle_id(),id,0,0,buckets});
             }
+            if (hash) actual_shuffle_bindings.emplace(id,NativeShuffleQueryStageBinding{
+                actual,shuffle->handle()->shuffle_id(),id,0,0,buckets,shuffle});
         }
         exchanges.emplace((shuffle ? &*shuffle : nullptr),id);return id;
     };
@@ -2439,6 +2439,21 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     read_policy.definition=query.validation;
     auto adaptive=std::make_shared<AdaptivePhysicalPlan>();
     adaptive->shuffle_read_policy=std::move(read_policy);
+    std::vector<NativeResultPlanBinding::ShuffleBinding> source_bindings;
+    // Source binding provenance is necessary even when optional coalescing is
+    // disabled; it must not depend on the legacy decision policy's switch.
+    for (const auto &entry : actual_shuffle_bindings) {
+        auto b = entry.second; size_t owners = 0;
+        for (const auto &producer : query.stages) for (const auto &edge : producer.exchanges)
+            if (edge.id == b.exchange_id) {
+                require(edge.kind == ExchangeKind::Hash && edge.buckets == b.buckets,
+                    "source Hash binding differs from its actual lowered EP");
+                b.producer_stage = producer.id; b.output_port = edge.port; ++owners;
+            }
+        require(owners == 1,"source Hash binding has ambiguous native ownership");
+        source_bindings.push_back({e::CurrentAccess::get().identity_key(b.reader),e::CurrentAccess::get().identity_key(b.exchange),
+            b.shuffle_id,b.exchange_id,b.producer_stage,b.output_port,b.buckets});
+    }
     if(!observer_bindings.empty())adaptive->materialization_observer=
         make_native_shuffle_query_stage_observer(std::move(observer_bindings), planning_owner);
     validate_adaptive_shuffle_read_policy(query,*adaptive->shuffle_read_policy);
@@ -2449,7 +2464,20 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     require(sealed == sql, "native RDD export changed the actual SQLExecutionRDD core");
     query.native_job=capture_native_job_compilation(sql,query,job_shuffles,job_broadcasts);
     auto result_binding = NativeResultPlanBinding(e::CurrentAccess::get().identity_key(wrapped->region()), query.validation);
+    result_binding.shuffles_ = std::move(source_bindings);
     return {std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids),std::move(result_binding)};
+}
+NativeShuffleQueryStageBinding NativeResultPlanBinding::source_shuffle(execution::PlanningOwnerAccess &access,
+        execution::PlanningBorrow<const NativeShuffledPlanningRDD> reader, const CompiledQuery &query) const {
+    require(reader && validation_ && query.validation == validation_ && execution_plan_matches_validation(query,validation_),
+        "source Shuffle binding requires its actual validated lowering");
+    auto exchange = access.cast<const execution::exchange::ShuffleExchangeLike>(reader->region());
+    for (const auto &b : shuffles_) if (access.matches_identity(b.reader,reader)) {
+        require(exchange && access.matches_identity(b.exchange,exchange) && reader->handle()->shuffle_id() == b.shuffle,
+            "source Shuffle lineage changed after lowering");
+        return {exchange,b.shuffle,b.id,b.producer,b.port,b.buckets,reader};
+    }
+    throw std::invalid_argument("source Shuffle reader was not issued by this lowering");
 }
 bool NativeResultPlanBinding::matches(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const execution::SparkPlan> plan, const CompiledQuery &query) const {

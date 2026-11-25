@@ -965,3 +965,5 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 
 
 `cli/native_aqe_shuffle_read.hpp/.cpp` 归 `lemo_entry`，组合已有 planning/native Shuffle lineage 和 Master 已认证物化。native RDD 仅持原依赖及 graph-free 分区/选中输入 DTO，planning 视图持 Member；不把 master/entry 引入 spark_task/rdd 底层，不增加 Worker 数据路径或 wire。消费 Task lowering 与未验证范围见[PartitionSpec reader owner](spark-aqe.md#native-partition-spec-reader)。
+
+`cli/native_coalesced_revision.cpp` 归 `lemo_entry`，在 source PP/原 native reader 与现有 Master SourceAdaptiveRevision 之间适配普通完整 reducer 区间。`master/planning/dataset.cpp` 仅增加不选择策略的精确边界 Task 输入组装；`lemo_spark_execution` 仅保留可选 Result 提交屏障，不反向依赖 entry/master。lowering 身份凭据和 installed/rejected 生命周期见[普通 coalesced 准入](spark-aqe.md#native-coalesced-revision)，不新增 Worker wire、行 reader 或执行阶段。

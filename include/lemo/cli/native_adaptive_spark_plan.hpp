@@ -48,11 +48,16 @@ public:
     // before that generation's replacement completion can arrive. No Attempt
     // or native DAG is created here; the existing runtime owns recomputation.
     ActionProgress recover_invalidated_shuffles() const;
+    void enable_result_admission() const;
+    execution::SparkPlan::Ptr provisional_result_plan() const;
+    execution::SparkPlan::Ptr conservative_result_plan() const;
+    ActionProgress resolve_result_admission(bool installed, execution::SparkPlan::Ptr conservative = {}) const;
     std::string arg_string(size_t) const override { return {}; }
     std::string code_arguments() const override { return input_plan()->as_code(); }
     JsonFields json_fields() const override { return {}; }
     void Trace(cppgc::Visitor *) const override;
 protected:
+    bool defer_result_stage(execution::SparkPlan::Ptr, execution::SparkPlan::Ptr) const override;
     PhysicalRules preprocessing_rules() const override;
     execution::SparkPlan::Ptr apply_post_stage_creation_rules(execution::SparkPlan::Ptr, bool) const override;
     ShuffleStageRuntime shuffle_stage_runtime(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const override;
@@ -64,6 +69,9 @@ protected:
     execution::PlanningRDD::Ptr do_execute() const override;
 private:
     NativeAdaptivePlanServices::Ptr services() const;
+    mutable bool result_admission_enabled_ = false;
+    mutable catalyst::PlanningFields<cppgc::Member<const execution::SparkPlan>, cppgc::Member<const execution::SparkPlan>> pending_result_{
+        std::tuple<cppgc::Member<const execution::SparkPlan>, cppgc::Member<const execution::SparkPlan>>{}};
     catalyst::PlanningFields<cppgc::Member<const NativeSourceShuffleStageRegistry>, cppgc::Member<const NativeAdaptivePlanServices>> native_fields_;
 };
 // Per native execution: verify the original lowering, issue a fresh registry
@@ -72,5 +80,5 @@ private:
 NativeAdaptiveSparkPlanExec::NativePtr make_native_adaptive_spark_plan(
     execution::PlanningOwnerAccess &, const NativeRDDExecution &, execution::SparkPlan::Ptr,
     execution::adaptive::AdaptiveExecutionContext::Ptr, std::shared_ptr<const ExecutionPlanSnapshot>,
-    const NativeAQEControllerContext &, std::vector<NativeShuffleQueryStageBinding>, NativeAdaptivePlanServices::Ptr);
+    const NativeAQEControllerContext &, std::vector<NativeShuffleQueryStageBinding>, NativeAdaptivePlanServices::Ptr, execution::PlanningRDD::Ptr source = {});
 } // namespace lemo
