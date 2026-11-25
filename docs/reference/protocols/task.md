@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94/v95/v96/v97/v98/v99：v99 对应[多父窄依赖 Region V4](#native-many-to-one-region)；v98 对应[CollectTail](#native-collect-tail)；v96/v97 对应[固定来源 Range Shuffle](#fixed-source-range-shuffle)；v94/v95 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v93 对应[Expand](#native-expand)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94/v95/v96/v97/v98/v99/v100：v100 对应[有序 WindowGroupLimit 候选](#ordered-window-group-limit)；v99 对应[多父窄依赖 Region V4](#native-many-to-one-region)；v98 对应[CollectTail](#native-collect-tail)；v96/v97 对应[固定来源 Range Shuffle](#fixed-source-range-shuffle)；v94/v95 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v93 对应[Expand](#native-expand)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -596,12 +596,12 @@ ExecutionPlan v18 同样直接保存键列表。分桶沿固定 DuckDB 有序 Ha
 
 ## 格式25：局部排名候选与 Task35
 
-scope16 `PartialWindow` 对应格式25 / Task35，仅用于单来源、无私有 codec 的局部排名候选图；
+旧局部候选资格以 scope16 `PartialWindow` 对应格式25 / Task35，仅用于单来源、无私有 codec 的局部排名候选图；
 保留格式17后的能力段，window 为真，其他专用能力（除实际帧标记）为假。分区键列表为空，
 不声明完整窗口域或 HashWindow；允许逐输入分区读取。Worker 还须从恢复树重证纯投影、排名上界、
 同规格 rank/dense_rank/row_number 及全部原始输入槽保留。旧 Worker34 不得接收。
 Task35 输出 port 沿用 Task34 的有序复合键尾部编码，即使本任务没有复合输出也写键数 0。
-新格式和旧 scope 互相伪装、能力混用、旧 Task 信封和不合法实际计算图均拒绝；正常失败/重试及输出选择合同不变。
+新格式和旧 scope 互相伪装、能力混用、旧 Task 信封和不合法实际计算图均拒绝；正常失败/重试及输出选择合同不变。扩展的有序单键候选另见 [format89 / Task100](#ordered-window-group-limit)，不改变本节 format25 的空键列表或图资格。
 
 ### Task v37 分区配对读取资格
 
@@ -960,3 +960,10 @@ format86 是固定单外部来源的 Range sampling，最低 Task96；format87 �
 沿用 `input_partition` 标记原 RDD split，且保留现有 TaskInput/PlanInput 的固定 URI、empty、行组 range、parquet_read_schema 和单 Source 输入端口，不新增 Task 消息字段。非空字段映射沿既有 Task77 外层承载，内层只额外准入本次 Task96/97，完整派发能力仍为96/97；旧 mapped-read 组合不因此取得新计算资格。Stage 的 sketch/map 覆盖原输入域；Bernoulli resample 允许真实剪枝子集但保留原索引；外部输入不得含 producer/shared shuffle，也不得携带表写入。sample 输出元数据、map 的业务 schema/partition sidecar、strict boundary/NUL 保真均沿原合同。TaskComputationBase 缓存 spec/checked child，恢复时将实际已解析的文件输入交给原 child，再构造原生键投影；不是传输用户 SQL 或新增通用行编码。
 
 读取版本、独立准备 Job 持有和源码/验证边界统一见[固定单来源排序](../rdd-core.md#native-fixed-source-global-sort)。本次已补测试源码，未编译、未运行测试。
+
+<a id="ordered-window-group-limit"></a>
+### 有序 WindowGroupLimit 候选：format89 / Task100
+
+本批只写入源码，未编译、未运行测试。format89 对应单键直接列 ROW_NUMBER 候选的原生排序恢复资格；最低 Task100 由叶子向 Region、共享计算基底及外层封套传播，旧 Worker 不得接收。原 format25/Task35 的候选证明保持原范围，提升外层 Task header 不能把旧片段升级为有序候选。
+
+编码与恢复两端对同一 native tree 重证：显式顶层 Order、真实子输出直接列、原宽度/列序/类型、纯候选 Filter/Window/Projection 图、单分组键 ROW_NUMBER、直接排序键以及临时排名列不导出；拒绝丢列、计算排序表达式、混入其它未认证能力或缺失 Order。format89 恰好保留一个经实际 native 树导出的来源分组键，表达候选身份与输出保列事实；PartialWindow 仍为候选局部域，不证明完整分组；完整组仍由真实 Hash Shuffle 和 Final RDD/输入资格证明。Region 沿现有能力取最大值规则传播，不以 Region 外壳替代候选及实际输入域校验。

@@ -1,3 +1,5 @@
+#include "lemo/execution/window/window_group_limit_exec.hpp"
+#include "lemo/catalyst/expressions/ranking_window_functions.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
@@ -40,6 +42,9 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             require(union_node->children().size()<=128,"native Union exceeds the supported physical child domain");
             for(const auto &child:union_node->children())self(self,child);
             return;
+        }
+        if (const auto candidate=execution::CurrentAccess::get().cast<const e::window::WindowGroupLimitExec>(node)) {
+            self(self,candidate->child());return;
         }
         const auto aggregate=execution::CurrentAccess::get().cast<const e::aggregate::HashAggregateExec>(node);
         const auto sort_aggregate=execution::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(node);
@@ -458,6 +463,8 @@ void NativeWindowPlanningRDD::validate() const {
 }
 std::vector<NativeRDDTaskInput> NativeWindowPlanningRDD::task_inputs() const {
     validate();
+    if (execution::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(parent()))
+        return {{region()->children()[0],parent()}};
     if (window_binding()->hash_binding()) {
         auto sorted = execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(parent());
         return {{region()->children()[0]->children()[0], sorted->parent()}};
@@ -994,3 +1001,103 @@ execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeCartesianPlan
     throw std::logic_error("Cartesian has two actual Shuffle input domains");
 }
 } // namespace lemo
+
+namespace lemo {
+NativeWindowGroupLimitPlanningRDD::GCArgs NativeWindowGroupLimitPlanningRDD::prepare(
+        execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr node, Ptr parent,
+        NativePlanningServicesAttachment services) {
+    require(node && parent && parent->context()==services.context() && parent->services()==services.get(),
+        "WindowGroupLimit requires actual same-query planning services");
+    auto core=std::shared_ptr<NativeWindowGroupLimitRDD>(new NativeWindowGroupLimitRDD(parent->native_core(),services.get()));
+    auto base=prepare_base(access,node->clone(),{parent},NativeRDDCoreAttachment(std::move(core)));
+    // Validation is repeated by lowering; no runtime state is kept in this view.
+    const auto candidate=access.cast<const execution::window::WindowGroupLimitExec>(node);
+    require(bool(candidate),"WindowGroupLimit requires its actual permanent node");
+    require(candidate->child()->fast_equals(*parent->region()) && same_attributes(candidate->output(),parent->region()->output()),
+        "WindowGroupLimit physical child differs from actual parent");
+    return base;
+}
+NativeBatchPlanningRDD::Ptr NativeWindowGroupLimitPlanningRDD::parent() const { return actual_parent(*this); }
+std::shared_ptr<NativeWindowGroupLimitRDD> NativeWindowGroupLimitPlanningRDD::typed_core() const {
+    return std::static_pointer_cast<NativeWindowGroupLimitRDD>(native_core());
+}
+execution::PlanningBorrow<const execution::window::WindowGroupLimitExec> NativeWindowGroupLimitPlanningRDD::actual() const {
+    return execution::CurrentAccess::get().cast<const execution::window::WindowGroupLimitExec>(region());
+}
+execution::PlanningBorrow<const NativeShuffledPlanningRDD> NativeWindowGroupLimitPlanningRDD::hash_reader() const {
+    if(actual()->mode()!=execution::window::WindowGroupLimitMode::Final)return {};
+    auto access=execution::CurrentAccess::get();
+    const auto sorted=access.cast<const NativeNarrowPlanningRDD>(parent());
+    return sorted?access.cast<const NativeShuffledPlanningRDD>(sorted->parent()):execution::PlanningBorrow<const NativeShuffledPlanningRDD>{};
+}
+void NativeWindowGroupLimitPlanningRDD::validate() const {
+    auto access=execution::CurrentAccess::get();
+    const auto node=actual();const auto input=parent();
+    const auto function=node?access.cast<const catalyst::RankingWindowFunction>(node->rank_like_function()):nullptr;
+    require(node && function && function->kind()==catalyst::RankingWindowKind::RowNumber && node->limit()>0 &&
+        (node->mode()==execution::window::WindowGroupLimitMode::Partial || node->mode()==execution::window::WindowGroupLimitMode::Final) &&
+        node->partition_spec().size()==1 && !node->order_spec().empty() && input->get_num_partitions()>0 &&
+        !node->output().empty() && input->context()==context() && input->services()==services() &&
+        node->child()->fast_equals(*input->region()) && same_attributes(node->output(),input->region()->output()) &&
+        execution::exchange::ValidateRequirements::validate_node(*node),
+        "WindowGroupLimit first domain requires positive single-key ordered ROW_NUMBER input");
+    const auto deps=dependencies();
+    const auto dep=deps->size()==1?std::dynamic_pointer_cast<rdd::OneToOneDependency<duckdb::DataChunk>>(deps->front()):nullptr;
+    require(dep && dep->rdd()==input->native_core() && *partitions()==*input->partitions(),
+        "WindowGroupLimit lost its actual OneToOne partition domain");
+    const catalyst::AttributeSeq attributes(input->region()->output());
+    const auto qualify_key=[&](const catalyst::Expression::Ptr &expression) {
+        const auto key=access.cast<const catalyst::AttributeReference>(expression);
+        const auto ordinal=key?attributes.index_of(key->expr_id()):-1;
+        require(key && ordinal>=0 && key->with_qualifier({})->with_nullability(input->region()->output()[size_t(ordinal)]->nullable())->fast_equals(
+            *input->region()->output()[size_t(ordinal)]->with_qualifier({})),"WindowGroupLimit requires exact direct input keys");
+    };
+    qualify_key(node->partition_spec()[0]);
+    for(const auto &order:node->order_spec())qualify_key(order->child());
+    for(const auto &order:node->output_ordering())qualify_key(order->child());
+    const auto sorted=access.cast<const NativeNarrowPlanningRDD>(input);
+    const auto sort=access.cast<const execution::SortExec>(input->region());
+    require(sorted && sort && sorted->sort_binding() && !sorted->limit_binding() && !sort->global(),
+        "WindowGroupLimit requires its actual qualified local Sort input");
+    sorted->sort_binding()->validate(*sort,sorted->parent()->region()->output(),native_rdd_task_output_schema(*sorted->parent()));
+    if(node->mode()==execution::window::WindowGroupLimitMode::Final) {
+        const auto reader=hash_reader();
+        require(reader && reader->hash_binding() && !reader->range_binding() && !reader->collect_origin() &&
+            !reader->take_ordered_origin() && *reader->partitions()==*partitions(),
+            "WindowGroupLimit Final requires its complete original Hash reducer domain");
+        reader->handle()->validate(reader->dependency());
+        const auto partial=access.cast<const NativeWindowGroupLimitPlanningRDD>(reader->parent());
+        require(partial && partial->actual()->mode()==execution::window::WindowGroupLimitMode::Partial,
+            "WindowGroupLimit Final requires its actual Partial producer");
+        partial->validate();
+        const auto original=partial->actual();
+        require(original->limit()==node->limit() && original->partition_spec().size()==1 &&
+            original->partition_spec()[0]->fast_equals(*node->partition_spec()[0]) &&
+            original->order_spec().size()==node->order_spec().size(),"WindowGroupLimit Final differs from its Partial contract");
+        for(size_t i=0;i<node->order_spec().size();++i)
+            require(original->order_spec()[i]->fast_equals(*node->order_spec()[i]),"WindowGroupLimit Partial/Final order differs");
+        const auto binding=reader->hash_binding();
+        const auto key=access.cast<const catalyst::AttributeReference>(node->partition_spec()[0]);
+        require(binding->input_ordinals().size()==1 && binding->matches_key(0,*key),
+            "WindowGroupLimit Final Hash does not cover its complete group key");
+        const auto hash=access.cast<const catalyst::HashPartitioning>(reader->region()->output_partitioning());
+        require(bool(hash),"WindowGroupLimit Final requires an actual HashPartitioning declaration");
+        binding->validate(*hash,partial->region()->output(),reader->input_schema());
+    } else {
+        auto source=sorted->parent();
+        while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(source)) {
+            require(access.cast<const execution::ProjectExec>(source->region()) || access.cast<const execution::FilterExec>(source->region()),
+                "WindowGroupLimit Partial requires fixed-source Project/Filter");
+            for(const auto &expression:source->region()->expressions())
+                require(expression && expression->deterministic(),"WindowGroupLimit Partial requires deterministic source expressions");
+            source=narrow->parent();
+        }
+        require(bool(access.cast<const NativeDataSourcePlanningRDD>(source)),"WindowGroupLimit Partial requires its actual fixed source");
+    }
+}
+std::vector<NativeRDDTaskInput> NativeWindowGroupLimitPlanningRDD::task_inputs() const {
+    validate();
+    if(const auto reader=hash_reader())return {{region()->children()[0]->children()[0],reader}};
+    return {{region()->children()[0],parent()}};
+}
+}

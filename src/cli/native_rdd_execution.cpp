@@ -23,6 +23,7 @@
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include "lemo/spark_task/native_window_rdd.hpp"
+#include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/native_planning/task.hpp"
 #include "lemo/native_planning/hash_contract.hpp"
 #include "lemo/master/execution_regions.hpp"
@@ -80,6 +81,7 @@ bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::A
 e::PlanningBorrow<const NativeShuffledPlanningRDD> window_hash_reader(const e::PlanningBorrow<const NativeWindowPlanningRDD> &window) {
     if(!window || !window->window_binding()->hash_binding())return {};
     window->validate();
+    if(e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent()))return {};
     const auto inputs=window->task_inputs();
     const auto sorted=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(window->parent());
     const auto reader=sorted?e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(sorted->parent()):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
@@ -494,6 +496,16 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                         "native LocalTableScan EP partition differs from its actual Spark slice");
                 }
             }
+        } else if (const auto candidate=e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(boundary)) {
+            candidate->validate();one_to_one(candidate,candidate->parent());
+            if(current!=candidate) {
+                gray.erase({scope,&*candidate});path.pop_back();region.parents={scoped_visit(candidate)};
+            } else {
+                require(region.steps.empty(),"WindowGroupLimit body acquired unrelated local steps");
+                const auto reader=candidate->hash_reader();
+                if(reader)validate_shuffle(reader);
+                region.parents={scoped_visit(reader?reader->parent():candidate->parent())};
+            }
         } else if (const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(boundary)) {
             require((current==root || (current==window && native_window_input(*root)==window)) &&
                 native_window_input(*current)==window,
@@ -503,7 +515,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             require(actual && window->window_binding(),"native Window EP lost its actual binding");
             const auto hash_reader=window_hash_reader(window);
             if(hash_reader)validate_shuffle(hash_reader);
-            require(hash_reader || (actual->partition_spec().empty() &&
+            require(hash_reader || e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent()) || (actual->partition_spec().empty() &&
                 bool(e::CurrentAccess::get().cast<const c::SinglePartition>(actual->child()->output_partitioning())) &&
                 window->get_num_partitions()==1 && window->parent()->get_num_partitions()==1),
                 "native Window EP requires its actual complete Single or ordinary Hash parent");
@@ -807,6 +819,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     };
     for (const auto &region:lineage) {
         record_hash(e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(region.boundary));
+        if(const auto candidate=e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(region.boundary))
+            record_hash(candidate->hash_reader());
         if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary))
             record_hash(window_hash_reader(window));
         if(const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary)) {
@@ -887,6 +901,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         }
         if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary); window_hash_reader(window))
             record_sort(e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(window->parent()));
+        if(const auto candidate=e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(region.boundary))
+            record_sort(e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(candidate->parent()));
     }
     // TopK order facts come from its actual sealed phase, never a fake SortExec
     // or a same-name/type match. Candidate and Final bind the full child layout.
@@ -1236,6 +1252,9 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         const bool collect_final=collect_body && collect->phase_binding()->scope()==NativeCollectLimitScope::Final;
         const auto limit=e::CurrentAccess::get().cast<const e::BaseLimitExec>(region.boundary->region());
         const bool limit_body=limit && region.root==region.boundary;
+        const auto candidate=e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(region.boundary);
+        const bool candidate_body=candidate && region.root==candidate;
+        const auto candidate_reader=candidate_body?candidate->hash_reader():e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
         const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary);
         const bool window_body=window && region.root==window;
         const auto window_reader=window_body?window_hash_reader(window):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
@@ -1264,7 +1283,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         require(!final_aggregate || aggregate_shuffle || local_final_aggregate,
             "native Final lost its actual Shuffle or certified Single Partial domain");
         const bool complete_aggregate=aggregate_body && aggregate->phase_binding()->phase()==c::AggregateMode::Complete;
-        const bool local_after_cutoff=(grouped && !grouped_body) || (cartesian && !cartesian_body) || expand_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
+        const bool local_after_cutoff=(candidate && !candidate_body) || (grouped && !grouped_body) || (cartesian && !cartesian_body) || expand_after_cutoff || (broadcast && !broadcast_body) || union_after_cutoff || window_after_cutoff || (join && !join_body) || (sort && !sort_body) || (aggregate && !aggregate_body) || (limit && !limit_body) || (topk && !topk_body);
         const bool final=ordinal+1==lineage.size();
         const auto layout=(
             native_rdd_output_layout(region.root,final?storage_output_schema:std::optional<Schema>{}));
@@ -1302,6 +1321,9 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             const auto &parent=outputs.at(region.parents.at(0));
             for(size_t i=0;i<layout->business_attributes().size();++i)
                 value_references.emplace_back(parent.output.columns.at(parent.layout->business_to_storage().at(i)));
+        } else if(candidate_body) {
+            candidate->validate();
+            value_references=passthrough_references(candidate->region()->output(),input_columns);
         } else if(window_body) {
             window->validate();
             const auto &binding=*window->window_binding();
@@ -1597,7 +1619,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             } else {
                 const auto &parent=outputs.at(region.parents.at(0));
                 if(shuffle) require(parent.schema==shuffle->input_schema(),"native Shuffle input schema drifted");
-                const auto domain=window_reader?p::ConsumptionDomain::CoPartitioned:(window_body || collect_final || tail_final || topk_final || local_final_aggregate || single_shuffle_final || (complete_aggregate && region.root->get_num_partitions()==1)) ? p::ConsumptionDomain::Complete : (final_aggregate || complete_aggregate) ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
+                const auto domain=(window_reader || (window_body && window->window_binding()->hash_binding()))?p::ConsumptionDomain::CoPartitioned:(window_body || collect_final || tail_final || topk_final || local_final_aggregate || single_shuffle_final || (complete_aggregate && region.root->get_num_partitions()==1)) ? p::ConsumptionDomain::Complete : (final_aggregate || complete_aggregate) ? (aggregate->phase_binding()->group_input_ordinals().empty() ?
                     p::ConsumptionDomain::Complete:p::ConsumptionDomain::CoPartitioned):p::ConsumptionDomain::PerPartition;
                 add_input(0,parent.ref,parent.output,parent.schema,domain);
             }
@@ -1617,6 +1639,32 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 spec.partitioned_seed = true;
                 request.kind = p::PhysicalNodeKind::Generator;
                 request.selected_node = std::make_shared<p::GeneratorNode>(description, std::move(spec));
+            } else if(candidate_body) {
+                candidate->validate();
+                const auto &actual=*candidate->actual();
+                const auto &input=description.inputs.front();
+                const auto &parent=outputs.at(region.parents.at(0));
+                require(parent.schema==native_rdd_task_output_schema(*candidate->parent()),
+                    "WindowGroupLimit changed its complete actual parent storage schema");
+                p::WindowGroupLimitSpec spec;
+                spec.computation={session,p::RegionId(next_region++)};description.regions.push_back(spec.computation);
+                spec.limit=uint64_t(actual.limit());spec.function="row_number";spec.function_ordinal=0;
+                const auto attrs=candidate->parent()->region()->output();const c::AttributeSeq scope(attrs);
+                const auto ref=[&](const c::Expression::Ptr &expression) {
+                    const auto attribute=e::CurrentAccess::get().cast<const c::AttributeReference>(expression);
+                    const auto ordinal=attribute?scope.index_of(attribute->expr_id()):-1;
+                    require(attribute && ordinal>=0 && matching_reference(*attribute,*attrs[size_t(ordinal)]),
+                        "WindowGroupLimit key escaped its actual direct input occurrence");
+                    const auto slot=parent.layout->business_to_storage().at(size_t(ordinal));
+                    return p::PhysicalValueRef{input.producer,slot,input.columns.at(slot).value};
+                };
+                for(const auto &key:actual.partition_spec())spec.partition_keys.push_back(ref(key));
+                for(const auto &order:actual.order_spec()) {
+                    const auto value=ref(order->child());const auto &column=input.columns.at(value.ordinal);
+                    spec.order.push_back({value,!order->direction().is_ascending(),order->null_ordering().is_nulls_first(),column.comparison});
+                }
+                request.kind=p::PhysicalNodeKind::WindowGroupLimit;
+                request.selected_node=std::make_shared<p::WindowGroupLimitNode>(description,std::move(spec));
             } else if(window_body) {
                 window->validate();
                 const auto &binding=*window->window_binding();
@@ -1628,7 +1676,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     (parent.layout->owner() ? &*parent.layout->owner() : nullptr)==(window_reader?(window_reader->parent() ? &*window_reader->parent() : nullptr):(window->parent() ? &*window->parent() : nullptr)) &&
                     parent.schema==input_layout.storage_schema() &&
                     same_attributes(parent.layout->business_attributes(),input_layout.business_attributes()) &&
-                    (window_reader ? input.domain==p::ConsumptionDomain::CoPartitioned :
+                    (binding.hash_binding() ? input.domain==p::ConsumptionDomain::CoPartitioned :
                         (input.domain==p::ConsumptionDomain::Complete && actual.partition_spec().empty())),
                     "native Window lost its actual complete prepared input layout");
                 p::WindowSpec spec;
@@ -1637,11 +1685,11 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 spec.start.kind=p::FrameBoundary::UnboundedPreceding;
                 spec.end.kind=p::FrameBoundary::CurrentRow;
                 const auto &attributes=input_layout.business_attributes();const c::AttributeSeq scope(attributes);
-                if(window_reader) {
+                if(binding.hash_binding()) {
                     const auto &hash=*binding.hash_binding();
                     spec.hash=hash.hash().physical_contract();spec.buckets=uint32_t(window->get_num_partitions());
                     require(hash.input_ordinals().size()==actual.partition_spec().size() &&
-                        spec.buckets==uint32_t(window_reader->get_num_partitions()),
+                        (!window_reader || spec.buckets==uint32_t(window_reader->get_num_partitions())),
                         "native Hash Window changed its complete tuple or bucket domain");
                     for(size_t i=0;i<actual.partition_spec().size();++i) {
                         const auto key=e::CurrentAccess::get().cast<const c::AttributeReference>(actual.partition_spec()[i]);
@@ -2000,7 +2048,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             } else if(join_body) {
                 shuffle_read(part,0,join->left(),region.parents[0],bucket);
                 shuffle_read(part,1,join->right(),region.parents[1],bucket);
-            } else if(window_reader) shuffle_read(part,0,window_reader,region.parents[0],bucket);
+            } else if(candidate_reader) shuffle_read(part,0,candidate_reader,region.parents[0],bucket);
+            else if(window_reader) shuffle_read(part,0,window_reader,region.parents[0],bucket);
             else if(direct_final_aggregate) shuffle_read(part,0,aggregate_shuffle,region.parents[0],bucket);
             else if(topk_shuffle) shuffle_read(part,0,topk_shuffle,region.parents[0],bucket);
             else if(shuffle) shuffle_read(part,0,shuffle,region.parents[0],bucket);
@@ -2030,7 +2079,12 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             }
         } else if(local_after_cutoff)
             selection=NativeRDDRegionSelection{region.root,{{region.boundary_node,region.boundary,outputs.at(region.parents[0]).schema}}};
-        else if(window_body) {
+        else if(candidate_body) {
+            const auto inputs=candidate->task_inputs();
+            require(inputs.size()==1,"WindowGroupLimit lost its exact Task cutoff");
+            selection=NativeRDDRegionSelection{region.root,{{inputs[0].boundary,inputs[0].owner,
+                outputs.at(region.parents[0]).schema}}};
+        } else if(window_body) {
             require(window->window_binding()->input_layout()->storage_schema()==outputs.at(region.parents[0]).schema,
                 "native Window computed cutoff schema drifted from its original child");
             const auto inputs=window->task_inputs();

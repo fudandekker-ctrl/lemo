@@ -12,6 +12,7 @@
 #include "lemo/native_planning/range.hpp"
 #include "lemo/rdd/coalesced_partitioner.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/logical_operator.hpp>
@@ -1078,6 +1079,18 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
     require(node.child()->fast_equals(*parent.region()) && same_attributes(node.child()->output(),parent.region()->output()) &&
         parent.get_num_partitions()>0 && parent.partitions()->size()==size_t(parent.get_num_partitions()),
         "native Window differs from its actual complete parent domain");
+    if (const auto candidate=dynamic_cast<const NativeWindowGroupLimitPlanningRDD *>(&parent)) {
+        candidate->validate();
+        const auto final=candidate->actual();
+        require(final->mode()==e::window::WindowGroupLimitMode::Final && node.partition_spec().size()==1 &&
+            final->partition_spec()[0]->fast_equals(*node.partition_spec()[0]) &&
+            final->order_spec().size()==node.order_spec().size(),
+            "native Window requires its matching complete WindowGroupLimit Final");
+        for(size_t i=0;i<node.order_spec().size();++i)
+            require(final->order_spec()[i]->fast_equals(*node.order_spec()[i]),
+                "native Window ORDER differs from WindowGroupLimit Final");
+        return candidate->hash_reader()->hash_binding();
+    }
     const auto sorted=dynamic_cast<const NativeNarrowPlanningRDD *>(&parent);
     const auto sort=c::CurrentAccess::get().cast<const e::SortExec>(parent.region());
     require(sorted && sort && sorted->sort_binding() && !sorted->limit_binding(),
