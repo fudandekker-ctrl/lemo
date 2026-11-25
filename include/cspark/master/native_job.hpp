@@ -76,6 +76,8 @@ class NativeJobExecution {
 public:
     NativeJobExecution(std::shared_ptr<const NativeJobCompilation>,
         std::shared_ptr<const ExecutionPlanSnapshot>, std::shared_ptr<StageOutputTracker>, AsyncLogFile);
+    // With an observer installed, destruction without explicit post-detach
+    // close is a fatal owner-contract violation; no finalizer settles it.
     ~NativeJobExecution();
     NativeJobExecution(const NativeJobExecution &) = delete;
     NativeJobExecution &operator=(const NativeJobExecution &) = delete;

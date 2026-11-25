@@ -255,6 +255,10 @@ NativeJobExecution::~NativeJobExecution() {
         // manufacture it. In particular, do not call listeners or the output
         // service, or sever a still-registered source backlink here.
         impl_->event("native_job_close_required");
+        // An installed observer may own explicit planning roots. Silently
+        // destroying it here would bypass the required scheduler drain proof.
+        // Match the planning producer's fail-stop policy for an unclosed owner.
+        if (impl_->result_observer) std::terminate();
     }
 }
 void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapshot> snapshot, uint32_t stage,
