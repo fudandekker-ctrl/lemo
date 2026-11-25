@@ -111,6 +111,7 @@ public:
     bool join_reorder_dp_star_filter() const;
     double star_schema_ft_ratio() const;
     bool exchange_reuse_enabled() const;
+    bool subquery_reuse_enabled() const;
     bool adaptive_execution_enabled() const;
     bool adaptive_apply_final_stage_shuffle_optimizations() const;
     bool coalesce_shuffle_partitions_enabled() const;

@@ -111,6 +111,31 @@ std::optional<bool> CatalystExpressionCompiler::qualify_up_cast(const d::Logical
     });
     return qualification;
 }
+std::optional<d::Value> CatalystExpressionCompiler::unwrap_decimal_literal(
+        const execution::PlanningBorrow<const c::Cast> &conversion,
+        const execution::PlanningBorrow<const c::Literal> &literal) const {
+    // CastCanThrow conservatively marks DECIMAL targets as throwable. Prove
+    // just this builtin widening edge; never suppress errors in its input.
+    if (!conversion || !literal || !conversion->binding_matches_input() || conversion->is_try_cast() ||
+            !conversion->deterministic() || conversion->child()->throwable() || conversion->child()->foldable() ||
+            !conversion->native_binding()->null_intolerant || literal->value().IsNull()) return {};
+    const auto source=conversion->child()->data_type(), target=conversion->data_type();
+    if (source.id()!=d::LogicalTypeId::DECIMAL || target.id()!=d::LogicalTypeId::DECIMAL ||
+            source.HasAlias() || target.HasAlias() || source.EqualsIncludingCollation(target) ||
+            !target.EqualsIncludingCollation(literal->data_type())) return {};
+    std::optional<d::Value> result;
+    connection_.context->RunFunctionInTransaction([&] {
+        const auto &casts=d::CastFunctionSet::Get(*connection_.context);
+        if (casts.CanOverrideDefaultCast(source,target) || casts.CanOverrideDefaultCast(target,source) ||
+                !d::BoundCastExpression::CastIsInvertible(source,target)) return;
+        std::string error;
+        const auto narrowed=literal->value().TryCastAs(*connection_.context,source,&error,true);
+        if (!narrowed || narrowed->IsNull()) return;
+        const auto roundtrip=narrowed->TryCastAs(*connection_.context,target,&error,true);
+        if (roundtrip && !roundtrip->IsNull() && d::ValueOperations::Equals(*roundtrip,literal->value())) result=*narrowed;
+    });
+    return result;
+}
 bool CatalystExpressionCompiler::is_lossless_boolean_numeric_cast(
         const execution::PlanningBorrow<const c::Cast> &conversion) const {
     if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||

@@ -22,6 +22,9 @@ public:
         : connection_(connection), input_(input) {}
     duckdb::unique_ptr<duckdb::Expression> compile(const catalyst::Expression::Ptr &) const;
     std::optional<bool> qualify_up_cast(const duckdb::LogicalType &source, const duckdb::LogicalType &target) const;
+    std::optional<duckdb::Value> unwrap_decimal_literal(
+        const execution::PlanningBorrow<const catalyst::Cast> &,
+        const execution::PlanningBorrow<const catalyst::Literal> &) const;
     bool is_lossless_boolean_numeric_cast(const execution::PlanningBorrow<const catalyst::Cast> &) const;
     std::optional<std::pair<int,int>> boolean_floating_literal_order(
         const execution::PlanningBorrow<const catalyst::Cast> &,

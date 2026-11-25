@@ -801,3 +801,31 @@ native Submission 不保存 manifest、文件、租约、外来 shared owner 或
 **验收条件与证据缺口。** 已补原数值夹具、spark_query_stage 的开关/Origin/SinglePartition、缺统计/pending/缺 provider/缺 map、advisory 与 small factor、非根节点、最终分布拒绝和显式 Skew→Coalesce→LocalRead 组合断言；[native 数值夹具](../../tests/cli/native_shuffle_map_sizes_test.cpp)已注册正式 CMake/CTest，覆盖原布局顺序、缺 map、foreign/missing block 及解除 manifest owner 后数值稳定。compact-empty、实际 observer 换代撤销/关闭和生产 RDD 切分读取尚无运行证据。测试代码存在不表示通过；本轮按用户要求未编译、不跑测试，亦未运行 --list、文档/模块检查器。只做源码对照、diff 检查和固定完整 Git tree 独立静态审查；运行验收仍须后续获准使用 prepare_dev.py / run_tests.py。
 
 **剩余范围。** 本规则尚未加入生产默认 queryStageOptimizerRules，实际 getShuffleRDD 和切分后的原生读取仍未接。完整默认规则组、requiredDistribution 与 native defaultParallelism、TableCache、完成/失败事件及 Broadcast 优先提交、逻辑 Stage 替换与统计失效、重规划/成本比较/安装和失败取消终态仍沿原 owner 推进。本切片不改变 Result 默认入口的既有安装缺口，不计完整 AQE 完成。
+
+
+<a id="adaptive-subquery-reuse-translation"></a>
+### ReuseAdaptiveSubquery（规则与共享缓存消费者已翻译，默认未安装、未验证）
+
+本切片起点为 `294c7b923`，开始时工作区干净，先同步核对的 `origin/develop-spark` / `3e08db32b2092961aa59597245d5e625c1122178`，期间保护本轮修改后同步并恢复。固定上游 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；实际核读 [ReuseAdaptiveSubquery.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/ReuseAdaptiveSubquery.scala) 全文、AdaptiveSparkPlanExec.scala 的默认规则顺序和 AdaptiveExecutionContext.subqueryCache、SQLConf.scala 的 SUBQUERY_REUSE_ENABLED 声明/getter，以及 [AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala):579–598 的 Subquery reuse 与 3027–3041 的 SPARK-43376。未执行 JVM suite；表缓存场景只作为上游共享缓存语义依据，不计本项目 TableCache 已支持。
+
+**最小完整切片与已接线范围。** [ReuseAdaptiveSubquery](../../src/execution/adaptive/reuse_adaptive_subquery.cpp)保持原开关短路、transformAllExpressionsWithPruning(PLAN_EXPRESSION)、ExecSubqueryExpression 匹配、实际 plan.canonicalized → getOrElseUpdate、指针身份比较及 withNewPlan(ReusedSubqueryExec(first)) 顺序。同一对象命中返回原表达式；不同对象但 canonical 相等时包装原代表，保留表达式 ExprId。遍历普通物理 children 的表达式，不递归进入表达式所保留的子查询计划；不能改用普通 ReuseExchangeAndSubquery 的递归语义。配置 `spark.sql.execution.reuseSubquery` 沿源 internal/3.0.0/default true 接入实际 SQLConf，不在构造时冻结为 bool。
+
+复用既有 AdaptiveExecutionContext.cache_subquery 作为上游 reuseMap 的 owner-local 门面，继续由该 Context 持有 canonical key 和首个 BaseSubqueryExec；规则以受管 Member 保留同一个 Context，没有另建 map、弱化计划寿命或保存 native graph capture。上游 TrieMap 并发 first-writer 由既有 planning owner 串行访问适配；first-writer 行为和不同查询 Context 隔离不变。这里只复用计划，未增加物化成功、取消、Attempt、选中输出或恢复状态，也未执行子查询数据计算。未知原始计划/缓存合同错误保持传播，未吞异常伪装成优化不适用。
+
+**验收条件与现有证据。** [既有 spark_reuse_exchange_and_subquery 夹具](../../tests/execution/reuse_exchange_and_subquery_test.cpp)已补原代表/表达式身份、不同对象 canonical 相等、同一 Context 跨规则实例/调用复用、查询隔离、不等 canonical、开关关闭不写缓存、物理 child 表达式遍历、保留子查询内部不递归、已有 Reused 包装及跨 frame/GC 保活断言；未新增数据后端。新 cpp 已纳入原 lemo_spark_execution，沿用原正式 CMake/CTest 注册。按用户要求不编译、不跑测试（包括 --list、文档/模块检查器），夹具存在不是通过证据。交付仅含源码对照、diff 检查与固定完整 Git tree 独立静态审查；后续获准验证仍须使用 prepare_dev.py / run_tests.py。没有本轮运行报告。
+
+**剩余范围。** 此规则可显式构造并消费原 Context 缓存，尚未安装进生产默认 queryStageOptimizerRules；PlanAdaptiveDynamicPruningFilters、完整默认规则组与共享控制器、真实子查询结果计算/收集、TableCache、阶段事件/逻辑替换/重规划安装仍未完成。默认 Result action 安装与真实跨子查询控制器共享寿命的原缺口仍保留，不计为完整 AQE 或生产子查询复用已验收。
+
+
+<a id="adaptive-broadcast-subquery-placeholder"></a>
+### DPP 前置：SubqueryAdaptiveBroadcastExec（中间节点已翻译，DPP 规则未完成、未验证）
+
+本轮从 `0778c15e1` 的干净工作区开始，保护本轮修改后同步核对的 `origin/develop-spark` / `c1de59d04a1b02a1925f384417490e3a09818250` 并恢复。固定上游仍为 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。实际核读 [PlanAdaptiveDynamicPruningFilters.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/PlanAdaptiveDynamicPruningFilters.scala)、[SubqueryAdaptiveBroadcastExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/SubqueryAdaptiveBroadcastExec.scala)、SubqueryBroadcastExec.scala、DynamicPruning.scala、subquery.scala 中 InSubqueryExec，以及 QueryPlan.scala 表达式字段枚举；读取 AdaptiveSparkPlanHelper.scala 确认控制器遍历依赖。测试依据实际读取 [DynamicPartitionPruningSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/DynamicPartitionPruningSuite.scala):1217 起 SPARK-32509 canonicalization/exchange reuse 和紧接的广播复用资格用例；这些是完整 DPP 场景，未运行、未据此声称当前节点已有端到端证据。
+
+**本轮最小完整切片。** 完整 DPP rule 依赖尚缺的 InSubqueryExec 结果状态、SubqueryBroadcastExec 的键收集/结果去重、AdaptiveSparkPlanExec.executedPlan/copy 和 prepareExecutedPlan 的真实共享控制器。未用抽象空实现绕过。本轮只迁入源文件中完整的不可执行中间节点 [SubqueryAdaptiveBroadcastExec](../../include/lemo/execution/subquery_adaptive_broadcast_exec.hpp)，保留 name、indices、onlyInBroadcast、逻辑 buildPlan、buildKeys、物理 child；它继承 BaseSubqueryExec 并具有一个普通物理 child。output/partitioning/ordering 沿 Base 委托，buildKeys 进入表达式改写，buildPlan 作为受管逻辑字段保存，不伪装成普通物理 child 或 Expression。
+
+canonicalization 按源先以实际 child.output 规范每个 key，再 copy(name="dpp", keys=normalized, child=child.canonicalized)；indices、onlyInBroadcast 和原逻辑 buildPlan 保持原值，不擅自 canonicalize 或删除 buildPlan。普通复制/表达式改写保留其它字段，结构相等/hash 比较完整字段。源 @transient buildPlan 仍保留在本地规划图中，诊断 JSON 不将其宣称为可传输定义。所有计划/表达式边由 Member/Trace 持有，未增加 native owner/Attempt/输出缓存。doExecute 沿上游拒绝执行，未引入 UnsafeRow、逐行计算或广播数据后端；原生具体错误以 C++ logic_error 适配，未宣称 JVM 错误类一致。
+
+**验收条件和证据。** 原 [spark_reuse_exchange_and_subquery 夹具](../../tests/execution/reuse_exchange_and_subquery_test.cpp)补字段/普通 children/表达式边界、输出属性委托、name/ExprId 规范、flag/indices/buildPlan 反例、子节点复制与 key 改写、执行拒绝、空键不增加规则级资格限制及跨 frame/GC 保活断言。新 cpp 纳入 lemo_spark_execution，沿用原正式 CMake/CTest 入口。夹具未运行；按用户要求未编译、未跑测试或 --list、文档/模块检查器。本轮仅源码对照、diff 检查和完整固定 Git tree 独立静态审查；后续获准验证使用 prepare_dev.py / run_tests.py，没有本轮运行报告。
+
+**剩余范围。** DPP 规则本体及三分支尚未迁入：复用合法广播、onlyInBroadcast 无复用退为 true、否则 Aggregate 子查询重规划；InSubqueryExec、DynamicPruningExpression、SubqueryBroadcastExec/SubqueryExec 的数据结果合同、实际 controller 当前计划/复制、共享 prepareExecutedPlan 均保留为后续。当前节点未安装生产默认路径，不代表 DPP 或完整默认 queryStageOptimizerRules 完成；DuckDB 的 Task 内计算与 DAG/Attempt/OutputTracker 唯一执行权威不变。涉及原生键收集公共合同或核心当前计划/结果状态扩展时，须先列固定源码与必要适配再讨论。

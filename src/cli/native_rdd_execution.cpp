@@ -203,6 +203,7 @@ void validate_join(const e::PlanningBorrow<const NativeJoinPlanningRDD> &join) {
         ((merge && (e::CurrentAccess::get().cast<const c::Inner>(merge->join_type()) || e::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type()) || c::LeftSemiOrAnti::unapply(merge->join_type()))) ||
          (hash && (e::CurrentAccess::get().cast<const c::Inner>(hash->join_type()) ||
             e::CurrentAccess::get().cast<const c::LeftOuter>(hash->join_type()) ||
+            (e::CurrentAccess::get().cast<const c::RightOuter>(hash->join_type()) && hash->build_side()==c::BuildLeft) ||
             (c::LeftSemiOrAnti::unapply(hash->join_type()) && hash->build_side()==c::BuildRight)))) &&
         physical->left()->fast_equals(*join->left_input()->region()) &&
         physical->right()->fast_equals(*join->right_input()->region()) &&
@@ -621,7 +622,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     auto captured_conf = sql->captured_execution_conf_scope();
     unmaterialized(sql);
     const auto root = access.cast<const NativeBatchPlanningRDD>(sql_view->sql_rdd());
-    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-Semi-Anti-SHJ/Sort/Partial-Final parent");
+    require(bool(root), "SQLExecutionRDD has no known native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-RightOuter-BuildLeft-Semi-Anti-SHJ/Sort/Partial-Final parent");
     one_to_one(sql, root->native_core());
     require(!root->region()->output().empty(), "native RDD EP does not expose a zero-column public result");
     const auto conf=::lemo::sql::internal::SQLConf::get();
@@ -684,7 +685,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     }
     pc::PhysicalComputationPlan graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());
-    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-Semi-Anti-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
+    graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-RightOuter-BuildLeft-Semi-Anti-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
     uint64_t next_node = 1, next_dataset = 1, next_value = 1, next_region = 1, next_source = 1;
     uint32_t next_computation = 1, next_exchange = 1;
     // Only actual qualified Hash keys acquire native comparison metadata.
@@ -1584,6 +1585,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 p::JoinSpec spec;
                 if(e::CurrentAccess::get().cast<const c::LeftSemi>(physical->join_type()))spec.type=p::JoinType::LeftSemi;
                 else if(e::CurrentAccess::get().cast<const c::LeftAnti>(physical->join_type()))spec.type=p::JoinType::LeftAnti;
+                else if(e::CurrentAccess::get().cast<const c::RightOuter>(physical->join_type()))spec.type=p::JoinType::Right;
                 else spec.type=e::CurrentAccess::get().cast<const c::LeftOuter>(physical->join_type())?p::JoinType::Left:p::JoinType::Inner;
                 spec.buckets=uint32_t(join->get_num_partitions());
                 spec.hash=join->left()->hash_binding()->hash().physical_contract();

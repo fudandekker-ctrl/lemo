@@ -1,10 +1,15 @@
 #include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/execution/reused_subquery_exec.hpp"
+#include "lemo/execution/subquery_adaptive_broadcast_exec.hpp"
 #include "lemo/execution/subquery.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include <iostream>
 #include <set>
 #include "managed_physical_fixture.hpp"
+#include "../catalyst/planner_conf_fixture.hpp"
+#include "lemo/catalyst/planning_sql_conf.hpp"
+#include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/execution/adaptive/reuse_adaptive_subquery.hpp"
 
 // Spark 4.0.1 / 29434ea766b0fc3c3bf6eaadb43a8f931133649e:
 // ReuseExchangeAndSubquery.scala:38-76, basicPhysicalOperators.scala:901-916,
@@ -185,6 +190,168 @@ void assert_reachable_anchors(PP plan) {
     for (const auto &anchor : exchange_anchors) check(exchanges.count(&*anchor) != 0, "SPARK-32041 exchange anchor remains in whole plan");
     for (const auto &anchor : subquery_anchors) check(subqueries.count(&*anchor) != 0, "whole-plan reused subquery anchor remains reachable");
 }
+class AdaptiveSession final : public e::QueryExecutionSession {
+    using GCArgs = std::tuple<c::QualifiedNative<c::NativeSQLConfLease>>;
+    friend struct c::NodeFactory<AdaptiveSession>;
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {c::qualify_native(c::NativeSQLConfLease::create())}; }
+public:
+    AdaptiveSession(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : QueryExecutionSession(access), fields_(std::move(args)) {}
+    void Trace(cppgc::Visitor *visitor) const override { QueryExecutionSession::Trace(visitor); fields_.Trace(visitor); }
+    auto configuration() const { return fields_.get<0>().get().get(); }
+    std::shared_ptr<const lemo::sql::internal::SQLConf> sql_conf() const override { return configuration(); }
+    class Scope final : public ActiveScope {
+        lemo::sql::internal::SQLConf::ExistingScope scope_;
+    public:
+        explicit Scope(lemo::sql::internal::SQLConf::Ptr conf) : scope_(std::move(conf)) {}
+    };
+    std::unique_ptr<ActiveScope> activate() const override { return std::make_unique<Scope>(configuration()); }
+    e::PlanningBorrow<const c::Analyzer> analyzer() const override { throw std::logic_error("unused creation fixture analyzer"); }
+    e::PlanningBorrow<const c::Optimizer> optimizer() const override { throw std::logic_error("unused creation fixture optimizer"); }
+    e::PlanningBorrow<const e::SparkPlanner> planner() const override { throw std::logic_error("unused creation fixture planner"); }
+    LogicalRules plan_normalization_rules() const override { return {}; }
+    LogicalPtr use_cached_data(LogicalPtr plan) const override { return plan; }
+    bool unsupported_operation_check_enabled() const override { return false; }
+    void check_for_batch(LogicalPtr) const override { throw std::logic_error("unused creation fixture batch checker"); }
+    void analysis_error(e::PlanningBorrow<const e::QueryExecution>, c::PlanningFailure::Ptr) const override { throw std::logic_error("unused creation fixture analysis error"); }
+private:
+    c::PlanningFields<c::QualifiedNative<c::NativeSQLConfLease>> fields_;
+};
+namespace aq = e::adaptive;
+auto adaptive_context() {
+    auto session = make<AdaptiveSession>();
+    return make<aq::AdaptiveExecutionContext>(session,
+        make<e::QueryExecution>(session, make<c::LocalRelation>(c::LogicalPlan::Attributes{})));
+}
+void adaptive_subquery_reuse() {
+    auto conf = lemo::test::initialize_planner_conf();
+    check(conf->subquery_reuse_enabled(), "source reuseSubquery default true");
+    auto context = adaptive_context(); auto rule = make<aq::ReuseAdaptiveSubquery>(context);
+    auto first = subquery(input("adaptive-scalar")), second = subquery(input("adaptive-scalar"));
+    auto first_expr = expression(first), second_expr = expression(second);
+    auto root = make<Plan>("root",Children{},Expressions{first_expr,second_expr});
+    auto result = rule->apply(root);
+    check(result->expressions()[0] == first_expr && sub_at(result,0) == first,
+        "first representative retains both expression and actual subquery identities");
+    check(reused_subquery(sub_at(result,1))->child() == first &&
+        cast<e::ExecSubqueryExpression>(result->expressions()[1])->expr_id() == second_expr->expr_id(),
+        "canonical duplicate wraps first representative while preserving expression ID");
+    auto same = make<Plan>("root",Children{},Expressions{expression(first),expression(first)});
+    check(rule->apply(same) == same,"same-object cache hits do not add wrappers");
+    auto later = make<Plan>("later",Children{},Expressions{expression(subquery(input("adaptive-scalar")))});
+    auto later_rule = make<aq::ReuseAdaptiveSubquery>(context);
+    check(reused_subquery(sub_at(later_rule->apply(later),0))->child() == first,
+        "same query Context shares cache across rule instances and apply calls");
+    auto isolated = make<aq::ReuseAdaptiveSubquery>(adaptive_context());
+    check(isolated->apply(later) == later,"independent Context cannot reuse a different query representative");
+    auto distinct = subquery(input("different-canonical"));
+    auto collision = make<Plan>("collision",Children{},Expressions{expression(distinct)});
+    check(rule->apply(collision) == collision && context->find_subquery(distinct->canonicalized()) == distinct,
+        "same fixture hash does not merge unequal canonical plans");
+    auto disabled = subquery(input("disabled"));
+    auto disabled_root = make<Plan>("disabled-root",Children{},Expressions{expression(disabled)});
+    conf->set_conf_string("spark.sql.execution.reuseSubquery","false");
+    check(rule->apply(disabled_root) == disabled_root && !context->find_subquery(disabled->canonicalized()),
+        "disabled source flag returns without touching shared cache");
+    conf->set_conf_string("spark.sql.execution.reuseSubquery","true");
+    auto nested = make<Plan>("nested",Children{later});
+    check(reused_subquery(sub_at(rule->apply(nested)->children()[0],0))->child() == first,
+        "transformAllExpressions visits expressions on physical child nodes");
+    auto inner = subquery(input("not-traversed-inner"));
+    auto outer = subquery(make<Plan>("outer-body",Children{},Expressions{expression(inner)}));
+    auto outer_root = make<Plan>("outer-root",Children{},Expressions{expression(outer)});
+    check(rule->apply(outer_root) == outer_root && !context->find_subquery(inner->canonicalized()),
+        "source does not recursively optimize expressions inside a retained subquery plan");
+    auto already_reused = make<e::ReusedSubqueryExec>(first);
+    auto wrapped = make<Plan>("wrapped",Children{},Expressions{expression(already_reused)});
+    check(reused_subquery(sub_at(rule->apply(wrapped),0))->child() == first,
+        "preexisting wrapper uses same underlying canonical key and cached representative");
+}
+void adaptive_reuse_across_frames() {
+    lemo::test::initialize_planner_conf();
+    e::PlanningHeapHost host;
+    e::PlanningRoot<const aq::ReuseAdaptiveSubquery> root;
+    int64_t representative_id = 0;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto context = adaptive_context(); auto rule = make<aq::ReuseAdaptiveSubquery>(context);
+        auto first = subquery(input("frame-shared")); representative_id = first->id();
+        auto plan = make<Plan>("first",Children{},Expressions{expression(first)});
+        check(rule->apply(plan) == plan,"first frame caches actual representative");
+        root = access.export_root(rule);
+    });
+    host.collect();
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto later = make<Plan>("second",Children{},Expressions{expression(subquery(input("frame-shared")))});
+        check(reused_subquery(sub_at(access.borrow(root)->apply(later),0))->child()->id() == representative_id,
+            "rule Member retains shared Context and original cached representative across frame and GC");
+    });
+    root.reset(); host.collect(); host.close();
+}
+// SubqueryAdaptiveBroadcastExec.scala: source is an intermediate plan, not
+// a broadcast result producer. These assertions deliberately never collect rows.
+void adaptive_broadcast_placeholder() {
+    using DPP = e::SubqueryAdaptiveBroadcastExec;
+    auto a = make<c::AttributeReference>("key",duckdb::LogicalType::INTEGER);
+    auto b = a->new_instance()->to_attribute();
+    auto logical = make<c::LocalRelation>(c::LogicalPlan::Attributes{a});
+    auto left = make<Plan>("build",Children{},Expressions{},Attributes{a});
+    auto right = make<Plan>("build",Children{},Expressions{},Attributes{b});
+    auto first = make<DPP>("dynamicpruning#1",std::vector<int32_t>{0},true,logical,Expressions{a},left);
+    auto second = make<DPP>("dynamicpruning#2",std::vector<int32_t>{0},true,logical,Expressions{b},right);
+    check(first->name() == "dynamicpruning#1" && first->indices() == std::vector<int32_t>{0} &&
+        first->only_in_broadcast() && first->build_plan() == logical && first->build_keys()[0] == a &&
+        first->children().size() == 1 && first->child() == left,"all original DPP placeholder fields and unary child retained");
+    check(first->output()[0] == a && *first->output_partitioning() == *left->output_partitioning() &&
+        first->output_ordering().size() == left->output_ordering().size(),"BaseSubqueryExec output and properties delegate to child");
+    check(first->expressions().size() == 1 && first->expressions()[0] == a,
+        "build keys are expressions; retained logical build plan is not an ordinary child or expression");
+    auto normalized = cast<DPP>(first->canonicalized());
+    check(normalized && normalized->name() == "dpp" && normalized->build_plan() == logical &&
+        normalized->indices() == first->indices() && normalized->only_in_broadcast() &&
+        normalized->child() == left->canonicalized(),"source canonicalization replaces only name, normalized keys and child");
+    check(first->same_result(*second),"canonical key normalization uses physical child output ordinals, not original ExprIds or name");
+    auto different_flag = make<DPP>("other",std::vector<int32_t>{0},false,logical,Expressions{a},left);
+    auto different_indices = make<DPP>("other",std::vector<int32_t>{1},true,logical,Expressions{a},left);
+    auto different_logical = make<DPP>("other",std::vector<int32_t>{0},true,
+        make<c::LocalRelation>(c::LogicalPlan::Attributes{}),Expressions{a},left);
+    check(!first->same_result(*different_flag) && !first->same_result(*different_indices) && !first->same_result(*different_logical),
+        "canonicalization retains onlyInBroadcast, indices and original logical buildPlan equality");
+    auto copied = cast<DPP>(first->with_new_children(Children{input("replacement")}));
+    check(copied && copied->name() == first->name() && copied->indices() == first->indices() &&
+        copied->build_plan() == logical && copied->build_keys()[0] == a && copied->only_in_broadcast(),
+        "withNewChild preserves every non-child source field");
+    auto changed = cast<DPP>(first->transform_expressions([&](const c::Expression::Ptr &expr) -> std::optional<c::Expression::Ptr> {
+        if (expr == a) return b; return {};
+    }));
+    check(changed && changed->build_keys()[0] == b && changed->child() == left && changed->build_plan() == logical,
+        "expression rewrite changes keys without traversing retained buildPlan");
+    bool rejected = false;
+    try { first->execute(); } catch (const std::logic_error &error) {
+        rejected = std::string(error.what()) == "SubqueryAdaptiveBroadcastExec does not support RDD execution";
+    }
+    check(rejected,"source intermediate node refuses execution rather than invoking a broadcast or data backend");
+    auto empty = make<DPP>("empty",std::vector<int32_t>{},false,logical,Expressions{},left);
+    check(empty->build_keys().empty() && empty->indices().empty(),"node does not invent rule-level key eligibility checks");
+}
+void adaptive_broadcast_placeholder_lifetime() {
+    using DPP = e::SubqueryAdaptiveBroadcastExec;
+    e::PlanningHeapHost host;
+    e::PlanningRoot<const DPP> root;
+    int64_t child_id = 0;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto key = make<c::AttributeReference>("retained",duckdb::LogicalType::INTEGER);
+        auto child = make<Plan>("retained-child",Children{},Expressions{},Attributes{key}); child_id = child->id();
+        root = access.export_root(make<DPP>("retained",std::vector<int32_t>{0},true,
+            make<c::LocalRelation>(c::LogicalPlan::Attributes{key}),Expressions{key},child));
+    });
+    host.collect();
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto node = access.borrow(root);
+        check(node->child()->id() == child_id && node->build_plan()->output()[0] == node->build_keys()[0] &&
+            node->output()[0] == node->build_keys()[0],"all physical, logical and expression Member edges survive frame and GC");
+        check(bool(cast<DPP>(node->canonicalized())),"retained node canonicalizes after original frame ends");
+    });
+    root.reset(); host.collect(); host.close();
+}
 void switches() {
     for (bool exchange_enabled : {false, true}) for (bool subquery_enabled : {false, true}) {
         auto first_exchange = exchange(input()), second_exchange = exchange(input());
@@ -304,9 +471,11 @@ void wrapper_lifecycle_and_leaf_boundary() {
 int main() {
     try {
         lemo::test::physical::owner_run([] {
-            switches(); whole_plan_and_nested_reuse(); collision_and_invocation_scope();
+            switches(); whole_plan_and_nested_reuse(); collision_and_invocation_scope(); adaptive_subquery_reuse(); adaptive_broadcast_placeholder();
             output_remapping(); wrapper_lifecycle_and_leaf_boundary();
         });
+        adaptive_reuse_across_frames();
+        adaptive_broadcast_placeholder_lifetime();
         std::cout << "reuse_exchange_and_subquery_test passed\n"; return 0;
     } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -504,6 +504,80 @@ void unwrap_integral_comparisons(Fixture &f) {
         check(!custom.compiler.is_lossless_boolean_integral_cast(conversion) && forbidden_bind_calls==0,
             "Boolean qualification rejects custom Cast without invoking its unused bind callback");
     }
+    auto decimal=Rule::DecimalLiteral::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion,e::PlanningBorrow<const c::Literal> literal)
+            -> std::optional<d::Value> {return compiler_for(capture).unwrap_decimal_literal(conversion,literal);});
+    auto decimal_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,decimal);
+    const std::vector<std::pair<d::LogicalType,d::LogicalType>> decimal_pairs{
+        {d::LogicalType::DECIMAL(4,1),d::LogicalType::DECIMAL(8,2)},
+        {d::LogicalType::DECIMAL(9,2),d::LogicalType::DECIMAL(18,4)},
+        {d::LogicalType::DECIMAL(18,4),d::LogicalType::DECIMAL(38,8)}};
+    for(size_t index=0;index<decimal_pairs.size();++index) {
+        const auto &pair=decimal_pairs[index];auto column=attr("decimal",true,pair.first);auto local=planning_node<c::LocalRelation>(Attrs{column});
+        auto conversion=cast(f,column,pair.second);
+        check(conversion->throwable() && conversion->native_binding()->can_throw,"Decimal cast retains conservative global throwable metadata");
+        const std::vector<d::Value> rows{d::Value(pair.first),d::Value("-99.9").DefaultCastAs(pair.first),
+            d::Value("-1.2").DefaultCastAs(pair.first),d::Value("0").DefaultCastAs(pair.first),d::Value("1.2").DefaultCastAs(pair.first),d::Value("99.9").DefaultCastAs(pair.first)};
+        d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{pair.first});
+        for(size_t row=0;row<rows.size();++row)input.SetValue(0,row,rows[row]);input.SetCardinality(rows.size());
+        const auto execute=[&](const Expr &expression) {
+            lemo::CatalystExpressionCompiler compiler(f.connection,c::AttributeSeq({column}));auto native=compiler.compile(expression);
+            auto output=d::make_uniq<d::DataChunk>();output->Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BOOLEAN});
+            f.connection.context->RunFunctionInTransaction([&]{d::ExpressionExecutor executor(*f.connection.context,*native);executor.Execute(input,*output);});return output;
+        };
+        for(const char *text:{"-99.9","-1.2","0","1.2","99.9"})for(int op=0;op<6;++op)for(bool reverse:{false,true}) {
+            const Expr bound=literal(d::Value(text).DefaultCastAs(pair.second));
+            const Expr before=comparison(op,reverse?bound:Expr(conversion),reverse?Expr(conversion):bound);
+            const auto original=project(before,local);const auto rewritten=decimal_rule->apply(original);const auto after=value(rewritten);
+            check(!after->fast_equals(*before) && after->resolved() && original->same_output(*rewritten),"Decimal exact roundtrip actually removes only the widening Cast");
+            const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size(),"Decimal comparison cardinality");
+            for(size_t row=0;row<rows.size();++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),"Decimal rewrite retains native precision/NULL and comparison direction");
+            check(decimal_rule->apply(rewritten)->fast_equals(*rewritten) && conversion->throwable(),"Decimal rewrite converges without modifying global throwable");
+        }
+        const std::vector<std::string> rounded_values{"1.23","1.234","1.23456"};
+        const std::vector<std::string> overflow_values{"999999.99","9999999999.0000","999999999999999999.00000000"};
+        for(const auto &text:std::vector<std::string>{rounded_values[index],overflow_values[index]}) {
+            const auto original=project(comparison(0,conversion,literal(d::Value(text).DefaultCastAs(pair.second))),local);
+            check(decimal_rule->apply(original)==original,"nonexact or overflowing Decimal constant retains original expression");
+        }
+        const auto null_input=project(comparison(0,conversion,literal(d::Value(pair.second))),local);
+        check(decimal_rule->apply(null_input)==null_input,"Decimal NULL literal stays on original path");
+        const auto no_service=project(comparison(0,conversion,literal(d::Value("1.2").DefaultCastAs(pair.second))),local);
+        check(boolean_rule->apply(no_service)==no_service,"missing Decimal qualification preserves conservative plan");
+    }
+    {
+        const auto source_type=d::LogicalType::DECIMAL(4,1),target_type=d::LogicalType::DECIMAL(8,2);
+        auto column=attr("d",true,source_type);auto local=planning_node<c::LocalRelation>(Attrs{column});
+        const auto make_input=[&]{return project(comparison(0,cast(f,column,target_type),literal(d::Value("1.2").DefaultCastAs(target_type))),local);};
+        auto bad=Rule::DecimalLiteral::make(access,std::tuple<>{},
+            [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>) -> std::optional<d::Value> {return d::Value::BIGINT(1);});
+        rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,bad)->apply(make_input());},"incompatible Decimal literal proof");
+        auto failed=Rule::DecimalLiteral::make(access,std::tuple<>{},
+            [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>,e::PlanningBorrow<const c::Literal>) -> std::optional<d::Value> {throw std::runtime_error("decimal-proof-failure");});
+        rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,failed)->apply(make_input());},"decimal-proof-failure");
+        auto text=attr("text",true,d::LogicalType::VARCHAR);auto bad_source=cast(f,text,source_type);
+        const auto bad_input=project(comparison(0,cast(f,bad_source,target_type),literal(d::Value("1.2").DefaultCastAs(target_type))),planning_node<c::LocalRelation>(Attrs{text}));
+        check(bad_source->throwable() && !bad_source->foldable() &&
+            planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,failed)->apply(bad_input)==bad_input,
+            "Decimal adaptation never bypasses source error gate or calls proof for a throwing input");
+        const auto sample=planning_cast<const c::BinaryComparison>(value(make_input()));
+        auto facts=*sample->native_binding();facts.can_throw=true;
+        const auto operator_error=project(sample->with_native_binding(facts),local);
+        check(planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,failed)->apply(operator_error)==operator_error,
+            "Decimal adaptation retains independent comparison-operator throwable fact");
+        for(const auto &target:std::vector<d::LogicalType>{d::LogicalType::DECIMAL(4,0),d::LogicalType::DECIMAL(3,1)}) {
+            const auto input=project(comparison(0,cast(f,column,target),literal(d::Value("1").DefaultCastAs(target))),local);
+            check(decimal_rule->apply(input)==input,"scale or integer-capacity narrowing does not qualify as Decimal widening");
+        }
+        const auto try_input=project(comparison(0,cast(f,column,target_type,c::CastMode::Try),literal(d::Value("1.2").DefaultCastAs(target_type))),local);
+        check(decimal_rule->apply(try_input)==try_input,"Decimal TRY_CAST remains outside native widening candidate");
+        for(bool reverse:{false,true}) {
+            Fixture custom;auto conversion=cast(custom,column,target_type);forbidden_bind_calls=0;
+            d::CastFunctionSet::Get(*custom.connection.context).RegisterCastFunction(reverse?target_type:source_type,reverse?source_type:target_type,throwing_direct_bind);
+            check(!custom.compiler.unwrap_decimal_literal(conversion,planning_node<c::Literal>(d::Value("1.2").DefaultCastAs(target_type))) && forbidden_bind_calls==0,
+                "Decimal proof rejects either custom edge before unused bind callback");
+        }
+    }
     const std::vector<std::pair<d::LogicalType,d::LogicalType>> pairs{
         {d::LogicalType::TINYINT,d::LogicalType::FLOAT},{d::LogicalType::SMALLINT,d::LogicalType::FLOAT},
         {d::LogicalType::TINYINT,d::LogicalType::DOUBLE},{d::LogicalType::SMALLINT,d::LogicalType::DOUBLE},
