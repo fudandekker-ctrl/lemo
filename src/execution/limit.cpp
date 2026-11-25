@@ -125,6 +125,14 @@ PlanningRDD::Ptr CollectTailExec::do_execute() const {
     if (!result) throw std::logic_error("CollectTail RDD backend returned null");
     return result;
 }
+PlanningBorrow<const TakeOrderedAndProjectExec> TakeOrderedAndProjectExec::with_sort_order_and_child(
+        catalyst::SortOrder::Ordering order, Ptr input) const {
+    auto access = catalyst::CurrentAccess::get();
+    auto result = catalyst::NodeFactory<TakeOrderedAndProjectExec>::make(access, limit(), std::move(order),
+        project_list(), std::move(input), offset(), alias_projection_options());
+    result->copy_tags_from(*this);
+    return result;
+}
 TakeOrderedAndProjectExec::Prepared TakeOrderedAndProjectExec::prepare(PlanningOwnerAccess &access,
         int32_t limit, catalyst::SortOrder::Ordering order, NamedList projects, Ptr child,
         int32_t offset, catalyst::AliasProjectionOptions options) {

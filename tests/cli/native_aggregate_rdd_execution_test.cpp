@@ -101,14 +101,15 @@ struct Built {
     unsigned expanded=0;
     bool grouping=false;
     unsigned grouping_syntax=0;
-    bool count_distinct=false, all_null=false;
+    bool count_distinct=false, all_null=false, same_distinct_key=false;
+    uint32_t distinct_buckets=4;
 };
-Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false,bool star_only=false,bool mixed_false=false,bool owner_call=false,bool zero_domain=false,unsigned expanded=0,bool distinct_only=false) {
+Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false,bool star_only=false,bool mixed_false=false,bool owner_call=false,bool zero_domain=false,unsigned expanded=0,bool distinct_only=false,bool same_distinct_key=false,uint32_t distinct_buckets=4) {
     if (!owner_call) {
         e::PlanningHeapHost host; std::optional<Built> result;
         host.invoke([&](e::PlanningOwnerAccess &) {
             auto binding=util::ThreadContext::bind_root();
-            result.emplace(compile(fixed,grouped,projected,empty,huge_sum,star_only,mixed_false,true,zero_domain,expanded,distinct_only));
+            result.emplace(compile(fixed,grouped,projected,empty,huge_sum,star_only,mixed_false,true,zero_domain,expanded,distinct_only,same_distinct_key,distinct_buckets));
         });
         host.collect();host.close();result->owner_closed=true;return std::move(*result);
     }
@@ -123,11 +124,11 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     if(zero_domain) conf->set_conf_string("spark.sql.optimizer.excludedRules",
         conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
         ",org.apache.spark.sql.catalyst.optimizer.PropagateEmptyRelation,org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation");
-    conf->set_conf_string("spark.sql.shuffle.partitions","4");
+    conf->set_conf_string("spark.sql.shuffle.partitions",std::to_string(distinct_buckets));
     NativeReadSessionOptions options;
-    options.planner.join_selection.join_selection.num_shuffle_partitions=4;
-    options.preparations.requirements.num_shuffle_partitions=4;
-    options.preparations.requirements.default_num_shuffle_partitions=4;
+    options.planner.join_selection.join_selection.num_shuffle_partitions=int32_t(distinct_buckets);
+    options.preparations.requirements.num_shuffle_partitions=int32_t(distinct_buckets);
+    options.preparations.requirements.default_num_shuffle_partitions=int32_t(distinct_buckets);
     auto session=NativeReadSession::create(access,connection_owner,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
         make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),make_native_read_log_diagnostics(access),
         NativeReadCachePolicy::DisabledRegistration,options);
@@ -168,7 +169,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         attributes = logical->output();
     }
     if(zero_domain) logical=make<c::LocalRelation>(attributes);
-    auto count=bind_native_count(*connection,attributes[1])->to_aggregate_expression(distinct_only);
+    auto count=bind_native_count(*connection,attributes[same_distinct_key?0:1])->to_aggregate_expression(distinct_only);
     auto star=bind_native_count_star(*connection)->to_aggregate_expression();
     c::LogicalPlan::Expressions groups;
     c::Aggregate::AggregateList results;
@@ -227,7 +228,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         auto descriptor = query;
         auto &block = descriptor.native_blocks[0]; block.aggregation = true;
         if (grouped) block.groups = {test::query_column(descriptor,1,"key")};
-        block.aggregates = {{"count", {TypeKind::BigInt}, {test::query_column(descriptor,1,"value")}, true}};
+        block.aggregates = {{"count", {TypeKind::BigInt}, {test::query_column(descriptor,1,same_distinct_key?"key":"value")}, true}};
         if (grouped) test::query_outputs(descriptor, {{"key",test::query_column(descriptor,1,"key")},
             {"distinct_count",test::aggregate_reference({TypeKind::BigInt},1)}});
         else test::query_outputs(descriptor, {{"distinct_count", test::aggregate_reference({TypeKind::BigInt},1)}});
@@ -327,7 +328,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
     const auto final=cast<NativeAggregatePlanningRDD>(aggregate_root);
     check(final && final->phase_binding()->phase()==c::AggregateMode::Final,"root has no selected actual Final aggregate RDD");
     auto shuffle=cast<NativeShuffledPlanningRDD>(final->parent());
-    auto partial=shuffle?cast<NativeAggregatePlanningRDD>(shuffle->parent()):Borrow<NativeAggregatePlanningRDD>{};
+    auto partial=shuffle?cast<NativeAggregatePlanningRDD>(shuffle->parent()):cast<NativeAggregatePlanningRDD>(final->parent());
     check(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial && splits->value==(zero_domain?0:1),
         "permanent AggUtils did not retain one Partial/Shuffle/Final chain");
     if (distinct_only) {
@@ -341,7 +342,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             global_keys->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
             local_keys->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys &&
             local_keys->phase_binding()->states().empty() && global_keys->phase_binding()->states().empty() &&
-            key_shuffle->get_num_partitions() == 4 && partial->get_num_partitions() == 4,
+            key_shuffle->get_num_partitions() == int32_t(distinct_buckets) && partial->get_num_partitions() == int32_t(distinct_buckets),
             "DISTINCT must deduplicate across all maps before COUNT, with no aggregate state in key phases");
         // Local dedup alone is insufficient: the same value can occur in
         // different source partitions. Only the actual global-key parent qualifies.
@@ -355,19 +356,22 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         check(partial->phase_binding()->states().size() == 1 && final->phase_binding()->states().size() == 1 &&
             partial->phase_binding()->states()[0]->equals(*final->phase_binding()->states()[0]),
             "DISTINCT Final must consume the exact prepared COUNT state");
+        if (same_distinct_key) check(final->phase_binding()->local_partial_producer() == partial && !shuffle,
+            "same-key DISTINCT must retain its actual local Hash Partial producer");
         auto execution = lower_native_rdd_execution(view, {p::PlanId(120),0}, p::SessionId(121));
-        check(execution.query.validation && validate_plan(execution.query).size() == 3 && execution.query.stages.size() == 3,
+        const size_t expected_stages = same_distinct_key ? 2 : 3;
+        check(execution.query.validation && validate_plan(execution.query).size() == expected_stages && execution.query.stages.size() == expected_stages,
             "DISTINCT must retain source maps, key dedup reducers and final reducers");
         bool hash = false, gather = false; unsigned hash_exchanges = 0;
         for (const auto &stage : execution.query.stages) for (const auto &exchange : stage.exchanges) {
-            hash |= exchange.kind == ExchangeKind::Hash && exchange.buckets == 4;
-            if (exchange.kind == ExchangeKind::Hash && exchange.buckets == 4) ++hash_exchanges;
+            hash |= exchange.kind == ExchangeKind::Hash && exchange.buckets == distinct_buckets;
+            if (exchange.kind == ExchangeKind::Hash && exchange.buckets == distinct_buckets) ++hash_exchanges;
             gather |= exchange.kind == ExchangeKind::Gather && exchange.buckets == 1;
         }
-        check(hash && (grouped ? hash_exchanges == 2 : gather) && execution.public_schema.fields.size() == (grouped ? 2 : 1),
+        check(hash && (grouped ? hash_exchanges == (same_distinct_key?1U:2U) : gather) && execution.public_schema.fields.size() == (grouped ? 2 : 1),
             "DISTINCT must retain both actual exchanges and its public result layout");
         Built result{std::move(execution),false,runtime,grouped,false,empty};
-        result.zero_domain = zero_domain; result.count_distinct = true; return result;
+        result.zero_domain = zero_domain; result.count_distinct = true; result.same_distinct_key = same_distinct_key; result.distinct_buckets = distinct_buckets; return result;
     }
     if(star_only && !expanded) {
         check(!grouped && partial->parent()->region()->output().empty() &&
@@ -671,12 +675,16 @@ void run(const Directory &directory) {
     plans.push_back(compile(fixed32,true,false,false,false,false,false,false,false,0,true));
     plans.push_back(compile(fixed_nulls,true,false,false,false,false,false,false,false,0,true));
     plans.back().all_null = true;
+    for (bool empty : {false,true})
+        plans.push_back(compile(fixed,true,false,empty,false,false,false,false,false,0,true,true));
+    plans.push_back(compile(fixed32,true,false,false,false,false,false,false,false,0,true,true));
+    plans.push_back(compile(fixed,true,false,false,false,false,false,false,false,0,true,true,1));
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     // Reuse exactly the compiled artifact for replay; there is no live planner
     // or compile Connection when any Worker begins to execute it.
     const std::vector<size_t> replay{0,mixed_begin,mixed_begin+1,mixed_begin+2,mixed_begin+3,
-        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7,distinct_begin,distinct_begin+3,plans.size()-4};
+        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7,distinct_begin,distinct_begin+3,plans.size()-8,plans.size()-4,plans.size()-1};
     for(size_t iteration=0;iteration<plans.size()+replay.size();++iteration) {
         const auto plan_index = iteration < plans.size() ? iteration : replay.at(iteration-plans.size());
         const auto &built=plans[plan_index];
@@ -684,7 +692,7 @@ void run(const Directory &directory) {
         const auto result=coordinator.execute(built.execution.query);
         auto expected=oracle_sql(source,built.grouped,built.projected,built.empty,built.star_only,built.mixed_false);
         if (built.count_distinct) expected = std::string(built.grouped ? "SELECT key,count(DISTINCT " : "SELECT count(DISTINCT ") +
-            (built.all_null ? "NULL::BIGINT" : "value") + ") FROM " + source +
+            (built.all_null ? "NULL::BIGINT" : built.same_distinct_key ? "key" : "value") + ") FROM " + source +
             (built.empty ? " WHERE value < -1000" : "") + (built.grouped ? " GROUP BY key" : "");
         if (built.expanded && built.expanded < 5) {
             auto seed = "SELECT key,value FROM " + source;
@@ -738,7 +746,7 @@ void run(const Directory &directory) {
         for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected") {
             ++selected_attempts;selected[attempt.identity.stage_id].insert(attempt.identity.task_id);
         }
-        check(built.expanded>=5 || selected.size()==size_t(built.count_distinct?(built.zero_domain?2:3):(built.zero_domain?1:2)),"Aggregate selected a fabricated zero-map Attempt or lost a real Stage");
+        check(built.expanded>=5 || selected.size()==size_t(built.count_distinct?(built.same_distinct_key?2:(built.zero_domain?2:3)):(built.zero_domain?1:2)),"Aggregate selected a fabricated zero-map Attempt or lost a real Stage");
         unsigned total=0;
         for(const auto &stage:built.execution.query.stages) {
             if(stage.tasks.empty()) { check(!selected.count(stage.id),"zero-map Stage acquired an Attempt");continue; }
@@ -747,7 +755,7 @@ void run(const Directory &directory) {
             for(const auto &task:stage.tasks)check(found->second.count(task.id)==1,"selected Task IDs differ from actual plan domain");
             total+=unsigned(found->second.size());
         }
-        check((built.expanded>=5 || total==(built.count_distinct?((built.zero_domain?0U:3U)+4U+(built.grouped?4U:1U)):((built.zero_domain?0U:3U)+(built.grouped?4U:1U)))) && selected_attempts==total,"Aggregate did not dispatch three maps and all selected reducers");
+        check((built.expanded>=5 || total==(built.count_distinct?((built.zero_domain?0U:3U)+built.distinct_buckets+(built.same_distinct_key?0U:(built.grouped?4U:1U))):((built.zero_domain?0U:3U)+(built.grouped?4U:1U)))) && selected_attempts==total,"Aggregate did not dispatch three maps and all selected reducers");
     }
 }
 }

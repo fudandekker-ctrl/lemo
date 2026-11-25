@@ -22,6 +22,7 @@
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
@@ -123,7 +124,7 @@ void check_attribute(const c::AttributeReference &attribute, const Attributes &v
     }
     require(found, "native optimizer attribute escapes its input scope");
 }
-void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false) {
+void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false, bool sort_key_scope = false) {
     require(bool(expression), "null native optimizer expression");
     if (const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression)) {
         const auto function=c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
@@ -172,6 +173,8 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
             "native Limit/Offset Add requires its bound INTEGER native definition");
+    } else if (sort_key_scope && c::is_bound_bigint_column_offset(*expression)) {
+        (void)restore_native_binary_arithmetic(connection, static_cast<const c::BinaryArithmetic &>(*expression));
     } else if (exact<c::JsonToStructs>(*expression) || exact<c::StructsToJson>(*expression)) {
         const auto parser = c::CurrentAccess::get().cast<const c::FormatExpression>(expression);
         require(parser->binding_matches_input(), "native read JSON parser requires its bound input/schema");
@@ -197,8 +200,8 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         (void)restore_native_make_decimal(connection, *decimal);
     } else if (exact<c::SortOrder>(*expression)) {
         const auto order=c::CurrentAccess::get().cast<const c::SortOrder>(expression);
-        if (!exact<c::AttributeReference>(*order->child()) || !order->same_order_expressions().empty())
-            unsupported("native read Sort currently requires ordinary AttributeReference keys");
+        if ((!exact<c::AttributeReference>(*order->child()) && !c::is_bound_bigint_column_offset(*order->child())) || !order->same_order_expressions().empty())
+            unsupported("native read Sort requires direct attributes or bound BIGINT column offsets");
         const auto rebound=compiler.bind_order(order);
         require(order->binding_matches_input() && rebound->native_binding() &&
             *rebound->native_binding()==*order->native_binding(),
@@ -216,7 +219,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else unsupported("native read optimizer expression family is not yet supported");
     // Validate descendants explicitly: a resolved parent must not hide a UDF,
     // object expression, subquery, Cast, or stale reference inside its children.
-    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope);
+    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope,sort_key_scope || exact<c::SortOrder>(*expression));
     require(expression->resolved(), "native optimizer expression is unresolved");
     require(!expression->check_input_data_types().is_failure(), "native optimizer expression input type mismatch");
 }

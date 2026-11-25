@@ -36,7 +36,12 @@ SortKeys output_order(const PhysicalNode &node, SortKeys keys) {
 void retain_hash(const PhysicalNode &node, const OutputProperties &input, OutputProperties &output, bool composite = false, const PhysicalKey *groups = nullptr) {
     auto retain = [&](PartitioningGuarantee layout) {
         const auto width=layout.keys.size();
-        if(groups && !same_keys(layout.keys,*groups)) return;
+        if (groups && !same_keys(layout.keys,*groups)) {
+            // Hash(k,k) still keeps every k group within one bucket after an
+            // aggregate groups by k. Preserve both actual routing positions.
+            if (groups->size() != 1 || layout.keys.size() != 2 ||
+                layout.keys[0].value != groups->front().value || layout.keys[1].value != groups->front().value) return;
+        }
         if (layout.kind != PartitioningKind::Hash || !width || (!composite && width!=1) || !layout.hash ||
             layout.hash->key_types.size()!=width || layout.hash->comparisons.size()!=width ||
             !layout.partitions || !layout.bucket_groups.empty()) return;
@@ -423,11 +428,13 @@ public:
     static void aggregate_states(const PhysicalNode &node, const AggregateSpec &spec, ContractContext &c) {
         auto r = one(node.inputs().front().port);
         if (!spec.groups.empty()) {
-            require(spec.hash.has_value(), "grouped state aggregate has no selected Hash contract");
+            require(spec.hash.has_value() || spec.buckets == 1, "grouped state aggregate has no selected Hash contract");
             r.distribution.kind = DistributionKind::Clustered;
             r.distribution.keys = spec.groups;
             r.distribution.partitions = spec.buckets;
             r.distribution.hash = spec.hash;
+            if (spec.groups.size() == 1 && spec.hash && spec.hash->key_types.size() == 2)
+                r.distribution.key_match = KeyMatch::RepeatedSingleKey;
         }
         c.requirements = {r};
         if (c.children) {
@@ -571,6 +578,15 @@ bool distribution_satisfies(const OutputProperties &output, const DistributionRe
     if (requirement.kind == DistributionKind::Single) return single(output);
     if (requirement.kind == DistributionKind::Broadcast) return p.kind == PartitioningKind::Replicated;
     if (requirement.kind == DistributionKind::Clustered) {
+        if (requirement.key_match == KeyMatch::RepeatedSingleKey) {
+            return requirement.keys.size() == 1 && p.kind == PartitioningKind::Hash &&
+                p.keys.size() == 2 && p.hash && requirement.hash && p.hash->key_types.size() == 2 &&
+                p.hash->comparisons.size() == 2 && p.hash->key_types[0].EqualsIncludingCollation(p.hash->key_types[1]) &&
+                same_comparison(p.hash->comparisons[0], p.hash->comparisons[1]) &&
+                same_hash_contract(*p.hash, *requirement.hash) &&
+                p.keys[0].value == requirement.keys[0].value && p.keys[1].value == requirement.keys[0].value &&
+                p.bucket_groups.empty();
+        }
         if (single(output) && !requirement.hash) return true;
         return p.kind == PartitioningKind::Hash && p.hash && requirement.hash &&
             same_hash_contract(*p.hash, *requirement.hash) && same_keys(p.keys, requirement.keys) &&
