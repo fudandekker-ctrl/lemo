@@ -2325,9 +2325,9 @@
       "goal": "保源顺序、builder可变状态、residual、AVG/部分聚合、alias/ExprId、TopN/offset和嵌套裁剪。",
       "acceptance": "关系规则与DuckDB函数绑定分工保持，缺可选映射保合法原计划，实际provider与PG/Worker另验。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "9e922f316已推送main；仅源码发布，未编译/测试/review。",
       "next": "继续PushVariantIntoScan及native聚合映射/AVG provider，generic与物理执行缺口保持明确。",
       "note": "七阶段主体及受管状态完整写入，Session可选适配已接；当前实际native聚合映射/AVG provider未装。无新Task/wire/状态权威，不登记生产下推闭合。",
       "documents": [
