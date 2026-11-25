@@ -524,9 +524,9 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
                     ++calls; if (call->is_distinct()) ++distinct_calls;
                 }
             });
-            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && (calls == 1 || (calls == 2 && aggregate->grouping_expressions().size() == 1)) &&
+            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && (calls == 1 || calls == 2) &&
                 aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + calls,
-                "native DISTINCT requires one DISTINCT COUNT and optionally one ordinary COUNT with one grouping key");
+                "native DISTINCT requires one DISTINCT COUNT and optionally one ordinary COUNT with at most one grouping key");
             if (distinct_calls && calls == 2) for (const auto &result : aggregate->aggregate_expressions())
                 result->foreach([&](const Expr &value) {
                     if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {

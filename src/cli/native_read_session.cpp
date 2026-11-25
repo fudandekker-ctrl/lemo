@@ -172,7 +172,7 @@ public:
         }
         if (!keys_only && !request.aggregate_expressions.front())
             throw e::UnsupportedQueryExecutionPath("null native read aggregate phase");
-        const bool mixed = request.aggregate_expressions.size() == 2 && request.grouping_expressions.size() == 1 &&
+        const bool mixed = request.aggregate_expressions.size() == 2 && request.grouping_expressions.size() <= 1 &&
             request.aggregate_expressions[0] && request.aggregate_expressions[1] &&
             request.aggregate_expressions[0]->mode() == c::AggregateMode::PartialMerge && !request.aggregate_expressions[0]->is_distinct() &&
             request.aggregate_expressions[1]->mode() == c::AggregateMode::Partial && request.aggregate_expressions[1]->is_distinct();
