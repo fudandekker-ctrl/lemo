@@ -22,6 +22,10 @@ public:
         : connection_(connection), input_(input) {}
     duckdb::unique_ptr<duckdb::Expression> compile(const catalyst::Expression::Ptr &) const;
     std::optional<bool> qualify_up_cast(const duckdb::LogicalType &source, const duckdb::LogicalType &target) const;
+    std::optional<std::pair<duckdb::Value,int>> rounded_decimal_literal(
+        const execution::PlanningBorrow<const catalyst::Cast> &,
+        const execution::PlanningBorrow<const catalyst::Literal> &) const;
+    bool is_lossless_decimal_widening(const execution::PlanningBorrow<const catalyst::Cast> &) const;
     std::optional<duckdb::Value> unwrap_decimal_literal(
         const execution::PlanningBorrow<const catalyst::Cast> &,
         const execution::PlanningBorrow<const catalyst::Literal> &) const;

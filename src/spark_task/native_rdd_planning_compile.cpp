@@ -620,7 +620,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(partition_input);
     auto leaf=selection.root->region();
     if(partition_input) {
-        while(leaf->children().size()==1 && (e::CurrentAccess::get().cast<const e::ProjectExec>(leaf) || e::CurrentAccess::get().cast<const e::FilterExec>(leaf) || e::CurrentAccess::get().cast<const e::LocalLimitExec>(leaf)))leaf=leaf->children()[0];
+        while(leaf->children().size()==1 && (e::CurrentAccess::get().cast<const e::ProjectExec>(leaf) || e::CurrentAccess::get().cast<const e::FilterExec>(leaf) || e::CurrentAccess::get().cast<const e::LocalLimitExec>(leaf) || e::CurrentAccess::get().cast<const e::GlobalLimitExec>(leaf)))leaf=leaf->children()[0];
         require(leaf->fast_equals(*partition_input->region()),"partition input lost its actual physical leaf");
     }
     const bool input_pipeline=partition_input && partition_input!=selection.root;
@@ -1314,8 +1314,10 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
     }
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
     if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
-        require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node) || access.cast<const e::LocalLimitExec>(node)) && !sort_binding,
-            "partition input supports actual Project/Filter/LocalLimit consumers only");
+        require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node) || access.cast<const e::LocalLimitExec>(node) ||
+            (access.cast<const e::GlobalLimitExec>(node) && parent->get_num_partitions()==1 &&
+             access.cast<const c::SinglePartition>(parent->region()->output_partitioning()))) && !sort_binding,
+            "partition input requires P/F, LocalLimit or actual Single GlobalLimit");
     if (parent && find_native_one_row_input(*parent))
         require(node && (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)),
             "OneRowRelation supports actual Project/Filter consumers only");

@@ -507,7 +507,15 @@ void unwrap_integral_comparisons(Fixture &f) {
     auto decimal=Rule::DecimalLiteral::make(access,c::qualify_native(f.owner),
         [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion,e::PlanningBorrow<const c::Literal> literal)
             -> std::optional<d::Value> {return compiler_for(capture).unwrap_decimal_literal(conversion,literal);});
-    auto decimal_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,decimal);
+    auto decimal_qualification=Rule::DecimalQualification::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion) {
+            return compiler_for(capture).is_lossless_decimal_widening(conversion);
+        });
+    auto decimal_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,decimal,decimal_qualification);
+    auto decimal_rounding=Rule::RoundedDecimal::make(access,c::qualify_native(f.owner),
+        [](e::PlanningOwnerAccess &,const NativeCapture &capture,e::PlanningBorrow<const c::Cast> conversion,e::PlanningBorrow<const c::Literal> literal)
+            -> std::optional<std::pair<d::Value,int>> {return compiler_for(capture).rounded_decimal_literal(conversion,literal);});
+    auto rounded_decimal_rule=planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,decimal,decimal_qualification,decimal_rounding);
     const std::vector<std::pair<d::LogicalType,d::LogicalType>> decimal_pairs{
         {d::LogicalType::DECIMAL(4,1),d::LogicalType::DECIMAL(8,2)},
         {d::LogicalType::DECIMAL(9,2),d::LogicalType::DECIMAL(18,4)},
@@ -516,8 +524,10 @@ void unwrap_integral_comparisons(Fixture &f) {
         const auto &pair=decimal_pairs[index];auto column=attr("decimal",true,pair.first);auto local=planning_node<c::LocalRelation>(Attrs{column});
         auto conversion=cast(f,column,pair.second);
         check(conversion->throwable() && conversion->native_binding()->can_throw,"Decimal cast retains conservative global throwable metadata");
-        const std::vector<d::Value> rows{d::Value(pair.first),d::Value("-99.9").DefaultCastAs(pair.first),
+        std::vector<d::Value> rows{d::Value(pair.first),d::Value("-99.9").DefaultCastAs(pair.first),
             d::Value("-1.2").DefaultCastAs(pair.first),d::Value("0").DefaultCastAs(pair.first),d::Value("1.2").DefaultCastAs(pair.first),d::Value("99.9").DefaultCastAs(pair.first)};
+        for(const char *text:{"-1.3","1.3","-1.23","1.23","-1.24","1.24","-1.2345","1.2345","-1.2346","1.2346","-0.1","0.1","-0.01","0.01","-0.0001","0.0001"})
+            rows.push_back(d::Value(text).DefaultCastAs(pair.first));
         d::DataChunk input;input.Initialize(d::Allocator::DefaultAllocator(),{pair.first});
         for(size_t row=0;row<rows.size();++row)input.SetValue(0,row,rows[row]);input.SetCardinality(rows.size());
         const auto execute=[&](const Expr &expression) {
@@ -539,6 +549,65 @@ void unwrap_integral_comparisons(Fixture &f) {
         for(const auto &text:std::vector<std::string>{rounded_values[index],overflow_values[index]}) {
             const auto original=project(comparison(0,conversion,literal(d::Value(text).DefaultCastAs(pair.second))),local);
             check(decimal_rule->apply(original)==original,"nonexact or overflowing Decimal constant retains original expression");
+        }
+        const auto typed=[&](const char *text){return d::Value(text).DefaultCastAs(pair.second);};
+        const d::Value missing(pair.second);
+        const auto nonexact=d::Value(rounded_values[index]).DefaultCastAs(pair.second);
+        const auto overflow=d::Value(overflow_values[index]).DefaultCastAs(pair.second);
+        const std::vector<std::vector<d::Value>> lists{{},{missing},{missing,missing},{typed("0"),typed("1.2"),typed("1.2")},
+            {nonexact},{overflow},{nonexact,overflow},{missing,nonexact,overflow},{missing,typed("-1.2"),nonexact,overflow}};
+        const auto membership=[&](const std::vector<d::Value> &items,bool hashed,bool legacy) -> Expr {
+            if(hashed)return f.compiler.bind_in_set(planning_node<c::InSet>(conversion,c::LiteralValueSet(items),legacy));
+            c::Expression::Children values;for(const auto &item:items)values.push_back(literal(item));
+            return f.compiler.bind_in(planning_node<c::In>(conversion,values,legacy));
+        };
+        for(size_t shape=0;shape<lists.size();++shape)for(bool hashed:{false,true})for(bool legacy:{false,true})for(bool negate:{false,true}) {
+            const Expr member=membership(lists[shape],hashed,legacy);const Expr before=negate?Expr(planning_node<c::Not>(member)):member;
+            const auto original=project(before,local);const auto rewritten=decimal_rule->apply(original);const auto after=value(rewritten);
+            check(shape==0?after==before:!after->fast_equals(*before),"only nonempty qualified Decimal membership unwraps");
+            check(after->resolved() && original->same_output(*rewritten),"Decimal membership binding and output identity");
+            const Expr result=negate?planning_cast<const c::Not>(after)->child():after;
+            if(shape>=4 && shape<=6)check(result->node_name()=="And","all nonrepresentable Decimal items retain falseIfNotNull");
+            size_t uses=0;after->foreach([&](const Expr &node){if(node->fast_equals(*column))++uses;});
+            check(uses==1,"Decimal membership does not duplicate input evaluation");
+            const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size(),"Decimal membership cardinality");
+            for(size_t row=0;row<rows.size();++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),"Decimal IN/INSET/NOT retain native NULL, precision, duplicate and legacy results");
+            check(decimal_rule->apply(rewritten)->fast_equals(*rewritten),"Decimal membership converges");
+        }
+        for(bool hashed:{false,true}) {
+            const auto original=project(membership({missing},hashed,false),local);
+            check(planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,decimal)->apply(original)==original,
+                "NULL-only Decimal membership requires separate lossless column qualification");
+            auto failed_qualification=Rule::DecimalQualification::make(access,std::tuple<>{},
+                [](e::PlanningOwnerAccess &,const std::tuple<> &,e::PlanningBorrow<const c::Cast>)->bool{throw std::runtime_error("decimal-column-proof-failure");});
+            const auto fresh=project(membership({typed("1.2")},hashed,false),local);
+            rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,decimal,failed_qualification)->apply(fresh);},"decimal-column-proof-failure");
+        }
+        const std::vector<std::vector<std::string>> thresholds{
+            {"1.23","1.26","-1.23","-1.26","0.05","-0.05","99.94","-99.94"},
+            {"1.234","1.236","-1.234","-1.236","0.005","-0.005","99.994","-99.994"},
+            {"1.23454","1.23456","-1.23454","-1.23456","0.00005","-0.00005","99.99994","-99.99994"}};
+        for(const auto &text:thresholds[index])for(int op=0;op<6;++op)for(bool reverse:{false,true}) {
+            const Expr bound=literal(d::Value(text).DefaultCastAs(pair.second));
+            const Expr before=comparison(op,reverse?bound:Expr(conversion),reverse?Expr(conversion):bound);
+            const auto original=project(before,local);const auto rewritten=rounded_decimal_rule->apply(original);const auto after=value(rewritten);
+            check(!after->fast_equals(*before) && after->resolved() && original->same_output(*rewritten),"nonexact Decimal threshold actually adjusts comparison");
+            const auto expected=execute(before),actual=execute(after);check(expected->size()==actual->size(),"rounded Decimal cardinality");
+            for(size_t row=0;row<rows.size();++row)check(d::Value::NotDistinctFrom(expected->GetValue(0,row),actual->GetValue(0,row)),"Decimal rounding preserves native NULL/positive/negative comparisons in both directions");
+            check(rounded_decimal_rule->apply(rewritten)->fast_equals(*rewritten),"rounded Decimal comparison converges");
+        }
+        const auto overflow_input=project(comparison(0,conversion,literal(overflow)),local);
+        check(rounded_decimal_rule->apply(overflow_input)==overflow_input,"Decimal constant narrowing overflow preserves original Cast comparison");
+        const auto make_nonexact=[&]{return project(comparison(0,conversion,literal(nonexact)),local);};
+        for(int failure=0;failure<3;++failure) {
+            auto invalid=Rule::RoundedDecimal::make(access,failure,
+                [](e::PlanningOwnerAccess &,const int &failure,e::PlanningBorrow<const c::Cast> conversion,e::PlanningBorrow<const c::Literal>)
+                    -> std::optional<std::pair<d::Value,int>> {
+                    if(failure==2)throw std::runtime_error("decimal-rounding-failure");
+                    return std::make_pair(failure==0?d::Value(conversion->child()->data_type()):d::Value::BIGINT(1),failure==0?0:1);
+                });
+            rejects([&]{planning_node<Rule>(binder,in_binder,set_binder,floating,floating_qualification,rounded,endpoint,boolean,boolean_order,decimal,decimal_qualification,invalid)->apply(make_nonexact());},
+                failure==0?"invalid Decimal rounding direction":failure==1?"incompatible Decimal literal proof":"decimal-rounding-failure");
         }
         const auto null_input=project(comparison(0,conversion,literal(d::Value(pair.second))),local);
         check(decimal_rule->apply(null_input)==null_input,"Decimal NULL literal stays on original path");

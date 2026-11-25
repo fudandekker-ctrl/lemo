@@ -343,8 +343,8 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                     same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
                 // Only certified ordered P/F needs a one-step property cut.
                 // Ordinary local chains keep their original compilation path.
-                if(e::CurrentAccess::get().cast<const e::LocalLimitExec>(physical) && find_native_partition_input(*current)) {
-                    narrow->limit_binding()->validate(*e::CurrentAccess::get().cast<const e::LocalLimitExec>(physical),*narrow->parent());
+                if(e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) && find_native_partition_input(*current)) {
+                    narrow->limit_binding()->validate(*e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical),*narrow->parent());
                     region.steps.push_back(physical);physical=physical->children()[0];boundary=narrow->parent();continue;
                 }
                 if(e::CurrentAccess::get().cast<const e::SortExec>(physical) ||
@@ -1230,7 +1230,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 if(const auto project=e::CurrentAccess::get().cast<const e::ProjectExec>(step))
                     value_references=projected_references(project->project_list(),current,value_references);
                 else require(bool(e::CurrentAccess::get().cast<const e::FilterExec>(step)) ||
-                    bool(e::CurrentAccess::get().cast<const e::LocalLimitExec>(step)) ||
+                    bool(e::CurrentAccess::get().cast<const e::BaseLimitExec>(step)) ||
                     bool(e::CurrentAccess::get().cast<const e::CollectLimitExec>(step)),
                     "native local provenance contains another operator family");
                 current=step->output();

@@ -37,6 +37,8 @@ public:
     using RoundedFloating = PlanningClosure<std::optional<std::pair<duckdb::Value, int>>(
         PlanningBorrow<const Cast>, PlanningBorrow<const Literal>)>;
     using FloatingEndpoint = PlanningClosure<int(PlanningBorrow<const Cast>, PlanningBorrow<const Literal>)>;
+    using RoundedDecimal = RoundedFloating;
+    using DecimalQualification = PlanningClosure<bool(PlanningBorrow<const Cast>)>;
     using DecimalLiteral = PlanningClosure<std::optional<duckdb::Value>(
         PlanningBorrow<const Cast>, PlanningBorrow<const Literal>)>;
     using BooleanFloatingOrder = PlanningClosure<std::optional<std::pair<int,int>>(
@@ -54,9 +56,11 @@ private:
     using BooleanStored = typename FieldCodec<BooleanQualification>::Stored;
     using BooleanOrderStored = typename FieldCodec<BooleanFloatingOrder>::Stored;
     using DecimalStored = typename FieldCodec<DecimalLiteral>::Stored;
-    struct GCArgs { std::string name; std::tuple<Stored, InStored, InSetStored, FloatingStored, QualificationStored, RoundedStored, EndpointStored, BooleanStored, BooleanOrderStored, DecimalStored> fields; };
+    using DecimalQualificationStored = typename FieldCodec<DecimalQualification>::Stored;
+    using RoundedDecimalStored = typename FieldCodec<RoundedDecimal>::Stored;
+    struct GCArgs { std::string name; std::tuple<Stored, InStored, InSetStored, FloatingStored, QualificationStored, RoundedStored, EndpointStored, BooleanStored, BooleanOrderStored, DecimalStored, DecimalQualificationStored, RoundedDecimalStored> fields; };
     friend struct NodeFactory<UnwrapCastInBinaryComparison>;
-    static GCArgs prepare(PlanningOwnerAccess &access, ComparisonBinder binder = {}, InBinder in = {}, InSetBinder in_set = {}, FloatingLiteral floating = {}, FloatingQualification qualification = {}, RoundedFloating rounded = {}, FloatingEndpoint endpoint = {}, BooleanQualification boolean = {}, BooleanFloatingOrder boolean_order = {}, DecimalLiteral decimal = {}) {
+    static GCArgs prepare(PlanningOwnerAccess &access, ComparisonBinder binder = {}, InBinder in = {}, InSetBinder in_set = {}, FloatingLiteral floating = {}, FloatingQualification qualification = {}, RoundedFloating rounded = {}, FloatingEndpoint endpoint = {}, BooleanQualification boolean = {}, BooleanFloatingOrder boolean_order = {}, DecimalLiteral decimal = {}, DecimalQualification decimal_qualification = {}, RoundedDecimal rounded_decimal = {}) {
         return {"org.apache.spark.sql.catalyst.optimizer.UnwrapCastInBinaryComparison",
             {FieldCodec<ComparisonBinder>::store(access, std::move(binder)),
                 FieldCodec<InBinder>::store(access, std::move(in)), FieldCodec<InSetBinder>::store(access, std::move(in_set)),
@@ -66,7 +70,9 @@ private:
                 FieldCodec<FloatingEndpoint>::store(access, std::move(endpoint)),
                 FieldCodec<BooleanQualification>::store(access, std::move(boolean)),
                 FieldCodec<BooleanFloatingOrder>::store(access, std::move(boolean_order)),
-                FieldCodec<DecimalLiteral>::store(access, std::move(decimal))}};
+                FieldCodec<DecimalLiteral>::store(access, std::move(decimal)),
+                FieldCodec<DecimalQualification>::store(access, std::move(decimal_qualification)),
+                FieldCodec<RoundedDecimal>::store(access, std::move(rounded_decimal))}};
     }
 public:
     UnwrapCastInBinaryComparison(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -80,6 +86,6 @@ private:
     ComparisonBinder binder() const {
         auto access = CurrentAccess::get(); return FieldRead<Stored>::read(access, fields_.get<0>());
     }
-    PlanningFields<Stored, InStored, InSetStored, FloatingStored, QualificationStored, RoundedStored, EndpointStored, BooleanStored, BooleanOrderStored, DecimalStored> fields_;
+    PlanningFields<Stored, InStored, InSetStored, FloatingStored, QualificationStored, RoundedStored, EndpointStored, BooleanStored, BooleanOrderStored, DecimalStored, DecimalQualificationStored, RoundedDecimalStored> fields_;
 };
 } // namespace lemo::catalyst

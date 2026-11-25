@@ -226,14 +226,35 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_decimal(const PlanningBorro
             conversion->is_try_cast() || conversion->child()->foldable() || conversion->child()->throwable()) return comparison;
     const auto proof=FieldRead<DecimalStored>::read(access,fields_.get<9>());
     if (!proof) return comparison;
-    const auto value=proof(conversion,literal);
-    if (!value) return comparison;
+    auto value=proof(conversion,literal);
+    int rounding=0;
+    if (!value) {
+        const auto rounded=FieldRead<RoundedDecimalStored>::read(access,fields_.get<11>());
+        if (!rounded) return comparison;
+        const auto result=rounded(conversion,literal);
+        if (!result) return comparison;
+        if (result->second!=-1 && result->second!=1) throw std::logic_error("invalid Decimal rounding direction");
+        value=result->first;rounding=result->second;
+    }
     const auto source=conversion->child();
     if (value->IsNull() || !value->type().EqualsIncludingCollation(source->data_type()))
         throw std::logic_error("incompatible Decimal literal proof");
     const auto narrowed=NodeFactory<Literal>::make(access,*value);
-    const auto request=access.cast<const BinaryComparison>(comparison->with_new_children(
+    auto request=access.cast<const BinaryComparison>(comparison->with_new_children(
         reversed?Expression::Children{narrowed,source}:Expression::Children{source,narrowed}));
+    if (rounding) {
+        if (access.cast<const EqualNullSafe>(comparison)) return Literal::false_literal();
+        if (access.cast<const EqualTo>(comparison)) return null_preserving(source,false);
+        const bool gt=bool(access.cast<const GreaterThan>(comparison)),ge=bool(access.cast<const GreaterThanOrEqual>(comparison));
+        const bool lt=bool(access.cast<const LessThan>(comparison)),le=bool(access.cast<const LessThanOrEqual>(comparison));
+        if (!gt && !ge && !lt && !le) return comparison;
+        const bool greater=reversed?(lt||le):(gt||ge);
+        const Expr left=reversed?Expr(narrowed):source,right=reversed?source:Expr(narrowed);
+        if (greater && rounding<0) request=reversed?PlanningBorrow<const BinaryComparison>(NodeFactory<LessThanOrEqual>::make(access,left,right)):PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThanOrEqual>::make(access,left,right));
+        else if (greater) request=reversed?PlanningBorrow<const BinaryComparison>(NodeFactory<LessThan>::make(access,left,right)):PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThan>::make(access,left,right));
+        else if (rounding<0) request=reversed?PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThan>::make(access,left,right)):PlanningBorrow<const BinaryComparison>(NodeFactory<LessThan>::make(access,left,right));
+        else request=reversed?PlanningBorrow<const BinaryComparison>(NodeFactory<GreaterThanOrEqual>::make(access,left,right)):PlanningBorrow<const BinaryComparison>(NodeFactory<LessThanOrEqual>::make(access,left,right));
+    }
     const auto bind=binder();
     if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native comparison binding");
     const auto result=bind(request);
@@ -247,19 +268,23 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     auto access = CurrentAccess::get();
     const auto in = access.cast<const In>(expression);
     const auto set = access.cast<const InSet>(expression);
-    if ((!in && !set) || !expression->deterministic() || expression->throwable()) return expression;
+    if ((!in && !set) || !expression->deterministic()) return expression;
     if (in && (!in->binding_matches_input() || in->list().empty())) return expression;
     if (set && (!set->binding_matches_input() || set->hset().empty())) return expression;
     const auto conversion = access.cast<const Cast>(in ? in->value() : set->child());
     if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
             conversion->child()->foldable()) return expression;
     const auto source = conversion->child();
+    const bool decimal=source->data_type().id()==Id::DECIMAL && conversion->data_type().id()==Id::DECIMAL;
+    if (decimal) {
+        if (source->throwable() || (in?in->native_binding()->can_throw:set->native_binding()->can_throw)) return expression;
+    } else if (expression->throwable()) return expression;
     const int width = signed_width(source->data_type());
     const bool floating = conversion->data_type().id() == Id::FLOAT || conversion->data_type().id() == Id::DOUBLE;
     const bool boolean_source = source->data_type() == duckdb::LogicalType::BOOLEAN;
     if (boolean_source) {
         if (!signed_width(conversion->data_type()) && !floating) return expression;
-    } else if (!floating && (!width || signed_width(conversion->data_type()) <= width ||
+    } else if (!floating && !decimal && (!width || signed_width(conversion->data_type()) <= width ||
             !conversion->native_binding()->safe_numeric_widening)) return expression;
     std::vector<duckdb::Value> values;
     if (in) {
@@ -272,6 +297,11 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     if (boolean_source) {
         const auto qualification = FieldRead<BooleanStored>::read(access, fields_.get<7>());
         if (!qualification || !qualification(conversion)) return expression;
+    }
+    const auto decimal_proof=FieldRead<DecimalStored>::read(access,fields_.get<9>());
+    if (decimal) {
+        const auto qualification=FieldRead<DecimalQualificationStored>::read(access,fields_.get<10>());
+        if (!decimal_proof || !qualification || !qualification(conversion)) return expression;
     }
     const auto proof = FieldRead<FloatingStored>::read(access, fields_.get<3>());
     const auto boolean_order=FieldRead<BooleanOrderStored>::read(access,fields_.get<8>());
@@ -286,7 +316,12 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expr
     for (const auto &value : values) {
         if (!value.type().EqualsIncludingCollation(conversion->data_type())) return expression;
         if (value.IsNull()) nulls.emplace_back(source->data_type());
-        else if (floating && boolean_source) {
+        else if (decimal) {
+            const auto inverse=decimal_proof(conversion,NodeFactory<Literal>::make(access,value));
+            if (!inverse) continue;
+            if (inverse->IsNull() || !inverse->type().EqualsIncludingCollation(source->data_type())) throw std::logic_error("incompatible Decimal literal proof");
+            narrowed.push_back(*inverse);
+        } else if (floating && boolean_source) {
             const auto order=boolean_order(conversion,NodeFactory<Literal>::make(access,value));
             if (!order) return expression;
             if (!valid_boolean_order(*order)) throw std::logic_error("invalid Boolean floating order proof");
