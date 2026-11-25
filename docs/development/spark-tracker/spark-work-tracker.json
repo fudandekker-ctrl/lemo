@@ -2669,9 +2669,9 @@
       "goal": "保注册表单一authority、clone隔离/共享builder、metadata与LP构造区分及view temp权限/记录。",
       "acceptance": "三类和真实会话流程替代throw-only入口；native种子/上层TVF及运行另验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "47eb3acfc已推送main；仅源码发布，未编译/测试/review。",
       "next": "继续固定源TVF未解析节点、多态UDTF及ResolveFunctions整规则依赖；实际registry provider/population待接。",
       "note": "复用既有generic注册表和同一个AnalysisContext；缺provider明确失败，无假builtin/空成功。",
       "documents": [
