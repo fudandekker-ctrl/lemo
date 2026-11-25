@@ -2,6 +2,10 @@
 #include "lemo/catalyst/expressions/native_callable.hpp"
 #include "lemo/duckdb/expression_definition.hpp"
 namespace lemo {
+namespace catalyst { class PythonUDF; }
+// Qualify the permanent scalar UDF against its real native definition. This
+// neither evaluates arguments nor manufactures bindings for unknown functions.
+void qualify_native_scalar_udf(const catalyst::PythonUDF &);
 // Bind one native scalar function to argument slot zero, then freeze only its
 // native definition. Native function environment provisioning stays explicit.
 catalyst::NativeCallablePtr bind_native_callable(duckdb::Connection &, const std::string &schema,

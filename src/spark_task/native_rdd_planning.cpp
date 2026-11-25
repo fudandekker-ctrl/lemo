@@ -1,3 +1,4 @@
+#include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -71,7 +72,7 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             self(self,merge->left());self(self,merge->right());return;
         }
         const auto join = execution::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node);
-        require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectTailExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ExpandExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
+        require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectTailExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ExpandExec>(node)) || bool(::lemo::is_native_projection(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
             (join && (execution::CurrentAccess::get().cast<const c::Inner>(join->join_type()) ||
                 execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()) || (execution::CurrentAccess::get().cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft) || execution::CurrentAccess::get().cast<const c::FullOuter>(join->join_type()) || ((execution::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type()) || execution::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && !join->is_skew_join()),
             "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner/LeftOuter/RightOuter-BuildLeft/FullOuter/LeftSemi/LeftAnti ShuffledHashJoin regions");
@@ -98,7 +99,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
         if (!input) throw std::invalid_argument("native planning RDD has a null actual input");
         const auto partition_input=find_native_partition_input(*inputs[i]);
         if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
-            require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
+            require(bool(::lemo::is_native_projection(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
                 bool(access.cast<const execution::ExpandExec>(region)) ||
                 bool(access.cast<const execution::LocalLimitExec>(region)) || bool(access.cast<const execution::GlobalLimitExec>(region)) ||
                 (access.cast<const execution::SortExec>(region) &&
@@ -115,7 +116,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
                  !access.cast<const NativeCollectLimitPlanningRDD>(inputs[i])),
                 "partition input requires a qualified narrow, collection or Exchange consumer");
         if (find_native_one_row_input(*inputs[i]))
-            require(bool(access.cast<const execution::ProjectExec>(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
+            require(bool(::lemo::is_native_projection(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
                 bool(access.cast<const execution::ExpandExec>(region)) ||
                 bool(access.cast<const execution::BaseLimitExec>(region)) || bool(access.cast<const execution::SortExec>(region)) ||
                 bool(access.cast<const execution::CollectLimitExec>(region)) || bool(access.cast<const execution::CollectTailExec>(region)) ||
@@ -239,7 +240,7 @@ NativeBatchPlanningRDD::Ptr find_native_partition_input(const NativeBatchPlannin
     auto current=root.self();auto access=e::CurrentAccess::get();
     if(const auto collect=access.cast<const NativeCollectLimitPlanningRDD>(current))current=collect->parent();
     while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current)) {
-        if(!access.cast<const execution::ProjectExec>(narrow->region()) &&
+        if(!::lemo::is_native_projection(narrow->region()) &&
             !access.cast<const execution::FilterExec>(narrow->region()) &&
             !access.cast<const execution::LocalLimitExec>(narrow->region()) &&
             !(access.cast<const execution::SortExec>(narrow->region()) &&
@@ -256,7 +257,7 @@ execution::PlanningBorrow<const NativeOneRowPlanningRDD> find_native_one_row_inp
     auto current=root.self();
     auto access=execution::CurrentAccess::get();
     while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current)) {
-        if(!access.cast<const execution::ProjectExec>(narrow->region()) &&
+        if(!::lemo::is_native_projection(narrow->region()) &&
            !access.cast<const execution::FilterExec>(narrow->region()) &&
            !access.cast<const execution::BaseLimitExec>(narrow->region()) &&
            !access.cast<const execution::SortExec>(narrow->region()))return {};
@@ -339,7 +340,7 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
     validate_input(node, parent, sort_binding, limit_binding, services.get(), services.context());
     require(node && parent, "native narrow RDD requires its real node and parent");
     auto region = node->clone();
-    require(region->children().size() == 1 && (access.cast<const execution::ProjectExec>(region) ||
+    require(region->children().size() == 1 && (::lemo::is_native_projection(region) ||
         access.cast<const execution::FilterExec>(region) || access.cast<const execution::SortExec>(region) ||
         access.cast<const execution::BaseLimitExec>(region) || access.cast<const execution::ExpandExec>(region)), "native narrow RDD requires its actual supported unary region");
     require(services.get() == parent->services(), "native narrow parent belongs to different Task services");
@@ -735,7 +736,7 @@ namespace {
 void qualify_broadcast_parent(NativeBatchPlanningRDD::Ptr parent) {
     auto leaf=parent;
     while(const auto narrow=execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(leaf)) {
-        require(execution::CurrentAccess::get().cast<const e::ProjectExec>(narrow->region()) ||
+        require(::lemo::is_native_projection(narrow->region()) ||
             execution::CurrentAccess::get().cast<const e::FilterExec>(narrow->region()),
             "native broadcast input currently requires fixed Scan/Project/Filter");
         for(const auto &expression:narrow->region()->expressions())
@@ -849,7 +850,7 @@ execution::PlanningBorrow<const NativeShuffledPlanningRDD> join_shuffle(NativeBa
     auto access=e::CurrentAccess::get();
     while (const auto narrow=access.cast<const NativeNarrowPlanningRDD>(input)) {
         const auto sort=access.cast<const e::SortExec>(narrow->region());
-        require((sort && !sort->global()) || access.cast<const e::ProjectExec>(narrow->region()) ||
+        require((sort && !sort->global()) || ::lemo::is_native_projection(narrow->region()) ||
             access.cast<const e::FilterExec>(narrow->region()), "native SMJ input crossed a nonlocal operator");
         input=narrow->parent();
     }
@@ -1088,7 +1089,7 @@ void NativeWindowGroupLimitPlanningRDD::validate() const {
     } else {
         auto source=sorted->parent();
         while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(source)) {
-            require(access.cast<const execution::ProjectExec>(source->region()) || access.cast<const execution::FilterExec>(source->region()),
+            require(::lemo::is_native_projection(source->region()) || access.cast<const execution::FilterExec>(source->region()),
                 "WindowGroupLimit Partial requires fixed-source Project/Filter");
             for(const auto &expression:source->region()->expressions())
                 require(expression && expression->deterministic(),"WindowGroupLimit Partial requires deterministic source expressions");

@@ -2579,14 +2579,45 @@
       "published": true,
       "accepted": false,
       "delivery": "2f73830f0已推送main；仅源码发布，未编译/测试/review。",
-      "next": "按完整Native Eval模块接闭合Task region与原生scalar/table执行，保持原物理身份及生命周期。",
-      "note": "无Python进程/row codec/第二状态权威；实际provider缺失明确拒绝，非生产计算完成。",
+      "next": "qualified scalar NativeRDD/Task lowering源码已接续；继续UDTF独立原生执行和实际运行合同验证。",
+      "note": "scalar provider限定接线未验证，UDTF provider仍拒绝；不计生产计算完成。",
       "documents": [
         "docs/reference/spark-plan.md#python-evals"
       ],
       "related_task_ids": [],
       "depends_on": [
         "CORE-PYTHON-UDTF-EXTRACTION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-NATIVE-SCALAR-EVAL",
+      "title": "接通原生 scalar Eval 的 RDD、参数/函数链及 Task 编译",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-NATIVE-SCALAR-EVAL",
+      "source": "固定Spark EvalPythonExec/EvaluatorFactory与DuckDB2.0.0函数稳定性/CSE源码，现有NativeNarrow完整消费链。",
+      "goal": "保原PP身份和父域约束，复用真实函数/参数列/链计算/输出与原RDD生命周期。",
+      "acceptance": "限定native函数定义的完整源码接线；运行、异常/ND与PG可达性另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "继续UDTF原生完整模块、TABLE/多态分析及剩余主干集成；当前native scalar代码待集中编译/验证。",
+      "note": "参数先求值一次再列引用；无全局UDF编译放行、无新Stage/协议/serde。Named和非eager绑定拒绝；原父域确定性限制保留。",
+      "documents": [
+        "docs/reference/spark-plan.md#native-scalar-eval"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-PYTHON-PHYSICAL-EVALS"
       ],
       "reports": [],
       "updated": "2026-11-26"

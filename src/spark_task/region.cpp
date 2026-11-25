@@ -1,3 +1,5 @@
+#include "lemo/spark_task/scalar_eval.hpp"
+#include "lemo/execution/python/eval_python_exec.hpp"
 #include "lemo/spark_task/join.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
@@ -132,7 +134,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
             auto native=compile_native_window(connection,*window,std::move(child),allocate());
             validate_layout(*node,*native);return native;
         }
-        const auto project=c::CurrentAccess::get().cast<const e::ProjectExec>(node);
+        const auto project=::lemo::native_project_view(node);
         const auto filter=c::CurrentAccess::get().cast<const e::FilterExec>(node);
         const auto sort=c::CurrentAccess::get().cast<const e::SortExec>(node);
         const auto limit=c::CurrentAccess::get().cast<const e::BaseLimitExec>(node);
@@ -143,7 +145,9 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
         if(!e::exchange::ValidateRequirements::validate_node(*node))throw std::invalid_argument("Native Task region has unmet physical distribution or ordering requirements at " + node->node_name());
         require(node->children().size()==1,"Native unary region node must have one child");
         auto native=compile(node->children()[0]);
-        if(project)native=compile_native_project(connection,*project,std::move(native),allocate());
+        if (const auto eval = c::CurrentAccess::get().cast<const e::python::EvalPythonExec>(node))
+            native = compile_native_scalar_eval(connection, *eval, std::move(native), allocate);
+        else if(project)native=compile_native_project(connection,*project,std::move(native),allocate());
         else if(filter)native=compile_native_filter(connection,*filter,std::move(native));
         else if(expand){const auto unnest=allocate();const auto projection=allocate();native=compile_native_expand(connection,*expand,std::move(native),unnest,projection);}
         else if(sort)native=compile_native_sort(connection,*sort,std::move(native));

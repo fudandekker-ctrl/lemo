@@ -1039,3 +1039,6 @@ NativeFunctionDefinition（身份 equals/hash）、PythonUDTF/NativeTableFunctio
 
 
 `execution/python/eval_python_exec.hpp/.cpp` 与 `python_evals.cpp` 归 Spark execution：前者拥有四类 PP 描述及 frame-local 参数/函数链布局，后者仅做 logical→physical 策略映射。SparkPlanRDDBackend 增加两个 typed 原生接缝，不依赖 Spark Task 实现或导入 Python runner。实际 native provider/Task lowering 仍属原 Spark Task/原生编译模块且未接，见[物理 owner](spark-plan.md#python-evals)。
+
+
+`spark_task/scalar_eval.hpp/.cpp` 拥有 scalar Eval 的原生投影视图与参数/函数链/最终输出编译，归 Spark Task；既有 native_planning/catalyst_callable 只核对真实 scalar 定义的类型/确定性/实参资格。执行模块不反向依赖 Spark Task；Scalar NativeRDD→Task 仍封存原物理 Eval，CLI 只消费既有 Task/列来源边界，不生成第二份计算或状态 authority。边界和未验收范围归[原生 scalar owner](spark-plan.md#native-scalar-eval)。

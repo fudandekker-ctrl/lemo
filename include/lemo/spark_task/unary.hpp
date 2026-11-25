@@ -1,12 +1,14 @@
 #pragma once
 #include <optional>
 #include <cstdint>
+#include <functional>
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/limit.hpp"
 #include <duckdb.hpp>
 #include <duckdb/planner/logical_operator.hpp>
 namespace lemo {
+namespace execution::python { class EvalPythonExec; }
 // Source slice(from,until) bounds, shared by metadata and native lowering.
 struct NativeLimitBounds { std::optional<uint64_t> count; uint64_t skip=0; };
 class NativeCollectLimitBinding;
@@ -17,6 +19,9 @@ NativeLimitBounds native_limit_bounds(const execution::BaseLimitExec &);
 // allocated by the whole-Task owner and must not collide with that subtree.
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_project(duckdb::Connection &,
     const execution::ProjectExec &,duckdb::unique_ptr<duckdb::LogicalOperator>,duckdb::TableIndex);
+duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_scalar_eval(duckdb::Connection &,
+    const execution::python::EvalPythonExec &, duckdb::unique_ptr<duckdb::LogicalOperator>,
+    const std::function<duckdb::TableIndex()> &);
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_filter(duckdb::Connection &,
     const execution::FilterExec &,duckdb::unique_ptr<duckdb::LogicalOperator>);
 // Sort executes locally; global OrderedDistribution must already be satisfied.

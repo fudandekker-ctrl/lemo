@@ -1,3 +1,4 @@
+#include "lemo/spark_task/scalar_eval.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -342,7 +343,7 @@ public:
             require_range(parent && (find_native_partition_input(*parent) || parent->source_rdd()),"Range preparation requires actual fixed-source or LocalTable/Range input");
             auto source=parent;
             while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(source)) {
-                require_range(bool(access.cast<const e::ProjectExec>(narrow->region())) || bool(access.cast<const e::FilterExec>(narrow->region())),
+                require_range(bool(::lemo::is_native_projection(narrow->region())) || bool(access.cast<const e::FilterExec>(narrow->region())),
                     "Range preparation input supports its actual Project/Filter chain only");
                 for(const auto &expression:narrow->region()->expressions())
                     require_range(expression && expression->deterministic(),"Range preparation requires deterministic Project/Filter input");

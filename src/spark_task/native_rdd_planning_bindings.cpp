@@ -1,3 +1,4 @@
+#include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/spark_task/aggregate.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
@@ -207,7 +208,7 @@ void require_range_declaration(e::PlanningBorrow<const e::exchange::ShuffleExcha
     const bool fixed_source=[&] {
         auto access=e::CurrentAccess::get();auto input=parent;if(!input)return false;
         while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(input)) {
-            if(!access.cast<const e::ProjectExec>(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region()))return false;
+            if(!::lemo::is_native_projection(narrow->region()) && !access.cast<const e::FilterExec>(narrow->region()))return false;
             for(const auto &expression:narrow->region()->expressions())if(!expression || !expression->deterministic())return false;
             input=narrow->parent();
         }
@@ -299,7 +300,7 @@ NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAcc
     Schema schema; std::vector<uint32_t> mapping; std::optional<uint32_t> row_carrier;
     if (attributes.empty()) {
         const auto narrow = access.cast<const NativeNarrowPlanningRDD>(owner);
-        const auto project = access.cast<const e::ProjectExec>(owner->region());
+        const auto project = ::lemo::native_project_view(owner->region());
         // This is the expected storage layout of an actual zero-field RDD,
         // not permission to fabricate rows. The compiler must still issue a
         // NativeRowDomainBinding for the exact native root before sealing it.
@@ -1345,7 +1346,7 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
     e::PlanningBorrow<const NativeBatchPlanningRDD> source=shuffle->parent();
     while (const auto narrow=c::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(source)) {
         const auto pp=narrow->region();
-        require((c::CurrentAccess::get().cast<const e::ProjectExec>(pp) || c::CurrentAccess::get().cast<const e::FilterExec>(pp)) &&
+        require((::lemo::is_native_projection(pp) || c::CurrentAccess::get().cast<const e::FilterExec>(pp)) &&
             !narrow->sort_binding() && !narrow->limit_binding(),
             "native Window first input requires fixed-source Project/Filter");
         for (const auto &expression : pp->expressions())

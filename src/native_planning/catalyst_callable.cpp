@@ -1,7 +1,25 @@
 #include "lemo/native_planning/catalyst_callable.hpp"
+#include "lemo/catalyst/expressions/python_udf.hpp"
+#include "lemo/catalyst/expressions/named_argument_expression.hpp"
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 namespace lemo {
+void qualify_native_scalar_udf(const catalyst::PythonUDF &udf) {
+    const auto function = udf.scalar_function();
+    if (!function) throw std::invalid_argument("scalar Eval requires its actual native function definition");
+    if (!(function->result_type() == udf.result_type()) || function->deterministic() != udf.udf_deterministic())
+        throw std::invalid_argument("scalar Eval native result type or determinism differs from its declared UDF");
+    const auto arguments = function->input_types();
+    const auto children = udf.children();
+    if (arguments.size() != children.size()) throw std::invalid_argument("scalar Eval native argument arity differs");
+    auto access = execution::CurrentAccess::get();
+    for (size_t i = 0; i < children.size(); ++i) {
+        if (access.cast<const catalyst::NamedArgumentExpression>(children[i]))
+            throw std::invalid_argument("scalar Eval named arguments require a qualified native parameter mapping");
+        if (!children[i]->resolved() || !(arguments[i] == catalyst::AnnotatedType(children[i]->data_type(), children[i]->type_annotations())))
+            throw std::invalid_argument("scalar Eval native argument type requires rebinding");
+    }
+}
 namespace {
 class NativeExpressionFunction final : public catalyst::NativeScalarFunction {
     using Fields = catalyst::PlanningFields<catalyst::ExprId, std::string, catalyst::QualifiedNative<std::vector<catalyst::AnnotatedType>>, catalyst::QualifiedNative<catalyst::AnnotatedType>, catalyst::QualifiedNative<NativeExpressionSnapshot>>;

@@ -1,3 +1,4 @@
+#include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include "lemo/cli/native_adaptive_result_action.hpp"
 #include "lemo/cli/native_read_session.hpp"
@@ -23,7 +24,7 @@ e::PlanningBorrow<const NativeShuffledPlanningRDD> source_final_reader(e::Planni
     require(bool(sql),"source AQE entry requires the actual SQLPlanningRDD");
     auto root = access.cast<const NativeBatchPlanningRDD>(sql->sql_rdd());
     while (auto narrow = access.cast<const NativeNarrowPlanningRDD>(root)) {
-        require(access.cast<const e::ProjectExec>(narrow->region()) || access.cast<const e::FilterExec>(narrow->region()),
+        require(::lemo::is_native_projection(narrow->region()) || access.cast<const e::FilterExec>(narrow->region()),
             "source AQE terminal prefix supports Project/Filter only");
         for (const auto &expression : narrow->region()->expressions())
             require(expression && expression->deterministic(),"source AQE terminal prefix must be deterministic");

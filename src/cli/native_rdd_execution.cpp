@@ -1,3 +1,4 @@
+#include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
@@ -394,7 +395,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             if (const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary)) {
                 one_to_one(narrow,narrow->parent());
                 require(physical->children().size()==1 &&
-                    (e::CurrentAccess::get().cast<const e::ProjectExec>(physical) || e::CurrentAccess::get().cast<const e::FilterExec>(physical) ||
+                    (::lemo::is_native_projection(physical) || e::CurrentAccess::get().cast<const e::FilterExec>(physical) ||
                      e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || e::CurrentAccess::get().cast<const e::ExpandExec>(physical)) &&
                     physical->children()[0]->fast_equals(*narrow->parent()->region()) &&
                     same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
@@ -434,7 +435,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             require(source && region.coalesced->source_rdd()==source && region.parents.empty(),
                 "native Coalesce EP requires its actual fixed-source boundary");
             for(const auto &step:region.steps) {
-                require(bool(e::CurrentAccess::get().cast<const e::ProjectExec>(step)) ||
+                require(bool(::lemo::is_native_projection(step)) ||
                     bool(e::CurrentAccess::get().cast<const e::FilterExec>(step)),
                     "native Coalesce EP cannot move a partition-sensitive operator across its grouping");
                 for(const auto &expression:step->expressions())
@@ -753,7 +754,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     auto candidate_root=root;
     bool deterministic_prefix=true;
     while(const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(candidate_root)) {
-        if(!e::CurrentAccess::get().cast<const e::ProjectExec>(narrow->region()) &&
+        if(!::lemo::is_native_projection(narrow->region()) &&
                 !e::CurrentAccess::get().cast<const e::FilterExec>(narrow->region()))break;
         for(const auto &expression:narrow->region()->expressions())
             deterministic_prefix &= expression && expression->deterministic();
@@ -1416,7 +1417,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             for(const auto &step:region.steps) {
                 require(step->children().size()==1 && same_attributes(step->children()[0]->output(),current),
                     "native local expression provenance differs from its actual child output");
-                if(const auto project=e::CurrentAccess::get().cast<const e::ProjectExec>(step))
+                if(const auto project=::lemo::native_project_view(step))
                     value_references=projected_references(project->project_list(),current,value_references);
                 else if (e::CurrentAccess::get().cast<const e::ExpandExec>(step))
                     value_references.assign(step->output().size(), {}); // Every expanded value is a fresh occurrence.
@@ -1993,7 +1994,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 }
                 for(const auto &step:region.steps) {
                     const p::RegionRef ref{session,p::RegionId(next_region++)};description.regions.push_back(ref);
-                    spec.steps.push_back({e::CurrentAccess::get().cast<const e::ProjectExec>(step)?p::LocalStepKind::Project:p::LocalStepKind::Filter,ref});
+                    spec.steps.push_back({::lemo::is_native_projection(step)?p::LocalStepKind::Project:p::LocalStepKind::Filter,ref});
                 }
                 request.kind=p::PhysicalNodeKind::PartitionLocal;request.selected_node=std::make_shared<p::PartitionLocalNode>(description,spec);
             }

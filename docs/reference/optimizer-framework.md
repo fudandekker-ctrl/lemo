@@ -411,7 +411,7 @@ Grouping 规则随后处理含 scalar PythonUDF 的 grouping key。逐 grouping 
 
 源 containsUDT 的递归类型事实由可插拔 PythonUDFTypeSupport 提供（须覆盖嵌套 ARRAY/STRUCT/MAP 与扩展类型），Session getter 沿既有规划服务注入；规则不把 DuckDB 类型别名或显示名字猜成 Spark UDT。101 的输入或结果含 UDT 时按源降为100并警告；缺 provider 时明确拒绝这条分类路径，不能把 unknown 当 false。当前实际 provider 未安装；这属于原生类型适配待办，不能据逻辑 Batch/Arrow 描述宣称 Arrow 计算已接通。
 
-read-profile 批次已按源在 Aggregate/Grouping 后装入通用提取。新 Eval 节点直接配套固定 Optimizer.scala 的四个 LocalLimit（含中间 Project）下推分支与 Batch/Arrow 谓词下推白名单；只对这两个具体节点放行，不让未来 BaseEvalPython 子类自动继承资格。ColumnPruning 复用源已有通用 Project/child.references/producedAttributes 路径，无需另造 Python 列裁剪规则。ExtractPythonUDTFs 已接续，完整 Once 批次按固定源装配；物理 PythonEvals/四类节点已按[物理 owner](spark-plan.md#python-evals)接续，原生 UDF Eval lowering 仍未连接。
+read-profile 批次已按源在 Aggregate/Grouping 后装入通用提取。新 Eval 节点直接配套固定 Optimizer.scala 的四个 LocalLimit（含中间 Project）下推分支与 Batch/Arrow 谓词下推白名单；只对这两个具体节点放行，不让未来 BaseEvalPython 子类自动继承资格。ColumnPruning 复用源已有通用 Project/child.references/producedAttributes 路径，无需另造 Python 列裁剪规则。ExtractPythonUDTFs 已接续，完整 Once 批次按固定源装配；物理 PythonEvals/四类节点已按[物理 owner](spark-plan.md#python-evals)接续，scalar 原生 lowering 已按[限定 owner](spark-plan.md#native-scalar-eval)接续，尚未运行验收。
 
 来源实读固定 ExtractPythonUDFs 全 rule、[pythonLogicalOperators.scala 固定源码](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/plans/logical/pythonLogicalOperators.scala)233–279、Optimizer.scala:884–891/1048–1076/1918–1958；本项目 QueryPlan/ExpressionSet/属性与子查询/下推消费路径。测试源码核读 ExtractPythonUDFsSuite 的同类链、混合/交替依赖分批、确定性与非确定性去重、V1/V2 剪枝/过滤以及 LocalLimit 案例；仅阅读，未运行。本批按用户要求未编译、测试、新增 tests 或独立 review；物理执行、实际类型 provider、PG、多 Worker、collector 寿命与整条提取链仍未验收。
 

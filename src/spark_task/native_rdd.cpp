@@ -2,6 +2,8 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/spark_task/scalar_eval.hpp"
+#include "lemo/execution/python/eval_python_exec.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/execution/joins/cartesian_product_exec.hpp"
@@ -140,6 +142,11 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::expand(e::Plan
     return narrow(node, input);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::project(e::PlanningBorrow<const e::ProjectExec> node, BatchRDDPtr input) const {
+    return narrow(node, input);
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::eval_python(
+        e::PlanningBorrow<const e::python::EvalPythonExec> node, BatchRDDPtr input) const {
+    require(bool(native_project_view(node)), "scalar Eval requires its qualified native projection view");
     return narrow(node, input);
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::filter(e::PlanningBorrow<const e::FilterExec> node, BatchRDDPtr input) const {

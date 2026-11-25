@@ -1,3 +1,4 @@
+#include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/spark_task/aggregate.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -35,7 +36,7 @@ bool prepared_group_key(c::Expression::Ptr expression,const execution::SparkPlan
     };
     if(const auto hash=c::CurrentAccess::get().cast<const execution::aggregate::HashAggregateExec>(child))return from_groups(*hash);
     if(const auto sort=c::CurrentAccess::get().cast<const execution::aggregate::SortAggregateExec>(child))return from_groups(*sort);
-    if(const auto project=c::CurrentAccess::get().cast<const execution::ProjectExec>(child)){
+    if(const auto project=::lemo::native_project_view(child)){
         for(const auto &result:project->project_list())
             if(result->expr_id()==attribute->expr_id())return prepared_group_key(result,project->child());
         return false;
