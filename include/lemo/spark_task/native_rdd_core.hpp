@@ -63,6 +63,25 @@ private:
     NativeRangeRDD(std::shared_ptr<SparkContext>, std::shared_ptr<const NativeRDDPlanningServices>);
     Partitions partitions_;
 };
+class NativeOneRowRDD final : public NativeBatchRDD {
+    friend class NativeOneRowPlanningRDD;
+    NativeOneRowRDD(std::shared_ptr<SparkContext>, std::shared_ptr<const NativeRDDPlanningServices>);
+public:
+    std::string formatted_class_name() const override { return "NativeOneRowRDD"; }
+protected:
+    Partitions get_partitions() const override { return {std::make_shared<NativeRangeRDDPartition>()}; }
+};
+class NativeEmptyPlanningRDD;
+class NativeEmptyRDD final : public NativeBatchRDD {
+    friend class NativeEmptyPlanningRDD;
+    NativeEmptyRDD(std::shared_ptr<SparkContext>, std::shared_ptr<const NativeRDDPlanningServices>, bool single);
+public:
+    std::string formatted_class_name() const override { return "NativeEmptyRDD"; }
+protected:
+    Partitions get_partitions() const override { return partitions_; }
+private:
+    Partitions partitions_;
+};
 class NativeLocalTableRDDPartition final : public rdd::Partition {
 public:
     explicit NativeLocalTableRDDPartition(uint64_t);
@@ -76,7 +95,7 @@ class NativeLocalTableRDD final : public NativeBatchRDD {
 public:
     const std::shared_ptr<const NativeLocalRelationData> &native_data() const { return data_; }
     uint64_t slice_offset() const { return 0; }
-    uint64_t slice_count() const { return data_->row_count(); }
+    uint64_t slice_count() const { return data_ ? data_->row_count() : 0; }
     int32_t leaf_node_default_parallelism() const { return parallelism_; }
     std::string formatted_class_name() const override { return "NativeLocalTableRDD"; }
 protected:

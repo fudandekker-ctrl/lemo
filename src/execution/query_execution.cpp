@@ -1,3 +1,4 @@
+#include "lemo/execution/rdd_scan_exec.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -27,6 +28,7 @@
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/limit.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
+#include "lemo/execution/empty_relation_exec.hpp"
 #include "lemo/execution/range_exec.hpp"
 #include "lemo/execution/window/window_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
@@ -227,13 +229,13 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             // recognizes the original natural min(N,P)=1 RDD branch; native
             // data identity is revalidated by the semantic owner and backend.
             if(local->get_stream())throw UnsupportedQueryExecutionPath("native LocalTableScan streaming source is unsupported");
-            if(local->output().empty())throw UnsupportedQueryExecutionPath("native LocalTableScan zero-column output is not yet supported");
+            if(local->output().empty() && local->row_count())throw UnsupportedQueryExecutionPath("native LocalTableScan zero-column output is not yet supported");
             const auto count=local->row_count();
-            if(!local->rows() || !count)throw UnsupportedQueryExecutionPath("native LocalTableScan empty/zero-partition input is not yet supported");
+
             const auto parallelism=local->leaf_node_default_parallelism();
-            if(!parallelism)throw UnsupportedQueryExecutionPath("native LocalTableScan requires leafNodeDefaultParallelism");
-            if(*parallelism<=0)throw UnsupportedQueryExecutionPath("native LocalTableScan leafNodeDefaultParallelism must be positive");
-            if(std::min<uint64_t>(count,uint64_t(*parallelism))!=1)
+            if(count && !parallelism)throw UnsupportedQueryExecutionPath("native LocalTableScan requires leafNodeDefaultParallelism");
+            if(parallelism && *parallelism<=0)throw UnsupportedQueryExecutionPath("native LocalTableScan leafNodeDefaultParallelism must be positive");
+            if(count && std::min<uint64_t>(count,uint64_t(*parallelism))!=1)
                 throw UnsupportedQueryExecutionPath("native LocalTableScan multiple slices are not yet supported");
             if(!node->children().empty())throw UnsupportedQueryExecutionPath("native LocalTableScan must retain its actual leaf shape");
             return;
@@ -245,6 +247,8 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 visit(join->left());visit(build->child());return;
             }
         }
+
+        if (plan_cast<const EmptyRelationExec>(node) || plan_cast<const RDDScanExec>(node)) return;
         if (const auto join = plan_cast<const joins::ShuffledHashJoinExec>(node)) {
             if (!join->is_skew_join() && (plan_cast<const c::Inner>(join->join_type()) ||
                     plan_cast<const c::LeftOuter>(join->join_type()) || ((plan_cast<const c::LeftSemi>(join->join_type()) || plan_cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && node->children().size() == 2) {
@@ -290,7 +294,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         }
         if(const auto collect=plan_cast<const CollectLimitExec>(node)) {
             if(!collect->output().empty() && collect->children().size()==1 && collect->offset()>=0 &&
-                ((collect->limit()>0 && collect->offset()<=collect->limit()) ||
+                ((collect->limit()>=0 && collect->offset()<=collect->limit()) ||
                  (collect->limit()==-1 && collect->offset()>0))) {
                 visit(collect->child());return;
             }
@@ -299,7 +303,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
         const auto limit=plan_cast<const BaseLimitExec>(node);
         const auto global_limit=plan_cast<const GlobalLimitExec>(node);
         const bool native_limit=limit && !limit->output().empty() &&
-            ((plan_cast<const LocalLimitExec>(node) && limit->limit()>0) ||
+            ((plan_cast<const LocalLimitExec>(node) && limit->limit()>=0) ||
              (global_limit && plan_cast<const c::SinglePartition>(global_limit->child()->output_partitioning())));
         const auto shuffle = plan_cast<const exchange::ShuffleExchangeExec>(node);
         const bool single = shuffle && plan_cast<const c::SinglePartition>(shuffle->output_partitioning());

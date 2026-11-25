@@ -147,9 +147,9 @@
       "depends_on": [],
       "contract_to_preserve": "TreeNode/Origin/tag、children、复制、上下行改写、结构相等、pattern/pruning",
       "cspark_candidates": [
-        "include/cspark/native_planning/logical.hpp"
+        "include/lemo/catalyst/trees/tree_node.hpp"
       ],
-      "adaptation_to_review": "替换小型树；C++ 显式复制代替 Product/反射，不简化合同",
+      "adaptation_to_review": "永久 TreeNode；C++ 显式复制代替 Product/反射，不简化合同",
       "source_anchors": [
         "sql/api/src/main/scala/org/apache/spark/sql/catalyst/trees/origin.scala",
         "sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/trees/TreeNode.scala",
@@ -170,7 +170,7 @@
       ],
       "contract_to_preserve": "Expression/NamedExpression/ExprId、Attribute/Alias、引用、canonicalized/semanticEquals、非确定性",
       "cspark_candidates": [
-        "include/cspark/native_planning/logical.hpp",
+        "include/lemo/catalyst/expressions/expression.hpp",
         "include/cspark/common/expression.hpp"
       ],
       "adaptation_to_review": "自有表达式树；DuckDB 绑定为语义附件，不能用原生槽代替全局身份",
@@ -243,7 +243,7 @@
       ],
       "contract_to_preserve": "LogicalPlan、叶/单子/双子、Project/Filter/Join/Aggregate、集合/窗口/CTE/子查询/写入描述",
       "cspark_candidates": [
-        "include/cspark/native_planning/logical.hpp",
+        "include/lemo/catalyst/plans/logical/logical_plan.hpp",
         "include/cspark/plan/native_query.hpp"
       ],
       "adaptation_to_review": "按上游字段建模；不沿用临时 groups/calls 聚合模型",

@@ -175,9 +175,9 @@ void exercise(const fs::path &root){
         rejects([&]{backend->local_table_scan(make_scan(one,{}));},"leafNodeDefaultParallelism");
         rejects([&]{make_scan(one,0);},"must be positive");
         rejects([&]{backend->local_table_scan(make_scan(three,3));},"multiple slices");
-        rejects([&]{backend->local_table_scan(make_scan({},3));},"empty/zero-partition");
+        check(backend->local_table_scan(make_scan({},3))->core()->get_num_partitions()==0,"empty LocalTableScan invented a partition");
         rejects([&]{backend->local_table_scan(make_scan(test::native_rdd::make<Foreign>(),3));},"unported LocalRelation");
-        rejects([&]{backend->local_table_scan(test::native_rdd::make<e::LocalTableScanExec>(c::LogicalPlan::Attributes{},e::PlanningBorrow<const c::LocalRelationData>{},e::PlanningBorrow<const c::SparkDataStream>{},3));},"zero-column");
+        check(backend->local_table_scan(test::native_rdd::make<e::LocalTableScanExec>(c::LogicalPlan::Attributes{},e::PlanningBorrow<const c::LocalRelationData>{},e::PlanningBorrow<const c::SparkDataStream>{},3))->core()->get_num_partitions()==0,"zero-column empty relation invented a row");
         auto strict_output=output;strict_output[0]=output[0]->with_nullability(false);
         auto strict_scan=test::native_rdd::make<e::LocalTableScanExec>(strict_output,one,e::PlanningBorrow<const c::SparkDataStream>{},3);
         check(bool(backend->local_table_scan(strict_scan)),"native validity proof rejected actual non-NULL data");

@@ -1,4 +1,5 @@
 #include "lemo/common/environment.hpp"
+#include "lemo/common/fingerprint.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/common/rpc_trace.hpp"
@@ -136,6 +137,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         bool archive_committed=false, consumer_detached=false;
         bool result_eof_reported=false;
         std::vector<RemoteResultFile> remote_files;
+        bool sealed_empty_result = false;
         std::vector<ResultRenewal> result_renewals;
         std::set<std::pair<std::chrono::steady_clock::time_point,size_t>> renewal_due;
         std::map<size_t,std::shared_future<std::string>> renewing;
@@ -361,7 +363,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         wire::StoredQueryResult record;record.set_version(1);record.set_query_id(q.id);record.set_principal(q.principal);
         *record.mutable_result_descriptor()=protobuf::to_wire(ResultDescriptor{q.key,q.result_schema,{}});
         record.set_created_ms(q.created_ms);record.set_finished_ms(q.finished_ms);record.set_expires_at_ms(q.archive_expiry);
-        record.set_bytes(q.bytes);record.set_sha256(q.sha256);record.set_committed(committed);record.set_storage_root(result_storage_root);
+        record.set_bytes(q.bytes);record.set_sha256(q.sha256);record.set_committed(committed);record.set_storage_root(result_storage_root);record.set_sealed_empty(q.sealed_empty_result);
         for(const auto &file:q.remote_files) {
             auto *out=record.add_files();*out->mutable_identity()=protobuf::to_wire(file.identity);out->set_output(file.output);
             *out->mutable_owner()=protobuf::to_wire(file.owner);out->set_incarnation(file.incarnation);out->set_key(file.key);
@@ -378,11 +380,16 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 record.storage_root()==result_storage_root && result_storage_root.rfind("hdfs://",0)==0,
                 "invalid result history or storage configuration changed");
             identity(record.query_id());require(file.path().filename()==record.query_id()+".pb" &&
-                record.expires_at_ms() && record.files_size()>0 && record.files_size()<=10000 && queries.size()<1024,
+                record.expires_at_ms() && (record.sealed_empty() ? record.files_size()==0 : record.files_size()>0) && record.files_size()<=10000 && queries.size()<1024,
                 "invalid result history identity/capacity");
             auto q=std::make_shared<Query>();q->id=record.query_id();q->principal=record.principal();
             auto descriptor=protobuf::from_wire(record.result_descriptor());q->key=descriptor.token;q->result_schema=std::move(descriptor.schema);
             q->created_ms=record.created_ms();q->finished_ms=record.finished_ms();q->bytes=record.bytes();q->sha256=record.sha256();
+            q->sealed_empty_result=record.sealed_empty();
+            if (q->sealed_empty_result) {
+                const auto expected=fingerprint_bytes("LEMO_EMPTY_RESULT 1\n"+describe_schema(q->result_schema));
+                require(q->bytes==expected.bytes && q->sha256==expected.sha256,"invalid sealed empty result fingerprint");
+            }
             q->archive_expiry=record.expires_at_ms();q->archive_committed=record.committed();q->partitioned_result=true;
             q->consumer_detached=true;q->phase=QueryPhase::Result;q->state=q->archive_committed?"succeeded":"failed";
             if(!q->archive_committed)q->detail="result publication interrupted before durable completion";
@@ -875,7 +882,15 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                         q.cursor.reset();q.cursor_id.clear();q.cursor_closing=false;
                     }
                     if(!q.cursor) {
-                        if(!q.remote_files.empty()) {
+                        if(q.sealed_empty_result) {
+                            q.cursor=std::make_shared<ResultCursor>(ResultDescriptor{q.key,q.result_schema,limits},
+                                [columns=uint32_t(q.result_schema.size())](uint64_t sequence,const CancellationContext &cancelled) {
+                                    cancelled();
+                                    auto batch=std::make_shared<wire::ResultBatch>();
+                                    batch->set_sequence(sequence);batch->set_columns(columns);batch->set_end(true);
+                                    return std::shared_ptr<const wire::ResultBatch>(std::move(batch));
+                                }, []{});
+                        } else if(!q.remote_files.empty()) {
                             struct RemoteCursor {
                                 std::vector<RemoteResultFile> files;
                                 ResultDescriptor descriptor;
@@ -1004,7 +1019,10 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
         if (command=="cancel") {response.state=cancel_execution(q,guard)?"accepted":"terminal";return response;}
         if(command=="query_status"){response.status=status_value(q);return response;}
         response.artifact.set_state(q.state);response.artifact.set_detail(q.detail);response.artifact.set_key(q.key);
-        response.artifact.set_bytes(q.bytes);response.artifact.set_sha256(q.sha256);return response;
+        response.artifact.set_bytes(q.bytes);response.artifact.set_sha256(q.sha256);
+        response.artifact.set_sealed_empty(q.sealed_empty_result);
+        if(q.sealed_empty_result)*response.artifact.mutable_empty_result()=protobuf::to_wire(ResultDescriptor{q.key,q.result_schema,{}});
+        return response;
     }
     grpc::ServerUnaryReactor *SubmitPlan(grpc::CallbackServerContext *context,
         const wire::SubmitPlanRequest *request, wire::QuerySubmission *response) override {
@@ -1530,11 +1548,18 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 result_schema=stage_output_schema(*stage,plan.result_port);validate_schema(result_schema);
             }
 
-            auto delivered = execution->execute_result(std::move(definition), q->partitioned_result ?
-                QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile);
+            const auto delivery = q->partitioned_result ? QueryResultDelivery::RemotePartitions : QueryResultDelivery::LocalFile;
+            auto delivered = [&] {
+                auto result_factory = std::move(definition.result_action_factory);
+                if (!result_factory) return execution->execute_result(std::move(definition), delivery);
+                auto action = result_factory->create();
+                require(bool(action), "Result action factory returned null");
+                return action->execute(*execution, std::move(definition), delivery);
+            }();
 
             if(lifecycle_guard.lifecycle)lifecycle_guard.lifecycle->finish(true);
             auto remote_files = std::move(delivered.remote_files);
+            { std::lock_guard<std::mutex> guard(mutex); q->sealed_empty_result=delivered.sealed_empty; }
             auto result = std::move(delivered.artifact);
             {std::lock_guard<std::mutex> guard(mutex);q->phase=QueryPhase::Result;}
             std::map<std::pair<std::string,std::string>,Endpoint> owners;
@@ -1563,7 +1588,7 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                 q->state="succeeded";q->phase=QueryPhase::Result;finish_execution(*q);return;
             }
             auto result_key="result-"+token();
-            if(!q->partitioned_result)server->publish(result_key,result,std::make_shared<const LogContext>(query_context(*q)));
+            if(!q->partitioned_result && !delivered.sealed_empty)server->publish(result_key,result,std::make_shared<const LogContext>(query_context(*q)));
             std::lock_guard<std::mutex> guard(mutex);
             // execute() returned only after successful publication. Consumer
             // expiry/shutdown may discard the result, never cancel that fact.

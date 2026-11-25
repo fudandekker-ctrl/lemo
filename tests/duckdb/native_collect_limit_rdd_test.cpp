@@ -140,7 +140,11 @@ void exercise(const TableDefinition &fixed,const fs::path &) {
         auto single=test::native_rdd::cast<NativeCollectLimitPlanningRDD>(backend->collect_limit(single_node,single_source));
         check(single->parent()==single_source && single->get_num_partitions()==1 && compile_native_rdd_region(*single).computation,
             "single-partition Collect inserted Shuffle or Candidate");
-        rejects([&]{backend->collect_limit(test::native_rdd::make<e::CollectLimitExec>(0,scan),source);},"bounds");
+        auto zero=test::native_rdd::cast<NativeEmptyPlanningRDD>(backend->collect_limit(
+            test::native_rdd::make<e::CollectLimitExec>(0,scan),source));
+        check(zero && zero->get_num_partitions()==1 && zero->dependencies()->empty() &&
+            compile_native_rdd_region(*zero).computation,
+            "CollectLimit(0) did not retain Spark's independent single empty partition");
         rejects([&]{backend->collect_limit(test::native_rdd::make<e::CollectLimitExec>(2,scan,3),source);},"bounds");
         auto foreign=test::native_rdd::cast<NativeDataSourcePlanningRDD>(backend->data_source(scan));
         rejects([&]{compile_native_rdd_region(NativeRDDRegionSelection{candidate,{{candidate->region()->children()[0],foreign,{},

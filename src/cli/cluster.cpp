@@ -1,3 +1,4 @@
+#include "../protocol/result_wire.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/wire_namespace.hpp"
 #include "lemo/common/startup_trace.hpp"
@@ -657,14 +658,37 @@ private:
     std::thread worker_;
 };
 std::string qtext(const std::string &s) { std::ostringstream out; out<<std::quoted(s); return out.str(); }
-struct Status { std::string state,detail,key,sha256; uint64_t bytes=0; };
+struct Status { std::string state,detail,key,sha256; uint64_t bytes=0; bool sealed_empty=false; lemo::Schema empty_schema; };
 Status status(const lemo::Endpoint &coordinator,const std::string &id) {
     const auto value=lemo::ClusterClient(coordinator,3000).query_artifact(id);
-    return {value.state(),value.detail(),value.key(),value.sha256(),value.bytes()};
+    return {value.state(),value.detail(),value.key(),value.sha256(),value.bytes(),value.sealed_empty(),
+        value.sealed_empty()?lemo::protobuf::from_wire(value.empty_result()).schema:lemo::Schema{}};
 }
 void download(const lemo::Endpoint &coordinator,const Status &s,const fs::path &destination) {
     require(s.state=="succeeded","query is "+s.state+": "+s.detail);
     require(!fs::exists(destination),"result destination already exists");
+    if(s.sealed_empty) {
+        lemo::validate_schema(s.empty_schema);
+        require(lemo::fingerprint_bytes("LEMO_EMPTY_RESULT 1\n"+lemo::describe_schema(s.empty_schema)).sha256==s.sha256,
+            "empty result schema receipt mismatch");
+        // Explicit final-result export: render the sealed schema, never execute
+        // the business query or fabricate a Worker/Attempt payload.
+        auto pattern=(fs::temp_directory_path()/"lemo-empty-export-XXXXXX").string();
+        require(::mkdtemp(pattern.data())!=nullptr,"cannot create empty-result export workspace");
+        struct ExportDirectory {
+            fs::path path;
+            ~ExportDirectory(){std::error_code error;fs::remove_all(path,error);}
+        } workspace{pattern};
+        lemo::DuckDBExecutor writer((workspace.path/"spill").string());
+        std::string projection;
+        for(const auto &field:s.empty_schema) {
+            if(!projection.empty())projection+=',';
+            projection+="CAST(NULL AS "+lemo::type_sql(field.type)+") AS "+lemo::sql_identifier(field.name);
+        }
+        writer.query("COPY (SELECT "+projection+" WHERE FALSE) TO "+lemo::sql_string((workspace.path/"result.parquet").string())+" (FORMAT PARQUET)");
+        fs::copy_file(workspace.path/"result.parquet",destination);
+        std::cout<<"result="<<fs::absolute(destination)<<'\n';return;
+    }
     lemo::NetworkClient(coordinator,30000).download(s.key,s.bytes,destination);
     require(lemo::fingerprint_local_file(destination).sha256==s.sha256,"result checksum mismatch");
     std::cout<<"result="<<fs::absolute(destination)<<'\n';

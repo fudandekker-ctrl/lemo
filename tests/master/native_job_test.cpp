@@ -58,14 +58,16 @@ private:
 };
 class Input final : public r::RDD<int> {
 public:
-    explicit Input(std::shared_ptr<Context> context) : RDD(std::move(context), {}) { set_name("source RDD metadata"); }
+    explicit Input(std::shared_ptr<Context> context,int32_t count=6) : RDD(std::move(context), {}),count_(count) { set_name("source RDD metadata"); }
     IteratorPtr compute(const r::Partition &, TaskContext &) const override { throw std::logic_error("metadata fixture has no payload execution"); }
 protected:
     Partitions get_partitions() const override {
         Partitions result;
-        for (int32_t i = 0; i < 6; ++i) result.push_back(std::make_shared<Partition>(i));
+        for (int32_t i = 0; i < count_; ++i) result.push_back(std::make_shared<Partition>(i));
         return result;
     }
+private:
+    int32_t count_;
 };
 struct State {
     std::weak_ptr<const s::ActiveJob> job;
@@ -136,17 +138,18 @@ struct Fixture {
     std::shared_ptr<State> state = std::make_shared<State>();
     std::unique_ptr<NativeJobExecution> owner;
     explicit Fixture(bool observe_result = true,
-            std::function<std::unique_ptr<NativeResultActionObserver>(std::shared_ptr<const ExecutionPlanSnapshot>)> observer_factory = {}) {
+            std::function<std::unique_ptr<NativeResultActionObserver>(std::shared_ptr<const ExecutionPlanSnapshot>)> observer_factory = {}, bool zero_result = false) {
         plan = test::native_shuffle_tasks({"a", "b"}, 2);
         for (auto &stage : plan.stages) for (auto &task : stage.tasks) {
             task.partition_id = task.id;
             task.id = task.id ? 5 : 2;
             for (auto &input : task.inputs) if (input.producer) input.producer->task_id = input.producer->task_id ? 5 : 2;
         }
+        if(zero_result) {plan.stages.erase(plan.stages.begin());plan.stages.front().tasks.clear();}
         snapshot = make_plan_snapshot(plan, "native-job");
         outputs = std::make_shared<StageOutputTracker>(snapshot, snapshot->query(), snapshot->sha256(), directory.path);
         auto context = std::make_shared<Context>();
-        auto actual = std::make_shared<Input>(context);
+        auto actual = std::make_shared<Input>(context,zero_result?0:6);
         auto provenance = std::make_shared<const s::NativeStageProvenance>(s::NativeStageProvenance{
             actual->id(), actual->creation_site(), {storage::RDDInfo::from_rdd(*actual)}, 1,
             actual->output_deterministic_level(), [context] {
@@ -158,6 +161,7 @@ struct Fixture {
         validate_plan_reusing(plan, {}, compilation->definition, reuse);
         compilation->result_stage = 11;
         compilation->stages = {{10, 0, 0, 1, 79, provenance, {}}, {11, 1, 0, {}, {}, provenance, {10}}};
+        if(zero_result)compilation->stages={{11,1,0,{},{},provenance,{}}};
         compilation->registered = [state = state](const auto &job) { state->job = job; ++state->registrations; };
         compilation->make_listener = [state = state] { return std::make_shared<Listener>(state); };
         if (observer_factory) compilation->make_result_observer = std::move(observer_factory);
@@ -189,6 +193,19 @@ struct Fixture {
         return outputs->materialization_snapshot(1);
     }
 };
+void zero_result_job() {
+    Fixture f(true,{},true);
+    f.owner->before_begin(f.snapshot,1,1,{});
+    const auto job=f.owner->job();
+    check(job && job->num_partitions==0 && job->finished.empty(),"zero result Job invented outputs");
+    f.outputs->commit(1,1);f.owner->stage_completed(1,1);
+    f.owner->prepare_result(f.snapshot,f.outputs->materialization_snapshot(1));
+    f.owner->published(fingerprint_bytes("zero-result"),true);
+    const auto result=std::dynamic_pointer_cast<s::ResultStage>(job->final_stage);
+    check(f.state->terminals.size()==1 && f.state->terminals[0].first && !f.state->terminals[0].second &&
+        f.state->terminal_order_valid && !result->active_job() && result->job_ids.empty() &&
+        f.state->receipts.empty() && !f.state->failures,"zero JobEnd/cleanup did not precede action success");
+}
 void success_and_selection() {
     Fixture f;
     const auto job = f.begin();
@@ -395,6 +412,6 @@ void listener_and_terminal_cleanup() {
 }
 }
 int main() {
-    try { success_and_selection(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
+    try { zero_result_job(); success_and_selection(); listener_and_terminal_cleanup(); result_action_terminal_handoff(); managed_result_action_handoff(); std::cout << "native source Job handoff contracts passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

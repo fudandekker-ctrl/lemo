@@ -25,7 +25,6 @@ struct NativeSourceLayout {
     std::vector<uint32_t> logical_to_physical; // Zero-based physical positions.
 };
 struct NativePlanningOptions {
-    bool owned_logical = false; // Explicit migration path; unsupported shapes fail closed.
     std::shared_ptr<NativePlanningRuntime> runtime;
     JoinStrategy join_strategy = JoinStrategy::Auto;
     NativeOptimizerOptions optimizer;

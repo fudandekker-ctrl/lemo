@@ -344,7 +344,7 @@ void rdd_partition_capacity_diagnostic() {
             std::to_string(crossing_node) + " port=0 kind=PartitionLocal entries=10000]") != std::string::npos,
             "RDD capacity error omitted the crossing node");
         check(message.find("top_prior_contributors=[rdd=1 node=1 port=0 kind=Source entries=" +
-            std::to_string(rejected_ranges)) != std::string::npos,
+            std::to_string(entries_per_rdd)) != std::string::npos,
             "RDD capacity error omitted a leading contributor");
         return;
     }

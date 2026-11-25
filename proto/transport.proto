@@ -81,7 +81,7 @@ message StoredQueryResult {
   uint32 version = 1; string query_id = 2; string principal = 3;
   ResultDescriptor result_descriptor = 4; repeated StoredQueryFile files = 5;
   uint64 created_ms = 6; uint64 finished_ms = 7; uint64 expires_at_ms = 8;
-  uint64 bytes = 9; string sha256 = 10; bool committed = 11; string storage_root = 12;
+  uint64 bytes = 9; string sha256 = 10; bool committed = 11; string storage_root = 12; bool sealed_empty = 13;
 }
 message ReadResultRequest { string incarnation = 1; string key = 2; string cursor_id = 3; uint64 sequence = 4; ResultDescriptor descriptor = 5; }
 message CloseWorkerResultRequest { string incarnation = 1; string key = 2; string cursor_id = 3; }
@@ -128,7 +128,7 @@ message PlanExplanationResponse { string description = 1; ResultError error = 2;
 message ReadContextRequest { string principal = 1; repeated string sources = 2; }
 message ReadContextResponse { repeated SourceBinding bindings = 1; }
 message QueryStatus { string id = 1; string state = 2; string phase = 3; string sqlstate = 4; string message = 5; }
-message QueryArtifact { string state = 1; string detail = 2; string key = 3; uint64 bytes = 4; string sha256 = 5; }
+message QueryArtifact { string state = 1; string detail = 2; string key = 3; uint64 bytes = 4; string sha256 = 5; bool sealed_empty = 6; ResultDescriptor empty_result = 7; }
 message WriteReceiptRequest { string operation = 1; string principal = 2; }
 message WriteReceiptResponse { string state = 1; WriteResult receipt = 2; ResultError error = 3; }
 message WriteResult { string operation = 1; string table_id = 2; string metadata = 3; uint64 rows = 4; int64 revision = 5; }
