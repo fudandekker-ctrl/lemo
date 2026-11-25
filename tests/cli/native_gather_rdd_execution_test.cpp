@@ -1231,12 +1231,16 @@ Built compile_expand(const TableDefinition &fixed,bool empty=false,bool owner_ca
     check(dependency && dependency->get_parents(2)==std::vector<int32_t>{2},"Expand lost its one-to-one partition dependency");
     if(consumer) {
         const auto direct=compile_native_rdd_region(*managed);
-        check(is_native_region(direct.computation->fragment()) && direct.computation->required_protocol()==93,
-            "Expand consumers must compose the old native Region without a new Task capability");
+        check(is_native_region(direct.computation->fragment()),
+            "Expand consumers must compose separate seed/body computations in the existing native Region");
         const auto region=decode_native_region(direct.computation->fragment());
-        check(region.nodes.size()==2 && region.nodes[0].fragment.format_version==82 &&
-            region.nodes[1].fragment.partitioning.scope==NativePartitionScope::RowLocal,
-            "Expand consumer changed the strict body codec or acquired a materialized input");
+        const auto bodies=std::count_if(region.nodes.begin(),region.nodes.end(),[](const auto &node) {
+            return node.fragment.format_version==82 && node.fragment.expand && node.fragment.sources.size()==1 &&
+                !node.fragment.range_input && !node.fragment.collection_partitions;
+        });
+        check(region.nodes.size()>=3 && bodies==1 &&
+            region.nodes.back().fragment.partitioning.scope==NativePartitionScope::RowLocal,
+            "Expand consumer changed the strict proxy body or lost its complete seed computation");
     }
     auto result=lower_native_rdd_execution(view,{p::PlanId(100),0},p::SessionId(101));
     check(result.query.validation && validate_plan(result.query).size()==1 && result.query.stages.size()==1 &&

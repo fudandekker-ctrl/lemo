@@ -18,11 +18,13 @@ class NativeRDDSealedCompute final {
 public:
     enum class Input { None, FixedSource };
     static std::shared_ptr<const NativeRDDSealedCompute> prepare(
-        std::shared_ptr<const TaskComputationBase>, Input, uint32_t source_port, Schema);
+        std::shared_ptr<const TaskComputationBase>, Input, uint32_t source_port, Schema,
+        std::optional<uint32_t> region_recipe_partitions = {});
     const std::shared_ptr<const TaskComputationBase> &computation() const noexcept { return computation_; }
     Input input() const noexcept { return input_; }
     uint32_t source_port() const noexcept { return source_port_; }
     const Schema &output_schema() const noexcept { return output_schema_; }
+    std::optional<uint32_t> region_recipe_partitions() const noexcept { return region_recipe_partitions_; }
 
     // Partition identity and the original direct-compute support domain are
     // checked by the real RDD core before entering this native-only body.
@@ -30,12 +32,15 @@ public:
         std::shared_ptr<const NativeRDDTaskServices>,
         std::optional<NativeFixedInputUris> selected = {},
         std::optional<uint32_t> collection_partition = {}, std::optional<uint32_t> range_partition = {},
-        std::optional<uint32_t> input_partition = {}) const;
+        std::optional<uint32_t> input_partition = {}, std::optional<uint32_t> region_partition = {}) const;
 private:
-    NativeRDDSealedCompute(std::shared_ptr<const TaskComputationBase>, Input, uint32_t, Schema) noexcept;
+    NativeRDDSealedCompute(std::shared_ptr<const TaskComputationBase>, Input, uint32_t, Schema,
+        std::optional<uint32_t>, uint32_t) noexcept;
     const std::shared_ptr<const TaskComputationBase> computation_;
     const Input input_;
     const uint32_t source_port_;
     const Schema output_schema_;
+    const std::optional<uint32_t> region_recipe_partitions_;
+    const uint32_t region_recipe_identity_;
 };
 } // namespace lemo

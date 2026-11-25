@@ -405,6 +405,9 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         Built result{std::move(execution),false,runtime,grouped,false,empty};
         result.zero_domain = zero_domain; result.count_distinct = true; result.same_distinct_key = same_distinct_key; result.distinct_buckets = distinct_buckets; result.mixed_distinct = mixed_distinct; return result;
     }
+    if (star_only && expanded)
+        check(partial->parent()->region()->output().empty() && native_expand_in_local_lineage(*partial->parent()),
+            "Expand COUNTSTAR must use the restored ColumnPruning zero-business row domain");
     if(star_only && !expanded) {
         check(!grouped && partial->parent()->region()->output().empty() &&
             (bool(cast<e::ProjectExec>(partial->parent()->region())) ||

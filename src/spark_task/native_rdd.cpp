@@ -149,15 +149,15 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort(e::Planni
     require(bool(node), "native Sort backend requires its actual physical Sort");
     auto parent = access.cast<const NativeBatchPlanningRDD>(input);
     const auto partition_input=parent?find_native_partition_input(*parent):NativeBatchPlanningRDD::Ptr{};
-    if(partition_input) {
+    if (parent && native_expand_in_local_lineage(*parent)) {
+        require(!node->global(), "Expand Sort requires its actual partition-local scope");
+    } else if(partition_input) {
         require(!node->sort_order().empty() && node->test_spill_frequency()<=0,
             "partition Sort requires ordering without Spark test-spill hooks");
         for(const auto &key:node->sort_order())
             require(bool(access.cast<const c::AttributeReference>(key->child())),"partition Sort requires direct AttributeReference keys");
     } else if(parent && find_native_one_row_input(*parent)) {
-        // The actual inputless singleton chain is compiled as one DuckDB
-        // region. Expand remains outside this qualified unary family.
-        require(!native_expand_input(*parent), "Expand Sort requires a separate execution qualification");
+        // The actual inputless singleton chain is compiled as one DuckDB region.
     } else require_non_one_row_parent(parent);
     require(parent && parent->context() == context() && parent->services() == services() &&
         node->child()->fast_equals(*parent->region()) && same_attributes(node->child()->output(), parent->region()->output()),
@@ -177,13 +177,10 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     // Exchange consumes the actual computed parent output, independent of its
     // leaf family. Hash qualification below binds that complete output layout;
     // tracing back to OneRow/Range would reject legal projected business keys.
-    for (auto current = parent; current;) {
-        require(!access.cast<const e::ExpandExec>(current->region()),
-            "Expand Exchange consumers require a separate execution qualification");
-        const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current);
-        if (!narrow) break;
-        current = narrow->parent();
-    }
+    if (parent && native_expand_in_local_lineage(*parent))
+        require(node && (access.cast<const c::SinglePartition>(node->output_partitioning()) ||
+            access.cast<const c::HashPartitioning>(node->output_partitioning())),
+            "Expand Exchange requires its existing Single or Hash domain");
     require(node && parent && (access.cast<const NativeDataSourcePlanningRDD>(parent) || access.cast<const NativeNarrowPlanningRDD>(parent) ||
         access.cast<const NativeShuffledPlanningRDD>(parent) || access.cast<const NativeJoinPlanningRDD>(parent) ||
         access.cast<const NativeAggregatePlanningRDD>(parent) ||
@@ -267,7 +264,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffled_hash_
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::hash_aggregate(
         e::PlanningBorrow<const e::aggregate::HashAggregateExec> node, BatchRDDPtr input) const {
     auto access = e::CurrentAccess::get(); auto parent = access.cast<const NativeBatchPlanningRDD>(input);
-    if (!parent || !native_expand_input(*parent)) require_non_one_row_parent(parent);
+    if (!parent || !native_expand_in_local_lineage(*parent)) require_non_one_row_parent(parent);
     require(node && parent && parent->context() == context() && parent->services() == services(),
         "native aggregate backend requires its actual same-query parent RDD");
     auto session = services()->open_compile_session(); require(bool(session), "native aggregate metadata compile session unavailable");

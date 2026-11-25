@@ -26,6 +26,7 @@ class NativeJoinPlanningRDD;
 class NativeCoalescedPlanningRDD;
 class NativeUnionPlanningRDD;
 struct NativeRDDTaskInput;
+struct NativeRDDCompiledRegion;
 
 class NativeRDDCoreAttachment final {
 public:
@@ -206,6 +207,8 @@ class NativeNarrowPlanningRDD final : public NativeBatchPlanningRDD {
     struct GCArgs { BaseGCArgs base; std::tuple<cppgc::Member<const NativeSortBinding>, cppgc::Member<const NativeLimitBinding>> fields; };
     friend struct catalyst::NodeFactory<NativeNarrowPlanningRDD>;
     friend class NativeSparkPlanRDDBackend;
+    friend NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD &,
+        const Schema &, const std::optional<Schema> &);
     static void validate_input(execution::SparkPlan::Ptr, Ptr, NativeSortBinding::Ptr, NativeLimitBinding::Ptr,
         const std::shared_ptr<const NativeRDDPlanningServices> &, const std::shared_ptr<SparkContext> &);
     static GCArgs prepare(execution::PlanningOwnerAccess &, execution::SparkPlan::Ptr, Ptr,
@@ -426,6 +429,13 @@ struct NativeRDDCompiledRegion {
 Schema native_rdd_task_output_schema(const NativeBatchPlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
+// The body always retains Format82's single typed-input/nonempty STRUCT proof.
+// A zero-business-output body exposes only a private marker schema and has no
+// public output_layout; only its ordinary output consumer signs that layout.
+NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD &, const Schema &input_storage,
+    const std::optional<Schema> &output_storage = {});
+NativeRDDCompiledRegion compile_native_expand_output(const NativeNarrowPlanningRDD &,
+    const std::optional<Schema> &output_storage = {});
 NativeRDDCompiledRegion compile_native_local_sort_lineage(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_keyed_chain_lineage(const NativeRDDRegionSelection &, const std::optional<Schema> & = {});
 NativeRDDCompiledRegion compile_native_aggregate_core(const NativeAggregatePlanningRDD &, const std::optional<Schema> & = {});
@@ -440,6 +450,8 @@ execution::PlanningBorrow<const NativeCoalescedPlanningRDD> native_coalesced_inp
 execution::PlanningBorrow<const NativeUnionPlanningRDD> native_union_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeWindowPlanningRDD> native_window_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(const NativeBatchPlanningRDD &);
+// Semantic lineage, distinct from the P/F-only compilation cutoff lookup.
+bool native_expand_in_local_lineage(const NativeBatchPlanningRDD &);
 std::optional<std::vector<std::optional<uint32_t>>> native_ordered_local_input_mapping(const NativeNarrowPlanningRDD &);
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_window(duckdb::Connection &, const execution::window::WindowExec &,
     duckdb::unique_ptr<duckdb::LogicalOperator>, duckdb::TableIndex);

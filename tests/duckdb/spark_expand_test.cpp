@@ -15,12 +15,19 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include "lemo/catalyst/expressions/cast.hpp"
 #include "lemo/catalyst/optimizer/rewrite_distinct_aggregates.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <duckdb/planner/planner.hpp>
 #include <duckdb/main/client_context.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/planner/expression/bound_unnest_expression.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/function/scalar/struct_utils.hpp>
+#include "lemo/native_planning/row_domain_binding.hpp"
 #include <iostream>
 namespace {
 namespace c=lemo::catalyst;namespace e=lemo::execution;namespace d=duckdb;
@@ -138,6 +145,78 @@ void expand_codec_contract(const e::SparkPlan::Ptr &leaf, const e::SparkPlan::Pt
     auto malformed=build();
     malformed.root->expressions[0]=d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(1));
     rejects([&]{lemo::serialize_native_expand_fragment(sender,malformed);},"sealed output");
+    auto fallible=build();
+    auto &unnest=fallible.root->children[0]->children[0]->expressions[0]->Cast<d::BoundUnnestExpression>();
+    auto &list=unnest.Child()->Cast<d::BoundFunctionExpression>();
+    auto &pack=list.GetChildren()[0]->Cast<d::BoundFunctionExpression>();
+    pack.GetChildrenMutable()[0]=lemo::bind_native_cast(sender,
+        d::make_uniq<d::BoundConstantExpression>(d::Value("invalid-expand-integer")),d::LogicalType::INTEGER,false);
+    rejects([&]{lemo::serialize_native_expand_fragment(sender,fallible);},"nonthrowing native projection fields");
+    auto stale_binding=build();
+    auto &extract=stale_binding.root->children[0]->expressions[0]->Cast<d::BoundFunctionExpression>();
+    extract.BindInfoMutable()=d::make_uniq<d::StructExtractBindData>(1);
+    rejects([&]{lemo::serialize_native_expand_fragment(sender,stale_binding);},"private builtin binding differs");
+}
+void expand_row_witness_contract(const e::SparkPlan::Ptr &leaf) {
+    d::DuckDB database(nullptr);d::Connection sender(database);
+    lemo::NativeFragmentSource source;
+    source.port=1;source.identity="expand-witness-input";source.names={"a","b"};
+    source.types={d::LogicalType::INTEGER,d::LogicalType::INTEGER};
+    lemo::register_native_fragment_source(sender,source);
+    const auto zero=planning_node<e::ExpandExec>(e::ExpandExec::Projections{{},{},{}},e::SparkPlan::Attributes{},leaf);
+    const auto build=[&] {
+        lemo::NativeLogicalPlan plan;
+        plan.root=lemo::compile_native_expand_row_witness(sender,*zero,
+            input(sender,"SELECT * FROM "+lemo::native_source_function(1)+"()"),
+            d::TableIndex(10000),d::TableIndex(10001),d::TableIndex(10002));
+        plan.types=plan.root->types;plan.names={"__private_expand_witness"};return plan;
+    };
+    auto plan=build();
+    check(plan.types==d::vector<d::LogicalType>{d::LogicalType::BIGINT} &&
+        plan.root->type==d::LogicalOperatorType::LOGICAL_PROJECTION &&
+        plan.root->children[0]->type==d::LogicalOperatorType::LOGICAL_PROJECTION &&
+        plan.root->children[0]->children[0]->type==d::LogicalOperatorType::LOGICAL_UNNEST,
+        "zero-business Expand witness must use the sealed ordinary format82 graph");
+    const auto fragment=lemo::serialize_native_expand_fragment(sender,plan);
+    check(fragment.expand && fragment.partitioning->scope==lemo::NativePartitionScope::RowLocal &&
+        fragment.output_lineage.empty() && zero->output().empty(),
+        "storage witness cannot invent business attributes or inherit seed identity");
+    auto ordinary_proof_root=build();auto binder=d::Binder::CreateBinder(*sender.context);
+    const auto proof=lemo::retain_native_row_domains(ordinary_proof_root.root,*binder);
+    check(!proof.carries_zero_column_rows(),
+        "a nonzero storage witness is not a native zero-business row-domain certificate");
+    d::DuckDB independent(nullptr);d::Connection receiver(independent);
+    lemo::register_native_fragment_source(receiver,source);
+    auto rows=execute(receiver,lemo::restore_native_fragment(receiver,fragment,
+        {{source,"SELECT * FROM (VALUES (NULL::INTEGER,NULL::INTEGER),(1,2),(1,2))t(a,b)"}}));
+    check(rows->RowCount()==9 && rows->ColumnCount()==1,
+        "row witness must preserve N times G including all-NULL inputs and duplicates");
+    for(size_t row=0;row<rows->RowCount();++row)
+        check(rows->Collection().GetValue(0,row)==d::Value::BIGINT(1),"row witness changed its private marker");
+    auto empty=execute(receiver,lemo::restore_native_fragment(receiver,fragment,
+        {{source,"SELECT NULL::INTEGER a,NULL::INTEGER b WHERE false"}}));
+    check(empty->RowCount()==0,"row witness cannot manufacture rows for empty input");
+    auto business=planning_node<e::ExpandExec>(e::ExpandExec::Projections{{leaf->output()[0]}},
+        e::SparkPlan::Attributes{leaf->output()[0]},leaf);
+    rejects([&]{lemo::compile_native_expand_row_witness(sender,*business,input(sender,"SELECT 1::INTEGER a,2::INTEGER b"),
+        d::TableIndex(10000),d::TableIndex(10001),d::TableIndex(10002));},"zero-business projection domain");
+    rejects([&]{lemo::compile_native_expand_row_witness(sender,*zero,input(sender,"SELECT 1::BIGINT a,2::INTEGER b"),
+        d::TableIndex(10000),d::TableIndex(10001),d::TableIndex(10002));},"input type differs");
+    rejects([&]{lemo::compile_native_expand_row_witness(sender,*zero,input(sender,"SELECT 1::INTEGER a"),
+        d::TableIndex(10000),d::TableIndex(10001),d::TableIndex(10002));},"input width differs");
+    rejects([&]{lemo::compile_native_expand_row_witness(sender,*zero,input(sender,"SELECT 1::INTEGER a,2::INTEGER b"),
+        d::TableIndex(10000),d::TableIndex(10001),d::TableIndex(10000));},"indexes must be distinct");
+    auto malformed=build();
+    malformed.root->expressions[0]=d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1));
+    rejects([&]{lemo::serialize_native_expand_fragment(sender,malformed);},"sealed output");
+    auto wrong_shape=build();
+    auto &generated=*wrong_shape.root->children[0]->children[0];
+    generated.expressions.push_back(generated.expressions[0]->Copy());
+    rejects([&]{lemo::serialize_native_expand_fragment(sender,wrong_shape);},"exactly one native UNNEST");
+    auto wrong_ordinal=build();
+    auto &extract=wrong_ordinal.root->children[0]->expressions[0]->Cast<d::BoundFunctionExpression>();
+    extract.GetChildrenMutable()[1]=d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(2));
+    rejects([&]{lemo::serialize_native_expand_fragment(sender,wrong_ordinal);},"field ordinal/type differs");
 }
 void run(){
     d::DuckDB db(nullptr);auto owner=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(db));auto &con=*owner.get();auto a=attribute("a"),b=attribute("b");
@@ -149,6 +228,7 @@ void run(){
         {null(),b,planning_node<c::Literal>(d::Value::INTEGER(1))}},e::SparkPlan::Attributes{x,y,gid},leaf);
     const std::string rows="SELECT * FROM (VALUES (1::INTEGER,10::INTEGER),(2,20),(NULL,30)) t(a,b)";
     expand_codec_contract(leaf,expand);
+    expand_row_witness_contract(leaf);
     auto result=execute(con,lemo::compile_native_expand(con,*expand,input(con,rows),d::TableIndex(1000),d::TableIndex(1001)));
     check(result->RowCount()==6 && expand->output_partitioning()->num_partitions()==0 && expand->output_ordering().empty(),
         "native Expand generates every projection per input and declares source unknown partitioning");
@@ -173,6 +253,14 @@ void run(){
     auto only_null=planning_node<e::ExpandExec>(e::ExpandExec::Projections{{null()}},e::SparkPlan::Attributes{x},leaf);
     auto null_rows=execute(con,lemo::compile_native_expand(con,*only_null,input(con,rows),d::TableIndex(1000),d::TableIndex(1001)));
     check(null_rows->RowCount()==3 && null_rows->Collection().GetValue(0,0).IsNull(),"all-NULL projection still produces one row per input");
+    auto random=planning_node<c::ApplyFunctionExpression>(lemo::bind_native_scalar_function(con,"main","random",{}),c::Expression::Children{});
+    auto random_output=planning_node<c::AttributeReference>("random",d::LogicalType::DOUBLE);
+    auto nondeterministic=planning_node<e::ExpandExec>(e::ExpandExec::Projections{{random}},e::SparkPlan::Attributes{random_output},leaf);
+    rejects([&]{lemo::compile_native_expand(con,*nondeterministic,input(con,rows),d::TableIndex(1000),d::TableIndex(1001));},"deterministic nonthrowing");
+    lemo::CatalystExpressionCompiler expand_compiler(con,c::AttributeSeq(leaf->output()));
+    auto failed_cast=expand_compiler.bind_cast(planning_node<c::Cast>(planning_node<c::Literal>(d::Value("invalid-expand-integer")),d::LogicalType::INTEGER));
+    auto throwing=planning_node<e::ExpandExec>(e::ExpandExec::Projections{{failed_cast}},e::SparkPlan::Attributes{x},leaf);
+    rejects([&]{lemo::compile_native_expand(con,*throwing,input(con,rows),d::TableIndex(1000),d::TableIndex(1001));},"deterministic nonthrowing");
     auto string_attribute=planning_node<c::AttributeReference>("s",d::LogicalType::VARCHAR_COLLATION("nocase"));
     auto strings=planning_node<Input>(e::SparkPlan::Attributes{string_attribute},planning_node<c::SinglePartition>());
     auto callable=lemo::bind_native_grouping_callable(con,c::AnnotatedType(string_attribute->data_type()));

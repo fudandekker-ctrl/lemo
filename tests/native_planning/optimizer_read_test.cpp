@@ -23,6 +23,7 @@
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
@@ -480,6 +481,46 @@ void coalesce_profile(Fixture &f) {
     }
     check(f.splits->value() == 0, "Coalesce qualification must not discover or split actual sources");
 }
+void expand_profile(Fixture &f) {
+    auto optimizer = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, f.settings());
+    for (const LP &seed : std::vector<LP>{f.scan(), node<c::Range>(0, 6, 1, 3),
+            node<c::Range>(0, 0, 1, 3), node<c::OneRowRelation>()}) {
+        const auto key = node<c::AttributeReference>("generated", d::LogicalType::BIGINT, true);
+        const auto nil = node<c::Literal>(d::Value(d::LogicalType::BIGINT));
+        const auto expanded = node<c::Expand>(c::Expand::Projections{
+            {node<c::Literal>(d::Value::BIGINT(7))}, {nil}}, c::LogicalPlan::Attributes{key}, seed);
+        CatalystExpressionCompiler compiler(*f.connection, c::AttributeSeq(expanded->output()));
+        const auto order = compiler.bind_order(node<c::SortOrder>(key, c::SortDirection::descending()));
+        for (const LP &consumer : std::vector<LP>{expanded,
+                node<c::Project>(c::Project::ProjectList{key}, expanded),
+                node<c::LocalLimit>(node<c::Literal>(d::Value::INTEGER(1)), expanded),
+                node<c::GlobalLimit>(node<c::Literal>(d::Value::INTEGER(1)), expanded),
+                node<c::Sort>(c::SortOrder::Ordering{order}, false, expanded),
+                node<c::Repartition>(1, true, expanded),
+                node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{key}, expanded, 2)}) {
+            validate_native_optimizer_read_plan(*f.connection, consumer, c::OptimizerReadPhase::Before);
+            validate_native_optimizer_read_plan(*f.connection, optimizer->execute(consumer), c::OptimizerReadPhase::After);
+        }
+        const auto zero = node<c::Expand>(c::Expand::Projections(2), c::LogicalPlan::Attributes{}, seed);
+        const auto public_column = node<c::Project>(c::Project::ProjectList{
+            node<c::Alias>(node<c::Literal>(d::Value::BIGINT(7)), "value")},
+            node<c::LocalLimit>(node<c::Literal>(d::Value::INTEGER(1)), zero));
+        validate_native_optimizer_read_plan(*f.connection, public_column, c::OptimizerReadPhase::Before);
+        validate_native_optimizer_read_plan(*f.connection, optimizer->execute(public_column), c::OptimizerReadPhase::After);
+        rejects<std::invalid_argument>([&] { validate_native_optimizer_read_plan(*f.connection,
+            node<c::Expand>(c::Expand::Projections{{nil}}, c::LogicalPlan::Attributes{key->with_nullability(false)}, seed),
+            c::OptimizerReadPhase::Before); });
+        const auto limited = node<c::LocalLimit>(node<c::Literal>(d::Value::INTEGER(1)), expanded);
+        for (const LP &input : std::vector<LP>{expanded, limited,
+                node<c::Sort>(c::SortOrder::Ordering{order}, false, limited)}) {
+            const auto sum = bind_native_sum(*f.connection, key)->to_aggregate_expression();
+            rejects<c::UnsupportedOptimizerPath>([&] { validate_native_optimizer_read_plan(*f.connection,
+                node<c::Aggregate>(c::LogicalPlan::Expressions{}, c::Aggregate::AggregateList{
+                    node<c::Alias>(sum, "sum")}, input), c::OptimizerReadPhase::Before); });
+        }
+    }
+    check(f.splits->value() == 0, "Expand qualification must not read or split its seed");
+}
 void union_profile(Fixture &f) {
     const auto first=f.scan(),second=f.scan();
     const auto input=node<c::Union>(c::LogicalPlan::Children{first,second,first});
@@ -922,6 +963,28 @@ PlanningBorrow<const c::LocalRelationData> native_data(NativePlanningConnection 
     for (auto &chunk : chunks) refs.push_back(*chunk);
     return catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(lease, types, refs));
 }
+void local_materialization_profile(Fixture &f) {
+    const auto key = node<c::AttributeReference>("value", d::LogicalType::BIGINT, true);
+    const auto input = node<c::LocalRelation>(c::LogicalPlan::Attributes{key}, native_data(f.lease,
+        "SELECT * FROM (VALUES (NULL::BIGINT),(2),(2),(1),(7))t(value)"));
+    const auto settings = f.settings();
+    check(!settings.services->values().materialize_nonempty_zero_column_relations,
+        "native optimizer must freeze its supported materialized LocalRelation family");
+    auto optimizer = node<e::SparkOptimizer>(f.manager, f.session, f.extensions, settings);
+    const auto empty_projection = node<c::Project>(c::Project::ProjectList{}, input);
+    const auto retained = optimizer->execute(empty_projection);
+    const auto project = cast_node<const c::Project>(retained);
+    const auto original = project ? cast_node<const c::LocalRelation>(project->child()) : PlanningBorrow<const c::LocalRelation>{};
+    check(project && project->output().empty() && original && original->data() == input->data() &&
+        original->data()->row_count() == 5 && original->output().size() == 1,
+        "default native conversion must retain Project({}) over its supported original local source");
+    validate_native_optimizer_read_plan(*f.connection, retained, c::OptimizerReadPhase::After);
+    const auto normal = node<c::Project>(c::Project::ProjectList{
+        node<c::Alias>(node<c::Literal>(d::Value::BIGINT(7)), "value")}, input);
+    const auto folded = cast_node<const c::LocalRelation>(optimizer->execute(normal));
+    check(folded && folded->output().size() == 1 && folded->data()->row_count() == 5,
+        "materialized-result qualification must not disable ordinary native local folding");
+}
 void json_round_trip_profile(Fixture &f) {
     const auto type = d::LogicalType::STRUCT({{"n", d::LogicalType::INTEGER}, {"s", d::LogicalType::VARCHAR}});
     const auto value = node<c::AttributeReference>("v", type, true);
@@ -1134,8 +1197,8 @@ int main() {
             heap.invoke([&](PlanningOwnerAccess &){
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
-            real_local_relation(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
+            original_default_chain(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
             });
             factory_lifetime_contract(heap,ansi);
         }

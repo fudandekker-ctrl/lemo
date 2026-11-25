@@ -19,6 +19,7 @@
 #include "lemo/native_planning/catalyst_analyzer_settings.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
@@ -32,6 +33,7 @@
 #include "lemo/catalyst/analysis/relation_resolution.hpp"
 #include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
 #include "../catalyst/planner_conf_fixture.hpp"
 #include "../native_query_fixture.hpp"
 #include "../planning_fixture.hpp"
@@ -298,6 +300,41 @@ void coalesce_profile(d::Connection &connection) {
     for (const auto &producer : std::vector<LP>{limit, planning_node<c::OneRowRelation>(),
             planning_node<c::Repartition>(1, true, input)})
         validate_native_analyzer_read_plan(connection, planning_node<c::Repartition>(2, false, producer));
+}
+void expand_profile(d::Connection &connection) {
+    for (const LP &seed : std::vector<LP>{read_query(connection), planning_node<c::Range>(0, 6, 1, 3),
+            planning_node<c::Range>(0, 0, 1, 3), planning_node<c::OneRowRelation>()}) {
+        const auto key = planning_node<c::AttributeReference>("generated", d::LogicalType::BIGINT, true);
+        const auto nil = planning_node<c::Literal>(d::Value(d::LogicalType::BIGINT));
+        const auto expanded = planning_node<c::Expand>(c::Expand::Projections{
+            {planning_node<c::Literal>(d::Value::BIGINT(7))}, {nil}}, c::LogicalPlan::Attributes{key}, seed);
+        CatalystExpressionCompiler compiler(connection, c::AttributeSeq(expanded->output()));
+        const auto order = compiler.bind_order(planning_node<c::SortOrder>(key, c::SortDirection::descending()));
+        for (const LP &consumer : std::vector<LP>{expanded,
+                planning_node<c::Project>(c::Project::ProjectList{key}, expanded),
+                planning_node<c::LocalLimit>(planning_node<c::Literal>(d::Value::INTEGER(1)), expanded),
+                planning_node<c::GlobalLimit>(planning_node<c::Literal>(d::Value::INTEGER(1)), expanded),
+                planning_node<c::Sort>(c::SortOrder::Ordering{order}, false, expanded),
+                planning_node<c::Repartition>(1, true, expanded),
+                planning_node<c::RepartitionByExpression>(c::LogicalPlan::Expressions{key}, expanded, 2)})
+            validate_native_analyzer_read_plan(connection, consumer);
+        const auto zero = planning_node<c::Expand>(c::Expand::Projections(2), c::LogicalPlan::Attributes{}, seed);
+        validate_native_analyzer_read_plan(connection, planning_node<c::Project>(c::Project::ProjectList{
+            planning_node<c::Alias>(planning_node<c::Literal>(d::Value::BIGINT(7)), "value")},
+            planning_node<c::LocalLimit>(planning_node<c::Literal>(d::Value::INTEGER(1)), zero)));
+        check(!expanded->analyzed() && !zero->analyzed(), "Expand qualification changed Analyzer authority");
+        rejects<std::invalid_argument>([&] { validate_native_analyzer_read_plan(connection,
+            planning_node<c::Expand>(c::Expand::Projections{{nil}},
+                c::LogicalPlan::Attributes{key->with_nullability(false)}, seed)); });
+        const auto limited = planning_node<c::LocalLimit>(planning_node<c::Literal>(d::Value::INTEGER(1)), expanded);
+        for (const LP &input : std::vector<LP>{expanded, limited,
+                planning_node<c::Sort>(c::SortOrder::Ordering{order}, false, limited)}) {
+            const auto sum = bind_native_sum(connection, key)->to_aggregate_expression();
+            rejects<c::UnsupportedAnalysisPath>([&] { validate_native_analyzer_read_plan(connection,
+                planning_node<c::Aggregate>(c::LogicalPlan::Expressions{}, c::Aggregate::AggregateList{
+                    planning_node<c::Alias>(sum, "sum")}, input)); });
+        }
+    }
 }
 void union_profile(d::Connection &connection) {
     const auto first=read_query(connection),second=read_query(connection);
@@ -578,7 +615,7 @@ int main() {
         heap.invoke([&](c::PlanningOwnerAccess &) {
             auto connection=NativePlanningConnection::create(std::make_unique<d::Connection>(database));
             native_domain(*connection.get());window_profile(*connection.get());union_profile(*connection.get());
-            coalesce_profile(*connection.get());original_analyzer(database,connection);
+            coalesce_profile(*connection.get());expand_profile(*connection.get());original_analyzer(database,connection);
         });
         union_compatibility_lifetime(heap,database);
         heap.close();

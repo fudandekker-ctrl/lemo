@@ -21,12 +21,15 @@
 namespace lemo::catalyst {
 class ConvertToLocalRelation final : public Rule<LogicalPlan> {
 private:
-    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const LocalRelationEvaluator>> fields; };
+    struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const LocalRelationEvaluator>, bool> fields; };
     friend struct NodeFactory<ConvertToLocalRelation>;
-    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const LocalRelationEvaluator> evaluator) {
+    // Source behavior is the default. Hosts may decline a materialized result
+    // family while retaining the original legal computation as its fallback.
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const LocalRelationEvaluator> evaluator,
+            bool materialize_nonempty_zero_column_relations = true) {
         auto rule_name = std::string("org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation");
         if (!evaluator) throw std::invalid_argument("LocalRelation conversion requires native evaluator");
-        return {std::move(rule_name), {access.member(evaluator)}};
+        return {std::move(rule_name), {access.member(evaluator), materialize_nonempty_zero_column_relations}};
     }
 public:
     ConvertToLocalRelation(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -36,6 +39,7 @@ public:
 private:
     static bool has_unevaluable_expr(const Expression::Ptr &);
     PlanningBorrow<const LocalRelationEvaluator> evaluator() const { auto access = CurrentAccess::get(); return access.local(fields_.get<0>()); }
-    PlanningFields<cppgc::Member<const LocalRelationEvaluator>> fields_;
+    bool materialize_nonempty_zero_column_relations() const { return fields_.get<1>(); }
+    PlanningFields<cppgc::Member<const LocalRelationEvaluator>, bool> fields_;
 };
 } // namespace lemo::catalyst

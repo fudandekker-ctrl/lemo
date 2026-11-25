@@ -118,6 +118,7 @@ public:
     PlanningBorrow<const FormatOptimizerBackend> format_expressions;
     PlanningBorrow<const DecimalAggregateBackend> decimal_aggregates;
     OptimizeRand::Qualification random_range;
+    bool materialize_nonempty_zero_column_relations = true;
     };
 private:
     using S0 = typename FieldCodec<decltype(Arguments::update_fields_binder)>::Stored;
@@ -178,7 +179,8 @@ private:
     using S55 = typename FieldCodec<decltype(Arguments::format_expressions)>::Stored;
     using S56 = typename FieldCodec<decltype(Arguments::decimal_aggregates)>::Stored;
     using S57 = typename FieldCodec<decltype(Arguments::random_range)>::Stored;
-    struct GCArgs { std::tuple<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56, S57> fields; };
+    using S58 = typename FieldCodec<decltype(Arguments::materialize_nonempty_zero_column_relations)>::Stored;
+    struct GCArgs { std::tuple<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56, S57, S58> fields; };
     friend struct NodeFactory<OptimizerServices>;
     static GCArgs prepare(PlanningOwnerAccess &access, Arguments args) {
         return {{FieldCodec<decltype(Arguments::update_fields_binder)>::store(access, std::move(args.update_fields_binder)),
@@ -238,7 +240,8 @@ private:
             FieldCodec<decltype(Arguments::unwrap_temporal_literal)>::store(access, std::move(args.unwrap_temporal_literal)),
             FieldCodec<decltype(Arguments::format_expressions)>::store(access, std::move(args.format_expressions)),
             FieldCodec<decltype(Arguments::decimal_aggregates)>::store(access, std::move(args.decimal_aggregates)),
-            FieldCodec<decltype(Arguments::random_range)>::store(access, std::move(args.random_range))}};
+            FieldCodec<decltype(Arguments::random_range)>::store(access, std::move(args.random_range)),
+            FieldCodec<decltype(Arguments::materialize_nonempty_zero_column_relations)>::store(access, args.materialize_nonempty_zero_column_relations)}};
     }
 public:
     OptimizerServices(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -303,9 +306,10 @@ public:
             FieldRead<S54>::read(access, fields_.get<54>()),
             FieldRead<S55>::read(access, fields_.get<55>()),
             FieldRead<S56>::read(access, fields_.get<56>()),
-            FieldRead<S57>::read(access, fields_.get<57>())};
+            FieldRead<S57>::read(access, fields_.get<57>()),
+            FieldRead<S58>::read(access, fields_.get<58>())};
     }
 private:
-    PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56, S57> fields_;
+    PlanningFields<S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22, S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45, S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56, S57, S58> fields_;
 };
 } // namespace lemo::catalyst

@@ -28,6 +28,9 @@ namespace lemo {
 // CBO statistics and DP options are frozen together at factory creation. Both
 // validation phases reject changes to those six SQLConf values, as for ANSI
 // and case sensitivity; a later query creates a new factory snapshot.
+// Local conversion retains nonempty zero-column Projects over their original
+// supported source instead of materializing unsupported LocalTable leaves;
+// empty zero-column and ordinary nonzero-column results still fold.
 // Native callbacks retain this connection. The caller must exclusively own an
 // idle connection for synchronous planning, outside active queries and native
 // transaction callbacks: empty aggregate evaluation executes and completes an

@@ -17,6 +17,7 @@
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/exchange/ensure_requirements.hpp"
 #include "lemo/spark_task/region.hpp"
@@ -74,6 +75,17 @@ void basic_pruning(Fixture &f) {
     auto expand=planning_node<c::Expand>(c::Expand::Projections{{f.a,f.b},{f.a,f.c}},Attrs{f.a,f.b},f.leaf);
     auto expanded=planning_cast<const c::Expand>(planning_cast<const c::Project>(rule->apply(project({f.a},expand)))->child());
     check(expanded->output().size()==1&&expanded->projections().size()==2&&expanded->projections()[0].size()==1&&expanded->projections()[1].size()==1&&expanded->child()->output_set()==c::AttributeSet(f.a),"Expand prunes output and every projection in the same positions");
+    const auto count = lemo::bind_native_count_star(f.connection)->to_aggregate_expression();
+    const auto filtered = planning_node<c::Filter>(planning_node<c::IsNotNull>(f.a), expand);
+    for (const Plan &producer : std::vector<Plan>{expand, filtered, project({f.a, f.b}, expand)}) {
+        const auto counted = planning_node<c::Aggregate>(c::Expression::Children{},
+            c::Aggregate::AggregateList{planning_node<c::Alias>(count, "rows")}, producer);
+        const auto pruned = planning_cast<const c::Aggregate>(rule->apply(counted));
+        check(pruned && pruned->child()->output().empty() && pruned->references().empty() &&
+            pruned->aggregate_expressions().size() == 1 && pruned->child()->exists([](const Plan &node) {
+                return bool(planning_cast<const c::Expand>(node));
+            }), "COUNTSTAR must prune Expand/PF outputs to a real zero-field row domain");
+    }
     auto sequence=attr("seq",d::LogicalType::BIGINT);auto attached=planning_node<c::AttachDistributedSequence>(sequence,f.leaf);
     check(attached->output()[0]==sequence&&attached->produced_attributes()==c::AttributeSet(sequence)&&attached->references().empty(),"sequence metadata field is generated, not an input reference");
     check(attached->clone()->fast_equals(*attached),"sequence metadata clone");

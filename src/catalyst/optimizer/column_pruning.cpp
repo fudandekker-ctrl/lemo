@@ -35,15 +35,6 @@ LogicalPlan::Ptr ColumnPruning::pruned_child(const Ptr &child, const AttributeSe
     if (child->output_set().subset_of(required)) return child;
     auto options = options_value().projection; options.empty_to_null_ordering_compatible = false;
     const auto attrs = selected(child->output(), required);
-    if (attrs.empty()) {
-        auto input = child;
-        while ((CurrentAccess::get().cast<const Project>(input) || CurrentAccess::get().cast<const Filter>(input)) &&
-                input->children().size() == 1) input = input->children()[0];
-        // The native Expand codec retains a nonzero positional output proof.
-        // COUNT(*) needs cardinality, so keep this legal conservative child
-        // rather than creating an unsupported zero-column Expand consumer.
-        if (CurrentAccess::get().cast<const Expand>(input) && !input->output().empty()) return child;
-    }
     return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, Project::ProjectList(attrs.begin(), attrs.end()), child, options); }();
 }
 std::optional<LogicalPlan::Ptr> ColumnPruning::apply_locally(const Ptr &plan) const {

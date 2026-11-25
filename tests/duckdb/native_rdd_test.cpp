@@ -1,4 +1,11 @@
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/rdd_scan_exec.hpp"
+#include "lemo/execution/empty_relation_exec.hpp"
+#include "lemo/execution/local_table_scan_exec.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
+#include "lemo/native_planning/semantic.hpp"
 #include "native_rdd_fixture.hpp"
 #include <cstdlib>
 #include <unistd.h>
@@ -332,7 +339,10 @@ void expand_consumers(const Directory &directory) {
         rejects([&]{bad_filter->execute();},"duplicate-ExprId nullable refinement");
         auto zero=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{},build(false));
         zero->bind_rdd_backend(backend);
-        rejects([&]{zero->execute();},"nonzero actual Project/Filter consumers");
+        auto zero_rdd=test::native_rdd::cast<NativeNarrowPlanningRDD>(zero->execute());
+        const auto zero_body=compile_native_rdd_region(*zero_rdd);
+        check(zero_body.output_layout->row_carrier_ordinal().has_value() &&
+            zero_body.output_layout->business_attributes().empty(), "Expand zero-column consumer lost its real row-domain proof");
     });
     heap.collect();heap.close();
     Rows actual;
@@ -349,6 +359,82 @@ void expand_consumers(const Directory &directory) {
     std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
     check(actual==expected && services->trace()->compilations==compiled,
         "Expand direct consumer changed values/NULLs/duplicates or compiled after owner release");
+}
+void expand_source_domains(const Directory &directory) {
+    // N input rows and G nonempty projection groups produce N*G rows.
+    // A zero-column group still contributes one tuple; a zero-partition seed
+    // contributes no Task. Source recipes retain their original sparse slices.
+    for (unsigned shape=0; shape<6; ++shape) for (bool zero_output : {false,true}) {
+        auto services=Services::create(directory.path/("expand-domain-"+std::to_string(shape)+(zero_output?"-zero":"-value")));
+        e::PlanningHeapHost heap;
+        std::shared_ptr<NativeNarrowRDD> core;
+        const size_t rows=shape==0?4:shape==2?1:shape==4?3:0;
+        const size_t partitions=shape==0?6:shape==2?1:shape==4?3:0;
+        heap.invoke([&](e::PlanningOwnerAccess &) {
+            auto thread_root=util::ThreadContext::bind_root();
+            auto backend=test::native_rdd::backend(services);
+            e::SparkPlan::Ptr seed;
+            if (shape<2) seed=test::native_rdd::make<e::RangeExec>(test::native_rdd::make<c::Range>(0,shape==0?4:0,1,6));
+            else if (shape==2) seed=test::native_rdd::make<e::RDDScanExec>();
+            else if (shape==3) seed=test::native_rdd::make<e::EmptyRelationExec>(test::native_rdd::make<c::OneRowRelation>());
+            else {
+                auto connection=NativePlanningConnection::create();
+                auto result=connection.get()->Query(shape==4?"SELECT * FROM (VALUES (NULL::BIGINT),(2),(2))t(k)":"SELECT NULL::BIGINT k WHERE false");
+                if(result->HasError())result->ThrowError();
+                std::vector<d::unique_ptr<d::DataChunk>> chunks;
+                while(auto chunk=result->Fetch())chunks.push_back(std::move(chunk));
+                std::vector<std::reference_wrapper<d::DataChunk>> refs;
+                for(auto &chunk:chunks)refs.emplace_back(*chunk);
+                auto data=catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(connection,result->GetTypes(),refs));
+                seed=test::native_rdd::make<e::LocalTableScanExec>(e::SparkPlan::Attributes{
+                    test::native_rdd::make<c::AttributeReference>("k",d::LogicalType::BIGINT,true)},data,
+                    e::PlanningBorrow<const c::SparkDataStream>{},3);
+            }
+            auto seven=test::native_rdd::make<c::Literal>(d::Value::BIGINT(7));
+            auto nil=test::native_rdd::make<c::Literal>(d::Value(d::LogicalType::BIGINT));
+            c::Expression::Ptr value=seven;
+            if(!seed->output().empty())value=seed->output()[0];
+            e::ExpandExec::Projections groups=zero_output?e::ExpandExec::Projections{{},{},{}}:
+                e::ExpandExec::Projections{{value},{nil}};
+            auto output=zero_output?e::SparkPlan::Attributes{}:e::SparkPlan::Attributes{
+                test::native_rdd::make<c::AttributeReference>("expanded",d::LogicalType::BIGINT,true)};
+            auto expanded=test::native_rdd::make<e::ExpandExec>(groups,output,seed);
+            e::SparkPlan::Ptr plan=expanded;
+            if(zero_output) plan=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{
+                test::native_rdd::make<c::Alias>(seven,"value")},expanded);
+            plan->bind_rdd_backend(backend);
+            auto rdd=test::native_rdd::cast<NativeNarrowPlanningRDD>(plan->execute());
+            check(rdd && rdd->get_num_partitions()==int32_t(partitions),"Expand source changed its actual partition domain");
+            auto compiled=compile_native_rdd_region(*rdd);
+            check(compiled.computation->fragment().sources.empty(),"source-free Expand fabricated file inputs");
+            if(partitions>1) check(compiled.computation->region() && compiled.computation->region()->version==4,
+                "partitioned Expand must retain the original recipe in an existing V4 region");
+            core=test::native_rdd::export_core<NativeNarrowRDD>(rdd);
+        });
+        heap.collect();heap.close();
+        const auto compiled=services->trace()->compilations.load();
+        for(unsigned retry=0;retry<2;++retry) {
+            Rows actual;
+            for(size_t i=0;i<partitions;++i) {
+                auto task=std::make_shared<Context>(int32_t(i),int32_t(partitions));
+                auto iterator=core->compute(*core->partitions()->at(i),*task);
+                auto batch=drain(iterator);actual.insert(actual.end(),batch.begin(),batch.end());
+                task->mark_task_completed();iterator.reset();
+            }
+            check(actual.size()==rows*(zero_output?3:2),"Expand row bag confused zero columns, zero rows or zero partitions");
+            if(zero_output) for(const auto &row:actual)check(row=="7","private Expand marker escaped as a business value");
+            else {
+                Rows expected;
+                if(shape==0) expected={"0","1","2","3","NULL","NULL","NULL","NULL"};
+                if(shape==2) expected={"7","NULL"};
+                if(shape==4) expected={"NULL","2","2","NULL","NULL","NULL"};
+                std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());
+                check(actual==expected,"Expand source changed NULLs, duplicates or generated values");
+            }
+        }
+        check(services->trace()->compilations==compiled && services->trace()->live_leases==0,
+            "Expand direct attempts reentered the compiler or retained an input lease");
+    }
 }
 void binding_and_empty(const Directory &directory) {
     auto services=Services::create(directory.path/"empty");auto trace=services->trace();
@@ -418,7 +504,7 @@ void binding_and_empty(const Directory &directory) {
 }
 int main() {
     try {
-        Directory directory;actual_lineage(directory);expand_consumers(directory);binding_and_empty(directory);
+        Directory directory;actual_lineage(directory);expand_consumers(directory);expand_source_domains(directory);binding_and_empty(directory);
         directory.success=true;std::cout<<"native Source/Narrow RDD contracts passed\n";return 0;
     } catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

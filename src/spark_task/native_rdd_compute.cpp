@@ -98,10 +98,13 @@ private:
 }
 
 NativeRDDSealedCompute::NativeRDDSealedCompute(std::shared_ptr<const TaskComputationBase> computation,
-        Input input, uint32_t source_port, Schema schema) noexcept
-    : computation_(std::move(computation)), input_(input), source_port_(source_port), output_schema_(std::move(schema)) {}
+        Input input, uint32_t source_port, Schema schema, std::optional<uint32_t> recipe_partitions,
+        uint32_t recipe_identity) noexcept
+    : computation_(std::move(computation)), input_(input), source_port_(source_port), output_schema_(std::move(schema)),
+      region_recipe_partitions_(recipe_partitions), region_recipe_identity_(recipe_identity) {}
 std::shared_ptr<const NativeRDDSealedCompute> NativeRDDSealedCompute::prepare(
-        std::shared_ptr<const TaskComputationBase> computation, Input input, uint32_t source_port, Schema schema) {
+        std::shared_ptr<const TaskComputationBase> computation, Input input, uint32_t source_port, Schema schema,
+        std::optional<uint32_t> region_recipe_partitions) {
     require(bool(computation), "native RDD direct compute requires its sealed computation");
     require(input == Input::None || input == Input::FixedSource, "invalid native RDD direct input role");
     const auto &sources = computation->fragment().sources;
@@ -114,18 +117,40 @@ std::shared_ptr<const NativeRDDSealedCompute> NativeRDDSealedCompute::prepare(
     validate_storage_schema(schema);
     require(computation->fragment().output_schema == schema,
         "native RDD direct output layout differs from its checked computation");
+    bool has_recipe = false;
+    if (const auto &region = computation->region()) for (const auto &node : region->nodes)
+        has_recipe |= bool(node.fragment.range_input) || bool(node.fragment.collection_partitions);
+    require(has_recipe == bool(region_recipe_partitions),
+        "native direct Region source recipe requires explicit partition-domain attestation");
+    uint32_t recipe_identity = 0;
+    if (region_recipe_partitions) {
+        require(input == Input::None, "native direct Region source recipe cannot acquire fixed inputs");
+        recipe_identity = qualify_native_region_recipe(*computation, *region_recipe_partitions, 0).computation_identity;
+    }
     return std::shared_ptr<const NativeRDDSealedCompute>(
-        new NativeRDDSealedCompute(std::move(computation), input, source_port, std::move(schema)));
+        new NativeRDDSealedCompute(std::move(computation), input, source_port, std::move(schema),
+            region_recipe_partitions, recipe_identity));
 }
 std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(TaskContext &task,
         std::shared_ptr<const NativeRDDTaskServices> services,
         std::optional<NativeFixedInputUris> selected, std::optional<uint32_t> collection_partition,
-        std::optional<uint32_t> range_partition, std::optional<uint32_t> input_partition) const {
+        std::optional<uint32_t> range_partition, std::optional<uint32_t> input_partition,
+        std::optional<uint32_t> region_partition) const {
     std::shared_ptr<TaskContext> context;
     try { context = task.shared_from_this(); }
     catch (const std::bad_weak_ptr &) { throw std::invalid_argument("native RDD compute requires a shared TaskContext"); }
     context->kill_task_if_interrupted();
     require(!context->is_completed(), "native RDD cannot compute in a completed TaskContext");
+    require(bool(region_partition) == bool(region_recipe_partitions_),
+        "native direct Region has a missing or foreign source Partition");
+    std::optional<NativeRegionRecipeSelection> recipe;
+    if (region_partition) {
+        require(*region_partition < *region_recipe_partitions_ && context->partition_id() >= 0 &&
+            uint32_t(context->partition_id()) == *region_partition && !selected &&
+            !collection_partition && !range_partition && !input_partition,
+            "native direct Region source Partition differs from its actual TaskContext/domain");
+        recipe = NativeRegionRecipeSelection{region_recipe_identity_, *region_partition, *region_recipe_partitions_};
+    }
     require(bool(services), "native RDD compute requires actual task-local execution services");
     require((input_ == Input::None && !selected) || (input_ == Input::FixedSource && bool(selected)),
         "native RDD direct computation has a foreign input role");
@@ -150,8 +175,8 @@ std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(Tas
     auto checked = computation_;
     const auto sample=checked->range_sample();
     auto sample_lifetime=sample?std::make_shared<RangeSampleLifetime>(executor):std::shared_ptr<RangeSampleLifetime>{};
-    DuckDBPlan native{[checked, files = std::move(files), collection_partition, range_partition, input_partition,sample_lifetime,sample](duckdb::Connection &worker) {
-        auto root=restore_native_task(worker, checked->fragment(), files, {}, checked, collection_partition, range_partition, input_partition);
+    DuckDBPlan native{[checked, files = std::move(files), collection_partition, range_partition, input_partition,recipe,sample_lifetime,sample](duckdb::Connection &worker) {
+        auto root=restore_native_task(worker, checked->fragment(), files, {}, checked, collection_partition, range_partition, input_partition,recipe);
         if(sample)sample_lifetime->initialize(*worker.context,*sample,*input_partition);
         return root;
     }};

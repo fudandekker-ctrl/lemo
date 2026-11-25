@@ -1192,6 +1192,63 @@ void closed_seed_contract() {
     std::swap(node.inputs[0].domain, node.inputs[1].domain);
     rejects([&]{p::ClosedSubqueryNode rejected(node,spec);},"closed subquery accepted swapped input roles");
 }
+void expand_row_witness_contract() {
+    const p::RegionRef region{p::SessionId(1),p::RegionId(1)};
+    p::InputPort input;
+    input.producer={p::NodeId(1),0};input.domain=p::ConsumptionDomain::PerPartition;
+    input.columns=columns(1,true);input.bindings={{0,0,input.columns.front().value}};
+    auto witness=columns(2,false);witness.front().role=p::ValueRole::RowWitness;
+    p::NodeDescription description{p::NodeId(2),{input},{{0,p::DatasetId(2),witness}},{region},{}};
+    p::GeneratorSpec spec;
+    spec.function="spark_expand";spec.parameters=region;spec.seed=p::SeedMode::PerSeedRow;
+    spec.partitioned_seed=true;spec.result_type=duckdb::LogicalType::STRUCT({{"row",duckdb::LogicalType::BIGINT}});
+    const p::GeneratorNode valid(description,spec);
+    valid.validate({});
+    const auto schema=p::physical_wire_schema(valid.outputs().front().columns);
+    const auto requirements=valid.required_inputs();
+    check(schema.size()==1 && schema.front().type==DataType{TypeKind::BigInt} && !schema.front().nullable &&
+        requirements.size()==1 && requirements.front().distribution.kind==p::DistributionKind::Any,
+        "Expand private row witness changed its schema or required a complete seed domain");
+    auto business=description;business.outputs.front().columns.front().role=p::ValueRole::Business;
+    business.outputs.front().columns.front().nullable=true;
+    auto second_business=columns(3,false).front();second_business.type=duckdb::LogicalType::INTEGER;
+    business.outputs.front().columns.push_back(second_business);
+    auto business_spec=spec;
+    business_spec.result_type=duckdb::LogicalType::STRUCT({{"a",duckdb::LogicalType::BIGINT},{"b",duckdb::LogicalType::INTEGER}});
+    (void)p::GeneratorNode(business,business_spec); // Existing nullable/multi-column business output remains legal.
+    for (unsigned mutation=0;mutation<14;++mutation) {
+        auto bad=description;auto changed=spec;
+        auto &output=bad.outputs.front().columns;
+        if(mutation==0)output.front().nullable=true;
+        if(mutation==1) {
+            output.front().type=duckdb::LogicalType::INTEGER;
+            changed.result_type=duckdb::LogicalType::STRUCT({{"row",duckdb::LogicalType::INTEGER}});
+        }
+        if(mutation==2)changed.result_type=duckdb::LogicalType::STRUCT({{"row",duckdb::LogicalType::INTEGER}});
+        if(mutation==3) {
+            auto second=output.front();second.value=p::ValueId(3);output.push_back(second);
+            changed.result_type=duckdb::LogicalType::STRUCT({{"a",duckdb::LogicalType::BIGINT},{"b",duckdb::LogicalType::BIGINT}});
+        }
+        if(mutation==4) {
+            auto second=output.front();second.value=p::ValueId(3);second.role=p::ValueRole::Business;output.push_back(second);
+            changed.result_type=duckdb::LogicalType::STRUCT({{"a",duckdb::LogicalType::BIGINT},{"b",duckdb::LogicalType::BIGINT}});
+        }
+        if(mutation==5)output.front().value=input.columns.front().value;
+        if(mutation==6)bad.inputs.front().domain=p::ConsumptionDomain::Complete;
+        if(mutation==7)changed.partitioned_seed=false;
+        if(mutation==8)changed.seed=p::SeedMode::Independent;
+        if(mutation==9)changed.ordinality=output.front().value;
+        if(mutation==10)changed.parameters.region=p::RegionId(99);
+        if(mutation==11)output.clear();
+        if(mutation==12)output.front().role=p::ValueRole::HiddenKey;
+        if(mutation==13) {
+            auto second=output.front();second.value=p::ValueId(3);output.front().role=p::ValueRole::Business;output.push_back(second);
+            changed.result_type=duckdb::LogicalType::STRUCT({{"a",duckdb::LogicalType::BIGINT},{"b",duckdb::LogicalType::BIGINT}});
+        }
+        rejects([&]{(void)p::GeneratorNode(bad,changed);},
+            "Expand accepted an unproved row-witness schema, identity, seed domain or native region");
+    }
+}
 void statistics_contract() {
     auto one = columns(1, true), two = one;
     two.push_back(one.front());
@@ -1338,6 +1395,7 @@ int main(int argc, char **argv) {
         if (group == "core") {
             source_partition_domain_contract();
             adaptive_compilation_contract();
+            expand_row_witness_contract();
         }
         std::cout << "PASS physical contract " << group << '\n';
         return 0;

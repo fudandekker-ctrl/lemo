@@ -301,6 +301,7 @@ NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAcc
         // NativeRowDomainBinding for the exact native root before sealing it.
         const bool narrow_rows = narrow &&
             ((project && project->project_list().empty()) ||
+             access.cast<const e::ExpandExec>(owner->region()) ||
              access.cast<const e::FilterExec>(owner->region()) ||
              access.cast<const e::BaseLimitExec>(owner->region()) ||
              access.cast<const e::SortExec>(owner->region()));
@@ -763,7 +764,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         (is_sort && phase==c::AggregateMode::Complete),
         is_sort ? "native Sort aggregate RDD requires Partial, Final or Complete" :
             "native aggregate RDD currently supports Partial or Final only");
-    const bool expanded_input = bool(native_expand_input(*parent));
+    const bool expanded_input = native_expand_in_local_lineage(*parent);
     if (expanded_input) {
         require(!keys_only && !is_sort && phase == c::AggregateMode::Partial,
             "Expand aggregation requires ordinary Hash Partial COUNT");

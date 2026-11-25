@@ -52,10 +52,19 @@ struct NativeTaskOutputSink {
 };
 using NativeTaskOutputFactory = std::function<NativeTaskOutputSink(uint32_t,
     const duckdb::vector<duckdb::LogicalType> &)>;
+// Direct RDD execution selects one partition of an already checked, single
+// source-recipe Region. This local selection is never serialized or inferred
+// from the enclosing TaskContext by the Worker protocol.
+struct NativeRegionRecipeSelection {
+    uint32_t computation_identity, partition, partitions;
+};
+NativeRegionRecipeSelection qualify_native_region_recipe(const TaskComputationBase &,
+    uint32_t partitions, uint32_t partition);
 // Checked computations and staged inputs; never reparse user SQL or resolve latest sources.
 duckdb::unique_ptr<duckdb::LogicalOperator> restore_native_task(duckdb::Connection &connection,
     const NativeTaskFragment &fragment, const std::vector<NativeFileInput> &inputs,
     const NativeTaskOutputFactory &outputs = {}, std::shared_ptr<const TaskComputationBase> computation = {},
     std::optional<uint32_t> collection_partition = {}, std::optional<uint32_t> range_partition = {},
-    std::optional<uint32_t> input_partition = {});
+    std::optional<uint32_t> input_partition = {},
+    std::optional<NativeRegionRecipeSelection> region_recipe = {});
 } // namespace lemo
