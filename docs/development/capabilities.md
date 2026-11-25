@@ -76,7 +76,7 @@ PG/RemotePartitions 成功结果已接入默认 8 小时保留、Master/Worker �
 | 文本与二进制 | VARCHAR、BLOB；文本要求已准入 collation/字符分类，非通用 locale 或任意数组转文本 |
 | 标识与时间 | UUID、DATE、TIME、TIMESTAMP、TIMESTAMPTZ；时间精度和公开 PG 表示由现有映射限制，不承诺原始时区名称或偏移保留 |
 
-原生内存 LogicalType、公共 Schema、文件往返、PG 参数/结果和外部表格式分别准入。公共类型存在不等于全部函数、Hash/排序或外部表读写组合均开放；映射及无损边界见[类型设计](../design/types.md)。
+原生内存 LogicalType、公共 Schema、文件往返、PG 参数/结果和外部表格式分别准入。公共类型存在不等于全部函数、Hash/排序或外部表读写组合均开放；映射、Spark类型类别对照及无损边界见[类型设计](../design/types.md)；逐操作矩阵和跨模式交接的证据缺口归[类型交接待办](../design/types.md#type-boundary-followups)。
 
 ### 表达式、聚合与窗口
 
