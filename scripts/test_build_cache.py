@@ -475,6 +475,10 @@ class Contracts(unittest.TestCase):
         entry = (root / 'cmake/GrpcSource.cmake').read_text()
         self.assertIn('if(CSPARK_GRPC_INSTALL)', entry)
         self.assertIn('set(gRPC_INSTALL ${CSPARK_GRPC_INSTALL}', entry)
+        frontend = (root / 'cmake/Frontend.cmake').read_text()
+        self.assertIn('add_custom_target(cspark_pg DEPENDS lemo_pg)', frontend)
+        self.assertNotIn('add_custom_target(lemo_pg DEPENDS lemo_pg)', frontend)
+        self.assertIn('$<TARGET_FILE_DIR:lemo_pg>/cspark_pg.so', frontend)
         self.assertEqual(recipe['configure'], ['cmake', '-S', '{project}', '-B', '{build}', '-G', 'Ninja',
                          '-DCMAKE_BUILD_TYPE={build_type}', '-DCMAKE_INSTALL_PREFIX={prefix}',
                          '-DCSPARK_GRPC_SOURCE={source}', '-DCMAKE_C_COMPILER={cc}', '-DCMAKE_CXX_COMPILER={cxx}',
