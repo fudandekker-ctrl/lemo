@@ -73,7 +73,7 @@ PG 接入点仍在业务 standard_planner 前。Parser 产生原始树，Analyze
 | Expression | 引用、绑定计算身份、转换、结果类型、NULL/稳定性/异常/副作用、求值边界 |
 | LogicalPlan | children/output、局部表达式、固定来源、共享身份、约束及可选统计 |
 | SubqueryExpression | Scalar/Exists/Any/All、相关字段、比较条件、消费上下文 |
-| BindingEnvironment | 引擎构建、函数/扩展目录版本、时区、语义设置、PG 兼容规则版本 |
+| BindingEnvironment | frontend 确定的方言/兼容版本、引擎构建、函数/扩展目录版本、时区、collation、语义设置及已有兼容规则版本 |
 
 LP 的 ExprId 与现有 PP ValueId 通过显式映射交接，不再建立另一份独立字段权威；作用域内身份、输出出现位置和跨层映射分别表达。native ColumnBinding 只属于所生成片段的局部绑定域，不能反向成为全局 LP 身份。
 
@@ -106,6 +106,89 @@ Master 后端 LP 可沿用当前 duckdb::LogicalType，包含 DECIMAL 参数、�
 字段名由 DuckDB 对符合条件的常量表达式求值。绑定事实须关联名字表达式及原生返回类型，改写名字/类型后重新核验；struct 内容由原生 struct 构造完成，不增加逐值创建行、导出导入或物化。空 struct、重复/大小写字段名及原生字段命名规则必须逐项查固定引擎源码和实际入口；原生能力不足则按版本化扩展闭合，不能静默更名、丢字段或转 Gather。
 
 这是现有原生类型与框架 Schema 注释边界的必要补齐；嵌套注释接口已有局部实现，CreateNamedStruct 已有局部原生构造验证，重复/空字段名已有局部原生适配，完整 Task/结果协议仍待闭合。具体源码对应、当前缺口和实施顺序由[AliasHelper/struct 前置](../../reference/catalyst-expressions.md#alias-struct-prerequisites)维护，不能只增加 CreateNamedStruct 类型标记就启用会删除 metadata 的 trim 规则。
+
+<a id="dialect-semantic-binding"></a>
+### 4.1.2 多方言语义与编译期实现绑定（目标，尚未完整实现）
+
+#### 设计选择与职责
+
+方言由 frontend 确定，类型、表达式、运算符、CAST、函数/UDF 与聚合/UDAF 的后端计算语义统一由固定 DuckDB 及其版本化扩展承担。PG、MySQL、Spark 等是目标方言来源，不表示这些 frontend 或完整兼容能力已经开放。相同 SQL 在不同方言下允许产生不同类型、结果和错误；每种方言只承诺经过明确准入的兼容范围。
+
+Lemo 共用关系规划、分布式算子、RDD/Stage/Task、Shuffle、调度和恢复；不在 Catalyst 或 Worker 外另造方言计算器、类型提升表或聚合状态实现。DuckDB 侧的“统一承担”包括语义一致的原生实现、原生表达式组合、扩展函数以及确有必要的固定内核修改，不意味着现成 DuckDB 已提供所有方言语义，也不把全局关系规划重新交给 DuckDB。
+
+| 所有者 | 本合同中的职责 |
+|---|---|
+| frontend / adapter | 决定方言及会话输入；保留名称、作用域、权限、参数、已绑定身份与转换，输出 owned 描述；客户端结果展示仍归 frontend |
+| DuckDB 语义服务 | 按固定环境解析计算类型、选择重载和必要转换，返回语义属性、比较域及执行能力；实现方言计算差异 |
+| Lemo 分析/优化/PP | 消费已绑定事实，执行合法关系改写、分布与算法选择；不以 Spark 类型规则覆盖目标方言 |
+| Task backend / Worker | 将固定定义实例化为完整原生片段，校验实现及环境并执行；不按函数显示名或可变会话重新选择方言 |
+
+#### 从逻辑名称到固定执行定义
+
+    frontend：SQL + 方言/兼容配置
+        → owned 查询 + BindingEnvironment
+        → DuckDB 局部语义绑定
+        → 有类型、有语义身份的 LP
+        → Lemo 关系优化与分布式物理规划
+        → DuckDB 固定计算定义与 Task 片段编译
+        → Worker 校验、实例化、执行
+
+逻辑名称与执行实现分离。例如 `add` 可以是多个方言共用的逻辑名称，但名称本身不证明结果类型、溢出或 NULL 行为相同。逻辑优化之前必须确定准确类型、必要转换、语义合同和优化所需属性；不能把这些决定一起推迟到编译末尾。具体函数实现可以在语义绑定时选定，也可以在最终片段编译时从满足同一合同的实现中选择，不强制设置一个统一的末尾绑定阶段。
+
+下表描述目标交接事实，不预冻结类名、注册 API 或 wire 字段：
+
+| 描述 | 必须固定的事实 |
+|---|---|
+| 绑定环境 | 方言及兼容规则版本、影响语义的会话设置、时区/collation、函数目录快照或等价版本身份、引擎与扩展实现版本 |
+| 已解析逻辑调用 | 逻辑身份、精确参数/结果类型、显式转换、必要语义参数、NULL/稳定性/异常/副作用与求值边界、语义合同身份 |
+| 原生执行定义 | 实现身份/版本、实际重载、必要 bind data 或可重建描述、目标 Worker 能力及输入/输出校验合同 |
+
+语义合同身份区分“什么行为”，实现身份区分“哪个版本实现它”；同一实现可服务语义一致的多个方言。相等、规范化、公共表达式复用和计划缓存必须纳入相关身份及环境，不能只比较函数名或原生类型。表达式、参数类型或语义参数改变后，旧绑定事实必须重新核验。
+
+普通输入值在执行时仍是参数或列值。只有影响重载或计算行为且必须编译期确定的参数才纳入绑定身份；此类值变化后重新绑定，未确定时延期编译或拒绝，不猜测。query/transaction 稳定值由其合法作用域固定，不在每次 Task 重试时重新读取当前时间或会话值。
+
+PG 已完成的绑定、CAST、常量折叠和权限检查是不可丢弃的输入。若前端已按某种规则折叠，后端不能恢复原表达式后改成另一规则；适配应在不可逆处理之前参与，或完整保留已有行为并按合同准入。Describe、Portal 和执行使用同一绑定结果。当前 PG 接入仍保留已登记的 DuckDB 基准与 PG 兼容例外，本设计不静默改变已有查询结果。
+
+#### 类型、运算与比较的实现边界
+
+类型的语义身份、逻辑参数和物理表示分别表达。相同宽度的整数可以复用原生向量，但运算的溢出/转换合同仍须准确绑定；不同方言的同名类型也不必各造一份向量布局。后端计算类型仍归 DuckDB LogicalType；若需要新增值域、collation 或独立类型能力，在 DuckDB 类型/绑定机制中补齐，不用 Lemo 的字符串标签假装已获得原生支持。
+
+实现选择按下列顺序研究，语义不符时不得仅因可执行而采用：
+
+1. 复用符合合同的 DuckDB 原生类型、函数、CAST 和比较实现。
+2. 用原生表达式组合准确表达差异，保留短路、NULL、错误行域和参数求值次数。
+3. 增加版本化 DuckDB 扩展函数/聚合；类型提升、特殊求值或原生能力缺口确需修改内核时，补齐对应绑定或执行入口及测试。
+
+最终参数/类型适配不能悄悄改变已分析的返回类型、NULL、错误或比较合同；如需改变，返回语义分析重新绑定。前端名称映射、函数别名或最终结果 CAST 均不能单独证明兼容。
+
+Join、GROUP BY、DISTINCT、排序和 Shuffle 引用同一原生比较域及一致的 Hash 合同。等价关系、NULL、NaN、正负零、collation 和嵌套值须按目标能力逐项闭合；仅替换标量等号而保留不相容的原生分组/Hash 不构成合法方言实现。原生 Hash 版本合同继续适用，不另造一套方言 Hash 内核。
+
+#### 优化、UDAF 与执行约束
+
+优化器只消费绑定事实及规则所需证明。可失败算术不能无条件按实数代数重排，有副作用/易变函数不能任意复制、合并或提前求值；未知属性保持保守。必要语义降低不可关闭，可选优化关闭后仍保留合法计算与分布路径。
+
+UDF 与内置函数使用同一绑定合同，额外核对注册身份、实现版本、部署及权限依赖；它不自动开放任意动态库或其他语言运行时。UDAF 的 initialize/update/combine/finalize、状态类型与版本、空输入、NULL、DISTINCT/FILTER 和顺序约束由原生实现提供。Lemo 根据能力选择部分聚合或完整组执行；存在 combine 回调不证明跨 Task 合并、状态恢复或任意合并顺序合法。函数扩展和发布前提仍由[类型设计](../types.md#函数扩展的前置契约目标尚未实现)维护。
+
+影响物理形状的分组、排序、状态合并能力必须在 PP 选择前可查询；最终绑定验证满足这些要求，不在 Worker 偷换算法。关闭部分聚合等优化时，完整组执行也必须满足原有分布及资源准入。
+
+执行期允许数据相关分支、原生局部优化和执行状态分配，但不得读取可变方言配置来重新决定计算行为。片段恢复可以按固定身份重建原生对象，不能按同名重新挑选语义。Master/Worker 使用相同引擎、扩展和定义版本；缺实现、环境不符或声明不符时明确失败，不降级为默认 DuckDB 行为。缓存失效、AQE 重规划、重试及跨实例重建均沿同一固定环境，原 Task/Attempt 输出及提交权威不变。
+
+#### 当前依据、差距与验证要求
+
+已静态读取固定 DuckDB **v2.0.0** 的 [FunctionBinder](https://github.com/duckdb/duckdb/blob/v2.0.0/src/function/function_binder.cpp) 与 [函数执行入口](https://github.com/duckdb/duckdb/blob/v2.0.0/src/execution/expression_executor/execute_function.cpp)：可复用实际重载、转换、BoundFunctionExpression、bind data 和原生向量执行。该依据不证明所有方言都已有对应实现。
+
+该版本的 [DialectCompatibilityMode](https://github.com/duckdb/duckdb/blob/v2.0.0/src/include/duckdb/common/enums/dialect_compatibility_mode.hpp) 包含 NONE/SPARK；[lambda 执行辅助对象](https://github.com/duckdb/duckdb/blob/v2.0.0/extension/core_functions/lambda_functions.cpp) 读取连接的兼容模式，选择从 1 或 0 开始的索引。它是已有局部兼容机制，同时说明“所有方言行为已在编译期冻结”尚不成立；实施本目标须逐入口处理，不能只在 Lemo 计划加一个 dialect 字段。
+
+本项目已有局部语义绑定、原生函数/聚合描述及表达式快照恢复；快照 v2 核对引擎构建、dialect 和类型/属性，但完整 BindingEnvironment、通用 UDF 部署身份及跨 Worker 合同尚未闭合，现状由[规划内核参考](../../reference/planning-kernel.md#自有-lp-的局部语义绑定基础)维护。上述上游源码与本地 `semantic_test.cpp`、`native_planning/semantic_test.cpp` 的相关断言仅作静态核对，未在本设计工作中运行。完整方言类型/CAST/比较/函数/UDAF 实现及相应上游测试尚未逐项核查，不据局部入口宣称整体可直接复用。
+
+后续实现先选择明确的方言版本、模式和独立行为，验证从 frontend 到 DuckDB 绑定、LP 优化、Task 与结果的完整边界，不在此预选或承诺完整 PG/MySQL/Spark 支持。至少覆盖：
+
+- 同名表达式在各已声明方言下的类型、结果、NULL 和错误差异；常量、列值与参数路径，Describe/执行一致性。
+- 数值边界、CAST 舍入/失败、短路和求值次数；折叠/下推/重排前后与相关优化关闭时保持语义。
+- 比较等价类、分组/DISTINCT、排序与跨分区 Hash；聚合空输入、NULL、有序及状态合并资格。
+- 同一进程中不同方言会话隔离；缓存失效、错误实现/版本拒绝、配置变化及重试不改义。
+
+目标方言兼容行为以固定版本的该引擎及明确例外为 oracle，DuckDB 默认合同仍以固定 DuckDB 为 oracle；不能用 DuckDB 自身结果证明与另一方言一致。公开协议、依赖/补丁、部署和状态编码的具体变更须在对应实现范围明确后设计及授权，本节不冻结 ABI 或授权实现。
 
 ### 4.2 函数与 UDF
 
@@ -220,7 +303,7 @@ Spark 为 4.0.1，commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e。DuckDB v2.0.
 
 ## 11. 验收与未决项
 
-结果 oracle 以固定 DuckDB 和明确的 PG 兼容例外为准；Spark 用于机制、结构及选型反例，只有计算语义一致时才比较其 SQL 结果。
+现有结果 oracle 以固定 DuckDB 和明确的 PG 兼容例外为准；目标多方言的 oracle 选择见[方言语义绑定](#dialect-semantic-binding)。Spark 的规划机制对照不自动作为默认 DuckDB 计算的结果 oracle，只有已声明的语义合同一致时才比较 SQL 结果。
 
 验收分层覆盖 adapter 身份/作用域、绑定、规则与关闭路径、PP 分布/输入域、双 Worker、PG/Describe/Portal、状态/取消/失效重算及能力版本。并行能力检查真实读取域，不只数 Task。性能收益独立实测。
 

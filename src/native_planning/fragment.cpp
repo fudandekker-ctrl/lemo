@@ -968,9 +968,12 @@ bool subqueries_graph(d::LogicalOperator &root) {
     for(auto &child:root.children)found=subqueries_graph(*child)||found;
     return found;
 }
-bool values_graph(d::LogicalOperator &root) {
+bool values_graph(d::LogicalOperator &root, const d::LogicalOperator *collection_input = nullptr) {
+    // Only the exact, separately proved partition-input leaf has its own
+    // capability. Other constant collections retain the complete VALUES domain.
+    if (&root == collection_input) return false;
     if(root.type==d::LogicalOperatorType::LOGICAL_EXPRESSION_GET || root.type==d::LogicalOperatorType::LOGICAL_CHUNK_GET)return true;
-    for(auto &child:root.children)if(values_graph(*child))return true;
+    for(auto &child:root.children)if(values_graph(*child,collection_input))return true;
     return false;
 }
 bool window_ranges_graph(d::LogicalOperator &root) {
@@ -1940,7 +1943,8 @@ bool native_generator_output_nonnull(d::LogicalOperator &root, size_t ordinal) {
     return ordinal < bindings.size() && bindings[ordinal].table_index == get.table_index &&
         root.types.at(ordinal) == d::LogicalType::BIGINT;
 }
-static NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &plan,const std::optional<NativeRangeContract> &range,bool extended_nested_loop=false) {
+static NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &plan,const std::optional<NativeRangeContract> &range,bool extended_nested_loop=false,
+        const d::LogicalOperator *collection_input=nullptr) {
     check_version(); require(bool(plan.root), "missing native logical plan");
     NativeLogicalPlan sampled_canonical;
     if(range && range->sampled)sampled_canonical=native_sampled_range_plan(connection,*range,native_fragment_sources(*plan.root));
@@ -1959,7 +1963,7 @@ static NativeFragment serialize_fragment(d::Connection &connection, NativeLogica
         result.window_frames = window_frames_graph(*plan.root);
         result.window_values = window_values_graph(*plan.root);
         result.window_ranges = window_ranges_graph(*plan.root);
-        result.values = values_graph(*plan.root);
+        result.values = values_graph(*plan.root,collection_input);
         result.subqueries = subqueries_graph(*plan.root);
         result.generators = generators_graph(*plan.root);
         result.any_join = any_join_graph(*plan.root);
@@ -2147,6 +2151,10 @@ d::LogicalOperator &native_collection_partition_scan(d::LogicalOperator &root, u
     require(scan.collection && !scan.chunk_types.empty() && scan.chunk_types.size() <= 10000 &&
         scan.collection->Types() == scan.chunk_types && scan.collection->Count() <= 10000 / scan.chunk_types.size() &&
         scan.collection->Count() >= partitions, "parallel collection has an invalid partition domain");
+    const auto &columns = scan.GetColumnIds();
+    require(columns.size() == scan.chunk_types.size(), "parallel collection must scan every input column");
+    for (size_t i = 0; i < columns.size(); ++i)
+        require(columns[i] == i, "parallel collection input column order differs");
     if (&root != node) for (size_t i = 0; i < scan.chunk_types.size(); ++i)
         require(root.expressions[i]->GetReturnType().EqualsIncludingCollation(scan.chunk_types[i]),
             "parallel collection output projection changes column type");
@@ -2154,8 +2162,8 @@ d::LogicalOperator &native_collection_partition_scan(d::LogicalOperator &root, u
 }
 NativeFragment serialize_native_collection_fragment(d::Connection &connection, NativeLogicalPlan &plan, uint32_t partitions, bool input_pipeline, bool input_limits) {
     require(bool(plan.root), "parallel collection requires its actual native root");
-    (void)native_collection_partition_scan(*plan.root, partitions,input_pipeline,input_limits);
-    auto result = serialize_fragment(connection, plan, {});
+    const auto &input = native_collection_partition_scan(*plan.root, partitions,input_pipeline,input_limits);
+    auto result = serialize_fragment(connection, plan, {}, false, &input);
     result.collection_partitions = partitions;result.input_pipeline=input_pipeline;result.input_limits=input_limits;
     result.partitioning = NativePartitionContract{NativePartitionScope::RowLocal, {}};
     return result;
@@ -2555,7 +2563,9 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(bool(fragment.range_input) || bool(subquery_map) || fragment.seeded_generator || !fragment.generators || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native generators require complete Single domain");
         require(fragment.subqueries==subqueries_graph(*root),"native subquery graph capability mismatch");
         require(bool(subquery_map) || !fragment.subqueries || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native subqueries require complete Single domain");
-        require(fragment.values==values_graph(*root),"native VALUES graph capability mismatch");
+        const auto *collection_input = fragment.collection_partitions ?
+            &native_collection_partition_scan(*root,fragment.collection_partitions,fragment.input_pipeline,fragment.input_limits) : nullptr;
+        require(fragment.values==values_graph(*root,collection_input),"native VALUES graph capability mismatch");
         require(bool(subquery_map) || !fragment.values || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native VALUES require complete Single domain");
         require(fragment.window_ranges==window_ranges_graph(*root),"native window ranges graph capability mismatch");
         require(fragment.any_join==any_join_graph(*root),"native arbitrary Join graph capability mismatch");
@@ -2606,7 +2616,6 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
             "zero-bound capability requires an ordinary local pipeline");
         if(fragment.local_pipeline) actual_partition = local_pipeline_contract(*root, fragment.zero_limit);
         if (fragment.collection_partitions) {
-            (void)native_collection_partition_scan(*root, fragment.collection_partitions,fragment.input_pipeline,fragment.input_limits);
             actual_partition = NativePartitionContract{NativePartitionScope::RowLocal, {}};
         }
         if(fragment.generators || fragment.values || fragment.subqueries || fragment.any_join || (fragment.set_operations && actual_partition.scope!=NativePartitionScope::HashSet) || (fragment.composition && actual_partition.scope!=NativePartitionScope::HashDistinct && actual_partition.scope!=NativePartitionScope::HashSet && actual_partition.scope!=NativePartitionScope::UnionLocal && actual_partition.scope!=NativePartitionScope::GroupedUnionLocal))actual_partition=NativePartitionContract{};

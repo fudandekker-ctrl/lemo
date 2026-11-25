@@ -68,8 +68,11 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
     auto access = CurrentAccess::get();
     const auto comparison = access.cast<const BinaryComparison>(expression);
     if (!comparison) return unwrap_membership(expression);
-    if (!comparison->binding_matches_input() ||
-            !comparison->deterministic() || comparison->throwable()) return expression;
+    if (!comparison->binding_matches_input() || !comparison->deterministic()) return expression;
+    const auto decimal_cast=access.cast<const Cast>(access.cast<const Literal>(comparison->left())?comparison->right():comparison->left());
+    if (decimal_cast && decimal_cast->data_type().id()==Id::DECIMAL && decimal_cast->child()->data_type().id()==Id::DECIMAL)
+        return unwrap_decimal(comparison);
+    if (comparison->throwable()) return expression;
     const bool reversed = bool(access.cast<const Literal>(comparison->left()));
     const auto conversion = access.cast<const Cast>(reversed ? comparison->right() : comparison->left());
     const auto literal = access.cast<const Literal>(reversed ? comparison->left() : comparison->right());
@@ -212,6 +215,33 @@ Expression::Ptr UnwrapCastInBinaryComparison::unwrap(const Expr &expression) con
             !result->resolved() || !result->deterministic() || result->throwable())
         throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native binding");
     return negate ? Expr(NodeFactory<Not>::make(access, result)) : Expr(result);
+}
+Expression::Ptr UnwrapCastInBinaryComparison::unwrap_decimal(const PlanningBorrow<const BinaryComparison> &comparison) const {
+    auto access=CurrentAccess::get();
+    if (!comparison->binding_matches_input() || !comparison->deterministic() || comparison->native_binding()->can_throw) return comparison;
+    const bool reversed=bool(access.cast<const Literal>(comparison->left()));
+    const auto conversion=access.cast<const Cast>(reversed?comparison->right():comparison->left());
+    const auto literal=access.cast<const Literal>(reversed?comparison->left():comparison->right());
+    if (!conversion || !literal || literal->value().IsNull() || !conversion->binding_matches_input() ||
+            conversion->is_try_cast() || conversion->child()->foldable() || conversion->child()->throwable()) return comparison;
+    const auto proof=FieldRead<DecimalStored>::read(access,fields_.get<9>());
+    if (!proof) return comparison;
+    const auto value=proof(conversion,literal);
+    if (!value) return comparison;
+    const auto source=conversion->child();
+    if (value->IsNull() || !value->type().EqualsIncludingCollation(source->data_type()))
+        throw std::logic_error("incompatible Decimal literal proof");
+    const auto narrowed=NodeFactory<Literal>::make(access,*value);
+    const auto request=access.cast<const BinaryComparison>(comparison->with_new_children(
+        reversed?Expression::Children{narrowed,source}:Expression::Children{source,narrowed}));
+    const auto bind=binder();
+    if (!bind) throw std::logic_error("UnwrapCastInBinaryComparison requires native comparison binding");
+    const auto result=bind(request);
+    if (!result || typeid(*result)!=typeid(*request) || !result->binding_matches_input() ||
+            result->left()!=request->left() || result->right()!=request->right() ||
+            !result->resolved() || !result->deterministic() || result->throwable())
+        throw std::logic_error("UnwrapCastInBinaryComparison received incompatible native binding");
+    return result;
 }
 Expression::Ptr UnwrapCastInBinaryComparison::unwrap_membership(const Expr &expression) const {
     auto access = CurrentAccess::get();

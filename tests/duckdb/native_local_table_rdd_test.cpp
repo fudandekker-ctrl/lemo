@@ -14,6 +14,7 @@
 #include "lemo/protocol/task.hpp"
 #include "lemo/execution/limit.hpp"
 #include <duckdb.hpp>
+#include <duckdb/planner/operator/logical_column_data_get.hpp>
 #include <duckdb/parser/statement/logical_plan_statement.hpp>
 #include <atomic>
 #include <filesystem>
@@ -182,7 +183,39 @@ void exercise(const fs::path &root){
         // are [0,3), [3,6), [6,10); replay each real Partition after owner close.
         auto ten=snapshot(owner,"SELECT i::INTEGER k,'x'::VARCHAR v FROM range(10)t(i)");
         auto multi=test::native_rdd::cast<NativeLocalTablePlanningRDD>(backend->local_table_scan(make_scan(ten,3)));
+        const auto check_collection_domain=[&](const NativeTaskFragment &fragment) {
+            check(fragment.collection_partitions>1 && !fragment.values && fragment.sources.empty() &&
+                fragment.partitioning.scope==NativePartitionScope::RowLocal,
+                "partition input was misclassified as complete-domain VALUES");
+            const auto decoded=decode_native_task_fragment(encode_native_task_fragment(fragment));
+            check(same_native_task_fragment(decoded,fragment),"collection capability changed in its actual payload round-trip");
+            auto verify=services->open_compile_session();
+            auto plan=restore_native_task_plan(verify->connection(),decoded);
+            const bool pipeline=fragment.format_version==70, limits=fragment.format_version==74;
+            auto &scan=native_collection_partition_scan(*plan.root,fragment.collection_partitions,pipeline,limits)
+                .Cast<d::LogicalColumnDataGet>();
+            check(scan.GetColumnIds()==d::vector<d::column_t>{0,1},"collection payload lost its complete positional input");
+            // The same native constant collection outside a proved partition
+            // input retains the generic Single VALUES capability.
+            auto generic=serialize_native_fragment(verify->connection(),plan);
+            check(generic.values && generic.partitioning && generic.partitioning->scope==NativePartitionScope::Single,
+                "ordinary constant collections lost their complete VALUES domain");
+            generic.values=false;
+            rejects([&]{restore_native_fragment(verify->connection(),generic,{});},"VALUES graph capability mismatch");
+            auto unproved=decoded;unproved.collection_partitions=0;unproved.format_version=1;
+            unproved.partitioning={NativePartitionScope::Single,{}};
+            rejects([&]{restore_native_task_plan(verify->connection(),unproved);},"VALUES graph capability mismatch");
+            // ColumnDataGet can project/reorder columns upstream, but our Task
+            // recipe must retain the complete original collection layout.
+            scan.SetColumnIds({1,0});
+            rejects([&]{serialize_native_collection_fragment(verify->connection(),plan,fragment.collection_partitions,pipeline,limits);},
+                "input column order differs");
+            scan.SetColumnIds({0});
+            rejects([&]{serialize_native_collection_fragment(verify->connection(),plan,fragment.collection_partitions,pipeline,limits);},
+                "scan every input column");
+        };
         const auto compiled=compile_native_rdd_region(*multi);
+        check_collection_domain(compiled.computation->fragment());
         check(compiled.computation->fragment().collection_partitions==3 &&
             native_task_protocol(compiled.computation->fragment())==84,"collection lost its shared partition contract");
         {
@@ -229,6 +262,7 @@ void exercise(const fs::path &root){
                 test::native_rdd::make<e::LocalLimitExec>(bound,projected->region()),projected));
             check(*limited->partitions()==*input->partitions(),"LocalLimit changed parent partitions");
             auto compiled=compile_native_rdd_region(*limited);
+            check_collection_domain(compiled.computation->fragment());
             check(compiled.computation->fragment().format_version==74 && native_task_protocol(compiled.computation->fragment())==89,
                 "collection Limit lost its distinct Worker capability");
             auto old=compiled.computation->fragment();old.format_version=70;
@@ -251,6 +285,7 @@ void exercise(const fs::path &root){
             candidate->phase_binding()->count()==std::optional<uint64_t>{2} && candidate->phase_binding()->skip()==0 &&
             final->phase_binding()->count()==std::optional<uint64_t>{1} && final->phase_binding()->skip()==1,
             "Collect changed Spark's local upper bound or global offset");
+        check_collection_domain(compile_native_rdd_region(*candidate).computation->fragment());
         check(compile_native_rdd_region(*candidate).computation->fragment().format_version==74,
             "collection Collect candidate lost its partition evaluator");
         auto candidate_core=test::native_rdd::export_core<NativeBatchRDD>(candidate);
@@ -262,6 +297,7 @@ void exercise(const fs::path &root){
             }
         });
         auto pipeline=compile_native_rdd_region(*projected);
+        check_collection_domain(pipeline.computation->fragment());
         check(pipeline.computation->fragment().format_version==70,"Local P/F lost its pipeline proof");
         auto old=pipeline.computation->fragment();old.format_version=68;
         auto verify=services->open_compile_session();

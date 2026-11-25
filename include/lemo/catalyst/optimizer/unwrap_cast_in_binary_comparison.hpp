@@ -37,6 +37,8 @@ public:
     using RoundedFloating = PlanningClosure<std::optional<std::pair<duckdb::Value, int>>(
         PlanningBorrow<const Cast>, PlanningBorrow<const Literal>)>;
     using FloatingEndpoint = PlanningClosure<int(PlanningBorrow<const Cast>, PlanningBorrow<const Literal>)>;
+    using DecimalLiteral = PlanningClosure<std::optional<duckdb::Value>(
+        PlanningBorrow<const Cast>, PlanningBorrow<const Literal>)>;
     using BooleanFloatingOrder = PlanningClosure<std::optional<std::pair<int,int>>(
         PlanningBorrow<const Cast>, PlanningBorrow<const Literal>)>;
     using BooleanQualification = PlanningClosure<bool(PlanningBorrow<const Cast>)>;
@@ -51,9 +53,10 @@ private:
     using EndpointStored = typename FieldCodec<FloatingEndpoint>::Stored;
     using BooleanStored = typename FieldCodec<BooleanQualification>::Stored;
     using BooleanOrderStored = typename FieldCodec<BooleanFloatingOrder>::Stored;
-    struct GCArgs { std::string name; std::tuple<Stored, InStored, InSetStored, FloatingStored, QualificationStored, RoundedStored, EndpointStored, BooleanStored, BooleanOrderStored> fields; };
+    using DecimalStored = typename FieldCodec<DecimalLiteral>::Stored;
+    struct GCArgs { std::string name; std::tuple<Stored, InStored, InSetStored, FloatingStored, QualificationStored, RoundedStored, EndpointStored, BooleanStored, BooleanOrderStored, DecimalStored> fields; };
     friend struct NodeFactory<UnwrapCastInBinaryComparison>;
-    static GCArgs prepare(PlanningOwnerAccess &access, ComparisonBinder binder = {}, InBinder in = {}, InSetBinder in_set = {}, FloatingLiteral floating = {}, FloatingQualification qualification = {}, RoundedFloating rounded = {}, FloatingEndpoint endpoint = {}, BooleanQualification boolean = {}, BooleanFloatingOrder boolean_order = {}) {
+    static GCArgs prepare(PlanningOwnerAccess &access, ComparisonBinder binder = {}, InBinder in = {}, InSetBinder in_set = {}, FloatingLiteral floating = {}, FloatingQualification qualification = {}, RoundedFloating rounded = {}, FloatingEndpoint endpoint = {}, BooleanQualification boolean = {}, BooleanFloatingOrder boolean_order = {}, DecimalLiteral decimal = {}) {
         return {"org.apache.spark.sql.catalyst.optimizer.UnwrapCastInBinaryComparison",
             {FieldCodec<ComparisonBinder>::store(access, std::move(binder)),
                 FieldCodec<InBinder>::store(access, std::move(in)), FieldCodec<InSetBinder>::store(access, std::move(in_set)),
@@ -62,7 +65,8 @@ private:
                 FieldCodec<RoundedFloating>::store(access, std::move(rounded)),
                 FieldCodec<FloatingEndpoint>::store(access, std::move(endpoint)),
                 FieldCodec<BooleanQualification>::store(access, std::move(boolean)),
-                FieldCodec<BooleanFloatingOrder>::store(access, std::move(boolean_order))}};
+                FieldCodec<BooleanFloatingOrder>::store(access, std::move(boolean_order)),
+                FieldCodec<DecimalLiteral>::store(access, std::move(decimal))}};
     }
 public:
     UnwrapCastInBinaryComparison(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -71,10 +75,11 @@ public:
     Ptr apply(const Ptr &) const override;
 private:
     Expression::Ptr unwrap(const Expression::Ptr &) const;
+    Expression::Ptr unwrap_decimal(const PlanningBorrow<const BinaryComparison> &) const;
     Expression::Ptr unwrap_membership(const Expression::Ptr &) const;
     ComparisonBinder binder() const {
         auto access = CurrentAccess::get(); return FieldRead<Stored>::read(access, fields_.get<0>());
     }
-    PlanningFields<Stored, InStored, InSetStored, FloatingStored, QualificationStored, RoundedStored, EndpointStored, BooleanStored, BooleanOrderStored> fields_;
+    PlanningFields<Stored, InStored, InSetStored, FloatingStored, QualificationStored, RoundedStored, EndpointStored, BooleanStored, BooleanOrderStored, DecimalStored> fields_;
 };
 } // namespace lemo::catalyst
