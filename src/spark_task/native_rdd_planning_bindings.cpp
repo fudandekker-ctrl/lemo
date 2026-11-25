@@ -1,3 +1,4 @@
+#include "lemo/execution/expand_exec.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/spark_task/native_rdd_planning_bindings.hpp"
@@ -627,7 +628,7 @@ e::PlanningBorrow<const NativeAggregatePlanningRDD> global_distinct_keys_produce
     const auto producer = access.cast<const NativeAggregatePlanningRDD>(shuffle ? shuffle->parent() : parent);
     require(producer && producer->context() == parent->context() && producer->services() == parent->services() &&
         producer->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys &&
-        !producer->phase_binding()->group_input_ordinals().empty() && producer->phase_binding()->group_input_ordinals().size() <= 2 &&
+        !producer->phase_binding()->group_input_ordinals().empty() && producer->phase_binding()->group_input_ordinals().size() <= 3 &&
         same_attributes(parent->region()->output(), producer->region()->output()),
         "DISTINCT global keys require their actual local key producer");
     if (shuffle) {
@@ -666,9 +667,16 @@ void validate_local_final_domain(const e::PlanningBorrow<const NativeBatchPlanni
         const e::PlanningBorrow<const NativeAggregatePlanningRDD> &partial,
         NativeCountDistinctRole role, const std::vector<e::PlanningBorrow<const c::NamedExpression>> &groups) {
     auto access = e::CurrentAccess::get();
+    const auto expanded_keys = access.cast<const NativeAggregatePlanningRDD>(partial->parent());
+    const bool expanded_counts = groups.empty() && expanded_keys &&
+        expanded_keys->phase_binding()->distinct_role() == NativeCountDistinctRole::GlobalKeys &&
+        expanded_keys->phase_binding()->group_input_ordinals().size() == 3 &&
+        native_two_count_distinct_filters(partial->phase_binding()->request().aggregate_expressions,expanded_keys->region()->output());
+    if (expanded_counts) validate_distinct_producer(NativeCountDistinctRole::GlobalKeys,expanded_keys->parent(),
+        expanded_keys->phase_binding()->distinct_producer());
     const bool single = (bool(access.cast<const c::SinglePartition>(parent->region()->output_partitioning())) &&
         bool(access.cast<const c::SinglePartition>(partial->region()->output_partitioning()))) ||
-        (role == NativeCountDistinctRole::FinalCount && groups.empty() && parent == partial &&
+        ((role == NativeCountDistinctRole::FinalCount || expanded_counts) && groups.empty() && parent == partial &&
          parent->get_num_partitions() == 1 && partial->get_num_partitions() == 1 &&
          parent->region()->output_partitioning()->num_partitions() == 1);
     // Spark AllTuples also accepts an actual one-partition scalar Partial whose
@@ -737,8 +745,8 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     e::PlanningBorrow<const NativeAggregatePlanningRDD> distinct_producer;
     if (keys_only) {
         const auto width = request.grouping_expressions.size();
-        require(!is_sort && width > 0 && width <= 2 && request.aggregate_attributes.empty() &&
-            request.result_expressions.size() == width, "DISTINCT key phase requires one or two key outputs");
+        require(!is_sort && width > 0 && width <= 3 && request.aggregate_attributes.empty() &&
+            request.result_expressions.size() == width, "DISTINCT key phase requires one to three key outputs");
         for (size_t i = 0; i < width; ++i) {
             const auto key = access.cast<const c::AttributeReference>(request.grouping_expressions[i]);
             require(key && distinct_integer_key(*key) && request.result_expressions[i]->to_attribute()->fast_equals(*key),
@@ -746,6 +754,15 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         }
         if (!request.required_child_distribution_expressions) {
             require(request.initial_input_buffer_offset == 0, "DISTINCT local keys have invalid buffer offset");
+            if (width == 3) {
+                const auto expand_owner = native_expand_input(*parent);
+                const auto expand = expand_owner ? access.cast<const e::ExpandExec>(expand_owner->region()) : e::PlanningBorrow<const e::ExpandExec>{};
+                require(expand && native_two_count_distinct_expansion(expand->projections(),expand->output(),expand->child()->output()),
+                    "three DISTINCT keys require the actual two-set Expand producer");
+                for (size_t i = 0; i < width; ++i)
+                    require(request.grouping_expressions[i]->to_attribute()->fast_equals(*expand->output()[i]),
+                        "expanded DISTINCT keys changed the complete tuple");
+            }
             distinct_role = NativeCountDistinctRole::LocalKeys;
         } else {
             require(request.initial_input_buffer_offset == int32_t(width) && request.required_child_distribution_expressions->size() == width,
@@ -775,7 +792,9 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         is_sort ? "native Sort aggregate RDD requires Partial, Final or Complete" :
             "native aggregate RDD currently supports Partial or Final only");
     const bool expanded_input = native_expand_in_local_lineage(*parent);
-    if (expanded_input) {
+    if (expanded_input && keys_only) require(request.grouping_expressions.size() == 3,
+        "Expand key-only aggregation requires the qualified two-set tuple");
+    if (expanded_input && !keys_only) {
         require(!keys_only && !is_sort && phase == c::AggregateMode::Partial,
             "Expand aggregation requires ordinary Hash Partial COUNT");
         for (const auto &expression : request.aggregate_expressions) {
@@ -900,7 +919,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             const auto position=size_t(request.initial_input_buffer_offset)+i;
             require(position<input.size() && input[position]->data_type().EqualsIncludingCollation(states.back()->state_type()),
                 "native Final input buffer offset or state identity differs");
-            if (has_distinct)
+            if (has_distinct || native_count_role(*function) != NativeCountRole::None)
                 require(input[position]->fast_equals(*incoming[0]),
                     "DISTINCT Final input does not belong to the current function buffer occurrence");
             inputs.push_back(uint32_t(position));producer_buffers.push_back(input[position]);

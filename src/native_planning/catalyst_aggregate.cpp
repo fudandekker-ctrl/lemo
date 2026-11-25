@@ -13,6 +13,9 @@
 #include <duckdb/common/serializer/binary_serializer.hpp>
 #include <duckdb/common/serializer/memory_stream.hpp>
 #include <type_traits>
+#include <algorithm>
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
 namespace lemo {
 namespace {
 namespace d = duckdb; namespace c = catalyst;
@@ -292,6 +295,98 @@ c::PlanningBorrow<const c::NativeAggregateFunction> bind_function(d::Connection 
     return c::NodeFactory<c::NativeAggregateFunction>::make(access, std::move(children), std::move(definition));
 }
 }
+namespace {
+bool distinct_integer(const c::Expression::Ptr &value) {
+    return value && !value->type_annotations() && !value->data_type().HasAlias() &&
+        (value->data_type() == d::LogicalType::INTEGER || value->data_type() == d::LogicalType::BIGINT);
+}
+c::PlanningBorrow<const c::AggregateExpression> count_result(c::Expression::Ptr value) {
+    auto access = c::CurrentAccess::get();
+    while (const auto alias = access.cast<const c::Alias>(value)) value = alias->child();
+    const auto call = access.cast<const c::AggregateExpression>(value);
+    if (!call || call->mode() != c::AggregateMode::Complete ||
+            native_count_role(*call->aggregate_function()) != NativeCountRole::Arguments ||
+            call->aggregate_function()->children().size() != 1) return {};
+    const auto arg = access.cast<const c::AttributeReference>(call->aggregate_function()->children()[0]);
+    return arg && distinct_integer(arg) ? call : c::PlanningBorrow<const c::AggregateExpression>{};
+}
+bool integer_literal(const c::Expression::Ptr &value, int32_t expected) {
+    const auto literal = c::CurrentAccess::get().cast<const c::Literal>(value);
+    return literal && literal->data_type() == d::LogicalType::INTEGER && !literal->value().IsNull() &&
+        literal->value().GetValue<int32_t>() == expected;
+}
+}
+bool native_two_count_distinct_input(const c::Aggregate &node) {
+    if (!node.grouping_expressions().empty() || node.aggregate_expressions().size() != 2) return false;
+    const auto first = count_result(node.aggregate_expressions()[0]), second = count_result(node.aggregate_expressions()[1]);
+    return first && second && first->is_distinct() && second->is_distinct() && !first->filter() && !second->filter() &&
+        !first->aggregate_function()->children()[0]->semantic_equals(*second->aggregate_function()->children()[0]);
+}
+bool native_two_count_distinct_expansion(const c::Expand::Projections &rows,
+        const c::LogicalPlan::Attributes &output, const c::LogicalPlan::Attributes &input) {
+    if (rows.size() != 2 || output.size() != 3 || !distinct_integer(output[0]) || !distinct_integer(output[1]) ||
+            !output[0]->nullable() || !output[1]->nullable() || !output[2] || output[2]->data_type() != d::LogicalType::INTEGER ||
+            output[2]->nullable() || output[2]->type_annotations() || output[2]->data_type().HasAlias()) return false;
+    auto access = c::CurrentAccess::get();
+    c::Expression::Ptr active[2];
+    for (size_t row = 0; row < 2; ++row) {
+        if (rows[row].size() != 3 || !integer_literal(rows[row][2], int32_t(row+1))) return false;
+        const auto arg = access.cast<const c::AttributeReference>(rows[row][row]);
+        const auto nil = access.cast<const c::Literal>(rows[row][1-row]);
+        if (!arg || !distinct_integer(arg) || !arg->data_type().EqualsIncludingCollation(output[row]->data_type()) ||
+                !nil || !nil->value().IsNull() || !nil->data_type().EqualsIncludingCollation(output[1-row]->data_type()) ||
+                std::none_of(input.begin(),input.end(),[&](const auto &field){
+                    return distinct_integer(field) && field->expr_id() == arg->expr_id() &&
+                        field->data_type().EqualsIncludingCollation(arg->data_type()) && (!field->nullable() || arg->nullable());
+                })) return false;
+        active[row] = arg;
+    }
+    return !active[0]->semantic_equals(*active[1]) && output[0]->expr_id() != output[1]->expr_id() &&
+        output[0]->expr_id() != output[2]->expr_id() && output[1]->expr_id() != output[2]->expr_id();
+}
+bool native_two_count_distinct_rewrite(const c::Aggregate &outer) {
+    auto access = c::CurrentAccess::get();
+    if (!outer.grouping_expressions().empty() || outer.aggregate_expressions().size() != 2) return false;
+    const auto inner = access.cast<const c::Aggregate>(outer.child());
+    const auto expand = inner ? access.cast<const c::Expand>(inner->child()) : c::PlanningBorrow<const c::Expand>{};
+    if (!expand || !native_two_count_distinct_expansion(expand->projections(),expand->output(),expand->child()->output()) ||
+            inner->grouping_expressions().size() != 3 || inner->aggregate_expressions().size() != 3) return false;
+    const auto keys = expand->output();
+    for (size_t i = 0; i < 3; ++i)
+        if (!inner->grouping_expressions()[i]->semantic_equals(*keys[i]) ||
+                !inner->aggregate_expressions()[i]->fast_equals(*keys[i])) return false;
+    std::vector<c::PlanningBorrow<const c::AggregateExpression>> calls;
+    for (const auto &result : outer.aggregate_expressions()) {
+        const auto call = count_result(result);
+        if (!call) return false;
+        calls.push_back(call);
+    }
+    return native_two_count_distinct_filters(calls,keys);
+}
+bool native_two_count_distinct_filters(const std::vector<c::PlanningBorrow<const c::AggregateExpression>> &calls,
+        const c::LogicalPlan::Attributes &keys) {
+    if (calls.size() != 2 || keys.size() != 3 || !distinct_integer(keys[0]) || !distinct_integer(keys[1]) ||
+            !keys[2] || keys[2]->data_type() != d::LogicalType::INTEGER || keys[2]->nullable() ||
+            keys[2]->type_annotations() || keys[2]->data_type().HasAlias()) return false;
+    auto access = c::CurrentAccess::get();
+    bool seen[2] = {false,false};
+    for (const auto &call : calls) {
+        if (!call || call->is_distinct() || !call->filter() ||
+                (call->mode() != c::AggregateMode::Complete && call->mode() != c::AggregateMode::Partial) ||
+                native_count_role(*call->aggregate_function()) != NativeCountRole::Arguments ||
+                call->aggregate_function()->children().size() != 1) return false;
+        const auto equal = access.cast<const c::EqualTo>(*call->filter());
+        const auto arg = access.cast<const c::AttributeReference>(call->aggregate_function()->children()[0]);
+        if (!equal || !equal->binding_matches_input() || !arg || !distinct_integer(arg)) return false;
+        const size_t index = arg->semantic_equals(*keys[0]) ? 0 : arg->semantic_equals(*keys[1]) ? 1 : 2;
+        if (index == 2 || seen[index] ||
+                !((equal->left()->semantic_equals(*keys[2]) && integer_literal(equal->right(),int32_t(index+1))) ||
+                  (equal->right()->semantic_equals(*keys[2]) && integer_literal(equal->left(),int32_t(index+1))))) return false;
+        seen[index] = true;
+    }
+    return seen[0] && seen[1];
+}
+
 std::string native_aggregate_definition_identity(d::Connection &connection,const c::NativeAggregateFunction &function) {
     auto access = execution::CurrentAccess::get();
     if(!function.binding_matches_input())throw std::invalid_argument("Native aggregate state arguments require rebinding");

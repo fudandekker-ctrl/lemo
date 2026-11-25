@@ -394,6 +394,14 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
     require(bool(plan), "null native read optimizer input");
     if (const auto invalid = c::LogicalPlanIntegrity::validate_expr_id_uniqueness(plan))
         throw std::invalid_argument(*invalid);
+    std::unordered_set<const c::LogicalPlan *> two_distinct_keys;
+    plan->foreach_up([&](const LP &node) {
+        const auto outer = c::CurrentAccess::get().cast<const c::Aggregate>(node);
+        if (outer && native_two_count_distinct_rewrite(*outer)) {
+            const auto inner = c::CurrentAccess::get().cast<const c::Aggregate>(outer->child());
+            two_distinct_keys.insert(&*inner);
+        }
+    });
     std::function<void(const LP &)> visit;
     visit = [&](const LP &node) {
         require(bool(node), "null native read optimizer node");
@@ -535,7 +543,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             visible.insert(visible.end(), fields.begin(), fields.end());
         }
         const auto aggregate=c::CurrentAccess::get().cast<const c::Aggregate>(node);
-        if (aggregate) check_expand_aggregate(*aggregate);
+        if (aggregate && !two_distinct_keys.count(&*node)) check_expand_aggregate(*aggregate);
         if (aggregate) {
             size_t distinct_calls = 0, calls = 0;
             for (const auto &result : aggregate->aggregate_expressions()) result->foreach([&](const Expr &value) {
@@ -543,8 +551,9 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                     ++calls; if (call->is_distinct()) ++distinct_calls;
                 }
             });
-            if (distinct_calls) require(aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && calls >= 1 &&
-                aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + calls,
+            if (distinct_calls) require(native_two_count_distinct_input(*aggregate) ||
+                (aggregate->grouping_expressions().size() <= 1 && distinct_calls == 1 && calls >= 1 &&
+                 aggregate->aggregate_expressions().size() == aggregate->grouping_expressions().size() + calls),
                 "native DISTINCT requires one DISTINCT COUNT with ordinary COUNTs and at most one grouping key");
             if (distinct_calls && calls > 1) for (const auto &result : aggregate->aggregate_expressions())
                 result->foreach([&](const Expr &value) {
@@ -576,7 +585,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             bool functions=false;
             for (const auto &result:aggregate->aggregate_expressions())
                 functions|=c::AggregateExpression::contains_aggregate(*result);
-            if (!functions) unsupported("native read Aggregate requires a nonempty native function phase");
+            if (!functions && !two_distinct_keys.count(&*node)) unsupported("native read Aggregate requires a nonempty native function phase");
         }
         if (const auto filter=c::CurrentAccess::get().cast<const c::Filter>(node))
             require(filter->condition()->data_type()==duckdb::LogicalType::BOOLEAN,

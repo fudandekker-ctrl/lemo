@@ -27,6 +27,14 @@ catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_un
 // Arguments is the unary builtin Count; Star is never Spark legacy Count(empty).
 enum class NativeCountRole { None, Arguments, Star };
 NativeCountRole native_count_role(const catalyst::AggregateFunction &);
+// Exact two-set COUNT DISTINCT closure: two integer columns, no SQL FILTER,
+// grouping or regular aggregates. Recognition uses identities, never names.
+bool native_two_count_distinct_input(const catalyst::Aggregate &);
+bool native_two_count_distinct_expansion(const catalyst::Expand::Projections &,
+    const catalyst::LogicalPlan::Attributes &, const catalyst::LogicalPlan::Attributes &);
+bool native_two_count_distinct_filters(const std::vector<catalyst::PlanningBorrow<const catalyst::AggregateExpression>> &,
+    const catalyst::LogicalPlan::Attributes &);
+bool native_two_count_distinct_rewrite(const catalyst::Aggregate &);
 // Provider-owned fixed builtin identity, including the bound NULL policy.
 // A name-only or foreign aggregate definition cannot obtain this qualification.
 std::optional<bool> native_first_ignore_nulls(duckdb::Connection &, const catalyst::AggregateFunction &);
