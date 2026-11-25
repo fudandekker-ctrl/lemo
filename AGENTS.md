@@ -9,6 +9,7 @@ This file defines how agents work in this repository. Detailed policies have one
 | Build preparation, dependencies, test commands and nightly procedure | [Runner guide](docs/testing/runner.md) |
 | Verification selection, evidence and artifact retention | [Testing rules](docs/testing/README.md) |
 | Document ownership and maintenance | [Document index](docs/README.md#内容维护规则) |
+| Goals, issues and overview synchronization | [Issue recording workflow](docs/README.md#issue-recording-workflow) |
 
 Review changes against these owners and the authorized scope; report implementation and verification separately.
 

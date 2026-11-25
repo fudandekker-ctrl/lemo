@@ -2,6 +2,256 @@
 
 固定底稿：Spark 4.0.1，提交 29434ea766b0fc3c3bf6eaadb43a8f931133649e。源码来自已校验归档，来源与模块清单见 [Spark 移植对照](spark-porting.md#physical-core)。本页记录已移植部分，不表示物理核心或生产框架完成。
 
+<a id="operator-migration-register"></a>
+## 算子完善：目标、盘点与事项
+
+Epic `EPIC-OPERATORS`：覆盖固定 Spark 4.0.1 算子，默认按固定源码 1:1 翻译；与 DuckDB 实现或计算语义冲突时以 DuckDB 为准。逐项记录 Spark 行为、冲突、DuckDB 等价方式、影响及验证，不能静默跳过。全局分布式合同仍须与局部计算等价，不能兑现的候选明确拒绝并登记缺口。目标不预先缩为常用子集；不另搬 Spark JVM 本地计算内核。
+
+关闭条件：完整源清单核对完成，每项都有翻译或有依据的等价承接、真实消费者和匹配范围的验收；未解决项不能靠同名节点或局部编译掩盖。记录格式及状态核定遵守[统一流程](../README.md#issue-recording-workflow)。
+
+### 全量物理节点清单与核对方法
+
+固定Spark 4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。完整归档SHA256 `62d6cf79217d2b08990210848c5f7aab8d3df9925bd2169547c3b2b67dc8404a` 与既有索引一致。扫描归档全部src/main Scala class/trait声明，沿extends/with求SparkPlan继承闭包，区分abstract class/trait与具体类；包含sql/hive，不再按Exec后缀或execution单目录截断。下表列157个具体类；另有53个抽象基础。该物理节点口径包括占位、包装、命令、流处理及跨语言类，不表示都属于已开放批处理产品范围；逻辑计划节点及非SparkPlan表达式不混计。
+
+本表替代旧27/30/31主干计数及158条Exec后缀声明表。新增非后缀节点包括PlanLater、InputAdapter、SkewJoinChildWrapper、AppendDataExecV1、OverwriteByExpressionExecV1；Hive节点也已纳入。InSubqueryExec为表达式，不计入物理节点清单。
+
+这里只完成名单对账，实际迁移/等价实现和专项报告继续逐项核实。已有完成范围保留：LeftOuter SHJ历史专项通过；其它主干owner记录的限定执行进展不因本次全量对账而重置。未核证据不冒称完整算子通过。C++列的同名声明不等于语义或消费者闭合。工作线读取基线7561ce2c7及其正在实施工作区，未提交增量不算发布。
+
+| 具体节点 | 固定源码:行 | 父类/合同 | 已有范围与待办 |
+|---|---|---|---|
+| CollectMetricsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/CollectMetricsExec.scala:33 | UnaryExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ColumnarToRowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:68 | ColumnarToRowTransition, CodegenSupport | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| RowToColumnarExec | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:445 | RowToColumnarTransition | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| CommandResultExec | sql/core/src/main/scala/org/apache/spark/sql/execution/CommandResultExec.scala:34 | LeafExecNode, InputRDDCodegen | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| RowDataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:110 | DataSourceScanExec, InputRDDCodegen | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| FileSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:607 | FileSourceScanLike | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| EmptyRelationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/EmptyRelationExec.scala:31 | LeafExecNode, InputRDDCodegen | 主体已有（侧聊静态核查）；OP-INVENTORY |
+| ExternalRDDScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/ExistingRDD.scala:64 | LeafExecNode, ObjectProducerExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| RDDScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/ExistingRDD.scala:276 | LeafExecNode, StreamSourceAwareSparkPlan, InputRDDCodegen | 主体已有（侧聊静态核查）；OP-INVENTORY |
+| ExpandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/ExpandExec.scala:36 | UnaryExecNode, CodegenSupport | 主体已有（侧聊静态核查）；OP-EXPAND |
+| GenerateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/GenerateExec.scala:59 | UnaryExecNode, CodegenSupport | 侧聊记录缺项或需等价承接，待逐项源核查；OP-ADAPTATION-GAPS |
+| LocalTableScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/LocalTableScanExec.scala:34 | LeafExecNode, StreamSourceAwareSparkPlan, InputRDDCodegen | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| MultiResultExec | sql/core/src/main/scala/org/apache/spark/sql/execution/MultiResultExec.scala:24 | SparkPlan | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| SortExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SortExec.scala:40 | UnaryExecNode, BlockingOperatorWithCodegen | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| SparkScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkScriptTransformationExec.scala:38 | BaseScriptTransformationExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| PlanLater | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkStrategies.scala:59 | LeafExecNode | 待核C++直接或等价承接；OP-INVENTORY |
+| SubqueryAdaptiveBroadcastExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SubqueryAdaptiveBroadcastExec.scala:35 | BaseSubqueryExec, UnaryExecNode | 发现同名C++声明，主体语义待核；OP-INVENTORY |
+| SubqueryBroadcastExec | sql/core/src/main/scala/org/apache/spark/sql/execution/SubqueryBroadcastExec.scala:46 | BaseSubqueryExec, UnaryExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| InputAdapter | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:504 | UnaryExecNode, InputRDDCodegen | 待核C++直接或等价承接；OP-INVENTORY |
+| WholeStageCodegenExec | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:633 | UnaryExecNode, CodegenSupport | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| AQEShuffleReadExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AQEShuffleReadExec.scala:41 | UnaryExecNode | 发现同名C++声明，主体语义待核；OP-INVENTORY |
+| AdaptiveSparkPlanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/AdaptiveSparkPlanExec.scala:69 | LeafExecNode | 发现同名C++声明，主体语义待核；OP-INVENTORY |
+| SkewJoinChildWrapper | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/OptimizeSkewedJoin.scala:261 | LeafExecNode | 待核C++直接或等价承接；OP-INVENTORY |
+| ShuffleQueryStageExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala:195 | ExchangeQueryStageExec | 发现同名C++声明，主体语义待核；OP-INVENTORY |
+| BroadcastQueryStageExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala:244 | ExchangeQueryStageExec | 发现同名C++声明，主体语义待核；OP-INVENTORY |
+| TableCacheQueryStageExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala:281 | QueryStageExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ResultQueryStageExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala:312 | QueryStageExec | 发现同名C++声明，主体语义待核；OP-INVENTORY |
+| HashAggregateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/HashAggregateExec.scala:52 | AggregateCodegenSupport | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| MergingSessionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/MergingSessionsExec.scala:41 | BaseAggregateExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ObjectHashAggregateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/ObjectHashAggregateExec.scala:60 | BaseAggregateExec | 侧聊记录缺项或需等价承接，待逐项源核查；OP-ADAPTATION-GAPS |
+| SortAggregateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/SortAggregateExec.scala:34 | AggregateCodegenSupport, OrderPreservingUnaryExecNode | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| UpdatingSessionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/UpdatingSessionsExec.scala:39 | UnaryExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ProjectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:42 | UnaryExecNode, CodegenSupport, PartitioningPreservingUnaryExecNode, OrderPreservingUnaryExecNode | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| FilterExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:220 | UnaryExecNode, CodegenSupport, GeneratePredicateHelper | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| SampleExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:313 | UnaryExecNode, CodegenSupport | 侧聊记录缺项或需等价承接，待逐项源核查；OP-ADAPTATION-GAPS |
+| RangeExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:416 | LeafExecNode, CodegenSupport | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| UnionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:686 | SparkPlan | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| CoalesceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:731 | UnaryExecNode | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| SubqueryExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:818 | BaseSubqueryExec, UnaryExecNode | 侧聊记录缺项或需等价承接，待逐项源核查；OP-ADAPTATION-GAPS |
+| ReusedSubqueryExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:901 | BaseSubqueryExec, LeafExecNode | 发现同名C++声明，主体语义待核；OP-INVENTORY |
+| InMemoryTableScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/columnar/InMemoryTableScanExec.scala:53 | InMemoryTableScanLike | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ExecutedCommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala:64 | LeafExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| DataWritingCommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/commands.scala:110 | UnaryExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| CreateVariableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/v2/CreateVariableExec.scala:33 | LeafV2CommandExec, ExpressionsEvaluator | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| DropVariableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/v2/DropVariableExec.scala:32 | LeafV2CommandExec, DataTypeErrorsBase | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| SetVariableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/command/v2/SetVariableExec.scala:35 | V2CommandExec, UnaryLike | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| WriteFilesExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/WriteFiles.scala:72 | WriteFilesExecBase | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| AddPartitionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/AddPartitionExec.scala:31 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| AlterNamespaceSetPropertiesExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/AlterNamespaceSetPropertiesExec.scala:27 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| AlterTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/AlterTableExec.scala:29 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| BatchScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/BatchScanExec.scala:37 | DataSourceV2ScanExecBase | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| CacheTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala:78 | BaseCacheTableExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| CacheTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala:88 | BaseCacheTableExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| UncacheTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala:127 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ContinuousScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ContinuousScanExec.scala:31 | DataSourceV2ScanExecBase | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| CreateIndexExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CreateIndexExec.scala:35 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| CreateNamespaceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CreateNamespaceExec.scala:34 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| CreateTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CreateTableExec.scala:32 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| DeleteFromTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DeleteFromTableExec.scala:25 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| DescribeColumnExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DescribeColumnExec.scala:30 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| DescribeNamespaceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DescribeNamespaceExec.scala:31 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| DescribeTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DescribeTableExec.scala:34 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| DropIndexExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DropIndexExec.scala:30 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| DropNamespaceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DropNamespaceExec.scala:29 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| DropPartitionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DropPartitionExec.scala:29 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| DropTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DropTableExec.scala:29 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ExplainOnlySparkPlan | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ExplainOnlySparkPlan.scala:27 | SparkPlan, LeafLike | 待核C++直接或等价承接；OP-INVENTORY |
+| MergeRowsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/MergeRowsExec.scala:38 | UnaryExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| MicroBatchScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/MicroBatchScanExec.scala:31 | DataSourceV2ScanExecBase, StreamSourceAwareSparkPlan | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| RefreshTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/RefreshTableExec.scala:24 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| RenamePartitionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/RenamePartitionExec.scala:28 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| RenameTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/RenameTableExec.scala:30 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ReplaceTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ReplaceTableExec.scala:32 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| AtomicReplaceTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ReplaceTableExec.scala:58 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| SetCatalogAndNamespaceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/SetCatalogAndNamespaceExec.scala:27 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ShowColumnsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowColumnsExec.scala:28 | V2CommandExec, LeafExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ShowCreateTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowCreateTableExec.scala:36 | V2CommandExec, LeafExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ShowFunctionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowFunctionsExec.scala:34 | V2CommandExec, LeafExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ShowNamespacesExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowNamespacesExec.scala:32 | V2CommandExec, LeafExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ShowPartitionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowPartitionsExec.scala:33 | V2CommandExec, LeafExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ShowTablePropertiesExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowTablePropertiesExec.scala:27 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ShowTablesExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowTablesExec.scala:32 | V2CommandExec, LeafExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ShowTablesExtendedExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowTablesExtendedExec.scala:39 | V2CommandExec, LeafExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ShowTablePartitionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/ShowTablesExtendedExec.scala:130 | V2CommandExec, LeafExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| TruncatePartitionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/TruncatePartitionExec.scala:29 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| TruncateTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/TruncateTableExec.scala:27 | LeafV2CommandExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| AppendDataExecV1 | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V1FallbackWriters.scala:35 | V1FallbackWriters, SupportsV1Write | 待核C++直接或等价承接；OP-INVENTORY |
+| OverwriteByExpressionExecV1 | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V1FallbackWriters.scala:52 | V1FallbackWriters, SupportsV1Write | 待核C++直接或等价承接；OP-INVENTORY |
+| CreateTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:67 | V2CreateTableAsSelectBaseExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| AtomicCreateTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:102 | V2CreateTableAsSelectBaseExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ReplaceTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:141 | V2CreateTableAsSelectBaseExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| AtomicReplaceTableAsSelectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:190 | V2CreateTableAsSelectBaseExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| AppendDataExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:237 | V2ExistingTableWriteExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| OverwriteByExpressionExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:255 | V2ExistingTableWriteExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| OverwritePartitionsDynamicExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:272 | V2ExistingTableWriteExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ReplaceDataExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:283 | V2ExistingTableWriteExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| WriteDeltaExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:308 | V2ExistingTableWriteExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| WriteToDataSourceV2Exec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:329 | V2TableWriteExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| DebugExec | sql/core/src/main/scala/org/apache/spark/sql/execution/debug/package.scala:232 | UnaryExecNode, CodegenSupport | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| BroadcastExchangeExec | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/BroadcastExchangeExec.scala:125 | BroadcastExchangeLike | 主体已有（侧聊静态核查）；OP-INVENTORY |
+| ReusedExchangeExec | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/Exchange.scala:48 | LeafExecNode | 发现同名C++声明，主体语义待核；OP-INVENTORY |
+| ShuffleExchangeExec | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala:188 | ShuffleExchangeLike | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| BroadcastHashJoinExec | sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastHashJoinExec.scala:40 | HashJoin | 主体已有（侧聊静态核查）；OP-INVENTORY |
+| BroadcastNestedLoopJoinExec | sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastNestedLoopJoinExec.scala:34 | JoinCodegenSupport | 主体已有（侧聊静态核查）；OP-INVENTORY |
+| CartesianProductExec | sql/core/src/main/scala/org/apache/spark/sql/execution/joins/CartesianProductExec.scala:60 | BaseJoinExec | 主体已有（侧聊静态核查）；OP-CARTESIAN |
+| ShuffledHashJoinExec | sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledHashJoinExec.scala:38 | HashJoin, ShuffledJoin | LeftOuter SHJ：历史限定双Worker执行范围已通过；其余分支分别判断；OP-INVENTORY |
+| SortMergeJoinExec | sql/core/src/main/scala/org/apache/spark/sql/execution/joins/SortMergeJoinExec.scala:39 | ShuffledJoin | 主体已有（侧聊静态核查）；OP-INVENTORY |
+| CollectLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala:48 | LimitExec | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| CollectTailExec | sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala:121 | LimitExec | 主体已有（侧聊静态核查）；OP-COLLECT-TAIL |
+| LocalLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala:244 | BaseLimitExec | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| GlobalLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala:253 | BaseLimitExec | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| TakeOrderedAndProjectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala:310 | OrderPreservingUnaryExecNode | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| DeserializeToObjectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:72 | UnaryExecNode, ObjectProducerExec, CodegenSupport | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| SerializeFromObjectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:108 | ObjectConsumerExec, CodegenSupport | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| MapPartitionsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:186 | ObjectConsumerExec, ObjectProducerExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| MapPartitionsInRWithArrowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:213 | UnaryExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| MapElementsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:273 | ObjectConsumerExec, ObjectProducerExec, CodegenSupport | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| AppendColumnsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:324 | UnaryExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| AppendColumnsWithObjectExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:357 | ObjectConsumerExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| MapGroupsExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:394 | UnaryExecNode, ObjectProducerExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| FlatMapGroupsInRExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:461 | UnaryExecNode, ObjectProducerExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| FlatMapGroupsInRWithArrowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:533 | UnaryExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| CoGroupExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:617 | BinaryExecNode, ObjectProducerExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| AggregateInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/AggregateInPandasExec.scala:45 | UnaryExecNode, PythonSQLMetrics | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ArrowEvalPythonExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/ArrowEvalPythonExec.scala:64 | EvalPythonExec, PythonSQLMetrics | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| ArrowEvalPythonUDTFExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/ArrowEvalPythonUDTFExec.scala:42 | EvalPythonUDTFExec, PythonSQLMetrics | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| AttachDistributedSequenceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/AttachDistributedSequenceExec.scala:36 | UnaryExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| BatchEvalPythonExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/BatchEvalPythonExec.scala:37 | EvalPythonExec, PythonSQLMetrics | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| BatchEvalPythonUDTFExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/BatchEvalPythonUDTFExec.scala:46 | EvalPythonUDTFExec, PythonSQLMetrics | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| FlatMapCoGroupsInArrowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/FlatMapCoGroupsInArrowExec.scala:44 | FlatMapCoGroupsInBatchExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| FlatMapCoGroupsInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/FlatMapCoGroupsInPandasExec.scala:44 | FlatMapCoGroupsInBatchExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| FlatMapGroupsInArrowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/FlatMapGroupsInArrowExec.scala:44 | FlatMapGroupsInBatchExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| FlatMapGroupsInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/FlatMapGroupsInPandasExec.scala:42 | FlatMapGroupsInBatchExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| MapInArrowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/MapInArrowExec.scala:29 | MapInBatchExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| MapInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/MapInPandasExec.scala:29 | MapInBatchExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| WindowInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/WindowInPandasExec.scala:72 | WindowExecBase, PythonSQLMetrics | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| FlatMapGroupsInPandasWithStateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/streaming/FlatMapGroupsInPandasWithStateExec.scala:57 | UnaryExecNode, FlatMapGroupsWithStateExecBase | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| TransformWithStateInPandasExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/streaming/TransformWithStateInPandasExec.scala:67 | BinaryExecNode, StateStoreWriter, WatermarkSupport, TransformWithStateMetadataUtils | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| EventTimeWatermarkExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/EventTimeWatermarkExec.scala:94 | UnaryExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| UpdateEventTimeColumnExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/EventTimeWatermarkExec.scala:135 | UnaryExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| FlatMapGroupsWithStateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/FlatMapGroupsWithStateExec.scala:403 | FlatMapGroupsWithStateExecBase, BinaryExecNode, ObjectProducerExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| StreamingRelationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/StreamingRelation.scala:112 | LeafExecNode | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| StreamingSymmetricHashJoinExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/StreamingSymmetricHashJoinExec.scala:132 | BinaryExecNode, StateStoreWriter | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| TransformWithStateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/TransformWithStateExec.scala:57 | BinaryExecNode, StateStoreWriter, WatermarkSupport, ObjectProducerExec, TransformWithStateMetadataUtils | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| WriteToContinuousDataSourceExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/continuous/WriteToContinuousDataSourceExec.scala:34 | UnaryExecNode, Logging | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| StateStoreRestoreExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/statefulOperators.scala:603 | UnaryExecNode, StateStoreReader | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| StateStoreSaveExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/statefulOperators.scala:671 | UnaryExecNode, StateStoreWriter, WatermarkSupport | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| SessionWindowStateStoreRestoreExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/statefulOperators.scala:877 | UnaryExecNode, StateStoreReader, WatermarkSupport | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| SessionWindowStateStoreSaveExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/statefulOperators.scala:974 | UnaryExecNode, StateStoreWriter, WatermarkSupport | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| StreamingDeduplicateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/statefulOperators.scala:1278 | BaseStreamingDeduplicateExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| StreamingDeduplicateWithinWatermarkExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/statefulOperators.scala:1329 | BaseStreamingDeduplicateExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| StreamingGlobalLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/streamingLimits.scala:40 | UnaryExecNode, StateStoreWriter | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| StreamingLocalLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/streamingLimits.scala:124 | LimitExec | 未发现同名声明；等价实现待核，不等同未实现；OP-INVENTORY |
+| WindowExec | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExec.scala:87 | WindowExecBase | 侧聊及owner记有已贯通/限定验证范围；具体报告与制品尚需逐项对齐，不重置为未做；OP-INVENTORY |
+| WindowGroupLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowGroupLimitExec.scala:44 | UnaryExecNode | 主体已有（侧聊静态核查）；OP-WINDOW-GROUP-LIMIT |
+| HiveScriptTransformationExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveScriptTransformationExec.scala:50 | BaseScriptTransformationExec | 待核C++直接或等价承接；OP-INVENTORY |
+| HiveTableScanExec | sql/hive/src/main/scala/org/apache/spark/sql/hive/execution/HiveTableScanExec.scala:55 | LeafExecNode, CastSupport | 待核C++直接或等价承接；OP-INVENTORY |
+
+<details><summary>53个抽象基础类/trait（不计具体算子）</summary>
+
+| 名称 | 固定源码:行 | 父合同 |
+|---|---|---|
+| PartitioningPreservingUnaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/AliasAwareOutputExpression.scala:29 | UnaryExecNode, AliasAwareOutputExpression |
+| OrderPreservingUnaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/AliasAwareOutputExpression.scala:73 | UnaryExecNode, AliasAwareQueryOutputOrdering |
+| BaseScriptTransformationExec | sql/core/src/main/scala/org/apache/spark/sql/execution/BaseScriptTransformationExec.scala:44 | UnaryExecNode |
+| ColumnarToRowTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:58 | UnaryExecNode, CodegenSupport |
+| RowToColumnarTransition | sql/core/src/main/scala/org/apache/spark/sql/execution/Columnar.scala:426 | UnaryExecNode |
+| DataSourceScanExec | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:50 | LeafExecNode, StreamSourceAwareSparkPlan |
+| FileSourceScanLike | sql/core/src/main/scala/org/apache/spark/sql/execution/DataSourceScanExec.scala:220 | DataSourceScanExec |
+| LeafExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala:589 | SparkPlan, LeafLike |
+| UnaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala:618 | SparkPlan, UnaryLike |
+| BinaryExecNode | sql/core/src/main/scala/org/apache/spark/sql/execution/SparkPlan.scala:639 | SparkPlan, BinaryLike |
+| StreamSourceAwareSparkPlan | sql/core/src/main/scala/org/apache/spark/sql/execution/StreamSourceAwareSparkPlan.scala:29 | SparkPlan |
+| CodegenSupport | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:48 | SparkPlan |
+| BlockingOperatorWithCodegen | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:429 | CodegenSupport |
+| InputRDDCodegen | sql/core/src/main/scala/org/apache/spark/sql/execution/WholeStageCodegenExec.scala:453 | CodegenSupport |
+| QueryStageExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala:47 | LeafExecNode |
+| ExchangeQueryStageExec | sql/core/src/main/scala/org/apache/spark/sql/execution/adaptive/QueryStageExec.scala:166 | QueryStageExec |
+| AggregateCodegenSupport | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/AggregateCodegenSupport.scala:37 | BaseAggregateExec, BlockingOperatorWithCodegen, GeneratePredicateHelper |
+| BaseAggregateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/aggregate/BaseAggregateExec.scala:30 | UnaryExecNode, PartitioningPreservingUnaryExecNode |
+| BaseSubqueryExec | sql/core/src/main/scala/org/apache/spark/sql/execution/basicPhysicalOperators.scala:774 | SparkPlan |
+| InMemoryTableScanLike | sql/core/src/main/scala/org/apache/spark/sql/execution/columnar/InMemoryTableScanExec.scala:35 | LeafExecNode |
+| WriteFilesExecBase | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/WriteFiles.scala:61 | UnaryExecNode |
+| BaseCacheTableExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/CacheTableExec.scala:38 | LeafV2CommandExec |
+| DataSourceV2ScanExecBase | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/DataSourceV2ScanExecBase.scala:35 | LeafExecNode |
+| V1FallbackWriters | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V1FallbackWriters.scala:59 | LeafV2CommandExec, SupportsV1Write |
+| SupportsV1Write | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V1FallbackWriters.scala:91 | SparkPlan |
+| V2CommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V2CommandExec.scala:32 | SparkPlan |
+| LeafV2CommandExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/V2CommandExec.scala:72 | V2CommandExec, LeafLike |
+| V2ExistingTableWriteExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:349 | V2TableWriteExec |
+| V2TableWriteExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:384 | V2CommandExec, UnaryExecNode |
+| V2CreateTableAsSelectBaseExec | sql/core/src/main/scala/org/apache/spark/sql/execution/datasources/v2/WriteToDataSourceV2Exec.scala:669 | LeafV2CommandExec |
+| BroadcastExchangeLike | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/BroadcastExchangeExec.scala:47 | Exchange |
+| Exchange | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/Exchange.scala:36 | UnaryExecNode |
+| ShuffleExchangeLike | sql/core/src/main/scala/org/apache/spark/sql/execution/exchange/ShuffleExchangeExec.scala:49 | Exchange |
+| BaseJoinExec | sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BaseJoinExec.scala:27 | BinaryExecNode |
+| HashJoin | sql/core/src/main/scala/org/apache/spark/sql/execution/joins/HashJoin.scala:43 | JoinCodegenSupport |
+| JoinCodegenSupport | sql/core/src/main/scala/org/apache/spark/sql/execution/joins/JoinCodegenSupport.scala:28 | CodegenSupport, BaseJoinExec |
+| ShuffledJoin | sql/core/src/main/scala/org/apache/spark/sql/execution/joins/ShuffledJoin.scala:28 | JoinCodegenSupport |
+| LimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala:36 | UnaryExecNode |
+| BaseLimitExec | sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala:192 | LimitExec, CodegenSupport |
+| ObjectProducerExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:49 | SparkPlan |
+| ObjectConsumerExec | sql/core/src/main/scala/org/apache/spark/sql/execution/objects.scala:63 | UnaryExecNode, ReferenceAllColumns |
+| EvalPythonExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/EvalPythonExec.scala:61 | UnaryExecNode |
+| EvalPythonUDTFExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/EvalPythonUDTFExec.scala:37 | UnaryExecNode |
+| FlatMapCoGroupsInBatchExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/FlatMapCoGroupsInBatchExec.scala:34 | SparkPlan, BinaryExecNode, PythonSQLMetrics |
+| FlatMapGroupsInBatchExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/FlatMapGroupsInBatchExec.scala:35 | SparkPlan, UnaryExecNode, PythonSQLMetrics |
+| MapInBatchExec | sql/core/src/main/scala/org/apache/spark/sql/execution/python/MapInBatchExec.scala:36 | UnaryExecNode, PythonSQLMetrics |
+| FlatMapGroupsWithStateExecBase | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/FlatMapGroupsWithStateExec.scala:43 | StateStoreWriter, WatermarkSupport |
+| StatefulOperator | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/statefulOperators.scala:106 | SparkPlan |
+| StateStoreReader | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/statefulOperators.scala:149 | StatefulOperator, Logging |
+| StateStoreWriter | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/statefulOperators.scala:168 | StatefulOperator, PythonSQLMetrics, Logging |
+| WatermarkSupport | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/statefulOperators.scala:439 | SparkPlan |
+| BaseStreamingDeduplicateExec | sql/core/src/main/scala/org/apache/spark/sql/execution/streaming/statefulOperators.scala:1181 | UnaryExecNode, StateStoreWriter, WatermarkSupport |
+| WindowExecBase | sql/core/src/main/scala/org/apache/spark/sql/execution/window/WindowExecBase.scala:27 | UnaryExecNode |
+
+</details>
+
+### 独立事项与下一步
+
+以下均为 Task，Component=算子，Epic=EPIC-OPERATORS，负责工作线=算子迁移；建议状态待讨论，统筹总览核定。详细正文为本节，不授权实施/测试。已接算子的语义/build-side 分支作为 Feature 同层关联，不重复计为新物理算子。
+
+| 稳定编号 | 范围与当前依据 | 下一步 / 完成条件 |
+|---|---|---|
+| OP-INVENTORY | 未建立完整 Spark 算子总账，27项只是主干 | 沿固定源目录补齐全部算子及分支；每项明确直接翻译、DuckDB适配或待核实，给出源码对应与证据，不用缺同名类推定缺能力 |
+| OP-EXPAND | 主体及局部 lowering 已有；侧聊记录真实RDD/Task缺口 | 复核入口/消费者，确定最小接通范围；展开行域、身份、NULL和错误求值义务及真实Worker验收 |
+| OP-CARTESIAN | 主体及局部 lowering 已有；缺真实M×N分区链的记录 | 复核分区配对/依赖，完成M×N域及完整条件、空输入/重复行、实际Worker的验收 |
+| OP-WINDOW-GROUP-LIMIT | 主体已有；侧聊记录执行入口拒绝 | 复核partial/final及分布排序消费者，明确完整分组/排名边界并验收 |
+| OP-COLLECT-TAIL | 当前读取的入口仍要求distributed collection/Task lowering | 核源Tail顺序与收集合同、空输入及资源边界，形成接通方案后验收 |
+| OP-ADAPTATION-GAPS | 侧聊未找到Sample、Generate、具体SubqueryExec，ObjectHashAggregate需等价承接判断；不是本次完整源码证明 | 按固定源逐项复核既有实现及DuckDB能力，拆出有依据的Feature；不要求复制JVM对象聚合内核，也不把普通子查询数据执行全部归到AQE规则 |
+
+上述事项尚无本次运行报告；已有局部报告不扩大为这些事项通过。完成后移出活动待办，保留当前对应关系、适配合同与必要证据；统一状态在HTML总览维护。
+
 ## 源码、当前结构与必要适配
 
 | 固定文件/类 | 当前实现 | 保留合同与必要适配 |
