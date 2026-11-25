@@ -1,5 +1,6 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
@@ -68,6 +69,22 @@ void core_builtin_least_export() {
         check(d::Value::NotDistinctFrom(lemo::evaluate_native_constant(connection, *native), expected),
             "fixed Least builtin survives native definition restoration");
     }
+}
+void native_dynamic_pruning_marker() {
+    d::DuckDB database(nullptr); d::Connection connection(database);
+    CatalystExpressionCompiler compiler(connection,c::AttributeSeq(std::vector<c::AttributePtr>{}));
+    for (const auto &value : {d::Value::BOOLEAN(true),d::Value::BOOLEAN(false),d::Value(d::LogicalType::BOOLEAN)}) {
+        auto literal = planning_node<c::Literal>(value);
+        auto marker = planning_node<c::DynamicPruningExpression>(literal);
+        auto native_child = compiler.compile(literal), native_marker = compiler.compile(marker);
+        check(native_child->Equals(*native_marker),"DPP marker compiles to the unchanged child definition");
+        check(d::Value::NotDistinctFrom(compiler.evaluate_constant(marker),value),
+            "source child delegation preserves true, false and NULL in DuckDB");
+    }
+    auto attribute = planning_node<c::AttributeReference>("pruning",d::LogicalType::BOOLEAN);
+    auto marker = planning_node<c::DynamicPruningExpression>(attribute);
+    CatalystExpressionCompiler bound(connection,c::AttributeSeq({attribute}));
+    check(bound.compile(marker)->Equals(*bound.compile(attribute)),"DPP child binding uses original input ordinal and compilation scope");
 }
 void native_compilation() {
     d::DuckDB database(nullptr);
@@ -507,6 +524,6 @@ void native_collection_boundary(lemo::execution::PlanningHeapHost &host) {
 
 }
 int main() {
-    try { lemo::execution::PlanningHeapHost host; host.invoke([](Access &) { core_builtin_least_export(); native_compilation(); native_conditionals(); native_struct_fields(); native_array_struct_fields(); native_map_values(); native_order_descriptions(); }); native_collection_boundary(host); host.close(); std::cout << "Catalyst/native expression adapter passed\n"; return 0; }
+    try { lemo::execution::PlanningHeapHost host; host.invoke([](Access &) { core_builtin_least_export(); native_compilation(); native_dynamic_pruning_marker(); native_conditionals(); native_struct_fields(); native_array_struct_fields(); native_map_values(); native_order_descriptions(); }); native_collection_boundary(host); host.close(); std::cout << "Catalyst/native expression adapter passed\n"; return 0; }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

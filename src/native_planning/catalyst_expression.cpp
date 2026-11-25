@@ -11,6 +11,7 @@
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_callable.hpp"
@@ -629,6 +630,10 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
     d::unique_ptr<d::Expression> result;
     if (auto literal = access.cast<const c::Literal>(expression)) {
         result = d::make_uniq<d::BoundConstantExpression>(literal->value());
+    } else if (auto pruning = access.cast<const c::DynamicPruningExpression>(expression)) {
+        // Source eval/genCode delegates directly to the child. Preserve the
+        // existing native expression and scope; no extra computation layer.
+        result = compile_child(pruning->child());
     } else if (auto normalized = access.cast<const c::NormalizeNaNAndZero>(expression)) {
         result = restore_native_normalize_nan_and_zero(connection_, *normalized);
         auto child = compile_child(normalized->child());

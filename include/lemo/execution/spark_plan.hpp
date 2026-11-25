@@ -21,6 +21,7 @@
 #include "lemo/execution/native_broadcast_payload.hpp"
 #include "lemo/catalyst/analysis/planning_stage_state.hpp"
 #include "lemo/execution/planning_rdd.hpp"
+#include "lemo/execution/collected_subquery_result.hpp"
 #include "lemo/rdd/rdd.hpp"
 #include <any>
 #include <mutex>
@@ -143,6 +144,12 @@ protected:
 // Concrete SubqueryExec futures and native scalar results are not implemented.
 class BaseSubqueryExec : public SparkPlan {
 public:
+    // Owner-local acquisition of an actual completed collection. Providers
+    // must never wait for external execution on this owner. No provider is
+    // not an empty result, and this API does not submit a job or select output.
+    virtual CollectedSubqueryResult::Ptr execute_collect() const {
+        throw std::logic_error("subquery completed native collection provider unavailable");
+    }
     virtual const std::string &name() const = 0;
     virtual Ptr child() const = 0;
     Attributes output() const override { return child()->output(); }
