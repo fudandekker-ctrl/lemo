@@ -2514,9 +2514,9 @@
       "goal": "保evalType批次、确定性去重、child引用资格、递归替换/裁剪、逻辑字段与原生边界。",
       "acceptance": "整rule/逻辑节点/直接消费者接入；实际类型分类与物理计算另验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "delivery": "a39feca97已推送main；仅源码发布，未编译/测试/review。",
       "next": "继续ExtractPythonUDTFs及其表达式/逻辑节点完整模块，随后逐模块接原生物理边界。",
       "note": "Arrow101缺UDT分类provider明确拒绝；无Python进程/计算器/协议。完整批次仍缺UDTF。",
       "documents": [
