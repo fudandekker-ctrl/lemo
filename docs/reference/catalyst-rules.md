@@ -1142,7 +1142,11 @@ Decimal→Decimal 的首批候选仅支持无损扩宽、常量精确往返的�
 
 Decimal IN/InSet 现另接 DecimalQualification（native is_lossless_decimal_widening），与单常量无法精确表示的 nullopt 明确分开。仅在列资格、原生成员算子 can_throw=false、source nonthrowing、非空 literal-only/常量集合均成立后，复用 DecimalLiteral 精确往返筛选；NULL 不调用常量服务但仍要求列资格。不能通过放松整个表达式 throwable 开放其它域：仅独立消除已证明安全的 Decimal Cast，比较/成员自身和来源错误仍保留。
 
-精确项窄化，舍入/超界项剔除；NULL、IN 重复项、InSet常量描述身份与 legacy 快照沿既有 native binder 重建/校验，空集保持原式，全部不可表示且无 NULL 仍用 falseIfNotNull。依据复用固定 Spark simplifyIn 与 DuckDB CastIsInvertible/Decimal roundtrip/IN 三值执行，未新增Decimal计算。新增三类宽度×两legacy×IN/InSet/NOT、NULL-only/重复/非精确/溢出/混合/空集向量对照，检查资格分离、绑定、source引用和固定点；缺列服务与列资格异常单列反例。仅编写未编译/运行，默认排除不变；Boolean→Decimal、非精确比较调整及生产执行继续独立处理。
+精确项窄化，舍入/超界项剔除；NULL、IN 重复项、InSet常量描述身份与 legacy 快照沿既有 native binder 重建/校验，空集保持原式，全部不可表示且无 NULL 仍用 falseIfNotNull。依据复用固定 Spark simplifyIn 与 DuckDB CastIsInvertible/Decimal roundtrip/IN 三值执行，未新增Decimal计算。新增三类宽度×两legacy×IN/InSet/NOT、NULL-only/重复/非精确/溢出/混合/空集向量对照，检查资格分离、绑定、source引用和固定点；缺列服务与列资格异常单列反例。仅编写未编译/运行，默认排除不变；Boolean→Decimal及生产执行继续独立处理；非精确比较调整见下段。
+
+Decimal 非精确常量比较现可选接 RoundedDecimal/native rounded_decimal_literal。沿同一列侧无损扩宽证明、source/member异常隔离、正反builtin Cast资格，通过DuckDB TryCastAs窄化及往返，再由ValueOperations顺序比较返回窄化值和-1/+1；转换失败/溢出保持原式。精确路径优先，服务缺失保守保留，不修改全局throwable、不在C++实现Decimal舍入。
+
+采用固定Spark simplifyNumericComparison的cmp<0/cmp>0操作符调整，反向比较还原方向；等值使用falseIfNotNull，NULL-safe等值仅在既有来源/算子安全资格内返回false。新比较重新绑定，非法方向/类型和服务错误明确传播。IN/InSet仍只筛精确项，Boolean→Decimal不在此批。新增三宽度×六比较×双方向的正负/半刻度阈值原生向量对照、溢出保留及非法服务反例；只编写未编译/运行，默认排除不变。依据复用固定Spark舍入分支与固定DuckDB decimal_cast.cpp原生round而非truncate机制及既有Cast/ValueOperations；不把历史测试作为本补丁通过证据。
 
 ## SimplifyCasts
 

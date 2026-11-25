@@ -146,6 +146,27 @@ std::optional<d::Value> CatalystExpressionCompiler::unwrap_decimal_literal(
     });
     return result;
 }
+std::optional<std::pair<d::Value,int>> CatalystExpressionCompiler::rounded_decimal_literal(
+        const execution::PlanningBorrow<const c::Cast> &conversion,
+        const execution::PlanningBorrow<const c::Literal> &literal) const {
+    if (!literal || literal->value().IsNull() || !is_lossless_decimal_widening(conversion)) return {};
+    const auto source=conversion->child()->data_type(),target=conversion->data_type();
+    if (!target.EqualsIncludingCollation(literal->data_type())) return {};
+    std::optional<std::pair<d::Value,int>> result;
+    connection_.context->RunFunctionInTransaction([&] {
+        const auto &casts=d::CastFunctionSet::Get(*connection_.context);
+        if (casts.CanOverrideDefaultCast(source,target) || casts.CanOverrideDefaultCast(target,source) ||
+                !d::BoundCastExpression::CastIsInvertible(source,target)) return;
+        std::string error;
+        const auto narrowed=literal->value().TryCastAs(*connection_.context,source,&error,true);
+        if (!narrowed || narrowed->IsNull()) return;
+        const auto roundtrip=narrowed->TryCastAs(*connection_.context,target,&error,true);
+        if (!roundtrip || roundtrip->IsNull()) return;
+        if (d::ValueOperations::LessThan(literal->value(),*roundtrip)) result=std::make_pair(*narrowed,-1);
+        else if (d::ValueOperations::GreaterThan(literal->value(),*roundtrip)) result=std::make_pair(*narrowed,1);
+    });
+    return result;
+}
 bool CatalystExpressionCompiler::is_lossless_boolean_numeric_cast(
         const execution::PlanningBorrow<const c::Cast> &conversion) const {
     if (!conversion || !conversion->binding_matches_input() || conversion->is_try_cast() ||
