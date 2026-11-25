@@ -1755,11 +1755,11 @@
       "goal": "保缓存匹配/登记/失效与重规划、lazy buffer/统计门槛、实际批次扫描、命令顺序和AQE非Shuffle物化；继续复用DuckDB计算及既有执行权威。",
       "acceptance": "完整源码与生产provider分开验收，真实持久化/跨query持有输入/失效释放及Session/命令/AQE全partition异步物化具有实际消费者；后续具名验证按用户授权执行，不能用空provider或结果保留冒充共享表缓存。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。",
+      "delivery": "17c440990；已随9e00f975e推送远端main，仅源码发布，未运行验收。",
       "next": "按原owner继续供给实际缓存runtime、跨query输入/持有与Session/命令/Stage宿主；当前仅写代码，不启动验证。",
-      "note": "完整缓存生命周期源码包已接入CacheManager、CachedRDDBuilder/InMemoryRelation、serializer、Scan/InMemoryScans策略、CacheTable LP/PP命令、AQE TableCache与Session受管共享入口；实现边界见唯一owner docs/reference/spark-plan.md#sql-cache-lifecycle。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。 生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
+      "note": "完整缓存生命周期源码包已接入CacheManager、CachedRDDBuilder/InMemoryRelation、serializer、Scan/InMemoryScans策略、CacheTable LP/PP命令、AQE TableCache与Session受管共享入口；实现边界见唯一owner docs/reference/spark-plan.md#sql-cache-lifecycle。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。 生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。 发布核对：已随9e00f975e进入main，并保留同期两项聚合扩展；未编译、测试或独立审查，本包未验收。",
       "documents": [
         "docs/reference/spark-plan.md#sql-cache-lifecycle"
       ],
@@ -28448,11 +28448,11 @@
         "goal": "保缓存匹配/登记/失效与重规划、lazy buffer/统计门槛、实际批次扫描、命令顺序和AQE非Shuffle物化；继续复用DuckDB计算及既有执行权威。",
         "acceptance": "完整源码与生产provider分开验收，真实持久化/跨query持有输入/失效释放及Session/命令/AQE全partition异步物化具有实际消费者；后续具名验证按用户授权执行，不能用空provider或结果保留冒充共享表缓存。",
         "status": "方案成型",
-        "published": false,
+        "published": true,
         "accepted": false,
-        "delivery": "缓存完整源码包已本地commit 17c440990；pending publication，尚未push/发布，未验收。",
+        "delivery": "17c440990；已随9e00f975e推送远端main，仅源码发布，未运行验收。",
         "next": "按原owner继续供给实际缓存runtime、跨query输入/持有与Session/命令/Stage宿主；当前仅写代码，不启动验证。",
-        "note": "完整缓存生命周期源码包已接入CacheManager、CachedRDDBuilder/InMemoryRelation、serializer、Scan/InMemoryScans策略、CacheTable LP/PP命令、AQE TableCache与Session受管共享入口；实现边界见唯一owner docs/reference/spark-plan.md#sql-cache-lifecycle。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。 生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。",
+        "note": "完整缓存生命周期源码包已接入CacheManager、CachedRDDBuilder/InMemoryRelation、serializer、Scan/InMemoryScans策略、CacheTable LP/PP命令、AQE TableCache与Session受管共享入口；实现边界见唯一owner docs/reference/spark-plan.md#sql-cache-lifecycle。 本包按用户要求仅写源码：未build、未运行产品测试、未新增tests、未执行review，未验收；不登记通过或完成比例。 生产CacheRuntime encode/filter/decode/persist、RDD getOrCompute/Context持久化、跨query缓存分区持有与输入/释放、Session clone、catalog/hint匹配、count/tempview、path/FileIndex、columnstats及真实全partition Stage submit provider均未安装。缺provider明确拒绝；未新增wire，也未新增Attempt/输出选择权威。 发布核对：已随9e00f975e进入main，并保留同期两项聚合扩展；未编译、测试或独立审查，本包未验收。",
         "documents": [
           "docs/reference/spark-plan.md#sql-cache-lifecycle"
         ],
