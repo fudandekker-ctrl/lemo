@@ -2024,6 +2024,37 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-METADATA-ONLY-QUERY",
+      "title": "翻译元信息查询优化与具体原生目录物化边界",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-METADATA-ONLY-QUERY",
+      "source": "固定Spark4.0.1 OptimizeMetadataOnlyQuery全文与固定DuckDB原生metadata批次/Cast/builtin聚合认证。",
+      "goal": "保元信息查询原资格/目录/替换顺序，具体物化使用DuckDB，真实catalog仍独立拥有目录事实。",
+      "acceptance": "源码与实际catalog/文件生产链/运行证据分开；默认关闭策略不因迁移启用，未知内核保原计划。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码待提交发布；未编译/测试/review。",
+      "next": "沿固定源继续静态分区裁剪与V2写依赖；缺目录provider和时区资格明确，当前只写代码。",
+      "note": "完整规则和具体native host已接Session/真实受控Connection。actualnative builtin绑定认证，非name猜测。TIMESTAMP_TZ时区不同时拒绝，Hive listing尚需实际provider。不编译/测试/新增tests/review，不登记生产能力闭合。",
+      "documents": [
+        "docs/reference/optimizer-framework.md#metadata-only-query"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-V1-FILE-RELATION"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [

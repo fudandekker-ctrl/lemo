@@ -19,6 +19,14 @@
 #include "lemo/catalyst/analysis/function_registry.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 namespace lemo::catalyst {
+std::vector<CatalogTablePartition> SessionCatalog::list_partitions(const TableIdentifier &,
+        const std::optional<std::map<std::string, std::string>> &) const {
+    throw UnsupportedAnalysisPath("SessionCatalog.listPartitions requires the actual catalog provider");
+}
+std::vector<CatalogTablePartition> SessionCatalog::list_partitions_by_filter(const TableIdentifier &,
+        const Expression::Children &) const {
+    throw UnsupportedAnalysisPath("SessionCatalog.listPartitionsByFilter requires the actual catalog provider");
+}
 namespace {
 std::string lower_operator_name(std::string name) {
     for (auto &c : name) {

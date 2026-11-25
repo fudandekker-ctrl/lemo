@@ -106,6 +106,7 @@ public:
     execution::PlanningBorrow<const execution::columnar::CacheRuntime> cache_runtime() const override;
     execution::PlanningBorrow<const execution::columnar::CachedBatchSerializer> cached_batch_serializer() const override;
     execution::PlanningBorrow<const execution::CacheManagerHost> cache_manager_host() const override;
+    execution::PlanningBorrow<const execution::MetadataOnlyQueryHost> metadata_only_query_host() const override;
     execution::PlanningBorrow<const execution::datasources::v2::CacheTableCommandHost> cache_table_command_host() const override;
     LogicalPtr use_cached_data(LogicalPtr) const override;
     bool unsupported_operation_check_enabled() const override { return true; }

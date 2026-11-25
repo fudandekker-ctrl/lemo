@@ -19,6 +19,7 @@
 #include "lemo/catalyst/expressions/expression.hpp"
 #include "lemo/catalyst/analysis/function_registry.hpp"
 #include "lemo/catalyst/function_identifier.hpp"
+#include "lemo/catalyst/catalog/catalog_table.hpp"
 #include <functional>
 #include <memory>
 #include <optional>
@@ -49,6 +50,10 @@ public:
     virtual PlanningBorrow<const ExpressionInfo> lookup_builtin_or_temp_table_function(const std::string &) const;
     virtual std::optional<PlanningBorrow<const TemporaryViewRelation>> get_raw_local_or_global_temp_view(const std::vector<std::string> &) const;
     virtual bool is_temp_view(const std::vector<std::string> &) const;
+    virtual std::vector<CatalogTablePartition> list_partitions(const TableIdentifier &,
+        const std::optional<std::map<std::string, std::string>> &partial_spec = {}) const;
+    virtual std::vector<CatalogTablePartition> list_partitions_by_filter(const TableIdentifier &,
+        const Expression::Children &) const;
     virtual ~SessionCatalog()=default;
     virtual std::string get_current_database() const=0;
     virtual void set_current_database(const std::string &) const=0;

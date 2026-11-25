@@ -51,6 +51,9 @@ bool native_multi_count_distinct_rewrite(const catalyst::Aggregate &);
 // Provider-owned fixed builtin identity, including the bound NULL policy.
 // A name-only or foreign aggregate definition cannot obtain this qualification.
 std::optional<bool> native_first_ignore_nulls(duckdb::Connection &, const catalyst::AggregateFunction &);
+// Exact source OptimizeMetadataOnlyQuery Min/Max/First/Last qualification.
+// Unknown native owners are not evidence; known restoration errors propagate.
+bool native_metadata_only_aggregate(duckdb::Connection &, const catalyst::AggregateFunction &);
 // Evaluate the bound aggregate after initialization and zero updates. Borrow an
 // exclusive idle connection as for Count binding; actual call arguments are not
 // evaluated. Restoration validates provider, environment and argument identity.

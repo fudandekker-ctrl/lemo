@@ -633,6 +633,42 @@ std::optional<bool> native_first_ignore_nulls(duckdb::Connection &connection, co
     });
     return qualified ? std::optional<bool>(ignore) : std::nullopt;
 }
+bool native_metadata_only_aggregate(duckdb::Connection &connection, const catalyst::AggregateFunction &function) {
+    const auto *native = dynamic_cast<const catalyst::NativeAggregateFunction *>(&function);
+    if (!native) return false;
+    const auto *definition = dynamic_cast<const Definition *>(&*native->definition());
+    if (!definition) return false;
+    // Only this private owner can authenticate the bound definition. Once
+    // identified, malformed snapshots/environment changes must not be hidden.
+    if (!native->binding_matches_input()) throw std::invalid_argument("metadata-only aggregate arguments require rebinding");
+    auto actual = definition->restore(connection, false);
+    if (native->children().size() != 1) return false;
+    if (native_first_ignore_nulls(connection, function).has_value()) return true;
+    bool qualified = false;
+    connection.context->RunFunctionInTransaction([&] {
+        auto matches = [&](duckdb::AggregateFunctionSet functions) {
+            const auto type = native->children()[0]->data_type();
+            auto builtin = functions.GetFunctionByArguments(*connection.context, {type});
+            duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> children;
+            children.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0));
+            auto expected = duckdb::FunctionBinder(*connection.context).BindAggregateFunction(builtin, std::move(children));
+            if (!(actual->Function().GetCallbacks() == expected->Function().GetCallbacks()) ||
+                    !(actual->Function().GetProperties() == expected->Function().GetProperties()) ||
+                    !actual->GetReturnType().EqualsIncludingCollation(expected->GetReturnType()) ||
+                    actual->IsDistinct() || actual->GetFilter() || actual->GetOrderBys() ||
+                    actual->GetChildren().size() != expected->GetChildren().size() ||
+                    bool(actual->BindInfo()) != bool(expected->BindInfo())) return false;
+            for (size_t index = 0; index < actual->GetChildren().size(); ++index) {
+                if (!actual->GetChildren()[index]->Equals(*expected->GetChildren()[index])) return false;
+            }
+            return !actual->BindInfo() || actual->BindInfo()->Equals(*expected->BindInfo());
+        };
+        qualified = matches(duckdb::MinFun::GetFunctions()) || matches(duckdb::MaxFun::GetFunctions()) ||
+            matches(duckdb::FirstFun::GetFunctions()) || matches(duckdb::LastFun::GetFunctions());
+    });
+    return qualified;
+}
+
 catalyst::PlanningBorrow<const catalyst::NativeAggregateFunction> bind_native_min_by(duckdb::Connection &connection,
     catalyst::Expression::Ptr value, catalyst::Expression::Ptr ordering) {
     return bind_function(connection,{std::move(value),std::move(ordering)},"arg_min_null",ResultPolicy::PreserveFirstOfTwo);

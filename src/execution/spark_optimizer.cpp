@@ -35,6 +35,8 @@
 #include "lemo/execution/datasources/v2/v2_scan_partitioning_and_ordering.hpp"
 #include "lemo/execution/datasources/v1_writes.hpp"
 #include "lemo/execution/datasources/schema_pruning.hpp"
+#include "lemo/execution/optimize_metadata_only_query.hpp"
+#include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/dynamicpruning/partition_pruning.hpp"
 #include "lemo/execution/dynamicpruning/cleanup_dynamic_pruning_filters.hpp"
 namespace lemo::execution {
@@ -101,8 +103,11 @@ std::vector<std::string> SparkOptimizer::non_excludable_rules() const {
     return result;
 }
 SparkOptimizer::Batch SparkOptimizer::optimize_metadata_only_query_batch() const {
-    if (has_read_profile()) return {"Optimize Metadata Only Query", once, {}}; // No V1 aggregate.
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Optimize Metadata Only Query: OptimizeMetadataOnlyQuery requires SessionCatalog integration");
+    auto access = catalyst::CurrentAccess::get();
+    const auto session = QueryExecutionSession::active_session();
+    return {"Optimize Metadata Only Query", once, {
+        catalyst::NodeFactory<OptimizeMetadataOnlyQuery>::make(access, catalog(),
+            session ? session->metadata_only_query_host() : MetadataOnlyQueryHost::Ptr{})}};
 }
 SparkOptimizer::Batch SparkOptimizer::partition_pruning_batch() const {
     if (has_read_profile()) {

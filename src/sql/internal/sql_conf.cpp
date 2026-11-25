@@ -86,9 +86,14 @@ config::ConfigBuilder::Ptr SQLConf::build_conf_raw(std::string key) {
 }
 config::ConfigBuilder::Ptr SQLConf::build_static_conf(std::string key) {
     (void)SQLConfModule::get();
+    return build_static_conf_raw(std::move(key));
+}
+config::ConfigBuilder::Ptr SQLConf::build_static_conf_raw(std::string key) {
+    // Module-owned static entries are registered during module construction;
+    // they cannot re-enter SQLConfModule::get through the public entry point.
     auto builder = config::ConfigBuilder::create(std::move(key));
     builder->on_create([](config::ConfigEntryNode::Ptr entry) {
-        register_static_config_key(entry->key);
+        register_static_config_key_raw(entry->key);
         register_entry(std::move(entry));
     });
     return builder;
@@ -118,6 +123,9 @@ void SQLConf::unregister(const config::ConfigEntryNode &entry) {
 }
 void SQLConf::register_static_config_key(const std::string &key) {
     (void)SQLConfModule::get();
+    register_static_config_key_raw(key);
+}
+void SQLConf::register_static_config_key_raw(const std::string &key) {
     auto &state = registries();
     std::lock_guard<std::mutex> lock(state.static_lock);
     auto updated = std::make_shared<StaticKeys>(*std::atomic_load(&state.static_keys));

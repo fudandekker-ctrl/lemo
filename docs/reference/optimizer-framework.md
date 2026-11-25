@@ -310,3 +310,15 @@ Spark 4.0.1 本地对照使用同一批 75,500 行销售数据，按 `ss_sold_da
 收益准入另核对同提交的 `RuntimeFilterPruner::visitPhysicalHashJoin/visitPhysicalFilter/isEffectiveRuntimeFilter`，采用有效业务过滤来源准入及无依据时保守裁剪的策略。Doris 的列统计 NDV 交集分支和有效过滤器传播未移植；本项目使用更窄的原生谓词识别，并排除仅由 Join 产生的非空守卫，不承诺与 Doris 选择相同候选。未运行 Doris 上游测试。
 
 实际阅读固定 DuckDB v2.0.0（源码归档 SHA-256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`）的 `join_filter_pushdown_optimizer.cpp`、`physical_hash_join.cpp` 和对应头文件，以及 `test/optimizer/pushdown/join_filter_pushdown.test`、`test/sql/join/external/external_join_runtime_filter.test`。复用原生动态过滤的类型/Join 限制，保留 build spill 与错误估算不能丢失匹配行的约束；未运行上游测试，也未证明完整 Doris 机制迁移。仓库聚焦测试入口为 `runtime_filter_contract`、`physical_optimizer`、`task_protocol`、`master_control`、`master_control_recovery` 和 `native_runtime_filter`；实际报告才是运行证据。
+
+
+<a id="metadata-only-query"></a>
+## 元信息查询优化源码与原生物化
+
+固定 Spark 4.0.1 OptimizeMetadataOnlyQuery 已按源组装进 SparkOptimizer 的同名 batch，保分区列/过滤/aggregate 资格、Hive 预剪/按谓词列目录/直接列目录三个分支和精确关系替换。typed optimizerMetadataOnly 保固定源默认 false 及其弃用状态；未借本迁移启用该策略或改变源对空文件的语义。
+
+SessionCatalog 的 listPartitions/listPartitionsByFilter 为真实目录 provider 边界，默认明确拒绝。Session 提供 MetadataOnlyQueryHost，NativeReadSession 使用实际受控 NativePlanningConnection 装配 native host；目录常量由 DuckDB DataChunk/原 NativeLocalRelationData 承载，Cast 交现原生 binder/ExpressionExecutor，不引入业务行 evaluator 或 Task codec。支持的非 distinct 聚合以实际 Min/Max/First/Last builtin binding、回调和返回类型认证，未知 provider 保原计划，已识别 binding 的恢复错误传播；不按函数名或泛化 duplicate_agnostic 猜资格。
+
+TIMESTAMP_TZ 目录常量要求实际 TimeZone 与源要求相同，缺失/不同时明确拒绝，不修改共享连接 setting。Hive 的真实目录 provider 尚未装配；FS 来源依实际 FileIndex，未提供假分区列表。原生 materializer 是已有边界的具体代码，不等于生产元信息查询已验收。
+
+实际实读固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` OptimizeMetadataOnlyQuery 全文（SHA256 `80c50f41c0cead9d5857c6962bf9d955204f17e173ed2f16250721032f7e1aef`）及对应 suite 全文（SHA256 `22a75dba5133ce25c5ad59cf0aa641c57e9a1470b48eb06e2b94f336de47089a`），均核 inventory。测试源码主题包括开关、partition/distinct、Min/Max/First/Last、非分区/普通聚合/GroupingSet/Union 排除、子查询过滤、分区列顺序与千分区边界；未运行。固定 DuckDB 2.0.0 first_last_any/minmax 实际 factory 与原生常量 Cast/collection.Append 已核读。本包只写代码，未编译、测试、新增 tests 或 review，真实 catalog/文件生产链及相关运行验证未关闭。

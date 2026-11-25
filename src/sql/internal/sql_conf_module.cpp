@@ -36,6 +36,14 @@ std::string root_upper(std::string value) {
     }
     return value;
 }
+std::string root_lower(std::string value) {
+    for (auto &byte : value) {
+        if (static_cast<unsigned char>(byte) > 127)
+            throw UnsupportedSQLConfPath("Unicode ROOT lowercase configuration qualification is not ported");
+        if (byte >= 'A' && byte <= 'Z') byte = static_cast<char>(byte - 'A' + 'a');
+    }
+    return value;
+}
 std::shared_ptr<config::ConfigEntry<bool>> validation_default(config::ConfigBuilder::Ptr builder) {
     // Source createWithDefault(Utils.isTesting) captures during companion init.
     const auto testing = SQLConf::testing_mode();
@@ -93,6 +101,18 @@ SQLConfModule::SQLConfModule()
       dynamic_partition_pruning_fallback_filter_ratio(declaration("spark.sql.optimizer.dynamicPartitionPruning.fallbackFilterRatio", "Fallback retained-data estimate when pruning statistics are unavailable or disabled.", "3.0.0", true)->double_conf().create_with_default(0.5)),
       dynamic_partition_pruning_reuse_broadcast_only(declaration("spark.sql.optimizer.dynamicPartitionPruning.reuseBroadcastOnly", "Apply dynamic partition pruning only when its broadcast exchange can be reused.", "3.0.0", true)->boolean_conf().create_with_default(true)),
       nested_schema_pruning_enabled(declaration("spark.sql.optimizer.nestedSchemaPruning.enabled", "Prune unneeded nested fields for supporting Parquet and ORC file sources.", "2.4.1", true)->boolean_conf().create_with_default(true)),
+      optimizer_metadata_only(declaration("spark.sql.optimizer.metadataOnly", "Enable the deprecated source metadata-only partition query optimization.", "2.1.1", true)->boolean_conf().create_with_default(false)),
+      data_source_dont_assert_on_predicate(declaration("spark.sql.dataSource.skipAssertOnPredicatePushdown", "Skip source assertions when an expression cannot be translated to a predicate.", "", true)->boolean_conf().create_with_default(!SQLConf::testing_mode())),
+      metastore_partition_pruning(declaration("spark.sql.hive.metastorePartitionPruning", "Push eligible partition predicates to the actual metastore.", "1.5.0", false)->boolean_conf().create_with_default(true)),
+      filesource_partition_file_cache_size(declaration("spark.sql.hive.filesourcePartitionFileCacheSize", "Shared file-status cache capacity in bytes for managed file-source partitions.", "2.1.1", false)->long_conf().create_with_default(250LL * 1024 * 1024)),
+      metadata_cache_ttl(SQLConf::build_static_conf_raw("spark.sql.metadataCacheTTLSeconds")->doc("Metadata cache time to live in seconds; non-positive values disable expiry.").version("3.1.0").time_conf(lemo::util::TimeUnit::SECONDS).create_with_default(-1)),
+      partition_column_type_inference_enabled(declaration("spark.sql.sources.partitionColumnTypeInference.enabled", "Infer partition column types during partition discovery.", "1.5.0", false)->boolean_conf().create_with_default(true)),
+      parallel_partition_discovery_threshold(declaration("spark.sql.sources.parallelPartitionDiscovery.threshold", "Maximum root paths listed at the driver before source parallel listing.", "1.5.0", false)->int_conf().check_value([](int32_t value) { return value >= 0; }, "The maximum number of paths allowed for listing files at driver side must not be negative").create_with_default(32)),
+      parallel_partition_discovery_parallelism(declaration("spark.sql.sources.parallelPartitionDiscovery.parallelism", "Maximum source parallelism for recursive file listing.", "2.1.1", true)->int_conf().create_with_default(10000)),
+      ignore_data_locality(declaration("spark.sql.sources.ignoreDataLocality", "Do not fetch file block locations during listing.", "3.0.0", true)->boolean_conf().create_with_default(false)),
+      use_list_files_filesystem_list(declaration("spark.sql.sources.useListFilesFileSystemList", "Comma-separated filesystem schemes using listFiles for a single root.", "4.0.0", true)->string_conf().transform(root_lower).create_with_default("s3a")),
+      ignore_invalid_partition_paths(declaration("spark.sql.files.ignoreInvalidPartitionPaths", "Ignore invalid partition directories that do not match column=value.", "4.0.0", false)->boolean_conf().create_with_default(false)),
+      validate_partition_columns(declaration("spark.sql.sources.validatePartitionColumns", "Validate partition constants against the supplied schema; otherwise invalid casts become NULL.", "3.0.0", true)->boolean_conf().create_with_default(true)),
       default_size_in_bytes(declaration("spark.sql.defaultSizeInBytes", "Conservative default table size used when query planning has no table size statistics.", "1.1.0", true)->bytes_conf(lemo::network::util::ByteUnit::BYTE).create_with_default(std::numeric_limits<int64_t>::max())),
       file_compression_factor(declaration("spark.sql.sources.fileCompressionFactor", "Multiply file sizes by this factor when estimating the output size of a table scan.", "2.3.1", true)->double_conf().check_value([](double value) { return value > 0; }, "the value of fileCompressionFactor must be greater than 0").create_with_default(1.0)),
       plan_stats_enabled(declaration("spark.sql.cbo.planStats.enabled", "Fetch row counts and column statistics from the catalog.", "3.0.0", false)->boolean_conf().create_with_default(false)),
@@ -194,6 +214,18 @@ bool SQLConf::dynamic_partition_pruning_use_stats() const { return get_conf(*SQL
 double SQLConf::dynamic_partition_pruning_fallback_filter_ratio() const { return get_conf(*SQLConfModule::get().dynamic_partition_pruning_fallback_filter_ratio); }
 bool SQLConf::dynamic_partition_pruning_reuse_broadcast_only() const { return get_conf(*SQLConfModule::get().dynamic_partition_pruning_reuse_broadcast_only); }
 bool SQLConf::nested_schema_pruning_enabled() const { return get_conf(*SQLConfModule::get().nested_schema_pruning_enabled); }
+bool SQLConf::optimizer_metadata_only() const { return get_conf(*SQLConfModule::get().optimizer_metadata_only); }
+bool SQLConf::data_source_dont_assert_on_predicate() const { return get_conf(*SQLConfModule::get().data_source_dont_assert_on_predicate); }
+bool SQLConf::metastore_partition_pruning() const { return get_conf(*SQLConfModule::get().metastore_partition_pruning); }
+int64_t SQLConf::filesource_partition_file_cache_size() const { return get_conf(*SQLConfModule::get().filesource_partition_file_cache_size); }
+int64_t SQLConf::metadata_cache_ttl() const { return get_conf(*SQLConfModule::get().metadata_cache_ttl); }
+bool SQLConf::partition_column_type_inference_enabled() const { return get_conf(*SQLConfModule::get().partition_column_type_inference_enabled); }
+int32_t SQLConf::parallel_partition_discovery_threshold() const { return get_conf(*SQLConfModule::get().parallel_partition_discovery_threshold); }
+int32_t SQLConf::parallel_partition_discovery_parallelism() const { return get_conf(*SQLConfModule::get().parallel_partition_discovery_parallelism); }
+bool SQLConf::ignore_data_locality() const { return get_conf(*SQLConfModule::get().ignore_data_locality); }
+std::string SQLConf::use_list_files_filesystem_list() const { return get_conf(*SQLConfModule::get().use_list_files_filesystem_list); }
+bool SQLConf::ignore_invalid_partition_paths() const { return get_conf(*SQLConfModule::get().ignore_invalid_partition_paths); }
+bool SQLConf::validate_partition_columns() const { return get_conf(*SQLConfModule::get().validate_partition_columns); }
 int64_t SQLConf::default_size_in_bytes() const { return get_conf(*SQLConfModule::get().default_size_in_bytes); }
 double SQLConf::file_compression_factor() const { return get_conf(*SQLConfModule::get().file_compression_factor); }
 bool SQLConf::plan_stats_enabled() const { return get_conf(*SQLConfModule::get().plan_stats_enabled); }

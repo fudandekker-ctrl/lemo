@@ -18,6 +18,8 @@ DPP 逻辑 `PartitionPruning/CleanupDynamicPruningFilters` 归 `lemo_spark_execu
 
 嵌套裁剪的 `SchemaPruning/SelectedField/ProjectionOverSchema` 纯表达式帮助归 `lemo_catalyst_expressions`，ScanOperation/LogicalRelation 的执行规则归 `lemo_spark_execution`；Subquery marker不引入反向依赖，见[嵌套裁剪 owner](spark-plan.md#nested-schema-pruning)。
 
+元信息查询优化规则归 `lemo_spark_execution`，具体 NativeMetadataOnlyQueryHost 归入口 `lemo_entry`（cli 路径），builtin 聚合资格 helper 仍归纯 native 适配；不让 native_planning 反向依赖 execution，见[元信息查询 owner](optimizer-framework.md#metadata-only-query)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

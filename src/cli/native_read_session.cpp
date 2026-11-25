@@ -18,6 +18,7 @@
 #include "lemo/cli/native_read_session.hpp"
 #include "lemo/cli/native_scalar_subquery_runtime.hpp"
 #include "lemo/cli/native_in_subquery_runtime.hpp"
+#include "lemo/cli/native_metadata_only_query_host.hpp"
 #include <algorithm>
 #include "lemo/native_planning/catalyst_analyzer_settings.hpp"
 #include "lemo/native_planning/catalyst_optimizer_settings.hpp"
@@ -371,6 +372,10 @@ e::PlanningBorrow<const e::SparkPlanner> NativeReadSession::planner() const {
     auto access = e::CurrentAccess::get(); return access.local(fields_.get<10>());
 }
 std::shared_ptr<const sql::internal::SQLConf> NativeReadSession::sql_conf() const { return fields_.get<3>().get().get(); }
+e::PlanningBorrow<const e::MetadataOnlyQueryHost> NativeReadSession::metadata_only_query_host() const {
+    auto access = c::CurrentAccess::get();
+    return c::NodeFactory<NativeMetadataOnlyQueryHost>::make(access, fields_.get<0>().get());
+}
 e::PlanningBorrow<const e::ScalarSubqueryRuntime> NativeReadSession::scalar_subquery_runtime() const {
     auto access = e::CurrentAccess::get(); return access.local(std::get<9>(fields_.get<7>()));
 }

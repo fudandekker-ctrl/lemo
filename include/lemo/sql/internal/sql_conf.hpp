@@ -124,6 +124,18 @@ public:
     double dynamic_partition_pruning_fallback_filter_ratio() const;
     bool dynamic_partition_pruning_reuse_broadcast_only() const;
     bool nested_schema_pruning_enabled() const;
+    bool optimizer_metadata_only() const;
+    bool data_source_dont_assert_on_predicate() const;
+    bool metastore_partition_pruning() const;
+    int64_t filesource_partition_file_cache_size() const;
+    int64_t metadata_cache_ttl() const;
+    bool partition_column_type_inference_enabled() const;
+    int32_t parallel_partition_discovery_threshold() const;
+    int32_t parallel_partition_discovery_parallelism() const;
+    bool ignore_data_locality() const;
+    std::string use_list_files_filesystem_list() const;
+    bool ignore_invalid_partition_paths() const;
+    bool validate_partition_columns() const;
     int64_t default_size_in_bytes() const;
     double file_compression_factor() const;
     bool plan_stats_enabled() const;
@@ -246,6 +258,8 @@ private:
     };
     friend class SQLConfModule;
     static config::ConfigBuilder::Ptr build_conf_raw(std::string);
+    static config::ConfigBuilder::Ptr build_static_conf_raw(std::string);
+    static void register_static_config_key_raw(const std::string &);
     static void register_entry(config::ConfigEntryNode::Ptr);
     static void require_registered(const config::ConfigEntryNode &);
     void log_deprecation_warning(const std::string &) const;

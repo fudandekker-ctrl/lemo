@@ -56,6 +56,18 @@ public:
     const Entry<double> dynamic_partition_pruning_fallback_filter_ratio;
     const Entry<bool> dynamic_partition_pruning_reuse_broadcast_only;
     const Entry<bool> nested_schema_pruning_enabled;
+    const Entry<bool> optimizer_metadata_only;
+    const Entry<bool> data_source_dont_assert_on_predicate;
+    const Entry<bool> metastore_partition_pruning;
+    const Entry<int64_t> filesource_partition_file_cache_size;
+    const Entry<int64_t> metadata_cache_ttl;
+    const Entry<bool> partition_column_type_inference_enabled;
+    const Entry<int32_t> parallel_partition_discovery_threshold;
+    const Entry<int32_t> parallel_partition_discovery_parallelism;
+    const Entry<bool> ignore_data_locality;
+    const Entry<std::string> use_list_files_filesystem_list;
+    const Entry<bool> ignore_invalid_partition_paths;
+    const Entry<bool> validate_partition_columns;
     const Entry<int64_t> default_size_in_bytes;
     const Entry<double> file_compression_factor;
     const Entry<bool> plan_stats_enabled;

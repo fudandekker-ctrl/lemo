@@ -48,6 +48,7 @@ class SQLExecution;
 class CacheManager;
 class CacheManagerHost;
 namespace columnar { class CachedBatchSerializer; class CacheRuntime; }
+class MetadataOnlyQueryHost;
 namespace datasources::v2 { class CacheTableCommandHost; }
 class ScalarSubqueryRuntime;
 class InSubqueryRuntime;
@@ -104,6 +105,7 @@ public:
     virtual catalyst::StatisticsOptions cache_statistics_options() const;
     virtual PlanningBorrow<const CacheManager> cache_manager() const;
     virtual PlanningBorrow<const CacheManagerHost> cache_manager_host() const { return {}; }
+    virtual PlanningBorrow<const MetadataOnlyQueryHost> metadata_only_query_host() const { return {}; }
     virtual PlanningBorrow<const columnar::CachedBatchSerializer> cached_batch_serializer() const;
     virtual PlanningBorrow<const columnar::CacheRuntime> cache_runtime() const { return {}; }
     virtual PlanningBorrow<const datasources::v2::CacheTableCommandHost> cache_table_command_host() const { return {}; }
