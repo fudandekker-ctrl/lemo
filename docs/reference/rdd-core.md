@@ -997,7 +997,7 @@ DuckDB 2.0.0 的原生 `ReservoirSample` 同时拥有有界采样状态与 `GetT
 <a id="native-fixed-source-global-sort"></a>
 ### 固定单来源 Scan 的普通全局排序
 
-单个已绑定 `NativeFixedInput`/`NativeDataSourceRDD` 的确定性 P/F 可以接普通全局 Sort。[NativeQuery terminal入口](planning-kernel.md#native-pg-terminal-clauses)允许已直接投影属性的无LIMIT ORDER BY，构造global Sort(Project)，不添加Limit。采用上一节同一 RangePartitioner/实际 reducer 数/Range Shuffle/DuckDB Order；sketch、偏斜重采样及主 map 均引用已缓存的真实 InputPartition 和原 PlanInput，保留文件 occurrence、URI、行组范围、parquet_read_schema 和原分片索引。不会重新解析目录、读取 latest 或重新划片；重采样 dense Task index 与原分片索引分开。普通输入要求不满足时仍由必要 EnsureRequirements 补 Range Exchange，可选优化关闭不改变此路径。
+单个已绑定 `NativeFixedInput`/`NativeDataSourceRDD` 的确定性 P/F 可以接普通全局 Sort。[NativeQuery terminal入口](planning-kernel.md#native-pg-terminal-clauses)允许已直接投影属性及隐藏直接列的无LIMIT ORDER BY；隐藏键沿原Spark补列机制保留至Sort，末端Project恢复公开输出，不添加Limit。采用上一节同一 RangePartitioner/实际 reducer 数/Range Shuffle/DuckDB Order；sketch、偏斜重采样及主 map 均引用已缓存的真实 InputPartition 和原 PlanInput，保留文件 occurrence、URI、行组范围、parquet_read_schema 和原分片索引。不会重新解析目录、读取 latest 或重新划片；重采样 dense Task index 与原分片索引分开。普通输入要求不满足时仍由必要 EnsureRequirements 补 Range Exchange，可选优化关闭不改变此路径。
 
 外部来源使用独立 [format86/87、Task96/97](protocols/task.md#fixed-source-range-shuffle)，旧无源 format84/85 保持严格。原 native source pipeline 与采样键投影在同一 Task 恢复、执行，不增加来源物化；源码界面沿真实单 source port 传递既有输入。原生 Source reader/Task iterator、局部排序、采样状态、编码及 spill 保持既有所有者。多来源/Join/Aggregate/Expand/Union/Coalesce 的输入不获得这项资格。
 
@@ -1005,7 +1005,7 @@ DuckDB 2.0.0 的原生 `ReservoirSample` 同时拥有有界采样状态与 `GetT
 
 上游沿固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：`BatchScanExec.scala:inputPartitions/inputRDD` 缓存实际分片，`DataSourceRDD.scala:getPartitions/compute` 按实际分片创建 reader、使用 InterruptibleIterator 并在 Task completion 关闭 reader；`ShuffleExchangeExec.scala:prepareShuffleDependency` 在同一 child RDD 上投影采样键并构造 RangePartitioner。核读 `DataSourceV2Suite.scala` 的普通/列式 InputPartition、投影过滤与有序扫描断言，以及上一节的 Partitioner/Sort 对照。独立 TM 读取持有是 lemo 既有读取架构的适配，不能声称它是 Spark 的 pin 协议；DuckDB RNG 与 JVM 的逐位差异保持原说明。
 
-测试源码扩展已有 `native_range_rdd_execution`、`task_protocol`：真实 NativeQuery→原默认阶段→sampling Job→Source/Range Exchange→双 Worker 排序及重放，ASC/DESC、双键/NULL/重复、非空同键缩桶、全过滤/空文件、偏斜重采样、行组分片及固定输入逐字段相等；新格式经过 text/protobuf/cache/snapshot/Remote，旧版本及 source-free 伪装拒绝。读取适配的独立 RPC 夹具核对固定版本请求、不同 Job 的持有、主持有保留、失败/取消、远端退出未知和版本错配的派发前拒绝；夹具不是实际 Iceberg GC 运行证明。**本次未编译、未运行测试，以上为源码覆盖，尚无运行验收。** 不扩展外部 Catalog/格式连接器、PG source-free ingress、任意表达式排序或 Range AQE。
+测试源码扩展已有 `native_range_rdd_execution`、`task_protocol`：真实 NativeQuery→原默认阶段→sampling Job→Source/Range Exchange→双 Worker 排序及重放，ASC/DESC、双键/NULL/重复、非空同键缩桶、全过滤/空文件、偏斜重采样、行组分片及固定输入逐字段相等；新格式经过 text/protobuf/cache/snapshot/Remote，旧版本及 source-free 伪装拒绝。读取适配的独立 RPC 夹具核对固定版本请求、不同 Job 的持有、主持有保留、失败/取消、远端退出未知和版本错配的派发前拒绝；夹具不是实际 Iceberg GC 运行证明。**本次未编译、未运行测试，以上为源码覆盖，尚无运行验收。** 普通Sort的[隐藏直接键](planning-kernel.md#native-pg-terminal-clauses)复用相同Range输入、Task和读取生命周期；新增末端Project不向结果暴露隐藏列，删除键后的输出不伪造已不存在的排序/Range属性。网络测试源码新增可见/隐藏混排、多隐藏键、误导标签及重复输出与同一计划重放；未运行。不扩展外部 Catalog/格式连接器、PG source-free ingress、任意表达式排序或 Range AQE。
 
 <a id="native-expand-rdd"></a>
 ## Expand 的真实窄依赖

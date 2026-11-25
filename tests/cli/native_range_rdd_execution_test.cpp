@@ -562,28 +562,35 @@ void ordinary_sort_exchange(const Directory &directory,const std::vector<Endpoin
 // The production NativeQuery ingress builds the permanent LP here; no test
 // logical replacement or precomputed sample/boundaries are installed.
 void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &workers) {
-    for(int mode:{0,1,2,3,4,5,6,7})for(bool descending:{false,true}) {
-        const auto root=directory.path/("fixed-sort-"+std::to_string(mode)+(descending?"-desc":"-asc"));fs::create_directories(root);
+    for(int mode:{0,1,2,3,4,5,6,7})for(bool descending:{false,true})for(int projection:{0,1,2,3}) {
+        // Keep all existing provenance/resampling cases; hidden-key variants
+        // add populated, fully filtered, empty-file and field-ID mapped inputs.
+        if(projection && mode!=0 && mode!=2 && mode!=4 && mode!=6)continue;
+        const auto root=directory.path/("fixed-sort-"+std::to_string(mode)+(descending?"-desc":"-asc")+"-projection-"+std::to_string(projection));fs::create_directories(root);
         auto runtime=NativePlanningRuntime::create_native_safe();d::Connection oracle(runtime->database());
         std::vector<fs::path> files;
         for(int part=0;part<4;++part) {
             const auto path=root/(std::to_string(part)+".parquet");files.push_back(path);
             const int count=mode==5?(part==0?5001:70):mode==4?0:mode==3?(part==0?4001:1):70;
-            const auto sql=mode==1?"SELECT 7::BIGINT k, 3::BIGINT v FROM range("+std::to_string(count)+")":
-                "SELECT CASE WHEN range%9=0 THEN NULL ELSE range%7 END::BIGINT k, (range+"+std::to_string(part*10000)+")::BIGINT v FROM range("+std::to_string(count)+")";
-            const auto stored=mode==6?"SELECT k AS physical_k,v AS physical_v FROM ("+sql+") t":sql;
+            const auto sql=mode==1?"SELECT 7::BIGINT k, 3::BIGINT v, -3::BIGINT payload FROM range("+std::to_string(count)+")":
+                "SELECT CASE WHEN range%9=0 THEN NULL ELSE range%7 END::BIGINT k, (range+"+std::to_string(part*10000)+")::BIGINT v, -(range+"+std::to_string(part*10000)+")::BIGINT payload FROM range("+std::to_string(count)+")";
+            const auto stored=mode==6?"SELECT k AS physical_k,v AS physical_v,payload AS physical_payload FROM ("+sql+") t":sql;
             auto result=oracle.Query("COPY ("+stored+") TO "+sql_string(path.string())+
-                (mode==6?" (FORMAT PARQUET, ROW_GROUP_SIZE 2048, FIELD_IDS {physical_k:1,physical_v:2})":" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)"));
+                (mode==6?" (FORMAT PARQUET, ROW_GROUP_SIZE 2048, FIELD_IDS {physical_k:1,physical_v:2,physical_payload:3})":" (FORMAT PARQUET, ROW_GROUP_SIZE 2048)"));
             if(result->HasError())result->ThrowError();
         }
         if(mode==7)files.push_back(files.front());
-        Schema schema{{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},false}};
+        Schema schema{{1,"k",{TypeKind::BigInt},true},{2,"v",{TypeKind::BigInt},false},{3,"payload",{TypeKind::BigInt},false}};
         TableDefinition fixed(files,schema);if(mode==6)fixed.parquet_read_schema=schema;fixed.snapshot=SourceSnapshot{"fixed-sort",17,"fixed-metadata-17",19};
         auto query=test::scan_query_fixture("sort_input",fixed);auto &block=query.native_blocks.front();
-        const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+        const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v"),payload=test::query_column(query,1,"payload");
         block.filter=mode==2?comparison_expression("<",value,integer_expression(0)):comparison_expression(">=",value,integer_expression(0));
-        test::query_outputs(query,{{"renamed",key},{"v",value}});
+        if(projection==0)test::query_outputs(query,{{"renamed",key},{"v",value}});
+        if(projection==1)test::query_outputs(query,{{"result",value}});
+        if(projection==2)test::query_outputs(query,{{"k",payload},{"again",payload}});
+        if(projection==3)test::query_outputs(query,{{"result",key}});
         block.order={{key,descending,true},{value,!descending,false}};
+        if(projection)block.order.push_back({key,descending,true});
         auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
         conf->set_conf_string("spark.sql.adaptive.enabled","false");
         conf->set_conf_string("spark.sql.optimizer.excludedRules",conf->get_conf_string("spark.sql.optimizer.excludedRules").value_or("")+
@@ -619,9 +626,10 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
         if(mode==1)check(map.buckets==2,"same complete tuple must shrink to two actual reducers");
         if(mode==2 || mode==4)check(map.buckets==1,"empty key domain must shrink to one reducer");
         std::string paths="[";for(const auto &file:files){if(paths.size()>1)paths+=",";paths+=sql_string(file.string());}paths+="]";
-        const auto oracle_input=mode==6?"SELECT physical_k AS k,physical_v AS v FROM read_parquet("+paths+")":
-            "SELECT k,v FROM read_parquet("+paths+")";
-        const auto expected=values(oracle,"SELECT k,v FROM ("+oracle_input+") t WHERE v "+(mode==2?"<":">=")+" 0 ORDER BY k "+
+        const auto oracle_input=mode==6?"SELECT physical_k AS k,physical_v AS v,physical_payload AS payload FROM read_parquet("+paths+")":
+            "SELECT k,v,payload FROM read_parquet("+paths+")";
+        const auto public_columns=projection==0?"k,v":projection==1?"v":projection==2?"payload,payload":"k";
+        const auto expected=values(oracle,std::string("SELECT ")+public_columns+" FROM ("+oracle_input+") t WHERE v "+(mode==2?"<":">=")+" 0 ORDER BY k "+
             (descending?"DESC":"ASC")+" NULLS FIRST, v "+(descending?"ASC":"DESC")+" NULLS LAST");
         auto unrelated=oracle.Query("COPY (SELECT -999::BIGINT k, -999::BIGINT v) TO "+sql_string((root/"later-file.parquet").string())+" (FORMAT PARQUET)");
         if(unrelated->HasError())unrelated->ThrowError();
@@ -630,7 +638,7 @@ void fixed_source_sort(const Directory &directory,const std::vector<Endpoint> &w
             test::RegisteredCoordinator coordinator(root/("result-"+std::to_string(replay)),workers);
             const auto result=coordinator.execute_result(compiled.query,QueryResultDelivery::LocalFile);
             check(!result.artifact.empty() && values(oracle,"SELECT * FROM read_parquet("+sql_string(result.artifact.string())+")")==expected,
-                "fixed-source global Sort must preserve exact ordered rows/NULLs/duplicates");
+                "fixed-source global Sort and final projection must preserve exact ordered rows/NULLs/duplicates and hide sort keys");
         }
     }
 }

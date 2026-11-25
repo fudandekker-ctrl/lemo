@@ -78,6 +78,8 @@ public:
 protected:
     using Exprs = std::vector<Expression::Ptr>;
     std::pair<Exprs, LogicalPlan::Ptr> resolve_exprs_and_add_missing_attrs(const Exprs &, const LogicalPlan::Ptr &) const;
+    // The same propagation for frontend-bound identities, without name/catalog resolution.
+    static std::pair<Exprs, LogicalPlan::Ptr> add_missing_attrs_for_bound_exprs(const Exprs &, const LogicalPlan::Ptr &);
     Expression::Ptr resolve_outer_ref(const Expression::Ptr &) const;
     Expression::Ptr resolve_variables(const Expression::Ptr &) const;
     Expression::Ptr resolve_col_with_agg(const Expression::Ptr &, const LogicalPlan::Ptr &) const;

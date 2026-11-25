@@ -12,6 +12,7 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
+#include "lemo/catalyst/analysis/resolve_references_in_sort.hpp"
 #include <map>
 #include <limits>
 #include <set>
@@ -126,8 +127,8 @@ private:
         c::LogicalPlan::Ptr result=project;
         if(!block.order.empty()) {
             const auto input=project->child()->output();const auto output=project->output();
-            CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(output));
             c::SortOrder::Ordering order;
+            bool missing=false;
             for(const auto &key:block.order) {
                 require(key.expression && key.expression->kind==ExpressionKind::Column && key.expression->children.empty(),
                     "Catalyst ingress ORDER BY requires an actual direct projected attribute");
@@ -139,14 +140,26 @@ private:
                     const auto reference=alias?access.cast<const c::AttributeReference>(alias->child()):execution::PlanningBorrow<const c::AttributeReference>{};
                     if(reference && reference->expr_id()==source->expr_id()) { selected=output[i];break; }
                 }
-                require(bool(selected),"Catalyst ingress hidden ORDER BY attributes are not yet supported");
+                if(!selected) {
+                    require(!block.has_slice,"Catalyst ingress hidden ORDER BY with LIMIT is not yet supported");
+                    selected=source;missing=true;
+                }
                 // PG has already resolved its source occurrence/column ID. Resolve
                 // that actual value to Project output, never an alias label/slot.
-                order.push_back(compiler.bind_order(c::NodeFactory<c::SortOrder>::make(access, selected,
+                order.push_back(c::NodeFactory<c::SortOrder>::make(access, selected,
                     key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
-                    key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last())));
+                    key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last()));
             }
-            result=c::NodeFactory<c::Sort>::make(access, std::move(order),true,result);
+            auto sort=c::NodeFactory<c::Sort>::make(access, std::move(order),true,result);
+            result=missing?c::ResolveReferencesInSort::apply_bound(sort):c::LogicalPlan::Ptr(sort);
+            const auto final_project=access.cast<const c::Project>(result);
+            const auto actual=final_project?access.cast<const c::Sort>(final_project->child()):access.cast<const c::Sort>(result);
+            require(bool(actual),"Catalyst ingress missing-attribute resolution lost Sort");
+            CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(actual->child()->output()));
+            c::SortOrder::Ordering qualified;
+            for(const auto &key:actual->order())qualified.push_back(compiler.bind_order(key));
+            auto bound=c::NodeFactory<c::Sort>::make(access,std::move(qualified),true,actual->child(),actual->hint());
+            result=final_project?final_project->with_new_children({bound}):c::LogicalPlan::Ptr(bound);
         }
         if(!block.has_slice)return result;
         // Spark AstBuilder.withQueryResultClauses: query Project, global Sort,
