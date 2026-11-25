@@ -363,9 +363,7 @@ void consumers(const TableDefinition &fixed,const fs::path &directory,const std:
         output[0],test::native_rdd::make<c::Alias>(output[1],"other",output[0]->expr_id())},window->region());
     auto duplicate=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->project(duplicate_node,window));
     auto ambiguous_node=test::native_rdd::make<e::FilterExec>(test::native_rdd::make<c::IsNotNull>(duplicate_node->output()[1]),duplicate_node);
-    auto ambiguous=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->filter(ambiguous_node,duplicate));
-    rejects([&]{native_window_input(*ambiguous);},"duplicate-ExprId nullable refinement");
-    rejects([&]{compile_native_rdd_region(window_consumer_selection(ambiguous,window));},"duplicate-ExprId nullable refinement");
+    rejects([&]{backend->filter(ambiguous_node,duplicate);},"duplicate-ExprId nullable refinement");
     auto temporary_node=test::native_rdd::make<e::ProjectExec>(e::ProjectExec::NamedList{output[2]},window->region());
     auto temporary=test::native_rdd::cast<NativeBatchPlanningRDD>(backend->project(temporary_node,window));
     auto escaped=compile_native_rdd_region(window_consumer_selection(temporary,window));
