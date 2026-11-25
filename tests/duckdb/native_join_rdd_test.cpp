@@ -223,7 +223,21 @@ void exercise(const TableDefinition &fixed) {
         }
         auto full=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
             test::native_rdd::make<c::FullOuter>(),c::BuildRight,std::nullopt,left_plan,right_plan);
-        rejects([&]{backend->shuffled_hash_join(full,left,right);},"ordinary supported Join");
+        auto full_rdd=test::native_rdd::cast<NativeJoinPlanningRDD>(backend->shuffled_hash_join(full,left,right));
+        check(full_rdd && full_rdd->dependencies()->size()==2 && full_rdd->get_num_partitions()==2,"FullOuter lost zip domain");
+        check(bool(test::native_rdd::cast<c::UnknownPartitioning>(full->output_partitioning())) && full->output_ordering().empty(),
+            "FullOuter cannot retain one-sided partitioning or ordering");
+        const auto full_compiled=compile_native_rdd_region(*full_rdd);
+        check(full_compiled.computation->fragment().partitioning.scope==NativePartitionScope::HashJoin &&
+            full_compiled.computation->fragment().sources.size()==2,"FullOuter lost existing HashJoin capability");
+        const auto full_attrs=full->output();
+        for(size_t i=0;i<full_attrs.size();++i) {
+            const auto original=i<left_plan->output().size()?left_plan->output()[i]:right_plan->output()[i-left_plan->output().size()];
+            check(full_attrs[i]->fast_equals(*original->with_nullability(true)),"FullOuter lost NULL extension/identity");
+        }
+        auto full_left=test::native_rdd::make<e::joins::ShuffledHashJoinExec>(plan->left_keys(),plan->right_keys(),
+            test::native_rdd::make<c::FullOuter>(),c::BuildLeft,std::nullopt,left_plan,right_plan);
+        rejects([&]{backend->shuffled_hash_join(full_left,left,right);},"ordinary supported Join");
         const auto probe_scan=physical_scan(fixed,splits),build_scan=physical_scan(fixed,splits);
         auto bhj=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(e::SparkPlan::Expressions{probe_scan->output()[0]},
             e::SparkPlan::Expressions{build_scan->output()[0]},test::native_rdd::make<c::Inner>(),c::BuildRight,
