@@ -455,15 +455,19 @@ LeftOuter 增量只扩展原 BHJ execute、QueryExecution native-ready、RDD 输
 
 
 <a id="native-broadcast-nested-loop-rdd"></a>
-#### 普通 Inner BuildRight BroadcastNestedLoopJoin（源码接入，未编译/未测试）
+#### 普通 Inner/LeftOuter BuildRight BroadcastNestedLoopJoin（源码接入，未编译/未测试）
 
-`BroadcastNestedLoopJoinExec::do_execute` 按固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的广播先于 streamed 初始化顺序，经原 backend、`NativeBroadcastJoinPlanningRDD` 和 `NativeBroadcastJoinRDD` 进入真实 EP。只开放普通 Inner + BuildRight；两侧仍要求正分区域、非零业务列、无缓存/Checkpoint、固定 Scan 与确定性 Project/Filter。`IdentityBroadcastMode` 与 BHJ 的 `HashedRelationBroadcastMode` 分别复验，不借等值键或伪造 Hash family 来表示非等值 Join。BuildLeft、Cross 类型及 Outer/Semi/Anti/Existence 等 BNLJ 仍在 execute 边界拒绝；本增量不实现全局 build-match 协调。
+`BroadcastNestedLoopJoinExec::do_execute` 按固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的广播先于 streamed 初始化顺序，经原 backend、`NativeBroadcastJoinPlanningRDD` 和 `NativeBroadcastJoinRDD` 进入真实 EP。只开放普通 Inner/LeftOuter + BuildRight；两侧仍要求正分区域、非零业务列、无缓存/Checkpoint、固定 Scan 与确定性 Project/Filter。`IdentityBroadcastMode` 与 BHJ 的 `HashedRelationBroadcastMode` 分别复验，不借等值键或伪造 Hash family 来表示非等值 Join。BuildLeft、Cross 类型及 RightOuter/FullOuter/Semi/Anti/Existence 等 BNLJ 仍在 execute 边界拒绝；本增量不实现全局 build-match 协调。
 
 上游实际核读 `BroadcastNestedLoopJoinExec.scala` 的 requiredChildDistribution/output 属性、boundCondition、innerJoin、doExecute 和 defaultJoin 的 matched-bitset/fold 分界；`sql/catalyst/.../physical/broadcastMode.scala` 的 Identity 原始行数组；`BroadcastExchangeExec.scala` 的 collect→mode.transform→broadcast、异常 promise 与超时取消；`InnerJoinSuite.scala` 的 BuildRight BNLJ、单匹配、重复匹配、无匹配及 NULL fixture。采用完整 build 输入、逐 streamed 分区独立计算、完整 ON/NULL 非 TRUE 不匹配、重复行袋和 streamed 分区域。未运行上游测试，也未迁移 JVM 数组、逐行嵌套循环、codegen/numOutputRows metrics、Driver 数据收集及 Spark 专属广播行数/大小/超时控制；这些控制项与已有广播适配的差异保持。本地算法、内存及 spill 仍归 DuckDB。
 
 EP 使用已有 `PartitionedNestedLoopJoinNode`（stream0、replica1、cartesian=false）与原 Broadcast Exchange，Task 编译复用 `compile_native_broadcast_nested_loop_join` 和现有 partitioned nested-loop codec（native ports probe1/build2）。没有新增 wire、Stage、数据编码或匹配状态权威；广播 collection ResultStage/ActiveJob、选中完整 map 域、失败/取消与释放沿[既有 collection Job](spark-scheduler.md#native-broadcast-collection-job)。Master 不收集业务表行，Worker 消费完整选中 build 输入；probe 保留原源分片且无 Shuffle。
 
 配套源码用例：`native_join_rdd` 覆盖实际 identity 声明、单 streamed 依赖、无 Hash 键的 Task 资格、伪造/外来 build、BNLJ 错误 hashed mode、BHJ 错误 identity mode 和越界 Join 类型；`native_broadcast_nested_loop_join_rdd_execution` 复用资源4/180秒双 Worker fixture，定义13场景与基础场景重放（`<`、`>`、`<=`、复合/残余 ON、OR、闭区间、NULL/重复、空左右/双侧、上方 Project/IS NULL），用独立 SQL 双向 EXCEPT ALL 核行袋、完整 build map 域与2Stage。还复用本次计划上的 collection 生命周期断言。本批网络用例通过逻辑 BROADCAST hint 选择 BNLJ；不宣称无 hint/PG Join 的运行覆盖。以上全部用例均未运行；当前无编译或运行正确性、性能证据。PG 源码与 DuckDB 内核未改。
+
+LeftOuter 增量沿相同 `do_execute`、QE、RDD 资格和 EP 类型映射，使用已有 native LEFT lowering 与扩展非等值 codec34，不新增协议/Stage。实读上述 pinned Spark `BroadcastNestedLoopJoinExec.scala::outerJoin`（133–190）、`output/outputPartitioning`、`doExecute` 的 LeftOuter/BuildRight 分支，以及 `OuterJoinSuite.scala` 的 BuildRight BNLJ、重复匹配、完整残余 ON 与空输入期望。每条左行只把完整 ON 为 TRUE 的候选计为匹配；全部为 FALSE/UNKNOWN 或空右侧时补一次右侧 NULL，成功重复匹配仍按行袋输出。保留左侧属性/分区，右侧属性保持身份/类型但 nullable=true；不采用需全局 bitset/fold 的保留 build 侧路径。现有 `compile_native_join_impl` 将完整 ON 留在候选对域，再由 DuckDB 执行 LEFT；没有新增 C++ 逐行匹配或本地内存/spill 实现。
+
+新增 `native_left_outer_broadcast_nested_loop_join_rdd_execution` 沿资源4/180秒及双 Worker，定义14场景与基础重放，除上述非等值/OR/区间外，增加所有候选完整 ON 均失败的独立场景，并保留上方 IS NULL、空左右/双侧、非空输入列的公开 NULL 扩展、完整 build map 域和2Stage检查。RDD 用例增补 nullable/身份/左分区及 codec34/角色断言，继续拒绝 BuildLeft、Right/Full。所有用例均未编译/未运行；不声称网络、取消/重试、性能或 PG 无 hint Join 已验收。
 
 <a id="join-selection"></a>
 ## SparkStrategies.JoinSelection

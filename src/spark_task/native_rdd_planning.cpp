@@ -43,8 +43,9 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
             result.push_back(broadcast); return;
         }
         if (const auto join=execution::CurrentAccess::get().cast<const e::joins::BroadcastNestedLoopJoinExec>(node)) {
-            require(execution::CurrentAccess::get().cast<const c::Inner>(join->join_type()) && join->build_side()==c::BuildRight,
-                "native BNLJ region requires ordinary Inner BuildRight");
+            require((execution::CurrentAccess::get().cast<const c::Inner>(join->join_type()) ||
+                execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type())) && join->build_side()==c::BuildRight,
+                "native BNLJ region requires ordinary Inner/LeftOuter BuildRight");
             self(self,join->left());self(self,join->right());return;
         }
         if (const auto broadcast = execution::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(node)) {
@@ -732,7 +733,8 @@ void NativeBroadcastJoinPlanningRDD::validate() const {
     const bool hash_valid=hash && (access.cast<const c::Inner>(hash->join_type()) || access.cast<const c::LeftOuter>(hash->join_type()) ||
         c::LeftSemiOrAnti::unapply(hash->join_type())) && hash->build_side()==c::BuildRight && !hash->is_null_aware_anti_join() &&
         mode && !mode->is_null_aware();
-    const bool loop_valid=loop && access.cast<const c::Inner>(loop->join_type()) && loop->build_side()==c::BuildRight &&
+    const bool loop_valid=loop && (access.cast<const c::Inner>(loop->join_type()) ||
+        access.cast<const c::LeftOuter>(loop->join_type())) && loop->build_side()==c::BuildRight &&
         exchange && access.cast<const c::IdentityBroadcastMode>(exchange->mode());
     require(join && (hash_valid || loop_valid) && exchange &&
         join->left()->fast_equals(*stream()->region()) && exchange->child()->fast_equals(*build()->region()) &&
