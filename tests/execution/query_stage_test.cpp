@@ -18,6 +18,9 @@
 #include "cspark/execution/adaptive/query_stage_exec.hpp"
 #include "cspark/execution/adaptive/broadcast_query_stage_exec.hpp"
 #include "cspark/execution/adaptive/result_query_stage_exec.hpp"
+#include "cspark/execution/adaptive/query_stage_id_generator.hpp"
+#include <algorithm>
+#include <array>
 #include "cspark/execution/adaptive/logical_query_stage.hpp"
 #include "cspark/execution/adaptive/logical_query_stage_strategy.hpp"
 #include "cspark/execution/joins/broadcast_nested_loop_join_exec.hpp"
@@ -168,6 +171,39 @@ private:
     c::PlanningFields<cppgc::Member<const e::SparkPlan>,
         std::vector<cppgc::Member<const aq::MaterializationOutcome>>> fields_;
 };
+void query_stage_id_scope() {
+    e::PlanningHeapHost host;
+    e::PlanningRoot<const aq::QueryStageIdGenerator> ids;
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        auto source = make<aq::QueryStageIdGenerator>();
+        check(source->next_id() == 0 && source->next_id() == 1, "controller Stage identity starts at zero and advances");
+        ids = access.export_root(source);
+    });
+    host.collect();
+    std::array<std::vector<int32_t>, 4> observed;
+    std::array<std::thread, 4> callers;
+    std::array<std::exception_ptr, 4> errors;
+    for (size_t i = 0; i < callers.size(); ++i) callers[i] = std::thread([&, i] {
+        try {
+            for (size_t j = 0; j < 16; ++j) host.invoke([&](e::PlanningOwnerAccess &access) {
+                observed[i].push_back(access.borrow(ids)->next_id());
+            });
+        } catch (...) { errors[i] = std::current_exception(); }
+    });
+    for (auto &caller : callers) caller.join();
+    for (const auto &error : errors) if (error) std::rethrow_exception(error);
+    std::vector<int32_t> all;
+    for (const auto &group : observed) all.insert(all.end(), group.begin(), group.end());
+    std::sort(all.begin(), all.end());
+    check(all.size() == 64, "all controller owner requests returned an identity");
+    for (size_t i = 0; i < all.size(); ++i)
+        check(all[i] == int32_t(i + 2), "same controller never repeats IDs across caller threads or GC");
+    host.invoke([&](e::PlanningOwnerAccess &access) {
+        check(access.borrow(ids)->next_id() == 66, "original controller keeps its position");
+        check(make<aq::QueryStageIdGenerator>()->next_id() == 0, "another controller owns an independent ID sequence");
+    });
+    ids = {}; host.collect(); host.close();
+}
 void result_handler_stage() {
     e::PlanningHeapHost host;
     const auto destroyed = ResultHandlerState::destroyed.load();
@@ -764,6 +800,6 @@ int main() {
         cspark::execution::PlanningHeapHost host;
         host.invoke([](cspark::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::logical_stats();});
         host.collect();host.close();
-        stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
+        stage_fixture::query_stage_id_scope();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

@@ -1,5 +1,6 @@
 #include "cspark/cli/native_aqe_observer.hpp"
 #include "cspark/execution/adaptive/query_stage_exec.hpp"
+#include "cspark/execution/adaptive/query_stage_id_generator.hpp"
 #include "cspark/catalyst/trees/planning_fields.hpp"
 #include "cspark/cli/native_materialization_failure.hpp"
 #include <algorithm>
@@ -123,18 +124,20 @@ struct Generation {
 struct Runtime {
     std::shared_ptr<const ExecutionPlanSnapshot> definition;
     std::map<uint32_t, Generation> entries;
-    int32_t next_stage = 0;
     bool closed = false;
     bool close_failed = false;
 };
 class ObserverState final : public e::PlanningHeapObject {
     using StageMember = cppgc::Member<const aq::ShuffleQueryStageExec>;
     using StageStorage = std::map<uint32_t, StageMember>;
-    using GCArgs = std::tuple<cppgc::Member<const Factory>, StageStorage>;
+    using GCArgs = std::tuple<cppgc::Member<const Factory>, StageStorage,
+        cppgc::Member<const aq::QueryStageIdGenerator>>;
     struct Prepared { GCArgs args; };
     friend struct c::NodeFactory<ObserverState>;
-    static Prepared prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const Factory> factory) {
-        return {{access.member(factory), StageStorage{}}};
+    static Prepared prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const Factory> factory,
+            aq::QueryStageIdGenerator::Ptr ids = {}) {
+        if (!ids) ids = c::NodeFactory<aq::QueryStageIdGenerator>::make(access);
+        return {{access.member(factory), StageStorage{}, access.member(ids)}};
     }
 public:
     ObserverState(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
@@ -227,7 +230,7 @@ private:
     }
     void fresh(Runtime &runtime, const Binding &binding) const {
         auto access = e::CurrentAccess::get();
-        require(runtime.next_stage < std::numeric_limits<int32_t>::max(), "native AQE query Stage id overflow");
+        const auto next_stage = access.local(fields_.get<2>())->next_id();
         Generation value;
         value.submission = Submission::create(access.identity_key(binding.exchange));
         c::PlanningFailure::Ptr closed;
@@ -235,7 +238,7 @@ private:
         catch (...) { closed = c::PlanningFailure::capture_current(access); }
         auto outcome = aq::MaterializationOutcome::from_signal(access, value.submission->signal(), closed);
         value.producer = aq::MaterializationProducerGuard::create(access, outcome);
-        auto current = c::NodeFactory<aq::ShuffleQueryStageExec>::make(access, runtime.next_stage++, binding.exchange,
+        auto current = c::NodeFactory<aq::ShuffleQueryStageExec>::make(access, next_stage, binding.exchange,
             binding.exchange->canonicalized(), aq::NativeShuffleRuntime::make(c::qualify_native(value.submission)), outcome);
         (void)current->materialize();
         fields_.get<1>()[binding.exchange_id] = access.member(current);
@@ -301,7 +304,8 @@ private:
         aq::ShuffleQueryStageCompletion::success(*stage(binding.exchange_id), stats);
         value.source = source; value.generation = source->generation;
     }
-    mutable c::PlanningFields<cppgc::Member<const Factory>, StageStorage> fields_;
+    mutable c::PlanningFields<cppgc::Member<const Factory>, StageStorage,
+        cppgc::Member<const aq::QueryStageIdGenerator>> fields_;
 };
 struct FactoryEnvelope {
     e::PlanningDispatcher owner;

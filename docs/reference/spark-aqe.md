@@ -685,3 +685,19 @@ Result生产同链集中r1固定collector e2333c61d，产品native_result_stage.
 Result同链里程碑：collector 4a260bf75 的[网络补验r3](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-result-stage-production-chain-r3/report.json)通过。相对r2只有网络oracle/文档变化，核src/include/CMakeLists无差异；复用[r2六项](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-result-stage-production-chain-r2/report.json)中五项通过：module_boundaries、native_job、planning_request_context、spark_query_stage、thread_context，不写r2全绿。r1原共享指针捕获编译错误及r2缺GROUP BY参考SQL均保报告；未放宽GC字段门禁、源身份/输入域保护或结果断言。网络原整项实际包含新增成功/预取消同链、真实Session/PP显式保留和最后owner释放Runtime，以及原全部NULL/重复行袋、54 selected Attempts和恢复/取消场景。首包至驱动的当前产品源码已集中构建；context正常/异常/嵌套恢复和组件事件边界获得上述范围验证。
 
 剩余关闭条件仍为默认QueryService/NativeRead组合安装、完整AdaptiveSparkPlanExec重规划/事件循环与共享Context寿命、各QueryStage ID的统一调用方分配及完整图回链，不把外部driver当完整控制器。driver接受调用方给定Result QueryStage ID，不根据EP Stage/RDD ID推导，也不新增分配权威；当前native Shuffle observer的局部metadata ID不能替代后继完整AQE共享身份合同。同链本包实际跑的是local delivery；remote handler/driver、未close和错误线程scope的fail-stop death未补专项验证。无新增独立审查；原三个注册全范围失败及最终主分支集成保原owner，当前绿测不外推到全注册族或完整LP→EP。
+
+
+QueryStage ID归属核正与首包（已实现，未构建/运行验证）：本次实际重读固定AdaptiveSparkPlanExec.scala:205、504–535、613–668，currentStageId是单个AdaptiveSparkPlanExec实例字段；Result、Shuffle/Broadcast、TableCache和reuse都沿同一实例递增，重复执行创建新Result Stage仍继续此序列。它不属于共享AdaptiveExecutionContext.stageCache，更不是进程全局或由EP/RDD ID转换。新增owner-local受管QueryStageIdGenerator移植这一角色；原native Shuffle ObserverState以Member持该实例并在fresh分配，删除Runtime局部计数器。默认observer仍每执行创建自身实例，prepare已可注入同owner生成器，尚未与外部Result driver统一，不据此声称共享控制器已实现。保原native no-wrap边界，不新增ID恢复/输出选择或Stage状态账本。Stage夹具补同controller跨frame/GC、4 caller线程向原owner串行分配不重复、另controller独立从0开始；未运行，下一默认装配里程碑统一验证。
+
+<a id="default-result-action-factory-proposal"></a>
+### 默认读路径 Result factory／控制器上下文交接提案（待确认，未实现）
+
+**现状与必要性。** 实际NativeReadPlanningApplication::compile在owner内创建真实NativeReadSession→QE→RDD并lower后只返回NativeRDDExecution；cluster.cpp随后仅move(lowered.query)。QueryService在bind_execution及原取消入口安装后直接调用Coordinator.execute_result。已验证的NativeResultStageExecution因此只在显式组合入口运行，没有默认消费者；不能以新组件绿测认证默认PG/服务查询已经过Result Stage。
+
+**最小公共合同。** 建议CompiledQuery/QueryExecutionDefinition增加可选、非wire的Result action factory附件，master只依赖抽象工厂/执行角色，不链接CLI或规划GC实现。NativeRead生产组合在真实Session/view仍活跃时创建显式外部factory owner，Root实际PP/Session及捕获请求；sealed EP/RDD core仍无图Root。QueryService在既有读结果调用点消费该附件，每次执行创建新的Result driver，调用同一个已安装的NetworkCoordinator并取得原DeliveredQueryResult；缺附件保持原路径。不能直接缓存已materialized的driver或把Compilation lifecycle用作结果返回接口。factory的controller创建上下文持同一QueryStageIdGenerator，Result与本次原生Shuffle observer从这一来源取ID，重复action继续同controller序列；不把counter移入共享AdaptiveExecutionContext缓存。
+
+**observer交接及职责。** 建议原AdaptiveMaterializationObserver工厂显式接收本次controller创建上下文（master仅传递有类型的opaque角色，native组合负责owner及来源核验），调整全部真实生产/测试消费者；不通过任意std::any、临时TLS、双工厂fallback或替换掉已有诊断包装传递ID。observer本体仍每执行独立，原DAG/Attempt/OutputTracker、取消入口、ExecutionLifecycle和结果发布唯一权威保持。读入口先取出factory再交driver，避免递归；table执行/事务提交继续原分支，不借此切换表写入。QueryService cursor/远程租约续期/归档仍消费同DeliveredQueryResult，不转给规划层另行登记/发布。
+
+**寿命与重复执行。** 新factory是显式query/controller owner，允许它在存活期间保留实际Session/PP/编译Runtime；这必须与无factory的sealed-artifact不保活Runtime测试分开，不能偷偷删除后者。每执行driver/observer持必要根到实际detach排空；关停或编译/安装失败保原错误，不在finalizer伪造完成。factory释放及最后外部句柄撤除后按原GC/owner排空回收。实际LP/PP共享缓存及未来完整重规划事件循环仍归其原owner，当前默认安装不宣称已实现全部Spark createQueryStages顺序/LogicalQueryStage替换。
+
+**影响、替代与验收。** 范围为master编译附件及QueryService读调用点、CLI默认NativeRead组合、原observer工厂及其全部包装/夹具、原进度文档；无新Task wire、执行物化、调度器或运行依赖。不安装只能保留当前显式驱动入口，不能完成默认读路径；借lifecycle回调或反向链接CLI会混淆返回值/模块职责，不采用。验证集中覆盖默认服务/PG代表读、重复同controller新action/独立query IDs、source身份拒绝、无factory与table路径、取消/失败、local/remote结果及最后factory/Runtime释放；复用现有资源和正式runner，不为每个接口提交单跑。公共附件、observer签名及默认主路径变化待本提案确认；当前ID角色及普通兼容准备可继续，不重复审批已批准Result action终态合同。
