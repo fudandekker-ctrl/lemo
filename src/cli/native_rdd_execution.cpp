@@ -312,7 +312,9 @@ void validate_aggregate(const e::PlanningBorrow<const NativeAggregatePlanningRDD
     require(binding->phase()==c::AggregateMode::Partial || binding->phase()==c::AggregateMode::Final || binding->distinct_key_merge() ||
         (binding->is_sort_aggregate() && binding->phase()==c::AggregateMode::Complete),
         "native Aggregate phase is outside qualified Partial/Final/Complete domain");
-    if (binding->group_input_ordinals().size() > 1) {
+    if (binding->group_input_ordinals().size() > 1 &&
+            binding->distinct_role() != NativeCountDistinctRole::LocalKeys &&
+            binding->distinct_role() != NativeCountDistinctRole::GlobalKeys) {
         const auto shuffle = binding->phase() == c::AggregateMode::Final ? aggregate_shuffle_reader(aggregate) :
             e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
         const auto partial = binding->phase() == c::AggregateMode::Partial ? aggregate :

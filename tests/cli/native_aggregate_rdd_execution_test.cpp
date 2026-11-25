@@ -188,7 +188,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         check(sum->data_type().id()==d::LogicalTypeId::HUGEINT,"negative case is not actual native BIGINT SUM -> HUGEINT");
         results.push_back(make<c::Alias>(sum->to_aggregate_expression(),"sum_result"));
     } else if (distinct_only) {
-        check(!grouped && !projected && !expanded, "DISTINCT fixture is global and single-column");
+        check(!projected && !expanded, "DISTINCT fixture is single-column");
         results.push_back(make<c::Alias>(count, "distinct_count"));
     } else {
         if(!star_only)results.push_back(make<c::Alias>(count,"nonnull_count"));
@@ -216,7 +216,7 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             rejects([&] { validate_native_analyzer_read_plan(*connection,bad); });
             rejects([&] { validate_native_optimizer_read_plan(*connection,bad,c::OptimizerReadPhase::Before); });
         };
-        rejected({attributes[0]}, {attributes[0],make<c::Alias>(count,"count")});
+        rejected({attributes[0],attributes[1]}, {attributes[0],attributes[1],make<c::Alias>(count,"count")});
         rejected({}, {make<c::Alias>(count,"count"),make<c::Alias>(star,"rows")});
         rejected({}, {make<c::Alias>(bind_native_count(*connection,attributes[1])->to_aggregate_expression(
             true,c::Literal::false_literal()),"filtered")});
@@ -226,10 +226,13 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
         // Exercise the real owned-query ingress, not just a hand-built LP.
         auto descriptor = query;
         auto &block = descriptor.native_blocks[0]; block.aggregation = true;
+        if (grouped) block.groups = {test::query_column(descriptor,1,"key")};
         block.aggregates = {{"count", {TypeKind::BigInt}, {test::query_column(descriptor,1,"value")}, true}};
-        test::query_outputs(descriptor, {{"distinct_count", test::aggregate_reference({TypeKind::BigInt},1)}});
+        if (grouped) test::query_outputs(descriptor, {{"key",test::query_column(descriptor,1,"key")},
+            {"distinct_count",test::aggregate_reference({TypeKind::BigInt},1)}});
+        else test::query_outputs(descriptor, {{"distinct_count", test::aggregate_reference({TypeKind::BigInt},1)}});
         logical = build_catalyst_query(*connection, descriptor, provider);
-        auto grouped_descriptor = descriptor; grouped_descriptor.native_blocks[0].groups = {test::query_column(descriptor,1,"key")};
+        auto grouped_descriptor = descriptor; grouped_descriptor.native_blocks[0].groups = {test::query_column(descriptor,1,"key"),test::query_column(descriptor,1,"value")};
         rejects([&] { build_catalyst_query(*connection, grouped_descriptor, provider); });
         auto filtered_descriptor = descriptor; filtered_descriptor.native_blocks[0].aggregates[0].filter =
             std::make_shared<const BoundExpression>(BoundExpression{ExpressionKind::Scalar,{TypeKind::Boolean},false});
@@ -354,15 +357,16 @@ Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empt
             "DISTINCT Final must consume the exact prepared COUNT state");
         auto execution = lower_native_rdd_execution(view, {p::PlanId(120),0}, p::SessionId(121));
         check(execution.query.validation && validate_plan(execution.query).size() == 3 && execution.query.stages.size() == 3,
-            "DISTINCT must retain its source maps, Hash dedup reducers and final Gather");
-        bool hash = false, gather = false;
+            "DISTINCT must retain source maps, key dedup reducers and final reducers");
+        bool hash = false, gather = false; unsigned hash_exchanges = 0;
         for (const auto &stage : execution.query.stages) for (const auto &exchange : stage.exchanges) {
             hash |= exchange.kind == ExchangeKind::Hash && exchange.buckets == 4;
+            if (exchange.kind == ExchangeKind::Hash && exchange.buckets == 4) ++hash_exchanges;
             gather |= exchange.kind == ExchangeKind::Gather && exchange.buckets == 1;
         }
-        check(hash && gather && execution.public_schema.fields.size() == 1,
-            "DISTINCT must retain both actual exchanges and one public result");
-        Built result{std::move(execution),false,runtime,false,false,empty};
+        check(hash && (grouped ? hash_exchanges == 2 : gather) && execution.public_schema.fields.size() == (grouped ? 2 : 1),
+            "DISTINCT must retain both actual exchanges and its public result layout");
+        Built result{std::move(execution),false,runtime,grouped,false,empty};
         result.zero_domain = zero_domain; result.count_distinct = true; return result;
     }
     if(star_only && !expanded) {
@@ -583,7 +587,7 @@ void run(const Directory &directory) {
     DuckDBExecutor oracle((directory.path/"oracle").string());
     const auto a=directory.path/"a.parquet",b=directory.path/"b.parquet";
     oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,NULL::BIGINT),(1,10),(1,NULL),(2,NULL),(2,NULL))t(key,value)) TO "+sql_string(a.string())+" (FORMAT PARQUET)");
-    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,20::BIGINT),(1,10),(NULL,NULL),(2,NULL))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES (NULL::BIGINT,20::BIGINT),(1,10),(1,20),(NULL,NULL),(2,NULL))t(key,value)) TO "+sql_string(b.string())+" (FORMAT PARQUET)");
     const auto fixed=discover_parquet_table({a,b,a});
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
     // Three grouping values (including NULL) and four actual reducers force at
@@ -652,8 +656,8 @@ void run(const Directory &directory) {
         check(plans.back().owner_closed && plans.back().runtime.expired(), "DISTINCT retained planning/runtime owners");
     }
     const auto a32 = directory.path/"a32.parquet", b32 = directory.path/"b32.parquet";
-    oracle.query("COPY (SELECT key,value::INTEGER AS value FROM read_parquet("+sql_string(a.string())+")) TO "+sql_string(a32.string())+" (FORMAT PARQUET)");
-    oracle.query("COPY (SELECT key,value::INTEGER AS value FROM read_parquet("+sql_string(b.string())+")) TO "+sql_string(b32.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value FROM read_parquet("+sql_string(a.string())+")) TO "+sql_string(a32.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT key::INTEGER AS key,value::INTEGER AS value FROM read_parquet("+sql_string(b.string())+")) TO "+sql_string(b32.string())+" (FORMAT PARQUET)");
     const auto fixed32 = discover_parquet_table({a32,b32,a32});
     plans.push_back(compile(fixed32,false,false,false,false,false,false,false,false,0,true));
     plans.push_back(compile(fixed,false,false,true,false,false,false,false,true,0,true));
@@ -662,21 +666,26 @@ void run(const Directory &directory) {
     const auto fixed_nulls = discover_parquet_table({nulls,nulls,nulls});
     plans.push_back(compile(fixed_nulls,false,false,false,false,false,false,false,false,0,true));
     plans.back().all_null = true;
+    for (bool empty : {false,true})
+        plans.push_back(compile(fixed,true,false,empty,false,false,false,false,false,0,true));
+    plans.push_back(compile(fixed32,true,false,false,false,false,false,false,false,0,true));
+    plans.push_back(compile(fixed_nulls,true,false,false,false,false,false,false,false,0,true));
+    plans.back().all_null = true;
     WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-a");first.start();
     WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"worker-b");second.start();
     // Reuse exactly the compiled artifact for replay; there is no live planner
     // or compile Connection when any Worker begins to execute it.
     const std::vector<size_t> replay{0,mixed_begin,mixed_begin+1,mixed_begin+2,mixed_begin+3,
-        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7,distinct_begin,distinct_begin+3};
+        mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7,distinct_begin,distinct_begin+3,plans.size()-4};
     for(size_t iteration=0;iteration<plans.size()+replay.size();++iteration) {
         const auto plan_index = iteration < plans.size() ? iteration : replay.at(iteration-plans.size());
         const auto &built=plans[plan_index];
         test::RegisteredCoordinator coordinator(directory.path/("run-"+std::to_string(iteration)),{first.endpoint(),second.endpoint()});
         const auto result=coordinator.execute(built.execution.query);
         auto expected=oracle_sql(source,built.grouped,built.projected,built.empty,built.star_only,built.mixed_false);
-        if (built.count_distinct) expected = std::string("SELECT count(DISTINCT ") +
+        if (built.count_distinct) expected = std::string(built.grouped ? "SELECT key,count(DISTINCT " : "SELECT count(DISTINCT ") +
             (built.all_null ? "NULL::BIGINT" : "value") + ") FROM " + source +
-            (built.empty ? " WHERE value < -1000" : "");
+            (built.empty ? " WHERE value < -1000" : "") + (built.grouped ? " GROUP BY key" : "");
         if (built.expanded && built.expanded < 5) {
             auto seed = "SELECT key,value FROM " + source;
             if (built.empty) seed += " WHERE value < -1000";
@@ -738,7 +747,7 @@ void run(const Directory &directory) {
             for(const auto &task:stage.tasks)check(found->second.count(task.id)==1,"selected Task IDs differ from actual plan domain");
             total+=unsigned(found->second.size());
         }
-        check((built.expanded>=5 || total==(built.count_distinct?((built.zero_domain?0U:3U)+4U+1U):((built.zero_domain?0U:3U)+(built.grouped?4U:1U)))) && selected_attempts==total,"Aggregate did not dispatch three maps and all selected reducers");
+        check((built.expanded>=5 || total==(built.count_distinct?((built.zero_domain?0U:3U)+4U+(built.grouped?4U:1U)):((built.zero_domain?0U:3U)+(built.grouped?4U:1U)))) && selected_attempts==total,"Aggregate did not dispatch three maps and all selected reducers");
     }
 }
 }
