@@ -6,6 +6,16 @@
 
 发布整合：`develop-spark` 合并已更新 `origin/main` 的 `d078f17a6` 与本迁移提交（含 `40e26cf2a`）。保留 main 的 Lemo 命名/配置、运行时过滤、类型化分区等改动，同时迁移新增头文件/命名空间/构建目标；protobuf `cspark.wire`、native 私有标识/计算 ABI 和独立 cppgc 包目标维持各自原合同。冲突中保留原迁移修正的调度旧 Attempt/容量阈值等断言及 main 的新增独立测试，不以选一侧覆盖实现。正式 [模块边界检查](../../runs/test-runner/20261125-develop-spark-integration-boundaries/report.json)通过，Python 入口静态语法核对通过；**未构建最终 C++ 整合版、未跑完整回归、未作新增独立审查**。此前 collector 报告只证明对应历史制品，不能推导命名整合后通过。默认 factory 仍为待确认提案，接续从原 AQE owner 和本表剩余关闭条件继续。
 
+本轮独立接续原浮点归一化WIP `6971196fe`：LIST/MAP与原三份夹具适配owner/Member/显式Root；generic STRUCT、固定ARRAY、完整聚合代表值及DISTINCT生产证明仍按[原owner](../reference/catalyst-rules.md#normalize-floating-numbers)界定，未构建验证，不升级模块完成状态。未触及其他聊天工作区。
+
+本轮准备发现并修复命名整合遗留的 gRPC 固定配方入口不一致：恢复内部CSPARK_GRPC_SOURCE/INSTALL，与原JSON配方保持一致；来源/pin/回执校验不变。首轮环境失败、修正后环境及所选正式验证的实际结果分别保留，不以恢复入口即宣称产品通过。
+
+同一正式验证首轮配置又发现PG兼容target/self-symlink被命名替换：已恢复cspark_pg→lemo_pg，与main原兼容入口一致。CMake配置已通过，完整所选测试仍在构建，不能把配置恢复当产品验证通过。
+
+浮点WIP收尾：三份原夹具及LIST/MAP实现已适配现有owner/Member/Root，旧LIST/MAP拒绝测试按固定源分支改为同输入正向资格检查，STRUCT/固定ARRAY/未知附件和原错误门槛保留。按用户最新指示停止编译构建；[正式九项r2](../../runs/test-runner/20261125-normalize-wip-r2/report.json)中断、零产品测试执行，原±0代表值与DISTINCT生产证明未决，详情和来源归原owner。仅静态自检，不宣称独立审查或整包验收通过。
+
+发布前整合远端 `d5495fc94` 的独立组件缓存更新；该提交已将gRPC JSON配方同步迁为LEMO参数，最终入口/fixture也统一采用这份新配方，不把本轮早先旧配方的环境准备通过外推到最终集成版。遵从停止构建要求，整合后仅静态核对，未追加构建或测试。
+
 ## 阶段与依赖
 
 | 阶段/方向 | 状态与范围 | 依赖与验收条件 |
@@ -121,8 +131,8 @@
 
 1. OP1已有控制合同复用；主线程先核查询级 `OptimizerServices` 的实际消费者/环境身份，补缺的公共服务合同。动态迭代/排除已完成，不再次重做配置框架。
 2. OP2基线六条中的LikeSimplification已按获批资格迁入限定native域；当前未迁五条为 OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、UnwrapCastInBinaryComparison、OptimizeCsvJsonExprs。分别依赖Rand种子/边界、整数重排错误域、对象节点/身份、Cast比较及IN资格、JSON/CSV表达式/schema。后两者helper/suite及对象族native边界尚待完整核实；不能承诺只改一条规则文件。
-3. OP3基线缺 ReplaceExceptWithFilter、DecimalAggregates、Object原四规则、OptimizeOneRowPlan、NormalizeFloatingNumbers 五组；单行组已按下述边界完成，本批NormalizeFloatingNumbers原Once/标量规则已接，复杂递归仍待补，ReplaceExcept/Decimal/Object三组仍完整缺失。对象组与EliminateSerialization共享前置；Decimal需聚合/窗口精度资格；浮点需Join/Window键的equality/hash资格。已有节点/服务先复用，不默认重写引擎。
-4. 既有 PushFoldableIntoBranches、ReplaceExceptWithFilter 等反例的必要保护按原owner等待适配决定；已批准适配不再反复询问。未合格域明确拒绝，不能靠删规则、空批次或静默旧链接通。
+3. OP3基线缺 ReplaceExceptWithFilter、DecimalAggregates、Object原四规则、OptimizeOneRowPlan、NormalizeFloatingNumbers 五组；单行组已按下述边界完成，本批NormalizeFloatingNumbers原Once/标量规则已接，复杂递归仍待补，ReplaceExceptWithFilter及原七规则装配现已接入（运行验证见规则owner），Decimal/Object仍缺。对象组与EliminateSerialization共享前置；Decimal需聚合/窗口精度资格；浮点需Join/Window键的equality/hash资格。已有节点/服务先复用，不默认重写引擎。
+4. 既有 PushFoldableIntoBranches 等反例的必要保护按原owner等待适配决定；ReplaceExceptWithFilter残留Filter保护已明确并实现，验证状态归原owner；已批准适配不再反复询问。未合格域明确拒绝，不能靠删规则、空批次或静默旧链接通。
 5. 主线程在原位置装配完整列表，验证两轮共享列表/扩展、必要规则保护、可选禁用仍合法、子查询递归、配置/检查/错误合同。随后才能评估核心Optimizer模块闭合；SparkOptimizer扫描/core、真实Session供给与生产接入仍独立属于OP4/QE2。
 
 原近期单行包预算回顾：**OptimizeOneRowPlan原四分支＋原默认单行组**，直接消费者为 `default_batches.optimize_one_row_plan_batch`，也为后续AQE复用规则；依赖已有Sort/Aggregate、maxRows/maxRowsPerPartition、groupOnly、AggregateExpression复制/身份及RuleId；仅新增原streaming配置与规则，不扩Task接口。先核源suite及native结果资格，若存在语义差异先停在保护边界讨论。预算 **1–2完整批次**（实现/装配与集中验证，可合一）；本批由独立规则/测试文件实现与主线程公共配置/装配集成完成，共计1完整批次，落在原1–2批安排内；未触及公共Task协议。结构与原生Project验证已补，DISTINCT原生聚合与失败表达式域未验证，保留原owner。下次升级核心Optimizer仍要求其余五规则/三组、已迁浮点复杂递归等必要资格与完整默认组合，而不是这一规则通过。

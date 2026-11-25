@@ -4,6 +4,7 @@
 #include "lemo/catalyst/expressions/complex_type_creator.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
 #include "lemo/catalyst/expressions/constraint_expressions.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
@@ -102,6 +103,53 @@ Expression::Ptr NormalizeFloatingNumbers::normalize(const Expression::Ptr &expre
         return CurrentOrigin::with_origin(expression->origin(), [&] {
             return preserve([&] { auto access = CurrentAccess::get(); return NodeFactory<Coalesce>::make(access, normalize_children()); }());
         });
+    // Source's generic struct decomposition remains unqualified. Do not let
+    // collection recursion silently change that domain or duplicate its input.
+    if (duckdb::StructType::IsStruct(type))
+        throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers complex floating key is not qualified: " + type.ToString());
+    if (type.id() == duckdb::LogicalTypeId::LIST || type.id() == duckdb::LogicalTypeId::MAP) {
+        if (!expression->resolved())
+            throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers collection input must be resolved");
+        return CurrentOrigin::with_origin(expression->origin(), [&]() -> Expression::Ptr {
+            auto access = CurrentAccess::get();
+            const auto facts = expression->type_annotations();
+            validate_type_annotations(type, facts);
+            const bool contains_null = !facts || facts->contains_null().value_or(true);
+            const auto variable = [&](const duckdb::LogicalType &variable_type,
+                                      const TypeAnnotationsPtr &annotations) {
+                return NodeFactory<NamedLambdaVariable>::make(access, "arg", variable_type, contains_null,
+                    ExprId::new_expr_id(), NodeFactory<LambdaVariableIdentity>::make(access), annotations);
+            };
+            Expression::Ptr transformed;
+            if (type.id() == duckdb::LogicalTypeId::LIST) {
+                const auto element_facts = facts ? facts->children().at(0) : TypeAnnotationsPtr{};
+                auto element = variable(duckdb::ListType::GetChildType(type), element_facts);
+                auto function = NodeFactory<LambdaFunction>::make(access, normalize(element), LambdaFunction::Arguments{element});
+                transformed = NodeFactory<ArrayTransform>::make(access, expression, std::move(function));
+            } else {
+                const auto key_facts = facts ? facts->children().at(0) : TypeAnnotationsPtr{};
+                const auto value_facts = facts ? facts->children().at(1) : TypeAnnotationsPtr{};
+                // NormalizeFloatingNumbers.scala uses containsNull for both
+                // internal variables, unlike TransformValues.bindInternal's
+                // unbound-lambda key contract. Preserve that source choice.
+                auto key = variable(duckdb::MapType::KeyType(type), key_facts);
+                auto value = variable(duckdb::MapType::ValueType(type), value_facts);
+                auto function = NodeFactory<LambdaFunction>::make(access, normalize(value), LambdaFunction::Arguments{key, value});
+                transformed = NodeFactory<TransformValues>::make(access, expression, std::move(function));
+            }
+            if (!transformed->resolved() || !transformed->check_input_data_types().is_success() ||
+                !transformed->data_type().EqualsIncludingCollation(type) ||
+                !same_type_annotations(transformed->type_annotations(), facts) ||
+                transformed->nullable() != expression->nullable())
+                throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers collection result does not preserve its resolved type/annotations/NULL contract");
+            transformed->copy_tags_from(*expression);
+            auto result = NodeFactory<KnownFloatingPointNormalized>::make(access, std::move(transformed));
+            result->copy_tags_from(*expression);
+            return result;
+        });
+    }
+    // Fixed native ARRAY is not Spark ArrayType: ArrayTransform returns LIST.
+    // Keep it explicitly unsupported until an exact return-type adapter exists.
     throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers complex floating key is not qualified: " + type.ToString());
 }
 

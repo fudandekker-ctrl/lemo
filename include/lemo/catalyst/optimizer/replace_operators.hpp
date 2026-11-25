@@ -20,6 +20,17 @@
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 #include "lemo/catalyst/plans/logical/set_operation_backend.hpp"
 namespace lemo::catalyst {
+class ReplaceExceptWithFilter final : public Rule<LogicalPlan> {
+    struct GCArgs { std::string rule_name; };
+    friend struct NodeFactory<ReplaceExceptWithFilter>;
+    static GCArgs prepare(PlanningOwnerAccess &) {
+        return {"org.apache.spark.sql.catalyst.optimizer.ReplaceExceptWithFilter"};
+    }
+public:
+    ReplaceExceptWithFilter(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.rule_name)) {}
+    Ptr apply(const Ptr &) const override;
+};
 class ReplaceDeduplicateWithAggregate final : public Rule<LogicalPlan> {
 private:
     struct GCArgs { std::string rule_name; std::tuple<cppgc::Member<const SetOperationBackend>> fields; };

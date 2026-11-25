@@ -194,6 +194,16 @@ class Environment:
         for option in ('--destination', '--deps', '--build-dir'):
             if option in arguments:
                 local_path(self.root, arguments[arguments.index(option) + 1])
+        if name == 'bootstrap_cppgc.py':
+            from cppgc_materials import ensure_source_material
+            destination = Path(arguments[arguments.index('--destination') + 1])
+            pins = json.loads((self.root / 'scripts/cppgc-sources.json').read_text())
+            ensure_source_material(self.root, destination.parent / 'cppgc-material', pins)
+            arguments = [*arguments, '--offline']
+            offline = dict(os.environ, GIT_ALLOW_PROTOCOL='', GIT_NO_LAZY_FETCH='1',
+                           GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+            self.command([sys.executable, self.root / 'scripts' / name, *arguments], env=offline)
+            return
         self.command([sys.executable, self.root / 'scripts' / name, *arguments])
 
     def provision(self, option, name, arguments):
@@ -211,7 +221,7 @@ class Environment:
             return
         cache = Path(cache).resolve()
         targets = [(self.deps / 'grpc-downloads', cache, tuple(pin['archive'] for pin in json.loads((self.root / 'scripts/grpc-sources.json').read_text()))),
-                   (self.deps / 'boost-downloads', cache, ('multiprecision-*.tar.gz', 'config-*.tar.gz')),
+                   (self.deps / 'boost-downloads', cache, ('multiprecision-*.tar.gz', 'config-*.tar.gz', 'boost-*.tar.gz')),
                    (self.duckdb, cache / 'duckdb', ('*.tar.gz',)),
                    (self.pg, cache, ('postgresql-*.tar.bz2',)),
                    (self.pg, cache / 'pg', ('postgresql-*.tar.bz2',)),
@@ -307,9 +317,14 @@ class Environment:
                             and self.args.grpc_build == 'cached'
                             and not (self.args.duckdb_root or self.args.pg_deps or explicit_grpc or self.diagnostic_source or duckdb_cache))
             if package_mode:
-                from native_package import acquire
-                kit = acquire(self, prepare)
-                self.duckdb, self.pg, self.grpc_prefix = kit / 'duckdb', kit / 'pg', str(kit / 'grpc')
+                if getattr(self.args, 'dependency_archive', None) or getattr(self.args, 'native_package_only', False):
+                    from native_package import acquire
+                    kit = acquire(self, prepare)
+                    self.duckdb, self.pg, self.grpc_prefix = kit / 'duckdb', kit / 'pg', str(kit / 'grpc')
+                else:
+                    from component_package import acquire_all
+                    components = acquire_all(self, prepare)
+                    self.duckdb, self.pg, self.grpc_prefix = components['duckdb'], components['pg'], str(components['grpc'])
                 native_verified = {'duckdb_root', 'pg_deps'}
                 self.reused = {'duckdb_root': str(self.duckdb), 'pg_deps': str(self.pg)}
             elif self.args.grpc_build == 'cached':

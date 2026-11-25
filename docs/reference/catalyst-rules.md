@@ -2151,7 +2151,7 @@ C++适配：`ExposesMetadataColumnsBase`提供同一源trait的通用多态识�
 
 原Operator序列已按固定Optimizer.scala的53个位置接入真实规则工厂；尚未移植的OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、UnwrapCastInBinaryComparison、OptimizeCsvJsonExprs，以及已有候选但native错误域资格未闭合的NullPropagation/PushFoldableIntoBranches，只在原`spark.sql.optimizer.excludedRules`显式给出精确源身份时不构造，未排除仍明确拒绝。DecimalAggregates和原四条Object规则同样逐项处理，形成空批次时沿原空批次过滤；没有默认删规则、identity占位或异常吞并。此处是架构装配与可选规则覆盖的分离，不代表完整默认Optimizer已闭合。
 
-排除解析及不可排除保护使用同一原合同；在batches装配开始捕获本轮有效排除，线程局部RAII作用域覆盖扩展及递归装配，退出及异常恢复原上下文。Operator前后两轮复用同一规则对象序列，扩展仍位于原尾位置。显式排除的真实规则不因缺少其专属语义服务而在构造时阻塞；未排除的真实服务错误照常传播。必需降低不因此变为可选：ReplaceExceptWithFilter及其它non-excludable合同保留，当前完整Replace Operators和默认链仍有拒绝。
+排除解析及不可排除保护使用同一原合同；在batches装配开始捕获本轮有效排除，线程局部RAII作用域覆盖扩展及递归装配，退出及异常恢复原上下文。Operator前后两轮复用同一规则对象序列，扩展仍位于原尾位置。显式排除的真实规则不因缺少其专属语义服务而在构造时阻塞；未排除的真实服务错误照常传播。必需降低不因此变为可选：ReplaceExceptWithFilter及其它non-excludable合同保留；Replace Operators已装配完整七规则，完整默认链仍有其它拒绝。
 
 后两条候选的原错误反例及待定资格仍归原节，本包仅保持其未合格状态，未擅自修复或批准guard；显式排除七项后可构造46条真实规则。
 
@@ -2204,9 +2204,9 @@ Finish Analysis(F1) → Rewrite With expression(F) → Eliminate Distinct(O)
 |---|---|
 | optimizer / FinishAnalysis | [固定17步与显式子查询递归](#finish-analysis-pipeline)已接入真实组件；完整默认Optimizer批次与生产入口仍待闭合 |
 | optimizer / OptimizeSubqueries | [当前节点域规则](#optimize-subqueries)已迁移349–421的同owner递归、COUNT保护与顶层Sort机制；DPP专属描述及typed跳过分支仍待对应域接入；不得以普通递归遍历替代 |
-| optimizer / defaultBatches结构 | 上述29批的源码顺序、策略、共享operator列表及空扩展过滤已落到真实装配函数；21个非扩展批次已有真实规则组构造。完整默认执行仍缺下列组，不以结构已迁移代替默认链可用 |
+| optimizer / defaultBatches结构 | 上述29批的源码顺序、策略、共享operator列表及空扩展过滤已落到真实装配函数；多个非扩展批次已有真实规则组构造。完整默认执行仍缺下列组，不以结构已迁移代替默认链可用 |
 | optimizer / Pullup与Subquery组 | [原单行子查询/关联MAP提取及两组真实装配](#subquery-preparation)已接，沿同一owner递归并实际消费提取的标量键；默认QueryExecution/生产配置安装与更完整native/类型/生成器组合仍归该节，不能据此称完整默认Optimizer可用 |
-| optimizer / Replace Operators组 | 已有集合关系降低规则；ReplaceExceptWithFilter尚未安装，整组当前拒绝。[固定源残留Filter反例与资格待决定](#replace-except-with-filter-qualification)已核证；待确认最小保护后继续原匹配/属性映射/NULL机制和真实批次装配。不要求同时扩展全部集合键类型，未合格类型归原native资格门禁 |
+| optimizer / Replace Operators组 | 已装配固定源七规则；ReplaceExceptWithFilter的原生残留Filter保护、配置及验证边界见[规则owner](#replace-except-with-filter-qualification)。完整集合SQL/Task准入仍未开放，不由批次装配推导生产能力 |
 | optimizer / Operator Optimization及推导组 | 原99–158完整规则组仍缺，前后两个operator批次继续拒绝；[Push extra predicate原两规则固定点](#push-extra-predicate-through-join)已接；[Infer Filters原两规则Once](#infer-filters-from-generate)已实际装配和消费。完整顺序/必要规则仍属主干，非阻塞重载/类型细节留对应owner |
 | optimizer / 排序、Decimal、Object、单行组 | EliminateSorts结构及Count资格已迁（见[排序删除](#eliminate-sorts)）；[RemoveRedundantSorts及默认Once排序组](#remove-redundant-sorts)现已接入，完整默认Optimizer仍有其它必要组缺口。[OptimizeOneRowPlan原四分支与单行组](#optimize-one-row-plan)已实现、限定验证已完成；DecimalAggregates、Object四规则仍待按固定源分别移植。Decimal与对象/UDF原生资格属于DuckDB适配，不能自造JVM计算或放行不支持路径；补齐相应规则/资格并验证原组后关闭各项 |
 | optimizer / RewriteSubquery与浮点收尾 | LimitPushDown的native batch主干已迁（见[下推合同](#limit-push-down)）；[RemoveRedundantAliases及原七规则Once装配](#remove-redundant-aliases)已迁并有实际消费者；[NormalizeFloatingNumbers原Once及FLOAT/DOUBLE规则](#normalize-floating-numbers)已迁并验证真实Join Task，Window仅native fixture接缝；复杂递归、WindowExec Task、跨分区键资格及正式服务安装仍待完成。原组可构造不证明其它默认组或浮点Join键正确性，不以Gather回避 |
@@ -2644,7 +2644,7 @@ plans 层 SetOperationBackend 是 query-owned 原生语义接缝，只绑定 Fir
 |---|---|
 | execution/native / ReplicateRows | ALL 计划已有永久描述，但不能执行。完成条件为完整 DuckDB Task 中原生生成行、乘数 HUGEINT/溢出/空和 NULL、取消及 spill 边界验证；不能用 C++ 逐行生成或普通算子间物化补洞 |
 | native / ALL 额外 key 域 | 整数以外明确拒绝；需证明原生分组相等性、代表值、输出及类型附件一致后逐域开放；不能以比较可绑定代替证明 |
-| optimizer / ReplaceExceptWithFilter | [实现前资格核证](#replace-except-with-filter-qualification)已完成限定原生反例，最小保护待决定，尚未安装规则/默认组。保留一般AntiJoin必要降低；完成仍须原同源判定/名称映射/NULL/非确定/子查询/开关机制与真实组合，不能把反例测试计作规则已迁移 |
+| optimizer / ReplaceExceptWithFilter | [完整规则及残留Filter资格保护](#replace-except-with-filter-qualification)已接入原七规则批次；一般AntiJoin降低保留。限定测试与完整SQL/Task边界分别记录，不以反例夹具当生产验收 |
 | optimizer/frontend / 默认编排及输入解析 | 完整默认批次、Analyzer/QueryExecution 与 PG 入口仍未闭合；当前组件不替代完整默认优化器，类型对齐失败明确拒绝，不隐式 Gather |
 
 
@@ -3222,13 +3222,13 @@ Task FILTER求值/条件参数规范化的完整适配后续归本节及[原nati
 
 验证：[首次准备失败](../../runs/dev-prepare/4bef24c3b685-build-only/report.json)的直接原因是同批残留未落盘测试名；另在静态检查中发现并去除了重复source登记，日志未证明该重复项导致本次失败。现已统一为本批实际测试目标，不归因于依赖环境。[日常准备修订](../../runs/dev-prepare/4f2afa92aed5-build-only/report.json)完成当时生产制品准备，非本批最终全部新规则制品。[首轮聚焦](../../runs/test-runner/20261122-subquery-preparation/report.json)框架与模块边界通过，但alwaysInline夹具在同树上切换查询配置，命中CollapseProject原RuleId无效改写缓存，断言失败；改为两个配置各用独立查询树，未改原缓存或放宽规则资格。[修订聚焦](../../runs/test-runner/20261122-subquery-preparation-final/report.json)三项通过；补充嵌套关联阻断、右joinCond、同名异身份MAP后，以[最终规则/框架/模块](../../runs/test-runner/20261122-subquery-preparation-final2/report.json)为准；[文档检查](../../runs/test-runner/20261122-subquery-preparation-docs-final/report.json)另列。报告与制品分别保留，不拼成默认全链通过。
 
-**主干剩余和暂缓完成条件（本节为原owner）：** 两组原装配及上述限定真实消费者已接，Optimizer仍移植中；完整Operator Optimization、Replace Operators/其它必要批次、默认Analyzer、Session/QueryExecution配置安装及生产调用仍阻塞基础边界。更多函数/类型、复杂MAP值/嵌套ExtractValue、DPP具体描述、完整TVF/Rand/数组排序及生成器Task、原生MAP关联Join/NULL空输入/标量多行错误、关闭可选优化的完整SQL和取消/恢复验证留对应[表达式](catalyst-expressions.md)、[去关联](#decorrelate-inner-query-apply)、[Task](spark-plan.md#native-task-iterator)原owner；有实际producer→消费者及范围匹配验证后关闭，不以本批替代父模块验收。普通算子不增加强制导出/导入或物化，不通过Gather或旧链静默回退掩盖缺口。
+**主干剩余和暂缓完成条件（本节为原owner）：** 两组原装配及上述限定真实消费者已接，Optimizer仍移植中；完整Operator Optimization/其它必要批次、默认Analyzer、Session/QueryExecution配置安装及生产调用仍阻塞基础边界。更多函数/类型、复杂MAP值/嵌套ExtractValue、DPP具体描述、完整TVF/Rand/数组排序及生成器Task、原生MAP关联Join/NULL空输入/标量多行错误、关闭可选优化的完整SQL和取消/恢复验证留对应[表达式](catalyst-expressions.md)、[去关联](#decorrelate-inner-query-apply)、[Task](spark-plan.md#native-task-iterator)原owner；有实际producer→消费者及范围匹配验证后关闭，不以本批替代父模块验收。普通算子不增加强制导出/导入或物化，不通过Gather或旧链静默回退掩盖缺口。
 
 
 <a id="replace-except-with-filter-qualification"></a>
-## ReplaceExceptWithFilter：实现前的残留 Filter 资格核证
+## ReplaceExceptWithFilter：源规则与原生残留 Filter 资格
 
-**状态：规则尚未移植，默认 Replace Operators 仍拒绝组装。** 此节拥有该规则的源码对照、原生反例、待决定适配及后续完成条件，不另建问题台账。固定 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的 `ReplaceExceptWithFilter.scala:1–118` 完整对象及 `ReplaceOperatorSuite.scala:1–299` 已读取；后者包括原 FixedPoint(100) 五规则、五种Filter/Project形状、右过滤引用列不在左输出的负向、SPARK-26366 NULL/空IN及非确定性场景，未运行JVM suite。另读固定 Optimizer.scala 的 CombineFilters 全对象及 Replace Operators 原七规则顺序、SQLConf 的 replaceExceptWithFilter 默认true。
+**状态：完整规则对象及原七规则批次已实现，限定规则/原生结果验证通过。** 此节拥有源码对照、原生反例、资格适配及剩余边界。固定 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的 `ReplaceExceptWithFilter.scala:1–118` 完整对象及 `ReplaceOperatorSuite.scala:1–299` 已读取；后者包括原 FixedPoint(100) 五规则、五种Filter/Project形状、右过滤引用列不在左输出的负向、SPARK-26366 NULL/空IN及非确定性场景，未运行JVM suite。另读固定 Optimizer.scala 的 CombineFilters 全对象及 Replace Operators 原七规则顺序、SQLConf 的 replaceExceptWithFilter 默认true。
 
 | 固定文件 | SHA256 | git blob |
 |---|---|---|
@@ -3252,12 +3252,15 @@ Task FILTER求值/条件参数规范化的完整适配后续归本节及[原nati
 
 证据：[日常准备](../../runs/dev-prepare/14aa4618e300-build-only/report.json)完成当时生产制品准备；[初始限定反例](../../runs/test-runner/20261122-replace-except-qualification/report.json)两项通过；补充真实非ALL Except/type-aligned及投影sameResult前提后，以[最终反例/模块边界](../../runs/test-runner/20261122-replace-except-qualification-final/report.json)为准；[文档检查](../../runs/test-runner/20261122-replace-except-qualification-docs-final/report.json)另列。未为维护进度表扩展回归或运行JVM/SQL全套。
 
-### 最小适配待决定与后续完成条件
+### 原生资格适配与验证边界
 
-已向用户提出、**尚待决定**：CombineFilters收敛后，若仍残留相邻Filter，则明确拒绝这一规则路径；单层结果继续保留源资格、名称映射及Coalesce/Not/Distinct机制。该保护只阻止有反例的候选，不自行将残留条件拼成And或改变错误/非确定性求值次序。因这属于固定源核心资格的偏离，确认前不实现该保护、不安装不安全原规则，也不开放默认Replace Operators。后续完整资格/求值次序适配仍属最终目标，不能以永久拒绝代替完成。
+[ReplaceExceptWithFilter](../../src/catalyst/optimizer/replace_operators.cpp)保留固定源的非ALL/右Filter形状、投影同源判定、左输出名唯一、子查询拒绝、确定性、精确名称映射及Coalesce/Not/Distinct。沿现有Rule/SQLConfHelper读取typed `spark.sql.optimizer.replaceExceptWithFilter`（默认true），配置关闭时返回原计划，由随后ReplaceExceptWithAntiJoin继续必要降低。生成表达式复用原生绑定事实及现有compiler，不实现值计算。
 
-**所属模块与完成条件：** logical-optimizer / Replace Operators：资格决定后移植整个源对象、native条件绑定/查询配置、按原位置装配完整七规则，并覆盖同源/不同源、名称与身份映射、NULL、不可合并Filter、非确定性/子查询、配置关闭及一般AntiJoin合法降低。必要类型/原生能力不能用Gather或旧链回退代替；额外类型/完整SQL/Task与错误/取消/恢复组合继续归[集合降低](#set-operation-lowering)、[表达式](catalyst-expressions.md)与[Task owner](spark-plan.md#native-task-iterator)，以真实上下游及范围匹配验证关闭。本次只闭合原生反例和决策依据，不缩小完整Optimizer/生产切换目标。
+必要差异：CombineFilters收敛后若根Filter的child仍为Filter，本规则返回原Except；不丢弃内层条件，不自行把残留条件拼成And，不改变求值次序。真实绑定或计划损坏仍传播错误，不作为优化不适用吞掉。此资格适配与完整源对象一起装入原ReplaceIntersectWithSemiJoin之后、ReplaceExceptWithAntiJoin之前；七规则及配置固定点由正式Optimizer工厂拥有，取消原限定read profile才可构造该组的限制。原read前后校验仍拒绝集合输入，不借此开放生产EXCEPT。
 
+验证设计：规则测试覆盖原五种Filter/Project形状、fresh ExprId映射、NULL保护、ALL/不同源/重复名字/缺输出映射/子查询/非确定性拒绝及配置关闭后的AntiJoin；原生夹具保留残留Filter反例，并增加真实规则输出经compiler→DuckDB Filter/Distinct与独立EXCEPT完整行袋比较，覆盖NULL、重复行、全NULL与空输入。框架测试核七规则原顺序及配置固定点。[原生资格与实际结果项](../../runs/test-runner/20261125-except-filter-focused-r4/report.json)与[结构/七规则固定点](../../runs/test-runner/20261125-except-filter-structural-r5/report.json)分别通过；前者报告只复用原生项，不计同轮失败的旧结构夹具。[框架补验](../../runs/test-runner/20261125-except-filter-framework-r3/report.json)通过，核实际七规则构造、缺后端拒绝与必要规则排除保护。[范围回归](../../runs/test-runner/20261125-except-filter-regression-r2/report.json)中的native_optimizer_read、SQLConf、module_boundaries及build_cache通过；不将其中旧框架断言及documentation失败写成全绿。文档缺失链接的[静态基线对照](../../runs/test-runner/20261125-except-filter-regression-r2/documentation-baseline-comparison.json)为HEAD/当前各1480项、新增0项；该对照不是独立重跑基线测试。未运行固定Spark JVM suite。
+
+剩余边界：完整集合SQL/Task准入、额外类型与比较等价域、错误/取消/恢复组合仍归[集合降低](#set-operation-lowering)、[表达式](catalyst-expressions.md)与[Task owner](spark-plan.md#native-task-iterator)。本增量闭合规则和批次，不新增执行阶段或协议，不宣称完整Optimizer或生产集合链完成。
 
 <a id="infer-filters-from-generate"></a>
 ## InferFiltersFromGenerate 与原 Infer Filters 批次
@@ -3279,7 +3282,7 @@ Task FILTER求值/条件参数规范化的完整适配后续归本节及[原nati
 
 真实数据夹具以NativeLocalRelationData持有4行结构体数组：NULL、空数组、含一个NULL struct、两个相同struct；新增谓词由既有compiler/ExpressionExecutor计算，两个Size模式均独立断言 `[false,false,true,true]`。再构造完整DuckDB输入→可选Filter→UNNEST→常量Project原生计划，改写前后每行均为1且都恰好3行，证明NULL元素和重复不被误删；无逐值C++求值或普通算子间导出/导入。另核固定ARRAY/MAP的既有cardinality绑定产生真实native正数谓词。该证据是进程内原生谓词/普通UNNEST组合，**不是完整Generate/PosExplode/Inline Task lowering、位置/字段展开、PG/Worker或MPP验证**；三种生成器的LP合同与普通UNNEST数据证据分述。
 
-[框架测试](../../tests/catalyst/optimizer_framework_test.cpp)同步从missing列表移出Infer Filters，核原组名、规则数及现有其它必需组拒绝。完整Operator Optimization、Push extra predicate及Replace Operators等尚未完成；ReplaceExcept资格决定继续归[原节](#replace-except-with-filter-qualification)，未因本批绕开或视为已批准。
+[框架测试](../../tests/catalyst/optimizer_framework_test.cpp)同步从missing列表移出Infer Filters，核原组名、规则数及现有其它必需组拒绝。完整Operator Optimization等仍有缺口；Replace Operators当前实现归[规则owner](#replace-except-with-filter-qualification)；ReplaceExcept资格适配及验证边界归[原节](#replace-except-with-filter-qualification)。
 
 验证：[日常准备](../../runs/dev-prepare/614143bd0457-build-only/report.json)为当时生产制品准备；[最终规则/native组合/框架/模块边界](../../runs/test-runner/20261122-infer-filters-from-generate/report.json)三项通过，范围对应当前代码和实际制品；[文档检查](../../runs/test-runner/20261122-infer-filters-from-generate-docs/report.json)另列。未重复相邻整个表达式/生成器回归，未用daily旧制品代替新规则测试。
 
@@ -3385,7 +3388,7 @@ Task FILTER求值/条件参数规范化的完整适配后续归本节及[原nati
 
 调用方仍必须显式排除原七项：OptimizeRand、ReorderAssociativeOperator、EliminateSerialization、UnwrapCastInBinaryComparison、OptimizeCsvJsonExprs、NullPropagation、PushFoldableIntoBranches。factory不暗改SQLConf，不改变两个未资格规则的错误域或增加未批准guard。原Optional排除及不可排除保护仍归Optimizer；额外关闭ConstantFolding保留合法保守计划。general域缺完整规则时仍拒绝。
 
-在该精确proof域，Replace Operators保留六条已迁真实规则，仅排除没有producer的ReplaceExceptWithFilter；Decimal/Object组没有producer的未迁项按源空组过滤，不安装identity规则。两轮Operator仍共享真实46规则；FinishAnalysis、LocalRelation、Infer Filters及后续实际适用规则照原顺序执行。Spark原Early Filter and Projection Push-Down/Once位置安装真实无pushdown的V2ScanRelationPushDown，其它V1/write/dynamic-pruning/Python等未迁项由严格域证明排除；cleanup真实BooleanSimplification/PruneFilters、Extract Python后半六规则保留。32个非空源组是本限定profile的观察，不是完整Spark功能完成分母。
+Replace Operators现统一装配七条真实规则；在该精确proof域没有集合producer，原前后资格检查仍保留；Decimal/Object组没有producer的未迁项按源空组过滤，不安装identity规则。两轮Operator仍共享真实46规则；FinishAnalysis、LocalRelation、Infer Filters及后续实际适用规则照原顺序执行。Spark原Early Filter and Projection Push-Down/Once位置安装真实无pushdown的V2ScanRelationPushDown，其它V1/write/dynamic-pruning/Python等未迁项由严格域证明排除；cleanup真实BooleanSimplification/PruneFilters、Extract Python后半六规则保留。32个非空源组是本限定profile的观察，不是完整Spark功能完成分母。
 
 固定Spark4.0.1 `Optimizer.scala:98–275`、`SparkOptimizer.scala`、`V2ScanRelationPushDown.scala`、`V2ScanPartitioningAndOrdering.scala`及OptimizerSuite/BooleanSimplificationSuite/PruneFiltersSuite已核读。固定DuckDB服务通过原native helper供给；CurrentTime仍在FinishAnalysis原apply时机capture并读取真实TimeZone，不填UTC/假快照。Scan proof使用实际NativeFixedScan RTTI及固定schema/snapshot owner，不信description字符串、不触发Batch或分片。LocalRelation仅认已有native owned buffer及类型/行数，不造行codec。
 
@@ -4035,13 +4038,13 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 
 固定 Spark **4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e`** 的 `optimizer/NormalizeFloatingNumbers.scala:61–164`、完整 `NormalizeFloatingPointNumbersSuite.scala` 以及 `Optimizer.scala` 末段原Once位置与nonExcludable名单已实际核读。[永久Rule接口](../../include/cspark/catalyst/optimizer/normalize_floating_numbers.hpp)与[实现](../../src/catalyst/optimizer/normalize_floating_numbers.cpp)保留WINDOW/JOIN pruning、源未指定RuleId的unknown规则身份、左键资格gate、Known根标记短路/幂等与Alias身份；不进入子查询内部计划。Window仅重建partitionSpec，保原window expressions/order/hint/child/output；Join复用原ExtractEquiJoinKeys，逐侧归一key、以真实native EqualTo重建并按源序追加other_condition，不用condition_on_join_keys替代residual。EqualNullSafe继续保Coalesce(default)与IsNull两键，避免NULL与默认零碰撞。重建保Origin/tag及原join type/hint/children，没有Gather、物化或C++值计算。
 
-查询级 `NormalizeFloatingNumbersBindings` 使用既有DefaultLiteralFactory、native comparison binder及[原生normalizer](catalyst-expressions.md#floating-point-normalization)，无替换规则列表。协作者只绑定计划；Rule持不可变callback，调用方保持查询绑定环境存活到同步优化结束，计划仅持owned native definition/snapshot。匹配路径缺factory、返回NULL/错误类/错误child/失效binding均明确拒绝，原binder异常透传。当前支持plain FLOAT/DOUBLE键及其标量表达式，保留源scalar条件表达式整体包装顺序；递归needNormalize识别struct/list/array与map value中的浮点，但尚未资格化的复杂浮点key明确抛Unsupported，非浮点复杂key不误改。needNormalize对MAP只检查value类型；generic MAP只归一values，CreateMap特殊分支在value需归一时按源处理全部children（含keys），两者分开。
+查询级 `NormalizeFloatingNumbersBindings` 使用既有DefaultLiteralFactory、native comparison binder及[原生normalizer](catalyst-expressions.md#floating-point-normalization)，无替换规则列表。协作者只绑定计划；Rule持不可变callback，调用方保持查询绑定环境存活到同步优化结束，计划仅持owned native definition/snapshot。匹配路径缺factory、返回NULL/错误类/错误child/失效binding均明确拒绝，原binder异常透传。原标量域支持plain FLOAT/DOUBLE键及其标量表达式，保留源scalar条件表达式整体包装顺序；本次新增generic LIST/MAP的代码及未验证边界见下文。递归needNormalize仍识别struct/list/array与map value中的浮点；未资格STRUCT、固定ARRAY与未知附件继续抛Unsupported，非浮点复杂key不误改。needNormalize对MAP只检查value类型；generic MAP只归一values，CreateMap特殊分支在value需归一时按源处理全部children（含keys），两者分开。
 
 [OptimizerServices](../../include/cspark/catalyst/optimizer/optimizer_services.hpp)与[原位置装配](../../src/catalyst/optimizer/default_batches.cpp)现提供真实单规则 `NormalizeFloatingNumbers` Once，原nonExcludable保持，不能靠excludedRules绕过。框架测试将其从必拒绝清单移至实际可装配组，并检查原名/Once/真实Rule；完整默认链仍在Operator/Replace Operators/Decimal/Object四组拒绝。**这不是完整默认Optimizer或模块闭合**：生产Session服务供给、复杂归一递归及全链正确性仍未完成。
 
 [本批三项集中验证](../../runs/test-runner/20261123-normalize-floating-rule-final/report.json)首轮通过，包含[专属测试](../../tests/catalyst/normalize_floating_numbers_test.cpp)、Optimizer框架和模块边界。专属测试核FLOAT/DOUBLE、六种join type的结构、反向key、多key/residual、NULL-safe双键、Known/Alias/Origin/tag、子查询边界、坏/缺callback、类型门禁、真实Services/Once/保护名单及完整默认仍拒绝。执行证据为Rule→真实提键→ShuffledHashJoinExec→EnsureRequirements→完整native Task→计划serde，对独立DuckDB SQL比较NaN/±0/NULL普通与NULL-safe行袋；普通7行、NULL-safe8行。Window由fixture将实际Rule partitionSpec接入既有ranking native LogicalWindow并经serde与SQL对照，**没有实现或证明WindowExec Task backend**。原native normalizer位模式/单次/错误证据按原owner限定复用，未重复回归，不外推多Worker、Shuffle跨分区或全部键/配置域。
 
-**剩余待办与完成条件（原owner即本节）：** 保留完整源normalize递归的Alias/CreateNamedStruct/CreateArray/CreateMap/If/CaseWhen/Coalesce、generic struct/array/map机制；所需factory和NULL/附件/错误/求值资格须逐项接入，不把复杂类型拒绝当最终覆盖。[TransformValues永久节点/native帧](catalyst-expressions.md#transform-values-native)已由真实Project Task消费并验证，generic map归一仍待接；构造器/条件递归本批已在下述限定域迁入并验证；完整generic分解及其它未资格域仍待补齐。聚合normalize准确归固定SparkStrategies.scala:589–595/618–629的Aggregation策略，AggUtils消费其prepared参数；当前C++NormalizeKey接口和身份规则已存在，真实normalizer组合及生产策略装配仍待验证/接入，不把Rule扩大到Aggregate或所有表达式；WindowExec/Planner/Task及分布hash/排序消费者的真实交接分别归原PP/Task owner。完成条件是完整原递归和必要资格、实际上下游消费者与范围匹配组合证据，不按本条Rule或batch数量升级整个模块。
+**剩余待办与完成条件（原owner即本节）：** 保留完整源normalize递归的Alias/CreateNamedStruct/CreateArray/CreateMap/If/CaseWhen/Coalesce、generic struct/array/map机制；所需factory和NULL/附件/错误/求值资格须逐项接入，不把复杂类型拒绝当最终覆盖。[TransformValues永久节点/native帧](catalyst-expressions.md#transform-values-native)已由真实Project Task消费并验证，generic map归一的本次适配见下文，尚待集中验证；构造器/条件递归此前已在下述限定域迁入并验证；generic STRUCT、固定ARRAY及其它未资格域仍待补齐。聚合normalize准确归固定SparkStrategies.scala:589–595/618–629的Aggregation策略，AggUtils消费其prepared参数；当前C++NormalizeKey接口和身份规则已存在，真实normalizer组合及生产策略装配仍待验证/接入，不把Rule扩大到Aggregate或所有表达式；WindowExec/Planner/Task及分布hash/排序消费者的真实交接分别归原PP/Task owner。完成条件是完整原递归和必要资格、实际上下游消费者与范围匹配组合证据，不按本条Rule或batch数量升级整个模块。
 
 
 #### 构造器与条件递归的限定补齐
@@ -4050,7 +4053,7 @@ Optimizer排除配置动态接线批次：固定SQLConf.scala:330–337/5760的p
 
 [三项最终验证](../../runs/test-runner/20261123-normalize-constructors-final-r2/report.json)通过：新[专属测试](../../tests/catalyst/normalize_floating_constructors_test.cpp)、原标量规则/Join Task及模块边界。源SPARK-32258的If/CaseWhen结构、constructor遍历/配置、nested nullability构造器域、Alias/Known幂等、真实Join/Window逻辑消费、native ExpressionExecutor与Project Task/计划serde分别以独立SQL/IEEE位对照。错误路径验证selected cast错误透传、未选中分支不执行、缺/坏/抛错struct factory拒绝。[首轮](../../runs/test-runner/20261123-normalize-constructors-final/report.json)仅主线程新增metadata夹具的C++初始化写法编译失败，修为真实MetadataBuilder后运行r2，未执行过失败产品断言，未改保护或扩大回归。
 
-**限定域与待办：** 含非空字段metadata的浮点Attribute被Known包装后，固定源CreateNamedStruct本身会重算为empty字段metadata；本项目严格附件合同明确拒绝该constructor，专属测试已固定该拒绝，不伪称全部metadata保留。generic STRUCT属性/typedNULL STRUCT、固定ARRAY及generic array/map分解仍未在本提交补齐，SPARK-49863属性场景没有被nested constructor测试替代。generic LIST/MAP已有未验证隔离代码；generic STRUCT多求值见证未运行、不能称Spark默认链缺陷，任何必要保护/单次适配仍须有具体依据再讨论。后续代码只保存WIP，不计模块或集成闭合。
+**限定域与待办：** 含非空字段metadata的浮点Attribute被Known包装后，固定源CreateNamedStruct本身会重算为empty字段metadata；本项目严格附件合同明确拒绝该constructor，专属测试已固定该拒绝，不伪称全部metadata保留。generic STRUCT属性/typedNULL STRUCT、固定ARRAY及generic array/map分解仍未在本提交补齐，SPARK-49863属性场景没有被nested constructor测试替代。原 `6971196fe` 的generic LIST/MAP与三份资格夹具正在适配受管规划图：正常类型附件、NULL、Origin/tag及Known幂等由原有ArrayTransform/TransformValues/native normalizer承担；未知附件、generic STRUCT与固定ARRAY继续拒绝。聚合fixture只用显式SparkPlannerBackend、Member日志与外部Root，保DISTINCT无PreparedByPlanner证明时拒绝，以及canonical输出对raw DuckDB代表值的原验收断言。STRUCT夹具只运行显式候选观察，不安装generic STRUCT规则。本次用户明确停止构建：正式所选九项的r1在CMake PG兼容target重复时失败，修复后r2配置通过，构建到272/644时按用户要求中断，零产品测试执行。产品适配未完成构建/运行验收，聚合±0代表值和DISTINCT仍未关闭，不计默认聚合策略完成。仅作者静态自检，没有新增subagent或独立审查。源码依据为固定NormalizeFloatingNumbers.scala:96–149、完整NormalizeFloatingPointNumbersSuite.scala与SparkStrategies/AggUtils的实际分组/四阶段分支；C++ only owner/factory适配不改变计算/Shuffle/状态权威。
 
 ### ResolveTimeZone 的配置读取时机
 
@@ -4085,3 +4088,6 @@ r5 内联表转换失败的 cause 迁移缺口：通用 PlanningFailure 捕获�
 collector 805a960e5 的[转换 cause 集中报告](../../../../spark-lp-ep-collector/cspark/runs/test-runner/20261125-planning-native-conversion-cause-r1/report.json)四项全部构建：EvalInlineTables、ResolveInlineTables、ConstantFolding 原完整夹具通过；PushFoldableIntoBranches 仍报 invalid_boolean→BOOL 转换错误，未关闭。内联表现保原错误包装/cause及失败后成功求值，未改测试断言。分支折叠失败不能归因于内联表，下一步须核固定 DuckDB 实际比较绑定/执行次序与原 NULL 左操作数夹具，不用历史 execute_function 结论代替当前源码证据；未知错误资格继续保守透传，完整错误域仍未验收。未新增独立审查。
 
 后续实际从当前依赖 `v2.0.0-source.tar.gz` 重读 `src/function/scalar/comparison/comparison.cpp:75–85,147–155` 与 `src/execution/expression_executor/execute_function.cpp:234–245`：普通比较经 BoundComparisonExpression::Create 创建 DEFAULT_NULL_HANDLING 函数，NULL 常量可在右操作数执行前返回；null-safe 为 SPECIAL_HANDLING。结合原 owner 既有错误反例和当前规则未含native资格 guard，分支折叠仍为原产品缺陷，不是应删除/改写的旧测试预期。原资格决定状态保持，未扩展本轮错误策略或悄悄修改默认排除配置。
+
+
+原浮点WIP本次收尾证据：正式[依赖准备首轮](../../runs/dev-prepare/20261125-normalize-wip-environment/report.json)因gRPC配方变量不一致失败，恢复固定内部变量后[环境r2](../../runs/dev-prepare/20261125-normalize-wip-environment-r2/report.json)完成。正式[所选九项r1](../../runs/test-runner/20261125-normalize-wip-r1/report.json)在PG兼容target重名时停止，修正后[所选九项r2](../../runs/test-runner/20261125-normalize-wip-r2/report.json)为用户要求中断；无通过结果。未更改固定依赖版本、wire、Shuffle或Task计算权威。集合恢复夹具使用独立producer owner回收并验证原Connection失效后再交consumer，聚合fixture以真实SparkPlannerBackend/Member请求日志/外部Root取代旧shared_ptr规划图；原raw代表值验收断言与缺DISTINCT证明的拒绝继续保留。

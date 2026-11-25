@@ -71,6 +71,7 @@ SQLConfModule::SQLConfModule()
       session_local_time_zone(declaration("spark.sql.session.timeZone", "The ID of session local timezone in the format of either region-based zone IDs or zone offsets. Region IDs must have the form 'area/city', such as 'America/Los_Angeles'. Zone offsets must be in the format '(+|-)HH', '(+|-)HH:mm' or '(+|-)HH:mm:ss', e.g '-08', '+01:00' or '-13:33:33'. Also 'UTC' and 'Z' are supported as aliases of '+00:00'. Other short names are not recommended to use because they can be ambiguous.", "2.2.0", false)->string_conf().transform(qualify_timezone).create_with_default_function(default_timezone)),
       streaming_optimize_one_row_plan_enabled(declaration("spark.sql.streaming.optimizeOneRowPlan.enabled", "When true, enable OptimizeOneRowPlan rule for the case where the child is a streaming Dataset. This is a fallback flag to revert the 'incorrect' behavior, hence this configuration must not be used without understanding in depth. Use this only to quickly recover failure in existing query!", "4.0.0", true)->boolean_conf().create_with_default(false)),
       shuffle_target_postshuffle_input_size(declaration("spark.sql.adaptive.shuffle.targetPostShuffleInputSize", "(Deprecated since Spark 3.0)", "1.6.0", true)->bytes_conf(lemo::network::util::ByteUnit::BYTE).check_value([](int64_t value) { return value > 0; }, "advisoryPartitionSizeInBytes must be positive").create_with_default_string("64MB")),
+      replace_except_with_filter(declaration("spark.sql.optimizer.replaceExceptWithFilter", "Replace eligible same-source EXCEPT with a negated right filter.", "2.3.0", true)->boolean_conf().create_with_default(true)),
       cbo_enabled(declaration("spark.sql.cbo.enabled", "Enables CBO for estimation of plan statistics when set true.", "2.2.0", false)->boolean_conf().create_with_default(false)),
       join_reorder_enabled(declaration("spark.sql.cbo.joinReorder.enabled", "Enables join reorder in CBO.", "2.2.0", false)->boolean_conf().create_with_default(false)),
       join_reorder_dp_threshold(declaration("spark.sql.cbo.joinReorder.dp.threshold", "The maximum number of joined nodes allowed in the dynamic programming algorithm.", "2.2.0", false)->int_conf().check_value([](int32_t number) { return number > 0; }, "The maximum number must be a positive integer.").create_with_default(12)),
@@ -118,6 +119,7 @@ const SQLConfModule &SQLConfModule::get() {
     if (state.error) std::rethrow_exception(state.error);
     return *state.value;
 }
+bool SQLConf::replace_except_with_filter() const { return get_conf(*SQLConfModule::get().replace_except_with_filter); }
 bool SQLConf::cbo_enabled() const { return get_conf(*SQLConfModule::get().cbo_enabled); }
 bool SQLConf::join_reorder_enabled() const { return get_conf(*SQLConfModule::get().join_reorder_enabled); }
 int32_t SQLConf::join_reorder_dp_threshold() const { return get_conf(*SQLConfModule::get().join_reorder_dp_threshold); }
