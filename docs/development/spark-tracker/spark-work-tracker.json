@@ -2197,9 +2197,9 @@
       "goal": "保V1/V2/FileScan分派、残余重建、列裁剪/ExprId和部分下推合同。",
       "acceptance": "源码与provider/生产组装分开；不由pushed推断完整计算。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码完成，待发布main；未编译/测试/review。",
+      "delivery": "31ca0303b已推送main；仅源码发布，未编译/测试/review。",
       "next": "按固定依赖继续group-based row-level scan与runtime group filtering。",
       "note": "原保守V2Scan规则未扩域；V1外部Filter/FileScan kernel显式provider、CHAR/VARCHAR类型策略尚待适配。",
       "documents": [
@@ -2209,6 +2209,38 @@
       "depends_on": [
         "CORE-V2-PREDICATE-CONVERSION",
         "CORE-NESTED-SCHEMA-PRUNING"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-GROUP-BASED-ROW-LEVEL-SCAN",
+      "title": "翻译 group-based row-level extractor 与扫描规划整模块",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-GROUP-BASED-ROW-LEVEL-SCAN",
+      "source": "固定Spark4.0.1 patterns.scala extractor和GroupBasedRowLevelOperationScanPlanning整规则。",
+      "goal": "保操作原条件、对象身份、多读限制、共享Scan及MERGE残余谓词合同。",
+      "acceptance": "源码与DML/provider/运行时分开；不因规则存在放开通用early组。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码成包，待推送main；未编译/测试/review。",
+      "next": "继续同一依赖链的runtime group filtering完整规则。",
+      "note": "extractor归plans；真实规则依固定顺序接入限定read profile；缺全量V2 pushdown/PushVariant仍拒绝通用组。",
+      "documents": [
+        "docs/reference/spark-plan.md#group-based-row-level-scan"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-V2-PUSH-DOWN-UTILS",
+        "CORE-V2-BATCH-WRITE-MODEL"
       ],
       "reports": [],
       "updated": "2026-11-26"

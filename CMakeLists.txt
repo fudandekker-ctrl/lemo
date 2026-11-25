@@ -151,6 +151,7 @@ if(NOT EXISTS "${LEMO_BOOST_ROOT}/include/boost/multiprecision/cpp_int.hpp" OR
   message(FATAL_ERROR "Prepare pinned Boost headers through scripts/prepare_dev.py or scripts/run_tests.py")
 endif()
 lemo_module(lemo_catalyst_plans
+  src/catalyst/planning/group_based_row_level_operation.cpp
   src/catalyst/connector/write/write_builder.cpp
   src/catalyst/plans/logical/v2_write_commands.cpp
   src/catalyst/plans/logical/resolve_connector_references.cpp
@@ -199,6 +200,7 @@ lemo_module(lemo_spark_execution
   src/execution/datasources/v2/v2_expression_utils.cpp
   src/execution/datasources/v2/distribution_and_ordering_utils.cpp
   src/execution/datasources/v2/push_down_utils.cpp
+  src/execution/datasources/v2/group_based_row_level_operation_scan_planning.cpp
   src/execution/datasources/v2/v2_writes.cpp
   src/execution/datasources/v2/optimize_metadata_only_delete_from_table.cpp
   src/execution/datasources/insert_into_hadoop_fs_relation_command.cpp

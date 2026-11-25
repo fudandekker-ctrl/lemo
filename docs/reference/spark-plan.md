@@ -1024,7 +1024,7 @@ CatalogTablePartition 元信息与 CatalogTable.normalize 为源关系的配套�
 
 数据嵌套裁剪受 typed nestedSchemaPruning 开关及实际 FileFormat::Kind::Parquet/Orc 资格约束；文件 metadata 可以在其它格式下继续按源裁剪，不能把所有 MetadataAttribute 当文件 metadata。SelectedField 覆盖数组/MAP/ElementAt 提取链，null-check 可选根和复杂 key 保留源资格；ProjectionOverSchema 只使用原输出集，子查询只按外部 references 识别。零字段 SubqueryExpressionMarker 识别模板家族，不让纯表达式库引用 LogicalPlan，schema 帮助模块不构造第二计算类型或 evaluator。
 
-early rules 在限定 read profile 保 SchemaPruning → V1Writes → V2ScanRelationPushDown → V2ScanPartitioningAndOrdering 的固定相对顺序；完整通用组仍因 GroupBasedRowLevelOperationScanPlanning、V2Writes 等未组装而拒绝。新元信息不自动提供真实文件 reader/列投影后端，现物理资格未放开。
+early rules 在限定 read profile 保 SchemaPruning → V1Writes → V2ScanRelationPushDown → V2ScanPartitioningAndOrdering 的固定相对顺序；完整通用组仍因全量 V2ScanRelationPushDown、PushVariantIntoScan 等未组装而拒绝；后续 group-based scan 与 V2Writes 源码接入见本页对应 owner。新元信息不自动提供真实文件 reader/列投影后端，现物理资格未放开。
 
 实读固定 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 execution SchemaPruning 210 行（SHA256 `a1101ba02061b6f285d944e661af5ee77d8fcd94b7c11416ba022ed61863e630`）、表达式 SchemaPruning 173 行、ProjectionOverSchema 85 行和 SelectedField 157 行全文并核 inventory。SchemaUtils.restoreOriginalOutputNames 复用既有实现。测试源码实读 Catalyst SchemaPruningSuite 25–146、SelectedFieldSuite 62–118/140–167/302–346/437–491、execution SchemaPruningSuite 110–180/305–368/919–1009/1080–1165，覆盖关闭优化、metadata/顺序/大小写、相关子查询、ElementAt 与多个过滤器等主题；未遍读其余 reader fixture，也未运行这些测试。本包只写源码，未编译、测试、新增 tests 或 review，不能登记真实生产扫描裁剪已通过。
 
@@ -1801,3 +1801,12 @@ LocalTable/Range 上方 Project/Filter 的真实分片 evaluator 接线与能力
 列裁剪最后构建实际 Scan，从实际 readSchema 生成输出属性并恢复原 ExprId；嵌套裁剪复用纯 SchemaPruning。无相应可选角色保留原谓词/输出，不假设扫描接受下推。V1 外部 Filter 的转换/重建是显式 owner 内适配，未提供时拒绝对应路径；FileScan 的过滤 kernel 通过真实本地引擎 provider 适配，未宣称整个 FileScanBuilder 已迁移。DuckDB 原生 schema/type annotations 保留；Spark CHAR/VARCHAR 专门替换策略尚未对齐，归类型映射后续项。
 
 这些是受管规划描述及可选 builder 能力，不增加 Task 计算器、传输 codec 或提交权威。原保守 V2ScanRelationPushDown 尚未按本模块扩展，七种能力没有由此自动获得生产 provider。固定源和测试主题只作源码对照；本包按用户要求仅写代码，未编译、测试、新增测试或独立 review。
+
+<a id="group-based-row-level-scan"></a>
+### Group-based row-level 扫描规划（仅源码）
+
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 patterns.scala/GroupBasedRowLevelOperation 与 GroupBasedRowLevelOperationScanPlanning.scala 整规则已翻译。共享 extractor 按真实 table/scan 对象身份寻找 read occurrence；允许本地重写后零读取，只允许 UPDATE 的两个原表读取或两个相同 Scan，其他形状保源错误 `_LEGACY_ERROR_TEMP_3056`。extractor 归 plans，无 plans → optimizer/execution 反链。
+
+扫描规划从操作原 condition 提取表内引用，归一属性，排除子查询后调用实际 PushDownUtils；从 post-scan ExpressionSet 判断完整计算，不能从 pushed 推断。builder 只构建一次，UPDATE 的 UNION 两支共享同一 Scan，各支按自身原属性恢复 ExprId。MERGE 只从目标表左侧 join 条件中移除数据源已完整计算的谓词，空条件恢复 TRUE。原重写残余过滤保留。
+
+限定 read profile 的 early rules 在 SchemaPruning 与 V1Writes 之间装入真实规则，保固定源相对次序；通用组仍因全量 V2 pushdown/PushVariant 等未组装而拒绝，不以本规则存在放开 DML 执行。固定 tests 源码实读 GroupBasedDeleteFromTableSuite 的 IN/subquery runtime group filtering 及 DPP/AQE 开关主题，未执行。本包未编译、测试、新增测试或独立 review；实际 row-level provider、DML 生产者、写入/提交运行时仍未接通。

@@ -30,6 +30,8 @@ V2Writes batch 域与 metadata-delete 逻辑规则归 `lemo_spark_execution`，�
 
 V2 可选下推角色归 Catalyst connector；PushDownUtils 的分派/重建/裁剪归 `lemo_spark_execution`，纯类型/字段算法仍归 expressions，不反向依赖 execution，见[下推 owner](spark-plan.md#v2-push-down-utils)。
 
+GroupBasedRowLevelOperation 纯 extractor 归 `lemo_catalyst_plans`；依赖 PhysicalOperation/PushDownUtils 的 scan rule 归 `lemo_spark_execution`，见[row-level 扫描 owner](spark-plan.md#group-based-row-level-scan)。
+
 ## 查询执行源码导航
 
 | 交接 | 源码入口 |

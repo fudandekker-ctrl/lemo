@@ -38,6 +38,7 @@
 #include "lemo/execution/datasources/prune_file_source_partitions.hpp"
 #include "lemo/execution/optimize_metadata_only_query.hpp"
 #include "lemo/execution/datasources/v2/v2_writes.hpp"
+#include "lemo/execution/datasources/v2/group_based_row_level_operation_scan_planning.hpp"
 #include "lemo/execution/datasources/v2/optimize_metadata_only_delete_from_table.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/dynamicpruning/partition_pruning.hpp"
@@ -62,6 +63,7 @@ SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
         // only by this exact read proof, never by a general write fallback.
         const auto session = QueryExecutionSession::active_session();
         return {catalyst::NodeFactory<datasources::SchemaPruning>::make(access),
+            catalyst::NodeFactory<datasources::v2::GroupBasedRowLevelOperationScanPlanning>::make(access, services().collapse_project),
             catalyst::NodeFactory<datasources::V1Writes>::make(access),
             catalyst::NodeFactory<datasources::v2::V2ScanRelationPushDown>::make(access),
             catalyst::NodeFactory<datasources::v2::V2ScanPartitioningAndOrdering>::make(access),
@@ -70,7 +72,7 @@ SparkOptimizer::RuleList SparkOptimizer::early_scan_push_down_rules() const {
             catalyst::NodeFactory<datasources::PruneFileSourcePartitions>::make(access,
                 services().collapse_project, services().statistics)};
     }
-    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Early Filter and Projection Push-Down: GroupBasedRowLevelOperationScanPlanning, V2ScanRelationPushDown, PushVariantIntoScan are not assembled");
+    throw catalyst::UnsupportedOptimizerPath("SparkOptimizer Early Filter and Projection Push-Down: the full V2ScanRelationPushDown and PushVariantIntoScan are not assembled");
 }
 SparkOptimizer::RuleList SparkOptimizer::pre_cbo_rules() const {
     auto access = catalyst::CurrentAccess::get();
