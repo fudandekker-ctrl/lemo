@@ -1,4 +1,4 @@
-// Native binding adaptation of Spark 4.0.1 ArrayTransform planning contract.
+// Native binding adaptation of Spark 4.0.1 array transform/filter contracts.
 // Fixed DuckDB 2.0.0 owns list execution, captures, index vectors and memory.
 #include "lemo/duckdb/semantic.hpp"
 #include <duckdb/main/client_context.hpp>
@@ -25,7 +25,8 @@ d::unique_ptr<d::Expression> bind_native_zero_based_lambda_index(d::Connection &
     }
     return bind_native_cast(connection, std::move(index), d::LogicalType::INTEGER);
 }
-d::unique_ptr<d::Expression> bind_native_list_transform(d::Connection &connection,
+namespace {
+d::unique_ptr<d::Expression> bind_list_lambda(d::Connection &connection, const char *name,
     d::unique_ptr<d::Expression> argument, d::unique_ptr<d::Expression> body, d::idx_t parameter_count,
     d::vector<d::unique_ptr<d::Expression>> captures) {
     if (!argument || !body || parameter_count < 1 || parameter_count > 2)
@@ -53,11 +54,34 @@ d::unique_ptr<d::Expression> bind_native_list_transform(d::Connection &connectio
     arguments.push_back(std::move(argument));
     arguments.push_back(d::make_uniq<d::BoundLambdaExpression>(d::ExpressionType::LAMBDA, d::LogicalType::LAMBDA,
         std::move(body), parameter_count));
-    auto result = bind_native_scalar(connection, "main", "list_transform", std::move(arguments));
+    auto result = bind_native_scalar(connection, "main", name, std::move(arguments));
     if (result->GetExpressionClass() != d::ExpressionClass::BOUND_FUNCTION)
         throw std::logic_error("native list lambda binding lost function expression");
     auto &function = result->Cast<d::BoundFunctionExpression>();
     for (auto &capture : captures) function.GetChildrenMutable().push_back(std::move(capture));
+    return result;
+}
+} // namespace
+d::unique_ptr<d::Expression> bind_native_list_transform(d::Connection &connection,
+    d::unique_ptr<d::Expression> argument, d::unique_ptr<d::Expression> body, d::idx_t parameter_count,
+    d::vector<d::unique_ptr<d::Expression>> captures) {
+    return bind_list_lambda(connection, "list_transform", std::move(argument), std::move(body),
+        parameter_count, std::move(captures));
+}
+d::unique_ptr<d::Expression> bind_native_list_filter(d::Connection &connection,
+    d::unique_ptr<d::Expression> argument, d::unique_ptr<d::Expression> predicate, d::idx_t parameter_count,
+    d::vector<d::unique_ptr<d::Expression>> captures) {
+    // A filter changes cardinality. A fixed native ARRAY cannot retain its
+    // declared length, even though DuckDB can implicitly cast it to LIST.
+    if (!argument || argument->GetReturnType().id() != d::LogicalTypeId::LIST)
+        throw std::invalid_argument("native list filter requires variable-length LIST input");
+    if (!predicate || !predicate->GetReturnType().EqualsIncludingCollation(d::LogicalType::BOOLEAN))
+        throw std::invalid_argument("native list filter requires a BOOLEAN lambda predicate");
+    const auto type = argument->GetReturnType();
+    auto result = bind_list_lambda(connection, "list_filter", std::move(argument), std::move(predicate),
+        parameter_count, std::move(captures));
+    if (!result->GetReturnType().EqualsIncludingCollation(type))
+        throw std::invalid_argument("native list filter changed its input element type");
     return result;
 }
 } // namespace lemo

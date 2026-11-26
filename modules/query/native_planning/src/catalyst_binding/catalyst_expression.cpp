@@ -647,6 +647,83 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         const auto physical_parameter_count=local.slots.size();
         auto body = compile_bound(transform->function_for_eval(), local);
         result = bind_native_list_transform(connection_, std::move(argument), std::move(body), physical_parameter_count, std::move(local.native_captures));
+    } else if (auto filter = access.cast<const c::ArrayFilter>(expression)) {
+        if (!filter->check_argument_data_types().is_success() ||
+            filter->argument()->data_type().id() != d::LogicalTypeId::LIST)
+            throw std::invalid_argument("ArrayFilter native compilation requires variable-length LIST input");
+        const auto lambda = access.cast<const c::LambdaFunction>(filter->function());
+        if (!lambda || lambda->arguments().empty() || lambda->arguments().size() > 2 ||
+            !lambda->data_type().EqualsIncludingCollation(d::LogicalType::BOOLEAN))
+            throw std::invalid_argument("ArrayFilter requires a BOOLEAN lambda with one or two parameters");
+        const auto parameters = lambda->arguments();
+        const auto element = access.cast<const c::NamedLambdaVariable>(parameters[0]);
+        const auto index = parameters.size() == 2 ? access.cast<const c::NamedLambdaVariable>(parameters[1]) :
+            execution::PlanningBorrow<const c::NamedLambdaVariable>{};
+        const auto facts = filter->argument()->type_annotations();
+        c::validate_type_annotations(filter->argument()->data_type(), facts);
+        auto argument = compile_child(filter->argument());
+        const auto element_type = d::ListType::GetChildType(argument->GetReturnType());
+        if (!element || !element->data_type().EqualsIncludingCollation(element_type) ||
+            element->nullable() != (!facts || facts->contains_null().value_or(true)) ||
+            !c::same_type_annotations(element->type_annotations(), facts ? facts->children().at(0) : c::TypeAnnotationsPtr{}) ||
+            (parameters.size() == 2 && (!index || index->data_type() != d::LogicalType::INTEGER ||
+                index->nullable() || index->type_annotations() || index->expr_id() == element->expr_id())))
+            throw std::invalid_argument("ArrayFilter lambda parameter differs from its native input layout");
+        CompilationScope local;
+        local.parent = &scope;
+        if (index) local.slots.push_back(d::LogicalType::BIGINT);
+        local.slots.push_back(element_type);
+        local.parameters.push_back({element, d::make_uniq<d::BoundReferenceExpression>(element_type, index ? 1 : 0)});
+        if (index) local.parameters.push_back({index, bind_native_zero_based_lambda_index(connection_, 0)});
+        const auto parameter_count = local.slots.size();
+        auto predicate = compile_bound(filter->function_for_eval(), local);
+        result = bind_native_list_filter(connection_, std::move(argument), std::move(predicate),
+            parameter_count, std::move(local.native_captures));
+    } else if (auto filter = access.cast<const c::MapFilter>(expression)) {
+        if (!filter->check_argument_data_types().is_success())
+            throw std::invalid_argument("MapFilter native compilation requires valid MAP input");
+        const auto lambda = access.cast<const c::LambdaFunction>(filter->function());
+        if (!lambda || lambda->arguments().size() != 2 ||
+            !lambda->data_type().EqualsIncludingCollation(d::LogicalType::BOOLEAN))
+            throw std::invalid_argument("MapFilter requires a BOOLEAN lambda with key/value parameters");
+        const auto parameters = lambda->arguments();
+        const auto key = access.cast<const c::NamedLambdaVariable>(parameters[0]);
+        const auto value = access.cast<const c::NamedLambdaVariable>(parameters[1]);
+        const auto facts = filter->argument()->type_annotations();
+        c::validate_type_annotations(filter->argument()->data_type(), facts);
+        auto argument = compile_child(filter->argument());
+        const auto map_type = argument->GetReturnType();
+        if (!key || !value || key->expr_id() == value->expr_id() || key->nullable() ||
+            map_type.id() != d::LogicalTypeId::MAP ||
+            !key->data_type().EqualsIncludingCollation(d::MapType::KeyType(map_type)) ||
+            !value->data_type().EqualsIncludingCollation(d::MapType::ValueType(map_type)) ||
+            value->nullable() != (!facts || facts->contains_null().value_or(true)) ||
+            !c::same_type_annotations(key->type_annotations(), facts ? facts->children().at(0) : c::TypeAnnotationsPtr{}) ||
+            !c::same_type_annotations(value->type_annotations(), facts ? facts->children().at(1) : c::TypeAnnotationsPtr{}))
+            throw std::invalid_argument("MapFilter lambda parameters differ from its native MAP layout");
+        d::vector<d::unique_ptr<d::Expression>> entry_arguments;
+        entry_arguments.push_back(std::move(argument));
+        auto entries = bind_native_scalar(connection_, "main", "map_entries", std::move(entry_arguments));
+        const auto entry_type = d::ListType::GetChildType(entries->GetReturnType());
+        CompilationScope local;
+        local.parent = &scope;
+        local.slots.push_back(entry_type);
+        const auto field = [&](int32_t ordinal) {
+            d::vector<d::unique_ptr<d::Expression>> arguments;
+            arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(entry_type, 0));
+            arguments.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(ordinal)));
+            return bind_native_scalar(connection_, "main", "struct_extract_at", std::move(arguments));
+        };
+        local.parameters.push_back({key, field(1)});
+        local.parameters.push_back({value, field(2)});
+        // The native lambda has one physical entry parameter; the two Spark
+        // variables are positional extracts from that same original entry.
+        auto predicate = compile_bound(filter->function_for_eval(), local);
+        auto filtered = bind_native_list_filter(connection_, std::move(entries), std::move(predicate),
+            1, std::move(local.native_captures));
+        d::vector<d::unique_ptr<d::Expression>> map_arguments;
+        map_arguments.push_back(std::move(filtered));
+        result = bind_native_scalar(connection_, "main", "map_from_entries", std::move(map_arguments));
     } else if (auto transform = access.cast<const c::TransformValues>(expression)) {
         if (!transform->check_argument_data_types().is_success())
             throw std::invalid_argument("TransformValues native compilation requires valid MAP argument");
