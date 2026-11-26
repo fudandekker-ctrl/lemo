@@ -601,13 +601,19 @@ private:
 // authentication and admission; it does not claim Worker payload execution.
 class RecoveryMetadataOwner final : public AdaptiveMaterializationObserver {
 public:
+    explicit RecoveryMetadataOwner(std::shared_ptr<std::vector<TaskIdentity>> invalidations = {})
+        : invalidations_(std::move(invalidations)) {}
     bool source_controls_replanning() const noexcept override { return true; }
     void completed(uint32_t,std::shared_ptr<const Materialization>) override {}
-    void invalidated(const TaskIdentity &,const std::string &) override {}
+    void invalidated(const TaskIdentity &identity,const std::string &) override {
+        if(invalidations_)invalidations_->push_back(identity);
+    }
     std::optional<AdaptiveShuffleStatistics> shuffle_statistics(std::shared_ptr<const Materialization>,uint32_t) override {
         throw std::logic_error("metadata fixture must not issue an alternative statistics view");
     }
     void close(std::exception_ptr) override {}
+private:
+    std::shared_ptr<std::vector<TaskIdentity>> invalidations_;
 };
 // A real Session extension injects a fresh Exchange or a genuine rule failure
 // after source Stages exist. Initial preparation remains untouched.
@@ -708,8 +714,9 @@ void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
         value->statistics=summarize_stage(definition->plan(),definition->query(),definition->sha256(),binding.producer_stage,manifests);
         return std::shared_ptr<const Materialization>(std::move(value));
     };
+    auto invalidations=std::make_shared<std::vector<TaskIdentity>>();
     auto factory=make_native_source_shuffle_query_stage_observer(access,controller->registry(),
-        [](auto,auto) { return std::make_unique<RecoveryMetadataOwner>(); });
+        [invalidations](auto,auto) { return std::make_unique<RecoveryMetadataOwner>(invalidations); });
     auto observer=factory(definition,{});
     auto first=selected(1,0);observer->completed(binding.producer_stage,first);driver->completed(binding.producer_stage,first);
     if (!cancel && !rewrite) {
@@ -766,6 +773,8 @@ void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
     auto old_core=access.cast<const NativeAQEShuffleReadPlanningRDD>(read->execute())->read_core();
     observer->invalidated(first->statistics.selected.front(),"fixture pre-Result generation loss");
     driver->invalidated(first->statistics.selected.front());
+    observer->invalidated(first->statistics.selected.front(),"duplicate current loss");
+    check(invalidations->size()==1,"duplicate invalidation must not notify source recovery twice");
     auto renewed=controller->recover_invalidated_shuffles();
     check(renewed.submissions.size()==1 && !controller->provisional_result_plan() && !driver->take_result_admission(),
         "pre-Result loss must withdraw the pending candidate and rebuild only its Shuffle Stage");
@@ -782,12 +791,27 @@ void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
     check(controller->advance_final_plan_update().submissions.empty(),"renewed source plan must still await admission");
     auto next=driver->prepare(access,controller,definition,definition->plan().result_stage,1);
     check(next && next->sources[0]==fresh,"renewed candidate must use the replacement selected snapshot");
+    auto unrelated=fresh->statistics.selected.front();unrelated.attempt_id+=10;
+    observer->invalidated(first->statistics.selected.front(),"late old generation before admission");
+    observer->invalidated(unrelated,"unselected attempt before admission");
+    driver->invalidated(first->statistics.selected.front());driver->invalidated(unrelated);
+    check(invalidations->size()==1 && !driver->take_result_admission(),
+        "old or unselected attempts must preserve the pending candidate without manufacturing a receipt");
+    auto current_statistics=observer->shuffle_statistics(fresh,binding.output_port);
+    check(current_statistics && current_statistics->source==fresh,
+        "late invalidations must retain the current selected statistics witness");
+    auto foreign=unrelated;foreign.query_id="foreign-recovery-query";
+    rejects([&] { observer->invalidated(foreign,"foreign query invalidation"); });
+    rejects([&] { driver->invalidated(foreign); });
     current=fresh;
     auto prepared=admission.prepare_source_revision(*next,lookup,[](const auto &) { return true; });
     check(bool(prepared),"fresh metadata candidate must pass the existing admission owner");
     admission.commit_revision(std::move(*prepared),[](const auto &) {},lookup);
     check(admission.validated_plan().snapshot()==next->decision.snapshot,"fresh candidate must be installed before its source receipt");
     driver->finish(access,controller,definition,next->decision.snapshot,true);
+    observer->invalidated(first->statistics.selected.front(),"late old generation after installation");
+    driver->invalidated(first->statistics.selected.front());
+    check(invalidations->size()==1,"late old invalidation must not escape the registry after installation");
     auto receipt=driver->take_result_admission();check(receipt && *receipt,"renewed candidate lost its installed receipt");
     auto submitted=controller->resolve_result_admission(*receipt,driver->result_fallback(access));
     check(submitted.submissions.size()==1,"admitted source Result must have exactly one submission");
@@ -796,6 +820,8 @@ void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
     controller->handoff_result_read_recovery(result);
     const auto count=ids->ids(access,*definition)->current_id();
     observer->invalidated(fresh->statistics.selected.front(),"fixture in-flight Result generation loss");
+    observer->invalidated(fresh->statistics.selected.front(),"duplicate in-flight loss");
+    check(invalidations->size()==2,"current Result read loss must notify once while duplicate loss stays inert");
     driver->invalidated(fresh->statistics.selected.front());controller->invalidate_result_reads();
     auto replacement=selected(3,2);observer->completed(binding.producer_stage,replacement);driver->completed(binding.producer_stage,replacement);
     observer->completed(binding.producer_stage,fresh); // A late previous completion cannot republish.
@@ -813,6 +839,8 @@ void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
         try { (void)controller->advance_final_plan_update(); } catch(const Cancelled &) { cancelled=true; }
         check(cancelled && !controller->is_final_plan(),"recovery cancellation must settle the same source Result with its original Cancelled type");
         observer->close(failure);driver->close(failure);
+        observer->invalidated(replacement->statistics.selected.front(),"late invalidation after cancellation close");
+        check(invalidations->size()==2,"closed cancelled owner must not receive another recovery notification");
     } else {
         auto value=aq::NativeMaterializationResult::from(c::qualify_native(aq::NativeMaterializationMapStats::create(binding.shuffle_id,{1})));
         producer.success(value);result->deliver_ready();auto final=controller->advance_final_plan_update();

@@ -1401,6 +1401,26 @@ Registry 准备版本共享保留 cut 的原 runtime、outcome、注册记录和
 
 上述 contracts 报告整体是失败：`spark_native_rdd` 在新输入身份拒绝断言所在的 `actual_lineage` 完成后，后续既有 Expand 夹具报 unsupported region computation format；其 Region 编解码未在本包修改。`module_boundaries` 保留 function_properties 的 yyjson include、v2_writes 的 configuration 依赖，以及 v1_function 两条 Catalyst 依赖共 4 项错误。另有 `aqe-source-graph-focused-r3-20261126` 中 `spark_query_stage` 的 DPP fallback context 及 `typed_execution` 的原 LP 链接运行失败。这些失败均未记成通过或纳入相邻能力修复。新图的多分支/共享、相关失效/取消仍缺本制品运行证据；独立审查曾发现 Result fallback 丢失 Exchange 身份，已修复并由上述链式通过补验，最终审查记录随交付报告。旧安装内核批次“不编译/测试/review”的限制仅描述该历史交付，不能套用到当前授权。
 
+### 换图与恢复交接中的迟到失效通知
+
+2026-11-26 基于 `28aa3b6b7` 的静态核查确认：registry 原本已按当前选中 `TaskIdentity` 及 invalidated 标志忽略旧 Attempt、未选中 Attempt 和重复通知，但 `SourceOwnerObserver` 仍无条件转交通知；`CoalescedRevisionDriver` 又仅按 Stage ID 清除来源和待决候选/回执。因而 registry 中未发生失效的迟到通知仍可能使当前 Source 候选被撤回。此结论来自调用链核查，未运行复现。
+
+本次最小修正让原 registry 返回“实际改变当前失效状态”的结果，observer 只在改变时通知原恢复 owner；driver 独立核对原 query 和当前来源的完整选中 TaskIdentity，再撤回候选。关闭或 Result 已提交后，driver 不重新开启规划，既有 DAG 继续拥有 Result 读取补算。没有改变选中输出权威、恢复规则、EP/Worker 协议或安装失败语义。
+
+断言依据与范围：
+
+| 触发 | 生产交接 | 应有行为 | 独立依据 |
+|---|---|---|---|
+| 同 Stage 的旧/未选中 Attempt 失效 | registry → SourceOwnerObserver → revision driver | 不发送恢复回调，保留当前来源、候选和已产生的单次回执 | Shuffle 的当前选中 Attempt/统计见证合同；具体通知身份不等于当前来源身份 |
+| 当前选中输出第一次/重复失效 | 同上 | 第一次撤销实际见证并通知；重复通知不重复恢复 | 原 registry 的 invalidated 去重和真实 generation 更新约束 |
+| 不同 query 的通知 | registry/driver 的输入核验 | 明确拒绝，不能清除本查询候选 | 查询身份作用域合同 |
+
+已在现有 `source_result_recovery_boundaries` 元数据夹具补充：实际失效与重复通知计数、来源更新后的旧/未选中 Attempt、外来 query、准入前候选保留、安装后回执保留及 Result 读取期间重复失效。夹具沿真实 controller/registry/driver，不代表 Worker 故障已运行。拒绝和取消路径本轮静态核对原 receipt 验证、conservative fallback、原错误保留与 action release；没有据此声明完整恢复矩阵已闭合。
+
+上游实读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 DAGScheduler.scala:2007–2030（indeterminate 旧 Stage attempt/失效 executor epoch 的完成过滤）、2737–2781（按 failure epoch 去重失效）、AdaptiveSparkPlanExec.scala:330–354、874–891（实际 Stage 事件、失败收束和取消），以及 AdaptiveQueryExecSuite.scala 的 SPARK-47148 取消用例片段。采用身份有效性先于状态推进、失效去重与原取消 owner；native 按既有选中 TaskIdentity 认证，不把 Spark 的 epoch 判断直接替换成本地 generation，也不声称所有 Spark 旧 attempt 均被忽略。未取得本地 DAGSchedulerSuite 源文件，未核读其失效用例；未运行 JVM suite。
+
+按用户要求，本轮不编译、不运行测试或文档检查器；新增断言及修正仅有源码和静态审查证据。新图的共享/多分支、真实失效/取消与安装中途失败恢复仍需后续验收，T15/T29 保持开放。
+
 ### 主干编译组件的独立交付记录
 
 以下为主干各组件在对应提交时的交付记录，其中“尚未接通/未验收”描述当时的组件状态。当前生产 Source 主链和运行证据以本节上面的端到端记录为准；独立 NativeSourceReplanCompilation/prefix 编译 API 的细分能力和限制仍保留，不能把当前普通 Hash 主链验证外推为这些 API 全部验收。

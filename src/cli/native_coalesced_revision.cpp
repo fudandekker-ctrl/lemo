@@ -237,8 +237,12 @@ public:
         sources_.insert_or_assign(stage,std::move(source));
     }
     void invalidated(const TaskIdentity &identity) override {
-        sources_.erase(identity.stage_id);
-        if (result_submitted_) return; // Fixed admitted PP; native DAG retries its inputs.
+        if (closed_ || result_submitted_) return; // Native DAG owns submitted Result read recovery.
+        require(identity.query_id == initial_->query(),"native source invalidation uses another execution");
+        const auto source=sources_.find(identity.stage_id);
+        if(source==sources_.end() || std::find(source->second->statistics.selected.begin(),
+                source->second->statistics.selected.end(),identity)==source->second->statistics.selected.end())return;
+        sources_.erase(source);
         pending_.reset(); candidate_ = {}; fallback_ = {}; receipt_.reset(); replan_.reset();
     }
     std::unique_ptr<SourceAdaptiveRevision> prepare(e::PlanningOwnerAccess &access,

@@ -1326,14 +1326,16 @@ public:
         }
         return changed;
     }
-    void invalidated(nd::Runtime &runtime, const TaskIdentity &identity) const {
-        if (closed_) return;
+    bool invalidated(nd::Runtime &runtime, const TaskIdentity &identity) const {
+        if (closed_) return false;
         nd::require(identity.query_id == fields_.get<1>(), "source invalidation belongs to another query");
+        bool changed = false;
         for (auto &entry : runtime.entries) {
             auto &value = synchronize(runtime,entry.first);
             if (value.source && std::find(value.source->statistics.selected.begin(), value.source->statistics.selected.end(), identity) != value.source->statistics.selected.end()) {
                 if (value.invalidated) continue; // A late old notice cannot revoke the replacement runtime.
                 value.invalidated = true; value.submission->revoke(); fields_.get<6>().insert(entry.first);
+                changed = true;
                 const auto values=bindings();
                 const auto binding=std::find_if(values.begin(),values.end(),[&](const auto &b) { return b.exchange_id==entry.first; });
                 if(binding!=values.end() && !required_source(binding->producer_stage))historical_.get<0>().insert(entry.first);
@@ -1344,6 +1346,7 @@ public:
                 }
             }
         }
+        return changed;
     }
     std::optional<AdaptiveShuffleStatistics> statistics(nd::Runtime &runtime, std::shared_ptr<const Materialization> source, uint32_t port) const {
         if (closed_ || !source) return {};
@@ -1568,12 +1571,14 @@ public:
         if (changed) envelope_->decision->completed(stage,std::move(source));
     }
     void invalidated(const TaskIdentity &identity, const std::string &reason) override {
-        Turn turn(envelope_->in_callback); bool closed = false;
+        Turn turn(envelope_->in_callback); bool changed = false;
         envelope_->owner.invoke([&](e::PlanningOwnerAccess &access) {
-            closed = envelope_->runtime.closed;
-            access.local(access.borrow(envelope_->root)->state_)->invalidated(envelope_->runtime,identity);
+            if (!envelope_->runtime.closed)
+                changed = access.local(access.borrow(envelope_->root)->state_)->invalidated(envelope_->runtime,identity);
         });
-        if (!closed) envelope_->decision->invalidated(identity,reason);
+        // The registry authenticates the current selected generation. A stale
+        // or duplicate notice cannot withdraw a newer provisional source plan.
+        if (changed) envelope_->decision->invalidated(identity,reason);
     }
     std::optional<AdaptiveShuffleStatistics> shuffle_statistics(std::shared_ptr<const Materialization> source,uint32_t port) override {
         Turn turn(envelope_->in_callback); std::optional<AdaptiveShuffleStatistics> result;
