@@ -1366,7 +1366,7 @@ void source_deep_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRDDE
 void source_serial_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRDDExecution &lowered,
         e::QueryExecution::Ptr qe,size_t cuts,int scenario,bool partial_earlier=false,bool sort_final=false) {
     namespace aq=e::adaptive;
-    auto definition=lowered.query.bind_execution("source-serial-"+std::to_string(cuts)+"-"+std::to_string(partial_earlier)+"-"+std::to_string(sort_final)+"-"+std::to_string(scenario)).plan;
+    auto definition=CompiledQuery(lowered.query).bind_execution("source-serial-"+std::to_string(cuts)+"-"+std::to_string(partial_earlier)+"-"+std::to_string(sort_final)+"-"+std::to_string(scenario)).plan;
     auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
     auto controller=make_native_adaptive_spark_plan(access,lowered,qe->to_rdd()->region(),
         make<aq::AdaptiveExecutionContext>(qe->session(),qe),definition,*ids,{},
@@ -1587,7 +1587,7 @@ void source_hash_dag_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
         e::QueryExecution::Ptr qe,int scenario,e::PlanningRDD::Ptr actual_source={}) {
     namespace aq=e::adaptive;
     if(!actual_source)actual_source=qe->to_rdd();
-    auto definition=lowered.query.bind_execution("source-dag-"+std::to_string(lowered.query.stages.size())+"-"+std::to_string(scenario)).plan;
+    auto definition=CompiledQuery(lowered.query).bind_execution("source-dag-"+std::to_string(lowered.query.stages.size())+"-"+std::to_string(scenario)).plan;
     auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
     auto controller=make_native_adaptive_spark_plan(access,lowered,actual_source->region(),
         make<aq::AdaptiveExecutionContext>(qe->session(),qe),definition,*ids,{},
@@ -1666,13 +1666,13 @@ void source_hash_dag_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
     if(scenario==1) {
         const auto old=sources.at(ancestor);std::optional<uint32_t> healthy;
         for(const auto &entry:roots)if(entry.first!=ancestor)healthy=entry.first;
-        aq::MaterializationPublication::Ptr publication;if(healthy)publication=stages.at(*healthy)->publication();
+        aq::ShuffleQueryStageExec::MapStatsPtr published_stats;if(healthy)published_stats=stages.at(*healthy)->map_stats();
         observer->invalidated(old->statistics.selected.front(),"DAG pending sibling source lost");gate->invalidated(old->statistics.selected.front());
         progress=controller->recover_invalidated_shuffles();remember(progress);
         check(!progress.submissions.empty(),"invalidated visible root must get a fresh actual source Stage");
         for(const auto &record:progress.submissions)check(controller->registry()->binding_for(access.cast<const aq::ShuffleQueryStageExec>(record->stage())->shuffle()).producer_stage==ancestor,
             "one branch recovery recreated an unrelated sibling root");
-        if(healthy)check(stages.at(*healthy)->publication()==publication,"pending recovery changed a healthy sibling publication");
+        if(healthy)check(stages.at(*healthy)->map_stats()==published_stats,"pending recovery changed a healthy sibling publication");
         complete(ancestor,2);remember(controller->advance_final_plan_update());
         while(auto pending=controller->provisional_shuffle_plan()) {
             const auto id=controller->registry()->binding_for(access.cast<const e::exchange::ShuffleExchangeLike>(pending)).producer_stage;
@@ -1749,7 +1749,7 @@ void source_hash_dag_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
 void source_shared_alias_boundaries(e::PlanningOwnerAccess &access,const NativeRDDExecution &lowered,
         e::QueryExecution::Ptr qe,e::PlanningRDD::Ptr source,bool mixed) {
     namespace aq=e::adaptive;
-    auto definition=lowered.query.bind_execution(mixed?"shared-mixed":"shared-nested").plan;
+    auto definition=CompiledQuery(lowered.query).bind_execution(mixed?"shared-mixed":"shared-nested").plan;
     auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
     auto controller=make_native_adaptive_spark_plan(access,lowered,source->region(),
         make<aq::AdaptiveExecutionContext>(qe->session(),qe),definition,*ids,{},
