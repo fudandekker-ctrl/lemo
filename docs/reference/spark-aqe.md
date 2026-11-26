@@ -1443,7 +1443,7 @@ source_graph 版本的 required_source 随后读取上述认证闭包，供旧/�
 
 依据实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 DAGScheduler.scala:764–802 按真实 RDD/ShuffleDependency 查缺失父 Stage、ASPE.scala:585–623 的先 child 物化再建 Stage/缓存复用，以及 QueryStageExec.scala:224–233 对无 mapper 分区时 MapStats=None 的区别；已有 AdaptiveQueryExecSuite.scala:258–284 断言只涉及零字节桶和非零 mapper 的并行度，不能当作零 Task 父边证明。本项目实读原 Prefix 的 Job 祖先保留、NativeJob 的未启动版本交接及 native_job_test 空 Result 对 historical_stages 的拒绝断言；未核读完整上游零 Task 恢复 suite。
 
-源码已写入，待发布；没有新增或修改测试，按本 chat 约束未编译、未运行测试或独立 review，无本批报告。源缓存选择和两条 lowering 路径尚未完全合流，不因本次依赖交接宣称该范围闭合；零 Task source 父域、非零 mapper 全零字节、空 Result、共享祖先及相关失效/关闭仍需后续集中验证。
+源码已以 `6fcfc4aae` 发布远端 main；没有新增或修改测试，按本 chat 约束未编译、未运行测试或独立 review，无本批报告。源缓存选择和两条 lowering 路径尚未完全合流，不因本次依赖交接宣称该范围闭合；零 Task source 父域、非零 mapper 全零字节、空 Result、共享祖先及相关失效/关闭仍需后续集中验证。
 
 ### 主干编译组件的独立交付记录
 
