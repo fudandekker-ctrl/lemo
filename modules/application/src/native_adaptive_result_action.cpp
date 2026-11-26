@@ -292,6 +292,14 @@ public:
         });
         return pending;
     }
+    bool validate_source_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
+            std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+        auto state=get(); bool valid=false;
+        state->owner_turn([&](e::PlanningOwnerAccess &access) {
+            if (!state->detached) valid=state->revisions->validate_prepared(access,access.borrow(state->controller),base,proposed);
+        });
+        return valid;
+    }
     void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
         auto state = get();
         // Read scheduler state on the execution callback thread, before owner

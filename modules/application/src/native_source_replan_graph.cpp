@@ -134,6 +134,16 @@ std::unique_ptr<NativeSourceReplanPrefix> NativeSourceReplanCompilation::merge_p
         require(std::any_of(base_->plan().snapshots.begin(),base_->plan().snapshots.end(),[&](const auto &original) {
             return plan_comparison_detail::Comparison::same(snapshot,original);
         }),"source prefix merge introduced an unpinned source snapshot");
+    std::map<std::string,std::vector<const PlanInput *>> fixed_inputs;
+    for (const auto &stage : base_->plan().stages) for (const auto &task : stage.tasks) for (const auto &input : task.inputs)
+        if (!input.producer && !input.uri.empty()) fixed_inputs[input.uri].push_back(&input);
+    for (const auto &stage : definition_->plan().stages) for (const auto &task : stage.tasks) for (const auto &input : task.inputs)
+        if (!input.producer && !input.uri.empty()) {
+            const auto found=fixed_inputs.find(input.uri);
+            require(found!=fixed_inputs.end() && std::any_of(found->second.begin(),found->second.end(),[&](const auto *old) {
+                return plan_comparison_detail::Comparison::same(input,*old);
+            }),"source prefix merge changed a fixed external input contract");
+        }
     ids.observe(*base_,installed_job);
     auto result = std::unique_ptr<NativeSourceReplanPrefix>(new NativeSourceReplanPrefix());
     result->owner_ = owner_;

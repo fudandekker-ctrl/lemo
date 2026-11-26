@@ -724,7 +724,12 @@ public:
         // execution versions; current Task/layout authentication uses field 9.
         fields_.get<2>() = before->fields_.get<2>();
         fields_.get<7>() = before->fields_.get<7>();
-        derived_.get<0>() = before->derived_.get<0>();
+        // Unissued retired cuts can reuse a physical planning object in the
+        // fresh lowering. Their old aliases are not current-version witnesses.
+        std::set<uint32_t> current_cuts;
+        for (const auto &value : values) current_cuts.insert(value.exchange_id);
+        for (const auto &alias : before->derived_.get<0>())
+            if (current_cuts.count(alias.second)) derived_.get<0>().push_back(alias);
         historical_.get<0>() = before->historical_.get<0>();
         coalesced_stages_.get<0>() = before->coalesced_stages_.get<0>();
         archived_factories_.get<0>()=before->archived_factories_.get<0>();
@@ -739,6 +744,33 @@ public:
             !before->result_reads_ && revision_base_ && revision_base_->get() == base && before->fields_.get<9>().get() == base,
             "source registry installation receipt is stale");
         claimed_ = true;
+    }
+    void bind_compiled_aliases(const NativeSourceReplanPrefix &prefix) const {
+        nd::require(!claimed_ && !closed_ && revision_base_ && revision_base_->get()==prefix.base() &&
+            fields_.get<9>().get()==prefix.definition(),"compiled aliases require their actual prepared registry version");
+        auto access=e::CurrentAccess::get();
+        const auto values=bindings();
+        auto derived=derived_.get<0>();
+        std::map<const e::exchange::ShuffleExchangeLike *,uint32_t> owners;
+        for (const auto &value : values) owners.emplace(&*value.exchange,value.exchange_id);
+        for (const auto &alias : derived) {
+            const auto inserted=owners.emplace(&*access.local(alias.first),alias.second);
+            nd::require(inserted.second || inserted.first->second==alias.second,"prepared registry has conflicting Exchange aliases");
+        }
+        for (const auto &witness : prefix.registry_bindings(access)) {
+            const auto &b=witness.binding;
+            const auto found=std::find_if(values.begin(),values.end(),[&](const auto &value) { return value.exchange_id==b.exchange_id; });
+            nd::require(found!=values.end() && found->exchange==b.exchange && found->reader==b.reader &&
+                found->shuffle_id==b.shuffle_id && found->producer_stage==b.producer_stage &&
+                found->output_port==b.output_port && found->buckets==b.buckets && witness.required==bool(required_.count(b.exchange_id)),
+                "compiled Exchange witness differs from the prepared registry cut");
+            for (auto alias : witness.aliases) {
+                const auto inserted=owners.emplace(&*alias,b.exchange_id);
+                nd::require(inserted.second || inserted.first->second==b.exchange_id,"compiled Exchange alias belongs to another cut");
+                if (inserted.second) derived.emplace_back(access.member(alias),b.exchange_id);
+            }
+        }
+        derived_.get<0>().swap(derived);
     }
     void Trace(cppgc::Visitor *v) const override { PlanningHeapObject::Trace(v); fields_.Trace(v); derived_.Trace(v); historical_.Trace(v); coalesced_stages_.Trace(v); archived_factories_.Trace(v); v->Trace(admitted_result_); }
     std::vector<NativeShuffleQueryStageBinding> bindings() const {
@@ -915,7 +947,10 @@ public:
         auto access = e::CurrentAccess::get();
         const auto b = binding(exchange);
         if (child == exchange->child()) return exchange;
-        const auto before = native_adaptive_task_plan(access,exchange->child());
+        // A compiled source alias may still show QueryStages while the signed
+        // canonical cut contains its normalized Task view. Compare against the
+        // actual lowered computation, not the alias's transient child shape.
+        const auto before = native_adaptive_task_plan(access,b.exchange->child());
         const auto after = native_adaptive_task_plan(access,child);
         if (!before->fast_equals(*after))
             throw e::UnsupportedQueryExecutionPath("source Exchange child substitution changes lowered computation");
@@ -1476,12 +1511,22 @@ NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::binding_for(e::
 std::vector<NativeShuffleQueryStageBinding> NativeSourceShuffleStageRegistry::bindings() const {
     return e::CurrentAccess::get().local(state_)->bindings();
 }
-NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::prepare_revision(
+NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::prepare_version(
         std::shared_ptr<const ExecutionPlanSnapshot> base, std::shared_ptr<const ExecutionPlanSnapshot> proposed,
         std::vector<NativeShuffleQueryStageBinding> bindings, const NativeJobCompilation &job) const {
     auto access = e::CurrentAccess::get();
     auto prepared = create(access,std::move(proposed),std::move(bindings));
     access.local(prepared->state_)->retain_from(access.local(state_),std::move(base),job);
+    return prepared;
+}
+NativeSourceShuffleStageRegistry::Ptr NativeSourceShuffleStageRegistry::prepare_revision(
+        const NativeSourceReplanPrefix &prefix) const {
+    auto access=e::CurrentAccess::get();
+    const auto witnesses=prefix.registry_bindings(access);
+    std::vector<NativeShuffleQueryStageBinding> bindings;
+    for (const auto &value : witnesses) bindings.push_back(value.binding);
+    auto prepared=prepare_version(prefix.base(),prefix.definition(),std::move(bindings),*prefix.native_job());
+    access.local(prepared->state_)->bind_compiled_aliases(prefix);
     return prepared;
 }
 void NativeSourceShuffleStageRegistry::install_revision(std::shared_ptr<const ExecutionPlanSnapshot> base, Ptr prepared) const {
@@ -1579,6 +1624,12 @@ public:
         Turn turn(envelope_->in_callback);
         require(!envelope_->runtime.closed,"source observer is closed");
         return envelope_->decision->source_revision_pending(stage);
+    }
+    bool validate_source_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
+            std::shared_ptr<const ExecutionPlanSnapshot> proposed) override {
+        Turn turn(envelope_->in_callback);
+        require(!envelope_->runtime.closed,"source observer is closed");
+        return envelope_->decision->validate_source_revision(std::move(base),std::move(proposed));
     }
     void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
         Turn turn(envelope_->in_callback); bool changed = false;

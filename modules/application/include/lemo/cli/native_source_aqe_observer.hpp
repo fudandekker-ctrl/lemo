@@ -32,10 +32,9 @@ public:
     std::vector<NativeShuffleQueryStageBinding> bindings() const;
     // Prepared state shares retained runtime/outcome cells. It creates no
     // QueryStage, Submission or selected-output authority.
-    // The matching Job certifies source parents even for zero-Task EP domains.
-    Ptr prepare_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
-        std::shared_ptr<const ExecutionPlanSnapshot> proposed, std::vector<NativeShuffleQueryStageBinding>,
-        const NativeJobCompilation &) const;
+    // The compiler's sealed prefix carries the exact Job, cuts and aliases,
+    // including source parents for zero-Task EP domains.
+    Ptr prepare_revision(const NativeSourceReplanPrefix &) const;
     void install_revision(std::shared_ptr<const ExecutionPlanSnapshot> base, Ptr prepared) const;
     // Compilation may inspect only this installed version and actual current
     // source records. A pending Stage is a valid boundary, not a completed input.
@@ -87,6 +86,9 @@ public:
     void abort_before_observer(std::exception_ptr) const;
     void Trace(cppgc::Visitor *) const override;
 private:
+    Ptr prepare_version(std::shared_ptr<const ExecutionPlanSnapshot> base,
+        std::shared_ptr<const ExecutionPlanSnapshot> proposed, std::vector<NativeShuffleQueryStageBinding>,
+        const NativeJobCompilation &) const;
     mutable cppgc::Member<const State> state_;
 };
 // Bound to one registry/query. A replay must create a fresh controller/registry.

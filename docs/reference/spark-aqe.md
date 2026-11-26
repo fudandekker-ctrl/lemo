@@ -1479,6 +1479,20 @@ merge_prefix 还在 typed validation 前按最终 EP 的真实 Task inputs 重�
 
 源码已以 `8368f79f2` 及合并 `5bda1f454` 发布远端 main；未编译、未执行测试或独立 review，无本批报告。现有 source_result_recovery_boundaries 仍有针对旧“CollectMetrics identity handoff”拒绝消息的断言，本批未改测试源码，该断言须在集中测试维护时改为验证共享 observation/recipe ID 与原 Stage ID 不变，不能把旧断言或旧通过报告当作新合同证据。还需验证 compiler 释放/GC 后目标保活、接受/拒绝/安装异常、连续版本及排队的旧 Task 指标回执；当前仅说明实现，T15/T29 仍开放。
 
+### 生产 SourceReplan 使用共用 compiler / prefix
+
+2026-11-26 基于 `38e826f49`，生产 CoalescedRevisionDriver 的 SourceReplan 分支已切到 NativeSourceReplanCompilation::compile → merge_prefix → prepare_revision(prefix)，移除另一套 fresh lowering、Stage/Exchange/Job 取号与拼图实现。原只改普通 coalesced 读域的分支保留；没有新增查询入口或改变可选优化开关。source 成本获胜 PP/LP 仍留在原 controller，未提前分配源 QueryStage ID。compiler 持真实 AdaptiveExecutionContext，缓存前置命中/未命中、实际 Stage 输入、指标视图、读取位置与普通规格重放现在进入生产准备链；prefix 的新/保留/退休域和 NativeJob metadata 一起形成 SourceAdaptiveRevision。
+
+执行 owner 以原 registry 已签发 runtime/已安装读域和当前真实物化记录提供保留域，prefix 再沿 EP 与 source Job 的真实祖先闭包保留；最终是否已尝试/可替换仍由原 DAG 安装围栏裁定。公共 registry 准备入口只消费私有构造的 sealed prefix；raw binding/Job 准备函数收为私有。prepared registry 除原角色、typed definition、父域/required 校验外，还消费 prefix 的实际 source alias → canonical cut/reader 见证，逐项核 cut、port、buckets、shuffle 和 required。未签发/未启动而被退休的旧 cut alias 不带入新版本；已签发域仍必须完整保留原 runtime/outcome/registration。source child 替换与真实签发 canonical cut 的计算视图对账，而不是把 alias 的临时 child 形状当作降低证明。
+
+Worker 准入后，原 Coordinator 调用 source observer 的 validate_source_revision，再进入原 AdaptivePlanState 的物化围栏/提交；action owner 委托原 driver 复核 exact base/proposed、成本获胜 PP、compiler 输入和完整 prefix。validate_prefix 同时复核填补空 reducer 的实际 MapStats 对象；无统计证明只允许真实零 mapper 域，不把 pending 当作物化成功。已知 UnsupportedQueryExecutionPath / UnsupportedNativePreparation 资格或输入域问题拒绝可选提案并沿最后安装计划继续，身份/schema/owner 契约错误不吞成优化不适用。回执成功后、registry/source 采用前再次复核；若此时观察已变化，沿现有安装异常终结查询，不能撤回已提交 native 版本或静默运行不匹配 PP。原 SourceOwnerObserver 不安装图，原 Coordinator/DAG/OutputTracker/NativeJob 仍持安装、尝试、输出和失败权威。
+
+固定输入 snapshot 子集核验继续在共用合并器；生产旧路径的外部 URI/PlanInput 完整合同对账也迁入该处，不能因为换编译器就引入另一固定数据源。graph decision 以保持不变的实际 Result Stage 为 consumer anchor，旧 prepare 触发 Stage 可以被合法退休；日志和版本判断不借用已退休触发域。compiler/prefix/prepared registry 的显式 Roots 随待决 proposal 持有，安装/拒绝后释放；active source PP 与原 Job/registry 接管其各自寿命，不向 Task wire 增加规划图、输出账本或行级 codec。
+
+固定依据实读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` ASPE.scala:362–381 的成本选择/PP-LP 采用、585–616 的两次源缓存选择和 QueryStageExec.scala:209–220 的实际复用；AdaptiveQueryExecSuite.scala:520–536 的 Exchange reuse 断言。本项目原 compiler/prefix/read replay、registry 原 runtime/alias/版本安装、原 NativeJob 和 Coordinator 的 prepare/admit/commit/finish 已静态对账；未核读完整上游重规划/取消 suite。保持 source 创建与缓存选择权威，额外预备元数据和复核是 C++ Worker 准入边界适配，不宣称上游有本项目的 version-install API。
+
+源码已写入，待发布；未编译、未运行测试或独立 review，无本批报告。原聚焦 PG/网络报告只对应旧 SHA，不能外推为这次路径替换通过。旧 CollectMetrics 拒绝断言仍待集中维护；source 创建点第二次 cache_stage 与优化后 Stage 选择的完整协调、mapper/split 与特殊属性输入域仍未闭合。本批是共用准备链和回执的代码接线，不宣称完整 AQE 验收完成；需后续集中验证原代表性查询、多个/共享输入、零域、缓存开启/关闭、Worker 拒绝、安装异常、失效/取消及 GC 生命周期。
+
 ### 主干编译组件的独立交付记录
 
 以下为主干各组件在对应提交时的交付记录，其中“尚未接通/未验收”描述当时的组件状态。当前生产 Source 主链和运行证据以本节上面的端到端记录为准；独立 NativeSourceReplanCompilation/prefix 编译 API 的细分能力和限制仍保留，不能把当前普通 Hash 主链验证外推为这些 API 全部验收。

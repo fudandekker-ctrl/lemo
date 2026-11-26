@@ -126,6 +126,7 @@ public:
     // Recheck after compilation or before constructing a provisional revision;
     // this does not replace the Coordinator's prepare/commit materialization fences.
     void validate_current_inputs(execution::PlanningOwnerAccess &) const;
+    void validate_prefix(execution::PlanningOwnerAccess &, const NativeSourceReplanPrefix &) const;
 private:
     void replay_reads(execution::PlanningOwnerAccess &, NativeSourceReplanPrefix &) const;
     void bind_registry(execution::PlanningOwnerAccess &, NativeSourceReplanPrefix &) const;

@@ -25,6 +25,10 @@ public:
     virtual std::unique_ptr<SourceAdaptiveRevision> prepare(
         execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
         std::shared_ptr<const ExecutionPlanSnapshot>, uint32_t stage, uint32_t parallelism) = 0;
+    // Called again after Worker admission, before the original native commit.
+    // This observes provisional inputs; it does not publish a source/native plan.
+    virtual bool validate_prepared(execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
+        std::shared_ptr<const ExecutionPlanSnapshot>, std::shared_ptr<const ExecutionPlanSnapshot>) { return true; }
     virtual void finish(execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
         std::shared_ptr<const ExecutionPlanSnapshot> base,
         std::shared_ptr<const ExecutionPlanSnapshot> proposed, bool installed) = 0;

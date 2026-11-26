@@ -155,4 +155,21 @@ void NativeSourceReplanCompilation::replay_reads(execution::PlanningOwnerAccess 
     }
     prefix.read_specs_replayed_ = true;
 }
+void NativeSourceReplanCompilation::validate_prefix(execution::PlanningOwnerAccess &access,
+        const NativeSourceReplanPrefix &prefix) const {
+    validate_current_inputs(access);
+    require(prefix.base_==base_ && prefix.definition_ && prefix.native_job_ && prefix.read_specs_replayed_ &&
+        execution_plan_matches_validation(prefix.definition_->plan(),prefix.native_job_->definition),
+        "source prefix validation requires its actual compiled definition and read proof");
+    for (const auto &padding : prefix.padding_) {
+        const auto source=access.cast<const execution::adaptive::ShuffleQueryStageExec>(access.borrow(boundaries_.at(padding.input).stage));
+        if (padding.statistics) {
+            if (!source->is_materialized() || source->map_stats()!=padding.statistics)
+                throw execution::UnsupportedQueryExecutionPath("source empty-reducer proof changed during native admission");
+        } else if (source->runtime()->num_mappers(source->shuffle())!=0 ||
+                (source->is_materialized() && source->map_stats())) {
+            throw execution::UnsupportedQueryExecutionPath("source empty-reducer proof lost its zero-map domain");
+        }
+    }
+}
 } // namespace lemo
