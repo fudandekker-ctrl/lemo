@@ -107,11 +107,14 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &, 
     uint64_t minimum_bytes = 1024 * 1024, const AdaptiveShuffleStatistics *statistics = nullptr);
 // Native lowering of source-decided full reducer intervals. Returns no candidate
 // for unsupported/non-reducing domains; invalid boundaries/evidence throw.
+// Original query identity is explicit after an earlier installed revision;
+// omitted original means base is the original definition.
 // One intermediate Partial/Hash consumer also repairs its terminal full-map
 // input references in the same revision. Never selects boundaries or installs a plan.
 std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
     std::shared_ptr<const ExecutionPlanSnapshot>, uint32_t stage,
-    const Materialization &, const std::vector<uint32_t> &boundaries);
+    const Materialization &, const std::vector<uint32_t> &boundaries,
+    std::shared_ptr<const ExecutionPlanSnapshot> original = {});
 // Select current Shuffle read coalescing; the caller fences unstarted tasks
 // and installs the validated revision in memory.
 std::optional<AdaptiveResultPlan> select_adaptive_plan(const ExecutionPlan &plan, uint32_t stage,

@@ -1066,7 +1066,7 @@ void source_intermediate_hash_boundaries(e::PlanningOwnerAccess &access,const Na
         std::vector<std::pair<std::string,std::optional<std::string>>> entries;
         ~RestoreConf() { for(const auto &entry:entries) { if(entry.second)conf->set_conf_string(entry.first,*entry.second);else conf->unset_conf(entry.first); } }
     } restore{conf,{}};
-    if(scenario==4) {
+    if(scenario==4 || scenario==10) {
         for(const auto &entry:std::vector<std::pair<std::string,std::string>>{
                 {"spark.sql.adaptive.advisoryPartitionSizeInBytes",std::to_string(current->statistics.port_partitions.at({inner_binding.output_port,0}).stored_bytes*2)},
                 {"spark.sql.adaptive.coalescePartitions.minPartitionSize","1"},
@@ -1085,7 +1085,7 @@ void source_intermediate_hash_boundaries(e::PlanningOwnerAccess &access,const Na
     check(proposal && proposal->decision.revised_stages.size()==2 && proposal->changed_computations.empty() &&
         proposal->sources.size()==1 && proposal->sources[0]==current && ids->ids(access,*definition)->current_id()==count,
         "one source decision must repair downstream inputs before allocating a middle Stage");
-    if(scenario==4) {
+    if(scenario==4 || scenario==10) {
         const auto &stages=proposal->decision.snapshot->plan().stages;
         const auto &middle=*std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id==outer_binding.producer_stage; });
         check(middle.shuffle_reads[0].boundaries==std::vector<uint32_t>({0,2,4}) && middle.tasks.size()==2 &&
@@ -1122,10 +1122,14 @@ void source_intermediate_hash_boundaries(e::PlanningOwnerAccess &access,const Na
     check(reads==(installed?1U:0U),"middle source PP must match installed/rejected native admission");
     auto active=admission.validated_plan().snapshot();
     if(installed)rejects([&] { observer->completed(outer_binding.producer_stage,selected(outer_binding,definition,1)); });
+    if(scenario==9) {
+        restore.entries.push_back({"spark.sql.adaptive.coalescePartitions.enabled",conf->get_conf_string("spark.sql.adaptive.coalescePartitions.enabled")});
+        conf->set_conf_string("spark.sql.adaptive.coalescePartitions.enabled","false");
+    }
     auto outer_source=selected(outer_binding,active,1);
     observer->completed(outer_binding.producer_stage,outer_source);gate->completed(outer_binding.producer_stage,outer_source);
     check(controller->advance_final_plan_update().submissions.empty() && controller->provisional_result_plan(),"middle completion must reach the existing Result gate");
-    if(scenario==4)controller->provisional_result_plan()->foreach([&](const auto &node) {
+    if(scenario==4 || scenario==10)controller->provisional_result_plan()->foreach([&](const auto &node) {
         if(auto read=access.cast<const aq::AQEShuffleReadExec>(node)) {
             auto core=access.cast<const NativeAQEShuffleReadPlanningRDD>(read->execute())->read_core();
             std::vector<uint32_t> maps;
@@ -1140,20 +1144,82 @@ void source_intermediate_hash_boundaries(e::PlanningOwnerAccess &access,const Na
             }
         }
     });
-    gate->set_replanning_enabled(false);
-    check(!gate->prepare(access,controller,active,active->plan().result_stage,1),"middle fixture must retain its conservative terminal domain");
-    receipt=gate->take_result_admission();check(receipt && !*receipt,"terminal fallback must consume its own receipt");
-    auto result=controller->resolve_result_admission(false,gate->result_fallback(access));
+    bool terminal_installed=false;
+    const auto middle_snapshot=active;
+    if(scenario>=5 && scenario!=9) {
+        const auto result_stage=active->plan().result_stage;
+        rejects([&] { (void)gate->prepare(access,controller,definition,result_stage,1); });
+        auto equal_base=make_plan_snapshot(active->plan(),definition->query(),definition);
+        rejects([&] { (void)gate->prepare(access,controller,equal_base,result_stage,1); });
+        auto terminal=gate->prepare(access,controller,active,result_stage,1);
+        check(terminal && terminal->base==middle_snapshot && terminal->sources.size()==1 && terminal->sources[0]==outer_source &&
+            terminal->decision.original_plan_sha256==definition->sha256() && middle_snapshot->sha256()!=definition->sha256() &&
+            terminal->decision.revised_stages==std::vector<uint32_t>{result_stage},
+            "terminal proposal must follow the installed middle EP while retaining original query identity");
+        for(const auto &stage:middle_snapshot->plan().stages)if(stage.id!=result_stage) {
+            const auto &stages=terminal->decision.snapshot->plan().stages;
+            auto unchanged=std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id==stage.id; });
+            check(unchanged!=stages.end() && plan_comparison_detail::Comparison::same(stage,*unchanged),
+                "second decision must preserve both installed producer contracts");
+        }
+        std::vector<uint32_t> boundaries;
+        for(const auto &stage:terminal->decision.snapshot->plan().stages)if(stage.id==result_stage)boundaries=stage.shuffle_reads.front().boundaries;
+        rejects([&] { (void)coalesce_shuffle_reads_to_boundaries(active,result_stage,*outer_source,boundaries); });
+        rejects([&] { (void)coalesce_shuffle_reads_to_boundaries(active,result_stage,*outer_source,boundaries,active); });
+        const AdaptivePlanState::CurrentMaterialization terminal_lookup=[&](uint32_t id) {
+            return id==outer_binding.producer_stage?outer_source:std::shared_ptr<const Materialization>{};
+        };
+        if(scenario==7 || scenario==8) {
+            const auto stale=terminal->decision.snapshot;
+            const auto lost=scenario==7?outer_source:current;
+            observer->invalidated(lost->statistics.selected.front(),"pending second source decision lost");gate->invalidated(lost->statistics.selected.front());
+            auto renewed=controller->recover_invalidated_shuffles();
+            rejects([&] { gate->finish(access,controller,middle_snapshot,stale,true); });
+            check(admission.validated_plan().snapshot()==middle_snapshot,"withdrawn second proposal must retain the first installed version");
+            if(scenario==7) {
+                check(renewed.submissions.size()==1 && !controller->provisional_result_plan(),"outer loss must rebuild only its admitted middle Stage");
+                outer_source=selected(outer_binding,middle_snapshot,2);
+                rejects([&] { (void)admission.prepare_source_revision(*terminal,terminal_lookup,[](const auto &) { return true; }); });
+                observer->completed(outer_binding.producer_stage,outer_source);gate->completed(outer_binding.producer_stage,outer_source);
+                check(controller->advance_final_plan_update().submissions.empty(),"replacement outer still needs terminal admission");
+            } else {
+                check(renewed.submissions.empty() && controller->provisional_result_plan(),"historical inner loss must preserve healthy outer at the second gate");
+                current=selected(inner_binding,middle_snapshot,2);
+                observer->completed(inner_binding.producer_stage,current);gate->completed(inner_binding.producer_stage,current);
+            }
+            terminal=gate->prepare(access,controller,middle_snapshot,result_stage,1);
+            check(terminal && terminal->sources[0]==outer_source,"new terminal proposal must authenticate its current selected outer");
+        }
+        auto second=admission.prepare_source_revision(*terminal,terminal_lookup,[&](const auto &) { return scenario!=6; });
+        terminal_installed=bool(second);
+        if(second)admission.commit_revision(std::move(*second),[](const auto &) {},terminal_lookup);
+        auto equal_proposed=make_plan_snapshot(terminal->decision.snapshot->plan(),definition->query(),middle_snapshot);
+        rejects([&] { gate->finish(access,controller,middle_snapshot,equal_proposed,terminal_installed); });
+        rejects([&] { gate->finish(access,controller,definition,terminal->decision.snapshot,terminal_installed); });
+        gate->finish(access,controller,middle_snapshot,terminal->decision.snapshot,terminal_installed);
+        receipt=gate->take_result_admission();
+        check(receipt && *receipt==terminal_installed && !gate->take_result_admission(),"second receipt must be distinct and consumed once");
+        check(admission.validated_plan().snapshot()==(terminal_installed?terminal->decision.snapshot:middle_snapshot),
+            "terminal rejection must keep the previously installed middle plan");
+        rejects([&] { gate->finish(access,controller,middle_snapshot,terminal->decision.snapshot,terminal_installed); });
+        active=admission.validated_plan().snapshot();
+    } else {
+        if(scenario!=9)gate->set_replanning_enabled(false);
+        check(!gate->prepare(access,controller,active,active->plan().result_stage,1),"disabled terminal coalescing must retain its middle version");
+        receipt=gate->take_result_admission();check(receipt && !*receipt,"terminal fallback must consume its own receipt");
+        check(admission.validated_plan().snapshot()==middle_snapshot,"disabled terminal optimization must retain the last installed version");
+    }
+    auto result=controller->resolve_result_admission(terminal_installed,gate->result_fallback(access));
     check(result.submissions.size()==1 && gate->result_submitted(access,controller,result.submissions[0]),"middle action must submit one authenticated Result");
     controller->handoff_result_read_recovery(result.submissions[0]);
     const auto final_ids=ids->ids(access,*definition)->current_id();
     observer->invalidated(current->statistics.selected.front(),"running middle input lost");controller->invalidate_result_reads();
-    current=selected(inner_binding,active,scenario==2?3:2);observer->completed(inner_binding.producer_stage,current);
+    current=selected(inner_binding,active,current->generation+1);observer->completed(inner_binding.producer_stage,current);
     observer->invalidated(outer_source->statistics.selected.front(),"running middle output lost");controller->invalidate_result_reads();
-    observer->completed(outer_binding.producer_stage,selected(outer_binding,active,2));
+    observer->completed(outer_binding.producer_stage,selected(outer_binding,active,outer_source->generation+1));
     check(controller->advance_final_plan_update().submissions.empty() && !result.submissions[0]->future().ready() &&
         ids->ids(access,*definition)->current_id()==final_ids,"middle recovery must preserve the same pending Result and source IDs");
-    if(scenario==3) {
+    if(scenario==3 || scenario==11) {
         auto failure=std::make_exception_ptr(Cancelled());
         producer.failure(c::PlanningFailure::export_handle(access,capture_native_materialization_failure(access,failure)));
         result.submissions[0]->deliver_ready();bool cancelled=false;
@@ -1175,6 +1241,7 @@ struct CoalescedDriverFacts {
     std::vector<std::shared_ptr<const Materialization>> generations;
     std::vector<TaskIdentity> invalidated;
     std::shared_ptr<const ExecutionPlanSnapshot> admitted;
+    std::vector<std::pair<std::shared_ptr<const ExecutionPlanSnapshot>,std::shared_ptr<const ExecutionPlanSnapshot>>> installations;
 };
 class RecordedCoalescedRevision final : public NativeAdaptiveRevisionDriver {
 public:
@@ -1212,6 +1279,7 @@ public:
                 !access.cast<const e::adaptive::ResultQueryStageExec>(controller->executed_plan()),
                 "Result handler was submitted before native admission");
         }
+        if(facts_->admitted)check(base==facts_->admitted,"source prepare must follow the latest exact installed snapshot");
         auto result=next_->prepare(access,controller,base,stage,parallelism);
         if(result) {
             ++facts_->proposals;
@@ -1232,8 +1300,11 @@ public:
         check(!access.cast<const e::adaptive::ResultQueryStageExec>(controller->executed_plan()),
             "source Result precedes its installed/rejected receipt");
         facts_->installed+=installed;
-        next_->finish(access,controller,std::move(base),proposed,installed);
-        if(installed)facts_->admitted=std::move(proposed);
+        next_->finish(access,controller,base,proposed,installed);
+        if(installed) {
+            facts_->installations.push_back({std::move(base),proposed});
+            facts_->admitted=std::move(proposed);
+        }
     }
     void validate_result_plan(e::PlanningOwnerAccess &access,e::SparkPlan::Ptr plan) override {
         ++facts_->results; next_->validate_result_plan(access,plan);
@@ -1438,7 +1509,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             execution=lower_native_rdd_execution(view,{p::PlanId(370+mode),0},p::SessionId(380+mode),{},access.dispatcher());
             check(execution->query.stages.size()==3,"chained Result must use its actual two Hash/three Stage lowering");
             if(coalesce_intermediate && mode==0 && loss_workers.empty())
-                for(int scenario=0;scenario<5;++scenario)source_intermediate_hash_boundaries(access,*execution,qe,scenario);
+                for(int scenario=0;scenario<12;++scenario)source_intermediate_hash_boundaries(access,*execution,qe,scenario);
             facts->result_stage=execution->query.result_stage;
             for(const auto &stage:execution->query.stages)if(stage.id==facts->result_stage)result_tasks=stage.tasks.size();
             size_t outer_producers=0;
@@ -1558,6 +1629,8 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             check(failure && removed.size()==(exhaust?2U:1U) && facts->jobs==1 && facts->submitted==(before_result?0U:1U) &&
                 facts->results==(before_result?0U:1U) &&
                 facts->closed==1 && facts->error && !facts->final,"chained recovery failure must settle the original Result without resubmission");
+            if(coalesce_intermediate)check(facts->installations.size()==(before_result?1U:2U),
+                "recovery failure must preserve independently installed source versions without another Result submission");
             if(exhaust) {
                 size_t fetched=0;
                 for(const auto &attempt:coordinator.attempts())fetched+=attempt.identity.stage_id==loss_consumer &&
@@ -1574,15 +1647,18 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
         size_t selected=0;
         for(const auto &attempt:coordinator.attempts())selected+=attempt.identity.stage_id==facts->result_stage && attempt.state=="selected";
         const bool middle_merged=coalesce_intermediate && (mode==0 || mode==3);
-        const bool merged=!coalesce_intermediate && (mode==3 || (coalesce_terminal && mode==0));
+        const bool merged=mode==3 || ((coalesce_terminal || coalesce_intermediate) && mode==0);
         check(facts->jobs==1 && selected==(merged?1U:result_tasks) && result_tasks>1,
             "chained Result must select source terminal boundaries within one native Job");
         if(middle_merged) {
             size_t maps=0;
             for(const auto &attempt:coordinator.attempts())maps+=attempt.identity.stage_id==outer_producer && attempt.state=="selected";
             check(maps==1,"intermediate source admission must reduce only its mapper Tasks");
+            if(mode<3)check(facts->installations.size()==2 && facts->installations[1].first==facts->installations[0].second &&
+                facts->installations[1].second==facts->admitted,
+                "one Job must independently install middle then terminal source decisions on successive exact versions");
         }
-        if(mode<3)check(facts->proposals==((merged || middle_merged)?1U:0U) && facts->installed==((merged || middle_merged)?1U:0U) && facts->results==1 && facts->submitted==1 &&
+        if(mode<3)check(facts->proposals==(size_t(merged)+size_t(middle_merged)) && facts->installed==(size_t(merged)+size_t(middle_merged)) && facts->results==1 && facts->submitted==1 &&
             facts->rejected==(merged?0U:(coalesce_intermediate && mode==2)?2U:1U) && facts->closed==1 && facts->generations.size()==(loss_workers.empty()?2U:loss_mode==1?4U:3U) && facts->final && !facts->error,
             "chained source action must consume its receipt, submit one Result and publish actual native completion");
         if(!loss_workers.empty()) {

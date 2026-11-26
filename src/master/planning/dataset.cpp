@@ -347,13 +347,16 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &pl
 }
 
 // Only lower an already chosen source decision. No size/parallelism policy is
-// consulted here. Restrict this increment to one terminal, ordinary read group.
+// consulted here. Each invocation lowers one ordinary source read decision.
 std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
         std::shared_ptr<const ExecutionPlanSnapshot> base, uint32_t stage_id,
-        const Materialization &producer, const std::vector<uint32_t> &boundaries) {
+        const Materialization &producer, const std::vector<uint32_t> &boundaries,
+        std::shared_ptr<const ExecutionPlanSnapshot> original) {
     require(bool(base), "source coalescing requires its actual EP base");
+    if (!original) original = base;
     const auto &plan = base->plan();
-    require(base->query() == producer.statistics.query_id && base->sha256() == producer.statistics.plan_sha256 && producer.generation > 0,
+    require(original->query() == base->query() && base->query() == producer.statistics.query_id &&
+        original->sha256() == producer.statistics.plan_sha256 && producer.generation > 0,
         "source coalescing uses another query/unversioned producer");
     const auto checked = summarize_materialized_stage(plan,producer);
     require(checked.selected == producer.statistics.selected &&

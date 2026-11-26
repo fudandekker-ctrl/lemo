@@ -77,7 +77,7 @@ public:
             fallback_ = access.export_root(fallback);
         }
         auto reject = [&]() -> std::unique_ptr<SourceAdaptiveRevision> { installed_ = false; receipt_ = false; return {}; };
-        if (!allow_coalescing_ || !enabled_ || middle_installed_ || !native_adaptive_task_plan(access,before)->fast_equals(*original) ||
+        if (!allow_coalescing_ || !enabled_ || !native_adaptive_task_plan(access,before)->fast_equals(*original) ||
                 !native_adaptive_task_plan(access,provisional)->fast_equals(*original)) return reject();
         std::vector<e::PlanningBorrow<const a::AQEShuffleReadExec>> reads;
         provisional->foreach([&](const auto &node) {
@@ -116,7 +116,7 @@ public:
         require(consumer != groups.end(),"source Result consumer is absent");
         if (consumer->shuffle_reads.size() != 1 || consumer->shuffle_reads[0].inputs.size() != 1 ||
                 consumer->shuffle_reads[0].inputs[0].exchange != binding.exchange_id) return reject();
-        auto decision = coalesce_shuffle_reads_to_boundaries(base,stage,*source->second,boundaries);
+        auto decision = coalesce_shuffle_reads_to_boundaries(base,stage,*source->second,boundaries,initial_);
         if (!decision) return reject();
         planned_read->read_core()->assert_current();
         pending_ = decision->snapshot;
@@ -129,7 +129,6 @@ public:
             "source admission receipt does not identify its exact pending candidate");
         if (installed && pending_shuffle_) {
             controller->registry()->install_shuffle_revision(base,proposed,access.borrow(candidate_));
-            middle_installed_ = true;
         }
         if (installed) admitted_ = proposed;
         if (!pending_shuffle_) installed_ = installed;
@@ -162,7 +161,7 @@ public:
         result_submitted_ = true;
         sources_.clear(); // Native OutputTracker owns replacement materializations.
         // The registry authenticates either the single ordinary read domain
-        // or both serial domains with only the admitted terminal read coalesced.
+        // or both serial domains with their independently admitted reads.
         return true;
     }
     void close(std::exception_ptr) override {
@@ -176,7 +175,7 @@ private:
     std::optional<bool> receipt_;
     const bool allow_coalescing_;
     bool enabled_ = true, installed_ = false, closed_ = false, result_submitted_ = false;
-    bool pending_shuffle_ = false, middle_installed_ = false;
+    bool pending_shuffle_ = false;
 };
 }
 NativeAdaptiveRevisionDriverFactory make_native_coalesced_revision_driver_factory() {
