@@ -2823,9 +2823,9 @@
       "goal": "保共享relation cache、环境恢复、深度继承及原Analyzer eager检查，不增状态权威。",
       "acceptance": "源码生命周期与目录返回View的真实原回调接入；生产构造与native配置资格另验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码写入；未编译/测试/review。",
+      "delivery": "源码提交 a7ed8b81f 已推送远端 main；未编译/测试/review。",
       "next": "继续普通Analyzer依赖；View生产provider与per-view名字/类型服务匹配资格留本owner，不提前开放输入域。",
       "note": "预先输入的未解析View仍保护；没有PG/Worker或捕获配置组合运行证据。",
       "documents": [
