@@ -39,9 +39,9 @@ def verify_receipt(root, destination, sources, outputs):
         return False
 
 
-HUDI_SOURCES = ['scripts/bootstrap_hudi.py', 'scripts/bootstrap_provenance.py', 'services/hudi']
+HUDI_SOURCES = ['scripts/bootstrap_hudi.py', 'scripts/bootstrap_provenance.py', 'modules/catalog/adapters/hudi', 'modules/catalog/tests/oracle/hudi']
 HUDI_OUTPUTS = ['run', 'classpath', 'build/classes', 'oracle', 'oracle-classpath',
                 'oracle-build/classes', 'probe.jar', 'byte-buddy.jar']
 ORACLE_SOURCES = ['scripts/bootstrap_metadata_oracle.py', 'scripts/bootstrap_provenance.py',
-                  'services/catalog/oracle', 'services/hudi/settings.xml']
+                  'modules/catalog/tests/oracle/iceberg', 'modules/catalog/adapters/hudi/settings.xml']
 ORACLE_OUTPUTS = ['run', 'classpath', 'build/classes']

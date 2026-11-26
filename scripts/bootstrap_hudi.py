@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def verify_hudi(classpath):
-    pinned = json.loads((ROOT / 'services/hudi/artifacts.json').read_text())
+    pinned = json.loads((ROOT / 'modules/catalog/adapters/hudi/artifacts.json').read_text())
     for filename in classpath.split(os.pathsep):
         if '/org/apache/hudi/' not in filename:
             continue
@@ -39,8 +39,8 @@ def main():
     directory = (args.destination or ROOT / '.deps/hudi').resolve()
     directory.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, JAVA_HOME=str(home))
-    subprocess.run([args.maven, '-B', '-s', str(ROOT / 'services/hudi/settings.xml'),
-                    '-f', str(ROOT / 'services/hudi/pom.xml'), '-Dcspark.hudi.directory=' + str(directory), 'compile', 'dependency:build-classpath',
+    subprocess.run([args.maven, '-B', '-s', str(ROOT / 'modules/catalog/adapters/hudi/settings.xml'),
+                    '-f', str(ROOT / 'modules/catalog/adapters/hudi/pom.xml'), '-Dcspark.hudi.directory=' + str(directory), 'compile', 'dependency:build-classpath',
                     '-Dmdep.outputFile=' + str(directory / 'classpath')], env=env, check=True)
     classpath = str(directory / 'build/classes') + os.pathsep + (directory / 'classpath').read_text().strip()
     verify_hudi(classpath)
@@ -53,8 +53,8 @@ def main():
     launcher.chmod(0o755)
     print('Hudi bridge=' + str(launcher))
     if args.with_oracle:
-        subprocess.run([args.maven, '-B', '-s', str(ROOT / 'services/hudi/settings.xml'),
-                        '-f', str(ROOT / 'services/hudi/oracle/pom.xml'), '-Dcspark.hudi.directory=' + str(directory), 'compile', 'dependency:build-classpath',
+        subprocess.run([args.maven, '-B', '-s', str(ROOT / 'modules/catalog/adapters/hudi/settings.xml'),
+                        '-f', str(ROOT / 'modules/catalog/tests/oracle/hudi/pom.xml'), '-Dcspark.hudi.directory=' + str(directory), 'compile', 'dependency:build-classpath',
                         '-Dmdep.outputFile=' + str(directory / 'oracle-classpath')], env=env, check=True)
         oracle_cp = str(directory / 'oracle-build/classes') + os.pathsep + (directory / 'oracle-classpath').read_text().strip()
         verify_hudi(oracle_cp)
@@ -70,7 +70,7 @@ def main():
         buddy = next(Path(file) for file in oracle_cp.split(os.pathsep) if file.endswith('/byte-buddy-1.14.18.jar'))
         shutil.copyfile(buddy, directory / 'byte-buddy.jar')
         subprocess.run([str(home / 'bin/jar'), '--create', '--file', str(directory / 'probe.jar'),
-                        '--manifest', str(ROOT / 'services/hudi/oracle/probe.mf'),
+                        '--manifest', str(ROOT / 'modules/catalog/tests/oracle/hudi/probe.mf'),
                         '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe.class',
                         '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe$Pause.class',
                         '-C', str(directory / 'oracle-build/classes'), 'org/cspark/hudi/Probe$AfterSchedule.class',

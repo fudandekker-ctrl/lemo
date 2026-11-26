@@ -25,7 +25,7 @@ python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --envi
 python3 scripts/run_tests.py --tests external_catalog hudi_oracle_session --build-only --java-home /path/to/jdk17
 ```
 
-Maven 地址在 `services/hudi/settings.xml`，版本在两个 `pom.xml`，核心 Hudi JAR 摘要由 `artifacts.json` 校验；传递依赖尚未完整锁定。runner 使用按源码摘要命名的 checkout 内独立安装，路径由构建回执记录；不再假定 `.deps/hudi/`。运行时启动已编译 Java 类，两套 classpath 独立，不运行 Maven 或 provisioning Python。已有部署可用 `LEMO_STORAGE_HUDI_BRIDGE_PATH=/absolute/launcher` 指定匹配版本的适配入口。
+Maven 地址在 `modules/catalog/adapters/hudi/settings.xml`，版本在两个 `pom.xml`，核心 Hudi JAR 摘要由 `artifacts.json` 校验；传递依赖尚未完整锁定。runner 使用按源码摘要命名的 checkout 内独立安装，路径由构建回执记录；不再假定 `.deps/hudi/`。运行时启动已编译 Java 类，两套 classpath 独立，不运行 Maven 或 provisioning Python。已有部署可用 `LEMO_STORAGE_HUDI_BRIDGE_PATH=/absolute/launcher` 指定匹配版本的适配入口。
 
 oracle 仅供互操作测试；`hudi_oracle_session` 自检只用受控进程替身核对会话所有权和超时，不启动 JVM，也不证明 Hudi 数据互操作。旧 `file_tables` / `hudi_cow` / `hudi_distributed` SQL 编排入口已退出，不能通过重新配置旧测试名恢复产品能力。保留的场景与测试选择见本页末尾及[统一入口](../../testing/runner.md)。
 

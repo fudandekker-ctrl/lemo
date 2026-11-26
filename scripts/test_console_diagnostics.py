@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace as Record
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'tools/console'))
+sys.path.insert(0,str(ROOT/'modules/application/console'))
 from diagnostics import attempts,parse_plan,plan_summary
 from resident import Catalog,process_info
 from server import Console, options

@@ -48,7 +48,8 @@ class Identity(unittest.TestCase):
             (root / 'scripts').mkdir()
             executable = root / 'bin/lemo'
             os.link(BINARY, executable)
-            (root / 'scripts/pg_frontend.py').write_text("print('packaged frontend')\n")
+            (root / 'modules/frontend/postgres/runtime').mkdir(parents=True)
+            (root / 'modules/frontend/postgres/runtime/pg_frontend.py').write_text("print('packaged frontend')\n")
             result = self.run_cli('frontend', 'pg', '--help', binary=executable)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), 'packaged frontend')
@@ -59,8 +60,12 @@ class Identity(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=BINARY.parent) as directory:
             root=Path(directory);(root/'bin').mkdir();(root/'scripts').mkdir()
             os.link(BINARY,root/'bin/lemo')
-            for name in ('pg_frontend.py','parameter_names.py','parameter_names.json'):
-                shutil.copy2(source/name,root/'scripts'/name)
+            repository=source.parent
+            for name in ('modules/frontend/postgres/runtime/pg_frontend.py',
+                         'modules/application/runtime/parameter_names.py',
+                         'modules/application/runtime/parameter_names.json'):
+                target=root/name;target.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copy2(repository/name,target)
             result=self.run_cli('frontend','pg','init','--help',binary=root/'bin/lemo')
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertIn('--frontend-pg-master-endpoint',result.stdout)

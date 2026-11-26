@@ -1,6 +1,6 @@
 # 集群成员、资源与生命周期接口
 
-内部网络使用 `Cluster` / `Worker` 类型化 gRPC 方法；结构定义见 `proto/transport.proto`、`proto/values.proto`。不使用 LEMO_CLUSTER、命令号或嵌套引号信封。通用资源和超时见[transport](transport.md)。
+内部网络使用 `Cluster` / `Worker` 类型化 gRPC 方法；结构定义见 构建组装的 `transport.proto`、构建组装的 `values.proto`。不使用 LEMO_CLUSTER、命令号或嵌套引号信封。通用资源和超时见[transport](transport.md)。
 
 开发阶段所有组件统一构建并重启，不维护跨版本混部路径。Worker 宣告当前最高消息协议 Task76；Region 按实际内部计算协议校验，V1/V2 拒绝。见[Region 协议](task.md#原生多输出区域)。
 

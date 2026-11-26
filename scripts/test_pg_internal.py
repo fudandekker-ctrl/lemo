@@ -192,13 +192,13 @@ def main():
             password = root / 'password'
             password.write_text('native-test-password\n')
             password.chmod(0o600)
-            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'init', frontend, '--deps', deps,
+            run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--deps', deps,
                  '--module', module, '--master', master_proxy.endpoint, '--port', '55441',
                  '--socket-dir', sockets, '--listen', '', '--password-file', password, '--auth-local', 'trust'])
-            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend])
+            run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'start', frontend])
             pg_started = True
             for name in ['orders', 'input', 'other']:
-                run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                      '--schema', 'business', '--relation', name, '--source', name])
             client = connect_client()
 
@@ -494,7 +494,7 @@ def main():
             except OSError:
                 pass
         if pg_started:
-            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'stop', frontend])
+            run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'stop', frontend])
         if master_proxy:
             master_proxy.close()
         for process in children:

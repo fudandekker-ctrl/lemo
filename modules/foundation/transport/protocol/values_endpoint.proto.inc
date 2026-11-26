@@ -1,0 +1,4 @@
+message Endpoint {
+  string host = 1;
+  uint32 port = 2;
+}

@@ -50,7 +50,7 @@ def exercise(binary, endpoint, store, root, schema, run, object_path, query, cli
 
     def create(operation, write=False, held_ids=()):
         run([binary, 'metadata-create', endpoint, table, operation, schema])
-        run([sys.executable, root.parents[1] / 'scripts/pg_frontend.py', 'bind', frontend,
+        run([sys.executable, root.parents[1] / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
              '--schema', 'business', '--relation', 'gc_orders', '--source', 'gc_orders'])
         if write:
             query('INSERT INTO ' + relation + ' SELECT user_id,amount FROM business.input')

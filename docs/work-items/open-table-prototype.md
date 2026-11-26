@@ -6,8 +6,8 @@
 
 - 标准设计区分 Iceberg/Hudi 原生事务与无事务来源，TX 为可替换封装。
 - `modules/application/src/open_table_execution.cpp`：普通文件读写；Hudi 组合现有编译、master/Worker 计算和独立 Java 适配。
-- `services/hudi/`：原生建表、COW 视图、用户列读取准备、bulk insert、同客户端显式提交、active/archived 结果确认和原生 rollback 后重写。
-- `services/hudi/oracle/`：Spark 3.5.7/Hudi 1.0.2 独立测试进程，不用于业务执行。
+- `modules/catalog/adapters/hudi/`：原生建表、COW 视图、用户列读取准备、bulk insert、同客户端显式提交、active/archived 结果确认和原生 rollback 后重写。
+- `modules/catalog/tests/oracle/hudi/`：Spark 3.5.7/Hudi 1.0.2 独立测试进程，不用于业务执行。
 - 普通文件路径不调用 TX 或启动 Java；原 Iceberg 路径保持。frontend/master/Worker 核心、计划与任务协议未改动。
 
 运行限制见[原型说明](../guides/tables/open-tables.md)。读取额外投影并落盘用户列，不宣称直接扫描或性能目标；写入汇总为单输入，最多 100000 行。

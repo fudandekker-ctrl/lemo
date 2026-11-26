@@ -184,11 +184,11 @@ def main():
                 install = Path(json.loads((frontend / 'frontend.json').read_text())['install'])
                 run([install / 'bin/pg_ctl', '-D', frontend / 'data', '-m', 'immediate', '-w', 'stop'])
             else:
-                run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'stop', frontend])
+                run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'stop', frontend])
             pg_started = False
             client.socket.close()
             return None
-        run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend]);pg_started = True
+        run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'start', frontend]);pg_started = True
         client = new_ddl_client()
         return client
 
@@ -503,14 +503,14 @@ def main():
         password = root / 'password'
         password.write_text('iceberg-test\n')
         password.chmod(0o600)
-        run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'init', frontend, '--deps', deps,
+        run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'init', frontend, '--deps', deps,
              '--module', module, '--master', master_ep, '--port', '55442', '--socket-dir', sockets,
              '--listen', '', '--password-file', password, '--auth-local', 'trust'])
-        run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'start', frontend])
+        run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'start', frontend])
         pg_started = True
         for name in (['input', 'native_crash', 'orders'] if overwrite_case else ['input', 'native_crash'] if native_crash or partition_rewrite or auto_rewrite_case else ['orders', 'input']):
             bound_source = 'managed:auto:native_crash' if use_default_auto_budget and name == 'native_crash' else name
-            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+            run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                  '--schema', 'business', '--relation', name, '--source', bound_source])
         client = TaggedClient(sockets / '.s.PGSQL.55442')
         client.socket.settimeout(30)
@@ -536,7 +536,7 @@ def main():
             from metadata_master_scan_cases import exercise, join_partition_cases, load_daily, q55, q55_daily, run_daily
             if daily_source:
                 def bind(name, schema_name, source_name):
-                    run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                    run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                          '--schema', schema_name, '--relation', name, '--source', source_name])
                 for dimension in dimensions:
                     bind(dimension, 'business', dimension)
@@ -551,14 +551,14 @@ def main():
             elif benchmark_source:
                 if benchmark_prepare:
                     from metadata_master_scan_cases import load_q55_daily
-                    run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                    run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                          '--schema', 'business', '--relation', 'q55_sales', '--source', 'q55_sales'])
                     load_q55_daily(ROOT, root, query, reads_drained, location)
                 bindings = [('date_dim', 'business', 'date_dim'), ('item', 'business', 'item')]
                 if not benchmark_prepare:
                     bindings.append(('store_sales', 'bench', 'managed:bench:store_sales'))
                 for name, schema_name, source_name in bindings:
-                    run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                    run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                          '--schema', schema_name, '--relation', name, '--source', source_name])
                 if (benchmark_source / 'q55-daily-fixture.json').is_file():
                     q55_daily(root, benchmark_source, benchmark_dataset, client, query, reads_drained, location, faults)
@@ -612,11 +612,11 @@ def main():
         if tpcds_partition:
             client.socket.settimeout(180)
             for name in experiment['sources']:
-                run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                      '--schema', 'business', '--relation', name, '--source', name])
             if compact_source:
                 for name in TABLES:
-                    run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+                    run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                          '--schema', 'bench', '--relation', name, '--source', 'managed:bench:' + name])
                 compact_and_compare(root, experiment, query, reads_drained, faults['tpcds_reads'],
                                     location, run, binary, master_ep, getpass.getuser())
@@ -1728,7 +1728,7 @@ def main():
             # SQLite publication. B must publish while that HDFS reply is held.
             run([binary, 'metadata-create', endpoint, 'local.default.concurrent_orders',
                  'create-concurrent-orders', schema])
-            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+            run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                  '--schema', 'business', '--relation', 'concurrent_orders', '--source', 'concurrent_orders'])
             pending = []
             for statement in (insert, insert.replace('business.orders', 'business.concurrent_orders')):
@@ -1927,7 +1927,7 @@ def main():
             # Cancel while the actual data file is closed but CREATE's reply is
             # still held. Worker execution must drain before the gate is opened.
             run([binary, 'metadata-create', endpoint, 'local.default.cancel_orders', 'create-cancel-orders', schema])
-            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+            run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                  '--schema', 'business', '--relation', 'cancel_orders', '--source', 'cancel_orders'])
             cancel_insert = insert.replace('business.orders', 'business.cancel_orders')
             faults['lose_abort_reply'] = True
@@ -2161,7 +2161,7 @@ def main():
                 assert db.execute('SELECT state FROM ice_read_transactions WHERE transaction_id=?', (identity,)).fetchone() == ('committed',), 'recovery changed desired read outcome'
         from metadata_gc_cases import exercise
         def before_drop():
-            run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'bind', frontend,
+            run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'bind', frontend,
                  '--schema', 'business', '--relation', 'gc_orders', '--source', 'gc_orders'])
             assert query('SELECT COUNT(*) FROM business.gc_orders') == [['3']]
             query('PREPARE drop_prepared AS SELECT COUNT(*) FROM business.gc_orders')
@@ -2242,7 +2242,7 @@ def main():
         if client:
             attempt(client.close)
         if pg_started:
-            attempt(lambda: run([sys.executable, ROOT / 'scripts/pg_frontend.py', 'stop', frontend]))
+            attempt(lambda: run([sys.executable, ROOT / 'modules/frontend/postgres/runtime/pg_frontend.py', 'stop', frontend]))
         def stop_child(process):
             if process.poll() is not None:
                 return

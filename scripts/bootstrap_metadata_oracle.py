@@ -19,8 +19,8 @@ if 'version "17.' not in version.stderr:
     raise SystemExit('Metadata oracle requires JDK 17')
 directory = (args.destination or ROOT / '.deps/metadata-oracle').resolve()
 directory.mkdir(parents=True, exist_ok=True)
-subprocess.run([args.maven, '-B', '-s', str(ROOT / 'services/hudi/settings.xml'), '-f',
-                str(ROOT / 'services/catalog/oracle/pom.xml'), '-Dcspark.oracle.directory=' + str(directory), 'compile', 'dependency:build-classpath',
+subprocess.run([args.maven, '-B', '-s', str(ROOT / 'modules/catalog/adapters/hudi/settings.xml'), '-f',
+                str(ROOT / 'modules/catalog/tests/oracle/iceberg/pom.xml'), '-Dcspark.oracle.directory=' + str(directory), 'compile', 'dependency:build-classpath',
                 '-Dmdep.outputFile=' + str(directory / 'classpath')], env=dict(os.environ, JAVA_HOME=str(home)), check=True)
 classpath = str(directory / 'build/classes') + os.pathsep + (directory / 'classpath').read_text().strip()
 launcher = directory / 'run'

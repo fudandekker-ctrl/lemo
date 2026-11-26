@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'tools/console'))
+sys.path.insert(0,str(ROOT/'modules/application/console'))
 from resident import PgLibrary,rpc,observations
 
 
@@ -76,13 +76,13 @@ class Fixture:
         password=self.root/'password';password.write_text('fixture-only-password\n');password.chmod(0o600)
         with socket.socket() as frontend_port:
             frontend_port.bind(('127.0.0.1',0));port=frontend_port.getsockname()[1]
-        self.run([sys.executable,ROOT/'scripts/pg_frontend.py','init',self.frontend,'--deps',a.pg_deps,'--module',a.pg_module,
+        self.run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','init',self.frontend,'--deps',a.pg_deps,'--module',a.pg_module,
                   '--master',self.master,'--socket-dir',self.socket,'--port',str(port),'--listen','127.0.0.1','--auth-local','trust','--password-file',password,
                   '--allow-host','samenet','--allow-host','192.0.2.0/24'])
         hba=(self.frontend/'data/pg_hba.conf').read_text()
         assert 'host all all samenet scram-sha-256' in hba and 'host all all 192.0.2.0/24 scram-sha-256' in hba
-        self.run([sys.executable,ROOT/'scripts/pg_frontend.py','start',self.frontend]);self.pg_started=True
-        self.run([sys.executable,ROOT/'scripts/pg_frontend.py','bind',self.frontend,'--schema','business','--relation','orders','--source','orders'])
+        self.run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','start',self.frontend]);self.pg_started=True
+        self.run([sys.executable,ROOT/'modules/frontend/postgres/runtime/pg_frontend.py','bind',self.frontend,'--schema','business','--relation','orders','--source','orders'])
         assert self.read_transactions()==self.seed_reads,'frontend binding created a read transaction'
         self.config=json.loads((self.frontend/'frontend.json').read_text());self.postmaster=(self.frontend/'data/postmaster.pid').read_text().splitlines()[0]
         state=self.wait_deployed_web(frontend_ready=True)
@@ -104,7 +104,7 @@ class Fixture:
         ready=self.root/'web-ready.json';ready.unlink(missing_ok=True)
         log=(self.root/('web-'+str(len(self.logs))+'.log')).open('w');self.logs.append(log)
         connection=['--master',self.master,'--deployment-info',str(deployment_info)] if deployment_info else ['--catalog',self.catalog]
-        self.server=subprocess.Popen([sys.executable,str(ROOT/'tools/console/server.py'),'--frontend-dir',str(self.frontend),
+        self.server=subprocess.Popen([sys.executable,str(ROOT/'modules/application/console/server.py'),'--frontend-dir',str(self.frontend),
                                       *connection,'--port','0','--ready-file',str(ready),
                                       '--workspace-root',str(self.root/'console-workspaces'),
                                       '--result-retention-seconds',str(retention_seconds),'--cleanup-interval-seconds','0.05'],
@@ -140,7 +140,7 @@ class Fixture:
     def close(self, *, succeeded=False):
         if self.server and self.server.poll() is None:self.server.terminate();self.server.wait(timeout=15)
         if self.pg_started:
-            subprocess.run([sys.executable,str(ROOT/'scripts/pg_frontend.py'),'stop',str(self.frontend)],env=self.environment,capture_output=True,timeout=15)
+            subprocess.run([sys.executable,str(ROOT/'modules/frontend/postgres/runtime/pg_frontend.py'),'stop',str(self.frontend)],env=self.environment,capture_output=True,timeout=15)
         for p in reversed(self.processes):
             if p.poll() is None:p.terminate();p.wait(timeout=10)
         for log in self.logs:log.close()

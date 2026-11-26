@@ -28,7 +28,7 @@ Catalog 来源在 master 使用 `--master-legacy-catalog-endpoint ENDPOINT --mas
 
 日常构建统一使用 `python3 scripts/prepare_dev.py`，模块位于 `build/test-runner/lemo_pg.so`。测试准备、注册检查与执行使用[统一测试入口](../../testing/runner.md)，例如 `python3 scripts/run_tests.py --tests pg_adapter --list` 后选择对应阶段；不直接配置 CMake 或运行 CTest。
 
-源码仍保留 `services/frontend` 的独立 CMake 组合入口，但 runner 尚未提供独立 frontend-only 构建模式；它不作为另一套用户准备流程。生产模块不链接 DuckDB 或 libpq；CLI 的 compile-only libpq 客户端属于完整构建。模块分层见[前端设计](../../design/frontend.md)。
+源码仍保留 `modules/frontend/postgres/service` 的独立 CMake 组合入口，但 runner 尚未提供独立 frontend-only 构建模式；它不作为另一套用户准备流程。生产模块不链接 DuckDB 或 libpq；CLI 的 compile-only libpq 客户端属于完整构建。模块分层见[前端设计](../../design/frontend.md)。
 
 ## 查询路径与权限
 

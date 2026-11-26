@@ -54,6 +54,8 @@ metadata 单独选择只准备自己的依赖，不准备 DuckDB/PG，也不配�
 `--debug-link-mode standard|fast` 控制 Apple Debug 链接时是否跳过相同函数合并，默认 fast；`standard` 独立关闭该优化。fast 保留完整调试信息，可能增加二进制大小；Release 不受影响，其他平台保留原链接行为。该选项通过开发入口与 runner 一致传递，不改变依赖包的 ABI 或复用主工程的 C++17 库。
 
 <a id="boost-planning-statistics"></a>
+测试声明按模块维护在 `modules/*/tests/registration/`，跨模块夹具在 `tests/registration/`；根 CMake 仅按原执行顺序调度。runner 的测试选择与目标发现通过 `scripts/cmake_test_sources.py` 读取同一批项目注册源，不执行 CMake 来推测测试，也不因移动声明而缩小可选范围。metadata 的独立 CMake 入口现归 `modules/catalog/service/`。
+
 ## 规划统计的固定 Boost 头文件
 
 native 准备包含 Boost 1.84.0 standalone Multiprecision/Config 头文件快照，用于 Catalyst 规划统计计数；不改变现有 DuckDB/PG/gRPC 封存依赖包的身份。固定模块提交及 183 个源对象的 Git blob/大小见 [boost-headers.json](../../scripts/boost-headers.json)，许可证见[来源说明](../../third_party/boost/README.md)。该依赖不用于 frontend-only 或 metadata 单独构建。

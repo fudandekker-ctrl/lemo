@@ -317,7 +317,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## frontend 管理
 
-`lemo frontend pg` 调用 [pg_frontend.py](../../scripts/pg_frontend.py)。ROOT 是必填位置参数。init 创建部署配置；后续 start/status/stop/bind 读取该部署，修改初始化选项不自动更新已有 PG 数据目录。
+`lemo frontend pg` 调用 [pg_frontend.py](../../modules/frontend/postgres/runtime/pg_frontend.py)。ROOT 是必填位置参数。init 创建部署配置；后续 start/status/stop/bind 读取该部署，修改初始化选项不自动更新已有 PG 数据目录。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -340,7 +340,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## Console
 
-入口 `tools/console/server.py`；启动固定。源码：[server.py](../../tools/console/server.py)；生命周期见[控制台指南](../guides/deployment/console.md)。
+入口 `modules/application/console/server.py`；启动固定。源码：[server.py](../../modules/application/console/server.py)；生命周期见[控制台指南](../guides/deployment/console.md)。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -367,7 +367,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保留原名；其中可使用规范 CLI/环境名称和兼容别名。Console/Metadata 当前不支持同样的任意环境/选项覆盖容器。`start_role.py --instance-dir` 默认当前目录，读取 `conf/<role>.conf`；这是启动器路径选项，保留原名。部署生成的字段无独立引擎默认值，以生成配置为准；不要把配置模板中的示例资源值当作默认值。
 
-整套部署字段仍由[部署脚本指南](../guides/deployment/script.md)和[cluster.json 模板](../../examples/deployment/cluster.json)维护：`version/name/root/control/uid/pg_user`，服务端口、`catalog_endpoint`、`pg_client_networks`、控制节点预算，`tables.<name>[].path/sha256`，以及 `nodes[].host/ssh_user/image/cpus/threads/slots/memory_bytes/container_memory_bytes`。这些是部署描述，暂不按引擎参数重命名。模板是示例，实际允许值以 [load_config](../../scripts/deploy_cluster.py) 校验为准。
+整套部署字段仍由[部署脚本指南](../guides/deployment/script.md)和[cluster.json 模板](../../examples/deployment/cluster.json)维护：`version/name/root/control/uid/pg_user`，服务端口、`catalog_endpoint`、`pg_client_networks`、控制节点预算，`tables.<name>[].path/sha256`，以及 `nodes[].host/ssh_user/image/cpus/threads/slots/memory_bytes/container_memory_bytes`。这些是部署描述，暂不按引擎参数重命名。模板是示例，实际允许值以 [load_config](../../modules/application/deployment/deploy_cluster.py) 校验为准。
 
 ## 提交、维护与部署工具
 
@@ -386,4 +386,4 @@ Master/Worker 的可选 `options` 和 `environment` 是入口映射容器，保�
 
 新增或修改参数时，同一改动更新当前名称、目标/别名状态、用途、类型、单位、默认值、合法范围/特殊值、实际入口、生效范围/时点、权限和兼容冲突行为。类型由表中的枚举/范围及语义确定：目录/URI/身份是字符串，预算和次数是十进制整数，Console 秒制当前允许有限正数；不得据后缀推断当前解析器支持单位字符串。
 
-当前入口事实以源码为准：Master/Worker CLI 在 [cluster.cpp](../../modules/application/src/cluster.cpp)，实例字段在 [start_role.py](../../scripts/start_role.py)，PG 在 [resident.c](../../modules/frontend/postgres/src/pg/resident.c)/[ddl.c](../../modules/frontend/postgres/src/pg/ddl.c)，环境兼容在 [environment.hpp](../../modules/foundation/common/include/lemo/common/environment.hpp)。具体机制和限制继续链接其 owner；映射唯一来源为 [parameter_names.json](../../scripts/parameter_names.json)，C/C++ 头由 [parameter_names.py](../../scripts/parameter_names.py) 生成，身份测试检查两者一致。本文是当前接口参考和迁移说明，不是运行/生产容量证明。
+当前入口事实以源码为准：Master/Worker CLI 在 [cluster.cpp](../../modules/application/src/cluster.cpp)，实例字段在 [start_role.py](../../modules/application/runtime/start_role.py)，PG 在 [resident.c](../../modules/frontend/postgres/src/pg/resident.c)/[ddl.c](../../modules/frontend/postgres/src/pg/ddl.c)，环境兼容在 [environment.hpp](../../modules/foundation/common/include/lemo/common/environment.hpp)。具体机制和限制继续链接其 owner；映射唯一来源为 [parameter_names.json](../../modules/application/runtime/parameter_names.json)，C/C++ 头由 [parameter_names.py](../../modules/application/runtime/parameter_names.py) 生成，身份测试检查两者一致。本文是当前接口参考和迁移说明，不是运行/生产容量证明。

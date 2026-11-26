@@ -2,7 +2,7 @@
 
 参数统一查阅[配置与参数参考](../../reference/configuration.md)。规范名称已接入；旧 CLI/环境/实例字段兼容，PG 设置须按迁移表更新。
 
-`scripts/deploy_cluster.py` 为已准备的 Linux/Docker 环境提供统一入口：构建运行制品、打包依赖闭包、检查节点、分发版本、启动及验证。使用 Python 标准库与系统 SSH，不安装 Python 测试依赖，不生成或复制查询数据。
+`modules/application/deployment/deploy_cluster.py` 为已准备的 Linux/Docker 环境提供统一入口：构建运行制品、打包依赖闭包、检查节点、分发版本、启动及验证。使用 Python 标准库与系统 SSH，不安装 Python 测试依赖，不生成或复制查询数据。
 
 ## 准备与范围
 
@@ -41,7 +41,7 @@
 ```sh
 cp examples/deployment/cluster.json /ops/my-cluster.json
 # 编辑 /ops/my-cluster.json，替换全部示例值后查看计划
-python3 scripts/deploy_cluster.py plan --config /ops/my-cluster.json
+python3 modules/application/deployment/deploy_cluster.py plan --config /ops/my-cluster.json
 ```
 
 本指南中的 `/ops`、`/work`、`/deps`、`/artifacts`、IP 和数据路径均为示例，不是默认部署位置。`plan` 展示配置但不连接节点；后续命令持续使用同一配置文件。
@@ -67,11 +67,11 @@ master 当前要求至少一个注册来源，配置中的 `tables` 不能为空
 以下路径均应替换为自己的路径。先在 Linux 的独立源码目录执行：
 
 ```sh
-python3 scripts/deploy_cluster.py prepare \
+python3 modules/application/deployment/deploy_cluster.py prepare \
   --source /work/lemo --build /work/lemo/build/test-runner \
   --pg-deps /deps/pg-portal --duckdb-root /deps/duckdb --build-jobs 6
 
-python3 scripts/deploy_cluster.py pack \
+python3 modules/application/deployment/deploy_cluster.py pack \
   --source /work/lemo --build /work/lemo/build/test-runner \
   --pg-deps /deps/pg-portal --duckdb-root /deps/duckdb \
   --output /artifacts/lemo-release.tar.gz
@@ -82,13 +82,13 @@ python3 scripts/deploy_cluster.py pack \
 将包带到操作端后，先查看计划（不连接节点）：
 
 ```sh
-python3 scripts/deploy_cluster.py plan --config /ops/cluster.json
+python3 modules/application/deployment/deploy_cluster.py plan --config /ops/cluster.json
 ```
 
 然后一次执行：
 
 ```sh
-python3 scripts/deploy_cluster.py deploy \
+python3 modules/application/deployment/deploy_cluster.py deploy \
   --config /ops/cluster.json --bundle /artifacts/lemo-release.tar.gz
 ```
 
@@ -119,12 +119,12 @@ python3 scripts/deploy_cluster.py deploy \
 
 四份 lemo `.conf` 使用 JSON。Master 和 Worker 可在文件的 `options` 对象中添加现有进程选项，例如 `"--heartbeat-ms": 5000`。支持重复的选项可以用数组。已有的 `LEMO_*` 进程设置可用 `environment` 对象填写。Worker 若已有在线资源调整的持久记录，槽位、线程和内存的生效值按 [Worker 资源配置](worker.md) 的恢复规则确定。必填字段以 `initialize` 生成的实例文件为准。容器镜像、CPU 集、容器内存等由 `cluster.json` 负责。
 
-容器以自己的实例目录为工作目录，执行 `python3 /release/scripts/start_role.py worker` 等角色启动命令。现有容器可由 Docker 重启并重新读取该实例的配置。Master 容器重启后还需启动该容器里的 PG，使用 `python3 /release/scripts/pg_frontend.py start /state/frontend --runtime-only`。首次部署由 `deploy` 调用这些入口并处理后续 SQL 初始化和表绑定。
+容器以自己的实例目录为工作目录，执行 `python3 /release/modules/application/runtime/start_role.py worker` 等角色启动命令。现有容器可由 Docker 重启并重新读取该实例的配置。Master 容器重启后还需启动该容器里的 PG，使用 `python3 /release/modules/frontend/postgres/runtime/pg_frontend.py start /state/frontend --runtime-only`。首次部署由 `deploy` 调用这些入口并处理后续 SQL 初始化和表绑定。
 
 查看状态：
 
 ```sh
-python3 scripts/deploy_cluster.py status \
+python3 modules/application/deployment/deploy_cluster.py status \
   --config /ops/cluster.json --bundle /artifacts/lemo-release.tar.gz
 ```
 

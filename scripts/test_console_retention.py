@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'tools/console'))
+sys.path.insert(0,str(ROOT/'modules/application/console'))
 from retention import SessionWorkspace
 from server import Console, options
 import retention
@@ -265,7 +265,7 @@ class RetentionContracts(unittest.TestCase):
             finally:workspace.remove()
 
     def test_legacy_probe_uses_full_arguments_and_ignores_itself(self):
-        command='python /'+('long-path/'*20)+'tools/console/server.py --frontend-dir /frontend'
+        command='python /'+('long-path/'*20)+'modules/application/console/server.py --frontend-dir /frontend'
         output=str(os.getpid())+' '+command+'\n'
         with patch.object(retention.subprocess,'run',return_value=subprocess.CompletedProcess([],0,output,'')) as probe:
             self.assertFalse(retention._legacy_console_running())
@@ -313,7 +313,7 @@ class RetentionContracts(unittest.TestCase):
     def test_process_lease_prevents_cleanup_until_process_exit(self):
         with tempfile.TemporaryDirectory() as directory:
             code="from retention import SessionWorkspace;import sys;w=SessionWorkspace(sys.argv[1]);print(w.root,flush=True);sys.stdin.readline()"
-            child=subprocess.Popen([sys.executable,'-c',code,directory],cwd=ROOT/'tools/console',
+            child=subprocess.Popen([sys.executable,'-c',code,directory],cwd=ROOT/'modules/application/console',
                                    stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             workspace=SessionWorkspace(directory)
             try:

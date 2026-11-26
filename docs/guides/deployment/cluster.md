@@ -91,10 +91,10 @@ HDFS 成功结果使用 `LEMO_QUERY_RESULT_ARCHIVE_RETENTION_MS` 配置保留时
 ## 部署验收与停止顺序
 
 1. 用 `cluster-members` 确认预期 Worker 在线，检查 slots、threads、memory_bytes 与计划配置一致。
-2. 用 `python3 scripts/pg_frontend.py status runs/frontend` 确认 PG 实例运行，再通过 psql 执行绑定表的聚合查询；与已知演示输入或独立预期结果核对，不能仅以没有报错作为正确性验收。
+2. 用 `python3 modules/frontend/postgres/runtime/pg_frontend.py status runs/frontend` 确认 PG 实例运行，再通过 psql 执行绑定表的聚合查询；与已知演示输入或独立预期结果核对，不能仅以没有报错作为正确性验收。
 3. 保存制品版本、启动参数、目录、来源映射及查询结果。此闭环只确认本次部署和来源，其他存储、表写、故障恢复另按对应指南验收。
 
-计划停服时先停止接入新业务请求，等待在途查询执行并消费完结果；需要中止的查询按[取消与恢复指南](../recovery.md)处理。随后执行 `python3 scripts/pg_frontend.py stop runs/frontend`，再向 master、Worker 发送 SIGINT/SIGTERM 并等待退出。PG stop 使用 fast shutdown；master/Worker 收到信号会处理在途执行后退出。不要通过删除工作目录代替停服。
+计划停服时先停止接入新业务请求，等待在途查询执行并消费完结果；需要中止的查询按[取消与恢复指南](../recovery.md)处理。随后执行 `python3 modules/frontend/postgres/runtime/pg_frontend.py stop runs/frontend`，再向 master、Worker 发送 SIGINT/SIGTERM 并等待退出。PG stop 使用 fast shutdown；master/Worker 收到信号会处理在途执行后退出。不要通过删除工作目录代替停服。
 
 开发阶段从同一份源码统一构建并重启 master、Worker 及相关客户端，不维护滚动升级或混部流程。Region 仅支持 V3，旧任务不接续，重新提交 SQL 即可；详见[Region 协议](../../reference/protocols/task.md#原生多输出区域)。
 

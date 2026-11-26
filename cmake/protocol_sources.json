@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "schemas": {
+    "values.proto": [
+      "modules/foundation/transport/protocol/values_header.proto.inc",
+      "modules/foundation/transport/protocol/values_type_kind_value.proto.inc",
+      "modules/cluster/protocol/schema/values_task_operation_value.proto.inc",
+      "modules/foundation/transport/protocol/values_data_type.proto.inc",
+      "modules/query/api/protocol/schema/values_source_snapshot.proto.inc",
+      "modules/cluster/protocol/schema/values_task_identity.proto.inc",
+      "modules/foundation/transport/protocol/values_endpoint.proto.inc",
+      "modules/cluster/protocol/schema/values_remote_file.proto.inc"
+    ],
+    "transport.proto": [
+      "modules/foundation/transport/protocol/transport_header.proto.inc",
+      "modules/foundation/transport/protocol/transport_transport.proto.inc",
+      "modules/cluster/protocol/schema/transport_worker_session.proto.inc",
+      "modules/foundation/transport/protocol/transport_ack.proto.inc",
+      "modules/cluster/protocol/schema/transport_configure_resources_request.proto.inc",
+      "modules/query/api/protocol/schema/transport_submit_plan_request.proto.inc",
+      "modules/cluster/protocol/schema/transport_worker_registration_request.proto.inc",
+      "modules/query/api/protocol/schema/transport_shuffle_metadata_request.proto.inc",
+      "modules/application/protocol/transport_cluster.proto.inc",
+      "modules/catalog/protocol/transport_catalog_commit.proto.inc"
+    ]
+  }
+}

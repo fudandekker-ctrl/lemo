@@ -558,7 +558,7 @@ class Environment:
         configuration = self.metadata_configuration()
         local_path(self.root, self.metadata)
         cache = self.metadata / 'CMakeCache.txt'
-        if cache.exists() and ('CMAKE_HOME_DIRECTORY:INTERNAL=' + str(self.root / 'services/catalog')) not in cache.read_text().splitlines():
+        if cache.exists() and ('CMAKE_HOME_DIRECTORY:INTERNAL=' + str(self.root / 'modules/catalog/service')) not in cache.read_text().splitlines():
             raise EnvironmentError('Metadata build belongs to another source checkout')
         import project_build
         configure = [sys.executable, self.root / 'scripts/configure_metadata.py',

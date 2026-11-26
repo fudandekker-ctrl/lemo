@@ -36,11 +36,11 @@ python3 scripts/prepare_dev.py
 
 - iceberg-cpp `62c5c2f81b1d31622e343890b4cd0ba7d2a9eca9`；源码 SHA-256 `cc571f795cadcd28d047956cb6468a344b9b8bdcbd4ca5b39c0a5a9fdda63d68`。
 - Avro `3a207fa6e87c535b95eafca4cf5a6ef524d77df2`；源码 SHA-256 `058f3ba014be8cc4823b5e3e96a9309628a3f27548181bcea2a2f137ae67ddcd`。
-- Arrow/Parquet 25.0.0：使用官方 PyArrow wheel 中的 C++ 头和共享库；各平台下载地址、SHA-256 固定在 `services/catalog/arrow-wheels.json`。不加载 wheel 的 Python 扩展。
+- Arrow/Parquet 25.0.0：使用官方 PyArrow wheel 中的 C++ 头和共享库；各平台下载地址、SHA-256 固定在 `modules/catalog/service/arrow-wheels.json`。不加载 wheel 的 Python 扩展。
 - Doris 参考固定为 `96abadcc8fd3887847b45ee3858e5e8e62907af8`（3.0.8-rc02）；最小管理流程及归属见 `modules/catalog/metastore/src/iceberg/catalog_manager.*`。
 - 上游公共 API 使用 `ICEBERG_CXX20_COMPAT=ON`，库本身仍按 C++23 构建；不是 C++17 支持。SQLite/zlib/Snappy/zstd 为目标环境库，解析版本须随验证记录保存。
 - macOS 必须配套 LLVM libc++、libc++abi **和 libunwind**，避免系统 `_Unwind_Resume` 与新异常运行库混用；独立构建已显式选择同套运行库并包含错误路径探针。基础公共模块在此构建中重新编译，不直接链接主构建的 C++17 静态库。
-- 许可证、NOTICE 和来源见 [第三方记录](../../../services/catalog/THIRD_PARTY.md)。不升级 DuckDB 或 PG。
+- 许可证、NOTICE 和来源见 [第三方记录](../../../modules/catalog/service/THIRD_PARTY.md)。不升级 DuckDB 或 PG。
 
 首次没有匹配依赖包时需要编译第三方库；示例将单条准备命令期限设为 2400 秒，不改变测试期限。有匹配包时按完整内容校验复用，耗时取决于机器和存储。主构建不会隐式下载或编译 C++23 依赖。metadata 服务由上述 runner 选择独立准备和构建；主工程制品由 prepare_dev 准备，组合测试由 runner 登记，不依赖手工配置顺序。只有 macOS ARM64 是本次实际验证平台；Linux wheel/工具链配置不是已完成 Linux 运行验证。
 
