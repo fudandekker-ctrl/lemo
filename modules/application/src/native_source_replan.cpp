@@ -214,8 +214,14 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         }
     }
     std::vector<Exchange> exchanges;
+    std::set<const e::SparkPlan *> witnessed;
     const std::function<void(e::SparkPlan::Ptr)> collect_exchanges = [&](e::SparkPlan::Ptr node) {
         if (input_nodes.count(&*node)) return; // Includes an entire cached producer subtree.
+        // Qualified native reuse shares the actual Exchange below occurrence
+        // Projects. Cut witnesses belong to producer identities, so traverse
+        // each node once. collect_paths above must still visit every consumer
+        // path: distinct read positions may carry distinct source read specs.
+        if (!witnessed.insert(&*node).second) return;
         if (access.cast<const e::exchange::Exchange>(node)) {
             const auto normalized=memo.at(&*node);
             const auto reader=access.cast<const NativeShuffledPlanningRDD>(normalized->execute());

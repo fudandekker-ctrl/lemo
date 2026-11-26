@@ -1493,6 +1493,12 @@ Worker 准入后，原 Coordinator 调用 source observer 的 validate_source_re
 
 源码已以 `194c2f4d0` 及合并 `c91137895` 发布远端 main；未编译、未运行测试或独立 review，无本批报告。原聚焦 PG/网络报告只对应旧 SHA，不能外推为这次路径替换通过。旧 CollectMetrics 拒绝断言仍待集中维护；source 创建点第二次 cache_stage 与优化后 Stage 选择的完整协调、mapper/split 与特殊属性输入域仍未闭合。本批是共用准备链和回执的代码接线，不宣称完整 AQE 验收完成；需后续集中验证原代表性查询、多个/共享输入、零域、缓存开启/关闭、Worker 拒绝、安装异常、失效/取消及 GC 生命周期。
 
+### 共享 producer 的见证与消费位置
+
+当前 native qualified reuse 在 `ReuseExchangeAndSubquery::apply` 中用同一个实际 Hash Exchange 加各 occurrence 的 Project/Alias 表达共享；一般 `ReusedExchangeExec` 叶子仍被 native preparation 明确拒绝。本次不扩展隐藏 child 的叶子遍历，也不增加 Stage 创建、缓存或调度权威。候选归一化已有按实际节点的 memo；cut 见证收集现在同样按节点身份只遍历一次，避免共享子图随消费路径重复展开和重复持有同一 producer 的 Roots。读取路径收集继续逐 occurrence 运行，保留各分支独立位置、输出身份和 read specs；不能把 producer 去重移到消费路径收集。
+
+依据为固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `ReuseExchangeAndSubquery.scala` canonical-key 选择实际 producer/独立 occurrence 输出，以及 `AdaptiveSparkPlanExec.scala:585–642` 的源缓存/Stage 创建边界；实读 `AdaptiveQueryExecSuite.scala:520–536` 的 reuse 断言。C++ qualified native 模式使用共享节点与位置 Project 适配现有原生计算合同，不冒称通用 ReusedExchange 叶子已经可执行。本次仅消除同一实际节点的重复见证遍历，不改 canonical 等价选择，不合并不同物理对象；未编译、测试或独立 review，无本批运行报告。
+
 ### 主干编译组件的独立交付记录
 
 以下为主干各组件在对应提交时的交付记录，其中“尚未接通/未验收”描述当时的组件状态。当前生产 Source 主链和运行证据以本节上面的端到端记录为准；独立 NativeSourceReplanCompilation/prefix 编译 API 的细分能力和限制仍保留，不能把当前普通 Hash 主链验证外推为这些 API 全部验收。
