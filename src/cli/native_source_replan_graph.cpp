@@ -260,6 +260,7 @@ std::unique_ptr<NativeSourceReplanPrefix> NativeSourceReplanCompilation::merge_p
     (void)job_index(*job,stage_index(result->definition_->plan()),result->definition_->plan().result_stage,
         result->definition_->plan().result_port);
     result->native_job_ = std::move(job);
+    replay_reads(access,*result);
     validate_current_inputs(access);
     return result;
 }
