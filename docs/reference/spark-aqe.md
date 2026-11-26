@@ -1431,7 +1431,7 @@ Registry 准备版本共享保留 cut 的原 runtime、outcome、注册记录和
 
 固定上游实读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ASPE.scala:330–382：实际队列批处理、失败取消、成本比较、PP/LP 同步采用及随后的 createQueryStages；QueryStageExec.scala:209–220 的共享 result/error，以及既已实读 AdaptiveQueryExecSuite 的 Exchange reuse 断言。采用其“上一轮 Stage 创建完成后才消费下一批事件”的顺序，异步 native 准入等待与原 Coordinator 围栏续接属于 C++ 边界适配。本项目 source_result_recovery_boundaries 的实际 controller/receipt 拒绝断言及新图 driver/Coordinator prepare 调用已静态核对；未核读完整上游取消/并发 suite。
 
-源码已写入，待发布；按本 chat 授权未新增或修改测试、未编译、未执行测试或独立 review，无本批运行报告。前述聚焦网络/PG 证据属于其原 SHA，不覆盖本批队列边界；同轮不同分支完成、连续准入、拒绝后新图、排队失败、优化关闭与失效/取消须在后续集中验证。
+源码已以 `0e5c5fba8` 发布远端 main；按本 chat 授权未新增或修改测试、未编译、未执行测试或独立 review，无本批运行报告。前述聚焦网络/PG 证据属于其原 SHA，不覆盖本批队列边界；同轮不同分支完成、连续准入、拒绝后新图、排队失败、优化关闭与失效/取消须在后续集中验证。
 
 ### 主干编译组件的独立交付记录
 
