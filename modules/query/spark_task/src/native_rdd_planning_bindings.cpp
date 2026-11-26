@@ -1015,7 +1015,13 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         combinable_or_representative &= function && (!function->order_dependent() || representatives[i]!=no_representative || native_boolean_first(connection,*function) ||
             native_statistical_combinable(connection,*function));
     }
-    const bool regular_keys = !is_sort && !keys_only && !groups.empty() && !has_distinct && combinable_or_representative;
+    // ReplaceHashWithSortAgg can replace only Partial while Final stays Hash
+    // above the Shuffle. Both local algorithms publish the same complete
+    // grouping prefix and authenticated states; the consumer must recognize
+    // the actual Sort Partial producer as well. Complete and Sort Final do not
+    // acquire the key-merge role merely from their local algorithm.
+    const bool regular_keys = (!is_sort || phase==c::AggregateMode::Partial) && !keys_only &&
+        !groups.empty() && !has_distinct && combinable_or_representative;
     if (regular_keys && phase == c::AggregateMode::Partial) {
         distinct_role = NativeCountDistinctRole::LocalKeys;
     } else if (regular_keys && (phase == c::AggregateMode::PartialMerge || phase == c::AggregateMode::Final)) {
