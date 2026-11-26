@@ -1,4 +1,5 @@
 #pragma once
+#include "evaluation_demand_types.hpp"
 #include "lemo/native_planning/distribution.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/logical_operator_visitor.hpp>
@@ -18,13 +19,6 @@ namespace lemo::native_query_detail {
 // Output consumption, not a promise about every expression below this node.
 // Unknown is deliberately distinct from Complete; Filter cannot translate an
 // output prefix into an input row count. None is the merge identity only.
-enum class DemandKind { None, Prefix, Unknown, Complete };
-struct EvaluationDemand {
-    DemandKind kind = DemandKind::None;
-    uint64_t rows = 0;
-    bool finite_origin = false;
-    bool may_skip = false;
-};
 inline bool finite_demand(EvaluationDemand demand) {
     return demand.kind == DemandKind::Prefix || demand.finite_origin;
 }
@@ -39,11 +33,6 @@ inline EvaluationDemand merge_demand(EvaluationDemand a, EvaluationDemand b) {
         return {DemandKind::Unknown, 0, finite_demand(a) || finite_demand(b), a.may_skip && b.may_skip};
     return {DemandKind::Prefix, std::max(a.rows, b.rows), true, a.may_skip && b.may_skip};
 }
-struct EvaluationDemands {
-    std::map<const duckdb::LogicalOperator *, EvaluationDemand> outputs;
-    std::map<uint64_t, EvaluationDemand> shared;
-    std::set<const duckdb::LogicalOperator *> closures;
-};
 inline bool evaluation_sensitive(duckdb::LogicalOperator &node) {
     bool result = false;
     duckdb::LogicalOperatorVisitor::EnumerateExpressions(node, [&](duckdb::unique_ptr<duckdb::Expression> *expression) {

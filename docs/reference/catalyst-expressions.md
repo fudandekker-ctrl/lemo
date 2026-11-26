@@ -781,7 +781,7 @@ NativeConcatDefinition 承接不可变原生签名与属性，NativeConcatKind �
 
 原生签名包含 prepared AnnotatedType、原始完整类型域、必要 Native Cast 外壳和 Literal 上下文；换 child 不仅比较最终类型。宽域属性不能替代原受限域，TRY Cast 不能冒充原转换，常量改值或换为任意变量时须重绑。已有失败回归证明仅 prepared-type 检查会错误复用 Decimal 定义，修复后拒绝该形状。定义身份包含原始 probes、原类型与 normalized native snapshot；跨实例恢复先用原 probes 重绑并归一化验证，再恢复快照并比较 callbacks/properties。仅排除固定 Decimal 反序列化明确清除的 statistics callback，不忽略实际计算合同。
 
-必要计算适配来自实际核读的固定 DuckDB arithmetic.cpp:326–440、496–529、819–969、1017–1135：Decimal 乘法结果宽度为 p1+p2，源 Spark 是 p1+p2+1；native scale 总和超过38时直接拒绝，不复制 Spark allowPrecisionLoss/HALF_UP 算法；Add/Subtract 的 native 宽度限制和 scale 也由引擎决定。整数最小范围与 overflow 使用原生 checked 路径，不实现 Spark Legacy 环绕。当前 native factory 只接收 Ansi 描述模式；这表示显式原生绑定资格，不宣称复制 Spark ANSI 的所有值语义。Legacy/TRY 保留永久身份但尚无对应 native 行为；TRY 将来必须只处理运算错误，不能连 child 错误一起吞掉。默认构造为 Ansi，Analyzer/PG 的配置快照及错误上下文交付仍待接通。nullable 保守为 true。
+必要计算适配来自实际核读的固定 DuckDB arithmetic.cpp:326–440、496–529、819–969、1017–1135：Decimal 乘法结果宽度为 p1+p2，源 Spark 是 p1+p2+1；native scale 总和超过38时直接拒绝，不复制 Spark allowPrecisionLoss/HALF_UP 算法；Add/Subtract 的 native 宽度限制和 scale 也由引擎决定。整数最小范围与 overflow 使用原生 checked 路径，不实现 Spark Legacy 环绕。当前 native factory 只接收 Ansi 描述模式；这表示显式原生绑定资格，不宣称复制 Spark ANSI 的所有值语义。Legacy/TRY 保留永久身份但尚无对应 native 行为；TRY 将来必须只处理运算错误，不能连 child 错误一起吞掉。默认构造为 Ansi；[B03](catalyst-rules.md#optimizer-basic-sql-closure)已接入口和读域的已认证表达式，保留本模式资格，不宣称全部SQLConf/错误上下文交付完成。nullable 保守为 true。
 
 Add/Multiply 保留原 CommutativeExpression 的 gather、按 hash 排序、阈值/左归约/Multi 机制及相同 evalMode 筛选，Add 仍有 SPARK-40903 输出类型守护；资格由不可变 native 定义限制。目前只证明原始/准备后完整域均对称、无 alias 的 integral/Decimal **两个 operand**，且 child 确定、不抛错、原 probes 非 Literal。FLOAT/DOUBLE、不同 Decimal 域、可能失败或有副作用的 child 保留原形；native reassociation 资格为 false，不展平任意结合树。Multi 的算术类型路径验证两个完整参数，身份/hash 保留 native 定义，不能丢掉原 logical arguments 和结果域；没有用原 root 类型冒充任意 n 项 Decimal 类型归约。后者及更广的原生等价证明仍未完成。
 
@@ -791,7 +791,7 @@ Add/Multiply 保留原 CommutativeExpression 的 gather、按 hash 排序、阈�
 
 [catalyst_binary_arithmetic](../../tests/duckdb/binary_arithmetic_test.cpp)经 SparkPlanner/EnsureRequirements/NativeTaskRegion 验证14类 numeric/interval 输入的适用三节点组合，含 NULL、重复和空输入，类型、值或错误类对照 native SQL。另验证实际整数 Literal 的窄/宽重载、Decimal logicalargs/显式转换、scale拒绝、原始域及 Literal 上下文失效、TRY 转换拒绝、克隆、INTEGER/Decimal pair 的阈值1/3/10及 Multi 类型/不同定义身份、减法方向和新实例恢复/方言变化。整数结合律反例使用原生 ExpressionExecutor，浮点反例使用 native SQL；它们不替代集群或完整 Worker 恢复证据。
 
-BinaryArithmetic 的其余具体节点、完整数学族、任意 n 项 canonicalization、Legacy/TRY、默认 Analyzer/Optimizer、PG adapter 和生产切换仍待完成；[PushFoldableIntoBranches](catalyst-rules.md#push-foldable-into-branches) 尚未因此安装。
+已认证 BinaryArithmetic/ABS 的 PG描述入口、读域准入及普通组合已由 [B03](catalyst-rules.md#optimizer-basic-sql-closure)接入，未运行；其余具体节点、完整数学族、任意 n 项 canonicalization、Legacy/TRY、完整默认组合和生产切换仍待完成；[PushFoldableIntoBranches](catalyst-rules.md#push-foldable-into-branches) 尚未因此安装。
 
 <a id="reorder-associative-qualification"></a>
 ### ReorderAssociativeOperator 的原生重排资格依赖：已核源，尚未移植

@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"

@@ -1,11 +1,13 @@
 #pragma once
-#include <duckdb.hpp>
+#include <duckdb/common/types.hpp>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
 #include "lemo/common/native_batch_iterator.hpp"
 
+namespace duckdb { class Connection; }
 namespace lemo {
 class NativePlanningConnection;
 // Native backing for the fixed Spark LocalRelation.data contract. Immutable

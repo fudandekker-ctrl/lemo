@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/rank.hpp"
 #include "lemo/native_planning/offset.hpp"
 #include <duckdb/main/client_context.hpp>

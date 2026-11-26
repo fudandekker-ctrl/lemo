@@ -4,7 +4,7 @@
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/spark_task/input.hpp"
 #include "lemo/native_planning/task.hpp"
-#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/main/client_context.hpp>
 namespace lemo {

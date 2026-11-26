@@ -1,3 +1,19 @@
+#include "fragment_internal.hpp"
+#include <duckdb/main/connection.hpp>
+#include <limits>
+#include <iomanip>
+#include <sstream>
+#include <duckdb/planner/operator/logical_filter.hpp>
+#include <duckdb/function/table_function.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/function/aggregate_function.hpp>
+#include <duckdb/function/window_function.hpp>
+#include <map>
+#include <mutex>
+#include <set>
+#include <stdexcept>
+#include <functional>
+namespace lemo::native_fragment_detail {
 // Exact fixed-phase proof. Business Window expressions never enter these phases.
 void rank_same_tree(d::LogicalOperator &actual,d::LogicalOperator &expected) {
     auto &a=offset_carriers(actual), &b=offset_carriers(expected);
@@ -35,3 +51,5 @@ NativePartitionContract rank_partition(d::LogicalOperator &root,const NativeRank
     if(rank.role==NativeRankRole::Apply){result.probe_port=rank.data_port;result.build_ports={rank.metadata_port};}
     return result;
 }
+
+} // namespace lemo::native_fragment_detail

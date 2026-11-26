@@ -21,7 +21,7 @@
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include "lemo/catalyst/rules/planning_rules_settings.hpp"
 #include "lemo/catalyst/analysis/planning_stage_state.hpp"
-#include "lemo/catalyst/analysis/planning_native_error.hpp"
+#include "lemo/execution/query_execution_errors.hpp"
 #include "lemo/execution/spark_plan.hpp"
 #include "lemo/execution/native_preparations.hpp"
 #include "lemo/execution/planning_rdd.hpp"
@@ -29,7 +29,7 @@
 #include <optional>
 namespace lemo::catalyst { class Analyzer; class Optimizer; class RuntimeFilterBackend; class ScalarSubqueryAggregateSupport; }
 namespace lemo::sql::internal { class SQLConf; }
-namespace lemo::execution { class UnsupportedQueryExecutionPath; }
+
 namespace lemo::execution::python { class PythonUDFTypeSupport; }
 namespace lemo::execution::adaptive {
 class AdaptiveExecutionContext;
@@ -37,11 +37,7 @@ class AdaptiveRulesHolder;
 class CostEvaluator;
 struct AQEOptimizerInputs;
 }
-namespace lemo::catalyst {
-template<> struct NativeQualification<execution::UnsupportedQueryExecutionPath> {
-    static void validate(const execution::UnsupportedQueryExecutionPath &) {}
-};
-}
+
 namespace lemo::execution {
 class SparkPlanner;
 class QueryExecution;
@@ -59,12 +55,7 @@ class LegacyFilterTranslation;
 }
 class ScalarSubqueryRuntime;
 class InSubqueryRuntime;
-class UnsupportedQueryExecutionPath : public std::runtime_error,
-        public catalyst::PlanningNativeError<UnsupportedQueryExecutionPath> {
-public:
-    explicit UnsupportedQueryExecutionPath(const std::string &path)
-        : std::runtime_error("Unsupported QueryExecution path: " + path) {}
-};
+
 enum class CommandExecutionMode { Skip, NonRoot, All };
 enum class ShuffleCleanupMode { DoNotCleanup, SkipMigration, RemoveShuffleFiles };
 class QueryExecutionSession : public PlanningHeapObject {

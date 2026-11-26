@@ -15,6 +15,8 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/in.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include "lemo/catalyst/planning/patterns.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
@@ -256,6 +258,34 @@ void native_reassociation_counterexamples(Fixture &f){
     auto x=f.connection.Query("SELECT (1e16::DOUBLE + -1e16::DOUBLE) + 1::DOUBLE, 1e16::DOUBLE + (-1e16::DOUBLE + 1::DOUBLE)");
     check(!x->HasError()&&!d::Value::NotDistinctFrom(x->Collection().GetValue(0,0),x->Collection().GetValue(1,0)),"native floating reassociation changes values");
 }
+void checked_predicate_domain(Fixture &f) {
+    auto a=attr("a",true,d::LogicalType::BIGINT),b=attr("b",true,d::LogicalType::BIGINT);
+    Plan leaf=planning_node<c::LocalRelation>(Attrs{a,b});
+    auto nested=binary(f,Kind::Multiply,binary(f,Kind::Add,a,b),b);
+    auto zero=literal(d::Value::BIGINT(0));
+    auto comparison=f.compiler.bind_comparison(planning_node<c::GreaterThan>(nested,zero));
+    auto constant_product=binary(f,Kind::Multiply,a,literal(d::Value::BIGINT(2)));
+    auto projected_comparison=f.compiler.bind_comparison(planning_node<c::GreaterThan>(constant_product,zero));
+    rejects([&]{execute_branch(f,project(projected_comparison,leaf),leaf,
+        Rows{{d::Value::MaximumValue(d::LogicalType::BIGINT),d::Value::BIGINT(1)}});},"Overflow");
+    auto membership=f.compiler.bind_in(planning_node<c::In>(constant_product,c::Expression::Children{zero}));
+    rejects([&]{execute_branch(f,project(membership,leaf),leaf,
+        Rows{{d::Value::MaximumValue(d::LogicalType::BIGINT),d::Value::BIGINT(1)}});},"Overflow");
+    auto filtered=project(a,planning_node<c::Filter>(comparison,leaf));
+    check(execute_branch(f,filtered,leaf,Rows{{d::Value::BIGINT(2),d::Value::BIGINT(3)},
+        {d::Value(d::LogicalType::BIGINT),d::Value::BIGINT(3)}})==std::vector<std::string>{"2"},
+        "nested checked arithmetic preserves WHERE TRUE/UNKNOWN selection");
+    rejects([&]{execute_branch(f,filtered,leaf,Rows{{d::Value::MaximumValue(d::LogicalType::BIGINT),d::Value::BIGINT(1)}});},"Overflow");
+    auto branch=planning_node<c::If>(c::Literal::false_literal(),comparison,c::Literal::true_literal());
+    check(execute_branch(f,project(branch,leaf),leaf,
+        Rows{{d::Value::MaximumValue(d::LogicalType::BIGINT),d::Value::BIGINT(1)}})==std::vector<std::string>{"true"},
+        "CASE/IF never evaluates checked arithmetic in an unselected branch");
+    auto guard=f.compiler.bind_comparison(planning_node<c::GreaterThan>(a,zero));
+    auto guarded=project(a,planning_node<c::Filter>(comparison,planning_node<c::Filter>(guard,leaf)));
+    check(execute_branch(f,guarded,leaf,Rows{{d::Value::MinimumValue(d::LogicalType::BIGINT),d::Value::BIGINT(2)},
+        {d::Value::BIGINT(2),d::Value::BIGINT(3)}})==std::vector<std::string>{"2"},
+        "native error barriers retain the candidate domain behind adjacent safe guards");
+}
 void integral_division_native_task(Fixture &f) {
     auto a=attr("dividend",true,d::LogicalType::BIGINT),b=attr("divisor",true,d::LogicalType::BIGINT);
     Plan leaf=planning_node<c::LocalRelation>(Attrs{a,b});
@@ -313,4 +343,4 @@ void string_literal_native_task(Fixture &f) {
     }
 }
 } // namespace
-int main(){try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){Fixture f;matrix(f);coercion_and_restore(f);canonical_contracts(f);native_reassociation_counterexamples(f);integral_division_native_task(f);division_native_task(f);string_promotion_native_task(f);ansi_string_promotion_native_task(f);string_literal_native_task(f);});host.close();std::cout<<"Native binary arithmetic source contracts and Task matrix passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{e::PlanningHeapHost host;host.invoke([](e::PlanningOwnerAccess &){Fixture f;matrix(f);coercion_and_restore(f);canonical_contracts(f);native_reassociation_counterexamples(f);checked_predicate_domain(f);integral_division_native_task(f);division_native_task(f);string_promotion_native_task(f);ansi_string_promotion_native_task(f);string_literal_native_task(f);});host.close();std::cout<<"Native binary arithmetic source contracts and Task matrix passed\n";}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

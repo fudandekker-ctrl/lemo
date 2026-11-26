@@ -1,6 +1,6 @@
 #pragma once
 #include "physical_builder.hpp"
-#include "evaluation_demand.hpp"
+#include "evaluation_demand_types.hpp"
 
 namespace lemo::native_physical {
 namespace d = duckdb;

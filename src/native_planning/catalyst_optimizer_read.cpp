@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -15,6 +16,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
@@ -286,8 +288,15 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
             "native Limit/Offset Add requires its bound INTEGER native definition");
-    } else if (column_offset_scope && c::is_bound_bigint_column_offset(*expression)) {
-        (void)restore_native_binary_arithmetic(connection, static_cast<const c::BinaryArithmetic &>(*expression));
+    } else if (const auto arithmetic=c::CurrentAccess::get().cast<const c::BinaryArithmetic>(expression)) {
+        // The private definition verifies kind, full original/prepared domains,
+        // literal context and native environment; descendants are checked below.
+        (void)restore_native_binary_arithmetic(connection,*arithmetic);
+    } else if (const auto arithmetic=c::CurrentAccess::get().cast<const c::UnaryArithmeticExpression>(expression)) {
+        (void)restore_native_unary_arithmetic(connection,*arithmetic);
+    } else if (exact<c::DateAdd>(*expression) || exact<c::DateSub>(*expression)) {
+        require(expression->resolved() && !expression->check_input_data_types().is_failure(),
+            "native read DATE arithmetic requires prepared DATE/day operands");
     } else if (exact<c::JsonToStructs>(*expression) || exact<c::StructsToJson>(*expression)) {
         const auto parser = c::CurrentAccess::get().cast<const c::FormatExpression>(expression);
         require(parser->binding_matches_input(), "native read JSON parser requires its bound input/schema");

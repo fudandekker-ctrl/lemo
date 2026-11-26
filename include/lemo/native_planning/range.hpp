@@ -1,6 +1,6 @@
 #pragma once
 #include <duckdb/common/types/data_chunk.hpp>
-#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/fragment_compilation.hpp"
 
 namespace lemo {
 uint64_t native_range_sample_seed(const NativeRangeSampleSpec &, uint32_t partition);

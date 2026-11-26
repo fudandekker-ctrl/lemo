@@ -1,5 +1,6 @@
 #include "lemo/duckdb/local_relation_data.hpp"
 #include "lemo/duckdb/planning_connection.hpp"
+#include <duckdb/main/connection.hpp>
 #include <duckdb/common/types/column/column_data_collection.hpp>
 #include <duckdb/common/types/column/column_data_scan_states.hpp>
 #include <duckdb/common/vector_operations/vector_operations.hpp>

@@ -1,5 +1,5 @@
 #pragma once
-#include "lemo/native_planning/fragment.hpp"
+#include "lemo/native_planning/fragment_compilation.hpp"
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 namespace lemo {
 void register_native_offset_functions(duckdb::Connection &);

@@ -21,7 +21,7 @@
 | Filter | 实际 child → backend.narrow → 原生条件；Union/Coalesce/Window/Expand 等前缀另保完整域证明。 | 保持分布/排序；IsNotNull 等 NULL 收紧必须能证明对应的实际槽，不能只凭重复 ExprId 推断所有槽。 | false 条件产生有分区零行；不自动折为零分区。NULL 收紧与重复槽的共享校验见下文，不将缺少证明伪装成优化不适用。 |
 | Union | 每个实际 branch occurrence 独立求值，按位置拼接；同查询、精确类型/注解、真实依赖及布局须核验；不是按名称自动对齐或 cast。 | 第一分支的字段身份、各分支 NULL 并集；Unknown、无排序。 | 各分支的零行/零分区域保留；零列依赖 row-domain carrier。逻辑读入口要求至少两个分支，与底层物理空 Union 接口分开。独立分支的相同 ExprId 不证明各槽值相同；不按 metadata 相同自动复用。 |
 | Coalesce | 实际父分区组成 many-parent narrow groups；可内联的确定性 Scan P/F 用组内编译，其余必须消费完整 computed cutoff。 | 请求 1 为 Single，其余 Unknown(requested)；清除顺序，不凭原分区布局保留排序。 | 非扩张；通常 min(request,parent)，零父且请求 1 保留一个空组，其余零分区。Sort/LocalLimit 不能越过组边界；不能在失败后改为临时物化。 |
-| Sort | 本地一对一绑定；全局须先满足 OrderedDistribution。普通 Range 采样消费合格固定 Scan 或 Local/Range 的实际标量槽；单固定来源的受控 BIGINT 列加减整数常量由必要 Project 生成键槽。 | 本地保持分布并声明绑定排序；全局顺序依赖已经准备好的完整 Range/Single 域。 | 零行分片保留。Union/Coalesce/Join/Aggregate 的一般 Range 准备、受控加减之外的计算排序键及 forced-spill hook 仍未开放。受控键范围与未运行状态见[terminal owner](planning-kernel.md#native-pg-terminal-clauses)。 |
+| Sort | 本地一对一绑定；全局须先满足 OrderedDistribution。普通 Range 采样消费合格固定 Scan 或 Local/Range 的实际标量槽；已认证隐藏计算键由真实 Project 生成槽，原 BIGINT offset 的必要物理准备继续保留。 | 本地保持分布并声明绑定排序；全局顺序依赖已经准备好的完整 Range/Single 域。 | 零行分片保留。计算键的表达式接入见[B03](catalyst-rules.md#optimizer-basic-sql-closure)；Union/Coalesce/Join/Aggregate 的一般 Range 组合及 forced-spill hook 仍按既有资格，不能由槽构造推导已执行。受控键范围与未运行状态见[terminal owner](planning-kernel.md#native-pg-terminal-clauses)。 |
 | LocalLimit | INTEGER literal → 实际 child → NativeLimitBinding → 原生 LogicalLimit；不做 Gather。 | 透传输出、分布、顺序；one-to-one。 | bound 0 保留实际分区而输出零行；零分区不增片，零列保留 carrier。叠加边界必须使用实际 cutoff，不能在一个 local codec 中重复套用。 |
 | GlobalLimit | 中间 Limit/Offset 降低，必要时 LocalLimit → Single；必须是实际单分区且满足 AllTuples 的父域。 | 输出/顺序透传，完整全局域。 | upper/offset 规范化为 count/skip；offset-only 的 -1 表示 unlimited。未知/多分区先由 EnsureRequirements 准备，不能以局部 limit 充当全局 limit。 |
 | Offset | 无独立 PP；根 ReturnAnswer → CollectLimit(-1,offset)，中间 → GlobalLimit(-1,offset)。 | 由对应执行 owner 声明。 | Final/Global 只应用一次 offset，Candidate 不提前 drop。普通 NativeQuery 的 offset-only 入口尚未接通，PP 路径不等于 PG/CLI 可达。 |
@@ -646,7 +646,7 @@ Partitioning 本身不是 Expression：Hash/Range 按实际 Expression 身份进
 
 EP 使用既有 `GeneratorSpec(function="spark_expand", seed=PerSeedRow, partitioned_seed=true)`，输入为完整实际 parent 的 PerPartition cutoff。seed computation、82 body 和后继计算由现有窄依赖/Region 融合成同一个 Task，不新增 Stage、wire 字段、一般 UNNEST、物化、数据 serde 或状态权威。Range/Collection 的分片 recipe 保留在其原计算节点中，不能把来源 flags 塞入82。
 
-[fragment_expand.inc](../../src/native_planning/fragment_expand.inc) 的 `format82 / Task93` 仍只证明一个 typed proxy 输入、ordinal-only 封口 Projection、按位置抽取 Projection、单一 LogicalUnnest、非空同类型 builtin list_value/struct_pack 投影组。三个 builtin 按 system/main 原定义核对并重绑私有 bind data；类型、字段索引、确定性及字段 `!CanThrow()` 在编译与 Worker 恢复两端重验。82 不承接 Range/Collection recipe、Sort/Limit、Join、聚合或混合能力本身；这些保留独立原生计算节点。旧 Worker92 仍拒绝82，包含既有 V4 recipe 的总 Region 按实际能力要求 Task99；见 [Task owner](protocols/task.md#native-expand)。
+[fragment_expand.cpp](../../src/native_planning/fragment_expand.cpp) 的 `format82 / Task93` 仍只证明一个 typed proxy 输入、ordinal-only 封口 Projection、按位置抽取 Projection、单一 LogicalUnnest、非空同类型 builtin list_value/struct_pack 投影组。三个 builtin 按 system/main 原定义核对并重绑私有 bind data；类型、字段索引、确定性及字段 `!CanThrow()` 在编译与 Worker 恢复两端重验。82 不承接 Range/Collection recipe、Sort/Limit、Join、聚合或混合能力本身；这些保留独立原生计算节点。旧 Worker92 仍拒绝82，包含既有 V4 recipe 的总 Region 按实际能力要求 Task99；见 [Task owner](protocols/task.md#native-expand)。
 
 零分区 seed 保留零个 Expand Task；有分区零行仍保留原 Task，由原生 UNNEST 产生零行。非空组的零业务列输出不等于零行：内部82 producer 为每个组生成固定 BIGINT=1 的单字段 STRUCT，只承担行数、不创建 Catalyst Attribute/ExprId。Generator metadata 仅允许规范唯一非 NULL BIGINT RowWitness，不能混 Business/其它角色或继承 seed ValueId。随后普通零业务 Projection 调用 `retain_native_row_domains`，对其真实最终 root 颁发并校验 NativeRowDomainBinding；marker producer 不得冒领该证明。两个既有物理计算仍融合在同一 Task。
 
@@ -796,7 +796,7 @@ LeftSingle 对应 native SINGLE，完整 ON 仍在 JoinCondition 内。固定 `H
 
 不能将全部 BNLJ 组合直接降低成上述局部 join：固定 `defaultJoin:300–351` 对 FullOuter、LeftOuter+BuildLeft、RightOuter+BuildRight 将 streamed 匹配输出与全局未匹配 broadcast 输出 union；`getMatchedBroadcastRowsBitSetRDD:366–387` 每分区计算匹配集，随后 reduce/fold。BuildLeft 的 Semi/Anti/Existence 也依赖全流式输入的匹配信息，或无条件时的 executeTake(1) 全局存在性判定。每 Task 自行输出未匹配 broadcast 行会产生重复/错误结果，不能通过给整个 SQL 加 Gather 代替源机制。
 
-这些组合在 Spark RDD 接缝仍明确拒绝。另一原生物理路径已有 `physical_rewrite.inc::partitioned_full_join` 的编号 build、身份匹配支路、Distinct/Anti/Union 及既有共享生产者恢复；它不等于本接缝已接通。拟复用范围、左右绑定、相位依赖、证据和待确认边界统一见 [FullOuter 广播接入方案](../design/distributed-execution.md#full-outer-broadcast-proposal)。数据/摘要的计算、读写和序列化仍由 DuckDB/Shuffle 拥有，不在 planner/Master 中新增逐行谓词或通用 row serde。
+这些组合在 Spark RDD 接缝仍明确拒绝。另一原生物理路径已有 `physical_session_rewrite.cpp::partitioned_full_join` 的编号 build、身份匹配支路、Distinct/Anti/Union 及既有共享生产者恢复；它不等于本接缝已接通。拟复用范围、左右绑定、相位依赖、证据和待确认边界统一见 [FullOuter 广播接入方案](../design/distributed-execution.md#full-outer-broadcast-proposal)。数据/摘要的计算、读写和序列化仍由 DuckDB/Shuffle 拥有，不在 planner/Master 中新增逐行谓词或通用 row serde。
 
 BuildRight keyless Existence/LeftSingle 虽可按流式分区独立判断，固定 native Any/blockwise 路径不支持 MARK/SINGLE，目前另以明确资格错误拒绝；已有 equi-mark/single 降低不能外推为任意 ON 的 keyless 实现。LeftSingle+BuildLeft 按源执行分派本身不合法，单独拒绝。完整节点定义不等于全部执行模式已闭合。
 

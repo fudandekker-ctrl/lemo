@@ -1,14 +1,34 @@
-d::TableIndex rewrite_table_index(d::LogicalOperator &root) {
+#include "physical_session_internal.hpp"
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/main/connection.hpp>
+#include "cte_scopes.hpp"
+#include <duckdb/parser/parser.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/function/window_function.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
+#include <duckdb/planner/operator/logical_any_join.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <algorithm>
+#include <atomic>
+#include <limits>
+#include <mutex>
+#include <set>
+namespace lemo {
+using namespace native_physical;
+using namespace native_session_detail;
+d::TableIndex NativePlanningSession::Impl::rewrite_table_index(d::LogicalOperator &root) {
     d::idx_t next=0;
     std::function<void(d::LogicalOperator &)> scan=[&](d::LogicalOperator &op) {
         for(auto table:op.GetTableIndex())next=std::max(next,table.index+1);
         for(auto &child:op.children)scan(*child);
     };scan(root);return d::TableIndex(next);
 }
-// Fixed-input relational rewrites. Source proxies refer to already evaluated
-// producers; constructing a new native plan must never rebuild those producers.
-std::map<uint32_t,NativeRegionInput> rewrite_inputs;
-NativeLogicalPlan bind_rewrite_query(const std::string &sql) {
+
+NativeLogicalPlan NativePlanningSession::Impl::bind_rewrite_query(const std::string &sql) {
     d::Parser parser(*connection->context); parser.ParseQuery(sql);
     require(parser.statements.size()==1,"native rewrite must contain one statement");
     NativeLogicalPlan result;
@@ -20,13 +40,16 @@ NativeLogicalPlan bind_rewrite_query(const std::string &sql) {
     });
     return result;
 }
-std::string rewrite_scan(const NativeRegionInput &input,const char *alias) {
+
+std::string NativePlanningSession::Impl::rewrite_scan(const NativeRegionInput &input,const char *alias) {
     return "(SELECT * FROM "+native_source_function(input.proxy.port)+"()) "+alias;
 }
-std::string rewrite_field(const NativeRegionInput &input,size_t column,const char *alias) {
+
+std::string NativePlanningSession::Impl::rewrite_field(const NativeRegionInput &input,size_t column,const char *alias) {
     return std::string(alias)+"."+sql_identifier(input.proxy.names.at(column));
 }
-p::OutputRef build_rewrite(NativeLogicalPlan body,const std::vector<NativeRegionInput> &inputs,
+
+p::OutputRef NativePlanningSession::Impl::build_rewrite(NativeLogicalPlan body,const std::vector<NativeRegionInput> &inputs,
         p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     struct Scope {
         std::map<uint32_t,NativeRegionInput> &map;std::vector<uint32_t> ports;
@@ -38,11 +61,13 @@ p::OutputRef build_rewrite(NativeLogicalPlan body,const std::vector<NativeRegion
     }
     return build(*body.root,draft,path);
 }
-p::OutputRef build_rewrite_query(const std::string &sql,const std::vector<NativeRegionInput> &inputs,
+
+p::OutputRef NativePlanningSession::Impl::build_rewrite_query(const std::string &sql,const std::vector<NativeRegionInput> &inputs,
         p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     return build_rewrite(bind_rewrite_query(sql),inputs,draft,path);
 }
-p::OutputRef rewritten_source(d::LogicalOperator &op,const NativeRegionInput &input,
+
+p::OutputRef NativePlanningSession::Impl::rewritten_source(d::LogicalOperator &op,const NativeRegionInput &input,
         p::DraftPhysicalPlan &draft) {
     auto &get=op.Cast<d::LogicalGet>();
     require(get.children.empty() && !get.dynamic_filters && !get.table_filters.HasFilters(),"native rewrite source pushdown");
@@ -76,9 +101,8 @@ p::OutputRef rewritten_source(d::LogicalOperator &op,const NativeRegionInput &in
     const p::OutputRef result{description.id,0};auto node=std::make_unique<p::PartitionLocalNode>(description,std::move(spec));
     freeze_computation(*node);draft.add_node(std::move(node));return result;
 }
-// A native binary sort key is a semantic ordering value, not a transport codec.
-// A unique row identity makes ROWS/navigation ordering consistent across overlaps.
-p::OutputRef rewrite_row_numbers(p::OutputRef data,const p::SortKeys &order,bool owners,
+
+p::OutputRef NativePlanningSession::Impl::rewrite_row_numbers(p::OutputRef data,const p::SortKeys &order,bool owners,
         p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     const auto width=draft.plan().output(data).columns.size();
     auto input=range_input(0,data,draft);
@@ -111,7 +135,7 @@ p::OutputRef rewrite_row_numbers(p::OutputRef data,const p::SortKeys &order,bool
     return build_rewrite(std::move(body),{source},draft,path);
 }
 
-p::OutputRef rewrite_peer_numbers(p::OutputRef data,const p::SortKeys &order,
+p::OutputRef NativePlanningSession::Impl::rewrite_peer_numbers(p::OutputRef data,const p::SortKeys &order,
         p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     auto input=range_input(0,data,draft);std::string ordering;
     for(const auto &key:order){if(!ordering.empty())ordering+=',';
@@ -131,7 +155,7 @@ p::OutputRef rewrite_peer_numbers(p::OutputRef data,const p::SortKeys &order,
         rewrite_scan(source,"d")+" CROSS JOIN "+rewrite_scan(summary,"s"),{source,summary},draft,path);
 }
 
-p::OutputRef append_rewrite_values(p::OutputRef data,const d::vector<d::ColumnBinding> &original,
+p::OutputRef NativePlanningSession::Impl::append_rewrite_values(p::OutputRef data,const d::vector<d::ColumnBinding> &original,
         d::vector<d::unique_ptr<d::Expression>> expressions,p::DraftPhysicalPlan &draft,
         const std::vector<uint32_t> &path) {
     auto input=range_input(0,data,draft);
@@ -152,11 +176,7 @@ p::OutputRef append_rewrite_values(p::OutputRef data,const d::vector<d::ColumnBi
     return build_rewrite(std::move(body),{input},draft,path);
 }
 
-// Spark 4.0.1 BNLJ defaultJoin's global matched-build ownership, expressed
-// entirely with native relations. Only the numbered build is shared: the
-// marker branch projects identities before transport, without retaining the
-// complete business Join bag. No DuckDB join state is exported or intercepted.
-bool full_join_predicate_can_partition(d::LogicalOperator &op) {
+bool NativePlanningSession::Impl::full_join_predicate_can_partition(d::LogicalOperator &op) {
     if (op.HasSideEffects() || op.HasVolatileExpressions()) return false;
     const auto safe = [](const d::Expression &value) {
         return !value.CanThrow() && value.IsConsistent() && !value.HasSubquery();
@@ -171,7 +191,7 @@ bool full_join_predicate_can_partition(d::LogicalOperator &op) {
     return safe(*op.Cast<d::LogicalAnyJoin>().condition);
 }
 
-p::OutputRef partitioned_full_join(d::LogicalOperator &op,const std::vector<p::OutputRef> &parents,
+p::OutputRef NativePlanningSession::Impl::partitioned_full_join(d::LogicalOperator &op,const std::vector<p::OutputRef> &parents,
         p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     require(op.children.size()==2 && parents.size()==2, "Full Join requires exactly two inputs");
     // The LEFT/reverse-ANTI path can activate a fallible comparison
@@ -245,3 +265,4 @@ p::OutputRef partitioned_full_join(d::LogicalOperator &op,const std::vector<p::O
         rewrite_field(build,right_width,"r")+"="+rewrite_field(marks,0,"m"),{business,build,marks},draft,path);
     return result;
 }
+} // namespace lemo

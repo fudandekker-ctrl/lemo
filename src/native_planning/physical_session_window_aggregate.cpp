@@ -1,124 +1,31 @@
-// Included inside NativePlanningSession::Impl. A whole-partition window over
-// a combinable aggregate is an ordinary distributed aggregate plus a replicated
-// scalar result. No aggregate buffer or Window kernel is implemented here.
-// Coordinates are one-based rows or dense peer groups. Offset arithmetic is
-// widened before clamping; only valid source coordinates become BIGINT keys.
-struct WindowCoordinateOffset {
-    bool peers; int64_t delta;
-    const d::Expression *expression=nullptr;
-    bool preceding=false,range=false;
-};
-static std::optional<WindowCoordinateOffset> window_coordinate_offset(d::WindowBoundary boundary,
-        const d::Expression *expression) {
-    using B = d::WindowBoundary;
-    if (boundary == B::CURRENT_ROW_ROWS) return WindowCoordinateOffset{false,0};
-    if (boundary == B::CURRENT_ROW_GROUPS || boundary == B::CURRENT_ROW_RANGE)
-        return WindowCoordinateOffset{true,0};
-    const bool groups = boundary == B::EXPR_PRECEDING_GROUPS || boundary == B::EXPR_FOLLOWING_GROUPS;
-    const bool before = boundary == B::EXPR_PRECEDING_ROWS || boundary == B::EXPR_PRECEDING_GROUPS;
-    const bool range=boundary==B::EXPR_PRECEDING_RANGE || boundary==B::EXPR_FOLLOWING_RANGE;
-    if(range) {
-        if(!expression || expression->IsVolatile() || !expression->IsConsistent())return {};
-        return WindowCoordinateOffset{true,0,expression,false,true};
-    }
-    if ((!groups && boundary != B::EXPR_PRECEDING_ROWS && boundary != B::EXPR_FOLLOWING_ROWS) ||
-        !expression || expression->GetReturnType()!=d::LogicalType::BIGINT ||
-        expression->CanThrow() || expression->IsVolatile() || !expression->IsConsistent())return {};
-    if(expression->GetExpressionClass()!=d::ExpressionClass::BOUND_CONSTANT)
-        return WindowCoordinateOffset{groups,0,expression,before,false};
-    const auto &value = expression->Cast<d::BoundConstantExpression>().GetValue();
-    if (value.IsNull() || value.GetValue<int64_t>() < 0)
-        return WindowCoordinateOffset{groups,0,expression,before,false};
-    const auto offset = value.GetValue<int64_t>();
-    return WindowCoordinateOffset{groups,before ? -offset : offset};
-}
-std::string window_shifted_coordinate(const std::string &coordinate, int64_t delta) {
-    return "(CAST(" + coordinate + " AS HUGEINT) + (" + std::to_string(delta) + "::HUGEINT))";
-}
-// Keep boundary validation in a native singleton Window. Its count is used by
-// the coordinate expression, so validation is not an unused side computation.
-p::OutputRef append_window_frame_guard(p::OutputRef data,const d::vector<d::ColumnBinding> &original,
-        const d::BoundWindowExpression &w,size_t row,p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
-    auto input=range_input(0,data,draft);
-    auto count=bind_rewrite_query("SELECT count(*) OVER () FROM "+rewrite_scan(input,"d"));
-    auto *node=count.root.get();
-    while(node->type!=d::LogicalOperatorType::LOGICAL_WINDOW) {
-        require(node->children.size()==1,"frame guard lost native COUNT binding");node=node->children[0].get();
-    }
-    const auto &bound_count=node->expressions[0]->Cast<d::BoundWindowExpression>();
-    auto body=bind_rewrite_query("SELECT * FROM "+rewrite_scan(input,"d"));
-    connection->context->RunFunctionInTransaction([&] {
-        const auto bindings=body.root->GetColumnBindings();
-        auto window=d::make_uniq<d::LogicalWindow>(rewrite_table_index(*body.root));
-        auto copy=w.Copy();auto &guard=copy->Cast<d::BoundWindowExpression>();
-        guard.SetReturnType(d::LogicalType::BIGINT);
-        guard.SetExpressionTypeUnsafe(d::ExpressionType::WINDOW_AGGREGATE);
-        guard.AggregateFunctionMutable()=d::make_uniq<d::BoundAggregateFunction>(*bound_count.AggregateFunction());
-        guard.WindowFunctionMutable().reset();guard.BindInfoMutable()=bound_count.BindInfo()?bound_count.BindInfo()->Copy():nullptr;
-        guard.GetChildrenMutable().clear();guard.FilterMutable().reset();guard.ArgOrdersMutable().clear();
-        guard.IgnoreNullsMutable()=false;guard.DistinctMutable()=false;
-        guard.WindowExcludeMutable()=d::WindowExcludeMode::NO_OTHER;
-        d::column_binding_map_t<d::ColumnBinding> replacements;
-        for(size_t i=0;i<original.size();++i)replacements.emplace(original[i],bindings[i]);
-        window->expressions.push_back(std::move(copy));
-        remap_expression_bindings_once(*window,replacements);
-        window->expressions[0]->Cast<d::BoundWindowExpression>().PartitionsMutable().push_back(
-            d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[row]));
-        window->children.push_back(std::move(body.root));window->ResolveOperatorTypes();body.root=std::move(window);
-    });
-    return build_rewrite(std::move(body),{input},draft,path);
-}
-
-// Return the original columns plus one target row/peer coordinate. RANGE uses
-// an ordered source/request merge: MAX prefix or MIN suffix finds the nearest
-// inclusive coordinate without an all-pairs join or payload-frame replication.
-p::OutputRef window_coordinate_requests(p::OutputRef data,const d::vector<d::ColumnBinding> &original,
-        const d::BoundWindowExpression &w,const WindowCoordinateOffset &bound,bool begin,size_t row,size_t coordinate,
-        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
-    const auto width=draft.plan().output(data).columns.size();
-    const auto guarded=append_window_frame_guard(data,original,w,row,draft,path);
-    d::vector<d::unique_ptr<d::Expression>> expression;expression.push_back(bound.expression->Copy());
-    const auto materialized=append_rewrite_values(guarded,original,std::move(expression),draft,path);
-    auto input=range_input(0,materialized,draft);
-    const auto valid=rewrite_field(input,width,"d")+" BETWEEN 0 AND 1";
-    if(!bound.range) {
-        const auto offset="CAST("+rewrite_field(input,width+1,"d")+" AS HUGEINT)";
-        const auto target="CAST("+rewrite_field(input,coordinate,"d")+" AS HUGEINT)"+(bound.preceding?"-":"+")+
-            (bound.peers?"coalesce("+offset+",0::HUGEINT)":offset);
-        std::string sql="SELECT ";for(size_t i=0;i<width;++i){if(i)sql+=',';sql+=rewrite_field(input,i,"d");}
-        return build_rewrite_query(sql+",CASE WHEN "+valid+" THEN "+target+" ELSE NULL::HUGEINT END AS target FROM "+
-            rewrite_scan(input,"d"),{input},draft,path);
-    }
-    require(w.OrderBy().size()==1,"RANGE coordinate lost its order key");
-    const auto &key=w.OrderBy()[0];
-    const auto bindings=original;
-    require(key.expression->GetExpressionClass()==d::ExpressionClass::BOUND_COLUMN_REF,"RANGE coordinate key is not materialized");
-    const auto binding=key.expression->Cast<d::BoundColumnRefExpression>().Binding();
-    const auto found=std::find(bindings.begin(),bindings.end(),binding);
-    require(found!=bindings.end(),"RANGE coordinate key lost its input identity");
-    const auto ordinal=static_cast<size_t>(found-bindings.begin());
-    const auto events=build_rewrite_query("SELECT "+rewrite_field(input,ordinal,"d")+" AS key,"+
-        rewrite_field(input,coordinate,"d")+" AS coordinate,NULL::BIGINT AS request,0::BIGINT AS kind FROM "+rewrite_scan(input,"d")+
-        " UNION ALL SELECT CASE WHEN "+valid+" THEN coalesce("+rewrite_field(input,width+1,"d")+","+
-        rewrite_field(input,ordinal,"d")+") ELSE NULL END AS key,NULL::BIGINT AS coordinate,"+
-        rewrite_field(input,row,"d")+" AS request,1::BIGINT AS kind FROM "+rewrite_scan(input,"d"),{input},draft,path);
-    auto stream=range_input(0,events,draft);
-    const auto ordering=rewrite_field(stream,0,"e")+(key.type==d::OrderType::DESCENDING?" DESC":" ASC")+
-        (key.null_order==d::OrderByNullType::NULLS_FIRST?" NULLS FIRST":" NULLS LAST")+","+
-        rewrite_field(stream,3,"e")+(begin?" DESC":" ASC");
-    const auto scan=build_rewrite_query("SELECT "+rewrite_field(stream,2,"e")+" AS request,"+
-        (begin?"min(":"max(")+rewrite_field(stream,1,"e")+") OVER (ORDER BY "+ordering+
-        (begin?" ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING":" ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW")+
-        ") AS target FROM "+rewrite_scan(stream,"e"),{stream},draft,path);
-    auto scanned=range_input(0,scan,draft);
-    const auto targets=build_rewrite_query("SELECT * FROM "+rewrite_scan(scanned,"s")+" WHERE "+
-        rewrite_field(scanned,0,"s")+" IS NOT NULL",{scanned},draft,path);
-    auto left=range_input(0,data,draft),right=range_input(1,targets,draft);
-    return build_rewrite_query("SELECT l.*,"+rewrite_field(right,1,"r")+" AS target FROM "+rewrite_scan(left,"l")+
-        " LEFT JOIN "+rewrite_scan(right,"r")+" ON "+rewrite_field(left,row,"l")+"="+rewrite_field(right,0,"r"),{left,right},draft,path);
-}
-
-d::unique_ptr<d::LogicalAggregate> select_global_aggregate_window(const d::LogicalOperator &op) {
+#include "physical_session_internal.hpp"
+#include <duckdb/main/connection.hpp>
+#include <duckdb/main/client_context.hpp>
+#include "cte_scopes.hpp"
+#include "lemo/native_planning/range.hpp"
+#include "lemo/native_planning/rank.hpp"
+#include <duckdb/planner/operator/logical_cross_product.hpp>
+#include <duckdb/optimizer/column_binding_replacer.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/operator/logical_window.hpp>
+#include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/function/window_function.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
+#include <duckdb/planner/operator/logical_order.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/function/cast/cast_function_set.hpp>
+#include <duckdb/planner/expression/bound_aggregate_expression.hpp>
+#include <algorithm>
+#include <atomic>
+#include <limits>
+#include <mutex>
+#include <set>
+namespace lemo {
+using namespace native_physical;
+using namespace native_session_detail;
+d::unique_ptr<d::LogicalAggregate> NativePlanningSession::Impl::select_global_aggregate_window(const d::LogicalOperator &op) {
     if (!state_aggregates || op.type != d::LogicalOperatorType::LOGICAL_WINDOW ||
         op.children.size() != 1 || op.expressions.empty()) return {};
     for (const auto &expression : op.expressions) {
@@ -164,7 +71,7 @@ d::unique_ptr<d::LogicalAggregate> select_global_aggregate_window(const d::Logic
     return aggregate;
 }
 
-p::OutputRef build_global_aggregate_window(d::LogicalOperator &op, d::LogicalAggregate &aggregate,
+p::OutputRef NativePlanningSession::Impl::build_global_aggregate_window(d::LogicalOperator &op, d::LogicalAggregate &aggregate,
         p::DraftPhysicalPlan &draft, const std::vector<uint32_t> &path) {
     auto child_path = path; child_path.push_back(0);
     const auto data = build(*op.children[0],draft,std::move(child_path));
@@ -200,12 +107,7 @@ p::OutputRef build_global_aggregate_window(d::LogicalOperator &op, d::LogicalAgg
     return result;
 }
 
-struct GlobalRankSelection {
-    const d::BoundWindowExpression *window;
-    std::vector<NativeRankFunction> functions;
-};
-
-std::optional<GlobalRankSelection> select_global_rank_window(const d::LogicalOperator &op) const {
+std::optional<NativePlanningSession::Impl::GlobalRankSelection> NativePlanningSession::Impl::select_global_rank_window(const d::LogicalOperator &op) const {
     if(op.children.size()!=1 || op.expressions.empty() || op.children[0]->types.empty() ||
         op.children[0]->types.size()>9996 || op.types.size()>10000)return {};
     std::vector<NativeRankFunction> functions;
@@ -249,7 +151,7 @@ std::optional<GlobalRankSelection> select_global_rank_window(const d::LogicalOpe
     return GlobalRankSelection{first, std::move(functions)};
 }
 
-p::OutputRef build_global_rank_window(d::LogicalOperator &op, const GlobalRankSelection &selection,
+p::OutputRef NativePlanningSession::Impl::build_global_rank_window(d::LogicalOperator &op, const GlobalRankSelection &selection,
         p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     const auto &window = *selection.window;
     auto child_path=path;child_path.push_back(0);auto data=build(*op.children[0],draft,std::move(child_path));
@@ -302,15 +204,7 @@ p::OutputRef build_global_rank_window(d::LogicalOperator &op, const GlobalRankSe
     semantic_order[result]={};return result;
 }
 
-// Bounded frames use overlapping, complete logical owner partitions.
-struct BoundedWindowSelection {
-    const d::BoundWindowExpression *window;
-    uint64_t preceding, following;
-    bool peer_space, range_space, dynamic;
-    std::vector<const d::Expression *> before_offsets, after_offsets;
-};
-
-std::optional<BoundedWindowSelection> select_global_bounded_window(const d::LogicalOperator &op) const {
+std::optional<NativePlanningSession::Impl::BoundedWindowSelection> NativePlanningSession::Impl::select_global_bounded_window(const d::LogicalOperator &op) const {
     if(buckets<=1 || !range_sort || op.children.size()!=1 || op.expressions.empty() ||
         op.children[0]->types.empty() || op.types.size()>9980)return {};
     uint64_t preceding=0,following=0;
@@ -391,8 +285,7 @@ std::optional<BoundedWindowSelection> select_global_bounded_window(const d::Logi
         std::move(before_offsets), std::move(after_offsets)};
 }
 
-// Evaluate each complete overlapping frame, then filter to the owner rows.
-p::OutputRef build_global_bounded_window(d::LogicalOperator &op, const BoundedWindowSelection &selection,
+p::OutputRef NativePlanningSession::Impl::build_global_bounded_window(d::LogicalOperator &op, const BoundedWindowSelection &selection,
         p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     const auto &window = *selection.window;
     auto child_path=path;child_path.push_back(0);
@@ -483,7 +376,7 @@ p::OutputRef build_global_bounded_window(d::LogicalOperator &op, const BoundedWi
     semantic_order[output]={};return output;
 }
 
-p::OutputRef window_empty_aggregate_values(d::LogicalOperator &op,const d::LogicalAggregate &aggregate,
+p::OutputRef NativePlanningSession::Impl::window_empty_aggregate_values(d::LogicalOperator &op,const d::LogicalAggregate &aggregate,
         p::OutputRef data,p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     const auto m=op.children[0]->types.size();
     auto input=range_input(0,data,draft);
@@ -501,12 +394,11 @@ p::OutputRef window_empty_aggregate_values(d::LogicalOperator &op,const d::Logic
     return build_rewrite(std::move(empty),{input},draft,path);
 }
 
-// DuckDB combine(source,target) appends source into target. Keep concatenation
-// explicit so both scan directions preserve the original coordinate order.
-std::string window_state_concat(const std::string &left,const std::string &right) {
+std::string NativePlanningSession::Impl::window_state_concat(const std::string &left,const std::string &right) {
     return "combine("+right+","+left+")";
 }
-p::OutputRef window_state_scan(p::OutputRef leaves,size_t n,bool suffix,bool finalize_values,
+
+p::OutputRef NativePlanningSession::Impl::window_state_scan(p::OutputRef leaves,size_t n,bool suffix,bool finalize_values,
         p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     // Merge owner summaries in coordinate order. Native ordered combine owns
     // the local sort and state lifecycle; never merge order-sensitive partial
@@ -559,14 +451,7 @@ p::OutputRef window_state_scan(p::OutputRef leaves,size_t n,bool suffix,bool fin
         " WHERE "+rewrite_field(a,1,"a")+"="+rewrite_field(b,0,"b"),{a,b},draft,path);
 }
 
-struct CumulativeWindowSelection {
-    const d::BoundWindowExpression *window;
-    bool suffix;
-    WindowCoordinateOffset endpoint;
-    d::unique_ptr<d::LogicalAggregate> aggregate;
-};
-
-std::optional<CumulativeWindowSelection> select_global_cumulative_window(const d::LogicalOperator &op) {
+std::optional<NativePlanningSession::Impl::CumulativeWindowSelection> NativePlanningSession::Impl::select_global_cumulative_window(const d::LogicalOperator &op) {
     if(!state_aggregates || buckets<=1 || !range_sort || op.children.size()!=1 || op.expressions.empty() ||
         op.children[0]->types.empty() || op.types.size()>9900)return {};
     const d::BoundWindowExpression *first=nullptr;bool suffix=false;
@@ -612,8 +497,7 @@ std::optional<CumulativeWindowSelection> select_global_cumulative_window(const d
     return CumulativeWindowSelection{first, suffix, endpoint, std::move(aggregate)};
 }
 
-// Scan per-coordinate states within each owner and scan the owner summaries globally.
-p::OutputRef build_global_cumulative_window(d::LogicalOperator &op, const CumulativeWindowSelection &selection,
+p::OutputRef NativePlanningSession::Impl::build_global_cumulative_window(d::LogicalOperator &op, const CumulativeWindowSelection &selection,
         p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     const auto &endpoint = selection.endpoint;
     const auto suffix = selection.suffix;
@@ -688,7 +572,7 @@ p::OutputRef build_global_cumulative_window(d::LogicalOperator &op, const Cumula
     semantic_order[output]={};return output;
 }
 
-const d::BoundWindowExpression *select_global_dynamic_ntile(const d::LogicalOperator &op) const {
+const d::BoundWindowExpression *NativePlanningSession::Impl::select_global_dynamic_ntile(const d::LogicalOperator &op) const {
     if(!range_sort || buckets<=1 || op.children.size()!=1 || op.expressions.empty() ||
         op.children[0]->types.empty() || op.types.size()>9900)return {};
     const auto demand=evaluation.outputs.find(&op);
@@ -723,7 +607,7 @@ const d::BoundWindowExpression *select_global_dynamic_ntile(const d::LogicalOper
     return first;
 }
 
-p::OutputRef build_global_dynamic_ntile(d::LogicalOperator &op, const d::BoundWindowExpression &selected,
+p::OutputRef NativePlanningSession::Impl::build_global_dynamic_ntile(d::LogicalOperator &op, const d::BoundWindowExpression &selected,
         p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
     auto child_path=path;child_path.push_back(0);const auto data=build(*op.children[0],draft,std::move(child_path));
     p::SortKeys order;
@@ -768,7 +652,7 @@ p::OutputRef build_global_dynamic_ntile(d::LogicalOperator &op, const d::BoundWi
     semantic_order[output]={};return output;
 }
 
-p::OutputRef window_frame_rows(d::LogicalOperator &op,p::OutputRef data,const p::SortKeys &order,
+p::OutputRef NativePlanningSession::Impl::window_frame_rows(d::LogicalOperator &op,p::OutputRef data,const p::SortKeys &order,
         const d::BoundWindowExpression &w,const std::optional<WindowCoordinateOffset> &start,
         const std::optional<WindowCoordinateOffset> &end,bool peers,p::DraftPhysicalPlan &draft,
         const std::vector<uint32_t> &path) {
@@ -846,379 +730,4 @@ p::OutputRef window_frame_rows(d::LogicalOperator &op,p::OutputRef data,const p:
     }
     return build_rewrite_query(sql,inputs,draft,path);
 }
-
-// EXCLUDE is an ordered concatenation of subframes, never state subtraction.
-struct StateFrameWindowSelection {
-    const d::BoundWindowExpression *window;
-    std::optional<WindowCoordinateOffset> start, end;
-    bool peers, empty_left, empty_right;
-    d::unique_ptr<d::LogicalAggregate> aggregate;
-};
-
-std::optional<StateFrameWindowSelection> select_global_state_frame_window(d::LogicalOperator &op) {
-    if(!state_aggregates || !range_sort || buckets<=1 || op.children.size()!=1 || op.expressions.empty() ||
-        op.children[0]->types.empty() || op.types.size()>9900 || !complete_window_output(op))return {};
-    using B=d::WindowBoundary;using X=d::WindowExcludeMode;
-    const d::BoundWindowExpression *first=nullptr;
-    std::optional<WindowCoordinateOffset> start,end;
-    bool peers=false,ordered=false;
-    const auto safe=[&](const d::Expression &e){return proven_window_parameter(e);};
-    d::vector<d::unique_ptr<d::Expression>> calls;
-    for(const auto &expression:op.expressions) {
-        if(expression->GetExpressionClass()!=d::ExpressionClass::BOUND_WINDOW)return {};
-        const auto &w=expression->Cast<d::BoundWindowExpression>();
-        if(!w.AggregateFunction() || w.WindowFunction() || !w.Partitions().empty() || w.Distinct() ||
-            w.IgnoreNulls() || !w.ArgOrders().empty())return {};
-        if(first && !same_window_spec(*first,w))return {};first=&w;
-        if(w.WindowExclude()!=X::NO_OTHER && w.WindowExclude()!=X::CURRENT_ROW &&
-            w.WindowExclude()!=X::GROUP && w.WindowExclude()!=X::TIES)return {};
-        start=window_coordinate_offset(w.WindowStart(),w.StartExpr().get());
-        end=window_coordinate_offset(w.WindowEnd(),w.EndExpr().get());
-        if((!start && w.WindowStart()!=B::UNBOUNDED_PRECEDING) ||
-            (!end && w.WindowEnd()!=B::UNBOUNDED_FOLLOWING))return {};
-        ordered |= !w.OrderBy().empty() &&
-            w.AggregateFunction()->GetOrderDependent()==d::AggregateOrderDependent::ORDER_DEPENDENT;
-        for(const auto &arg:w.GetChildren())if(!safe(*arg))return {};
-        if(w.Filter() && !safe(*w.Filter()))return {};
-        peers=(start && start->peers) || (end && end->peers) || w.WindowExclude()==X::GROUP || w.WindowExclude()==X::TIES;
-        d::vector<d::unique_ptr<d::Expression>> args;
-        for(const auto &arg:w.GetChildren())args.push_back(arg->Copy());
-        calls.push_back(d::make_uniq<d::BoundAggregateExpression>(*w.AggregateFunction(),std::move(args),
-            w.Filter()?w.Filter()->Copy():nullptr,w.BindInfo()?w.BindInfo()->Copy():nullptr,d::AggregateType::NON_DISTINCT));
-    }
-    const bool unbounded_start=!start,unbounded_end=!end;
-    if(!unbounded_start && !unbounded_end)return {};
-    const auto exclude=first->WindowExclude();
-    if(exclude==X::NO_OTHER && !(unbounded_start && unbounded_end && ordered))return {};
-    if(((start && start->range) || (end && end->range)) && first->OrderBy().size()!=1)return {};
-    auto aggregate = d::make_uniq<d::LogicalAggregate>(d::TableIndex(0),d::TableIndex(1),std::move(calls));
-    if(!state_aggregate_eligible(*aggregate))return {};
-    for(const auto &key:first->OrderBy())if(!native_range_type(key.expression->GetReturnType()) ||
-        key.expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||
-        key.expression->Cast<d::BoundColumnRefExpression>().Depth() ||
-        (key.type!=d::OrderType::ASCENDING && key.type!=d::OrderType::DESCENDING) ||
-        (key.null_order!=d::OrderByNullType::NULLS_FIRST && key.null_order!=d::OrderByNullType::NULLS_LAST))return {};
-    // The frame direction can prove a residual piece empty before building it.
-    const auto prefix_before_peer=[](B bound) {
-        return bound==B::CURRENT_ROW_ROWS || bound==B::CURRENT_ROW_GROUPS || bound==B::CURRENT_ROW_RANGE ||
-            bound==B::EXPR_PRECEDING_ROWS || bound==B::EXPR_PRECEDING_GROUPS || bound==B::EXPR_PRECEDING_RANGE;
-    };
-    const auto suffix_after_peer=[](B bound) {
-        return bound==B::CURRENT_ROW_ROWS || bound==B::CURRENT_ROW_GROUPS || bound==B::CURRENT_ROW_RANGE ||
-            bound==B::EXPR_FOLLOWING_ROWS || bound==B::EXPR_FOLLOWING_GROUPS || bound==B::EXPR_FOLLOWING_RANGE;
-    };
-    const bool peer_exclusion=exclude==X::GROUP || exclude==X::TIES;
-    const bool empty_left=!unbounded_start && (peer_exclusion?suffix_after_peer(first->WindowStart()):
-        first->WindowStart()==B::CURRENT_ROW_ROWS || first->WindowStart()==B::EXPR_FOLLOWING_ROWS);
-    const bool empty_right=!unbounded_end && (peer_exclusion?prefix_before_peer(first->WindowEnd()):
-        first->WindowEnd()==B::CURRENT_ROW_ROWS || first->WindowEnd()==B::EXPR_PRECEDING_ROWS);
-    return StateFrameWindowSelection{first, start, end, peers, empty_left, empty_right, std::move(aggregate)};
-}
-
-// Unbounded pieces use owner scans; bounded pieces use a native Window over state columns.
-p::OutputRef build_global_state_frame_window(d::LogicalOperator &op, const StateFrameWindowSelection &selection,
-        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
-    using X=d::WindowExcludeMode;
-    const auto &window = *selection.window;
-    const auto exclude = window.WindowExclude();
-    const bool unbounded_start = !selection.start, unbounded_end = !selection.end;
-    auto child_path=path;child_path.push_back(0);const auto data=build(*op.children[0],draft,std::move(child_path));
-    p::SortKeys order;
-    for(const auto &key:window.OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
-        key.type==d::OrderType::DESCENDING,key.null_order==d::OrderByNullType::NULLS_FIRST,comparison(key.expression->GetReturnType())});
-    const auto m=op.children[0]->types.size(),n=op.expressions.size();
-    const auto framed=window_frame_rows(op,data,order,window,selection.start,selection.end,selection.peers,draft,path);
-    auto frame=range_input(0,framed,draft);
-    const auto extent=build_rewrite_query("SELECT max("+rewrite_field(frame,m,"f")+") AS n FROM "+
-        rewrite_scan(frame,"f"),{frame},draft,path);
-    auto total=range_input(1,extent,draft);
-    const auto owned=build_rewrite_query("SELECT f.*,CAST(((CAST("+rewrite_field(frame,m,"f")+
-        " AS HUGEINT)-1)*"+std::to_string(buckets)+")//"+rewrite_field(total,0,"t")+"+1 AS BIGINT) AS owner FROM "+
-        rewrite_scan(frame,"f")+" CROSS JOIN "+rewrite_scan(total,"t"),{frame,total},draft,path);
-    auto source=range_input(0,owned,draft);
-    auto body=bind_rewrite_query("SELECT * FROM "+rewrite_scan(source,"d"));
-    connection->context->RunFunctionInTransaction([&] {
-        const auto bindings=body.root->GetColumnBindings(),before=op.children[0]->GetColumnBindings();
-        const auto index=rewrite_table_index(*body.root);
-        auto aggregate=d::make_uniq<d::LogicalAggregate>(index,d::TableIndex(index.index+1),d::vector<d::unique_ptr<d::Expression>>{});
-        for(const auto &call:selection.aggregate->expressions)aggregate->expressions.push_back(call->Copy());
-        d::ColumnBindingReplacer replace;
-        for(size_t i=0;i<m;++i)replace.replacement_bindings.emplace_back(before[i],bindings[i]);
-        replace.VisitOperatorBindings(*aggregate);
-        aggregate->groups.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[m]));
-        aggregate->groups.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BIGINT,bindings[m+5]));
-        aggregate->children.push_back(std::move(body.root));aggregate->ResolveOperatorTypes();body.root=std::move(aggregate);
-    });
-    const auto partial=build_state_aggregate(*body.root,draft,path,owned,true);
-    require(bool(partial),"state frame lost its proven native state layout");
-    const auto leaves=*partial;
-    const auto rid=rewrite_field(source,m,"d"),lo=rewrite_field(source,m+1,"d"),hi=rewrite_field(source,m+2,"d");
-    const auto before=exclude==X::CURRENT_ROW?rid:rewrite_field(source,m+3,"d");
-    const auto after=exclude==X::CURRENT_ROW?rid:rewrite_field(source,m+4,"d");
-    const auto left_end=exclude==X::NO_OTHER?hi:"least("+hi+",CAST("+before+" AS HUGEINT)-1)";
-    const auto right_begin="greatest("+lo+",CAST("+after+" AS HUGEINT)+1)";
-    // The finite residual keeps one row per global row ID. Its offsets are
-    // materialized BIGINT columns before the native bounded Window is selected.
-    const auto bounded_piece=[&](bool right) {
-        auto states=range_input(1,leaves,draft);
-        const auto row="CAST("+rid+" AS HUGEINT)";
-        const auto begin=right?"greatest(("+right_begin+")-"+row+",1::HUGEINT)":
-            "greatest("+row+"-"+lo+",0::HUGEINT)";
-        const auto finish=right?"greatest("+hi+"-"+row+",0::HUGEINT)":
-            "greatest("+row+"-("+left_end+"),1::HUGEINT)";
-        std::string sql="SELECT "+rid+" AS rid,CAST("+begin+" AS BIGINT) AS a,CAST("+finish+" AS BIGINT) AS z";
-        for(size_t i=0;i<n;++i)sql+=","+rewrite_field(states,2+i,"s")+" AS state_"+std::to_string(i);
-        const auto input=build_rewrite_query(sql+" FROM "+rewrite_scan(source,"d")+" JOIN "+rewrite_scan(states,"s")+
-            " ON "+rid+"="+rewrite_field(states,0,"s"),{source,states},draft,path);
-        auto values=range_input(0,input,draft);sql="SELECT "+rewrite_field(values,0,"v")+" AS rid";
-        for(size_t i=0;i<n;++i)sql+=",combine_aggr("+rewrite_field(values,3+i,"v")+") OVER (ORDER BY "+
-            rewrite_field(values,0,"v")+" ROWS BETWEEN "+rewrite_field(values,1,"v")+(right?" FOLLOWING":" PRECEDING")+
-            " AND "+rewrite_field(values,2,"v")+(right?" FOLLOWING":" PRECEDING")+") AS state_"+std::to_string(i);
-        return build_rewrite_query(sql+" FROM "+rewrite_scan(values,"v"),{values},draft,path);
-    };
-    std::optional<p::OutputRef> left,right;
-    if(unbounded_start)left=window_state_scan(leaves,n,false,false,draft,path);
-    else if(!selection.empty_left)left=bounded_piece(false);
-    if(exclude!=X::NO_OTHER) {
-        if(unbounded_end)right=window_state_scan(leaves,n,true,false,draft,path);
-        else if(!selection.empty_right)right=bounded_piece(true);
-    }
-    const auto requests=build_rewrite_query("SELECT d.*,CASE WHEN ("+left_end+")>="+lo+" THEN CAST(("+
-        left_end+") AS BIGINT) ELSE NULL::BIGINT END AS left_key,CASE WHEN ("+right_begin+")<="+hi+
-        " THEN CAST(("+right_begin+") AS BIGINT) ELSE NULL::BIGINT END AS right_key FROM "+rewrite_scan(source,"d"),{source},draft,path);
-    auto request=range_input(0,requests,draft);
-    std::vector<NativeRegionInput> inputs{request};
-    std::optional<NativeRegionInput> l,r,middle;
-    if(left){l=range_input(static_cast<uint32_t>(inputs.size()),*left,draft);inputs.push_back(*l);}
-    if(right){r=range_input(static_cast<uint32_t>(inputs.size()),*right,draft);inputs.push_back(*r);}
-    if(exclude==X::TIES){middle=range_input(static_cast<uint32_t>(inputs.size()),leaves,draft);inputs.push_back(*middle);}
-    std::string sql="SELECT ";for(size_t i=0;i<m;++i){if(i)sql+=',';sql+=rewrite_field(request,i,"d");}
-    for(size_t i=0;i<n;++i) {
-        std::string state=l?rewrite_field(*l,1+i,"l"):std::string();
-        if(middle) {
-            const auto current="CASE WHEN "+rewrite_field(request,m,"d")+" BETWEEN "+
-                rewrite_field(request,m+1,"d")+" AND "+rewrite_field(request,m+2,"d")+" THEN "+
-                rewrite_field(*middle,2+i,"c")+" ELSE NULL END";
-            state=state.empty()?current:window_state_concat(state,current);
-        }
-        if(r)state=state.empty()?rewrite_field(*r,1+i,"r"):window_state_concat(state,rewrite_field(*r,1+i,"r"));
-        require(!state.empty(),"state frame has no ordered subframe producer");
-        sql+=","+state+" AS state_"+std::to_string(i);
-    }
-    sql+=" FROM "+rewrite_scan(request,"d");
-    if(l)sql+=" LEFT JOIN "+rewrite_scan(*l,"l")+" ON "+rewrite_field(request,unbounded_start?m+6:m,"d")+"="+rewrite_field(*l,0,"l");
-    if(r)sql+=" LEFT JOIN "+rewrite_scan(*r,"r")+" ON "+rewrite_field(request,unbounded_end?m+7:m,"d")+"="+rewrite_field(*r,0,"r");
-    if(middle)sql+=" LEFT JOIN "+rewrite_scan(*middle,"c")+" ON "+rewrite_field(request,m,"d")+"="+rewrite_field(*middle,0,"c");
-    const auto combined=build_rewrite_query(sql,inputs,draft,path);
-    const auto empty=window_empty_aggregate_values(op,*selection.aggregate,data,draft,path);
-    auto value=range_input(0,combined,draft),zero=range_input(1,empty,draft);sql="SELECT ";
-    for(size_t i=0;i<m;++i){if(i)sql+=',';sql+=rewrite_field(value,i,"v");}
-    for(size_t i=0;i<n;++i) {
-        const auto state=rewrite_field(value,m+i,"v"),empty_value=rewrite_field(zero,i,"z");
-        if(window_nonnull(op.expressions[i]->Cast<d::BoundWindowExpression>()))
-            sql+=",coalesce(finalize("+state+"),"+empty_value+")";
-        else sql+=",CASE WHEN "+state+" IS NULL THEN "+empty_value+" ELSE finalize("+state+") END";
-    }
-    const auto result=build_rewrite_query(sql+" FROM "+rewrite_scan(value,"v")+" CROSS JOIN "+rewrite_scan(zero,"z"),{value,zero},draft,path);
-    semantic_order[result]={};return result;
-}
-
-// Value frames are ordered subintervals. Reuse distributed row/peer coordinates
-// and equality lookups; only O(groups) boundary metadata is grouped, never an
-// unbounded copy of the payload for each owner.
-struct FramedValueWindowSelection {
-    const d::BoundWindowExpression *window;
-    std::optional<WindowCoordinateOffset> start, end;
-    bool peers;
-};
-
-std::optional<FramedValueWindowSelection> select_global_framed_value_window(const d::LogicalOperator &op) const {
-    if(!range_sort || buckets<=1 || op.children.size()!=1 || op.expressions.empty() ||
-        op.children[0]->types.empty() || op.types.size()>9900)return {};
-    using B=d::WindowBoundary;using E=d::ExpressionType;
-    const d::BoundWindowExpression *first=nullptr;
-    std::optional<WindowCoordinateOffset> start,end;
-    bool peers=false;
-    for(const auto &expression:op.expressions) {
-        if(expression->GetExpressionClass()!=d::ExpressionClass::BOUND_WINDOW)return {};
-        const auto &w=expression->Cast<d::BoundWindowExpression>();
-        if(!w.WindowFunction() || w.AggregateFunction() || !w.Partitions().empty() || w.Filter() ||
-            w.Distinct() || w.IgnoreNulls() || !w.ArgOrders().empty())return {};
-        const auto kind=w.WindowFunction()->window_enum;
-        if(kind!=E::WINDOW_FIRST_VALUE && kind!=E::WINDOW_LAST_VALUE && kind!=E::WINDOW_NTH_VALUE)return {};
-        if(w.GetChildren().size()!=(kind==E::WINDOW_NTH_VALUE?2U:1U) ||
-            !w.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(w.GetReturnType()) ||
-            (kind==E::WINDOW_NTH_VALUE && w.GetChildren()[1]->GetReturnType()!=d::LogicalType::BIGINT))return {};
-        const auto name=kind==E::WINDOW_FIRST_VALUE?"first_value":kind==E::WINDOW_LAST_VALUE?"last_value":"nth_value";
-        if(w.WindowFunction()->GetName().GetIdentifierName()!=name)return {};
-        for(const auto &arg:w.GetChildren())if(arg->CanThrow() || arg->IsVolatile() || !arg->IsConsistent())return {};
-        if(first && !same_window_spec(*first,w))return {};first=&w;
-        start=window_coordinate_offset(w.WindowStart(),w.StartExpr().get());
-        end=window_coordinate_offset(w.WindowEnd(),w.EndExpr().get());
-        if((!start && w.WindowStart()!=B::UNBOUNDED_PRECEDING) ||
-            (!end && w.WindowEnd()!=B::UNBOUNDED_FOLLOWING))return {};
-        peers=(start && start->peers) || (end && end->peers) ||
-            w.WindowExclude()==d::WindowExcludeMode::GROUP || w.WindowExclude()==d::WindowExcludeMode::TIES;
-    }
-    if((start && start->expression) || (end && end->expression)) {
-        const auto demand=evaluation.outputs.find(&op);
-        if(demand==evaluation.outputs.end() || demand->second.kind!=native_query_detail::DemandKind::Complete ||
-            demand->second.finite_origin || demand->second.may_skip || !state_aggregates)return {};
-        if(((start && start->range) || (end && end->range)) && first->OrderBy().size()!=1)return {};
-    }
-    if(!start && !end && first->WindowExclude()==d::WindowExcludeMode::NO_OTHER)return {};
-    for(const auto &key:first->OrderBy())if(!native_range_type(key.expression->GetReturnType()) ||
-        key.expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||
-        key.expression->Cast<d::BoundColumnRefExpression>().Depth() ||
-        (key.type!=d::OrderType::ASCENDING && key.type!=d::OrderType::DESCENDING) ||
-        (key.null_order!=d::OrderByNullType::NULLS_FIRST && key.null_order!=d::OrderByNullType::NULLS_LAST))return {};
-    return FramedValueWindowSelection{first, start, end, peers};
-}
-
-p::OutputRef build_global_framed_value_window(d::LogicalOperator &op, const FramedValueWindowSelection &selection,
-        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
-    using E=d::ExpressionType;
-    const auto &window = *selection.window;
-    auto child_path=path;child_path.push_back(0);const auto data=build(*op.children[0],draft,std::move(child_path));
-    p::SortKeys order;
-    for(const auto &key:window.OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
-        key.type==d::OrderType::DESCENDING,key.null_order==d::OrderByNullType::NULLS_FIRST,comparison(key.expression->GetReturnType())});
-    const auto m=op.children[0]->types.size();
-    auto framed=window_frame_rows(op,data,order,window,selection.start,selection.end,selection.peers,draft,path);
-    std::string sql;
-    for(const auto &expression:op.expressions) {
-        const auto &w=expression->Cast<d::BoundWindowExpression>();const auto kind=w.WindowFunction()->window_enum;
-        const auto width=draft.plan().output(framed).columns.size();
-        d::vector<d::unique_ptr<d::Expression>> args;args.push_back(w.GetChildren()[0]->Copy());
-        args.push_back(kind==E::WINDOW_NTH_VALUE?w.GetChildren()[1]->Copy():
-            d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
-        const auto values=append_rewrite_values(framed,op.children[0]->GetColumnBindings(),std::move(args),draft,path);
-        auto a=range_input(0,values,draft);
-        const auto lo=rewrite_field(a,m+1,"a"),hi=rewrite_field(a,m+2,"a"),rid=rewrite_field(a,m,"a");
-        std::vector<std::pair<std::string,std::string>> segments;
-        const auto exclude=w.WindowExclude();
-        if(exclude==d::WindowExcludeMode::NO_OTHER)segments.push_back({lo,hi});
-        else {
-            const auto before=exclude==d::WindowExcludeMode::CURRENT_ROW?rid:rewrite_field(a,m+3,"a");
-            const auto after=exclude==d::WindowExcludeMode::CURRENT_ROW?rid:rewrite_field(a,m+4,"a");
-            segments.push_back({lo,"least("+hi+",CAST("+before+" AS HUGEINT)-1)"});
-            if(exclude==d::WindowExcludeMode::TIES)
-                segments.push_back({"greatest("+lo+",CAST("+rid+" AS HUGEINT))","least("+hi+",CAST("+rid+" AS HUGEINT))"});
-            segments.push_back({"greatest("+lo+",CAST("+after+" AS HUGEINT)+1)",hi});
-        }
-        std::vector<std::string> lengths;std::string count="0::HUGEINT";
-        for(const auto &segment:segments){lengths.push_back("greatest(("+segment.second+")-("+segment.first+")+1,0::HUGEINT)");count+="+"+lengths.back();}
-        const auto index=kind==E::WINDOW_LAST_VALUE?"("+count+")":"CAST("+rewrite_field(a,width+1,"a")+" AS HUGEINT)";
-        std::string target="CASE WHEN "+index+" IS NULL OR "+index+"<1 THEN NULL::HUGEINT";
-        std::string consumed="0::HUGEINT";
-        for(size_t i=0;i<segments.size();++i) {
-            target+=" WHEN "+index+"<=("+consumed+"+"+lengths[i]+") THEN ("+segments[i].first+")+"+index+"-("+consumed+")-1";
-            consumed+="+"+lengths[i];
-        }
-        target+=" ELSE NULL::HUGEINT END";
-        const auto requested=build_rewrite_query("SELECT a.*,CAST(("+target+") AS BIGINT) AS target FROM "+rewrite_scan(a,"a"),{a},draft,path);
-        auto r=range_input(0,values,draft);
-        const auto lookup=build_rewrite_query("SELECT "+rewrite_field(r,m,"r")+" AS rid,"+rewrite_field(r,width,"r")+
-            " AS value FROM "+rewrite_scan(r,"r"),{r},draft,path);
-        auto l=range_input(0,requested,draft),v=range_input(1,lookup,draft);sql="SELECT ";
-        for(size_t i=0;i<width;++i){if(i)sql+=',';sql+=rewrite_field(l,i,"l");}
-        sql+=","+rewrite_field(v,1,"v")+" AS value FROM "+rewrite_scan(l,"l")+" LEFT JOIN "+rewrite_scan(v,"v")+
-            " ON "+rewrite_field(l,width+2,"l")+"="+rewrite_field(v,0,"v");
-        framed=build_rewrite_query(sql,{l,v},draft,path);
-    }
-    auto result=range_input(0,framed,draft);sql="SELECT ";
-    for(size_t i=0;i<m;++i){if(i)sql+=',';sql+=rewrite_field(result,i,"d");}
-    for(size_t i=0;i<op.expressions.size();++i)sql+=","+rewrite_field(result,m+5+i,"d");
-    const auto output=build_rewrite_query(sql+" FROM "+rewrite_scan(result,"d"),{result},draft,path);
-    semantic_order[output]={};return output;
-}
-
-const d::BoundWindowExpression *select_global_navigation_window(const d::LogicalOperator &op) const {
-    if(!range_sort || buckets<=1 || op.children.size()!=1 || op.expressions.empty() || op.types.size()>9900 ||
-        op.children[0]->types.empty())return {};
-    const d::BoundWindowExpression *first=nullptr;
-    for(const auto &expression:op.expressions) {
-        if(expression->GetExpressionClass()!=d::ExpressionClass::BOUND_WINDOW)return {};
-        const auto &w=expression->Cast<d::BoundWindowExpression>();
-        if(!w.WindowFunction() || w.AggregateFunction() || !w.Partitions().empty() || w.Filter() || w.Distinct() ||
-            w.IgnoreNulls() || !w.ArgOrders().empty() || w.GetChildren().empty())return {};
-        const auto kind = w.WindowFunction()->window_enum;
-        const bool navigation = kind == d::ExpressionType::WINDOW_LEAD || kind == d::ExpressionType::WINDOW_LAG;
-        const bool nth = kind == d::ExpressionType::WINDOW_NTH_VALUE;
-        const bool first_value = kind == d::ExpressionType::WINDOW_FIRST_VALUE;
-        const bool last_value = kind == d::ExpressionType::WINDOW_LAST_VALUE;
-        if (!navigation && !nth && !first_value && !last_value) return {};
-        if (navigation ? w.GetChildren().size() > 3 : w.GetChildren().size() != (nth ? 2U : 1U)) return {};
-        // Value functions consume their frame, unlike ordinary LEAD/LAG. Only
-        // a complete frame can use an absolute global position here.
-        if(navigation && ((w.StartExpr() && (w.StartExpr()->CanThrow() || w.StartExpr()->IsVolatile() || !w.StartExpr()->IsConsistent())) ||
-            (w.EndExpr() && (w.EndExpr()->CanThrow() || w.EndExpr()->IsVolatile() || !w.EndExpr()->IsConsistent()))))return {};
-        if (!navigation && (w.WindowExclude()!=d::WindowExcludeMode::NO_OTHER || w.StartExpr() || w.EndExpr() ||
-            w.WindowStart() != d::WindowBoundary::UNBOUNDED_PRECEDING ||
-            w.WindowEnd() != d::WindowBoundary::UNBOUNDED_FOLLOWING)) return {};
-        const auto name = kind == d::ExpressionType::WINDOW_LEAD ? "lead" :
-            kind == d::ExpressionType::WINDOW_LAG ? "lag" : nth ? "nth_value" : first_value ? "first_value" : "last_value";
-        if(w.WindowFunction()->GetName().GetIdentifierName()!=name ||
-            !w.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(w.GetReturnType()) ||
-            (w.GetChildren().size()>1 && w.GetChildren()[1]->GetReturnType()!=d::LogicalType::BIGINT) ||
-            (w.GetChildren().size()>2 && !w.GetChildren()[2]->GetReturnType().EqualsIncludingCollation(w.GetReturnType())))return {};
-        if(first && !same_window_spec(*first,w))return {};first=&w;
-        for(const auto &arg:w.GetChildren())if(arg->CanThrow() || arg->IsVolatile() || !arg->IsConsistent())return {};
-    }
-    for(const auto &key:first->OrderBy())if(!native_range_type(key.expression->GetReturnType()) ||
-        key.expression->GetExpressionClass()!=d::ExpressionClass::BOUND_COLUMN_REF ||
-        key.expression->Cast<d::BoundColumnRefExpression>().Depth() ||
-        (key.type!=d::OrderType::ASCENDING && key.type!=d::OrderType::DESCENDING) ||
-        (key.null_order!=d::OrderByNullType::NULLS_FIRST && key.null_order!=d::OrderByNullType::NULLS_LAST))return {};
-    return first;
-}
-
-// DuckDB's LeadLagIndex algorithm: number the row, shift its position, then
-// look up the value at that position through a distributed equality join.
-p::OutputRef build_global_navigation_window(d::LogicalOperator &op, const d::BoundWindowExpression &selected,
-        p::DraftPhysicalPlan &draft,const std::vector<uint32_t> &path) {
-    auto child_path=path;child_path.push_back(0);const auto data=build(*op.children[0],draft,std::move(child_path));
-    p::SortKeys order;
-    for(const auto &key:selected.OrderBy())order.push_back({value_ref(*key.expression,*op.children[0],data,draft),
-        key.type==d::OrderType::DESCENDING,key.null_order==d::OrderByNullType::NULLS_FIRST,comparison(key.expression->GetReturnType())});
-    const auto m=op.children[0]->types.size();auto numbered=rewrite_row_numbers(data,order,false,draft,path);
-    auto input=range_input(0,numbered,draft);
-    const auto total=build_rewrite_query("SELECT max("+rewrite_field(input,m,"d")+") AS n FROM "+rewrite_scan(input,"d"),{input},draft,path);
-    for(const auto &expression:op.expressions) {
-        const auto &w=expression->Cast<d::BoundWindowExpression>();
-        const auto width=draft.plan().output(numbered).columns.size();
-        d::vector<d::unique_ptr<d::Expression>> args;
-        args.push_back(w.GetChildren()[0]->Copy());
-        args.push_back(w.GetChildren().size()>1?w.GetChildren()[1]->Copy():
-            d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
-        args.push_back(w.GetChildren().size()>2?w.GetChildren()[2]->Copy():
-            d::make_uniq<d::BoundConstantExpression>(d::Value(w.GetReturnType())));
-        const auto values=append_rewrite_values(numbered,op.children[0]->GetColumnBindings(),std::move(args),draft,path);
-        auto a=range_input(0,values,draft),count=range_input(1,total,draft);
-        const auto offset=rewrite_field(a,width+1,"a");
-        const auto kind = w.WindowFunction()->window_enum;
-        const auto target = kind == d::ExpressionType::WINDOW_FIRST_VALUE ? std::string("1::HUGEINT") :
-            kind == d::ExpressionType::WINDOW_LAST_VALUE ? "CAST(" + rewrite_field(count,0,"n") + " AS HUGEINT)" :
-            kind == d::ExpressionType::WINDOW_NTH_VALUE ? "CAST(" + offset + " AS HUGEINT)" :
-            "(CAST("+rewrite_field(a,m,"a")+" AS HUGEINT)"+
-                (kind==d::ExpressionType::WINDOW_LEAD?"+":"-")+"CAST("+offset+" AS HUGEINT))";
-        const auto shifted=build_rewrite_query("SELECT a.*,CASE WHEN "+target+" BETWEEN 1 AND "+rewrite_field(count,0,"n")+
-            " THEN CAST("+target+" AS BIGINT) ELSE NULL::BIGINT END AS target FROM "+rewrite_scan(a,"a")+
-            " CROSS JOIN "+rewrite_scan(count,"n"),{a,count},draft,path);
-        auto right=range_input(0,values,draft);
-        const auto lookup=build_rewrite_query("SELECT "+rewrite_field(right,m,"v")+" AS rid,"+
-            rewrite_field(right,width,"v")+" AS value FROM "+rewrite_scan(right,"v"),{right},draft,path);
-        auto left=range_input(0,shifted,draft),result=range_input(1,lookup,draft);std::string sql="SELECT ";
-        for(size_t i=0;i<width;++i){if(i)sql+=',';sql+=rewrite_field(left,i,"a");}
-        sql+=",CASE WHEN "+rewrite_field(left,width+1,"a")+" IS NULL THEN NULL WHEN "+rewrite_field(result,0,"v")+
-            " IS NULL THEN "+rewrite_field(left,width+2,"a")+" ELSE "+rewrite_field(result,1,"v")+" END AS value FROM "+
-            rewrite_scan(left,"a")+" LEFT JOIN "+rewrite_scan(result,"v")+" ON "+rewrite_field(left,width+3,"a")+
-            "="+rewrite_field(result,0,"v");
-        numbered=build_rewrite_query(sql,{left,result},draft,path);
-    }
-    auto result=range_input(0,numbered,draft);std::string sql="SELECT ";
-    for(size_t i=0;i<m;++i){if(i)sql+=',';sql+=rewrite_field(result,i,"d");}
-    for(size_t i=0;i<op.expressions.size();++i)sql+=","+rewrite_field(result,m+1+i,"d");
-    const auto output=build_rewrite_query(sql+" FROM "+rewrite_scan(result,"d"),{result},draft,path);
-    semantic_order[output]={};return output;
-}
+} // namespace lemo

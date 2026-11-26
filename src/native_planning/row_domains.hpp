@@ -1,4 +1,5 @@
 #pragma once
+#include "row_domain_types.hpp"
 #include <duckdb/planner/binder.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_aggregate.hpp>
@@ -16,13 +17,6 @@
 #include <set>
 
 namespace lemo::detail {
-struct RowBindingLess {
-    bool operator()(const duckdb::ColumnBinding &a,const duckdb::ColumnBinding &b) const {
-        if (a.table_index.index!=b.table_index.index) return a.table_index.index<b.table_index.index;
-        return a.column_index.GetIndex()<b.column_index.GetIndex();
-    }
-};
-using RowWitnesses=std::set<duckdb::ColumnBinding,RowBindingLess>;
 // Preserve a zero-column row bag at materialized boundaries. The payload is
 // meaningless; only its one-slot-per-original-row cardinality may be consumed.
 inline void retain_row_domains(duckdb::unique_ptr<duckdb::LogicalOperator> &root, duckdb::Binder &binder,

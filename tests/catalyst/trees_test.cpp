@@ -301,6 +301,8 @@ void structural_contracts() {
     check(original->node_numbered(2) == original->children()[1] && !original->node_numbered(-1) && !original->node_numbered(99), "tree numbering");
     check(optional->node_numbered(1) == optional->non_child() && optional->node_numbered(2) == optional->children()[0], "inner numbering order");
     check(original->as_code() == "Add(Number(1),Multiply(Number(2),Number(3)))", "code rendering");
+    check(AnyTreeNode::quote_json("quote\" slash\\ newline\n tab\t\x01") ==
+        "\"quote\\\" slash\\\\ newline\\u000a tab\\u0009\\u0001\"", "JSON escaping");
     check(original->to_json().find("\"left\":0") != std::string::npos && original->pretty_json().find('\n') != std::string::npos, "JSON fields/pretty");
     check(original->tree_string().find(":- Number 1") != std::string::npos && original->numbered_tree_string().find("00 Add") == 0, "tree rendering");
     check(original->tree_string(true, false, 25, false, 0) == "Truncated plan of " + std::to_string(original->tree_string().size()) + " characters", "bounded diagnostic rendering");

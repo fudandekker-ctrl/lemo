@@ -1,4 +1,27 @@
-// Included in fragment.cpp after row_local. Only the compiler's fixed-width
+#include "fragment_internal.hpp"
+#include <duckdb/main/connection.hpp>
+#include <limits>
+#include <iomanip>
+#include <sstream>
+#include <duckdb/planner/operator/logical_unnest.hpp>
+#include <duckdb/planner/expression/bound_unnest_expression.hpp>
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
+#include <duckdb/function/table_function.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_function_expression.hpp>
+#include <duckdb/function/function_binder.hpp>
+#include <duckdb/function/aggregate_function.hpp>
+#include <duckdb/function/window_function.hpp>
+#include <map>
+#include <mutex>
+#include <set>
+#include <stdexcept>
+#include <functional>
+namespace lemo::native_fragment_detail {
 // list-of-structs Expand is admitted; this is not a general UNNEST capability.
 const d::BoundFunctionExpression &expand_builtin(d::ClientContext &context,
         const d::Expression &expression, const char *name) {
@@ -16,7 +39,7 @@ const d::BoundFunctionExpression &expand_builtin(d::ClientContext &context,
 }
 
 void validate_expand_binding(d::ClientContext &context, const d::BoundFunctionExpression &call,
-        bool named_fields = false) {
+        bool named_fields) {
     auto binder = d::Binder::CreateBinder(context);
     d::FunctionBinder functions(*binder);
     auto &entry = d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(context, "system", "main",
@@ -111,3 +134,5 @@ NativePartitionContract expand_contract(d::ClientContext &context, d::LogicalOpe
         "Expand requires one fixed source input");
     return {NativePartitionScope::RowLocal, {}};
 }
+
+} // namespace lemo::native_fragment_detail
