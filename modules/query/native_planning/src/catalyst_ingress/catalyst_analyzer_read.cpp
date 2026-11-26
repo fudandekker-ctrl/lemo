@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/element_at.hpp"
 #include "lemo/catalyst/expressions/constraint_expressions.hpp"
 #include "lemo/catalyst/expressions/update_fields.hpp"
 #include "lemo/catalyst/expressions/complex_type_creator.hpp"
@@ -336,6 +337,16 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         if (!contains_planning_subquery(in) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*in)))
             compile_in_scope(in);
+    } else if (exact<c::GetArrayItem>(*expression) || exact<c::GetMapValue>(*expression) ||
+            exact<c::ElementAt>(*expression)) {
+        require(expression->resolved() && !expression->check_input_data_types().is_failure(),
+            "native read collection access requires its prepared collection/index/key types");
+        // Local native adapters retain the bound index/error policy, NULL
+        // short-circuit and current lexical capture slots. Relational lowering
+        // owns any aggregate result or scalar subquery used as an operand.
+        if (!contains_planning_subquery(expression) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
+            compile_in_scope(expression);
     } else if (exact<c::CreateArray>(*expression) || exact<c::CreateNamedStruct>(*expression) ||
             exact<c::GetStructField>(*expression) || exact<c::GetArrayStructFields>(*expression)) {
         require(expression->resolved() && !expression->check_input_data_types().is_failure(),

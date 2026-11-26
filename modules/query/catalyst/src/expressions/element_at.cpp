@@ -42,6 +42,10 @@ TypeCheckResult ElementAt::check_input_data_types() const {
             !duckdb::MapType::KeyType(collection).EqualsIncludingCollation(key))
         return mismatch("MAP_FUNCTION_DIFF_TYPES", {{"functionName", "`element_at`"}, {"dataType", "MAP"},
             {"leftType", collection.ToString()}, {"rightType", key.ToString()}});
+    if (array_type(collection) && default_value() && !default_value()->value().IsNull() &&
+            !default_value()->data_type().EqualsIncludingCollation(data_type()))
+        return mismatch("ELEMENT_AT_DEFAULT_TYPE_MISMATCH", {{"requiredType", data_type().ToString()},
+            {"inputType", default_value()->data_type().ToString()}});
     if (!array_type(collection) && collection.id() != duckdb::LogicalTypeId::MAP)
         return mismatch("UNEXPECTED_INPUT_TYPE", {{"paramIndex", "first"}, {"requiredType", "ARRAY OR MAP"},
             {"inputSql", left()->sql()}, {"inputType", collection.ToString()}});
@@ -58,13 +62,20 @@ TypeAnnotationsPtr ElementAt::type_annotations() const {
     const auto collection = left()->data_type();
     const auto annotations = left()->type_annotations();
     validate_type_annotations(collection, annotations);
-    data_type();
-    return annotations ? annotations->children().at(collection.id() == duckdb::LogicalTypeId::MAP ? 1 : 0) : TypeAnnotationsPtr{};
+    const auto type = data_type();
+    const auto element = annotations ? annotations->children().at(collection.id() == duckdb::LogicalTypeId::MAP ? 1 : 0) : TypeAnnotationsPtr{};
+    // A non-NULL fallback may carry weaker nested NULL/metadata facts than
+    // in-bounds elements. Preserve only their common, actual output contract.
+    if (array_type(collection) && !fail_on_error() && default_value() && !default_value()->value().IsNull())
+        return merge_common_type_annotations(type, {{type, element},
+            {default_value()->data_type(), default_value()->type_annotations()}});
+    return element;
 }
 bool ElementAt::nullable() const {
     const auto collection = left()->data_type();
     if (collection.id() == duckdb::LogicalTypeId::MAP) return true;
     if (!array_type(collection)) throw std::invalid_argument("ElementAt nullability requires ARRAY or MAP");
+    if (left()->nullable() || right()->nullable()) return true;
     const auto annotations = left()->type_annotations();
     validate_type_annotations(collection, annotations);
     if (right()->foldable() && !right()->nullable()) {

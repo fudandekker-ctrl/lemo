@@ -1548,10 +1548,14 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         result = bind_native_array_item(connection_, std::move(child), std::move(ordinal),
             scope.slots, item->fail_on_error());
     } else if (auto map = access.cast<const c::GetMapValue>(expression)) {
-        d::vector<d::unique_ptr<d::Expression>> arguments;
-        arguments.push_back(compile_child(map->child()));
-        arguments.push_back(compile_child(map->key()));
-        result = bind_native_scalar(connection_, "main", "map_extract_value", std::move(arguments));
+        // GetMapValue and MAP ElementAt share source NULL/missing-key
+        // semantics. Reuse the existing scoped adapter so a NULL map skips a
+        // failing or volatile key expression instead of evaluating both eagerly.
+        auto collection = compile_child(map->child());
+        auto key = compile_child(map->key());
+        const auto lookup = c::NodeFactory<c::ElementAt>::make(access, map->child(), map->key(),
+            c::PlanningBorrow<const c::Literal>{}, false);
+        result = bind_native_element_at(connection_, *lookup, std::move(collection), std::move(key), scope.slots);
     } else if (auto field = access.cast<const c::GetArrayStructFields>(expression)) {
         const auto input_type = field->child()->data_type();
         if (input_type.id() != d::LogicalTypeId::LIST && input_type.id() != d::LogicalTypeId::ARRAY)
