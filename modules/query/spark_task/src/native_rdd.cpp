@@ -268,12 +268,18 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::shuffle_exchan
     require(node && parent && (access.cast<const NativeDataSourcePlanningRDD>(parent) || access.cast<const NativeNarrowPlanningRDD>(parent) ||
         access.cast<const NativeShuffledPlanningRDD>(parent) || access.cast<const NativeJoinPlanningRDD>(parent) ||
         access.cast<const NativeCartesianPlanningRDD>(parent) ||
+        access.cast<const NativeBroadcastJoinPlanningRDD>(parent) || access.cast<const NativeWindowPlanningRDD>(parent) ||
         access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent) ||
         access.cast<const NativeWindowGroupLimitPlanningRDD>(parent) || access.cast<const NativeAggregatePlanningRDD>(parent) ||
         access.cast<const NativeUnionPlanningRDD>(parent) || access.cast<const NativeCoalescedPlanningRDD>(parent) ||
         access.cast<const NativeOneRowPlanningRDD>(parent) || access.cast<const NativeLocalTablePlanningRDD>(parent) || access.cast<const NativeRangePlanningRDD>(parent) ||
         access.cast<const NativeEmptyPlanningRDD>(parent)) && parent->services() == services() && parent->context() == context(),
         "native Gather requires its actual same-query parent RDD");
+    // Route the complete computed output, retaining each producer's own
+    // validated inputs. Neither a broadcast build nor a Window child is
+    // interchangeable with the result of that computation.
+    if (const auto join = access.cast<const NativeBroadcastJoinPlanningRDD>(parent)) join->validate();
+    if (const auto window = access.cast<const NativeWindowPlanningRDD>(parent)) window->validate();
     if (access.cast<const NativeCollectLimitPlanningRDD>(parent) || access.cast<const NativeCollectTailPlanningRDD>(parent))
         qualify_native_collection_final_output(*parent);
     auto single = access.cast<const c::SinglePartition>(node->output_partitioning());
