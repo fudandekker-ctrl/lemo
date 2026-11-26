@@ -201,6 +201,14 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(
             (void)native_aggregate_definition_identity(connection,*function);
             return expression;
         }
+        if (const auto cast = access.cast<const c::Cast>(expression)) {
+            if (!cast->binding_matches_input())
+                throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires a bound native Cast");
+            const auto rebound=CatalystExpressionCompiler(connection,c::AttributeSeq({})).bind_cast(cast);
+            if (!(rebound->native_binding()==cast->native_binding()))
+                throw std::invalid_argument("native CollationTypeCasts Cast binding differs from its current environment");
+            return expression;
+        }
         if (const auto comparison = access.cast<const c::BinaryComparison>(expression)) {
             if (!comparison->left()->data_type().EqualsIncludingCollation(comparison->right()->data_type()))
                 throw c::UnsupportedAnalysisPath("native CollationTypeCasts heterogeneous comparison operands require explicit native coercion");

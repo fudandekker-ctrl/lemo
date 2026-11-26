@@ -172,7 +172,7 @@ DuckDB 先应用请求取消补丁，再应用 [异步写入顺序补丁](../../
 
 ## resident 专项的夹具与公共检查
 
-Spark 翻译版 AQE 使用 `--tests pg_resident --case spark-aqe`；`spark-aqe-off` 与 `spark-aqe-coalesce-off` 分别关闭 master AQE 和 coalesce。三者复用 `spark-read` 的固定文件及正式 PG/master/双注册 Worker 夹具，对照独立 oracle 的 NULL/重复值行袋，在 live Portal 中核对原三 reducer 与选中 Task 域；启用场景还要求实际 source 安装事件。场景各自独立选择和报告，不将旧 `resident-aqe` 当作 Spark source 控制器验收。适用边界见 [AQE 参考](../reference/spark-aqe.md#pg-单-hash-source-aqe-入口)。
+Spark 翻译版 AQE 使用 `--tests pg_resident --case spark-aqe`；`spark-aqe-off` 与 `spark-aqe-coalesce-off` 分别关闭 master AQE 和 coalesce。三者复用 `spark-read` 的固定文件及正式 PG/master/双注册 Worker 夹具，对照独立 oracle 的 COUNT 与 BIGINT SUM/MIN/MAX 单独/混合聚合，覆盖全 NULL 分组、空输入及重复值行袋，在 live Portal 中核对原三 reducer 与选中 Task 域；启用场景还要求实际 source 安装事件。场景各自独立选择和报告，不将旧 `resident-aqe` 当作 Spark source 控制器验收。适用边界见 [AQE 参考](../reference/spark-aqe.md#pg-单-hash-source-aqe-入口)。
 
 `pg_aggregate_demand` 对有限消费、可失败参数的分区窗口显式核对 Stage 前能力拒绝，依据[单任务准入](../design/planning/compilation.md#stage-生成前的单任务检查)；同组无分区窗口、过滤、LIMIT/OFFSET、零需求及帧内错误继续对照原生结果，不能把本地 oracle 的执行资格等同于分布式准入。
 

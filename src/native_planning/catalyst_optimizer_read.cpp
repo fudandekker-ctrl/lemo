@@ -225,7 +225,11 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto rebound = compiler.bind_cast(cast);
         require(rebound->native_binding() && cast->native_binding() &&
             *rebound->native_binding() == *cast->native_binding(), "native read Cast binding changed");
-        (void)compiler.compile(cast);
+        // AggUtils extracts aggregate calls before the result Cast executes.
+        // Rebinding above validates the exact conversion with a typed probe;
+        // recursive validation below still authenticates the real aggregate.
+        if (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*cast))
+            (void)compiler.compile(cast);
     } else if (limit_bound_scope && exact<c::Add>(*expression)) {
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,

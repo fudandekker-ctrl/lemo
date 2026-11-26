@@ -167,7 +167,7 @@ void syntax_and_rejections(lemo::NativePlanningConnection lease) {
         planning_node<c::Not>(boolean),planning_node<c::IsNull>(literal),planning_node<c::IsNotNull>(literal)})
         check(provider(expression)==expression,"typed boolean and NULL wrappers retain native semantics");
     check(failure([&] { provider(planning_node<c::Not>(literal)); }).find("input types")!=std::string::npos,"invalid boolean input cannot pass neutral classification");
-    check(failure([&] { provider(planning_node<c::Cast>(literal,d::LogicalType::INTEGER)); }).find("expression Cast")!=std::string::npos,"unsupported expression family is not treated as identity");
+    check(failure([&] { provider(planning_node<c::Cast>(literal,d::LogicalType::INTEGER)); }).find("bound native Cast")!=std::string::npos,"unbound Cast cannot be treated as identity");
     check(failure([&] { provider(planning_node<c::EqualTo>(literal,planning_node<c::Literal>(d::Value::INTEGER(1)))); }).find("heterogeneous")!=std::string::npos,"heterogeneous comparison requires explicit coercion");
     check(failure([&] { provider({}); }).find("null native collation")!=std::string::npos,"null semantic input rejected");
     Inputs invalid(d::LogicalType::VARCHAR_COLLATION("lemo_missing_collation"));
@@ -274,6 +274,23 @@ void window_syntax_and_native_definition(lemo::NativePlanningConnection lease) {
     check(partial && *partial==fake_window && !fake_window->resolved(),
         "collation rule must preserve the original unresolved-parent short circuit");
 }
+void native_numeric_casts(lemo::NativePlanningConnection lease) {
+    auto &connection=*lease.get();
+    auto access=lemo::execution::CurrentAccess::get();
+    auto provider=lemo::make_native_collation_type_coercion(access,lease);
+    auto value=planning_node<c::AttributeReference>("v",d::LogicalType::HUGEINT,true);
+    auto raw=planning_node<c::Cast>(value,d::LogicalType::DECIMAL(38,0));
+    auto bound=lemo::CatalystExpressionCompiler(connection,c::AttributeSeq({value})).bind_cast(raw);
+    check(provider(bound)==bound,"non-string native Cast retains its actual binding through collation coercion");
+    const std::string rows="SELECT 42::HUGEINT AS v UNION ALL SELECT NULL::HUGEINT";
+    equal_values(compiled(connection,bound,{value},rows),
+        sql_values(connection,"SELECT CAST(v AS DECIMAL(38,0)) FROM ("+rows+")t"));
+    check(failure([&] { (void)provider(raw); }).find("bound native Cast")!=std::string::npos,
+        "collation coercion must reject an unbound Cast");
+    auto stale=*bound->native_binding();stale.can_throw=!stale.can_throw;
+    check(failure([&] { (void)provider(bound->with_native_binding(stale)); }).find("current environment")!=std::string::npos,
+        "collation coercion must authenticate the original native Cast facts");
+}
 void owned_binding_after_query_connection(lemo::execution::PlanningHeapHost &host,d::DuckDB &database) {
     lemo::execution::PlanningRoot<const c::BinaryComparison> bound;
     host.invoke([&](Access &access) {
@@ -301,7 +318,7 @@ int main() {
     try { d::DuckDB database(nullptr);lemo::execution::PlanningHeapHost host;
         host.invoke([&](Access &) {
             auto lease=lemo::NativePlanningConnection::create(std::make_unique<d::Connection>(database));
-            actual_string_collations(lease);syntax_and_rejections(lease);window_syntax_and_native_definition(lease);
+            actual_string_collations(lease);syntax_and_rejections(lease);window_syntax_and_native_definition(lease);native_numeric_casts(lease);
         });
         owned_binding_after_query_connection(host,database);host.close(); }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
