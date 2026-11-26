@@ -176,6 +176,12 @@ e::SparkPlan::Ptr native_adaptive_task_plan(e::PlanningOwnerAccess &access, e::S
     }
     if (auto stage = access.cast<const a::ShuffleQueryStageExec>(plan))
         return native_adaptive_task_plan(access,stage->plan());
+    if (auto reused = access.cast<const e::exchange::ReusedExchangeExec>(plan)) {
+        const auto output = reused->output(), original = reused->child()->output();
+        if (output.size() == original.size() && std::equal(output.begin(), output.end(), original.begin(),
+                [](const auto &left, const auto &right) { return left->fast_equals(*right); }))
+            return native_adaptive_task_plan(access,reused->child());
+    }
     e::SparkPlan::Children children;
     bool changed = false;
     for (auto child : plan->children()) {

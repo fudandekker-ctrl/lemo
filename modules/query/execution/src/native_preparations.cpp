@@ -17,6 +17,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/execution/range_exec.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
@@ -172,7 +173,7 @@ SparkPlan::Ptr materialize_join_keys(const SparkPlan::Ptr &plan) {
 void validate_options(const NativeBatchPreparationOptions &options) {
     if (options.adaptive_execution)
         throw UnsupportedNativePreparation("AdaptiveSparkPlan execution is not installed");
-    if (options.exchange_reuse || options.subquery_reuse)
+    if (options.subquery_reuse)
         throw UnsupportedNativePreparation("ReuseExchangeAndSubquery is not installed");
     // Validate the same mandatory configuration before any rule can mutate tags.
     auto access = catalyst::CurrentAccess::get();
@@ -287,8 +288,7 @@ NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPre
     auto access = catalyst::CurrentAccess::get();
     validate_options(options);
     // QueryExecution.scala:531-563, preserving the relative order of these six
-    // real rules. Bucket/DPP/subquery/AQE/reuse and JVM codegen are not claimed
-    // by this explicitly bounded native batch installer.
+    // mandatory rules. Optional native Hash reuse runs after this list.
     return {
         catalyst::NodeFactory<RemoveRedundantProjects>::make(access, options.remove_redundant_projects),
         catalyst::NodeFactory<exchange::EnsureRequirements>::make(access, options.optimize_out_repartition,
@@ -303,6 +303,12 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     validate_native_batch_preparation_input(plan, options);
     auto result = QueryExecution::prepare_for_execution(build_native_batch_preparations(options), plan,
         std::move(logging));
+    if (options.exchange_reuse) {
+        auto access = catalyst::CurrentAccess::get();
+        auto rule = catalyst::NodeFactory<reuse::ReuseExchangeAndSubquery>::make(access, true, false, true);
+        auto reused = rule->apply(result);
+        if (exchange::ValidateRequirements::validate(*reused)) result = std::move(reused);
+    }
     validate_native_batch_preparation_output(result, options);
     return result;
 }

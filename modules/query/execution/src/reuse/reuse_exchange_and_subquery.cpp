@@ -19,6 +19,9 @@
 #include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/execution/reused_subquery_exec.hpp"
 #include "lemo/execution/subquery.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include <unordered_map>
 namespace lemo::execution::reuse {
 namespace c = catalyst;
@@ -48,7 +51,27 @@ SparkPlan::Ptr ReuseExchangeAndSubquery::apply(const Ptr &plan) const {
         }, c::unknown_rule_id, [&](const Ptr &node) -> std::optional<Ptr> {
             if (exchange_reuse_enabled()) {
                 if (auto exchange_plan = c::CurrentAccess::get().cast<const exchange::Exchange>(node)) {
+                    const bool native_hash = fields_.get<2>();
+                    if (native_hash && (!access.cast<const exchange::ShuffleExchangeExec>(exchange_plan) ||
+                            !access.cast<const c::HashPartitioning>(exchange_plan->output_partitioning()) ||
+                            !access.cast<const c::RepartitionByExpression>(exchange_plan->logical_link())))
+                        return {};
                     auto cached = exchanges.emplace(exchange_plan->canonicalized(), exchange_plan).first->second;
+                    if (native_hash && cached != exchange_plan) {
+                        const auto original = cached->output(), occurrence = exchange_plan->output();
+                        if (original.size() != occurrence.size()) return {};
+                        ProjectExec::NamedList aliases;
+                        for (size_t i = 0; i < original.size(); ++i) {
+                            auto attribute = occurrence[i];
+                            auto alias = c::NodeFactory<c::Alias>::make(access, original[i], attribute->name(),
+                                attribute->expr_id(), attribute->qualifier(), std::optional<c::Metadata>(attribute->metadata()));
+                            if (!alias->to_attribute()->fast_equals(*attribute)) return {};
+                            aliases.push_back(alias);
+                        }
+                        auto projected = c::NodeFactory<ProjectExec>::make(access, aliases, cached);
+                        projected->copy_tags_from(*exchange_plan);
+                        return projected;
+                    }
                     if (cached != exchange_plan)
                         return c::NodeFactory<exchange::ReusedExchangeExec>::make(access, exchange_plan->output(), std::move(cached));
                     return cached;
