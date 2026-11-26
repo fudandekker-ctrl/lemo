@@ -420,7 +420,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         }
         return output;
     };
-    const auto columns=[&](const e::SparkPlan::Attributes &attributes,const InputReferences &references) {
+    const auto columns=[&](const e::SparkPlan::Attributes &attributes,const InputReferences &references, bool preserve_group_keys = false) {
         require(attributes.size()==references.size(),"native output expression provenance width differs");
         p::Columns output;
         for(size_t i=0;i<attributes.size();++i) {
@@ -428,7 +428,12 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             const p::PhysicalColumn *inherited=references[i]?&*references[i]:nullptr;
             if(inherited && inherited->type.EqualsIncludingCollation(column.type) && inherited->nullable==column.nullable &&
                 inherited->role==column.role && same_comparison(inherited->comparison,column.comparison))column=*inherited;
-            else column.value=p::ValueId(next_value++);
+            else if (preserve_group_keys && inherited && !inherited->nullable && column.nullable &&
+                    inherited->type.EqualsIncludingCollation(column.type) && inherited->role == column.role &&
+                    same_comparison(inherited->comparison, column.comparison)) {
+                // Key-only grouping retains the input value, even when its public output is nullable.
+                column.value = inherited->value;
+            } else column.value=p::ValueId(next_value++);
             // Computed values and Union positions remain fresh per ordinal,
             // even if an output declaration happens to repeat an ExprId.
             output.push_back(std::move(column));
@@ -437,8 +442,8 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
     };
     // Storage slots belong to the actual RDD layout. A row-domain carrier has
     // no Catalyst attribute/ExprId: its ValueId exists only in this compilation.
-    const auto layout_columns = [&](const NativeRDDOutputLayout &layout,const InputReferences &references) {
-        const auto business = columns(layout.business_attributes(),references);
+    const auto layout_columns = [&](const NativeRDDOutputLayout &layout,const InputReferences &references, bool preserve_group_keys = false) {
+        const auto business = columns(layout.business_attributes(),references,preserve_group_keys);
         const auto &mapping = layout.business_to_storage();
         const auto &schema = layout.storage_schema();
         require(mapping.size() == business.size(), "native output layout business mapping width differs");
@@ -768,7 +773,8 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         }
         const p::NodeId node_id(next_node++);
         p::NodeDescription description{node_id,{},{{0,p::DatasetId(next_dataset++),
-            layout_columns(*layout,value_references)}},{},{}};
+            layout_columns(*layout,value_references, aggregate_body && !complete_aggregate && !final_aggregate &&
+                aggregate->phase_binding()->request().aggregate_expressions.empty())}},{},{}};
         p::FragmentRequest request;request.identity=identity;request.session=session;request.output_schema=output_schema;
         request.hash_lineage=keyed_sort_inputs.count((region.root ? &*region.root : nullptr)) ||
             keyed_readers.count((region.root ? &*region.root : nullptr)) || keyed_finals.count((region.root ? &*region.root : nullptr));

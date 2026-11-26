@@ -319,6 +319,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
     std::unordered_set<const NativeBatchPlanningRDD *> seen;
     uint64_t next_evaluation_scope=1;
     std::unordered_map<const NativeBatchPlanningRDD *,uint64_t> numbered_scopes;
+    std::unordered_map<const NativeShuffledPlanningRDD *,uint64_t> join_shuffle_scopes;
     std::function<size_t(e::PlanningBorrow<const NativeBatchPlanningRDD>,uint64_t)> visit;
     visit=[&](e::PlanningBorrow<const NativeBatchPlanningRDD> current,uint64_t scope)->size_t {
         if(const auto full=e::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(current->region());
@@ -610,7 +611,15 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 // The Join itself is a distinct real computation; its consumer
                 // is a genuine local region that the existing selector may fuse.
                 gray.erase({scope,(join ? &*join : nullptr)});path.pop_back();region.parents={scoped_visit(join)};
-            } else region.parents={scoped_visit(join->left()->parent()),scoped_visit(join->right()->parent())};
+            } else {
+                const auto producer = [&](e::PlanningBorrow<const NativeShuffledPlanningRDD> reader) {
+                    // Union arms evaluate independently, but an identical
+                    // materialized Hash reader still owns one producer cut.
+                    const auto entry = join_shuffle_scopes.emplace(&*reader,scope);
+                    return visit(reader->parent(),entry.first->second);
+                };
+                region.parents={producer(join->left()),producer(join->right())};
+            }
         } else if(const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(boundary)) {
             validate_aggregate(aggregate);
             if(current!=aggregate) {
