@@ -1790,7 +1790,7 @@ DuckDB 2.0.0 的实际 `LogicalEmptyResult`（包括其 Project/Filter 包装）
 
 `limit.scala:70–100` 有独立边界：CollectLimit 的 child 零分区或 limit=0 时，返回一个真实空 partition；LocalLimit(0) 则保留 parent partition 域并交原生 LogicalLimit。默认 EliminateLimits 可以把 LIMIT0 化为零分区 LocalRelation；关闭该可选规则后，保留的 LIMIT 仍须有合法执行路径，不能混淆两个 partition 合同。
 
-终端零 Task 的读 Stage 由已验证定义、完成事实及 sealed schema 发布显式 empty receipt；没有选中 Attempt 或 Worker 文件。游标、持久化、恢复及显式文件导出归[结果 owner](result-storage.md#sealed-empty-result)。Range 空输入及自然分片另归[RDD owner](rdd-core.md#native-range-rdd)。该空域范围不包括表提交、完整 AQE 控制器或缓存/检查点；这些保持原有资格边界。
+终端零 Task 的读 Stage 由已验证定义、完成事实及 sealed schema 发布显式 empty receipt；没有选中 Attempt 或 Worker 文件。游标、持久化、恢复及显式文件导出归[结果 owner](result-storage.md#sealed-empty-result)。Range 空输入及自然分片另归[RDD owner](rdd-core.md#native-range-rdd)。该空域范围不包括表提交或缓存/检查点；后继[零 map Hash source 交接](spark-aqe.md#native-zero-map-shuffle)已补冻结域认证和 typed-null 完成源码，未编译/运行，不代表完整 AQE 控制器通过验收。
 
 验证入口为 `python3 scripts/run_tests.py --tests native_local_table_rdd_execution native_aggregate_rdd_execution native_limit_rdd_execution native_collect_limit_rdd task_protocol shared_shuffle native_job stage_core`，另以 `module_boundaries` 核对模块边界。场景包括真实零父域、独立 Collect 单空分区、关闭 EliminateLimits 后非空父域三个 LocalLimit(0) map 与一个 reducer、零 map 全局/分组聚合，以及结果游标、恢复和导出。运行报告与逐次修订记录归交付说明，不作为仓库长期合同的本地链接。
 

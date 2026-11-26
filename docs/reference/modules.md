@@ -1005,7 +1005,7 @@ OneRowRelation 的受限 `RDDScanExec` 位于 execution，沿原 `SparkPlanRDDBa
 
 `execution/subquery_exec.hpp/.cpp`、`execution/adaptive/plan_adaptive_dynamic_pruning_filters.hpp/.cpp` 归原 `lemo_spark_execution`，沿既有 Session/SparkPlanRDDBackend 组合规划/完成结果适配；不链接原生引擎实现，不新增执行阶段、wire 或选中输出权威。默认阶段优化组及缺失生产 provider 见[唯一 owner](spark-aqe.md#adaptive-stage-optimizer-dpp)。
 
-`cli/native_source_aqe_observer.hpp` 及 `native_aqe_observer.cpp` 的显式 source registry/observer 归 `lemo_entry`，沿原 selected Materialization 认证、原 source Submission 队列和同一规划 owner；不在 execution/rdd 底层引入 master 或 entry 依赖。仅已有 typed_execution 测试目标新增 lemo_entry 以消费实际适配，合同与未安装边界见[同实例投递](spark-aqe.md#source-shuffle-stage-registry)。
+`cli/native_source_aqe_observer.hpp` 及 `native_aqe_observer.cpp` 的显式 source registry/observer 归 `lemo_entry`，沿原 selected Materialization 认证、原 source Submission 队列和同一规划 owner；不在 execution/rdd 底层引入 master 或 entry 依赖。仅已有 typed_execution 测试目标新增 lemo_entry 以消费实际适配，合同与未安装边界见[同实例投递](spark-aqe.md#source-shuffle-stage-registry)。 零 map Hash 的冻结域认证、typed-null 完成及 native 数字 DTO 适配仍由该文件承担，见[零 map source 交接](spark-aqe.md#native-zero-map-shuffle)；无新依赖边或 wire，源码待验收。
 
 `cli/native_adaptive_spark_plan.hpp/.cpp` 的 concrete controller/factory 归 `lemo_entry`，通过 managed services 适配 preprocessing/post-stage、广播和非 Shuffle 提交；完整默认规则和成本采用仍由 `lemo_spark_execution` 的 AdaptiveSparkPlanExec 拥有。execution 层仅增加提交钩子、同 action 的失效 Stage 退休和 context cache eviction，不反向依赖 entry。实际组合与恢复限制见[controller factory](spark-aqe.md#native-source-controller-factory)。
 

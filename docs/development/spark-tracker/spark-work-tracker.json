@@ -3510,6 +3510,40 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-AQE-ZERO-MAP-SHUFFLE",
+      "title": "接通冻结零map Hash Stage的source完成与统计交接",
+      "risk": "R1",
+      "package": "P6",
+      "epic": "EPIC-AQE",
+      "component": "AQE Stage生命周期",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-AQE-ZERO-MAP-SHUFFLE",
+      "source": "固定Spark4.0.1 ShuffleExchangeExec.scala:213–227，QueryStageExec.scala:224–234；ShufflePartitionsUtilSuite全零桶片段；本项目真实空TaskSet/物化与typed-null断言。",
+      "goal": "零mapper Stage沿真实完成与冻结域交接source AQE，保None统计与非空maps全零桶的区别，不新增完成权威。",
+      "acceptance": "真实零map单Hash及混合分支的Stage就绪/Result、优化关闭与取消/读取生命周期；缺mapper和伪摘要拒绝，集中运行另验。",
+      "status": "待验收",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码与原owner/模块/进度已写入，待发布；未编译/测试/review，无运行报告。",
+      "next": "集中验收零map单Hash/混合分支、相关优化关闭、取消/Result读取与缺桶拒绝；本包不自动运行。",
+      "note": "仅冻结零Task集且完整空选中/摘要时接纳；原非空map认证保持。source/standalone共用typed-null完成，numeric DTO保原桶域；原完整reducer区间安装与计算改写fresh lowering门禁保留。无新Stage/wire/输出权威；未改或运行测试。",
+      "documents": [
+        "docs/reference/spark-aqe.md#native-zero-map-shuffle"
+      ],
+      "depends_on": [
+        "CORE-AQE-HASH-DAG-STAGE-HANDOFF"
+      ],
+      "related_task_ids": [
+        "T29",
+        "T15"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [
@@ -30698,6 +30732,40 @@
           "T22",
           "T26",
           "OPERATOR-GenerateExec"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-AQE-ZERO-MAP-SHUFFLE",
+        "title": "接通冻结零map Hash Stage的source完成与统计交接",
+        "risk": "R1",
+        "package": "P6",
+        "epic": "EPIC-AQE",
+        "component": "AQE Stage生命周期",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-AQE-ZERO-MAP-SHUFFLE",
+        "source": "固定Spark4.0.1 ShuffleExchangeExec.scala:213–227，QueryStageExec.scala:224–234；ShufflePartitionsUtilSuite全零桶片段；本项目真实空TaskSet/物化与typed-null断言。",
+        "goal": "零mapper Stage沿真实完成与冻结域交接source AQE，保None统计与非空maps全零桶的区别，不新增完成权威。",
+        "acceptance": "真实零map单Hash及混合分支的Stage就绪/Result、优化关闭与取消/读取生命周期；缺mapper和伪摘要拒绝，集中运行另验。",
+        "status": "待验收",
+        "published": false,
+        "accepted": false,
+        "delivery": "源码与原owner/模块/进度已写入，待发布；未编译/测试/review，无运行报告。",
+        "next": "集中验收零map单Hash/混合分支、相关优化关闭、取消/Result读取与缺桶拒绝；本包不自动运行。",
+        "note": "仅冻结零Task集且完整空选中/摘要时接纳；原非空map认证保持。source/standalone共用typed-null完成，numeric DTO保原桶域；原完整reducer区间安装与计算改写fresh lowering门禁保留。无新Stage/wire/输出权威；未改或运行测试。",
+        "documents": [
+          "docs/reference/spark-aqe.md#native-zero-map-shuffle"
+        ],
+        "depends_on": [
+          "CORE-AQE-HASH-DAG-STAGE-HANDOFF"
+        ],
+        "related_task_ids": [
+          "T29",
+          "T15"
         ],
         "reports": [],
         "updated": "2026-11-26"

@@ -1293,3 +1293,16 @@ SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实�
 `native_aqe_rdd_execution_test` 新增两侧双 Hash 分支 Join 后聚合。元数据夹具使用真实 source controller/driver/registry 和合成 manifest，断言后到 sibling 不能消费队首回执、各项顺序创建 ID、pending 分支失效保留健康兄弟、隐藏祖先失效、末端旧候选拒绝、Result 后全域换代及原 Future 结算/Cancelled。真实共享 PP/同一 native backend 经 lowering 的夹具另覆盖 shared leaf、exchange reuse 关闭的嵌套共享 cut，以及 `J(S, B(S))` 可见新代与 B 内旧代共存；这不是公开 Session SQL 共享计划的运行证明。独立相等 cut 则经真实 QueryExecution 在 preparation reuse 关闭时降低，分别断言 source reuse 关闭的工厂可构造、开启时按指定身份门禁拒绝。
 
 网络夹具新增五种开关/准入模式、Result 前后精确选中块丢失、预算耗尽、取消及五 cut 全图级联，保同一 Job/Result、健康输出和独立 Join/COUNT SQL 袋 oracle。其断言沿远端已有 helper 资格：两侧 RowLocal consumer 的下一 Stage 为双输入 Join，mapper 域修正尚不支持，因此该形态中间拒绝；这不是对整个 Hash DAG 禁用中间准入。全图故障选择按真实 Task producer 依赖回溯，候选失败时回滚已积累的路径见证。所有新增断言未编译、未运行；未执行 --list、文档/模块检查器，无本批测试报告。静态复审结果另按最终交付报告，不能据代码或断言存在宣称 Worker payload、恢复时序、GC 或端到端执行正确。
+
+<a id="native-zero-map-shuffle"></a>
+## 零 map Hash Shuffle 的 source 交接（源码已写入，待验收）
+
+2026-11-26 后继 Hash DAG 包沿现有 source registry、standalone observer、原 Materialization 与 QueryStage 完成队列接通冻结零 mapper 域。此前 registry 构造要求 producer.tasks 非空；通用 authenticate_source 又要求从 mapper manifest 汇总出所有 Hash 桶。原 OutputTracker 已能完成空 TaskSet，但其真实空选中集合和空 bucket summary 会被上述适配拒绝，不是运行中丢失 mapper 的情形。
+
+现在仍先核同一 query/原计划 SHA/Stage、正 generation、冻结 Task 数、完整选中身份、manifest、summary 与原 Exchange/reader。只有实际 Stage.tasks 为空，完整选中集合与 summary 也都为空时，才无需 mapper 桶见证；非空 Stage 的缺 mapper、缺桶或不符摘要继续拒绝。registry 接受该真实零 Task 布局，保 Exchange、原 reducer 桶数及 reader 父域身份，既有 MapSizes 和 selected reader generation 持零 map 坐标，不构造 mapper、TaskIdentity、Attempt 或文件。
+
+同一个 selected_shuffle_statistics 供 source/standalone 两个宿主消费：零 map 的已完成结果是 NativeMaterializationMapStats::null，运行时 bytes/rows 为已认证的零；非空 maps 全部产出空桶时仍返回有原 reducer 长度的 MapStats，不能混成 None。source CoalesceShufflePartitions、QueryStage 和物化 Future 直接消费原 typed-null 状态。旧 native 数字策略接口若读取这个已完成的零 map 物化，获得原桶域全零的只读 DTO；这不向 source publication 填造 MapStats，也不把未物化/非空域缺统计改成零。该转换沿既有接口，无 wire/Stage 类型、输出选择账本或第二完成权威。
+
+零 map Stage 的真实完成仍由原 TaskSetManager/DAGScheduler/OutputTracker 交接；Result 等到原 source publication，读取恢复和撤销继续使用原 registry/driver。当前 native 候选安装只接受原完整普通 reducer 区间；源 None 可能产生的 `[0,0)` coalesced 候选仍可按原门禁拒绝并执行原计算，不在本包开放新的 read-spec/wire。AQE 的 EmptyRelation 计算改写仍须 fresh lowering，原 replan 身份门禁保留。原 Gather、表写入、缓存/检查点和默认广域 AQE 不因此开放。
+
+固定来源：实际核读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` ShuffleExchangeExec.scala:213–227 的零 inputRDD 分区→Future.successful(null)，QueryStageExec.scala:224–234 的完成后 Option(stats)，以及 ShufflePartitionsUtilSuite.scala:268–283 的非空 maps 全零桶规格；并核本项目 query_stage_test 的 typed-null 完成断言、shuffle_partitions_util_test 的 None/全零/零长统计区别。采纳源完成/None 语义，native sparse summary 和数字 DTO 是既有边界适配。未核读上游全部用例，未运行 JVM suite。本包未新增测试、未编译/测试/review，无运行报告；零 map 单 Hash、混合空/非空分支、相关优化关闭、取消及 Result 读取生命周期仍须集中验收，T29 不关闭。
