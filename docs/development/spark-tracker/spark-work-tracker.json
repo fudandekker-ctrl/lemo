@@ -3264,6 +3264,40 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-GENERAL-RANGE-INPUT",
+      "title": "承接通用child RDD的Range采样与map完整输入链",
+      "risk": "R1",
+      "package": "P6",
+      "epic": "EPIC-OPERATORS",
+      "component": "Range准备与Task交接",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-GENERAL-RANGE-INPUT",
+      "source": "Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e ShuffleExchangeExec.prepareShuffleDependency、RangePartitioner sketch/resample与SortSuite相关源码；实际CLI/binding/protocol/restore/QueryService准备门禁。",
+      "goal": "在实际Join/聚合等child输出上采样和Range map，保真实Stage/Partition/producer与原运行时权威。",
+      "acceptance": "完整版本化sample/map输入和准备Job Stage图交接；关闭可选优化、全局有序结果及故障生命周期另行验收。",
+      "status": "待讨论",
+      "published": false,
+      "accepted": false,
+      "delivery": "依赖与兼容方案已记录，产品边界扩展未实现。",
+      "next": "讨论是否扩展既有Range准备Job为真实child多Stage图，并同步版本化Task sample/map输入；确认前保持原拒绝域。",
+      "note": "明确准备Job无Exchange门禁和Task region/多port限制；不新增调度器/状态权威或借另一execution句柄，不用强制TopK/Gather代替；未编译/测试/review。",
+      "documents": [
+        "docs/reference/rdd-core.md#native-general-range-input"
+      ],
+      "depends_on": [
+        "CORE-BOUND-TERMINAL-OUTPUT-SCOPE"
+      ],
+      "related_task_ids": [
+        "T26",
+        "T19"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [
@@ -30207,6 +30241,40 @@
         "depends_on": [
           "CORE-BOUND-QUERY-BLOCK-INGRESS",
           "CORE-NATIVE-KEY-ONLY-DISTINCT"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-GENERAL-RANGE-INPUT",
+        "title": "承接通用child RDD的Range采样与map完整输入链",
+        "risk": "R1",
+        "package": "P6",
+        "epic": "EPIC-OPERATORS",
+        "component": "Range准备与Task交接",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-GENERAL-RANGE-INPUT",
+        "source": "Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e ShuffleExchangeExec.prepareShuffleDependency、RangePartitioner sketch/resample与SortSuite相关源码；实际CLI/binding/protocol/restore/QueryService准备门禁。",
+        "goal": "在实际Join/聚合等child输出上采样和Range map，保真实Stage/Partition/producer与原运行时权威。",
+        "acceptance": "完整版本化sample/map输入和准备Job Stage图交接；关闭可选优化、全局有序结果及故障生命周期另行验收。",
+        "status": "待讨论",
+        "published": false,
+        "accepted": false,
+        "delivery": "依赖与兼容方案已记录，产品边界扩展未实现。",
+        "next": "讨论是否扩展既有Range准备Job为真实child多Stage图，并同步版本化Task sample/map输入；确认前保持原拒绝域。",
+        "note": "明确准备Job无Exchange门禁和Task region/多port限制；不新增调度器/状态权威或借另一execution句柄，不用强制TopK/Gather代替；未编译/测试/review。",
+        "documents": [
+          "docs/reference/rdd-core.md#native-general-range-input"
+        ],
+        "depends_on": [
+          "CORE-BOUND-TERMINAL-OUTPUT-SCOPE"
+        ],
+        "related_task_ids": [
+          "T26",
+          "T19"
         ],
         "reports": [],
         "updated": "2026-11-26"

@@ -162,6 +162,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 通用查询结果 Range 的完整依赖已核清，方案待讨论：必须同时承接真实 child 多 Stage 准备 Job 和版本化 sample/map Task 输入，不能只放宽 fixed-source 门禁；详见[唯一 owner](../reference/rdd-core.md#native-general-range-input)。未改产品代码，未编译/测试/review。
+
 2026-11-26 `63b34fc2a` 已发布 main：绑定后终端输出作用域、可选切片及纯 GROUP BY 入口沿真实 LP/原 key-only 与空边界 consumer 接通，见[唯一 owner](../reference/planning-kernel.md#bound-terminal-output-scope)。不扩 PG 解析，通用 Join/分组结果的 Range/fallback 资格仍待推进；未编译/测试/review。
 
 2026-11-26 `c0c37e391` 已发布 main：V2列统计到LP/CBO的完整交接源码已写入：可选列/直方图报告、原raw relation fallback、统一实际属性映射及固定来源已证事实producer；见[唯一 owner](../reference/optimizer-statistics.md#catalyst-v2-source-statistics)。保未知/字节单位和原缓存/AQE失效，不补扫描、不切策略开关；未编译/测试/review。
