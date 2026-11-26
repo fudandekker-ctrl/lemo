@@ -150,7 +150,7 @@ public:
         }
         return hash_value_supported(expression);
     }
-    bool hash_value_supported(const c::Expression::Ptr &expression) const {
+    bool hash_value_supported(const c::Expression::Ptr &expression, bool prepared_key = false) const {
         auto access = e::CurrentAccess::get();
         const auto connection = fields_.get<0>().get().get();
         if (!expression || !expression->resolved() || !expression->deterministic()) return false;
@@ -169,6 +169,7 @@ public:
             throw std::invalid_argument("native Join hash equality binding is inconsistent or observable");
         // A session default collation may transform even a plain VARCHAR.
         // Binary scalar routing cannot advertise that transformed key as raw.
+        if (prepared_key) return facts->non_null_inputs_produce_non_null;
         auto grouped = prepare_native_grouping_key(*connection,
             duckdb::make_uniq<duckdb::BoundReferenceExpression>(type, 0));
         const auto *reference = dynamic_cast<const duckdb::BoundReferenceExpression *>(grouped.key.get());
@@ -178,8 +179,14 @@ public:
             throw std::invalid_argument("native Join hash preparation changed its scalar slot/type");
         return true;
     }
+    c::LogicalPlan::Ptr prepare_aggregate(const c::LogicalPlan::Ptr &plan) const override {
+        const auto aggregate=e::CurrentAccess::get().cast<const c::Aggregate>(plan);
+        if (!aggregate) return plan;
+        return prepare_native_aggregate_grouping(*fields_.get<0>().get().get(),aggregate);
+    }
     c::Expression::Ptr normalize_key(const c::Expression::Ptr &key) const override {
-        if (!hash_value_supported(key))
+        const auto connection=fields_.get<0>().get().get();
+        if (!hash_value_supported(key,native_prepared_group_key(*connection,key,{})))
             throw e::UnsupportedQueryExecutionPath("native aggregate grouping requires a qualified direct scalar key");
         return key;
     }
@@ -194,7 +201,7 @@ public:
         bool derived = false;
         for (auto &group : request.grouping_expressions) {
             if (access.cast<const c::AttributeReference>(group)) continue;
-            if (!hash_value_supported(group))
+            if (!hash_value_supported(group,native_prepared_group_key(*connection,group,request.child)))
                 throw e::UnsupportedQueryExecutionPath("native aggregate derived key has no qualified Hash semantics");
             for (const auto &column : input)
                 if (column->expr_id() == group->expr_id())
@@ -216,7 +223,7 @@ public:
                 key_attributes.push_back(key);keys=keys.added(key);
             }
             for (const auto &key : key_attributes)
-                if (!hash_key_supported(key))
+                if (!hash_value_supported(key,native_prepared_group_key(*connection,key,request.child)))
                     throw e::UnsupportedQueryExecutionPath("native key-only phase requires qualified native grouping attributes");
             bool exact=request.result_expressions.size()==request.grouping_expressions.size();
             if (exact) for (size_t i=0;i<request.grouping_expressions.size();++i) {
@@ -249,7 +256,7 @@ public:
         for (const auto &call:request.aggregate_expressions) {
             const auto function=call?access.cast<const c::NativeAggregateFunction>(call->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>();
             if (!call || (!mixed && call->mode()!=mode) || !function || (function->order_dependent() && !mixed_two_distinct &&
-                     native_first_ignore_nulls(*connection,*function) != std::optional<bool>(true)) ||
+                     !native_first_ignore_nulls(*connection,*function).has_value()) ||
                     (mode!=c::AggregateMode::Partial && mode!=c::AggregateMode::PartialMerge && mode!=c::AggregateMode::Final))
                 throw e::UnsupportedQueryExecutionPath("native read aggregation requires certified order-independent batch phases");
         }

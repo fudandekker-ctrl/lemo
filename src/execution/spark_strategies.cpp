@@ -76,12 +76,15 @@ SparkStrategy::PhysicalPtr SparkStrategy::plan_later(const catalyst::LogicalPlan
 Aggregation::Candidates Aggregation::apply(const catalyst::LogicalPlan::Ptr &plan) const {
     auto access = catalyst::CurrentAccess::get();
     namespace c = catalyst;
-    const auto extracted = c::PhysicalAggregation::unapply(plan);
+    auto extracted = c::PhysicalAggregation::unapply(plan);
     if (!extracted) return {};
     // Match the source PhysicalAggregation branch before demanding its native
     // collaborators. An unrelated read strategy must not need aggregate code.
     auto provider = backend();
     if (!provider) throw std::invalid_argument("AggUtils requires an explicit native aggregate node factory");
+    const auto prepared = provider->prepare_aggregate(plan);
+    extracted = c::PhysicalAggregation::unapply(prepared);
+    if (!extracted) throw std::invalid_argument("Aggregate semantic preparation lost PhysicalAggregation");
     aggregate::AggUtils aggregates(provider);
     aggregate::AggUtils::AggregateList distinct, ordinary;
     std::vector<c::ExpressionSet> distinct_sets;

@@ -521,7 +521,7 @@ JVM AggregateCodegenSupport、SortBasedAggregationIterator、MutableProjection�
 
 [Aggregation](../../include/lemo/execution/spark_strategies.hpp)及[实现](../../src/execution/spark_strategies.cpp)对应固定 Spark 4.0.1 `SparkStrategies.scala::Aggregation` 的批处理关系分支。实际核读该分支全文、`NormalizeFloatingNumbers.scala` 全文，以及 `SQLQuerySuite.scala` / `AggregationQuerySuite.scala` 中同一 DISTINCT 参数集合与普通聚合混合用例；上游 suite 未运行。策略消费真实 PhysicalAggregation，按 isDistinct 稳定分组，先对非 foldable 参数构造 ExpressionSet 并检查集合唯一，再取首个 DISTINCT 函数的非 foldable 参数，剥 SortOrder 后用于 AggUtils lookup。不同参数集合未先重写时在生成物理节点前报错；不降为单 Task。
 
-分组键与 DISTINCT 键均经过必需的 NormalizeKey 接缝，没有默认 identity。固定源码解释其 NormalizeNaNAndZero 是为 UnsafeRow 的二进制比较服务；本项目不能把它移为自制 DuckDB 值计算。后端提供者须证明其 equality/hash 与分布键相容，[原生键准备](planning-kernel.md#native-grouping-keys)已验证浮点/嵌套键及 collation 的代表值要求；永久 Aggregate 的代表值适配已独立实现并执行验证，生产策略提供者及默认序列仍待接通。接缝拒绝缺失、未解析及改变精确类型/嵌套 annotations 的结果。若规范化返回非 NamedExpression，grouping Alias 保留源 name/ExprId，DISTINCT Alias 保留源名但分配 fresh ExprId，保持源码区别。
+分组键与 DISTINCT 键均经过必需的 NormalizeKey 接缝，没有默认 identity。固定源码解释其 NormalizeNaNAndZero 是为 UnsafeRow 的二进制比较服务；本项目不能把它移为自制 DuckDB 值计算。后端提供者须证明其 equality/hash 与分布键相容，[原生键准备](planning-kernel.md#native-grouping-keys)已验证浮点/嵌套键及 collation 的代表值要求；永久 Aggregate 的代表值适配已有局部验证；默认 native 策略提供者已在 PhysicalAggregation 提取前接入必要语义准备，本轮生产消费者接线仅源码、未编译或运行。接缝拒绝缺失、未解析及改变精确类型/嵌套 annotations 的结果。若规范化返回非 NamedExpression，grouping Alias 保留源 name/ExprId，DISTINCT Alias 保留源名但分配 fresh ExprId，保持源码区别。
 
 无 DISTINCT 调用 AggUtils 两层路径；一个 DISTINCT 集合调用四层路径；仅提取的 child 由 PlanLater 延迟规划。NodeFactory 仍必须显式提供；策略不添加 Exchange、Gather 或强制普通算子物化。Python/JVM 聚合分支不在当前后端覆盖中，默认策略序列、生产 key 适配、实现选择、完整 Task lowering 仍待接通。
 

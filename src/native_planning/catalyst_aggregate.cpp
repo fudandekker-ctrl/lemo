@@ -19,6 +19,7 @@
 #include <limits>
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
+#include "lemo/catalyst/expressions/constraint_expressions.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 namespace lemo {
 namespace {
@@ -816,7 +817,9 @@ catalyst::PlanningBorrow<const catalyst::Aggregate> prepare_native_aggregate_gro
     c::Expression::Children groups;
     for (const auto &group : aggregate->grouping_expressions()) {
         if (!group->deterministic()) throw std::invalid_argument("Native grouping preparation requires PullOutNondeterministic first");
-        if (auto apply = access.cast<const c::ApplyFunctionExpression>(group)) {
+        c::Expression::Ptr underlying=group;
+        while (const auto alias=access.cast<const c::Alias>(underlying)) underlying=alias->child();
+        if (auto apply = access.cast<const c::ApplyFunctionExpression>(underlying)) {
             if (is_native_grouping_callable(*apply->function())) { groups.push_back(group); continue; }
         }
         const auto found = std::find_if(replacements.begin(),replacements.end(),[&](const auto &item){
@@ -826,7 +829,10 @@ catalyst::PlanningBorrow<const catalyst::Aggregate> prepare_native_aggregate_gro
         const auto callable = bind_native_grouping_callable(connection,c::AnnotatedType(group->data_type(),group->type_annotations()));
         if (!callable) { groups.push_back(group); continue; }
         auto key = c::NodeFactory<c::ApplyFunctionExpression>::make(access, *callable,c::Expression::Children{group});
-        auto representative = bind_native_first(connection,group,false)->to_aggregate_expression();
+        c::Expression::Ptr representative = bind_native_first(connection,group,false)->to_aggregate_expression();
+        // A keyed group is nonempty. First's general empty-global contract
+        // remains nullable; only this group-reference result inherits its input.
+        if (!group->nullable()) representative = c::NodeFactory<c::KnownNotNull>::make(access, representative);
         replacements.push_back({group,key,representative}); groups.push_back(key);
     }
     if (replacements.empty()) return aggregate;

@@ -952,14 +952,48 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             "native aggregate grouping is outside the qualified scalar domain");
         auto prepared=prepare_native_grouping_key(connection,d::make_uniq<d::BoundReferenceExpression>(type,0));
         const auto reference=dynamic_cast<const d::BoundReferenceExpression *>(prepared.key.get());
-        require(!prepared.requires_representative && reference && reference->Index()==0 &&
-            reference->GetReturnType().EqualsIncludingCollation(type),"native aggregate grouping requires unchanged native scalar identity");
+        require(native_prepared_group_key(connection,group,request.child) ||
+            (!prepared.requires_representative && reference && reference->Index()==0 &&
+             reference->GetReturnType().EqualsIncludingCollation(type)),
+            "native aggregate grouping requires unchanged or authenticated prepared scalar identity");
         groups.push_back(uint32_t(ordinal));
     }
-    const bool regular_keys = !is_sort && !keys_only && !groups.empty() && !has_distinct &&
-        std::all_of(request.aggregate_expressions.begin(),request.aggregate_expressions.end(),[](const auto &call) {
-            return call && !call->aggregate_function()->order_dependent();
-        });
+    const auto no_representative=std::numeric_limits<uint32_t>::max();
+    std::vector<uint32_t> representatives(request.aggregate_expressions.size(),no_representative);
+    for (size_t i=0;i<request.aggregate_expressions.size();++i) {
+        const auto call=request.aggregate_expressions[i];
+        if (!call || native_first_ignore_nulls(connection,*call->aggregate_function())!=std::optional<bool>(false) ||
+            call->is_distinct() || call->filter()) continue;
+        if (call->mode()==c::AggregateMode::Partial) {
+            if (const auto key=native_grouping_representative_key(connection,request,i)) representatives[i]=*key;
+            continue;
+        }
+        e::PlanningBorrow<const NativeAggregatePlanningRDD> source;
+        if (call->mode()==c::AggregateMode::PartialMerge) {
+            source=mixed ? access.cast<const NativeAggregatePlanningRDD>(parent) : global_distinct_keys_producer(parent);
+        } else if (call->mode()==c::AggregateMode::Final) {
+            const auto ordered=ordering_only_input(parent);
+            const auto shuffle=access.cast<const NativeShuffledPlanningRDD>(ordered);
+            source=access.cast<const NativeAggregatePlanningRDD>(shuffle ? shuffle->parent() : ordered);
+        }
+        if (!source || i>=source->phase_binding()->grouping_representatives().size()) continue;
+        const auto source_key=source->phase_binding()->grouping_representatives()[i];
+        const auto previous=source->phase_binding()->request();
+        if (source_key==no_representative || source_key>=previous.grouping_expressions.size() ||
+            i>=previous.aggregate_expressions.size() ||
+            !call->aggregate_function()->fast_equals(*previous.aggregate_expressions[i]->aggregate_function())) continue;
+        // A combine may drop DISTINCT keys, but must retain the particular
+        // canonical grouping key on which this representative depends.
+        for (size_t key=0;key<request.grouping_expressions.size();++key)
+            if (same_key_reference(*request.grouping_expressions[key]->to_attribute(),*source->region()->output()[source_key]))
+                representatives[i]=uint32_t(key);
+    }
+    bool independent_or_representative=true;
+    for (size_t i=0;i<request.aggregate_expressions.size();++i) {
+        const auto call=request.aggregate_expressions[i];
+        independent_or_representative &= call && (!call->aggregate_function()->order_dependent() || representatives[i]!=no_representative);
+    }
+    const bool regular_keys = !is_sort && !keys_only && !groups.empty() && !has_distinct && independent_or_representative;
     if (regular_keys && phase == c::AggregateMode::Partial) {
         distinct_role = NativeCountDistinctRole::LocalKeys;
     } else if (regular_keys && (phase == c::AggregateMode::PartialMerge || phase == c::AggregateMode::Final)) {
@@ -1029,7 +1063,8 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         }
         const auto function=access.cast<const c::NativeAggregateFunction>(expression->aggregate_function());
         require(function && (!function->order_dependent() || mixed_two_distinct || rewritten_first ||
-            (phase == c::AggregateMode::Final && native_first_ignore_nulls(connection,*function) == std::optional<bool>(true))),"native aggregate RDD requires frozen order-independent native aggregate functions");
+            representatives[i]!=no_representative ||
+            (phase == c::AggregateMode::Final && native_first_ignore_nulls(connection,*function).has_value())),"native aggregate RDD requires frozen order-independent native aggregate functions");
         const auto buffers=function->agg_buffer_attributes(), incoming=function->input_agg_buffer_attributes();
         require(buffers.size()==1 && incoming.size()==1,"native aggregate RDD requires one native state per function");
         auto state=qualify_native_aggregate_state(connection,*function);
@@ -1088,9 +1123,11 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         require(partial && partial->phase_binding()->phase()==c::AggregateMode::Partial,
             "native Final requires its actual Partial producer");
         multi_distinct_upper = !is_sort && partial->phase_binding()->multi_distinct_count_upper();
-        for (const auto &call : request.aggregate_expressions)
-            require(!call->aggregate_function()->order_dependent() || multi_distinct_upper,
-                "native Final First lost its singleton-certified Partial producer");
+        for (size_t i=0;i<request.aggregate_expressions.size();++i) {
+            const auto &call=request.aggregate_expressions[i];
+            require(!call->aggregate_function()->order_dependent() || multi_distinct_upper || representatives[i]!=no_representative,
+                "native Final First lost its actual singleton or grouping-representative Partial proof");
+        }
         if (!shuffle) {
             validate_local_final_domain(parent, partial, distinct_role, request.grouping_expressions);
             local_partial=partial;
@@ -1156,7 +1193,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     return {{access.member(actual), is_sort, std::move(stored_input_order), std::move(stored_output_order),
         std::move(stored_request), std::move(stored_input), c::qualify_native(std::move(schema)), access.member(input_layout), phase,
         std::move(groups), std::move(inputs), std::move(outputs), std::move(stored_functions), std::move(stored_producers),
-        std::move(stored_states), access.member(local_partial), distinct_role, access.member(distinct_producer), multi_distinct_upper}};
+        std::move(stored_states), access.member(local_partial), distinct_role, access.member(distinct_producer), multi_distinct_upper, std::move(representatives)}};
 }
 NativeAggregatePhaseBinding::StoredRequest NativeAggregatePhaseBinding::store_request(e::PlanningOwnerAccess &access, const Request &value) {
     return {c::FieldCodec<std::optional<e::SparkPlan::Expressions>>::store(access, value.required_child_distribution_expressions),

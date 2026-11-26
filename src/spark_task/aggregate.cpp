@@ -18,28 +18,36 @@
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
+#include <functional>
 namespace lemo {
 namespace {
 namespace c = catalyst; namespace d = duckdb;
 void require(bool condition,const char *message) { if (!condition) throw std::invalid_argument(message); }
 bool merging(c::AggregateMode mode) { return mode==c::AggregateMode::Final || mode==c::AggregateMode::PartialMerge; }
 bool intermediate(c::AggregateMode mode) { return mode==c::AggregateMode::Partial || mode==c::AggregateMode::PartialMerge; }
-bool prepared_group_key(c::Expression::Ptr expression,const execution::SparkPlan::Ptr &child) {
+bool prepared_group_key(d::Connection &connection,c::Expression::Ptr expression,const execution::SparkPlan::Ptr &child) {
     while(auto alias=c::CurrentAccess::get().cast<const c::Alias>(expression))expression=alias->child();
-    if(const auto apply=c::CurrentAccess::get().cast<const c::ApplyFunctionExpression>(expression))
-        return is_native_grouping_callable(*apply->function());
+    if(const auto apply=c::CurrentAccess::get().cast<const c::ApplyFunctionExpression>(expression)) {
+        if (!is_native_grouping_callable(*apply->function())) return false;
+        (void)restore_native_scalar_function(connection,*apply->function());
+        return true;
+    }
     const auto attribute=c::CurrentAccess::get().cast<const c::Attribute>(expression);
     if(!attribute || !child)return false;
+    const auto output=child->output();
+    if (std::none_of(output.begin(),output.end(),[&](const auto &column) {
+            return column->fast_equals(*attribute);
+        })) return false;
     const auto from_groups=[&](const auto &aggregate){
         for(const auto &group:aggregate.grouping_expressions())
-            if(group->expr_id()==attribute->expr_id())return prepared_group_key(group,aggregate.child());
+            if(group->to_attribute()->fast_equals(*attribute))return prepared_group_key(connection,group,aggregate.child());
         return false;
     };
     if(const auto hash=c::CurrentAccess::get().cast<const execution::aggregate::HashAggregateExec>(child))return from_groups(*hash);
     if(const auto sort=c::CurrentAccess::get().cast<const execution::aggregate::SortAggregateExec>(child))return from_groups(*sort);
     if(const auto project=::lemo::native_project_view(child)){
         for(const auto &result:project->project_list())
-            if(result->expr_id()==attribute->expr_id())return prepared_group_key(result,project->child());
+            if(result->to_attribute()->fast_equals(*attribute))return prepared_group_key(connection,result,project->child());
         return false;
     }
     if(const auto expand=c::CurrentAccess::get().cast<const execution::ExpandExec>(child)){
@@ -49,7 +57,7 @@ bool prepared_group_key(c::Expression::Ptr expression,const execution::SparkPlan
             for(const auto &projection:expand->projections()){
                 const auto literal=c::CurrentAccess::get().cast<const c::Literal>(projection[i]);
                 if(literal && literal->value().IsNull())continue;
-                if(!prepared_group_key(projection[i],expand->child()))return false;
+                if(!prepared_group_key(connection,projection[i],expand->child()))return false;
             }
             return true;
         }
@@ -60,7 +68,7 @@ bool prepared_group_key(c::Expression::Ptr expression,const execution::SparkPlan
     if((c::CurrentAccess::get().cast<const execution::FilterExec>(child) || c::CurrentAccess::get().cast<const execution::SortExec>(child) ||
         c::CurrentAccess::get().cast<const execution::exchange::Exchange>(child)) && child->children().size()==1){
         for(const auto &input:child->children()[0]->output())
-            if(input->expr_id()==attribute->expr_id())return prepared_group_key(expression,child->children()[0]);
+            if(input->expr_id()==attribute->expr_id())return prepared_group_key(connection,expression,child->children()[0]);
     }
     return false;
 }
@@ -71,6 +79,47 @@ d::unique_ptr<d::Expression> rebase(d::unique_ptr<d::Expression> expression,cons
     });
     return expression;
 }
+}
+bool native_prepared_group_key(d::Connection &connection,c::Expression::Ptr expression,
+        const execution::SparkPlan::Ptr &child) {
+    return prepared_group_key(connection,std::move(expression),child);
+}
+std::optional<uint32_t> native_grouping_representative_key(d::Connection &connection,
+        const execution::aggregate::AggregateExecRequest &request,size_t index) {
+    auto access=c::CurrentAccess::get();
+    if (index>=request.aggregate_expressions.size() || request.grouping_expressions.empty()) return {};
+    const auto call=request.aggregate_expressions[index];
+    if (!call || call->mode()!=c::AggregateMode::Partial || call->is_distinct() || call->filter() ||
+        native_first_ignore_nulls(connection,*call->aggregate_function())!=std::optional<bool>(false) ||
+        call->aggregate_function()->children().size()!=1) return {};
+    const auto argument=call->aggregate_function()->children()[0];
+    // Follow only real identity/projection occurrences. An unrelated First,
+    // equal physical type, display name or gid singleton is not a certificate.
+    std::function<c::Expression::Ptr(c::Expression::Ptr,execution::SparkPlan::Ptr)> source;
+    source=[&](c::Expression::Ptr expression,execution::SparkPlan::Ptr child)->c::Expression::Ptr {
+        while (const auto alias=access.cast<const c::Alias>(expression)) expression=alias->child();
+        if (const auto apply=access.cast<const c::ApplyFunctionExpression>(expression)) {
+            if (!is_native_grouping_callable(*apply->function()) || apply->children().size()!=1) return {};
+            (void)restore_native_scalar_function(connection,*apply->function());
+            return apply->children()[0];
+        }
+        const auto attribute=access.cast<const c::Attribute>(expression);
+        if (!attribute || !child) return {};
+        if (const auto project=native_project_view(child)) {
+            for (const auto &result:project->project_list())
+                if (result->to_attribute()->fast_equals(*attribute)) return source(result,project->child());
+        }
+        return {};
+    };
+    for (size_t i=0;i<request.grouping_expressions.size();++i) {
+        const auto original=source(request.grouping_expressions[i],request.child);
+        if (original && original->semantic_equals(*argument)) return uint32_t(i);
+    }
+    return {};
+}
+bool native_grouping_representative_first(d::Connection &connection,
+        const execution::aggregate::AggregateExecRequest &request,size_t index) {
+    return native_grouping_representative_key(connection,request,index).has_value();
 }
 bool native_mixed_multi_count_distinct_phase(d::Connection &connection,
         const execution::aggregate::AggregateExecRequest &request) {
@@ -139,7 +188,7 @@ execution::aggregate::HashAggregateSupport qualify_native_hash_aggregate(d::Conn
         require(group && group->resolved(),"Native hash aggregate requires resolved grouping expressions");
         require(native_grouping_type_supported(connection,group->data_type()),"Native hash aggregate grouping type is unsupported");
         const auto key=prepare_native_grouping_key(connection,d::make_uniq<d::BoundReferenceExpression>(group->data_type(),0));
-        require(!key.requires_representative || prepared_group_key(group,request.child),
+        require(!key.requires_representative || prepared_group_key(connection,group,request.child),
             "Native hash aggregate collation requires prepared grouping keys and representative outputs");
         support.grouping_types.emplace_back(group->data_type(),group->type_annotations());
     }

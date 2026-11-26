@@ -299,7 +299,7 @@ class NativeAggregatePhaseBinding final : public execution::PlanningHeapObject {
         StoredRequest, StoredAttributes, catalyst::QualifiedNative<Schema>, cppgc::Member<const NativeRDDOutputLayout>,
         catalyst::AggregateMode, std::vector<uint32_t>, std::vector<uint32_t>, std::vector<uint32_t>,
         StoredAttributes, StoredAttributes, StoredStates, cppgc::Member<const NativeAggregatePlanningRDD>,
-        NativeCountDistinctRole, cppgc::Member<const NativeAggregatePlanningRDD>, bool>;
+        NativeCountDistinctRole, cppgc::Member<const NativeAggregatePlanningRDD>, bool, std::vector<uint32_t>>;
     struct GCArgs { Stored fields; };
     friend struct catalyst::NodeFactory<NativeAggregatePhaseBinding>;
     static GCArgs prepare(execution::PlanningOwnerAccess &, duckdb::Connection &,
@@ -332,6 +332,9 @@ public:
     // non-COUNT regular results. Issued from the actual singleton-safe input,
     // never from an aggregate name or a caller-provided capability flag.
     bool multi_distinct_count_upper() const { return std::get<18>(fields_.get<0>()); }
+    // Per function, the current grouping slot that certifies an original-value
+    // First(false); UINT32_MAX means absent. Derived only from actual producers.
+    const std::vector<uint32_t> &grouping_representatives() const { return std::get<19>(fields_.get<0>()); }
     bool distinct_key_merge() const { return distinct_role() == NativeCountDistinctRole::GlobalKeys; }
     execution::PlanningBorrow<const NativeAggregatePlanningRDD> distinct_producer() const;
 

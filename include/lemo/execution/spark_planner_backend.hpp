@@ -27,6 +27,9 @@ protected:
     explicit SparkPlannerBackend(PlanningOwnerAccess &access) noexcept : PlanningHeapObject(access) {}
 public:
     using Ptr = PlanningBorrow<const SparkPlannerBackend>;
+    // Native semantic owners may prepare complete grouping/output expressions
+    // before PhysicalAggregation extracts the upstream AggUtils phase layout.
+    virtual PlanningBorrow<const catalyst::LogicalPlan> prepare_aggregate(const PlanningBorrow<const catalyst::LogicalPlan> &plan) const { return plan; }
     virtual SparkPlan::Ptr make_aggregate(aggregate::AggregateExecRequest) const = 0;
     virtual catalyst::Expression::Ptr normalize_key(const catalyst::Expression::Ptr &) const = 0;
     virtual PlanningBorrow<const catalyst::Literal> default_literal(const catalyst::Expression::Ptr &) const = 0;

@@ -492,6 +492,15 @@ void run() {
         lemo::prepare_native_aggregate_grouping(con,prepared)==prepared,"prepared key is a stable native scalar expression; adaptation is idempotent");
     check(planning_cast<const c::Alias>(prepared->aggregate_expressions().back())->child()==raw_count,
         "representative replacement does not descend into existing aggregate arguments");
+    {
+        const auto nonnull=k->with_nullability(false)->with_qualifier({"q"})->with_metadata(
+            c::MetadataBuilder().put("origin",std::string("group-reference")).build());
+        const auto nonnull_input=planning_node<c::LocalRelation>(c::LogicalPlan::Attributes{nonnull});
+        const auto nonnull_plan=planning_node<c::Aggregate>(c::Expression::Children{nonnull},c::Aggregate::AggregateList{nonnull},nonnull_input);
+        const auto nonnull_prepared=lemo::prepare_native_aggregate_grouping(con,nonnull_plan);
+        check(nonnull_prepared->output()[0]->fast_equals(*nonnull),"group-reference restoration preserves identity, qualifier, native type and non-NULL contract");
+        check(first->nullable(),"ordinary First retains nullable empty-global result");
+    }
     const auto selected=execute_grouped(con,prepared,"SELECT k COLLATE nocase AS k FROM (VALUES ('Z'::VARCHAR),('z')) t(k)");
     check(selected->RowCount()==1 && selected->Collection().GetValue(0,0).GetValue<std::string>()=="Z" &&
         selected->Collection().GetValue(1,0).GetValue<std::string>()=="Z" && selected->Collection().GetValue(2,0).GetValue<int64_t>()==2,

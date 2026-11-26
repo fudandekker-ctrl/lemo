@@ -1,4 +1,5 @@
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/spark_strategies.hpp"
 #include "lemo/catalyst/expressions/grouping.hpp"
 #include "lemo/native_planning/catalyst_analyzer_read.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
@@ -111,6 +112,7 @@ struct Built {
     unsigned grouping_arity=1;
     std::string rewrite_oracle, rewrite_source;
     unsigned rewrite_stages=0;
+    bool collated_groups=false;
 };
 Built compile(const TableDefinition &fixed,bool grouped,bool projected,bool empty,bool huge_sum=false,bool star_only=false,bool mixed_false=false,bool owner_call=false,bool zero_domain=false,unsigned expanded=0,bool distinct_only=false,bool same_distinct_key=false,uint32_t distinct_buckets=4,unsigned mixed_distinct=0,bool two_distinct=false,unsigned distinct_arity=2,unsigned grouping_arity=1) {
     if (!owner_call) {
@@ -844,6 +846,31 @@ Built compile_grouping_sets(const TableDefinition &fixed,bool empty,bool descrip
     Built result{std::move(execution),false,runtime,true,false,empty};result.expanded=descriptor?6:5;result.grouping=with_grouping;result.grouping_syntax=grouping_syntax;return result;
 }
 // The production chain is compiled here; SQL is only the independent oracle.
+void check_grouping_representative_proofs(d::Connection &con) {
+    const auto k=make<c::AttributeReference>("k",d::LogicalType::VARCHAR);
+    const auto k_input=make<c::LocalRelation>(c::LogicalPlan::Attributes{k});
+    const auto original=make<c::Aggregate>(c::Expression::Children{k},c::Aggregate::AggregateList{k},k_input);
+    const auto prepared=prepare_native_aggregate_grouping(con,original);
+    const auto group_alias=make<c::Alias>(prepared->grouping_expressions()[0],"canonical");
+    const auto input=make<e::PlanLater>(k_input);
+    const auto project=make<e::ProjectExec>(e::ProjectExec::NamedList{k,group_alias},input);
+    e::aggregate::AggregateExecRequest request;
+    request.child=project;request.grouping_expressions={group_alias->to_attribute()};
+    const auto first=lemo::bind_native_first(con,k,false);
+    request.aggregate_expressions={make<c::AggregateExpression>(first,c::AggregateMode::Partial,false)};
+    check(lemo::native_prepared_group_key(con,group_alias->to_attribute(),project) &&
+        lemo::native_grouping_representative_first(con,request,0),"representative First has its own actual prepared grouping source");
+    request.grouping_expressions={k};
+    check(!lemo::native_grouping_representative_first(con,request,0),"raw equal-type grouping cannot certify First");
+    request.grouping_expressions={group_alias->to_attribute()};
+    request.aggregate_expressions={make<c::AggregateExpression>(first,c::AggregateMode::Partial,false,c::Literal::false_literal())};
+    check(!lemo::native_grouping_representative_first(con,request,0),"FILTER cannot change the representative domain");
+    request.aggregate_expressions={make<c::AggregateExpression>(lemo::bind_native_first(con,k,true),c::AggregateMode::Partial,false)};
+    check(!lemo::native_grouping_representative_first(con,request,0),"gid singleton First and grouping representative qualifications are separate");
+    const auto impostor=make<c::Alias>(k,"canonical",group_alias->expr_id());
+    const auto wrong_project=make<e::ProjectExec>(e::ProjectExec::NamedList{k,impostor},input);
+    check(!lemo::native_prepared_group_key(con,impostor->to_attribute(),wrong_project),"reused key identity without the native callable is not preparation");
+}
 Built compile_distinct_rewrite(const TableDefinition &fixed,unsigned variant,bool grouped,bool empty,bool owner_call=false) {
     if (!owner_call) {
         e::PlanningHeapHost host; std::optional<Built> result;
@@ -857,6 +884,10 @@ Built compile_distinct_rewrite(const TableDefinition &fixed,unsigned variant,boo
     auto services=Services::create(runtime,context);
     auto connection_owner=NativeReadConnectionAttachment::create(std::make_unique<d::Connection>(runtime->database()));
     auto connection=connection_owner.get();auto conf=sql::internal::SQLConf::create_native_safe();configure(conf);
+    if (variant>=7) {
+        auto result=connection->Query("SET default_collation='nocase'");result->Complete();if(result->HasError())result->ThrowError();
+        check_grouping_representative_proofs(*connection);
+    }
     conf->set_conf_string("spark.sql.shuffle.partitions","4");
     NativeReadSessionOptions options;options.planner.join_selection.join_selection.num_shuffle_partitions=4;
     options.preparations.requirements.num_shuffle_partitions=4;options.preparations.requirements.default_num_shuffle_partitions=4;
@@ -867,7 +898,7 @@ Built compile_distinct_rewrite(const TableDefinition &fixed,unsigned variant,boo
     auto query=test::scan_query_fixture("orders",fixed);
     const auto key=test::query_column(query,1,"key"),value=test::query_column(query,1,"value");
     auto &block=query.native_blocks[0];block.aggregation=true;
-    if(empty)block.filter=comparison_expression("<",key,integer_expression(-1000));
+    if(empty)block.filter=comparison_expression("<",variant>=7?value:key,integer_expression(-1000));
     if(grouped)block.groups={key};
     const auto filter=comparison_expression(">",key,integer_expression(0));
     std::vector<BoundProjection> outputs;if(grouped)outputs.push_back({"key",key});std::string oracle;
@@ -877,7 +908,10 @@ Built compile_distinct_rewrite(const TableDefinition &fixed,unsigned variant,boo
         outputs.push_back({"result_"+std::to_string(slot),test::aggregate_reference(type,slot,std::string(name)!="count" && std::string(name)!="count_star")});
         if(!oracle.empty())oracle+=",";oracle+=sql;
     };
-    if(variant==0) {
+    if(variant>=7) {
+        if (variant==8) add("count",{TypeKind::BigInt},{value},true,{},"count(DISTINCT value)");
+        else add("count_star",{TypeKind::BigInt},{},false,{},"count(*)");
+    } else if(variant==0) {
         add("count",{TypeKind::BigInt},{value},true,filter,"count(DISTINCT value) FILTER (WHERE key>0)");
     } else if(variant==1) {
         add("count",{TypeKind::BigInt},{key,value},true,filter,
@@ -936,7 +970,7 @@ Built compile_distinct_rewrite(const TableDefinition &fixed,unsigned variant,boo
     }
     auto logical=build_catalyst_query(*connection,query,provider);auto qe=session->execute_plan(logical);size_t expansions=0;
     qe->optimized_plan()->foreach_up([&](const c::LogicalPlan::Ptr &node){if(cast<c::Expand>(node))++expansions;});
-    if(!empty && (variant!=3 || !grouped))check((expansions!=0)==(variant!=2 && variant!=5),"default DISTINCT rewrite changed its source trigger/no-op condition");
+    if(!empty && (variant!=3 || !grouped))check((expansions!=0)==(variant!=2 && variant!=5 && variant<7),"default DISTINCT rewrite changed its source trigger/no-op condition");
     const auto view=qe->to_rdd();
     if(variant==0 && !empty) {
         auto root=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
@@ -969,10 +1003,54 @@ Built compile_distinct_rewrite(const TableDefinition &fixed,unsigned variant,boo
             refuse(std::move(dropped));
         }
     }
+    if (variant==8 && !empty) {
+        auto root=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
+        while (const auto narrow=cast<NativeNarrowPlanningRDD>(root)) root=narrow->parent();
+        const auto final=cast<NativeAggregatePlanningRDD>(root);
+        const auto shuffle=final?cast<NativeShuffledPlanningRDD>(final->parent()):Borrow<NativeShuffledPlanningRDD>{};
+        const auto partial=shuffle?cast<NativeAggregatePlanningRDD>(shuffle->parent()):Borrow<NativeAggregatePlanningRDD>{};
+        check(partial && partial->phase_binding()->distinct_role()==NativeCountDistinctRole::PartialCount,
+            "collated grouping plus integer DISTINCT lost its actual mixed phase");
+        const auto request=partial->phase_binding()->request();bool found=false;
+        for (size_t i=0;i<request.aggregate_expressions.size();++i)
+            if (native_first_ignore_nulls(*connection,*request.aggregate_expressions[i]->aggregate_function())==std::optional<bool>(false)) {
+                found=true;
+                check(request.aggregate_expressions[i]->mode()==c::AggregateMode::PartialMerge &&
+                    partial->phase_binding()->grouping_representatives()[i]<request.grouping_expressions.size() &&
+                    final->phase_binding()->grouping_representatives()[i]<final->phase_binding()->request().grouping_expressions.size(),
+                    "representative proof was not inherited through complete DISTINCT state producers");
+            }
+        check(found,"four-phase grouping did not retain its original-value representative");
+    }
+    if (variant==7 && !empty) {
+        auto root=cast<NativeBatchPlanningRDD>(cast<e::SQLPlanningRDD>(view)->sql_rdd());
+        while (const auto narrow=cast<NativeNarrowPlanningRDD>(root)) root=narrow->parent();
+        const auto final=cast<NativeAggregatePlanningRDD>(root);
+        const auto shuffle=final?cast<NativeShuffledPlanningRDD>(final->parent()):Borrow<NativeShuffledPlanningRDD>{};
+        const auto partial=shuffle?cast<NativeAggregatePlanningRDD>(shuffle->parent()):Borrow<NativeAggregatePlanningRDD>{};
+        check(partial && !partial->phase_binding()->multi_distinct_count_upper(),
+            "group representative must not acquire a gid singleton certificate");
+        const auto original=partial->phase_binding()->request();
+        size_t representative=original.aggregate_expressions.size();
+        for (size_t i=0;i<original.aggregate_expressions.size();++i)
+            if (native_grouping_representative_first(*connection,original,i)) representative=i;
+        check(representative<original.aggregate_expressions.size(),"actual Partial lost its grouping representative proof");
+        auto changed=original;
+        const auto call=changed.aggregate_expressions[representative];
+        changed.aggregate_expressions[representative]=make<c::AggregateExpression>(call->aggregate_function(),
+            call->mode(),false,c::Literal::false_literal(),call->result_id());
+        rejects([&] {
+            const auto support=qualify_native_hash_aggregate(*connection,changed);
+            const auto node=make<e::aggregate::HashAggregateExec>(changed.required_child_distribution_expressions,
+                changed.is_streaming,changed.num_shuffle_partitions,changed.grouping_expressions,changed.aggregate_expressions,
+                changed.aggregate_attributes,changed.initial_input_buffer_offset,changed.result_expressions,changed.child,support);
+            make<NativeAggregatePhaseBinding>(*connection,node,partial->parent(),native_rdd_task_output_schema(*partial->parent()));
+        });
+    }
     auto execution=lower_native_rdd_execution(view,{p::PlanId(212),0},p::SessionId(213));validate_plan(execution.query);
-    const auto stages=variant==5 || (variant==3 && grouped) ? 2U : 3U;
+    const auto stages=variant==7 || variant==5 || (variant==3 && grouped) ? 2U : 3U;
     check(execution.query.stages.size()==stages,"DISTINCT state/deduplication path changed its required Exchange stages");
-    Built result{std::move(execution),false,runtime,grouped,false,empty};result.rewrite_oracle=std::move(oracle);result.rewrite_stages=stages;return result;
+    Built result{std::move(execution),false,runtime,grouped,false,empty};result.rewrite_oracle=std::move(oracle);result.rewrite_stages=stages;result.collated_groups=variant>=7;return result;
 }
 std::string oracle_sql(const std::string &source,bool grouped,bool projected,bool empty,bool star_only,bool mixed_false=false,bool composite=false) {
     std::string sql="SELECT ";if(grouped)sql+=composite?"key,grouping_id,":"key,";
@@ -1240,13 +1318,23 @@ void run(const Directory &directory) {
             ")) TO "+sql_string(files.second.string())+" (FORMAT PARQUET)");
     const auto fixed_decimal=discover_parquet_table({decimal_a,decimal_b,decimal_a});
     const auto decimal_source="read_parquet(["+sql_string(decimal_a.string())+","+sql_string(decimal_b.string())+","+sql_string(decimal_a.string())+"])";
+    const auto representative_begin=plans.size();
+    const auto text_a=directory.path/"text-a.parquet",text_b=directory.path/"text-b.parquet";
+    oracle.query("COPY (SELECT * FROM (VALUES ('Ab'::VARCHAR,1::BIGINT),(NULL,2),('ab',3)) t(key,value)) TO "+sql_string(text_a.string())+" (FORMAT PARQUET)");
+    oracle.query("COPY (SELECT * FROM (VALUES ('AB'::VARCHAR,4::BIGINT),('Z',5),('z',6)) t(key,value)) TO "+sql_string(text_b.string())+" (FORMAT PARQUET)");
+    const auto fixed_text=discover_parquet_table({text_a,text_b,text_a});
+    const auto text_source="read_parquet(["+sql_string(text_a.string())+","+sql_string(text_b.string())+","+sql_string(text_a.string())+"])";
+    for (unsigned variant:{7U,8U}) for (bool empty:{false,true}) {
+        plans.push_back(compile_distinct_rewrite(fixed_text,variant,true,empty));
+        plans.back().rewrite_source=text_source;
+    }
     const auto rewrite_begin=plans.size();
     for(unsigned variant:{0U,1U,2U,3U,4U,5U,6U})for(bool grouped:{false,true})for(bool empty:{false,true}) {
         plans.push_back(compile_distinct_rewrite(variant==1 || variant==2?fixed_decimal:fixed,variant,grouped,empty));
         if(variant==1 || variant==2)plans.back().rewrite_source=decimal_source;
         check(plans.back().owner_closed && plans.back().runtime.expired(),"DISTINCT rewrite EP retained planning owners");
     }
-    const std::vector<size_t> replay{rewrite_begin,rewrite_begin+4,rewrite_begin+8,rewrite_begin+12,rewrite_begin+16,rewrite_begin+20,rewrite_begin+24,0,mixed_begin,mixed_begin+1,mixed_begin+2,mixed_begin+3,
+    const std::vector<size_t> replay{representative_begin,representative_begin+1,representative_begin+2,representative_begin+3,rewrite_begin,rewrite_begin+4,rewrite_begin+8,rewrite_begin+12,rewrite_begin+16,rewrite_begin+20,rewrite_begin+24,0,mixed_begin,mixed_begin+1,mixed_begin+2,mixed_begin+3,
         mixed_begin+4,mixed_begin+8,composite_begin,composite_begin+4,grouping_sets_begin,grouping_sets_begin+3,grouping_flag_begin,grouping_flag_begin+3,rollup_cube_begin+2,rollup_cube_begin+7,distinct_begin,distinct_begin+3,mixed_distinct_begin-8,mixed_distinct_begin-4,mixed_distinct_begin-1,mixed_distinct_begin,mixed_distinct_begin+5,mixed_distinct_begin+6,global_mixed_begin,global_mixed_begin+5,global_mixed_begin+6,global_mixed_begin+8,multi_count_begin,multi_count_begin+9,multi_count_begin+10,multi_count_begin+11,two_begin,two_begin+2,two_begin+3,grouped_two_begin,grouped_two_begin+2,grouped_two_begin+3,mixed_two_begin,mixed_two_begin+2,mixed_two_begin+3,grouped_mixed_two_begin,grouped_mixed_two_begin+2,grouped_mixed_two_begin+3,column_two_begin,column_two_begin+2,column_two_begin+3,column_two_begin+6,column_two_begin+8,column_two_begin+9,multi_two_begin,multi_two_begin+2,multi_two_begin+3,multi_two_begin+12,multi_two_begin+18,multi_two_begin+20,multi_two_begin+21,multi_two_begin+30,multiple_distinct_begin,multiple_distinct_begin+2,multiple_distinct_begin+3,multiple_distinct_begin+6,multiple_distinct_begin+12,multiple_distinct_begin+18,multiple_distinct_begin+24,multiple_distinct_begin+30,multiple_distinct_begin+36,multiple_distinct_begin+42,multiple_distinct_begin+44,multiple_distinct_begin+45,multiple_groups_begin,multiple_groups_begin+2,multiple_groups_begin+3,multiple_groups_begin+6,multiple_groups_begin+18,multiple_groups_begin+30,multiple_groups_begin+36,multiple_groups_begin+42,multiple_groups_begin+54,multiple_groups_begin+66,multiple_groups_begin+68,multiple_groups_begin+69};
     for(size_t iteration=0;iteration<plans.size()+replay.size();++iteration) {
         const auto plan_index = iteration < plans.size() ? iteration : replay.at(iteration-plans.size());
@@ -1326,7 +1414,17 @@ void run(const Directory &directory) {
         }
         if(!built.rewrite_oracle.empty())expected="SELECT "+std::string(built.grouped?"key,":"")+built.rewrite_oracle+
             " FROM "+(built.rewrite_source.empty()?source:built.rewrite_source)+(built.empty?" WHERE key < -1000":"")+(built.grouped?" GROUP BY key":"");
-        const auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        auto actual="SELECT * FROM read_parquet("+sql_string(result.string())+")";
+        if (built.collated_groups) {
+            // Any member spelling is legal; compare canonical classes/counts,
+            // then independently require the public representative to be real.
+            const auto original=actual;
+            actual="SELECT lower(key),result_1 FROM ("+original+")";
+            expected="SELECT lower(key),"+built.rewrite_oracle+" FROM "+built.rewrite_source+
+                (built.empty?" WHERE value < -1000":"")+" GROUP BY key COLLATE nocase";
+            check(oracle.query("SELECT * FROM ("+original+") a WHERE key IS NOT NULL AND key NOT IN (SELECT key FROM "+built.rewrite_source+")").rows==0,
+                "grouping representative is not an original input value");
+        }
         check(oracle.query("WITH e AS MATERIALIZED ("+expected+"),a AS MATERIALIZED ("+actual+") "
             "(SELECT * FROM e EXCEPT ALL SELECT * FROM a) UNION ALL (SELECT * FROM a EXCEPT ALL SELECT * FROM e)").rows==0,
             "network Partial/state Shuffle/Final changed independent DuckDB COUNT row bag");
