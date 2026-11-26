@@ -209,6 +209,41 @@ NativeReadSession::Ptr NativeReadSession::create(e::PlanningOwnerAccess &access,
     return c::NodeFactory<NativeReadSession>::make(access, std::move(connection), catalog, hints, std::move(conf),
         experimental, backend, diagnostics, policy, std::move(options));
 }
+namespace {
+constexpr const char *window_key_rule_name = "lemo.native.PrepareWindowKeys";
+class PrepareWindowKeys final : public c::Rule<c::LogicalPlan> {
+    friend struct c::NodeFactory<PrepareWindowKeys>;
+    struct GCArgs { std::string name; };
+    static GCArgs prepare(e::PlanningOwnerAccess &) { return {window_key_rule_name}; }
+public:
+    PrepareWindowKeys(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Rule(access, std::move(args.name)) {}
+    Ptr apply(const Ptr &plan) const override { return lower_native_window_keys(plan); }
+};
+class ReadOptimizer final : public e::SparkOptimizer {
+    friend struct c::NodeFactory<ReadOptimizer>;
+    struct GCArgs { GCBase base; };
+    static GCArgs prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const c::CatalogManager> catalog,
+            e::PlanningBorrow<const c::SessionCatalog> session_catalog,
+            e::PlanningBorrow<const sql::ExperimentalMethods> experimental, c::OptimizerSettings settings) {
+        return {prepare_optimizer(access, catalog, session_catalog, experimental, std::move(settings))};
+    }
+public:
+    ReadOptimizer(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : SparkOptimizer(access, std::move(args.base)) {}
+    std::vector<Batch> default_batches() const override {
+        auto result = SparkOptimizer::default_batches();
+        auto access = c::CurrentAccess::get();
+        // FoldablePropagation and the optional candidate rules keep their
+        // original order. Reinstall required value slots only after all of them.
+        result.push_back({"Native Window keys", once, {c::NodeFactory<PrepareWindowKeys>::make(access)}});
+        return result;
+    }
+    std::vector<std::string> non_excludable_rules() const override {
+        auto result = SparkOptimizer::non_excludable_rules();
+        result.push_back(window_key_rule_name);
+        return result;
+    }
+};
+}
 NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &access, NativeReadConnectionAttachment connection,
         e::PlanningBorrow<const c::CatalogManager> catalog, e::PlanningBorrow<const c::HintErrorHandler> hints,
         NativeReadSQLConfAttachment conf, e::PlanningBorrow<const sql::ExperimentalMethods> experimental,
@@ -223,7 +258,7 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
         options.in_subquery_runtime = c::NodeFactory<NativeInSubqueryRuntime>::make(access, connection);
     auto analyzer = c::NodeFactory<ReadAnalyzer>::make(access, catalog,
         analyzer_settings(connection, catalog, hints, conf), options);
-    auto optimizer = c::NodeFactory<e::SparkOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
+    auto optimizer = c::NodeFactory<ReadOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
         make_native_read_optimizer_settings(access, connection, catalog, hints, conf));
     auto planner_backend = make_native_read_planner_backend(access, connection, hints);
     auto planner = c::NodeFactory<e::SparkPlanner>::make(access, options.planner, planner_backend, experimental);
@@ -247,14 +282,14 @@ e::QueryExecution::Ptr NativeReadSession::execute_plan(LogicalPtr logical, c::Qu
     auto active = activate();
     auto access = e::CurrentAccess::get();
     return c::NodeFactory<e::QueryExecution>::make(access, access.cast<const e::QueryExecutionSession>(local_self<NativeReadSession>()),
-        lower_native_grouping_sets(*connection(), logical), tracker);
+        lower_native_window_keys(lower_native_grouping_sets(*connection(), logical)), tracker);
 }
 e::QueryExecution::Ptr NativeReadSession::execute_plan(LogicalPtr logical, e::CommandExecutionMode mode) const {
     auto active = activate();
     auto access = e::CurrentAccess::get();
     return c::NodeFactory<e::QueryExecution>::make(access,
         access.cast<const e::QueryExecutionSession>(local_self<NativeReadSession>()),
-        lower_native_grouping_sets(*connection(), logical), c::QueryPlanningTracker::Ptr{}, mode);
+        lower_native_window_keys(lower_native_grouping_sets(*connection(), logical)), c::QueryPlanningTracker::Ptr{}, mode);
 }
 e::PlanningBorrow<const c::Analyzer> NativeReadSession::analyzer() const {
     auto access = e::CurrentAccess::get(); return access.local(fields_.get<8>());
