@@ -4,6 +4,7 @@
 #include "lemo/native_planning/catalyst_string_unary.hpp"
 #include "lemo/native_planning/catalyst_concat.hpp"
 #include "lemo/native_planning/catalyst_case_conversion.hpp"
+#include "lemo/native_planning/catalyst_collation.hpp"
 #include <typeinfo>
 
 namespace lemo::native_read_detail {
@@ -31,6 +32,8 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         (void)restore_native_string_unary(connection, *access.cast<const c::Ascii>(expression));
     } else if (kind == typeid(c::Chr)) {
         (void)restore_native_string_unary(connection, *access.cast<const c::Chr>(expression));
+    } else if (kind == typeid(c::CollationKey)) {
+        (void)restore_native_collation_key(connection, *access.cast<const c::CollationKey>(expression));
     } else if (kind == typeid(c::Concat)) {
         (void)restore_native_concat(connection, *access.cast<const c::Concat>(expression));
     } else if (kind == typeid(c::Upper) || kind == typeid(c::Lower)) {
