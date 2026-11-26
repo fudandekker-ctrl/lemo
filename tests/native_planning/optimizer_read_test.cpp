@@ -1103,6 +1103,105 @@ PlanningBorrow<const c::LocalRelationData> native_data(NativePlanningConnection 
     for (auto &chunk : chunks) refs.push_back(*chunk);
     return catalyst_local_relation_data(std::make_shared<NativeLocalRelationData>(lease, types, refs));
 }
+// Spark 4.0.1 SimplifyCastsSuite: every source branch reaches the actual
+// default services and both read proofs, including the excluded-rule path.
+void simplify_casts_default_profile(Fixture &f) {
+    const auto saved = f.conf->get_all_confs();
+    const auto result_expression = [](const LP &plan) -> c::Expression::Ptr {
+        const auto projection = cast_node<const c::Project>(plan);
+        check(projection && projection->project_list().size() == 1, "Cast profile preserves its public result");
+        const auto alias = cast_node<const c::Alias>(projection->project_list().front());
+        return alias ? alias->child() : projection->project_list().front();
+    };
+    const auto optimize = [&](const LP &plan, bool enabled) {
+        configure_exclusions(f.conf);
+        // Materializing an entire local fixture would consume its Cast before
+        // this rule. Keep that independent optimization off for both paths.
+        auto excluded = *f.conf->optimizer_excluded_rules() +
+            ",org.apache.spark.sql.catalyst.optimizer.ConvertToLocalRelation";
+        if (!enabled) excluded += ",org.apache.spark.sql.catalyst.optimizer.SimplifyCasts";
+        f.conf->set_conf_string("spark.sql.optimizer.excludedRules", excluded);
+        const auto settings = f.settings();
+        const auto bindings = settings.services->values().simplify_casts;
+        check(bindings.is_safe_numeric_widening && bindings.bind_cast,
+            "default factory supplies native direct-edge qualification and rebind");
+        return node<e::SparkOptimizer>(f.manager, f.session, f.extensions, settings)->execute(plan);
+    };
+    for (bool enabled : {false, true}) {
+        const auto source = f.scan({TypeKind::Integer});
+        const auto key = source->output()[0];
+        CatalystExpressionCompiler compiler(*f.connection, c::AttributeSeq(source->output()));
+        const auto bind = [&](c::Expression::Ptr child, const d::LogicalType &target,
+                              c::CastMode mode = c::CastMode::Native) {
+            return compiler.bind_cast(node<c::Cast>(child, target, mode));
+        };
+        const auto identity = bind(key, d::LogicalType::INTEGER);
+        auto expression = result_expression(optimize(project(identity, source), enabled));
+        check(enabled ? bool(cast_node<const c::AttributeReference>(expression)) :
+            bool(cast_node<const c::Cast>(expression)), "identity Cast removal respects rule exclusion");
+        const auto inner = bind(key, d::LogicalType::BIGINT);
+        const auto outer = bind(inner, d::LogicalType::DECIMAL(22, 1));
+        outer->set_tag_value(c::Cast::user_specified_cast, std::monostate{});
+        expression = result_expression(optimize(project(outer, source), enabled));
+        const auto collapsed = cast_node<const c::Cast>(expression);
+        check(collapsed && collapsed->binding_matches_input() && collapsed->data_type() == outer->data_type() &&
+            collapsed->mode() == outer->mode() && collapsed->get_tag_value(c::Cast::user_specified_cast).has_value(),
+            "collapsed numeric Cast retains the outer contract and tags");
+        check(enabled ? bool(cast_node<const c::AttributeReference>(collapsed->child())) :
+            bool(cast_node<const c::Cast>(collapsed->child())), "numeric chain collapses only when enabled");
+        (void)compiler.compile(expression);
+        expression = result_expression(optimize(project(node<c::IsNotNull>(inner), source), enabled));
+        const auto not_null = cast_node<const c::IsNotNull>(expression);
+        check(not_null && (enabled ? bool(cast_node<const c::AttributeReference>(not_null->child())) :
+            bool(cast_node<const c::Cast>(not_null->child()))), "IS NOT NULL removes only an enabled safe widening Cast");
+        for (auto mode : {c::CastMode::Native, c::CastMode::Try}) {
+            const auto narrowing = bind(key, d::LogicalType::TINYINT, mode);
+            const auto chain = bind(narrowing, d::LogicalType::BIGINT);
+            expression = result_expression(optimize(project(chain, source), enabled));
+            const auto retained = cast_node<const c::Cast>(expression);
+            check(retained && cast_node<const c::Cast>(retained->child()),
+                "narrowing chain retains overflow or TRY NULL semantics with either rule setting");
+            (void)compiler.compile(expression);
+        }
+        // Defaults must reject fabricated facts before any optional rule can
+        // erase a node and hide them.
+        auto facts = *inner->native_binding();
+        facts.safe_numeric_widening = !facts.safe_numeric_widening;
+        rejects<std::invalid_argument>([&] { optimize(project(inner->with_native_binding(facts), source), enabled); });
+        rejects<std::invalid_argument>([&] { optimize(project(node<c::Cast>(key, d::LogicalType::BIGINT), source), enabled); });
+    }
+    for (bool map : {false, true}) for (bool tighten : {false, true}) for (bool enabled : {false, true}) {
+        const auto type = map ? d::LogicalType::MAP(d::LogicalType::INTEGER, d::LogicalType::INTEGER) :
+            d::LogicalType::LIST(d::LogicalType::INTEGER);
+        const auto from = map ? c::TypeAnnotations::map(type, tighten) : c::TypeAnnotations::collection(type, tighten);
+        const auto to = map ? c::TypeAnnotations::map(type, !tighten) : c::TypeAnnotations::collection(type, !tighten);
+        const auto attribute = node<c::AttributeReference>("collection", type, true, c::Metadata{},
+            c::ExprId::new_expr_id(), std::vector<std::string>{}, from);
+        const auto data = native_data(f.lease, map ?
+            "SELECT MAP([1::INTEGER], [2::INTEGER]) AS v UNION ALL SELECT NULL" :
+            "SELECT [1::INTEGER, 2::INTEGER] AS v UNION ALL SELECT NULL");
+        const auto local = node<c::LocalRelation>(c::LogicalPlan::Attributes{attribute}, data);
+        CatalystExpressionCompiler compiler(*f.connection, c::AttributeSeq(local->output()));
+        const auto conversion = compiler.bind_cast(node<c::Cast>(attribute, type, c::CastMode::Native,
+            std::nullopt, to));
+        const auto original = project(conversion, local);
+        const auto optimized = optimize(original, enabled);
+        const auto expression = result_expression(optimized);
+        check(enabled && !tighten ? bool(cast_node<const c::AttributeReference>(expression)) :
+            bool(cast_node<const c::Cast>(expression)), "collection nullability relaxes only in the source direction");
+        (void)compiler.compile(expression);
+        validate_native_optimizer_read_plan(*f.connection, optimized, c::OptimizerReadPhase::After);
+        const auto evaluator = f.settings().services->values().local_relations;
+        const auto before = evaluator->project(*cast_node<const c::Project>(original), *local);
+        const auto after = evaluator->project(*cast_node<const c::Project>(optimized), *local);
+        check(native_local_relation_data(*before)->equals(*native_local_relation_data(*after)),
+            "native collection values and top-level NULL agree before and after default Cast optimization");
+    }
+    f.conf->unset_conf("spark.sql.optimizer.excludedRules");
+    f.conf->set_conf(saved);
+    check(f.splits->value() == 0, "default Cast optimization never discovers source partitions");
+}
+
 void local_materialization_profile(Fixture &f) {
     const auto key = node<c::AttributeReference>("value", d::LogicalType::BIGINT, true);
     const auto input = node<c::LocalRelation>(c::LogicalPlan::Attributes{key}, native_data(f.lease,
@@ -1337,7 +1436,7 @@ int main() {
             heap.invoke([&](PlanningOwnerAccess &){
             Fixture fixture(database);
             fixture.conf->set_conf_string("spark.sql.ansi.enabled", ansi ? "true" : "false");
-            original_default_chain(fixture); optimize_in_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
+            original_default_chain(fixture); optimize_in_default_profile(fixture); simplify_casts_default_profile(fixture); decimal_sum_profile(fixture); json_pruning_profile(fixture); window_profile(fixture); union_profile(fixture); coalesce_profile(fixture); expand_profile(fixture); limit_profile(fixture); mixed_aggregate_filter_profile(fixture); count_one_shuffle_profile(fixture); inner_join_profile(fixture); sort_profile(fixture); closure_and_guards(fixture); fixed_scan_identity(fixture);
             real_local_relation(fixture); local_materialization_profile(fixture); json_round_trip_profile(fixture); cbo_configuration_profile(fixture); factory_contract(fixture);
             });
             factory_lifetime_contract(heap,ansi);

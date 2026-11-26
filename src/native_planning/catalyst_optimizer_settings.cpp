@@ -119,6 +119,15 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
         return CatalystExpressionCompiler(*connection, c::AttributeSeq({})).bind_cast(
             c::NodeFactory<c::Cast>::make(access, std::move(child), std::move(target)));
     });
+    native.simplify_casts.is_safe_numeric_widening = decltype(native.simplify_casts.is_safe_numeric_widening)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const duckdb::LogicalType &source,
+                const duckdb::LogicalType &target) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).is_safe_numeric_widening(source, target);
+        });
+    native.simplify_casts.bind_cast = decltype(native.simplify_casts.bind_cast)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, c::PlanningBorrow<const c::Cast> request) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_cast(request);
+        });
     native.null_propagation.is_count = decltype(native.null_propagation.is_count)::make(access, captures,
         [](c::PlanningOwnerAccess &, const Captures &, const c::AggregateFunction &function) {
             return native_count_role(function) == NativeCountRole::Arguments;

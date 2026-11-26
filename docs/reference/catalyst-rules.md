@@ -1151,7 +1151,9 @@ Timestamp→Date 的日期加1用既有 DateAdd→native date-days binder→常�
 
 [catalyst_simplify_casts](../../tests/duckdb/simplify_casts_test.cpp)使用源 FixedPoint(50) 单规则批次，覆盖同类型/未绑定、LIST/MAP 放宽与收紧、外层模式/tags、错误服务及证明身份；Int→Decimal、Int→Long→Decimal、Decimal 扩大和 IsNotNull 三类源控制例经完整 SparkPlanner/EnsureRequirements/NativeTaskRegion 对照。另覆盖缩窄、unsigned/signed、HUGEINT/Decimal 范围、NULL/重复/空输入、CAST/TRY_CAST、浮点精度反例、原生 LIST/MAP 值，以及三条边分别被真实注册计算回调覆盖时保留原链。IsNotNull 下普通溢出保留原生 conversion/range 错误，TRY_CAST 溢出保留 NULL/false；unused direct bind 的错误回调完全不被调用。Date/Timestamp 非 numeric 链只作源匹配形状检查，不冒称 unsupported 转换已成功执行。
 
-完整默认 Optimizer、PG 入口、任意原生扩展/会话语义冻结、跨实例重绑定、Shuffle/AQE/恢复及生产切换未由本增量证明；Cast.nullable 仍保持通用保守实现，不因局部证明扩展为全部转换的精确可空性。
+默认原生工厂已提供查询持有的 `simplify_casts.is_safe_numeric_widening` 和 `bind_cast`，复用同一 DuckDB compiler 的直接边证明与绑定；原双 Operator Optimization 批次顺序和规则主体不变。read-profile 前后校验现检查实际 Cast 绑定、重新取得完整原生事实并编译，递归校验子节点；不再只允许 BIGINT→INTEGER，也不将“可以执行”和“可以删除 Cast”混为一个资格。普通缩窄、TRY_CAST 和未消除的集合 Cast 在规则关闭时保留原计划；缺失或篡改的原生事实明确拒绝。
+
+`tests/native_planning/optimizer_read_test.cpp::simplify_casts_default_profile` 补写默认服务/批次的 identity、嵌套 numeric、IsNotNull、LIST/MAP 附件放宽及反向保留、规则开关、缩窄/TRY 和损坏绑定检查。集合使用真实原生 LocalRelation 数据及 evaluator 对照改写前后的集合值/顶层 NULL，并对两个路径都关闭独立的 ConvertToLocalRelation，避免提前物化掩盖该规则。本次修改及新增断言未编译、未运行；旧独立夹具的证据不认证当前默认链。PG 入口、任意原生扩展/会话语义冻结、跨实例重绑定、Shuffle/AQE/恢复及生产切换仍未由此证明；Cast.nullable 保持通用保守实现，不扩称全部转换的精确可空性。
 
 
 <a id="simplify-case-conversion"></a>

@@ -205,13 +205,14 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         (void)compiler.compile(in);
     } else if (exact<c::Cast>(*expression)) {
         const auto cast = c::CurrentAccess::get().cast<const c::Cast>(expression);
-        require(cast->binding_matches_input() && !cast->is_try_cast() &&
-            cast->child()->data_type() == duckdb::LogicalType::BIGINT && cast->data_type() == duckdb::LogicalType::INTEGER &&
-            !cast->child()->type_annotations() && !cast->type_annotations(),
-            "native read output conversion requires bound BIGINT to INTEGER");
+        // Admission validates the actual native conversion, independently of
+        // whether SimplifyCasts can remove it. Narrowing/TRY and unchanged
+        // collection casts remain legal when the optional rule is excluded.
+        require(cast->binding_matches_input(), "native read Cast requires its analyzed native binding");
         const auto rebound = compiler.bind_cast(cast);
         require(rebound->native_binding() && cast->native_binding() &&
-            *rebound->native_binding() == *cast->native_binding(), "native read output conversion binding changed");
+            *rebound->native_binding() == *cast->native_binding(), "native read Cast binding changed");
+        (void)compiler.compile(cast);
     } else if (limit_bound_scope && exact<c::Add>(*expression)) {
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
