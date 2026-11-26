@@ -98,10 +98,11 @@ bool repeatable_grouping_input(const LP &plan) {
     auto access = c::CurrentAccess::get();
     if (plan->is_streaming()) return false;
     const bool leaf = access.cast<const c::DataSourceV2Relation>(plan) || access.cast<const c::DataSourceV2ScanRelation>(plan) ||
-        access.cast<const c::LocalRelation>(plan) || access.cast<const c::Range>(plan);
+        access.cast<const c::LocalRelation>(plan) || access.cast<const c::Range>(plan) || access.cast<const c::OneRowRelation>(plan);
     if (!leaf && !(access.cast<const c::Project>(plan) || access.cast<const c::Filter>(plan) ||
             access.cast<const c::SubqueryAlias>(plan) || access.cast<const c::Join>(plan) || access.cast<const c::Union>(plan) ||
-            access.cast<const c::Repartition>(plan) || access.cast<const c::RepartitionByExpression>(plan))) return false;
+            access.cast<const c::Repartition>(plan) || access.cast<const c::RepartitionByExpression>(plan) ||
+            access.cast<const c::Sort>(plan))) return false;
     for (const auto &expression : plan->expressions()) {
         if (!expression || !expression->deterministic() || expression->exists([&](const Expr &value) {
                 return bool(access.cast<const c::SubqueryExpression<c::LogicalPlan>>(value)) ||
@@ -256,10 +257,20 @@ c::LogicalPlan::Ptr lower_native_grouping_sets(d::Connection &connection, const 
         const auto groups = c::GroupingAnalytics::unapply(aggregate->grouping_expressions().to_vector());
         if (!groups) return working == node ? std::optional<LP>{} : std::optional<LP>{working};
         if (groups->group_by_exprs.size() > 64) throw c::QueryCompilationErrors::grouping_size_too_large_error(64);
-        require(repeatable_grouping_input(aggregate->child()), "native grouping sets requires a repeatable fixed input composition");
+        const auto empty_sets = std::count_if(groups->selected_group_by_exprs.begin(), groups->selected_group_by_exprs.end(),
+            [](const auto &selected) { return selected.empty(); });
+        const bool has_nonempty = size_t(empty_sets) != groups->selected_group_by_exprs.size();
+        // Nonempty sets share one Expand pass. Only multiple actual branches
+        // repeat the input; a single branch retains its original computed
+        // cutoff, partition domain and evaluation without replay assumptions.
+        if (empty_sets > 1 || (empty_sets && has_nonempty))
+            require(repeatable_grouping_input(aggregate->child()), "native grouping sets branches require a repeatable fixed input composition");
         for (const auto &group : groups->group_by_exprs)
-            require(group && group->resolved() && group->deterministic() && !group->throwable(),
-                "native grouping sets requires prepared nonthrowing deterministic grouping expressions");
+            require(group && group->resolved() && group->deterministic(),
+                "native grouping sets requires prepared deterministic grouping expressions");
+        // Source constructExpand evaluates keys in its child Project before
+        // expanding only attributes/typed NULLs. Native exceptions belong to
+        // that Project; no TRY or nonthrowing claim is attached to the key.
         for (const auto &result : aggregate->aggregate_expressions()) require_grouping_id_profile(result);
         auto gid = c::NodeFactory<c::AttributeReference>::make(access, c::VirtualColumn::grouping_id_name, d::LogicalType::BIGINT, false);
         c::Aggregate::AggregateList outputs(aggregate->aggregate_expressions().begin(), aggregate->aggregate_expressions().end());
