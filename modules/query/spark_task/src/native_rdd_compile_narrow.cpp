@@ -1,3 +1,4 @@
+#include "lemo/execution/replicate_rows_exec.hpp"
 #include "native_rdd_compile_internal.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
@@ -32,7 +33,8 @@ NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD
         const Schema &input_storage, const std::optional<Schema> &output_storage) {
     auto access = e::CurrentAccess::get();
     const auto actual = access.cast<const e::ExpandExec>(rdd.region());
-    require(actual && rdd.parent(), "Expand body requires its actual unary RDD owner");
+    const auto replicate = access.cast<const e::ReplicateRowsExec>(rdd.region());
+    require((actual || replicate) && rdd.parent(), "Expand body requires its actual unary RDD owner");
     NativeNarrowPlanningRDD::validate_input(rdd.region(), rdd.parent(), {}, {}, rdd.services(), rdd.context());
     auto input_layout = native_rdd_output_layout(rdd.parent(), input_storage);
     input_layout->validate(*rdd.parent(), input_storage);
@@ -42,11 +44,11 @@ NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD
     require(bool(session), "Expand body compile session unavailable");
     auto &connection = session->connection(); auto binder = d::Binder::CreateBinder(*connection.context);
     const auto input = [&] {
-        return compile_native_boundary_input(connection, actual->child()->output(), source, *binder,
+        return compile_native_boundary_input(connection, rdd.region()->children()[0]->output(), source, *binder,
             NativeInputProjection::columns(input_layout->business_to_storage()));
     };
     NativeLogicalPlan plan; NativeRDDOutputLayout::Ptr layout; Schema output;
-    if (actual->output().empty()) {
+    if (actual && actual->output().empty()) {
         // Only the ordinary zero-business consumer may certify its public layout.
         output = native_rdd_task_output_schema(rdd, output_storage);
         const auto unnest = binder->GenerateTableIndex(), projection = binder->GenerateTableIndex();
@@ -54,7 +56,7 @@ NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD
             projection, binder->GenerateTableIndex());
     } else {
         NativeTaskRegionOptions options;options.binder=binder.get(); options.allocate_index = [&] { return binder->GenerateTableIndex(); };
-        NativeTaskInputBinding binding{actual->child(), [&](d::Connection &, const NativeTaskIndexAllocator &) { return input(); }};
+        NativeTaskInputBinding binding{rdd.region()->children()[0], [&](d::Connection &, const NativeTaskIndexAllocator &) { return input(); }};
         plan.root = compile_native_task_region(connection, rdd.region(), {binding}, options);
         layout = native_rdd_output_layout(rdd.self(), output_storage);
         const auto proof = retain_native_row_domains(plan.root, *binder);
@@ -62,7 +64,7 @@ NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD
     }
     plan.root->ResolveOperatorTypes(); plan.types = plan.root->types;
     for (const auto &field : output) plan.names.emplace_back(field.name);
-    auto checked = finalize_native_task_fragment(serialize_native_expand_fragment(connection, plan), {source}, output);
+    auto checked = finalize_native_task_fragment(replicate ? serialize_native_replicate_rows_fragment(connection, plan) : serialize_native_expand_fragment(connection, plan), {source}, output);
     return {std::move(checked), 1, {{0, 1}}, std::move(layout)};
 }
 
@@ -89,7 +91,8 @@ namespace native_rdd_compile_detail {
 bool has_local_expand(const NativeBatchPlanningRDD &root) {
     auto current = root.self();
     while (const auto narrow = e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(current)) {
-        if (e::CurrentAccess::get().cast<const e::ExpandExec>(narrow->region())) return true;
+        if (e::CurrentAccess::get().cast<const e::ExpandExec>(narrow->region()) ||
+            e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(narrow->region())) return true;
         if (!::lemo::is_native_projection(narrow->region()) &&
             !e::CurrentAccess::get().cast<const e::FilterExec>(narrow->region()) &&
             !e::CurrentAccess::get().cast<const e::SortExec>(narrow->region()) &&
@@ -134,7 +137,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeBatchPlanningRDD &
         if (!rdd.get_num_partitions())
             return compile_native_rdd_region(NativeRDDRegionSelection{rdd.self(), {}}, storage_schema);
         auto producer = compile_native_rdd_region(*narrow->parent());
-        if (e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region())) {
+        if (e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(rdd.region())) {
             auto body = compile_native_expand_body(*narrow, producer.output_layout->storage_schema(), storage_schema);
             auto result = compose_expand_output(std::move(producer), std::move(body));
             if (rdd.region()->output().empty())

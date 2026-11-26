@@ -1,3 +1,4 @@
+#include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
@@ -80,12 +81,14 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
         }
         const auto merge = execution::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(node);
         if (merge) {
-            require((execution::CurrentAccess::get().cast<const c::Inner>(merge->join_type()) || execution::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type()) || c::LeftSemiOrAnti::unapply(merge->join_type())) && !merge->is_skew_join(),
-                "native SMJ requires ordinary Inner/LeftOuter/LeftSemi/LeftAnti");
+            require((execution::CurrentAccess::get().cast<const c::Inner>(merge->join_type()) || execution::CurrentAccess::get().cast<const c::LeftOuter>(merge->join_type()) ||
+            execution::CurrentAccess::get().cast<const c::RightOuter>(merge->join_type()) || execution::CurrentAccess::get().cast<const c::FullOuter>(merge->join_type()) ||
+            c::LeftSemiOrAnti::unapply(merge->join_type())) && !merge->is_skew_join(),
+                "native SMJ requires ordinary Inner/LeftOuter/RightOuter/FullOuter/LeftSemi/LeftAnti");
             self(self,merge->left());self(self,merge->right());return;
         }
         const auto join = execution::CurrentAccess::get().cast<const e::joins::ShuffledHashJoinExec>(node);
-        require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectTailExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ExpandExec>(node)) || bool(::lemo::is_native_projection(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
+        require(bool(aggregate) || bool(sort_aggregate) || bool(execution::CurrentAccess::get().cast<const e::window::WindowExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CoalesceExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::TakeOrderedAndProjectExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::CollectTailExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::BaseLimitExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ExpandExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::ReplicateRowsExec>(node)) || bool(::lemo::is_native_projection(node)) || bool(execution::CurrentAccess::get().cast<const e::FilterExec>(node)) || bool(execution::CurrentAccess::get().cast<const e::SortExec>(node)) ||
             (join && (execution::CurrentAccess::get().cast<const c::Inner>(join->join_type()) ||
                 execution::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()) || (execution::CurrentAccess::get().cast<const c::RightOuter>(join->join_type()) && join->build_side()==c::BuildLeft) || execution::CurrentAccess::get().cast<const c::FullOuter>(join->join_type()) || ((execution::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type()) || execution::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())) && join->build_side()==c::BuildRight)) && !join->is_skew_join()),
             "native RDD supports only prepared Scan/Project/Filter/Sort/Window/HashAggregate/Inner/LeftOuter/RightOuter-BuildLeft/FullOuter/LeftSemi/LeftAnti ShuffledHashJoin regions");
@@ -113,7 +116,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
         const auto partition_input=find_native_partition_input(*inputs[i]);
         if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
             require(bool(::lemo::is_native_projection(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
-                bool(access.cast<const execution::ExpandExec>(region)) || bool(access.cast<const execution::CollectMetricsExec>(region)) ||
+                bool(access.cast<const execution::ExpandExec>(region)) || bool(access.cast<const execution::ReplicateRowsExec>(region)) || bool(access.cast<const execution::CollectMetricsExec>(region)) ||
                 bool(access.cast<const execution::LocalLimitExec>(region)) || bool(access.cast<const execution::GlobalLimitExec>(region)) ||
                 (access.cast<const execution::SortExec>(region) &&
                  (!access.cast<const execution::SortExec>(region)->global() ||
@@ -130,7 +133,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
                 "partition input requires a qualified narrow, collection or Exchange consumer");
         if (find_native_one_row_input(*inputs[i]))
             require(bool(::lemo::is_native_projection(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
-                bool(access.cast<const execution::ExpandExec>(region)) || bool(access.cast<const execution::CollectMetricsExec>(region)) ||
+                bool(access.cast<const execution::ExpandExec>(region)) || bool(access.cast<const execution::ReplicateRowsExec>(region)) || bool(access.cast<const execution::CollectMetricsExec>(region)) ||
                 bool(access.cast<const execution::BaseLimitExec>(region)) || bool(access.cast<const execution::SortExec>(region)) ||
                 bool(access.cast<const execution::CollectLimitExec>(region)) || bool(access.cast<const execution::CollectTailExec>(region)) ||
                 bool(access.cast<const execution::TakeOrderedAndProjectExec>(region)) || bool(access.cast<const execution::UnionExec>(region)) ||
@@ -358,7 +361,7 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
     auto region = clone_native_region(node);
     require(region->children().size() == 1 && (::lemo::is_native_projection(region) ||
         access.cast<const execution::FilterExec>(region) || access.cast<const execution::SortExec>(region) ||
-        access.cast<const execution::BaseLimitExec>(region) || access.cast<const execution::ExpandExec>(region) ||
+        access.cast<const execution::BaseLimitExec>(region) || access.cast<const execution::ExpandExec>(region) || access.cast<const execution::ReplicateRowsExec>(region) ||
         access.cast<const execution::CollectMetricsExec>(region)), "native narrow RDD requires its actual supported unary region");
     require(services.get() == parent->services(), "native narrow parent belongs to different Task services");
     auto sort = access.cast<const execution::SortExec>(region);
@@ -921,8 +924,10 @@ NativeJoinPlanningRDD::GCArgs NativeJoinPlanningRDD::prepare(execution::Planning
             "native SHJ requires ordinary supported Join and direct shuffled parents");
         qualify_join(*hash,l,r);
     } else {
-        require((access.cast<const c::Inner>(merge->join_type()) || access.cast<const c::LeftOuter>(merge->join_type()) || c::LeftSemiOrAnti::unapply(merge->join_type())) && !merge->is_skew_join(),
-            "native SMJ requires ordinary Inner/LeftOuter/LeftSemi/LeftAnti");
+        require((access.cast<const c::Inner>(merge->join_type()) || access.cast<const c::LeftOuter>(merge->join_type()) ||
+            access.cast<const c::RightOuter>(merge->join_type()) || access.cast<const c::FullOuter>(merge->join_type()) ||
+            c::LeftSemiOrAnti::unapply(merge->join_type())) && !merge->is_skew_join(),
+            "native SMJ requires ordinary Inner/LeftOuter/RightOuter/FullOuter/LeftSemi/LeftAnti");
         qualify_join(*merge,l,r);
     }
     require(region->children()[0]->fast_equals(*left->region()) && region->children()[1]->fast_equals(*right->region()) &&

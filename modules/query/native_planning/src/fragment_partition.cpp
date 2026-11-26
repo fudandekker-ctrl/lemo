@@ -197,8 +197,9 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
     return result;
 }
 
-NativePartitionContract ordered_join_contract(d::LogicalOperator &root,bool left_outer,uint32_t existence) {
-    require(existence<=2 && !(left_outer && existence),"ordered Join mixed type qualification");
+NativePartitionContract ordered_join_contract(d::LogicalOperator &root,bool left_outer,uint32_t existence,uint32_t outer) {
+    require(existence<=2 && outer<=2 && unsigned(left_outer)+unsigned(existence!=0)+unsigned(outer!=0)<=1,
+        "ordered Join mixed type qualification");
     auto contract=partition_contract(root,true,false,true,false,false,false,false,true);
     require(contract.scope==NativePartitionScope::HashJoin && contract.keys.size()>=2 && contract.keys.size()%2==0,
         "ordered Join requires complete paired Hash keys");
@@ -206,7 +207,7 @@ NativePartitionContract ordered_join_contract(d::LogicalOperator &root,bool left
     while((join->type==d::LogicalOperatorType::LOGICAL_PROJECTION || join->type==d::LogicalOperatorType::LOGICAL_FILTER ||
         join->type==d::LogicalOperatorType::LOGICAL_ORDER_BY) && join->children.size()==1)join=join->children[0].get();
     require(join->type==d::LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-        join->Cast<d::LogicalComparisonJoin>().join_type==(existence==1?d::JoinType::SEMI:existence==2?d::JoinType::ANTI:left_outer?d::JoinType::LEFT:d::JoinType::INNER),"ordered Join type differs from its explicit Join qualification");
+        join->Cast<d::LogicalComparisonJoin>().join_type==(outer==2?d::JoinType::OUTER:outer==1?d::JoinType::RIGHT:existence==1?d::JoinType::SEMI:existence==2?d::JoinType::ANTI:left_outer?d::JoinType::LEFT:d::JoinType::INNER),"ordered Join type differs from its explicit Join qualification");
     for(const auto &condition:join->Cast<d::LogicalComparisonJoin>().conditions)
         require(!condition.IsComparison() || condition.GetComparisonType()!=d::ExpressionType::COMPARE_NOT_DISTINCT_FROM,
             "ordered Join currently requires ordinary equality");
@@ -234,10 +235,11 @@ NativePartitionContract ordered_join_contract(d::LogicalOperator &root,bool left
     }
     size_t orders=0;auto *node=&root;
     while(node!=join) {
-        if(node->type==d::LogicalOperatorType::LOGICAL_ORDER_BY){check_order(*node,0,true);++orders;}
+        if(node->type==d::LogicalOperatorType::LOGICAL_ORDER_BY){check_order(*node,outer==1?1:0,true);++orders;}
         node=node->children.at(0).get();
     }
-    require(orders,"ordered Join output has no actual local Sort");
+    if(outer==2)require(!orders,"FULL SMJ must not declare output ordering");
+    else require(orders,"ordered Join output has no actual local Sort");
     return contract;
 }
 

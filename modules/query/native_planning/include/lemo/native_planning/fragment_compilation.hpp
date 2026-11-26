@@ -92,6 +92,7 @@ struct NativeFragment {
     bool window_ranges = false; // Format 13: typed RANGE offsets.
     bool partition_pairs = false; // Hash-bucket Inner pairs or global INNER/CROSS pairs, qualified by scope.
     uint32_t ordered_existence_join = 0; // Format76 Semi / 77 Anti, exact type; 0 otherwise.
+    uint32_t ordered_outer_join = 0; // Format92 RIGHT / 93 FULL; FULL has no output ordering.
     bool ordered_left_join = false; // Format72: exact LEFT qualification, requires ordered_join.
     bool ordered_join = false; // Formats65/72: isolated ordered Hash Join, exact type proved separately.
     bool join_keys = false; // Format17 ordinary Join qualification (Broadcast/broad).
@@ -99,6 +100,7 @@ struct NativeFragment {
     std::optional<NativeRangeContract> range = {};
     std::vector<NativeOutputLineage> output_lineage;
     bool seeded_generator = false;
+    bool replicate_rows = false; // Format94 / Task105: restricted set-operation streaming replication.
     bool expand = false; // Format82 / Task93: exact partition-local Spark Expand tree.
     bool composite_set_keys = false; // Format59 / Task70: complete corresponding Set tuples.
     bool composite_distinct_keys = false; // Format57/58: ordinary/ordered DISTINCT tuple.
@@ -148,7 +150,7 @@ NativeFragment serialize_native_partial_groups_fragment(duckdb::Connection &, Na
 NativeFragment serialize_native_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_ordered_window_group_limit_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_complete_aggregate_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
-NativeFragment serialize_native_ordered_join_fragment(duckdb::Connection &, NativeLogicalPlan &, bool left_outer = false, uint32_t existence = 0);
+NativeFragment serialize_native_ordered_join_fragment(duckdb::Connection &, NativeLogicalPlan &, bool left_outer = false, uint32_t existence = 0, uint32_t outer = 0);
 NativeFragment serialize_native_composite_join_fragment(duckdb::Connection &, NativeLogicalPlan &,
     std::optional<NativeBroadcastJoin> broadcast = {},bool inherited_domain = false);
 NativeFragment serialize_native_composite_set_fragment(duckdb::Connection &,NativeLogicalPlan &);
@@ -166,6 +168,7 @@ NativeFragment serialize_native_map_fragment(duckdb::Connection &, NativeLogical
     const std::vector<uint32_t> &builds);
 NativeFragment serialize_native_range_fragment(duckdb::Connection &,NativeLogicalPlan &,const NativeRangeContract &);
 NativeFragment serialize_native_seeded_generator_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
+NativeFragment serialize_native_replicate_rows_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_expand_fragment(duckdb::Connection &, NativeLogicalPlan &);
 NativeFragment serialize_native_local_pipeline_fragment(duckdb::Connection &connection, NativeLogicalPlan &plan);
 NativeFragment serialize_native_local_sort_lineage_fragment(duckdb::Connection &, NativeLogicalPlan &);

@@ -449,7 +449,10 @@ def main():
         master_process=children[-1]
         timing_phase('worker_start')
         worker_endpoint=start([binary,'worker',endpoint,'127.0.0.1:0',root/'worker'],'worker');worker_process=children[-1]
-        if args.case in SPARK_READ_CASES or args.case in NATIVE_QUERY_CASES or args.case in ('physical-boundary-contracts', 'physical-computation-contracts','physical-closed-inputs','physical-row-domains','physical-expression-keys','physical-input-reads','physical-order-demand','physical-result-contract','physical-multi-window','physical-hidden-order','physical-combinations','physical-operators-first-batch','physical-pipeline','native-query','native-values','native-relations','native-subqueries'):start([binary,'worker',endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
+        worker_processes=[worker_process]
+        if args.case in SPARK_READ_CASES or args.case in NATIVE_QUERY_CASES or args.case in ('physical-boundary-contracts', 'physical-computation-contracts','physical-closed-inputs','physical-row-domains','physical-expression-keys','physical-input-reads','physical-order-demand','physical-result-contract','physical-multi-window','physical-hidden-order','physical-combinations','physical-operators-first-batch','physical-pipeline','native-query','native-values','native-relations','native-subqueries'):
+            start([binary,'worker',endpoint,'127.0.0.1:0',root/'native-worker'],'worker-native')
+            worker_processes.append(children[-1])
         timing_phase('frontend_init')
         password=root/'password';password.write_text('resident-test-password\n');password.chmod(0o600)
         run([binary,'frontend','pg','init',frontend,'--deps',args.deps,'--module',module,'--master',endpoint,'--port','55439','--socket-dir',sockets,'--listen','','--password-file',password,'--auth-local','trust'])
@@ -570,7 +573,7 @@ def main():
             if args.case=='spark-read':
                 from pg_spark_read import run_spark_read
                 run_spark_read(client=client,query=query,db=db,source_files=spark_source_files,
-                    root=root,literal=literal,failed=failed)
+                    root=root,literal=literal,failed=failed,workers=worker_processes,endpoint=endpoint)
             else:
                 from pg_spark_aqe import run_spark_aqe
                 run_spark_aqe(client=client,query=query,db=db,source_files=spark_source_files,

@@ -1,3 +1,5 @@
+#include "lemo/execution/joins/sort_merge_join_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "native_rdd_fixture.hpp"
@@ -251,6 +253,28 @@ void exercise(const TableDefinition &fixed) {
         const auto full_left_attrs=full_left->output();check(full_left_attrs.size()==full_attrs.size(),"FullOuter BuildLeft changed output width");
         for(size_t i=0;i<full_attrs.size();++i)check(full_left_attrs[i]->fast_equals(*full_attrs[i]),
             "FullOuter BuildLeft changed logical output identity/nullable");
+        for (bool full_outer : {false, true}) {
+            c::JoinType::Ptr type = full_outer ? c::JoinType::Ptr(test::native_rdd::make<c::FullOuter>()) :
+                c::JoinType::Ptr(test::native_rdd::make<c::RightOuter>());
+            auto candidate = test::native_rdd::make<e::joins::SortMergeJoinExec>(plan->left_keys(), plan->right_keys(),
+                type, std::nullopt, left_plan, right_plan);
+            const auto ordering = candidate->required_child_ordering();
+            auto sorted_left = test::native_rdd::make<e::SortExec>(ordering[0], false, left_plan);
+            auto sorted_right = test::native_rdd::make<e::SortExec>(ordering[1], false, right_plan);
+            auto left_rdd = backend->sort(sorted_left, left), right_rdd = backend->sort(sorted_right, right);
+            auto merge = test::native_rdd::make<e::joins::SortMergeJoinExec>(plan->left_keys(), plan->right_keys(),
+                type, std::nullopt, sorted_left, sorted_right);
+            auto merge_rdd = test::native_rdd::cast<NativeJoinPlanningRDD>(backend->sort_merge_join(merge, left_rdd, right_rdd));
+            check(merge_rdd && merge_rdd->get_num_partitions() == 2 && merge_rdd->dependencies()->size() == 2,
+                "Right/Full SMJ lost actual paired Hash reducers");
+            const auto compiled = compile_native_rdd_region(*merge_rdd);
+            const auto &fragment = compiled.computation->fragment();
+            check(fragment.format_version == (full_outer ? 93u : 92u) && native_task_protocol(fragment) == 104 &&
+                fragment.partitioning.scope == NativePartitionScope::HashJoin && fragment.sources.size() == 2,
+                "Right/Full SMJ lost its explicit Worker qualification");
+            check(full_outer ? merge->output_ordering().empty() : !merge->output_ordering().empty(),
+                "Right/Full SMJ declared the wrong output ordering contract");
+        }
         const auto probe_scan=physical_scan(fixed,splits),build_scan=physical_scan(fixed,splits);
         auto bhj=test::native_rdd::make<e::joins::BroadcastHashJoinExec>(e::SparkPlan::Expressions{probe_scan->output()[0]},
             e::SparkPlan::Expressions{build_scan->output()[0]},test::native_rdd::make<c::Inner>(),c::BuildRight,

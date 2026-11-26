@@ -4,6 +4,7 @@ lemo_module(lemo_native_fragment
   modules/query/native_planning/src/fragment.cpp
   modules/query/native_planning/src/fragment_shape.cpp
   modules/query/native_planning/src/fragment_expand.cpp
+  modules/query/native_planning/src/fragment_replicate_rows.cpp
   modules/query/native_planning/src/fragment_window_limit.cpp
   modules/query/native_planning/src/fragment_offset.cpp
   modules/query/native_planning/src/fragment_rank.cpp

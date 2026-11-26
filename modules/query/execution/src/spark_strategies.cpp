@@ -1,3 +1,5 @@
+#include "lemo/execution/replicate_rows_exec.hpp"
+#include "lemo/catalyst/expressions/replicate_rows.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -254,6 +256,16 @@ BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Pt
             ? exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_NONE : exchange::ShuffleOrigin::REBALANCE_PARTITIONS_BY_COL;
         return {catalyst::NodeFactory<exchange::ShuffleExchangeExec>::make(access, rebalance->partitioning(),
             plan_later(rebalance->child()), origin, rebalance->opt_advisory_partition_size())};
+    }
+    if (const auto generate = access.cast<const c::Generate>(plan)) {
+        const auto replicate = access.cast<const c::ReplicateRows>(generate->generator());
+        if (!replicate || generate->outer() || generate->qualifier()) return {};
+        SparkPlan::Expressions arguments;
+        for (const auto &argument : replicate->children()) arguments.push_back(argument);
+        const auto required = generate->required_child_output();
+        arguments.insert(arguments.begin() + 1, required.begin(), required.end());
+        return {c::NodeFactory<ReplicateRowsExec>::make(access, std::move(arguments),
+            generate->output(), plan_later(generate->child()))};
     }
     if(const auto expand=catalyst::CurrentAccess::get().cast<const c::Expand>(plan))return {catalyst::NodeFactory<ExpandExec>::make(access, expand->projections(),expand->output(),plan_later(expand->child()))};
     if (const auto range = catalyst::CurrentAccess::get().cast<const c::Range>(plan))

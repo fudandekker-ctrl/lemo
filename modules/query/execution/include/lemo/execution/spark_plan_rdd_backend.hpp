@@ -15,6 +15,7 @@ namespace aggregate { class HashAggregateExec; class SortAggregateExec; }
 namespace window { class WindowExec; class WindowGroupLimitExec; }
 class CollectMetricsExec;
 class ExpandExec;
+class ReplicateRowsExec;
 class ProjectExec;
 class UnionExec;
 class CoalesceExec;
@@ -96,6 +97,9 @@ public:
     }
     virtual BatchRDDPtr coalesce(PlanningBorrow<const CoalesceExec>, BatchRDDPtr) const {
         throw std::logic_error("Coalesce requires its actual native narrow dependency backend");
+    }
+    virtual BatchRDDPtr replicate_rows(PlanningBorrow<const ReplicateRowsExec>, BatchRDDPtr) const {
+        throw std::logic_error("ReplicateRows requires its native partition-local RDD backend");
     }
     virtual BatchRDDPtr expand(PlanningBorrow<const ExpandExec>, BatchRDDPtr) const {
         throw std::logic_error("Expand requires its native partition-local RDD backend");

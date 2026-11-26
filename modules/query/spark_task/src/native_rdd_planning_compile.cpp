@@ -1,3 +1,4 @@
+#include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "native_rdd_compile_internal.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
@@ -520,12 +521,14 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
     auto output=output_layout->storage_schema();
     for(const auto &field:output)plan.names.emplace_back(field.name);
-    uint32_t ordered_existence_join=0;
+    uint32_t ordered_existence_join=0, ordered_outer_join=0;
     bool ordered_left_join=false, ordered_join=false, composite_join=false, local_sort=false, global_sort=false, any_join=false;
     size_t local_limits=0,global_limits=0;
     const auto inspect=[&](const auto &self,const e::SparkPlan::Ptr &node)->void {
         if(cutoffs.count((node ? &*node : nullptr)))return;
         if(const auto join=e::CurrentAccess::get().cast<const e::joins::SortMergeJoinExec>(node)) {
+            ordered_outer_join=e::CurrentAccess::get().cast<const c::RightOuter>(join->join_type())?1:
+                e::CurrentAccess::get().cast<const c::FullOuter>(join->join_type())?2:0;
             any_join=true;ordered_join=true;ordered_left_join=bool(e::CurrentAccess::get().cast<const c::LeftOuter>(join->join_type()));
             ordered_existence_join=e::CurrentAccess::get().cast<const c::LeftSemi>(join->join_type())?1:e::CurrentAccess::get().cast<const c::LeftAnti>(join->join_type())?2:0;
         }
@@ -570,7 +573,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
          (e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(rdd.region()) &&
           e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(rdd.region())->is_null_aware_anti_join()));
     auto fragment=native_subquery ? serialize_native_partitioned_subquery_fragment(connection,plan,
-        broadcast_roles.probe_port,{broadcast_roles.build_port}) : candidate ? serialize_native_ordered_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
+        broadcast_roles.probe_port,{broadcast_roles.build_port}) : candidate ? serialize_native_ordered_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(rdd.region()) ? serialize_native_replicate_rows_fragment(connection,plan) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join,ordered_outer_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
         serialize_native_broadcast_fragment(connection,plan,broadcast_roles)) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
@@ -620,7 +623,7 @@ NativeRDDCompiledRegion compile_native_rdd_region(const NativeRDDRegionSelection
         const std::optional<Schema> &storage_schema) {
     const auto narrow = selection.root ? e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(selection.root) :
         e::PlanningBorrow<const NativeNarrowPlanningRDD>{};
-    if (narrow && e::CurrentAccess::get().cast<const e::ExpandExec>(narrow->region()) && !selection.inputs.empty()) {
+    if (narrow && (e::CurrentAccess::get().cast<const e::ExpandExec>(narrow->region()) || e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(narrow->region())) && !selection.inputs.empty()) {
         require(selection.inputs.size() == 1 && selection.inputs[0].owner == narrow->parent() &&
             selection.inputs[0].boundary == narrow->region()->children()[0] && selection.inputs[0].storage_schema &&
             (selection.inputs[0].role == NativeRDDRegionInputRole::Boundary ||

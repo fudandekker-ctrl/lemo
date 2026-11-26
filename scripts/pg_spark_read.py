@@ -1,14 +1,18 @@
 """Explicit Spark read-profile PG integration, using the resident fixture owners."""
 from collections import Counter
 import json
+import os
+import signal
+import time
 import re
 import struct
 
 from plan_description import task_counts, source_stages, stage_sections, input_summaries
 from test_pg_custom_scan import packet
+from test_worker_resources import rpc
 
 
-def run_spark_read(*, client, query, db, source_files, root, literal, failed):
+def run_spark_read(*, client, query, db, source_files, root, literal, failed, workers, endpoint):
     assert len(source_files) == 3 and source_files[0] == source_files[2], source_files
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     evidence = []
@@ -297,14 +301,179 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
                          'statement_describe': True, 'tasks': counts, 'distributed_plan': physical,
                          'partition_key_count': partition_keys, 'hash_domain': hash_domain,
                          'result_comparison': 'bag; full-payload keys for row_number'})
-    # These failures stay within ordinary business-table SQL. They must refuse
-    # the uninstalled native families rather than invoke the old whole-query path.
+    # B01-B04 source closure: exercise the formal PG/Spark/Worker chain,
+    # comparing complete bags with an independent DuckDB query over exactly
+    # the same fixed file occurrences (including the repeated first file).
+    closure_queries = [
+        ('empty-filter', 'SELECT user_id,amount FROM business.orders WHERE user_id=999999'),
+        ('count-expression', 'SELECT count(1) FROM business.orders'),
+        ('ordinary-sum', 'SELECT sum(amount) FROM business.orders'),
+        ('ordinary-avg', 'SELECT CAST(avg(amount) AS DECIMAL(18,2)) FROM business.orders'),
+        ('global-empty', 'SELECT count(*),sum(amount),avg(amount),min(amount),max(amount) '
+         'FROM business.orders WHERE user_id=999999'),
+        ('ordinary-join', 'SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id'),
+        ('right-join', 'SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.orders l '
+         'RIGHT JOIN business.orders r ON l.user_id=r.user_id AND l.amount<r.amount'),
+        ('full-join', 'SELECT l.user_id,l.amount,r.user_id,r.amount FROM business.orders l '
+         'FULL JOIN business.orders r ON l.user_id=r.user_id AND l.amount<r.amount'),
+        ('intersect-all', 'SELECT user_id,amount FROM business.orders WHERE amount<=20 '
+         'INTERSECT ALL SELECT user_id,amount FROM business.orders WHERE amount>=20'),
+        ('except-all', 'SELECT user_id,amount FROM business.orders '
+         'EXCEPT ALL SELECT user_id,amount FROM business.orders WHERE amount=20'),
+        ('intersect-all-empty', 'SELECT user_id FROM business.orders '
+         'INTERSECT ALL SELECT user_id FROM business.orders WHERE user_id=999999'),
+        ('except-all-empty', 'SELECT user_id FROM business.orders '
+         'EXCEPT ALL SELECT user_id FROM business.orders WHERE user_id=999999'),
+        ('except-all-self', 'SELECT user_id,amount FROM business.orders '
+         'EXCEPT ALL SELECT user_id,amount FROM business.orders'),
+        ('computed-topk', 'SELECT user_id,amount FROM business.orders ORDER BY user_id+amount ASC NULLS LAST,'
+         'user_id ASC NULLS LAST,amount ASC NULLS LAST LIMIT 6 OFFSET 1'),
+        ('membership-values', 'SELECT o.user_id,o.amount,'
+         'o.user_id IN (SELECT i.user_id FROM business.orders i) AS member,'
+         'o.user_id NOT IN (SELECT i.user_id FROM business.orders i) AS absent FROM business.orders o'),
+        ('membership-empty', 'SELECT o.user_id,'
+         'o.user_id IN (SELECT i.user_id FROM business.orders i WHERE i.user_id=999999),'
+         'o.user_id NOT IN (SELECT i.user_id FROM business.orders i WHERE i.user_id=999999) FROM business.orders o'),
+        ('membership-filter', 'SELECT o.user_id,o.amount FROM business.orders o '
+         'WHERE o.user_id IN (SELECT i.user_id FROM business.orders i WHERE i.amount=20)'),
+        ('null-aware-anti', 'SELECT o.user_id,o.amount FROM business.orders o '
+         'WHERE o.user_id NOT IN (SELECT i.user_id FROM business.orders i)'),
+        ('correlated-membership', 'SELECT o.user_id,o.amount,'
+         '(o.user_id,o.amount) IN (SELECT i.user_id,i.amount FROM business.orders i WHERE i.amount>=o.amount) '
+         'FROM business.orders o'),
+        ('exists-values', 'SELECT o.user_id,EXISTS(SELECT 1 FROM business.orders i),'
+         'NOT EXISTS(SELECT 1 FROM business.orders i WHERE i.user_id=999999) FROM business.orders o'),
+        ('correlated-exists', 'SELECT o.user_id,o.amount,'
+         'EXISTS(SELECT 1 FROM business.orders i WHERE i.user_id=o.user_id AND i.amount>o.amount) FROM business.orders o'),
+        ('semi-anti', 'SELECT o.user_id,o.amount FROM business.orders o '
+         'WHERE NOT EXISTS(SELECT 1 FROM business.orders i WHERE i.user_id=o.user_id AND i.amount>o.amount)'),
+        ('scalar-zero', 'SELECT o.user_id,(SELECT i.amount FROM business.orders i WHERE i.user_id=999999) '
+         'FROM business.orders o'),
+        ('scalar-one', 'SELECT o.user_id,(SELECT i.amount FROM business.orders i WHERE i.amount=20) FROM business.orders o'),
+        ('scalar-nested', 'SELECT (SELECT (SELECT i.amount FROM business.orders i WHERE i.amount=20) '
+         'FROM business.orders m WHERE m.amount=20) FROM business.orders o'),
+        ('correlated-count', 'SELECT o.user_id,(SELECT count(*) FROM business.orders i WHERE i.user_id=o.user_id) '
+         'FROM business.orders o'),
+        ('correlated-count-having', 'SELECT o.user_id,'
+         '(SELECT count(*) FROM business.orders i WHERE i.user_id=o.user_id HAVING count(*)>0) FROM business.orders o'),
+        ('computed-group-filter-having', 'SELECT coalesce(user_id,0) AS k,count(*),'
+         'sum(amount) FILTER(WHERE amount>10),min(amount),max(amount) FROM business.orders '
+         'GROUP BY coalesce(user_id,0) HAVING count(*)>1'),
+        ('multiple-distinct', 'SELECT amount IS NULL AS null_key,count(DISTINCT amount),count(DISTINCT user_id),'
+         'sum(amount) FILTER(WHERE amount>10) FROM business.orders GROUP BY amount IS NULL'),
+        ('arithmetic-branches', 'SELECT user_id,CASE WHEN amount IS NULL THEN 0 ELSE '
+         '(user_id+1)*amount END AS computed FROM business.orders WHERE user_id IS NOT NULL'),
+        ('decimal-expression', 'SELECT CAST(amount AS DECIMAL(18,2))+CAST(0.25 AS DECIMAL(18,2)) FROM business.orders'),
+        ('date-day', "SELECT DATE '2020-01-01'+CAST(user_id AS INTEGER) FROM business.orders"),
+    ]
+
+    def closure_text(value):
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            return 't' if value else 'f'
+        return str(value)
+
+    for name, sql in closure_queries:
+        oracle = db.execute(sql.replace('business.orders', scan))
+        reference_types = [str(column[1]) for column in oracle.description]
+        reference = oracle.fetchall()
+        expected = [[closure_text(value) for value in row] for row in reference]
+        observed, errors, description, _ = client.query(sql)
+        assert not errors, (name, sql, errors)
+        if name == 'computed-topk':
+            assert observed == expected, (name, sql, observed, expected)
+        else:
+            assert Counter(map(tuple, observed)) == Counter(map(tuple, expected)), (name, sql, observed, expected)
+        assert description and struct.unpack_from('!H', description)[0] == len(reference_types), description
+        offset, public_oids = 2, []
+        for native_type in reference_types:
+            end = description.index(b'\0', offset)
+            oid = struct.unpack_from('!I', description, end + 7)[0]
+            decimal = re.fullmatch(r'DECIMAL\((\d+),(\d+)\)', native_type)
+            expected_oid = 1700 if decimal else {'BOOLEAN': 16, 'INTEGER': 23, 'BIGINT': 20,
+                'HUGEINT': 1700, 'DOUBLE': 701, 'DATE': 1082}[native_type]
+            assert oid == expected_oid, (name, native_type, oid, expected_oid)
+            if decimal:
+                precision, scale = map(int, decimal.groups())
+                assert struct.unpack_from('!i', description, end + 13)[0] == ((precision << 16) | scale) + 4, (name, native_type, description)
+            public_oids.append(oid)
+            offset = end + 19
+        assert offset == len(description), description
+        explained = json.loads(query('EXPLAIN (FORMAT JSON) ' + sql)[0][0])[0]
+        assert explained['Planning Path'] == 'native' and explained['Fallback'].startswith('disabled'), explained
+        physical = explained['Distributed Plan']
+        assert 'Spark SQLExecutionRDD' in physical, physical
+        print(f'SPARK_CLOSURE_PLAN case={name} rows={len(observed)}\n{physical}', flush=True)
+        evidence.append({'case': name, 'sql': sql, 'rows': len(observed), 'closure': True,
+                         'public_columns': len(reference_types), 'public_type_oids': public_oids,
+                         'distributed_plan': physical,
+                         'result_comparison': 'complete sequence' if name == 'computed-topk' else 'complete bag'})
+
+    # Cardinality failures must survive the real preparation/Worker boundary;
+    # the same connection must remain usable after each error.
+    for name, sql in [
+        ('scalar-many', 'SELECT (SELECT amount FROM business.orders) FROM business.orders'),
+        ('correlated-scalar-many', 'SELECT (SELECT i.amount FROM business.orders i '
+         'WHERE i.user_id=o.user_id) FROM business.orders o'),
+    ]:
+        failed(sql, '21000')
+        assert query('SELECT count(*) FROM business.orders') == [[str(db.execute('SELECT count(*) FROM '+scan).fetchone()[0])]], name
+        evidence.append({'case': name, 'sql': sql, 'closure': True, 'expected_sqlstate': '21000'})
+
+    # Use the resident lifecycle fixture's owned-process STOP/CONT technique.
+    # Wait for the actual preparation Coordinator event, rather than cancelling
+    # before planning or inventing a slow production expression/fault hook.
+    assert len(workers) == 2, workers
+    master_log = root / 'coordinator.log'
+
+    def preparation_events():
+        records = []
+        for line in master_log.read_text().splitlines():
+            try:
+                record = json.loads(line[line.index('{'):])
+            except (ValueError, json.JSONDecodeError):
+                continue
+            if record.get('event') == 'planning_job_started':
+                records.append(record)
+        return records
+
+    before_preparations = len(preparation_events())
+    stopped = []
+    try:
+        for worker in workers:
+            assert worker.poll() is None, worker.returncode
+            os.kill(worker.pid, signal.SIGSTOP)
+            stopped.append(worker)
+        sql = ('SELECT (SELECT i.amount FROM business.orders i WHERE i.amount=20) '
+               'FROM business.orders o')
+        client.socket.sendall(packet(b'Q', sql.encode() + b'\0'))
+        deadline = time.monotonic() + 3
+        while len(preparation_events()) == before_preparations:
+            assert time.monotonic() < deadline, master_log.read_text()[-8000:]
+            time.sleep(.01)
+        client.cancel()
+        time.sleep(.05)
+    finally:
+        for worker in stopped:
+            if worker.poll() is None:
+                os.kill(worker.pid, signal.SIGCONT)
+    _, errors, _, _ = client.read_until(b'Z')
+    assert errors and errors[0]['C'] == '57014', errors
+    deadline = time.monotonic() + 6
+    while True:
+        diagnostics = rpc(endpoint, 6, 'LEMO_CLUSTER 1 diagnostics')
+        if re.search(r'^(?:LEMO|CSPARK)_QUERIES 1 0$', diagnostics, re.MULTILINE):
+            break
+        assert time.monotonic() < deadline, diagnostics
+        time.sleep(.02)
+    assert query('SELECT count(*) FROM business.orders') == [[str(db.execute('SELECT count(*) FROM '+scan).fetchone()[0])]]
+    evidence.append({'case': 'cancel-scalar-preparation', 'sql': sql, 'closure': True,
+                     'expected_sqlstate': '57014', 'actual_preparation_started': True,
+                     'public_registry_drained': True, 'connection_reused': True})
+
+    # Families still outside the certified native input domain retain refusal.
     unsupported = [
-        'SELECT user_id,amount FROM business.orders WHERE user_id=999999',
-        'SELECT count(1) FROM business.orders',
-        'SELECT sum(amount) FROM business.orders',
-        'SELECT l.user_id FROM business.orders l JOIN business.orders r ON l.user_id=r.user_id',
-        'SELECT user_id,amount FROM business.orders ORDER BY user_id+amount LIMIT 2',
         'SELECT user_id,amount FROM business.orders ORDER BY user_id FETCH FIRST 2 ROWS WITH TIES',
     ]
     # SQLSTATE is checked at the real boundary that rejects each query. Some
@@ -346,4 +515,4 @@ def run_spark_read(*, client, query, db, source_files, root, literal, failed):
     }, indent=2) + '\n')
     print('PASS explicit Spark PG read profile: real Scan/Filter/Project and ordinary COUNT Aggregate, '
           'ordered LIMIT/OFFSET and unordered Collect slices, global and direct-partition ranking Window, NULL/duplicate/empty-result, '
-          'actual map/reducer domains, public labels and unsupported-family refusal', flush=True)
+          'B01-B04 subquery/aggregate/expression closure, actual map/reducer domains, public labels and unsupported-family refusal', flush=True)

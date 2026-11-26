@@ -94,6 +94,22 @@
 
 定位依据（均为本次实读）：B01的[入口Builder](../../modules/query/native_planning/src/catalyst_query.cpp) `Builder::build_block/scalar_value`、[准入](../../modules/query/native_planning/src/catalyst_optimizer_read.cpp) `validate_native_optimizer_read_plan/check_expression`、[services](../../modules/query/native_planning/src/catalyst_optimizer_settings.cpp) `make_native_read_optimizer_settings`、[谓词降低](../../modules/query/catalyst/src/optimizer/rewrite_predicate_subquery.cpp) `domain/in_conditions/handle_unary`，以及[join执行](../../modules/query/execution/src/joins/broadcast_hash_join_exec.cpp) `do_execute`和[JoinSelection](../../modules/query/execution/src/join_selection.cpp)。B02为同Builder的`aggregate`、准入的Aggregate/Expand分支和[聚合策略](../../modules/query/execution/src/aggregate/agg_utils.cpp)依赖；未重新逐函数审计所有聚合kernel。B03为同Builder/准入和[编译器](../../modules/query/native_planning/src/catalyst_expression.cpp) `compile_bound`。B04另见上方完整接缝及固定源码依据；默认旧链、全部Task算子/数据源和生产部署状态不在本次复审范围。
 
+### Join／集合操作消费者接续（源码接入，运行未验证）
+
+用户已确认两项必要扩展，按先Join后ALL实施：Right/Full SMJ显式片段及Worker资格；仅INTERSECT ALL／EXCEPT ALL所需ReplicateRows物理描述、窄RDD及DuckDB Task。仍禁止编译、全部测试及runner预览。前轮受管构建已主动中断，未取得完整构建或测试结果；原验收夹具修改保留。
+
+| 机制 | 已有消费者及本轮实现 | 默认接入、DuckDB资格及剩余范围 |
+|---|---|---|
+| 普通Join | 原SHJ的Right BuildLeft与Full、限定BHJ/BNLJ完整build路径复用；[SMJ执行](../../modules/query/execution/src/joins/sort_merge_join_exec.cpp)、QE和RDD补Right/Full，沿实际双Hash Shuffle、完整同序键和配对reducer，不改JoinSelection分支 | [ordered_join_contract](../../modules/query/native_planning/src/fragment_partition.cpp)为RIGHT格式92、FULL格式93重证真实类型与双侧ASC NULLS FIRST局部Sort；Right重证右键输出顺序，Full拒绝声明输出有序。最低Task104，经Region/缓存/结果/sparse/Protobuf传播，旧Worker拒绝。非等值BNLJ Full的全局build匹配协调仍未纳入 |
+| DISTINCT集合及Union | Builder已有七种集合节点；UNION ALL、Distinct→Aggregate、INTERSECT/EXCEPT DISTINCT→NULL-safe semi/anti已有路径 | 不重写源集合规则；保持INTEGER/BIGINT结果tuple等现有资格，不据ALL接入扩大类型族 |
+| INTERSECT ALL／EXCEPT ALL | 复用[原Rewrite规则](../../modules/query/catalyst/src/optimizer/replace_operators.cpp)的Union标记、Count/Sum、全tuple分组、正值过滤及min/差值；Before接已认证集合键，After只接非outer的ReplicateRows Generate。[BasicOperators](../../modules/query/execution/src/spark_strategies.cpp)补[ReplicateRowsExec](../../modules/query/execution/include/lemo/execution/replicate_rows_exec.hpp)，连接实际同query父RDD和OneToOne依赖 | [原生Task](../../modules/query/spark_task/src/replicate_rows.cpp)固定0、倍率、1及payload，使用DuckDB原生流式range的projected_input携列，不逐副本重算。BIGINT/原生SUM HUGEINT倍率经checked BIGINT转换；0/负值生成0行。格式94／最低Task105由[独立原生树证明](../../modules/query/native_planning/src/fragment_replicate_rows.cpp)重证唯一typed来源、精确range函数身份、参数、槽和RowLocal；不开放通用Generate，不增加Stage/Worker数据字段或DuckDB补丁 |
+
+最低Worker资格取完整计算能力与指标封套能力的最大值；保留既有Task103指标封套，嵌套104/105并按实际计算能力派发，不能因带指标退回103。未知格式、混合能力、表输出及mapped-read封套继续拒绝。原producer、复制body和消费者沿现有Region组合，实际选中Shuffle输入、取消、Attempt发布及回收权威不变；未对失败恢复作运行验证。
+
+上游实读固定Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的SortMergeJoinExec、OuterJoinSuite、Optimizer.scala的RewriteExceptAll/RewriteIntersectAll、SetOperationSuite、generators.scala的ReplicateRows及GenerateExec：保留重复/NULL/空域、完整分组和倍率/payload先求值。DuckDB 2.0.0实读`src/function/table/range.cpp`、`physical_tableinout_function.cpp`、`plan_get.cpp`、`logical_get.cpp`，采用原生流式in/out及原生列引用；列表range的`2^32`限制不适用于此实现。保留DuckDB局部计算、内存/spill和native SUM返回类型，不迁JVM行循环。只认证源规则所需绑定属性payload，不迁通用generator表达式求值及terminate能力。
+
+本轮补充codec/RDD/正式PG入口断言源码，覆盖Join类型/排序/完整键及拒绝，复制倍率、NULL重复、空输入、格式篡改和旧Worker拒绝；没有运行这些断言。隔离完整快照的独立静态复审发现旧文档及协议断言夹具问题，均已修正；结论限于静态源码，不将接线记为运行贯通，B01–B04运行验收保持暂停。
+
 ### 可选或专项能力
 
 Bloom/runtime filter、CBO/metadata-only等可选优化的provider，MapObjects/ExternalMapToCatalyst及JVM对象适配、Python/Pandas/UDTF、流式和写入能力单列，不阻挡基本读SQL收口。可选优化关闭时仍应有合法的基础执行计划；缺必需的普通Join/聚合消费者不能伪装成“可选优化未开”。JSON/CSV继续排除；Rand维持已确认资格门禁，随机执行合同不扩展。完整日期/集合函数家族也不因B03涉及日期类型而自动纳入。
@@ -2914,16 +2930,16 @@ DISTINCT Intersect/Except 降低为 NULL-safe LeftSemi/LeftAnti Join 外包 Dist
 
 plans 层 SetOperationBackend 是 query-owned 原生语义接缝，只绑定 First/Sum/Count 和比较，结果 LP 不持有连接。DuckDB SUM(BIGINT) 返回 HUGEINT，生成的阈值通过原生 Cast 对齐，保留原生返回类型；ReplicateRows 乘数描述接受原生整数。ALL 目前仅接受无 alias 的原生整数 key：能够比较不等于聚合代表值能直接还原原值，其他域明确拒绝，未通过归一化或 C++ 值计算放行。
 
-[ReplicateRows](../../modules/query/catalyst/include/lemo/catalyst/expressions/replicate_rows.hpp)保留 Generator children/elementSchema/复制结构，输出 colN 默认可空，沿原类型及附件；没有移入 Spark InternalRow 求值。其原生 Task 行生成尚未实现，编译明确拒绝，不能把本轮 LP 降低宣称为 ALL 可执行。计算、内存及 spill 始终归 DuckDB。
+[ReplicateRows](../../modules/query/catalyst/include/lemo/catalyst/expressions/replicate_rows.hpp)保留 Generator children/elementSchema/复制结构，输出 colN 默认可空，沿原类型及附件；没有移入 Spark InternalRow 求值。其ALL专用物理/窄RDD/原生流式range Task现已按[消费者接续](#optimizer-basic-sql-closure)补入；通用Generate仍未接，新增链未编译/未运行，不宣称运行贯通。计算、内存及 spill 始终归 DuckDB。
 
 [聚焦测试](../../modules/query/catalyst/tests/replace_operators_test.cpp)检查结构、原生绑定、输出身份、父表达式映射、空/NULL/重复、未知域拒绝及未执行边界。原生 SQL 公式与原生 ALL 的对照只证明公式，不是本项目 LP/Task 或分布式运行证据。
 
 | 所属模块 / 待办 | 影响与完成条件 |
 |---|---|
-| execution/native / ReplicateRows | ALL 计划已有永久描述，但不能执行。完成条件为完整 DuckDB Task 中原生生成行、乘数 HUGEINT/溢出/空和 NULL、取消及 spill 边界验证；不能用 C++ 逐行生成或普通算子间物化补洞 |
+| execution/native / ReplicateRows | ALL专用原生复制消费者源码已接，剩余为BIGINT/HUGEINT溢出、重复/NULL/空、取消及spill运行验证；禁止编译/测试期间不关闭验收，也不扩通用Generate |
 | native / ALL 额外 key 域 | 整数以外明确拒绝；需证明原生分组相等性、代表值、输出及类型附件一致后逐域开放；不能以比较可绑定代替证明 |
 | optimizer / ReplaceExceptWithFilter | [完整规则及残留Filter资格保护](#replace-except-with-filter-qualification)已接入原七规则批次；一般AntiJoin降低保留。限定测试与完整SQL/Task边界分别记录，不以反例夹具当生产验收 |
-| optimizer/frontend / 默认编排及输入解析 | 完整默认批次、Analyzer/QueryExecution 与 PG 入口仍未闭合；当前组件不替代完整默认优化器，类型对齐失败明确拒绝，不隐式 Gather |
+| optimizer/frontend / 默认编排及输入解析 | B01–B04默认源码接缝见[收口owner](#optimizer-basic-sql-closure)，运行验收仍未完成；类型对齐失败明确拒绝，不隐式Gather |
 
 
 <a id="cte-predicate-column-pushdown"></a>

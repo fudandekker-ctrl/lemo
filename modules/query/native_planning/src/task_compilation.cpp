@@ -62,11 +62,13 @@ NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragmen
             key.field = static_cast<uint32_t>(field - source->schema.begin());
         }
     }
-    result.ordered_join=fragment.format_version==65 || fragment.format_version==72 || fragment.format_version==76 || fragment.format_version==77;
+    result.ordered_join=fragment.format_version==92 || fragment.format_version==93 || fragment.format_version==65 || fragment.format_version==72 || fragment.format_version==76 || fragment.format_version==77;
     result.expand=fragment.format_version==82;
+    result.replicate_rows=fragment.format_version==94;
     result.ordered_window_candidates=fragment.format_version==89;
     result.ordered_existence_join=fragment.format_version==76?1:fragment.format_version==77?2:0;
     result.ordered_left_join=fragment.format_version==72;
+    result.ordered_outer_join=fragment.format_version==92?1:fragment.format_version==93?2:0;
     result.composite_join_keys=fragment.format_version==51 || fragment.format_version==60;
     result.composite_join_reuse=fragment.format_version==60;
     result.composite_window_keys=fragment.format_version==55 || (fragment.format_version==61 && fragment.partitioning.keys.size()>1);
@@ -139,6 +141,20 @@ Schema native_intermediate_schema(const d::vector<d::LogicalType> &types) {
 
 static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fragment,
     std::vector<NativeTaskSource> sources, Schema output_schema) {
+    if (fragment.replicate_rows && !(fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::RowLocal &&
+        fragment.partitioning->keys.empty() && fragment.output_lineage.empty() && !fragment.topn && !fragment.range &&
+        !fragment.offset && !fragment.rank && !fragment.state_codec && !fragment.state_window && !fragment.composition &&
+        !fragment.window && !fragment.any_join && !fragment.set_operations && !fragment.subqueries && fragment.generators &&
+        !fragment.values && !fragment.join_keys && !fragment.partition_pairs && !fragment.local_pipeline &&
+        !fragment.expand && !fragment.seeded_generator && !fragment.range_input && !fragment.collection_partitions &&
+        !fragment.preserved_join_lineage && !fragment.aggregate_lineage && !fragment.composite_aggregate_lineage &&
+        !fragment.dedup_lineage && !fragment.window_lineage && !fragment.ordered_join && !fragment.partitioned_subquery &&
+        !fragment.ordered_distinct && !fragment.extended_nested_loop && !fragment.topn_codec_candidate &&
+        !fragment.composite_join_keys && !fragment.composite_join_reuse && !fragment.composite_window_keys &&
+        !fragment.composite_distinct_keys && !fragment.composite_set_keys && !fragment.window_frames &&
+        !fragment.window_values && !fragment.window_ranges && !fragment.input_pipeline && !fragment.input_limits &&
+        !fragment.input_topk && !fragment.input_sort && !fragment.zero_limit && !fragment.local_sort_lineage))
+        throw std::invalid_argument("ReplicateRows mixed capability or missing row-local proof");
     if (fragment.expand && !(fragment.partitioning && fragment.partitioning->scope == NativePartitionScope::RowLocal &&
         fragment.partitioning->keys.empty() && fragment.output_lineage.empty() && !fragment.topn && !fragment.range &&
         !fragment.offset && !fragment.rank && !fragment.state_codec && !fragment.state_window && !fragment.composition &&
@@ -234,9 +250,12 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
     if(fragment.ordered_left_join && !fragment.ordered_join)throw std::invalid_argument("ordered LEFT requires ordered Join capability");
     if(fragment.ordered_existence_join && (!fragment.ordered_join || fragment.ordered_left_join || fragment.ordered_existence_join>2))
         throw std::invalid_argument("ordered existence requires one exact type qualification");
-    if(fragment.ordered_join) {result.format_version=fragment.ordered_existence_join?75+fragment.ordered_existence_join:fragment.ordered_left_join?72:65;result.join_keys=true;}
+    if(fragment.ordered_outer_join && (!fragment.ordered_join || fragment.ordered_left_join || fragment.ordered_existence_join || fragment.ordered_outer_join>2))
+        throw std::invalid_argument("ordered outer requires one exact SMJ type qualification");
+    if(fragment.ordered_join) {result.format_version=fragment.ordered_outer_join?91+fragment.ordered_outer_join:fragment.ordered_existence_join?75+fragment.ordered_existence_join:fragment.ordered_left_join?72:65;result.join_keys=true;}
     if(fragment.local_sort_lineage) {result.format_version=66;result.state_codec=fragment.state_codec;}
     if(fragment.expand) {result.format_version=82;}
+    if(fragment.replicate_rows) {result.format_version=94;}
     if(fragment.seeded_generator) {result.format_version=fragment.state_codec?42:41;result.state_codec=fragment.state_codec;}
     if(fragment.offset) {result.format_version=fragment.state_codec?44:43;result.state_codec=fragment.state_codec;result.offset=fragment.offset;result.rank=fragment.rank;}
     if(fragment.rank){result.format_version=fragment.state_codec?48:47;result.state_codec=fragment.state_codec;result.rank=fragment.rank;}

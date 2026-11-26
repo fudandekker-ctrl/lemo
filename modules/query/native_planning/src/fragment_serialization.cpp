@@ -421,13 +421,14 @@ NativeFragment serialize_native_complete_aggregate_fragment(d::Connection &conne
     return result;
 }
 
-NativeFragment serialize_native_ordered_join_fragment(d::Connection &connection,NativeLogicalPlan &plan,bool left_outer,uint32_t existence) {
+NativeFragment serialize_native_ordered_join_fragment(d::Connection &connection,NativeLogicalPlan &plan,bool left_outer,uint32_t existence,uint32_t outer) {
     auto result=serialize_native_fragment(connection,plan);
     require(!result.composition && !result.window && !result.state_codec && !result.any_join && !result.set_operations &&
         !result.values && !result.subqueries && !result.generators && !result.topn && !result.range &&
         !result.window_frames && !result.window_values && !result.window_ranges,"ordered Join requires ordinary graph");
-    result.partitioning=ordered_join_contract(*plan.root,left_outer,existence);
+    result.partitioning=ordered_join_contract(*plan.root,left_outer,existence,outer);
     result.ordered_existence_join=existence;
+    result.ordered_outer_join=outer;
     result.ordered_left_join=left_outer;
     result.join_keys=true;result.ordered_join=true;
     return result;
@@ -591,6 +592,16 @@ NativeFragment serialize_native_partitioned_nested_loop_fragment(d::Connection &
         (join->type==d::LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
          join->Cast<d::LogicalJoin>().join_type==d::JoinType::INNER);
     result.partitioning = nested_loop_contract(*plan.root,roles,result.extended_nested_loop,result.left_build_nested_loop);
+    return result;
+}
+
+NativeFragment serialize_native_replicate_rows_fragment(d::Connection &connection, NativeLogicalPlan &plan) {
+    auto result = serialize_fragment(connection, plan, {});
+    require(result.generators && !result.state_codec && !result.composition && !result.window &&
+        !result.values && !result.subqueries && !result.any_join && !result.set_operations &&
+        !result.join_keys && !result.range && !result.topn, "ReplicateRows mixed capabilities");
+    result.partitioning = replicate_rows_contract(*plan.root);
+    result.replicate_rows = true;
     return result;
 }
 
