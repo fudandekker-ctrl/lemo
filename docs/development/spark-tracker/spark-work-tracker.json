@@ -42100,7 +42100,7 @@
         {
           "id": "B03",
           "name": "表达式/类型绑定/准入闭包",
-          "status": "B01所需CASE/COALESCE及CaseWhen准入已接；其他表达式族仍按B03收口",
+          "status": "已认证算术/字面量/比较/DATE-day及分支组合、隐藏排序槽与BOOL/候选域barrier已接；保留用户确认除法门禁，独立静态复审完成，未编译未运行",
           "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
         },
         {
@@ -42123,7 +42123,7 @@
       ],
       "rand": "既有资格门禁不变",
       "validation": "编译与测试限制仍有效；只静态核查，不执行documentation runner；解除须由用户明确授权",
-      "next": "按B03推进已绑定表达式/类型/准入闭包；B01/B02正式结果、空输入、失败/取消和B04默认组合验证仍待用户解除禁令",
+      "next": "B04正式入口与默认批次组合的静态接线/资格核对；B01–B03运行证据仍待用户解除禁令，默认DOUBLE除法门禁按用户确认保留",
       "review": {
         "status": "独立静态复审v2完成，无剩余可操作文档finding",
         "scope": "本次Optimizer状态修订/必要接口分类/B01–B04关键接缝；未重新独立审计43全文、Analyzer历史节或全仓",
@@ -42148,6 +42148,16 @@
         "review": "固定完整源码快照独立静态复审完成，未发现确认可操作finding；全部kernel/Worker/Shuffle运行和默认SQLConf仍未验证",
         "runtime_validation": "未编译、未运行测试/runner；新增逻辑及正式应用编译断言均未运行",
         "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
+      },
+      "b03_implementation": {
+        "scope": "已认证原生算术/typed字面量/比较Cast/DATE-day/CASE/NULL组合接入，隐藏计算排序槽与候选域error barrier；复用原有定义与Task消费者，不新增协议/阶段/算法家族",
+        "default_enablement": "显式Spark读入口接已认证域；原旧默认链及B04全默认组合运行未验证",
+        "duckdb_qualification": "原始/准备后类型域、精度、literal上下文、callback/快照/环境、ANSI、来源域保持；DOUBLE Divide须IEEE=false和除零error=true",
+        "confirmed_boundary": "用户选择保留原DOUBLE默认除法资格门禁；不修改query/Task全局设置；Decimal除法、Legacy/TRY及完整数学/日期族仍不开放",
+        "runtime_validation": "未编译、未跑任何测试或runner；新增断言仅源码",
+        "review": "固定完整源码快照独立静态复审完成；Project/IN BOOL子树屏障接缝已修正并增量复核，保留未运行及完整默认组合缺口",
+        "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure",
+        "error_domain": "Filter preserve flag与BOOL子树栈内语境保护实际可抛错算术；Project/CASE/IN也避免原生MoveConstants移项消错；Join沿原候选谓词Required/Wrap；无新持久状态"
       }
     }
   }
