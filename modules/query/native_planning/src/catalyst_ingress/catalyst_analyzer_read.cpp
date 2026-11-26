@@ -1,3 +1,6 @@
+#include "lemo/catalyst/expressions/in.hpp"
+#include "lemo/catalyst/expressions/in_set.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 #include "catalyst_string_read.hpp"
 #include "catalyst_lambda_read.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
@@ -250,6 +253,28 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         if (!contains_planning_subquery(expression) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
             compile_in_scope(expression);
+    } else if (exact<c::In>(*expression)) {
+        const auto in = c::CurrentAccess::get().cast<const c::In>(expression);
+        require(in->legacy_null_in_empty_behavior() == sql::internal::SQLConf::get()->legacy_null_in_empty_behavior(),
+            "native read IN legacy mode differs from query SQLConf");
+        require(in->binding_matches_input(), "native read IN requires its analyzed native binding");
+        const auto rebound = compiler.bind_in(in);
+        require(rebound->native_binding() == in->native_binding(),
+            "native read IN binding differs from the actual backend");
+        if (!contains_planning_subquery(in) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*in)))
+            compile_in_scope(in);
+    } else if (exact<c::InSet>(*expression)) {
+        const auto in = c::CurrentAccess::get().cast<const c::InSet>(expression);
+        require(in->legacy_null_in_empty_behavior() == sql::internal::SQLConf::get()->legacy_null_in_empty_behavior(),
+            "native read InSet legacy mode differs from query SQLConf");
+        require(in->binding_matches_input(), "native read InSet requires its analyzed native binding");
+        const auto rebound = compiler.bind_in_set(in);
+        require(rebound->native_binding() == in->native_binding(),
+            "native read InSet binding differs from the actual backend");
+        if (!contains_planning_subquery(in) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*in)))
+            compile_in_scope(in);
     } else if (native_read_detail::validate_native_read_string(expression, connection)) {
         // Providers are checked above without evaluating query rows. Actual
         // aggregate results and subqueries compile after their existing lowering;

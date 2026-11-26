@@ -1435,11 +1435,61 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         const auto rebound = bind_in(in);
         if (!(rebound->native_binding() == in->native_binding())) throw std::invalid_argument("In native binding changed after analysis");
         d::vector<d::unique_ptr<d::Expression>> children;
-        // Current empty-list behavior never evaluates its value expression.
-        // Still compile it to validate its description/environment, then let
-        // native lowering discard it. No planning-time evaluation occurs.
+        // Compile all descriptions even for an empty list or an unreachable
+        // candidate; this validates bindings without evaluating query values.
         for (const auto &child : in->children()) children.push_back(compile_child(child));
-        result = bind_native_in(connection_, std::move(children), in->legacy_null_in_empty_behavior());
+        const auto facts = *rebound->native_binding();
+        bool eager_safe = facts.consistent && !facts.volatile_expression && !facts.can_throw;
+        for (size_t i = 1; i < children.size(); ++i)
+            eager_safe = eager_safe && children[i]->IsConsistent() && !children[i]->IsVolatile() && !children[i]->CanThrow();
+        if (in->list().empty() || eager_safe) {
+            // Total, pure candidates have no observable skipped work. Keep the
+            // native IN operator, including its normal optimizer/hash lowering.
+            result = bind_native_in(connection_, std::move(children), in->legacy_null_in_empty_behavior());
+        } else {
+            // Spark predicates.scala In evaluates value once, then reaches each
+            // candidate in order until a match; NULL value skips the whole list.
+            // Only native CASE/invoke/IN compute values. Scope captures below
+            // are references to existing inputs, never eager candidate results.
+            const auto type = in->value()->data_type();
+            auto value = std::move(children[0]);
+            CompilationScope value_scope;
+            value_scope.parent = &scope;
+            value_scope.slots = {type};
+            d::vector<d::unique_ptr<d::Expression>> candidates;
+            for (const auto &candidate : in->list()) candidates.push_back(compile_bound(candidate, value_scope));
+            d::unique_ptr<d::Expression> remaining = d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false));
+            for (size_t i = candidates.size(); i > 0; --i) {
+                d::vector<d::unique_ptr<d::Expression>> pair;
+                pair.push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
+                pair.push_back(std::move(candidates[i - 1]));
+                auto matched = bind_native_in(connection_, std::move(pair), in->legacy_null_in_empty_behavior());
+                // The continuation executes inside [match, outer slots...].
+                // Native iterators leave nested lambda-local references alone.
+                d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(remaining, [&](auto &reference, auto &node) {
+                    if (reference.Index() >= value_scope.slots.size() ||
+                            !reference.GetReturnType().EqualsIncludingCollation(value_scope.slots[reference.Index()]))
+                        throw std::logic_error("ordered IN continuation input layout differs");
+                    node = d::make_uniq<d::BoundReferenceExpression>(reference.GetReturnType(), reference.Index() + 1);
+                });
+                auto match_slot = [] { return d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::BOOLEAN, 0); };
+                auto otherwise = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_OR,
+                    match_slot(), std::move(remaining));
+                auto body = d::make_uniq<d::BoundCaseExpression>(match_slot(),
+                    d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true)), std::move(otherwise));
+                d::vector<d::unique_ptr<d::Expression>> captures;
+                for (size_t slot = 0; slot < value_scope.slots.size(); ++slot)
+                    captures.push_back(d::make_uniq<d::BoundReferenceExpression>(value_scope.slots[slot], slot));
+                remaining = bind_native_lambda_invoke(connection_, std::move(matched), std::move(body), std::move(captures));
+            }
+            auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
+            auto body = d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::BOOLEAN)), std::move(remaining));
+            result = bind_native_lambda_invoke(connection_, std::move(value), std::move(body), std::move(value_scope.native_captures));
+            if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
+                result = d::ExpressionBarrier::Wrap(std::move(result));
+        }
     } else if (auto negation = access.cast<const c::Not>(expression)) {
         auto native = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_NOT,d::LogicalType::BOOLEAN);
         native->GetChildrenMutable().push_back(compile_child(negation->child()));

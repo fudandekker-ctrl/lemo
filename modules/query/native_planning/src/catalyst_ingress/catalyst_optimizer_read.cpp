@@ -271,7 +271,9 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto rebound = compiler.bind_in(in);
         require(rebound->native_binding() == in->native_binding(),
             "native read IN binding differs from the actual backend");
-        compile_in_scope(in);
+        if (!contains_planning_subquery(in) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*in)))
+            compile_in_scope(in);
     } else if (exact<c::InSet>(*expression)) {
         const auto in = c::CurrentAccess::get().cast<const c::InSet>(expression);
         require(in->legacy_null_in_empty_behavior() == sql::internal::SQLConf::get()->legacy_null_in_empty_behavior(),
@@ -280,7 +282,9 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto rebound = compiler.bind_in_set(in);
         require(rebound->native_binding() == in->native_binding(),
             "native read InSet binding differs from the actual backend");
-        compile_in_scope(in);
+        if (!contains_planning_subquery(in) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*in)))
+            compile_in_scope(in);
     } else if (native_read_detail::validate_native_read_string(expression, connection)) {
         // Providers are checked above without evaluating query rows. Actual
         // aggregate results and subqueries compile after their existing lowering;
