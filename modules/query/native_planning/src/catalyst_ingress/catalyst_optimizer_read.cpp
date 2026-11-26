@@ -1,3 +1,4 @@
+#include "catalyst_string_read.hpp"
 #include "catalyst_lambda_read.hpp"
 #include "lemo/catalyst/expressions/replicate_rows.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
@@ -280,35 +281,13 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         require(rebound->native_binding() == in->native_binding(),
             "native read InSet binding differs from the actual backend");
         compile_in_scope(in);
-    } else if (exact<c::Like>(*expression)) {
-        const auto like = c::CurrentAccess::get().cast<const c::Like>(expression);
-        require(like->binding_matches_input(), "native read Like requires its analyzed native definition");
-        compile_in_scope(like);
-    } else if (exact<c::LikeAll>(*expression) || exact<c::NotLikeAll>(*expression) ||
-            exact<c::LikeAny>(*expression) || exact<c::NotLikeAny>(*expression)) {
-        const auto multi = c::CurrentAccess::get().cast<const c::MultiLikeBase>(expression);
-        require(multi->binding_matches_input(), "native read MultiLike requires its analyzed native definition");
-        compile_in_scope(multi);
-    } else if (exact<c::StartsWith>(*expression) || exact<c::EndsWith>(*expression) || exact<c::Contains>(*expression)) {
-        const auto predicate = c::CurrentAccess::get().cast<const c::StringPredicate>(expression);
-        require(predicate->binding_matches_input(), "native read string predicate requires its analyzed native definition");
-        compile_in_scope(predicate);
-    } else if (exact<c::Length>(*expression)) {
-        const auto length = c::CurrentAccess::get().cast<const c::Length>(expression);
-        require(length->binding_matches_input(), "native read Length requires its analyzed native definition");
-        compile_in_scope(length);
-    } else if (exact<c::Concat>(*expression)) {
-        const auto concat = c::CurrentAccess::get().cast<const c::Concat>(expression);
-        require(concat->binding_matches_input(), "native read Concat requires its analyzed native definition");
-        // Restore verifies private provider/kernel/environment identity; the
-        // recursive visitor below independently admits every actual argument.
-        compile_in_scope(concat);
-    } else if (exact<c::Upper>(*expression) || exact<c::Lower>(*expression)) {
-        const auto conversion = c::CurrentAccess::get().cast<const c::CaseConversionExpression>(expression);
-        require(conversion->binding_matches_input(), "native read case conversion requires its analyzed native definition");
-        // Compilation verifies the private provider and its current native
-        // snapshot. Names or copied public properties alone cannot qualify it.
-        compile_in_scope(conversion);
+    } else if (native_read_detail::validate_native_read_string(expression, connection)) {
+        // Providers are checked above without evaluating query rows. Actual
+        // aggregate results and subqueries compile after their existing lowering;
+        // a lambda compiles only with its enclosing lexical input scope.
+        if (!contains_planning_subquery(expression) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
+            compile_in_scope(expression);
     } else if (exact<c::Cast>(*expression)) {
         const auto cast = c::CurrentAccess::get().cast<const c::Cast>(expression);
         // Admission validates the actual native conversion, independently of

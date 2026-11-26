@@ -503,18 +503,45 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             if(reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))throw std::logic_error("Native string unary argument layout differs");
             node=argument->Copy();
         });
-    } else if (auto like = access.cast<const c::Like>(expression)) {
-        if (!like->binding_matches_input())
-            throw std::invalid_argument("Unsupported Catalyst expression in native compiler: Like requires native binding");
-        result = restore_native_like(connection_, *like);
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for (const auto &child : like->children()) arguments.push_back(compile_child(child));
+    } else if (access.cast<const c::Like>(expression) || access.cast<const c::StringPredicate>(expression)) {
+        // Spark BinaryExpression evaluates right only for non-NULL left rows.
+        // Native scalar functions otherwise evaluate both children for a mixed
+        // batch, so put the real operands in nested native invocation scopes.
+        if (const auto like = access.cast<const c::Like>(expression))
+            result = restore_native_like(connection_, *like);
+        else
+            result = restore_native_string_predicate(connection_, *access.cast<const c::StringPredicate>(expression));
+        const auto children = expression->children();
+        if (children.size() != 2 || result->GetReturnType() != d::LogicalType::BOOLEAN)
+            throw std::logic_error("native binary string predicate layout changed");
+        const auto left_type = children[0]->data_type();
+        const auto right_type = children[1]->data_type();
+        auto left = compile_child(children[0]);
+        CompilationScope left_scope;
+        left_scope.parent = &scope;
+        left_scope.slots = {left_type};
+        auto right = compile_bound(children[1], left_scope);
+        // The inner invocation receives [right, already-evaluated left].
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
-            if (reference.Index() >= arguments.size() ||
-                !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
-                throw std::logic_error("Native Like argument layout differs");
-            node = arguments[reference.Index()]->Copy();
+            const auto index = reference.Index();
+            if (index > 1 || !reference.GetReturnType().EqualsIncludingCollation(index == 0 ? left_type : right_type))
+                throw std::logic_error("native binary string predicate argument layout differs");
+            node = d::make_uniq<d::BoundReferenceExpression>(reference.GetReturnType(), index == 0 ? 1 : 0);
         });
+        const auto guard = [&](const d::LogicalType &input_type, d::unique_ptr<d::Expression> body) {
+            auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(input_type, 0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::BOOLEAN)), std::move(body));
+        };
+        d::vector<d::unique_ptr<d::Expression>> captures;
+        captures.push_back(d::make_uniq<d::BoundReferenceExpression>(left_type, 0));
+        auto operation = bind_native_lambda_invoke(connection_, std::move(right),
+            guard(right_type, std::move(result)), std::move(captures));
+        result = bind_native_lambda_invoke(connection_, std::move(left),
+            guard(left_type, std::move(operation)), std::move(left_scope.native_captures));
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
+            result = d::ExpressionBarrier::Wrap(std::move(result));
     } else if (auto like = access.cast<const c::MultiLikeBase>(expression)) {
         if (!like->binding_matches_input())
             throw std::invalid_argument("Unsupported Catalyst expression in native compiler: MultiLike requires native binding");
@@ -530,13 +557,6 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             node = argument->Copy();
         });
         if (external_references != 1) throw std::logic_error("Native MultiLike requires exactly one input evaluation");
-    } else if (auto predicate = access.cast<const c::StringPredicate>(expression)) {
-        result=restore_native_string_predicate(connection_,*predicate);
-        std::vector<d::unique_ptr<d::Expression>> arguments;for(const auto &child:predicate->children())arguments.push_back(compile_child(child));
-        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
-            if(reference.Index()>=arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))throw std::logic_error("Native string predicate argument layout differs");
-            node=arguments[reference.Index()]->Copy();
-        });
     } else if (dynamic_cast<const c::MapSort *>(expression.operator->()) || dynamic_cast<const c::MapFromArrays *>(expression.operator->())) {
         execution::PlanningBorrow<const c::NativeMapFunctionDefinition> function;
         if (auto sort = access.cast<const c::MapSort>(expression)) {

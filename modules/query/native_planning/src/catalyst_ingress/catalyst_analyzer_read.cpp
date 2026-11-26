@@ -1,3 +1,4 @@
+#include "catalyst_string_read.hpp"
 #include "catalyst_lambda_read.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
@@ -246,6 +247,13 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         // The native CASE owns lazy branch evaluation. Aggregate results and
         // subqueries compile after their existing lowering; Lambda bodies use
         // the enclosing higher-order expression's real lexical input scope.
+        if (!contains_planning_subquery(expression) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
+            compile_in_scope(expression);
+    } else if (native_read_detail::validate_native_read_string(expression, connection)) {
+        // Providers are checked above without evaluating query rows. Actual
+        // aggregate results and subqueries compile after their existing lowering;
+        // a lambda compiles only with its enclosing lexical input scope.
         if (!contains_planning_subquery(expression) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
             compile_in_scope(expression);
