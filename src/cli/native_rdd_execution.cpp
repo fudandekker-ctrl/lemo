@@ -9,6 +9,7 @@
 #include "lemo/cli/native_aqe_observer.hpp"
 #include "lemo/cli/native_job_compilation.hpp"
 #include "lemo/execution/sql_execution_rdd.hpp"
+#include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
@@ -100,6 +101,43 @@ struct Region {
     e::SparkPlan::Ptr boundary_node;
     std::vector<size_t> parents;
 };
+struct RequestedRead {
+    NativeRDDPath path;
+    e::PlanningObjectIdentity occurrence;
+    size_t region;
+    std::optional<uint32_t> port;
+};
+RequestedRead locate_read(const e::PlanningBorrow<const NativeBatchPlanningRDD> &root,
+        const std::vector<Region> &lineage, const NativeRDDPath &path) {
+    require(!lineage.empty() && lineage.back().root == root,"source read path has no actual root region");
+    auto current = root;
+    size_t region = lineage.size()-1;
+    std::optional<uint32_t> port;
+    for (auto child : path) {
+        const auto children = current->inputs();
+        require(child < children.size(),"source read path is outside actual RDD input positions");
+        const auto next = e::CurrentAccess::get().cast<const NativeBatchPlanningRDD>(children[child]);
+        require(bool(next),"source read path crosses foreign RDD lineage");
+        const auto &record = lineage.at(region);
+        if (e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(current)) {
+            require(record.root == current && record.parents.size() == children.size() &&
+                lineage.at(record.parents.at(child)).root == next,
+                "source read Union occurrence differs from its actual evaluation scope");
+            region = record.parents.at(child); port.reset();
+        } else {
+            // Local Join inputs are compiled inside this computation. Preserve
+            // the actual left/right occurrence even for one shared reader.
+            if (e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(current)) port = child;
+            std::optional<size_t> selected;
+            for (auto parent : record.parents) if (lineage.at(parent).root == next) {
+                require(!selected,"source read path has ambiguous region parent identity"); selected = parent;
+            }
+            if (selected) { region = *selected; port.reset(); }
+        }
+        current = next;
+    }
+    return {path,e::CurrentAccess::get().identity_key(current),region,port};
+}
 void validate_shuffle(const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle) {
     unmaterialized(shuffle);
     const auto &parent = shuffle->parent();
@@ -715,7 +753,8 @@ std::vector<p::PhysicalSourcePartition> coalesced_source_splits(
 } // namespace
 NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema,
-        execution::PlanningDispatcher planning_owner, NativeJobCaptures *action_captures) {
+        execution::PlanningDispatcher planning_owner, NativeJobCaptures *action_captures,
+        const std::vector<NativeRDDPath> &source_read_paths) {
     auto access = e::CurrentAccess::get();
     if (planning_owner) planning_owner.assert_owner_thread();
     else planning_owner = access.dispatcher();
@@ -769,6 +808,13 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             conf->contains("spark.sql.adaptive.coalescePartitions.minPartitionNum"))
         throw ::lemo::sql::internal::UnsupportedSQLConfPath("native AQE explicit coalesced minimum partition count is not yet qualified");
     const auto lineage = regions(root);
+    std::vector<RequestedRead> requested_reads;
+    require(source_read_paths.size() <= 10000,"source read occurrence capacity");
+    std::set<NativeRDDPath> unique_read_paths;
+    for (const auto &path : source_read_paths) {
+        require(unique_read_paths.insert(path).second,"duplicate source read occurrence path");
+        requested_reads.push_back(locate_read(root,lineage,path));
+    }
     // Only a selected grouped Final's actual Hash input chain receives the
     // additional value-identity proof. Ordinary Sort/reader compilation keeps
     // its original capability and a map Partial never acquires bucket lineage.
@@ -1163,6 +1209,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     std::map<uint32_t,e::exchange::ShuffleOrigin> shuffle_origins;
     std::set<uint32_t> coalescible_exchanges;
     std::map<uint32_t,NativeShuffleQueryStageBinding> actual_shuffle_bindings;
+    struct ReadComputation { uint32_t computation, port, exchange; };
+    std::map<std::pair<size_t,uint32_t>,ReadComputation> read_computations;
     uint64_t task_count=0;
     const auto attach_exchange=[&](const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle,size_t parent)->uint32_t {
         if(const auto found=exchanges.find((shuffle ? &*shuffle : nullptr));found!=exchanges.end()) return found->second;
@@ -1201,9 +1249,12 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         }
         exchanges.emplace((shuffle ? &*shuffle : nullptr),id);return id;
     };
-    const auto shuffle_read=[&](pc::ComputationPartition &task,uint32_t port,
+    const auto shuffle_read=[&](size_t region,uint32_t computation,pc::ComputationPartition &task,uint32_t port,
             const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle,size_t parent,uint32_t bucket) {
         const auto exchange=attach_exchange(shuffle,parent);
+        if (!bucket && !requested_reads.empty())
+            require(read_computations.emplace(std::make_pair(region,port),ReadComputation{computation,port,exchange}).second,
+                "source read computation repeats its physical input port");
         const auto &maps=graph.computations.at(outputs.at(parent).computation);
         PlanInput input;input.producer=ProducerPartition{maps.id,maps.partitions.empty()?0:maps.partitions.front().id,bucket,0};
         input.shuffle=SharedShuffleRead{0,uint32_t(maps.partitions.size()),bucket+1};
@@ -2059,13 +2110,13 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 complete.shuffle=SharedShuffleRead{0,uint32_t(build.partitions.size()),1};part.inputs.push_back(std::move(complete));
                 part.input_ports={{probe_port,{0},PartitionReadKind::Narrow,0},{build_port,{1},PartitionReadKind::Broadcast,exchange}};
             } else if(join_body) {
-                shuffle_read(part,0,join->left(),region.parents[0],bucket);
-                shuffle_read(part,1,join->right(),region.parents[1],bucket);
-            } else if(candidate_reader) shuffle_read(part,0,candidate_reader,region.parents[0],bucket);
-            else if(window_reader) shuffle_read(part,0,window_reader,region.parents[0],bucket);
-            else if(direct_final_aggregate) shuffle_read(part,0,aggregate_shuffle,region.parents[0],bucket);
-            else if(topk_shuffle) shuffle_read(part,0,topk_shuffle,region.parents[0],bucket);
-            else if(shuffle) shuffle_read(part,0,shuffle,region.parents[0],bucket);
+                shuffle_read(ordinal,computation.id,part,0,join->left(),region.parents[0],bucket);
+                shuffle_read(ordinal,computation.id,part,1,join->right(),region.parents[1],bucket);
+            } else if(candidate_reader) shuffle_read(ordinal,computation.id,part,0,candidate_reader,region.parents[0],bucket);
+            else if(window_reader) shuffle_read(ordinal,computation.id,part,0,window_reader,region.parents[0],bucket);
+            else if(direct_final_aggregate) shuffle_read(ordinal,computation.id,part,0,aggregate_shuffle,region.parents[0],bucket);
+            else if(topk_shuffle) shuffle_read(ordinal,computation.id,part,0,topk_shuffle,region.parents[0],bucket);
+            else if(shuffle) shuffle_read(ordinal,computation.id,part,0,shuffle,region.parents[0],bucket);
             else {
                 const auto &parent=graph.computations.at(outputs.at(region.parents[0]).computation);
                 require(parent.partitions.size()==size_t(region.root->get_num_partitions()),"native local consumer changed partition domain");
@@ -2274,6 +2325,9 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         return true;
     }),graph.computations.end());
     const auto expected_materializations=job_shuffles.size()+job_broadcasts.size()+1;
+    std::map<p::NodeId,uint32_t> computation_ids;
+    for (const auto &computation : graph.computations) computation_ids.emplace(computation.request.node.id,computation.id);
+    std::map<std::pair<uint32_t,uint32_t>,uint32_t> native_input_ports;
     auto lowered=pc::lower_execution_regions(std::move(graph),{identity,session,{},{}},
         [&](const p::FragmentRequest &selected) {
             const auto found=encodings.find(selected.node.id);require(found!=encodings.end(),"native encoder received unknown selected computation");
@@ -2370,7 +2424,11 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                 require(compiled.ports.empty() && compiled.source_port==0 && compiled.computation->fragment().sources.empty(),
                     "native independent leaf acquired a fictitious external input");
             std::vector<p::FragmentPortBinding> ports;
-            for(const auto &port:compiled.ports) ports.push_back({port.physical_port,port.native_port});
+            for(const auto &port:compiled.ports) {
+                ports.push_back({port.physical_port,port.native_port});
+                if (!requested_reads.empty()) native_input_ports.emplace(
+                    std::make_pair(computation_ids.at(selected.node.id),port.physical_port),port.native_port);
+            }
             return p::EncodedPhysicalFragment{compiled.computation->fragment(),std::move(ports),compiled.computation};
         });
     require(lowered.execution.stages.size()==expected_materializations,"native DAG acquired or removed a real Shuffle boundary");
@@ -2448,7 +2506,62 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     if(action_captures)*action_captures={std::move(job_shuffles),std::move(job_broadcasts)};
     auto result_binding = NativeResultPlanBinding(e::CurrentAccess::get().identity_key(wrapped->region()), query.validation);
     result_binding.shuffles_ = std::move(source_bindings);
+    using ReadKey = std::pair<uint32_t,uint32_t>;
+    std::map<ReadKey,std::vector<const p::PhysicalTaskInputTrace *>> input_origins;
+    std::map<std::tuple<uint32_t,uint32_t,uint32_t>,const PlanInputPort *> final_ports;
+    std::map<ReadKey,std::shared_ptr<const std::vector<NativeResultPlanBinding::ReadInput>>> issued_reads;
+    if (!requested_reads.empty()) {
+        for (const auto &trace : lowered.input_origins) input_origins[{trace.origin.computation,trace.origin.port}].push_back(&trace);
+        for (const auto &stage : query.stages) for (const auto &task : stage.tasks) for (const auto &port : task.input_ports)
+            final_ports.emplace(std::make_tuple(stage.id,task.id,port.port),&port);
+    }
+    for (const auto &requested : requested_reads) {
+        const ReadComputation *selected = nullptr;
+        if (requested.port) {
+            const auto found = read_computations.find({requested.region,*requested.port});
+            if (found != read_computations.end()) selected = &found->second;
+        } else {
+            auto found = read_computations.lower_bound({requested.region,0});
+            if (found != read_computations.end() && found->first.first == requested.region) {
+                selected = &found->second;
+                ++found;
+                require(found == read_computations.end() || found->first.first != requested.region,
+                    "source read occurrence has ambiguous physical input roles");
+            }
+        }
+        if (!selected) throw e::UnsupportedQueryExecutionPath("source read occurrence has no native Shuffle consumer");
+        const auto native_port = native_input_ports.at({selected->computation,selected->port});
+        const ReadKey key{selected->computation,native_port};
+        auto issued = issued_reads.find(key);
+        if (issued == issued_reads.end()) {
+            std::vector<NativeResultPlanBinding::ReadInput> inputs;
+            const auto origins = input_origins.find(key);
+            if (origins != input_origins.end()) for (const auto *value : origins->second) {
+                const auto &trace = *value;
+                const auto port = final_ports.find({trace.stage,trace.task,trace.port});
+                require(port != final_ports.end() && port->second->kind == PartitionReadKind::Shuffle &&
+                    port->second->exchange == selected->exchange && port->second->read_group == trace.read_group,
+                    "source read provenance differs from its final Task input contract");
+                inputs.push_back({trace.stage,trace.task,trace.port,trace.origin.partition,port->second->exchange,port->second->read_group,
+                    trace.origin.computation,trace.origin.port});
+            }
+            if (inputs.empty()) throw e::UnsupportedQueryExecutionPath("source read occurrence has no final native input domain");
+            issued = issued_reads.emplace(key,std::make_shared<const std::vector<NativeResultPlanBinding::ReadInput>>(std::move(inputs))).first;
+        }
+        result_binding.reads_.push_back({requested.path,requested.occurrence,issued->second});
+    }
     return {std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids),std::move(result_binding)};
+}
+const std::vector<NativeResultPlanBinding::ReadInput> &NativeResultPlanBinding::source_read(
+        execution::PlanningOwnerAccess &access,const NativeRDDPath &path,e::PlanningRDD::Ptr occurrence,
+        const CompiledQuery &query) const {
+    require(occurrence && validation_ && query.validation == validation_ && execution_plan_matches_validation(query,validation_),
+        "source read binding requires its actual validated lowering");
+    for (const auto &binding : reads_) if (binding.path == path) {
+        require(access.matches_identity(binding.occurrence,occurrence),"source read occurrence changed after lowering");
+        return *binding.inputs;
+    }
+    throw std::invalid_argument("source read path was not issued by this lowering");
 }
 NativeShuffleQueryStageBinding NativeResultPlanBinding::source_shuffle(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const NativeShuffledPlanningRDD> reader, const CompiledQuery &query) const {

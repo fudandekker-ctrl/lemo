@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <tuple>
 
 namespace lemo {
 namespace e = execution;
@@ -26,6 +27,9 @@ e::SparkPlan::Ptr project_source_output(e::PlanningOwnerAccess &access,e::SparkP
         const e::SparkPlan::Attributes &output) {
     const auto actual = original->output();
     require(actual.size() == output.size(),"source replan input changed its native output width");
+    if (std::equal(actual.begin(),actual.end(),output.begin(),[](const auto &left,const auto &right) {
+            return left->fast_equals(*right);
+        })) return original;
     e::ProjectExec::NamedList values;
     for (size_t i=0;i<actual.size();++i) {
         if (actual[i]->fast_equals(*output[i])) { values.push_back(actual[i]); continue; }
@@ -41,10 +45,9 @@ e::SparkPlan::Ptr project_source_output(e::PlanningOwnerAccess &access,e::SparkP
         values.push_back(c::NodeFactory<c::Alias>::make(access,reference,output[i]->name(),output[i]->expr_id(),
             output[i]->qualifier(),std::optional<c::Metadata>(output[i]->metadata())));
     }
-    // Even identical outputs need a distinct occurrence anchor. Two source
-    // read nodes may select different specs over the very same actual reader;
-    // collapsing both to original would erase the only structural distinction
-    // before native region selection. This Project adds no materialization.
+    // Only an actual output-identity change needs a Project. Structural paths
+    // distinguish reads; an artificial identity Project would change the native
+    // SHJ/Final direct-input contract without changing any source computation.
     const auto project = c::NodeFactory<e::ProjectExec>::make(access,std::move(values),original);
     const auto projected = project->output();
     for (size_t i=0;i<output.size();++i)
@@ -78,6 +81,7 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     std::vector<Input> inputs;
     std::vector<Boundary> boundaries;
     std::map<const e::SparkPlan *,e::SparkPlan::Ptr> memo;
+    std::map<const e::SparkPlan *,size_t> input_nodes;
     std::set<const e::SparkPlan *> visiting;
     const auto boundary = [&](e::SparkPlan::Ptr node,e::PlanningBorrow<const a::ShuffleQueryStageExec> stage,
             const e::PartitionSpecs &specs) -> e::SparkPlan::Ptr {
@@ -86,7 +90,8 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         const auto normalized=project_source_output(access,binding.exchange,node->output());
         inputs.push_back({access.identity_key(node),access.identity_key(normalized),access.identity_key(stage),access.identity_key(binding.reader),{},
             stage->id(),binding.shuffle_id,binding.producer_stage,binding.exchange_id,binding.output_port,binding.buckets,
-            0,0,0,e::NativePartitionSpecs::create(specs).get()});
+            0,0,0,e::NativePartitionSpecs::create(specs).get(),{},{}});
+        input_nodes.emplace(&*node,inputs.size()-1);
         boundaries.push_back({access.export_root(e::SparkPlan::Ptr(stage)),access.export_root(e::PlanningRDD::Ptr(binding.reader)),
             access.export_root(normalized),{}});
         return normalized;
@@ -126,6 +131,19 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         visiting.erase(&*node);memo.emplace(&*node,result);return result;
     };
     auto task_plan=normalize(candidate);
+    std::vector<NativeRDDPath> read_paths;
+    NativeRDDPath path;
+    const std::function<void(e::SparkPlan::Ptr)> collect_paths = [&](e::SparkPlan::Ptr node) {
+        if (const auto found=input_nodes.find(&*node);found!=input_nodes.end()) {
+            require(read_paths.size()<10000,"source replan read occurrence capacity");
+            inputs.at(found->second).paths.push_back(path);read_paths.push_back(path);return;
+        }
+        const auto children=node->children();
+        for (size_t i=0;i<children.size();++i) {
+            path.push_back(uint32_t(i));collect_paths(children[i]);path.pop_back();
+        }
+    };
+    collect_paths(candidate);
     // This compiler does not perform global planning or choose new read specs.
     // Recheck normalized native capability; the source PP and exact specs stay
     // rooted separately for subsequent graph assembly and source receipts.
@@ -139,7 +157,7 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         require(normalized_output[i]->fast_equals(*expected_output[i]),"source Task normalization changed output identity");
     task_plan->bind_rdd_backend(backend);
     auto rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,task_plan->execute(),*conf);
-    auto lowered=lower_native_rdd_execution(rdd,identity,session_id,storage_schema,access.dispatcher());
+    auto lowered=lower_native_rdd_execution(rdd,identity,session_id,storage_schema,access.dispatcher(),nullptr,read_paths);
     require(bool(lowered.query.native_job),"source candidate lost its actual Job compilation");
     const auto output=candidate->output();
     require(output.size()==lowered.output_expr_ids.size(),"source candidate output width differs after lowering");
@@ -156,6 +174,13 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         inputs[i].lowered_producer_stage=fresh.producer_stage;
         inputs[i].lowered_exchange_id=fresh.exchange_id;
         inputs[i].lowered_output_port=fresh.output_port;
+        std::set<std::tuple<uint32_t,uint32_t,uint32_t>> consumed;
+        for (const auto &read_path:inputs[i].paths) {
+            for (const auto &read:lowered.result_plan.source_read(access,read_path,occurrence,lowered.query)) {
+                require(read.exchange==fresh.exchange_id,"source candidate occurrence changed its actual Shuffle cut");
+                if (consumed.emplace(read.stage,read.task,read.port).second) inputs[i].native_reads.push_back(read);
+            }
+        }
     }
     auto result=std::unique_ptr<NativeSourceReplanCompilation>(new NativeSourceReplanCompilation(access,session,registry,
         std::move(base),candidate,task_plan,rdd,std::move(lowered),std::move(inputs),std::move(boundaries)));

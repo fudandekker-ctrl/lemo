@@ -145,6 +145,7 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
                         auto input=port;input.port=binding.external;input.inputs.clear();
                         for(auto index : port.inputs){input.inputs.push_back(task.inputs.size());task.inputs.push_back(part.inputs.at(index));}
                         task.input_ports.push_back(std::move(input));
+                        task.input_origins.emplace(binding.external,part.input_origins.at(port.port));
                     }
                     bindings.emplace(port.port,binding);
                 }
