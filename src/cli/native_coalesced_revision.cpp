@@ -144,7 +144,9 @@ public:
         validate_result_plan(access,record->stage()->plan());
         result_submitted_ = true;
         sources_.clear(); // Native OutputTracker owns replacement materializations.
-        return allow_coalescing_; // Multi-Shuffle Result recovery is a separate capability.
+        // The registry authenticates either the single ordinary read domain
+        // or both original domains of the conservative two-Hash chain.
+        return true;
     }
     void close(std::exception_ptr) override {
         closed_ = true; pending_.reset(); sources_.clear(); candidate_ = {}; fallback_ = {}; original_ = {};

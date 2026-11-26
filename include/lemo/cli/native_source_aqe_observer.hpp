@@ -32,7 +32,8 @@ public:
     execution::SparkPlan::Ptr with_source_child(
         execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>, execution::SparkPlan::Ptr) const;
     void attach(execution::adaptive::StageMaterializationSubmission::Ptr) const;
-    // Freeze one ordinary full-map read domain after its Result was admitted.
+    // Freeze one ordinary full-map domain or two serial original Hash domains
+    // after the unique Result was admitted.
     // Replacement native generations never republish the old source Future.
     void handoff_result_reads(execution::adaptive::StageMaterializationSubmission::Ptr) const;
     std::vector<execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>> invalidated_stages() const;

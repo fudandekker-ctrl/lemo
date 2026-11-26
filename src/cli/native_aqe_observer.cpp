@@ -10,6 +10,7 @@
 #include "lemo/catalyst/trees/planning_fields.hpp"
 #include "lemo/cli/native_materialization_failure.hpp"
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <map>
 #include <set>
@@ -621,11 +622,14 @@ public:
         nd::require(!closed_ && !result_reads_ && result && !result->is_materialized(),
             "native Result handoff requires one pending source Result submission");
         const auto values = bindings();
-        nd::require(values.size() <= 1 && fields_.get<6>().empty(),
-            "native Result recovery requires one current ordinary Hash read domain");
+        nd::require(values.size() <= 2 && fields_.get<6>().empty(),
+            "native Result recovery requires current ordinary Hash read domains");
         std::set<uint32_t> sources;
-        result->plan()->foreach([&](const e::SparkPlan::Ptr &node) {
+        size_t visible = 0, depth = 0;
+        const bool chained = values.size() == 2;
+        const std::function<void(e::SparkPlan::Ptr,size_t)> visit = [&](e::SparkPlan::Ptr node,size_t level) {
             if (const auto read = access.cast<const aq::AQEShuffleReadExec>(node)) {
+                nd::require(!chained,"chained Result recovery requires its original unmodified read domains");
                 const auto stage = access.cast<const aq::ShuffleQueryStageExec>(read->child());
                 nd::require(bool(stage),"native Result read has no actual Shuffle Stage");
                 const auto b = binding(stage->shuffle());
@@ -653,10 +657,25 @@ public:
                 nd::require(reader != fields_.get<8>().end() && stage->read_source() == access.local(reader->second),
                     "native Result recovery requires the original lowered reader lineage");
                 std::get<0>(entry->second).get()->assert_reader_current();
-                sources.insert(b.exchange_id);
+                const bool fresh = sources.insert(b.exchange_id).second;
+                nd::require(!chained || fresh,"chained Result recovery cannot repeat a Shuffle domain");
+                if (level == 0) ++visible;
+                depth = std::max(depth,level + 1);
+                // QueryStage is a leaf in the ordinary PP traversal. Follow
+                // only its authenticated actual Shuffle child to discover
+                // historical upstream dependencies, without republishing or
+                // constructing Stages. The original native DAG owns retries.
+                if (fresh) visit(stage->shuffle()->child(),level + 1);
+                return;
             }
-        });
+            nd::require(!access.cast<const e::exchange::ShuffleExchangeLike>(node),
+                "native Result recovery encountered an unmaterialized Shuffle");
+            for (auto child : node->children()) visit(child,level);
+        };
+        visit(result->plan(),0);
         nd::require(sources.size() == values.size(),"native Result handoff omitted a registered source domain");
+        nd::require(!chained || (visible == 1 && depth == 2),
+            "chained Result recovery requires two serial Hash domains");
         result_reads_ = true;
     }
     bool handles(uint32_t stage) const {
