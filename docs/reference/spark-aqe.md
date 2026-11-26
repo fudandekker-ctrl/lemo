@@ -1445,6 +1445,16 @@ source_graph 版本的 required_source 随后读取上述认证闭包，供旧/�
 
 源码已以 `6fcfc4aae` 发布远端 main；没有新增或修改测试，按本 chat 约束未编译、未运行测试或独立 review，无本批报告。源缓存选择和两条 lowering 路径尚未完全合流，不因本次依赖交接宣称该范围闭合；零 Task source 父域、非零 mapper 全零字节、空 Result、共享祖先及相关失效/关闭仍需后续集中验证。
 
+### 生产换图与候选编译的身份预算共用
+
+2026-11-26 基于 `f227da849`，生产 CoalescedRevisionDriver 的三套窄整数计数器现改为消费已有 NativeSourceReplanIds。该外部、按查询持有的预算以原 typed snapshot/NativeJob 初始化，EP Stage、Exchange、NativeJob Stage 分域取号；它跨候选、拒绝、失效和安装持续持有，不能从 admitted snapshot 重建并回收已消耗身份。前缀编译器与生产 driver 现在使用同一预算实现，后续合流可传同一个执行 owner 实例，不再维护互不一致的初始化/容量规则。当前两条 lowering 的计算、缓存选择和见证交接仍未完全合流。
+
+原 driver 的 stage.id+1 / Job id+1 在窄整数中先求和，再更新同宽计数器，存在末端回绕或有符号溢出风险；公共预算在 uint64_t 中观察已用最大值，再在目标域边界检查后转换，耗尽时明确拒绝，不复用0/退休身份。公开取号方法只返回数字，不创建 Stage、runtime 或 binding；源 AQE QueryStageIdGenerator 继续在原 newQueryStage/reuseQueryStage 创建点取号，与此 native EP/Job 预算分开。没有扩大查询资格、改变 source 成本/缓存或原 Coordinator 安装权威。
+
+实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` ASPE.scala:650–685 的实际 Stage 创建/currentStageId，以及 QueryStageExec.scala:209–220 的复用新身份与共享结果，AdaptiveQueryExecSuite.scala:520–536 的实际 Exchange reuse 断言；本项目 QueryStageIdGenerator 的 no-wrap 约束、原前缀预算实现及 NativeJob 版本元数据/退休身份校验。native 三个数字域是 C++ 安装边界适配，不声称 JVM 源已有此预算类；未读取覆盖全部整数极值的上游测试。
+
+源码已写入，待发布。按本 chat 约束未编译、未新增或修改测试、未执行测试或独立 review，无本批报告；身份末端、拒绝后再次提案、连续安装、保留 Result 和独立查询预算需后续集中验证。CollectMetrics 身份和 input-domain 限制仍是直接切换两条编译路径前的真实差异，不能以共用预算宣称完整切换。
+
 ### 主干编译组件的独立交付记录
 
 以下为主干各组件在对应提交时的交付记录，其中“尚未接通/未验收”描述当时的组件状态。当前生产 Source 主链和运行证据以本节上面的端到端记录为准；独立 NativeSourceReplanCompilation/prefix 编译 API 的细分能力和限制仍保留，不能把当前普通 Hash 主链验证外推为这些 API 全部验收。

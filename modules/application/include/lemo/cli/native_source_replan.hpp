@@ -16,12 +16,15 @@ public:
     NativeSourceReplanIds(const ExecutionPlanSnapshot &, const NativeJobCompilation &);
     NativeSourceReplanIds(const NativeSourceReplanIds &) = delete;
     NativeSourceReplanIds &operator=(const NativeSourceReplanIds &) = delete;
-private:
-    friend class NativeSourceReplanCompilation;
-    void observe(const ExecutionPlanSnapshot &, const NativeJobCompilation &);
+    // Issued to either native lowering adapter by this same external execution
+    // owner. Rejection never returns an identity to the budget. These calls do
+    // not allocate source QueryStage ids or establish runtime ownership.
     uint32_t stage();
     uint32_t exchange();
     int32_t job_stage();
+private:
+    friend class NativeSourceReplanCompilation;
+    void observe(const ExecutionPlanSnapshot &, const NativeJobCompilation &);
     const std::string query_;
     uint64_t next_stage_ = 0, next_exchange_ = 1, next_job_stage_ = 0;
 };

@@ -1,4 +1,5 @@
 #include "lemo/cli/native_adaptive_result_action.hpp"
+#include "lemo/cli/native_source_replan.hpp"
 #include "lemo/cli/native_aqe_shuffle_read.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
@@ -13,7 +14,6 @@
 #include "lemo/native_planning/compilation_identity.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include <algorithm>
-#include <limits>
 #include <map>
 #include <set>
 
@@ -37,7 +37,7 @@ LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveS
         std::shared_ptr<const ExecutionPlanSnapshot> initial,std::shared_ptr<const ExecutionPlanSnapshot> base,
         const std::shared_ptr<const NativeJobCompilation> &job,
         const std::map<uint32_t,std::shared_ptr<const Materialization>> &sources,uint32_t consumer,
-        uint32_t &next_stage,uint32_t &next_exchange,int32_t &next_source) {
+        NativeSourceReplanIds &identities) {
     auto candidate=controller->provisional_replan_plan();
     require(candidate && job,"source graph replan requires a real provisional PP and compilation");
     const auto expected=controller->input_plan()->output(), actual=candidate->output();
@@ -115,15 +115,11 @@ LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveS
             exchanges.emplace(b.exchange_id,found->exchange_id);
         }
     }
-    const auto allocate=[](auto &next) {
-        require(next<std::numeric_limits<std::decay_t<decltype(next)>>::max(),"source graph identity capacity exhausted");
-        return next++;
-    };
     for(const auto &stage:lowered.query.stages) {
-        if(!stages.count(stage.id))stages.emplace(stage.id,allocate(next_stage));
+        if(!stages.count(stage.id))stages.emplace(stage.id,identities.stage());
         for(const auto &edge:stage.exchanges) {
             require(edge.kind==ExchangeKind::Hash,"source replan requires ordinary Hash Exchanges");
-            if(!exchanges.count(edge.id))exchanges.emplace(edge.id,allocate(next_exchange));
+            if(!exchanges.count(edge.id))exchanges.emplace(edge.id,identities.exchange());
         }
     }
     auto plan=copy_plan_header(base->plan());
@@ -169,7 +165,7 @@ LoweredReplan lower_source_replan(e::PlanningOwnerAccess &access,NativeAdaptiveS
         const auto old=std::find_if(job->stages.begin(),job->stages.end(),[&](const auto &s) {
             return s.shuffle_id==stage.shuffle_id && retained.count(s.execution_stage);
         });
-        ids.emplace(stage.id,old==job->stages.end()?allocate(next_source):old->id);
+        ids.emplace(stage.id,old==job->stages.end()?identities.job_stage():old->id);
     }
     std::vector<NativeCompiledStage> definitions;
     for(const auto &stage:job->stages)if(retained.count(stage.execution_stage))definitions.push_back(stage);
@@ -238,12 +234,8 @@ public:
         : original_(access.export_root(controller->input_plan())), initial_(base), admitted_(std::move(base)), allow_coalescing_(allow_coalescing), job_(std::move(job)) {
         if (allow_coalescing_ && initial_->plan().stages.size() >= 3) controller->enable_shuffle_admission();
         if (job_) {
+            identities_=std::make_unique<NativeSourceReplanIds>(*initial_,*job_);
             controller->enable_replan_admission();
-            for(const auto &stage:initial_->plan().stages) {
-                next_stage_=std::max(next_stage_,stage.id+1);
-                for(const auto &edge:stage.exchanges)next_exchange_=std::max(next_exchange_,edge.id+1);
-            }
-            for(const auto &stage:job_->stages)next_source_=std::max(next_source_,stage.id+1);
         }
     }
     bool needs_result_admission() const override { return true; }
@@ -270,10 +262,10 @@ public:
         require(!closed_ && base == admitted_,"source candidate uses another admitted EP");
         if (result_submitted_) return {};
         if (controller->provisional_replan_plan()) {
-            require(job_ && !pending_ && !receipt_ && !replan_,"source graph replan lacks its native installation owner");
+            require(job_ && identities_ && !pending_ && !receipt_ && !replan_,"source graph replan lacks its native installation owner");
             if (!enabled_) { receipt_=false;return {}; }
             replan_.emplace(lower_source_replan(access,controller,initial_,base,job_,sources_,stage,
-                next_stage_,next_exchange_,next_source_));
+                *identities_));
             pending_=replan_->revision.decision.snapshot;
             return std::make_unique<SourceAdaptiveRevision>(replan_->revision);
         }
@@ -474,8 +466,9 @@ private:
     bool pending_shuffle_ = false;
     std::shared_ptr<const NativeJobCompilation> job_;
     std::optional<LoweredReplan> replan_;
-    uint32_t next_stage_=1,next_exchange_=1;
-    int32_t next_source_=0;
+    // One budget outlives every provisional compilation and rejection. The
+    // prefix compiler consumes this same type when lowering paths are joined.
+    std::unique_ptr<NativeSourceReplanIds> identities_;
 };
 }
 NativeAdaptiveRevisionDriverFactory make_native_coalesced_revision_driver_factory() {
