@@ -18,6 +18,7 @@
 #include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_value_window.hpp"
+#include "lemo/plan/native_aggregate.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 #include <duckdb/function/aggregate_function.hpp>
 #include <duckdb/function/window_function.hpp>
@@ -45,10 +46,13 @@ c::PlanningBorrow<const c::NativeAggregateFunction> qualify_native_basic_window_
     if(aggregate.mode()!=c::AggregateMode::Complete || aggregate.is_distinct() || aggregate.filter() ||
         !function || !function->binding_matches_input())throw std::invalid_argument("native Window requires a complete bound ordinary aggregate");
     const auto name=function->definition()->name();
-    if(name!="count" && name!="count_star" && name!="sum" && name!="avg" && name!="min" && name!="max" && name!="first" && name!="any_value")
-        throw std::invalid_argument("native Window aggregate is outside the basic read profile");
-    if((name=="count_star" && !function->children().empty()) || (name!="count_star" && function->children().size()!=1))
-        throw std::invalid_argument("native Window aggregate requires its canonical argument tuple");
+    // Admit the same aggregate names/arity that the real Task consumer can
+    // restore, including paired statistics. Private binding authentication and
+    // native argument/result typing remain mandatory below; a name alone does
+    // not qualify a callable or add another aggregate implementation.
+    if(name=="first" || name=="any_value")
+        native_window_contract(name,function->children().size(),false);
+    else native_aggregate_contract(name,function->children().size(),false);
     return function;
 }
 d::unique_ptr<d::BoundWindowExpression> compile_native_basic_window_expression(d::Connection &connection,
@@ -79,7 +83,8 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_basic_window_expression(d
         value=arguments[reference.Index()]->Copy();
     });
     auto &call=root->Cast<d::BoundAggregateExpression>();
-    if(call.GetFilter() || call.IsDistinct())throw std::invalid_argument("native Window aggregate has an unsupported intrinsic modifier");
+    if(call.GetFilter() || call.IsDistinct() || call.GetOrderBys())
+        throw std::invalid_argument("native Window aggregate has an unsupported intrinsic modifier");
     auto result=d::make_uniq<d::BoundWindowExpression>(call.GetReturnType(),d::make_uniq<d::BoundAggregateFunction>(call.Function()),
         nullptr,std::move(call.BindInfoMutable()));
     result->GetChildrenMutable()=std::move(call.GetChildrenMutable());
