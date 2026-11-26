@@ -93,7 +93,7 @@ resolve_relation先查可见CTE；命中走既有definition/ref解析，优先�
 | 剩余主干 / 所属模块 | 完成条件 |
 |---|---|
 | RelationResolution native lookup与SessionCatalog/TableCatalog / analysis、PG/DuckDB适配 | 永久batch路径已按下节接入temp查询前置→完整identifier→relationCache/MultiInstanceRelation→表加载及权限/time-travel/options；生产目录和未支持分支继续独立补齐，保持失败与None不同 |
-| ViewResolver与配置 / analysis | 补source unresolved relation上下文、View局部SQLConf、metadata预取刷新和root/opaque作用域；当前仅context展开单独可测，正式View描述已定义，捕获配置的ViewResolver仍拒绝 |
+| ViewResolver与配置 / analysis | fixed-point ViewResolution 的 context/SQLConf/depth/eager-check 及目录返回 View 消费已按[后续包](#view-resolution)写入；single-pass ViewResolver/metadata刷新/Guard 和生产 View/native 配置资格仍待接 |
 | Hybrid/默认Analyzer发布bridge / analysis | [ResolverRunner](catalyst-rules.md#resolver-runner)已消费context/新validator、cleanup和extended checks；使用调用方传入的一次性Resolver，不在Runner偷偷重建。[Hybrid](catalyst-rules.md#hybrid-analyzer)已有真实consumer与fixture发布的双路交接验证；Provider持续性已有静态合同，真实递归View仍未运行，不把provider绿测当双路Analyzer完成 |
 | Native函数/类型/临时变量与完整diagnostic / analysis及DuckDB适配 | 延续各owner的明确拒绝与覆盖待办；本层只做元信息身份/遍历，不引入C++计算、行codec、物化或另一个全局规划权威 |
 
@@ -501,3 +501,21 @@ getExpressionAndQuery 先分别调用既有前端能力，再仅在 scalar 下�
 源码实读：[固定 SQLFunction.scala](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/catalog/SQLFunction.scala)全文、UserDefinedFunction.scala 全文、functionResources.scala 全文、interface.scala 对应三字段类，以及 UserDefinedFunctionErrors.routinePropertyTooLarge/QueryCompilationErrors.resourceTypeNotSupportedError。测试源码读取固定 `execution/SQLFunctionSuite.scala:31–82` 的 scalar/body-subquery/table/default 入口，以及当前 wrappers test 的 metadata/无 adapter 拒绝断言；这些不是本包的运行证据。**没有执行编译、测试、新增测试或独立 review**。非字符串 catalog JSON 的 Jackson coercion、异常输入 Unicode/JSON 诊断等策略兼容未核完整；不把这些外围覆盖视为新权威。
 
 剩余主干仍为 SessionCatalog 的 qualification/cache/external load/register/同步和实际目录接入、SQL 函数展开/绑定及 native Task/PG 多 Worker；本包只是其完整元数据依赖，不称持久函数装载已实现或目录往返已验证。SQL wrapper 与清理归[原 owner](catalyst-rules.md#eliminate-sql-function-node)，不增加一次执行阶段或改变 Attempt/输出恢复状态。
+
+
+<a id="view-resolution"></a>
+## ViewResolution 与捕获环境生命周期
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ViewResolution 完整 companion、View.effectiveSQLConf、Analyzer 配置保留方法及 ResolveRelations.resolveViews 已写入。实际调用为 UnresolvedRelation→既有 RelationResolution/metadata bridge→resolve_views(View 或 SubqueryAlias(View))→同一个 Analyzer.execute_same_context→退出视图两层环境→同一个 Analyzer.check_analysis→新 View；不新建另一个 Analyzer，也不以 resolved 标志替代 CheckAnalysis。
+
+ViewResolution 从 CatalogTable 读取创建时 catalog/namespace、三类临时对象引用和 collation，进入原 AnalysisContext.with_analysis_context。relation_cache 与外层共享，临时函数名称 Set 独立，outer_plan 不继承；深度使用首视图读到的 maxNestedViewDepth，嵌套继续保该值，不用内层捕获配置重置上限。超过上限保 VIEW_EXCEED_MAX_NESTED_DEPTH/原 identifier/depth/origin；C++ Int 溢出在改 context 前明确失败。原 RestoreScope 与 SQLConf.ExistingScope 在返回和异常下恢复环境；CheckAnalysis **在两者恢复后立即执行**，防止 unresolved View body 回到外层后继续错误解析。具体 callback 用 PlanningClosure/Member/Trace 保原 Analyzer 身份，包含其循环引用的生命周期归现有 planning heap。
+
+View.effectiveSQLConf 保源两路：legacy.useCurrentConfigsForView=true 且非临时 View 返回 active conf；其余创建原 native-safe SQLConf，先装 captured view.sqlConfig，再仅覆盖源七个 retained Hive/log flags 和 spark.sql.catalog.*。读取/设置均沿原 SQLConf settings 权威，无第二份 config stack。Analyzer.try_set_ansi_value 按 active assumeAnsiFalseIfNotPersisted 开关，仅在 captured 未显式存 ansi 时设置；创建版本以 4. 开头则 true，否则 false，包括未知版本。源 raw settings.put 通过窄 friend 访问保留，不改用公开 SET 校验/弃用/removed-config 路径改变错误时机。新增三个原配置注册：maxNestedViewDepth=100（正数）、useCurrentConfigsForView=false、assumeAnsiFalseIfNotPersisted=true。
+
+CatalogTable 新增四个源读取方法：catalog/namespace 分量数量及 missing-part 错误、旧 view.default.database→spark_catalog 回退，以及 temp view/function/variable 的 JSON 数组读取/对应损坏元数据错误和 cause。特别保留源拼写 view.referredTempFunctionsNames 与 view.referredTempVariablesNames，不误用 SQLFunction 的同类键。JSON 沿原 metadata yyjson adapter，仅返回 owned 字符串向量，不保图或行/值对象。
+
+**保留边界：** ResolveRelations 仍在遍历前拒绝预先嵌入输入树的未解析 View；本包按源消费目录解析回调新返回的 View，在其 child 进入外层 bottom-up walk 之前解析。没有将整个遍历改为 top-down，也不把普通 View child 先交外层环境。无两个 Analyzer callback 的组件规则继续明确拒绝需要 ViewResolution 的返回值。生产 SessionCatalog/temp View 构造、V1 View 目录加载、前端/native read verifier 和 single-pass Guard/Resolver/Validator 均未由本包开放。现有 query-owned ResolutionServices/名字比较与类型 provider 在 captured 配置下的匹配资格仍须补齐；**SQLConf 环境代码存在，不证明 per-view case/type 绑定已正确运行**。
+
+实现归属：纯 View、目录 metadata getters/JSON 在 plans；View.effectiveSQLConf 虽沿源 View 静态接口，定义与 Analyzer companion helper 一起位于 analysis/view_resolution.cpp，只由 analysis 调用，不把 plans 链接到 analysis。SQLConf 本体/配置项仍归原 configuration 库；friend 只给原 Analyzer/View 配置所有者，不新增通用 raw mutation API。
+
+来源实际读：固定 ViewResolution.scala 全文、basicLogicalOperators.scala 的 View.effectiveSQLConf；Analyzer.scala:201–225/246–294/1126–1133/1178–1180；interface.scala:483–501/553–599 及相应属性常量；SQLConf 原三个配置和 QueryCompilationErrors 深度/损坏元信息工厂。已用 Git blob SHA 对实际本地 Analyzer、catalog interface、SQLConf 缓存与固定 tree 对账；不宣称全仓源码已审。上游 SQLViewSuite:535–548 的嵌套/跨 database View，以及当前 analysis_context_test:57–80 的共享 cache/独立引用集/继承上限/恢复断言仅作源码依据，均未执行。按用户要求本包未编译、测试、新增或修改测试、独立 review；没有 PG、多 Worker、真实目录或 per-view native 服务配置组合运行证据，父 Analyzer/SQL 模块仍移植中。

@@ -18,12 +18,16 @@
 #pragma once
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/analysis/relation_resolution.hpp"
+#include "lemo/catalyst/analysis/view_resolution.hpp"
 namespace lemo::catalyst {
 // Analyzer.scala's nested ResolveRelations. Default Analyzer batch assembly is separate.
 class ResolveRelations final : public Rule<LogicalPlan> {
-    struct GCArgs { std::string name; std::tuple<cppgc::Member<const RelationResolution>> fields; };
+    using StoredResolve = FieldCodec<ViewResolution::ResolveChild>::Stored;
+    using StoredCheck = FieldCodec<ViewResolution::CheckChild>::Stored;
+    struct GCArgs { std::string name; std::tuple<cppgc::Member<const RelationResolution>, StoredResolve, StoredCheck> fields; };
     friend struct NodeFactory<ResolveRelations>;
-    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const RelationResolution>);
+    static GCArgs prepare(PlanningOwnerAccess &,PlanningBorrow<const RelationResolution>,
+        ViewResolution::ResolveChild = {}, ViewResolution::CheckChild = {});
 public:
     ResolveRelations(PlanningOwnerAccess &access,GCArgs &&args) noexcept:Rule(access,std::move(args.name)),fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { Rule::Trace(v);fields_.Trace(v); }
@@ -31,7 +35,10 @@ public:
     std::optional<Ptr> resolve_relation(const PlanningBorrow<const UnresolvedRelation> &,
                                       std::optional<TimeTravelSpec> = {}) const;
 private:
+    Ptr resolve_views(const Ptr &) const;
+    ViewResolution::ResolveChild resolve_child() const { auto access = CurrentAccess::get(); return FieldRead<StoredResolve>::read(access, fields_.get<1>()); }
+    ViewResolution::CheckChild check_child() const { auto access = CurrentAccess::get(); return FieldRead<StoredCheck>::read(access, fields_.get<2>()); }
     PlanningBorrow<const RelationResolution> relation_resolution() const {auto access=CurrentAccess::get();return access.local(fields_.get<0>());}
-    PlanningFields<cppgc::Member<const RelationResolution>> fields_;
+    PlanningFields<cppgc::Member<const RelationResolution>, StoredResolve, StoredCheck> fields_;
 };
 } // namespace lemo::catalyst

@@ -214,11 +214,15 @@ Analyzer::Batch Analyzer::resolution_batch() const {
         [](PlanningOwnerAccess &, const AnalyzerCapture &values, const Ptr &child) {
             return std::get<0>(values)->execute_same_context(child);
         });
-    auto subqueries = NodeFactory<ResolveSubquery>::make(access, std::move(execute));
+    auto subqueries = NodeFactory<ResolveSubquery>::make(access, execute);
+    auto check_view = ViewResolution::CheckChild::make(access, AnalyzerCapture{local_self<Analyzer>()},
+        [](PlanningOwnerAccess &, const AnalyzerCapture &values, const Ptr &child) {
+            std::get<0>(values)->check_analysis(child);
+        });
     std::vector<PlanningBorrow<const Rule<LogicalPlan>>> rules{
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveCatalogs>::make(access, manager, configuration().single_pass_resolver.lookup_catalog); }(),
         // Insert/partition/DDL producers are rejected by the read verifier.
-        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveRelations>::make(access, s.relations); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<AddMetadataColumns>::make(access); }(),
+        [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveRelations>::make(access, s.relations, execute, check_view); }(), [&] { auto access = CurrentAccess::get(); return NodeFactory<AddMetadataColumns>::make(access); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<DeduplicateRelations>::make(access); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveReferences>::make(access, manager, s.columns, s.collation); }(),
         [&] { auto access = CurrentAccess::get(); return NodeFactory<ResolveLateralColumnAliasReference>::make(access, s.columns.lateral_column_alias_implicit_enabled); }(),

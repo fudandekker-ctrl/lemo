@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/catalog/catalog_table.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/catalyst/catalog/function_properties.hpp"
 #include <algorithm>
 #include <set>
 #include <duckdb/common/types/value.hpp>
@@ -158,5 +159,51 @@ std::map<std::string,std::string> CatalogTable::view_sql_configs() const {
     for (const auto &entry : properties) if (entry.first.compare(0,prefix.size(),prefix)==0)
         result.emplace(entry.first.substr(prefix.size()),entry.second);
     return result;
+}
+std::vector<std::string> CatalogTable::view_catalog_and_namespace() const {
+    if (const auto count = properties.find("view.catalogAndNamespace.numParts"); count != properties.end()) {
+        size_t consumed = 0;
+        const auto parts = std::stoi(count->second, &consumed);
+        if (consumed != count->second.size()) throw std::invalid_argument("invalid view catalog namespace count");
+        std::vector<std::string> result;
+        for (int i = 0; i < parts; ++i) {
+            const auto found = properties.find("view.catalogAndNamespace.part." + std::to_string(i));
+            if (found == properties.end())
+                throw AnalysisException("INTERNAL_ERROR_METADATA_CATALOG.TABLE_NAME_CONTEXT", "",
+                    {{"numParts", std::to_string(parts)}, {"index", std::to_string(i)}}, CurrentOrigin::get(),
+                    "missing view catalog namespace component");
+            result.push_back(found->second);
+        }
+        return result;
+    }
+    if (const auto db = properties.find("view.default.database"); db != properties.end()) return {"spark_catalog", db->second};
+    return {};
+}
+std::vector<std::vector<std::string>> CatalogTable::view_referred_temp_view_names() const {
+    try {
+        const auto found = properties.find("view.referredTempViewNames");
+        return found == properties.end() ? std::vector<std::vector<std::string>>{} : function_multipart_names_from_json(found->second);
+    } catch (const std::exception &) {
+        throw AnalysisException("INTERNAL_ERROR_METADATA_CATALOG.TEMP_VIEW_REFERENCE", "", {}, CurrentOrigin::get(),
+            "corrupted view temporary view references", std::current_exception());
+    }
+}
+std::vector<std::string> CatalogTable::view_referred_temp_function_names() const {
+    try {
+        const auto found = properties.find("view.referredTempFunctionsNames");
+        return found == properties.end() ? std::vector<std::string>{} : function_names_from_json(found->second);
+    } catch (const std::exception &) {
+        throw AnalysisException("INTERNAL_ERROR_METADATA_CATALOG.TEMP_FUNCTION_REFERENCE", "", {}, CurrentOrigin::get(),
+            "corrupted view temporary function references", std::current_exception());
+    }
+}
+std::vector<std::vector<std::string>> CatalogTable::view_referred_temp_variable_names() const {
+    try {
+        const auto found = properties.find("view.referredTempVariablesNames");
+        return found == properties.end() ? std::vector<std::vector<std::string>>{} : function_multipart_names_from_json(found->second);
+    } catch (const std::exception &) {
+        throw AnalysisException("INTERNAL_ERROR_METADATA_CATALOG.TEMP_VARIABLE_REFERENCE", "", {}, CurrentOrigin::get(),
+            "corrupted view temporary variable references", std::current_exception());
+    }
 }
 } // namespace lemo::catalyst

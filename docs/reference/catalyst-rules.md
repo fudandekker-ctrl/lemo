@@ -1409,7 +1409,7 @@ Analyzer新增受保护的`disable_hints_batch`（Once）、`hints_batch`（原F
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
-| View永久LP及hint屏障 / plans、analysis | 正式View及typed hint屏障已有[View合同](#eliminate-view)；目录加载和捕获配置解析仍待补齐，源说明hint批次通常尚未产生View，不能以node_name字符串匹配替代 |
+| View永久LP及hint屏障 / plans、analysis | 正式View及typed hint屏障已有[View合同](#eliminate-view)；捕获配置解析已按[ViewResolution](catalyst-catalog.md#view-resolution)接续，生产目录加载/native资格仍待补齐，源说明hint批次通常尚未产生View，不能以node_name字符串匹配替代 |
 | SQL multipart identifier parser绑定 / frontend adapter | 数字/typed属性路径可规划；字符串分区列名明确拒绝。绑定真实PG解析及owned名称结果，验证空格/引用点号/转义/错误Origin，再开放该路径 |
 | Unicode hint名称 / analysis | 当前名称识别仅ASCII；非ASCII名称（包括未知名称）明确拒绝，防止源Locale.ROOT可识别的BROADCAſT/REPARTıTıON被静默忽略。完成Unicode ROOT折叠及已知/未知名称反例后解除限制；不影响关系标识符的查询resolver |
 | 默认HintErrorHandler / analysis入口组合 | 当前必须注入真实handler；补源logger对应的生产日志/诊断接入与回调异常测试，不用NoOp消除缺口 |
@@ -1502,7 +1502,7 @@ Analyzer新增protected `simple_sanity_check_batch`及`early_batches`，五个�
 
 [ResolveRelations](../../include/lemo/catalyst/analysis/resolve_relations.hpp)及[实现](../../src/catalyst/analysis/resolve_relations.cpp)对应固定 Spark 4.0.1 `Analyzer.scala:1119–1267` 的永久规则，canonical name 为 `org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveRelations`，使用已有 RuleId。当前移植 UnresolvedRelation 查询分支及公开 resolveRelation helper：沿源 resolveOperatorsUpWithPruning(AlwaysProcess, ruleId) 执行，复用 analyzed 子树跳过、Origin/tags 与 ineffective rule 机制。helper 调用既有 RelationResolution；只有成功 LP 才向当前 AnalysisContext 的可选 AnalyzerBridgeState.relationsWithResolvedMetadata 发布，以原 UnresolvedRelation 为 key，保留源 map 覆盖行为；missing 不发布，真实错误透传，不手工标记 analyzed。
 
-此规则只负责关系解析，不绑定 Project 中未解析属性，也未装入名为 Resolution 的不完整默认批次。Analyzer 仍为抽象基类，ResolveReferences基础分派及Aggregate虚拟子规则已有下节组件；完整批次、其余专用分支和CheckAnalysis主体仍待迁移。当前 RelationResolution 返回的永久 batch V2 关系已可经该规则成为 SubqueryAlias(DataSourceV2Relation)。View正式描述已有，但捕获配置解析明确拒绝；DDL/write/RelationTimeTravel 等 LP 类型及其专用分支仍未定义/迁移，不能由 UnresolvedRelation 分支推导完整 ResolveRelations 已移植；源 resolveViews/unwrapRelationPlan/lookupTableOrView 在开放这些节点前必须补齐。
+此规则只负责关系解析，不绑定 Project 中未解析属性，也未装入名为 Resolution 的不完整默认批次。Analyzer 仍为抽象基类，ResolveReferences基础分派及Aggregate虚拟子规则已有下节组件；完整批次、其余专用分支和CheckAnalysis主体仍待迁移。当前 RelationResolution 返回的永久 batch V2 关系已可经该规则成为 SubqueryAlias(DataSourceV2Relation)。View 正式描述与目录返回节点的[ViewResolution](catalyst-catalog.md#view-resolution)已接同一 Analyzer 原回调；预先输入的未解析 View/native资格仍拒绝；DDL/write/RelationTimeTravel 等 LP 类型及其专用分支仍未定义/迁移，不能由 UnresolvedRelation 分支推导完整 ResolveRelations 已移植；源 resolveViews/unwrapRelationPlan/lookupTableOrView 在开放这些节点前必须补齐。
 
 固定版本的两个分析器覆盖域不同。已实际核读 `Resolver.scala:192–211,402–427`、`sql/core/.../DataSourceResolver.scala:45–69`：single-pass 通过扩展处理数据源，而该源扩展只接纳 LogicalRelation，未接纳 DataSourceV2Relation。保持此源拒绝边界，不为让 V2 提前跑通而在 Resolver 里新增特例或伪造数据源扩展。`ResolutionValidator.scala:105–109` 已用通用 MultiInstanceRelation 验证关系节点，本批无需新增类型白名单。Bridge 保存元信息不等于 single-pass 能解析其全部节点。
 
@@ -1511,7 +1511,7 @@ Analyzer新增protected `simple_sanity_check_batch`及`early_batches`，五个�
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
 | ResolveReferences 与完整 Resolution 批次 / analysis | 关系规则自身不绑定属性；[ResolveReferences组件](#resolve-references)已有基础属性/缺列分派，仍需各专用子规则、原生collation和完整默认批次 |
-| View/DDL/write/time-travel节点分支 / plans、analysis、catalog | View永久LP已有，未解析View在child绑定前拒绝；其余目标节点尚缺。按原字段/父节点专用保护、View上下文和错误合同移植，开放节点前补齐ResolveRelations专用分支，不以通用递归替代 |
+| View/DDL/write/time-travel节点分支 / plans、analysis、catalog | View 永久 LP 与目录返回 View 的[捕获环境解析](catalyst-catalog.md#view-resolution)已接；预先输入未解析 View 在 child 绑定前仍拒绝，其余目标节点尚缺。按原字段/父节点专用保护、View上下文和错误合同移植，开放节点前补齐ResolveRelations专用分支，不以通用递归替代 |
 | V1 LogicalRelation 与 DataSourceResolver / datasource、analysis | single-pass源扩展及其V1节点尚未迁移；先按源职责定义/适配，再接Resolver扩展。固定版本不支持V2的single-pass边界仍保留，不自行扩覆盖域 |
 | 生产目录、完整检查和入口 / PG adapter、catalog、analysis | 测试目录返回Table元数据，不证明业务表/权限/Task执行；默认Analyzer/CheckAnalysis和PG新链路仍需完整闭合 |
 
@@ -2497,7 +2497,7 @@ C++规则借用所属query Optimizer，生命周期不得超过owner；这是Sca
 
 [正式 View](../../include/lemo/catalyst/plans/logical/view.hpp)持有不可变目录快照，输出沿用child，metadata_output为空；已分析临时视图仅检查属性key存在并要求child已解析。canonical总是消去View包装；只在已解析Project全部为原列同名、同完整类型Cast并按源位置匹配时消去该Project。类型附件纳入比较，避免遗漏native类型以外的collation等语义。[EliminateView](../../src/catalyst/analysis/eliminate_view.cpp)使用源普通向上遍历，一轮消去相邻View，不主动进入持有子查询；子查询收尾归完整FinishAnalysis。
 
-ResolveHints同步正式View作用域屏障。AddMetadataColumns没有新增View专属规则，沿用源节点metadata_output屏障；不承诺伪造/预绑定隐藏属性都被泛化拦截。ResolveRelations尚无ViewResolution捕获上下文/配置流程，在底向上绑定任何child之前明确拒绝未解析View；单路Resolver/Guard/Validator也未开放View路径。没有通用递归后静默宣称解析完成。
+ResolveHints同步正式View作用域屏障。AddMetadataColumns没有新增View专属规则，沿用源节点metadata_output屏障；不承诺伪造/预绑定隐藏属性都被泛化拦截。ResolveRelations 已按[ViewResolution 生命周期](catalyst-catalog.md#view-resolution)消费目录返回的 View，预先输入树中的未解析 View 仍在底向上遍历前明确拒绝；单路Resolver/Guard/Validator也未开放View路径。没有通用递归后静默宣称解析完成。
 
 [聚焦测试](../../tests/catalyst/view_contract_test.cpp)覆盖描述保真、构造保护、canonical反例、hint/metadata屏障、移除和拒绝合同，运行结果单独报告；不证明PG CREATE VIEW、目录持久化、权限或Task执行可用。
 
@@ -2505,7 +2505,7 @@ ResolveHints同步正式View作用域屏障。AddMetadataColumns没有新增View
 |---|---|
 | catalog / 元信息方法与持久化 | 21字段及直接描述类型已有；MetadataMapSupport展示/JSON、CatalogTable属性companion及视图JSON引用/命名空间/SchemaMode读取尚未完整移植；保持唯一目录权威，按源完整错误合同及真实目录往返补齐 |
 | catalog / 目录统计转换 | CatalogColumnStat::to_plan_stat/to_map及CatalogStatistics::to_plan_stats当前明确拒绝；需用DuckDB绑定外部min/max字符串，按源version和开关映射Attribute及size，验证未知/禁用统计不传播rowCount，不在规划层计算SQL值 |
-| analysis / 完整ViewResolution | 捕获AnalysisContext、SQL配置与namespace、深度上限、恢复后checkAnalysis，以及single-pass ViewResolver/Guard/Validator仍未接通；当前未解析View在子绑定前拒绝，真实默认链和配置恢复测试闭合后再开放 |
+| analysis / 完整ViewResolution | fixed-point context/SQLConf/depth/恢复后 eager checkAnalysis 已按[ViewResolution](catalyst-catalog.md#view-resolution)写入并接同一 Analyzer；生产 View 构造/per-view native 配置资格及 single-pass ViewResolver/Guard/Validator 仍未闭合，预先输入未解析 View 仍拒绝 |
 | catalog / 默认值与标识符接入 | owner/创建时间当前由调用方显式提供；LookupCatalog.AsTableIdentifier仍明确未支持，后续按源补正式提取与PG目录调用，不以新TableIdentifier类型冒称入口已接通 |
 | optimizer / 完整FinishAnalysis | View真实清理组件已有；[完整17条源规则及显式子查询递归](#finish-analysis-pipeline)已组装，默认Optimizer继续明确拒绝；不新增隐式gather或普通算子物化 |
 

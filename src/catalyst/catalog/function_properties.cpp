@@ -41,4 +41,35 @@ std::string function_multipart_names_json(const std::vector<std::vector<std::str
     for (size_t i = 0; i < names.size(); ++i) { if (i) result += ','; result += function_names_json(names[i]); }
     return result + ']';
 }
+namespace {
+using namespace duckdb_yyjson;
+using NameDocument = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
+NameDocument read_name_document(const std::string &json) {
+    NameDocument result(yyjson_read_opts(const_cast<char *>(json.data()), json.size(), 0, nullptr, nullptr), yyjson_doc_free);
+    if (!result) throw std::invalid_argument("invalid catalog name JSON");
+    return result;
+}
+std::vector<std::string> read_name_array(yyjson_val *array) {
+    if (!yyjson_is_arr(array)) throw std::invalid_argument("catalog names require a JSON array");
+    std::vector<std::string> result;
+    for (size_t i = 0; i < yyjson_arr_size(array); ++i) {
+        const auto name = yyjson_arr_get(array, i);
+        if (!yyjson_is_str(name)) throw std::invalid_argument("catalog name is not a JSON string");
+        result.emplace_back(yyjson_get_str(name), yyjson_get_len(name));
+    }
+    return result;
+}
+}
+std::vector<std::string> function_names_from_json(const std::string &json) {
+    const auto document = read_name_document(json);
+    return read_name_array(yyjson_doc_get_root(document.get()));
+}
+std::vector<std::vector<std::string>> function_multipart_names_from_json(const std::string &json) {
+    const auto document = read_name_document(json);
+    const auto array = yyjson_doc_get_root(document.get());
+    if (!yyjson_is_arr(array)) throw std::invalid_argument("catalog multipart names require a JSON array");
+    std::vector<std::vector<std::string>> result;
+    for (size_t i = 0; i < yyjson_arr_size(array); ++i) result.push_back(read_name_array(yyjson_arr_get(array, i)));
+    return result;
+}
 } // namespace lemo::catalyst

@@ -25,6 +25,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+namespace lemo::catalyst { class Analyzer; class View; }
 namespace lemo::sql::internal {
 namespace config = lemo::internal::config;
 class UnsupportedSQLConfPath : public std::logic_error {
@@ -166,6 +167,9 @@ public:
     int32_t default_num_shuffle_partitions() const;
     bool tvf_allow_multiple_table_arguments() const;
     bool allow_star_with_single_table_identifier_in_count() const;
+    int32_t max_nested_view_depth() const;
+    bool use_current_sql_configs_for_view() const;
+    bool assume_ansi_false_if_not_persisted() const;
     std::optional<int32_t> coalesce_partitions_initial_partition_num() const;
     int64_t max_single_partition_bytes() const;
     bool require_all_cluster_keys_for_co_partition() const;
@@ -273,6 +277,10 @@ private:
         Entries values;
     };
     friend class SQLConfModule;
+    // These source owners populate captured settings directly, before reads.
+    // Keep that path distinct from public validated SET operations.
+    friend class lemo::catalyst::Analyzer;
+    friend class lemo::catalyst::View;
     static config::ConfigBuilder::Ptr build_conf_raw(std::string);
     static config::ConfigBuilder::Ptr build_static_conf_raw(std::string);
     static void register_static_config_key_raw(const std::string &);

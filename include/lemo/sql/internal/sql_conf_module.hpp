@@ -100,6 +100,9 @@ public:
     const Entry<int32_t> default_num_shuffle_partitions;
     const Entry<bool> tvf_allow_multiple_table_arguments_enabled;
     const Entry<bool> allow_star_with_single_table_identifier_in_count;
+    const Entry<int32_t> max_nested_view_depth;
+    const Entry<bool> use_current_sql_configs_for_view;
+    const Entry<bool> assume_ansi_false_if_not_persisted;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<int32_t>> coalesce_partitions_initial_partition_num;
     const Entry<int64_t> max_single_partition_bytes;
     const Entry<bool> require_all_cluster_keys_for_co_partition;

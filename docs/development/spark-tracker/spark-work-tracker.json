@@ -2806,6 +2806,35 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-VIEW-RESOLUTION",
+      "title": "翻译ViewResolution捕获环境与解析生命周期",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-VIEW-RESOLUTION",
+      "source": "固定 Spark4.0.1 ViewResolution全文、View effectiveSQLConf/Analyzer配置helper、CatalogTable View metadata与SQLConf三个配置。",
+      "goal": "保共享relation cache、环境恢复、深度继承及原Analyzer eager检查，不增状态权威。",
+      "acceptance": "源码生命周期与目录返回View的真实原回调接入；生产构造与native配置资格另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/review。",
+      "next": "继续普通Analyzer依赖；View生产provider与per-view名字/类型服务匹配资格留本owner，不提前开放输入域。",
+      "note": "预先输入的未解析View仍保护；没有PG/Worker或捕获配置组合运行证据。",
+      "documents": [
+        "docs/reference/catalyst-catalog.md#view-resolution"
+      ],
+      "related_task_ids": [],
+      "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [

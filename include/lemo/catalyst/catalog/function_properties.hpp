@@ -9,4 +9,6 @@ std::string function_properties_json(const FunctionProperties &);
 FunctionProperties function_properties_from_json(const std::string &);
 std::string function_names_json(const std::vector<std::string> &);
 std::string function_multipart_names_json(const std::vector<std::vector<std::string>> &);
+std::vector<std::string> function_names_from_json(const std::string &);
+std::vector<std::vector<std::string>> function_multipart_names_from_json(const std::string &);
 } // namespace lemo::catalyst

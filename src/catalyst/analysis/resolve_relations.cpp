@@ -17,14 +17,28 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_relations.hpp"
 #include "lemo/catalyst/plans/logical/view.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/catalyst/analysis/resolver/analyzer_bridge_state.hpp"
 namespace lemo::catalyst {
-ResolveRelations::GCArgs ResolveRelations::prepare(PlanningOwnerAccess &access,PlanningBorrow<const RelationResolution> relations) {
+ResolveRelations::GCArgs ResolveRelations::prepare(PlanningOwnerAccess &access,PlanningBorrow<const RelationResolution> relations,
+        ViewResolution::ResolveChild resolve, ViewResolution::CheckChild check) {
     std::string name="org.apache.spark.sql.catalyst.analysis.Analyzer$ResolveRelations";
     if (!relations) throw std::invalid_argument("null ResolveRelations RelationResolution");
-    return {std::move(name),{access.member(relations)}};
+    if (bool(resolve) != bool(check)) throw std::invalid_argument("ViewResolution requires both original Analyzer callbacks");
+    return {std::move(name),{access.member(relations), FieldCodec<ViewResolution::ResolveChild>::store(access, resolve),
+        FieldCodec<ViewResolution::CheckChild>::store(access, check)}};
+}
+LogicalPlan::Ptr ResolveRelations::resolve_views(const Ptr &plan) const {
+    auto access = CurrentAccess::get();
+    if (const auto view = access.cast<const View>(plan); view && !view->child()->resolved()) {
+        if (!resolve_child() || !check_child()) throw UnsupportedAnalysisPath("ViewResolution original Analyzer callbacks unavailable");
+        return ViewResolution::resolve(view, resolve_child(), check_child());
+    }
+    if (const auto alias = access.cast<const SubqueryAlias>(plan); alias && access.cast<const View>(alias->child()))
+        return alias->with_new_children(LogicalPlan::Children{resolve_views(alias->child())});
+    return plan;
 }
 std::optional<LogicalPlan::Ptr> ResolveRelations::resolve_relation(
         const PlanningBorrow<const UnresolvedRelation> &input, std::optional<TimeTravelSpec> spec) const {
@@ -38,17 +52,20 @@ std::optional<LogicalPlan::Ptr> ResolveRelations::resolve_relation(
 }
 LogicalPlan::Ptr ResolveRelations::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ResolveRelations plan");
-    // ViewResolution must enter captured namespace/configuration before resolving
-    // children. Refuse the unsupported path before the bottom-up traversal can
-    // bind any view child against the caller's ambient context.
+    // Source resolves catalog-produced View roots immediately in resolveViews,
+    // before their children enter the outer bottom-up walk. Pre-existing
+    // unresolved View input still requires ingress qualification; retain this
+    // guard rather than traversing its body under the caller's environment.
     if (plan->exists([](const Ptr &p) {
         const auto view = CurrentAccess::get().cast<const View>(p);
         return view && !view->resolved();
-    })) throw UnsupportedAnalysisPath("ViewResolution captured context/configuration is not supported");
+    })) throw UnsupportedAnalysisPath("ResolveRelations pre-existing unresolved View input is not qualified");
     return plan->resolve_operators_up_with_pruning([](const TreePatternBits &) { return true; }, rule_id(),
         [&](const Ptr &node) -> std::optional<Ptr> {
-            if (const auto input = CurrentAccess::get().cast<const UnresolvedRelation>(node))
-                return resolve_relation(input);
+            if (const auto input = CurrentAccess::get().cast<const UnresolvedRelation>(node)) {
+                const auto relation = resolve_relation(input);
+                return relation ? std::optional<Ptr>(resolve_views(*relation)) : std::nullopt;
+            }
             // DDL/write/time-travel descriptors are not yet in the supported node domain.
             // Do not reinterpret unrelated operators or fabricate a partially resolved command.
             return {};

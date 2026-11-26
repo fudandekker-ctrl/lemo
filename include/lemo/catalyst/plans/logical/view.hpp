@@ -18,6 +18,7 @@
 #pragma once
 #include "lemo/catalyst/catalog/planning_native_catalog_table.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
+namespace lemo::sql::internal { class SQLConf; }
 namespace lemo::catalyst {
 class View final : public UnaryNode {
 private:
@@ -29,6 +30,10 @@ private:
     friend struct NodeFactory<View>;
     static GCArgs prepare(PlanningOwnerAccess &, CatalogTable, bool, Ptr);
 public:
+    // Source companion implementation lives in analysis: it consumes Analyzer
+    // configuration policy without creating a plans -> analysis link edge.
+    static std::shared_ptr<sql::internal::SQLConf> effective_sql_conf(
+        const std::map<std::string,std::string> &, bool is_temp_view, const std::string &create_spark_version = "");
     View(PlanningOwnerAccess &, GCArgs &&) noexcept;
     void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
     const CatalogTable &desc() const { return fields_.get<0>().get(); }

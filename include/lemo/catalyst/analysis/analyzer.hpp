@@ -128,6 +128,9 @@ protected:
     };
     static BaseGCArgs prepare_base(PlanningOwnerAccess &, PlanningBorrow<const CatalogManager>, AnalyzerSettings = {});
 public:
+    static void retain_resolution_configs_for_analysis(const sql::internal::SQLConf::Ptr &,
+        const sql::internal::SQLConf::Ptr &, const std::string &create_spark_version = "");
+    static void try_set_ansi_value(const sql::internal::SQLConf::Ptr &, const std::string &create_spark_version = "");
     Analyzer(PlanningOwnerAccess &access, BaseGCArgs &&args) noexcept
         : RuleExecutor<LogicalPlan>(access), CheckAnalysis(access, std::move(args.checks)), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *visitor) const override {

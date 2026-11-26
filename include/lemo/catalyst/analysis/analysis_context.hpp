@@ -26,6 +26,7 @@
 #include <map>
 #include <set>
 #include <tuple>
+#include <limits>
 #include "lemo/catalyst/analysis/time_travel_spec.hpp"
 
 namespace lemo::catalyst {
@@ -130,6 +131,7 @@ public:
     }
     template<class F> static decltype(auto) with_analysis_context(const ViewMetadata &view,int configured_max_nested_view_depth,F &&action) {
         RestoreScope scope;const auto original=get()->values();Values value;auto access=CurrentAccess::get();
+        if (original.nested_view_depth == std::numeric_limits<int>::max()) throw std::overflow_error("nested view depth exceeds Int domain");
         value.catalog_and_namespace=view.catalog_and_namespace;value.nested_view_depth=original.nested_view_depth+1;
         value.max_nested_view_depth=original.max_nested_view_depth==-1?configured_max_nested_view_depth:original.max_nested_view_depth;
         value.relation_cache=original.relation_cache;value.referred_temp_view_names=view.referred_temp_view_names;

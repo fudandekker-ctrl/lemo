@@ -1060,3 +1060,6 @@ SQL routine 元数据包沿原 `lemo_catalyst_plans`：`catalog/function_resourc
 
 
 普通 Star 消费成组归 `lemo_catalyst_analysis`：ResolveReferences 的表达式/Project/Aggregate/Unpivot、NameScope.expand_star 沿现有永久 Star 与 frame-local AttributeSeq；不新增 metadata 权威或跨 scope fallback。CheckAnalysis 原 trailing-comma helper 变为无实例状态的 protected static，friend 复用同一实现；新增 COUNT(table.*) legacy 配置仍归 lemo_sql_configuration。STRUCT/IN 新布局清除旧 native 绑定，后续由原 native provider 重新绑定，见[Star 消费 owner](catalyst-rules.md#resolve-references-star)。
+
+
+ViewResolution 与 Analyzer retained-config/ANSI companion 归 `lemo_catalyst_analysis`，同一 `analysis/view_resolution.cpp` 实现源 View.effectiveSQLConf 静态接口。View vtable/描述仍在 plans，不因 static companion 定义引入 plans→analysis 链接。CatalogTable 的 View 上下文/引用 JSON 读取复用 plans 的现有 yyjson metadata adapter。SQLConf 窄 friend 只允许原 Analyzer/View 所有者按源写入捕获 raw settings，仍复用原 ExistingScope；ResolveRelations 的两个 traced callback 保同一 Analyzer/heap authority。来源、保护门禁和未完成 native 配置资格见[ViewResolution owner](catalyst-catalog.md#view-resolution)。

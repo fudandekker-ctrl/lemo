@@ -145,6 +145,9 @@ SQLConfModule::SQLConfModule()
       default_num_shuffle_partitions(declaration("spark.sql.shuffle.partitions", "Default number of partitions for joins and aggregations.", "1.1.0", false)->int_conf().check_value([](int32_t value) { return value > 0; }, "must be positive").create_with_default(200)),
       tvf_allow_multiple_table_arguments_enabled(declaration("spark.sql.tvf.allowMultipleTableArguments.enabled", "Allow multiple table arguments, receiving their cartesian product.", "3.5.0", false)->boolean_conf().create_with_default(false)),
       allow_star_with_single_table_identifier_in_count(declaration("spark.sql.legacy.allowStarWithSingleTableIdentifierInCount", "Allow count(table.*) expansion.", "3.2", true)->boolean_conf().create_with_default(false)),
+      max_nested_view_depth(declaration("spark.sql.view.maxNestedViewDepth", "Maximum nested view resolution depth.", "2.2.0", true)->int_conf().check_value([](int32_t value) { return value > 0; }, "must be positive").create_with_default(100)),
+      use_current_sql_configs_for_view(declaration("spark.sql.legacy.useCurrentConfigsForView", "Use active session settings for permanent views instead of captured settings.", "3.1.0", true)->boolean_conf().create_with_default(false)),
+      assume_ansi_false_if_not_persisted(declaration("spark.sql.assumeAnsiFalseIfNotPersisted.enabled", "Assume ANSI is false when not persisted for views or SQL routines.", "4.0.1", true)->boolean_conf().create_with_default(true)),
       coalesce_partitions_initial_partition_num(declaration("spark.sql.adaptive.coalescePartitions.initialPartitionNum", "Initial shuffle partition count when AQE partition coalescing is enabled.", "3.0.0", false)->int_conf().check_value([](int32_t value) { return value > 0; }, "must be positive").create_optional()),
       max_single_partition_bytes(declaration("spark.sql.maxSinglePartitionBytes", "Maximum single-partition bytes before introducing shuffle for parallelism.", "3.4.0", false)->bytes_conf(lemo::network::util::ByteUnit::BYTE).create_with_default_string("128m")),
       require_all_cluster_keys_for_co_partition(declaration("spark.sql.requireAllClusterKeysForCoPartition", "Require all clustering keys when proving children are co-partitioned.", "3.3.0", true)->boolean_conf().create_with_default(true)),
@@ -272,6 +275,9 @@ int32_t SQLConf::coalesce_buckets_in_join_max_bucket_ratio() const { return get_
 int32_t SQLConf::default_num_shuffle_partitions() const { return get_conf(*SQLConfModule::get().default_num_shuffle_partitions); }
 bool SQLConf::tvf_allow_multiple_table_arguments() const { return get_conf(*SQLConfModule::get().tvf_allow_multiple_table_arguments_enabled); }
 bool SQLConf::allow_star_with_single_table_identifier_in_count() const { return get_conf(*SQLConfModule::get().allow_star_with_single_table_identifier_in_count); }
+int32_t SQLConf::max_nested_view_depth() const { return get_conf(*SQLConfModule::get().max_nested_view_depth); }
+bool SQLConf::use_current_sql_configs_for_view() const { return get_conf(*SQLConfModule::get().use_current_sql_configs_for_view); }
+bool SQLConf::assume_ansi_false_if_not_persisted() const { return get_conf(*SQLConfModule::get().assume_ansi_false_if_not_persisted); }
 std::optional<int32_t> SQLConf::coalesce_partitions_initial_partition_num() const { return get_conf(*SQLConfModule::get().coalesce_partitions_initial_partition_num); }
 int64_t SQLConf::max_single_partition_bytes() const { return get_conf(*SQLConfModule::get().max_single_partition_bytes); }
 bool SQLConf::require_all_cluster_keys_for_co_partition() const { return get_conf(*SQLConfModule::get().require_all_cluster_keys_for_co_partition); }
