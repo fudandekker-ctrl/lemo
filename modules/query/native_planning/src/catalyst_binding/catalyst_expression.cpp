@@ -512,17 +512,24 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             if(reference.Index()!=0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))throw std::logic_error("Native string unary argument layout differs");
             node=argument->Copy();
         });
-    } else if (access.cast<const c::Like>(expression) || access.cast<const c::StringPredicate>(expression)) {
+    } else if (access.cast<const c::Like>(expression) || access.cast<const c::StringPredicate>(expression) ||
+            access.cast<const c::MapFromArrays>(expression)) {
         // Spark BinaryExpression evaluates right only for non-NULL left rows.
         // Native scalar functions otherwise evaluate both children for a mixed
         // batch, so put the real operands in nested native invocation scopes.
         if (const auto like = access.cast<const c::Like>(expression))
             result = restore_native_like(connection_, *like);
-        else
-            result = restore_native_string_predicate(connection_, *access.cast<const c::StringPredicate>(expression));
+        else if (const auto predicate = access.cast<const c::StringPredicate>(expression))
+            result = restore_native_string_predicate(connection_, *predicate);
+        else {
+            const auto arrays = access.cast<const c::MapFromArrays>(expression);
+            if (!arrays->binding_matches_input()) throw std::invalid_argument("MapFromArrays input requires rebinding");
+            result = restore_native_map_function(connection_, *arrays->definition());
+        }
+        const auto result_type = expression->data_type();
         const auto children = expression->children();
-        if (children.size() != 2 || result->GetReturnType() != d::LogicalType::BOOLEAN)
-            throw std::logic_error("native binary string predicate layout changed");
+        if (children.size() != 2 || !result->GetReturnType().EqualsIncludingCollation(result_type))
+            throw std::logic_error("native NULL-intolerant binary layout changed");
         const auto left_type = children[0]->data_type();
         const auto right_type = children[1]->data_type();
         auto left = compile_child(children[0]);
@@ -534,14 +541,14 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
             const auto index = reference.Index();
             if (index > 1 || !reference.GetReturnType().EqualsIncludingCollation(index == 0 ? left_type : right_type))
-                throw std::logic_error("native binary string predicate argument layout differs");
+                throw std::logic_error("native NULL-intolerant binary argument layout differs");
             node = d::make_uniq<d::BoundReferenceExpression>(reference.GetReturnType(), index == 0 ? 1 : 0);
         });
         const auto guard = [&](const d::LogicalType &input_type, d::unique_ptr<d::Expression> body) {
             auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
             is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(input_type, 0));
             return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
-                d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::BOOLEAN)), std::move(body));
+                d::make_uniq<d::BoundConstantExpression>(d::Value(result_type)), std::move(body));
         };
         d::vector<d::unique_ptr<d::Expression>> captures;
         captures.push_back(d::make_uniq<d::BoundReferenceExpression>(left_type, 0));
@@ -566,23 +573,14 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             node = argument->Copy();
         });
         if (external_references != 1) throw std::logic_error("Native MultiLike requires exactly one input evaluation");
-    } else if (dynamic_cast<const c::MapSort *>(expression.operator->()) || dynamic_cast<const c::MapFromArrays *>(expression.operator->())) {
-        execution::PlanningBorrow<const c::NativeMapFunctionDefinition> function;
-        if (auto sort = access.cast<const c::MapSort>(expression)) {
-            if (!sort->binding_matches_input()) throw std::invalid_argument("MapSort input requires rebinding");
-            function = sort->definition();
-        } else {
-            auto arrays = access.cast<const c::MapFromArrays>(expression);
-            if (!arrays->binding_matches_input()) throw std::invalid_argument("MapFromArrays input requires rebinding");
-            function = arrays->definition();
-        }
-        result = restore_native_map_function(connection_, *function);
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for (const auto &child : expression->children()) arguments.push_back(compile_child(child));
+    } else if (auto sort = access.cast<const c::MapSort>(expression)) {
+        if (!sort->binding_matches_input()) throw std::invalid_argument("MapSort input requires rebinding");
+        result = restore_native_map_function(connection_, *sort->definition());
+        const auto argument = compile_child(sort->child());
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
-            if (reference.Index() >= arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
-                throw std::invalid_argument("native MAP function argument layout differs");
-            node = arguments[reference.Index()]->Copy();
+            if (reference.Index() != 0 || !reference.GetReturnType().EqualsIncludingCollation(argument->GetReturnType()))
+                throw std::invalid_argument("native MapSort argument layout differs");
+            node = argument->Copy();
         });
     } else if (auto key = access.cast<const c::CollationKey>(expression)) {
         result=restore_native_collation_key(connection_,*key);

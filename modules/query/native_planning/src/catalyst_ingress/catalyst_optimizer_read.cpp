@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_map.hpp"
 #include "lemo/catalyst/expressions/element_at.hpp"
 #include "lemo/catalyst/expressions/constraint_expressions.hpp"
 #include "lemo/catalyst/expressions/update_fields.hpp"
@@ -344,6 +345,20 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         if (!contains_planning_subquery(in) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*in)))
             compile_in_scope(in);
+    } else if (exact<c::CreateMap>(*expression) || exact<c::MapKeys>(*expression) ||
+            exact<c::MapValues>(*expression) || exact<c::Size>(*expression) ||
+            exact<c::MapSort>(*expression) || exact<c::MapFromArrays>(*expression)) {
+        require(expression->resolved() && !expression->check_input_data_types().is_failure(),
+            "native read map/size expression requires its prepared types and schema");
+        if (const auto sorted = access.cast<const c::MapSort>(expression))
+            (void)restore_native_map_function(connection, *sorted->definition());
+        else if (const auto arrays = access.cast<const c::MapFromArrays>(expression))
+            (void)restore_native_map_function(connection, *arrays->definition());
+        // Revalidate private MAP providers even when relational or lexical
+        // lowering defers compilation of the actual operand expressions.
+        if (!contains_planning_subquery(expression) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
+            compile_in_scope(expression);
     } else if (exact<c::GetArrayItem>(*expression) || exact<c::GetMapValue>(*expression) ||
             exact<c::ElementAt>(*expression)) {
         require(expression->resolved() && !expression->check_input_data_types().is_failure(),
