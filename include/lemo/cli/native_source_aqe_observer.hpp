@@ -27,6 +27,11 @@ public:
         : PlanningHeapObject(access), state_(args.state) {}
     ShuffleRuntime runtime_for(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const;
     NativeShuffleQueryStageBinding binding_for(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const;
+    // Compilation may inspect only this installed version and actual current
+    // source records. A pending Stage is a valid boundary, not a completed input.
+    void validate_replan_base(std::shared_ptr<const ExecutionPlanSnapshot>) const;
+    NativeShuffleQueryStageBinding replan_input(
+        execution::PlanningBorrow<const execution::adaptive::ShuffleQueryStageExec>) const;
     // Construct a source-owned child substitution from an already issued
     // Exchange. This records exact derived identity; it never looks up a
     // caller-created clone by equality, canonical form or name.
