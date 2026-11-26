@@ -770,6 +770,8 @@ RewritePredicateSubquery 归 lemo_catalyst_optimizer；SubqueryExpression 的 Lo
 
 [Partitioner控制合同](rdd-core.md#partitioner-control)：`rdd/partitioner.hpp/.cpp`和`rdd/shuffle_handle.hpp`归`lemo_rdd`；ShuffleHandle保留源shuffle命名空间，RDDNode增加源可选partitioner getter，无新模块依赖。控制key只供源接口适配，不是数据行模型或生产逐行Shuffle路由。
 
+[PartitionPruningRDD lineage](rdd-core.md#partition-pruning-lineage)仍归标准库 lemo_rdd；分区/compute 从基类实际依赖快照读取，子类不保第二份强 dependency。Range entry 只消费原 parentSplit/依赖，未加 checkpoint provider、角色依赖或运行状态权威；源码未运行验收。
+
 [ShuffleDependency控制注册](rdd-core.md#shuffle-dependency-registration)：`rdd/shuffle_dependency.hpp`及`rdd/shuffle_services.hpp`归lemo_rdd，SparkContext角色getter留在rdd_base.hpp。仅迁入源控制对象/角色接口，不反向依赖master、worker、DuckDB或旧Shuffle；真实provider和Stage/IO消费者仍待接线。
 
 [原生Task与Shuffle批次交接IT](spark-plan.md#native-task-shuffle-handoff)：`tests/duckdb/spark_shuffle_output_test.cpp`仅测试制品组合lemo_spark_task与lemo_worker/executor，无新增生产模块依赖；Worker仍不消费新全局PP，不能把测试链接当成生产接线。

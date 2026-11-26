@@ -51,18 +51,37 @@ public:
     PartitionPruningRDD(std::shared_ptr<RDD<T>> parent, typename PruneDependency<T>::Filter filter)
         : PartitionPruningRDD(std::make_shared<PruneDependency<T>>(std::move(parent),filter)) {}
     typename RDD<T>::IteratorPtr compute(const Partition &split, TaskContext &context) const override {
+        const auto dependency = prune_dependency();
         const auto *selected=dynamic_cast<const PartitionPruningRDDPartition *>(&split);
-        if(!selected || split.index()<0 || size_t(split.index())>=dependency_->selected_partitions().size() ||
-                dependency_->selected_partitions()[size_t(split.index())].get()!=&split)
+        if(!selected || split.index()<0 || size_t(split.index())>=dependency->selected_partitions().size() ||
+                dependency->selected_partitions()[size_t(split.index())].get()!=&split)
             throw std::invalid_argument("foreign PartitionPruningRDD partition");
-        return this->template first_parent<T>()->iterator(*selected->parent_split(),context);
+        // Keep the same dependency snapshot through parent selection. A
+        // concurrent lineage replacement cannot mix this split with a new RDD.
+        auto iterator = dependency->rdd()->iterator(*selected->parent_split(),context);
+        if (!iterator) throw std::logic_error("Partition pruning parent returned no iterator");
+        struct InputLease {
+            // Close the actual iterator before releasing its old input graph.
+            const std::shared_ptr<const PruneDependency<T>> dependency;
+            const typename RDD<T>::IteratorPtr iterator;
+        };
+        auto lease = std::make_shared<InputLease>(InputLease{dependency,iterator});
+        // Preserve the real iterator object/type and its interruption behavior;
+        // only the native borrow lifetime acquires this dependency snapshot.
+        return typename RDD<T>::IteratorPtr(lease,iterator.get());
     }
     std::string formatted_class_name() const override { return "PartitionPruningRDD"; }
 protected:
-    typename RDD<T>::Partitions get_partitions() const override { return dependency_->selected_partitions(); }
+    typename RDD<T>::Partitions get_partitions() const override { return prune_dependency()->selected_partitions(); }
 private:
     explicit PartitionPruningRDD(std::shared_ptr<PruneDependency<T>> dependency)
-        : RDD<T>(dependency->rdd()->context(),{dependency}),dependency_(std::move(dependency)) {}
-    std::shared_ptr<PruneDependency<T>> dependency_;
+        : RDD<T>(dependency->rdd()->context(),{dependency}) {}
+    std::shared_ptr<const PruneDependency<T>> prune_dependency() const {
+        const auto snapshot = this->dependencies();
+        const auto dependency = snapshot && snapshot->size() == 1 ?
+            std::dynamic_pointer_cast<const PruneDependency<T>>(snapshot->front()) : nullptr;
+        if (!dependency) throw std::logic_error("Partition pruning requires its active PruneDependency");
+        return dependency;
+    }
 };
 } // namespace lemo::rdd

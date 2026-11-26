@@ -47,6 +47,17 @@ RDD 持有检查点状态对象，状态对象弱引用原 RDD，避免 C++ 强�
 实际核读 RDD.scala 对应元数据/构造/firstParent/markCheckpointed 方法、RDDCheckpointData.scala 与 CheckpointRDD.scala；RDDSuite 的 getNarrowAncestors 与计算失败主题、CheckpointSuite 的 testRDD 依赖/分区替换断言作为对应依据。StorageLevel.scala 与 RDD.persist/unpersist/iterator 的源码另已核读，其数据路径尚未移植。测试的 compute 明确拒绝数据计算，检查点 provider 只创建元数据对象；未验证 checkpoint 文件、数据结果、失效重算、真实调度、DuckDB 数据迭代、生产 Task 或上游 JVM suites，不能据此宣布整个 RDD 已可执行。
 
 
+<a id="partition-pruning-lineage"></a>
+## PartitionPruningRDD 的依赖与 lineage 持有（源码已写入，未运行）
+
+`PruneDependency` 在构造期对实际 parent.partitions 执行过滤，保原 Partition 对象，子分区按选中顺序稠密编号；get_parents 仍返回真实 parentSplit.index，空选择保零分区。`PartitionPruningRDD` 的 get_partitions/compute 现在从 RDD 原有 dependencies 快照取得唯一实际 PruneDependency，不再用子类字段强持第二份 dependency。compute 在同一个强快照内核所传 split 的类型、索引和对象身份，再把原 parentSplit 与原 TaskContext 交给该 dependency 的实际父 iterator；不混用 lineage 替换前的 split 和替换后的 firstParent。
+
+原副本会在 RDDNode.mark_checkpointed 清除依赖缓存、分区缓存及构造依赖后继续持有旧父图；固定 Spark 的该子类没有这份字段。移除后，是否保留旧依赖仍只由原 RDD 生命周期和外部快照消费者决定。活动 compute/get_partitions 从同一 shared_ptr 快照读取，返回的真实 iterator 以 aliasing shared_ptr 把该快照保活到消费句柄释放；iterator 先于依赖析构，对象地址/元素类型/中断行为不变，不加行转换、缓冲或 Task listener。父 iterator 缺失直接拒绝，不把空指针当空结果；checkpoint 的 cpRDD 发布、一次性状态转换、弱 legacy 观察及错误路径都不变，未添加清理回调或第二份 checkpoint 状态。当前依赖形状不再是唯一 PruneDependency 时显式拒绝直接旧 compute/getter；正常物化后 iterator/partitions 已由 RDD 基类转给 checkpoint RDD，不会进入旧计算。
+
+真实消费者为[Range 重采样](#native-general-range-input)：PartitionPruningRDD 选择实际末端父分区，NativeRangeSampleRDD 核同一 parentSplit，Job 捕获读取原窄依赖。分区编号/源身份、Stage/Attempt 及 Shuffle 权威不变。该基础生命周期接线不开放 native Job 的 cached/checkpointed RDD；现有 capture 仍明确拒绝这类输入，生产 checkpoint 文件、恢复和缓存 runtime 也不在本包。
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实读 PartitionPruningRDD.scala 全文（PruneDependency、compute、getPartitions）、RDD.scala:1965–1979 的 markCheckpointed/clearDependencies，以及 PartitionPruningRDDSuite 的 locality/union 分区场景源码。项目实读 RDDNode.dependencies/partitions/mark_checkpointed、RDD.compute_or_read_checkpoint、Range sample adapter/capture，partitioner_test 的真实 split/索引/空选择与 rdd_test 的 checkpoint 依赖切换/弱 legacy/父释放断言。局部强快照是 C++ 对安全借用期限的适配，不新增来源或状态权威。**未编译、运行测试、新增/修改测试或独立 review；Prune 子类的 checkpoint 后父释放、并发切换和真实 Range 重采样仍待集中验收，既有基类断言/历史报告不能作为本包通过证据。**
+
 ## TaskContext 生命周期与可中断迭代器
 
 固定来源为 `core/src/main/scala/org/apache/spark/TaskContext.scala`、`TaskContextImpl.scala`、`TaskKilledException.scala`、`InterruptibleIterator.scala` 与 `util/taskListeners.scala`，上述文件已核读全文。对应实现为 [task_context.hpp](../../include/lemo/rdd/task_context.hpp)、[task_context.cpp](../../src/rdd/task_context.cpp) 和 [iterator.hpp](../../include/lemo/rdd/iterator.hpp)，仍归标准库 `cspark_rdd`，不链接旧 Worker、Catalyst 或 DuckDB 实现。
