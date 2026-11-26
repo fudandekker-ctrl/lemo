@@ -195,6 +195,7 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             "Expand requires its actual complete same-query parent output");
         require(access.cast<const NativeDataSourcePlanningRDD>(parent) || access.cast<const NativeNarrowPlanningRDD>(parent) ||
             access.cast<const NativeShuffledPlanningRDD>(parent) || access.cast<const NativeJoinPlanningRDD>(parent) ||
+            access.cast<const NativeCartesianPlanningRDD>(parent) ||
             access.cast<const NativeBroadcastJoinPlanningRDD>(parent) || access.cast<const NativeAggregatePlanningRDD>(parent) ||
             access.cast<const NativeLocalTablePlanningRDD>(parent) || access.cast<const NativeRangePlanningRDD>(parent) ||
             access.cast<const NativeOneRowPlanningRDD>(parent) || access.cast<const NativeEmptyPlanningRDD>(parent) ||
@@ -282,9 +283,13 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
             (access.cast<const e::BaseLimitExec>(node) && limit_binding) ||
             (access.cast<const e::SortExec>(node) && sort_binding)),
             "OneRowRelation requires actual P/F or a bound Limit/Sort consumer");
-    if(parent && e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(parent))
-        require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node)),
-            "Cartesian consumers support Project/Filter only");
+    if(parent && access.cast<const NativeCartesianPlanningRDD>(parent))
+        // Sort/Limit consume the complete pair output via the existing typed
+        // cutoff. They must not be replayed inside either map preparation.
+        require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node) ||
+            (access.cast<const e::BaseLimitExec>(node) && limit_binding) ||
+            (access.cast<const e::SortExec>(node) && sort_binding)),
+            "Cartesian requires actual P/F or a bound Limit/Sort consumer");
     require(node && parent &&
         (e::CurrentAccess::get().cast<const NativeDataSourcePlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(parent) ||
          e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeCartesianPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(parent) || e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(parent) ||
