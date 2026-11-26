@@ -1,3 +1,4 @@
+#include "lemo/duckdb/types.hpp"
 #include "lemo/native_planning/catalyst_query.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/catalyst/expressions/arithmetic.hpp"
@@ -1326,6 +1327,109 @@ void nested_outer_scope_ingress(d::Connection &connection) {
     scalar=planning_cast<const c::ScalarSubquery>(planning_cast<const c::Alias>(project->project_list()[0])->child());
     check(scalar && !scalar->outer_attrs().empty(),"set branches retain legal lexical ancestors");
 }
+// Numeric Aggref has no typmod in PG; (38,0) is its owned placeholder.
+// DuckDB sum.cpp BindDecimalSum preserves input scale, integer SUM is HUGEINT.
+void duckdb_aggregate_output_types(d::Connection &connection) {
+    const auto verify = [&](const std::string &name, DataType input_type, DataType public_type, d::LogicalType native_type) {
+        auto query=test::scan_query_fixture("numeric_aggregate",TableDefinition({},{{1,"v",input_type,true}}));
+        auto &block=query.native_blocks[0];block.aggregation=true;
+        block.aggregates={{name,{TypeKind::Decimal,38,0},{test::query_column(query,1,"v")},false,{}}};
+        const auto slot=test::aggregate_reference({TypeKind::Decimal,38,0},1);
+        test::query_outputs(query,{{"total",cast_expression(slot,public_type)}});
+        const auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+        auto aggregate_input=project->child();
+        while (auto inner=planning_cast<const c::Project>(aggregate_input)) aggregate_input=inner->child();
+        const auto aggregate=planning_cast<const c::Aggregate>(aggregate_input);
+        const auto alias=planning_cast<const c::Alias>(aggregate->aggregate_expressions()[0]);
+        const auto expression=planning_cast<const c::AggregateExpression>(alias->child());
+        const auto function=planning_cast<const c::NativeAggregateFunction>(expression->aggregate_function());
+        check(function && function->data_type()==native_type && aggregate->output()[0]->data_type()==native_type,
+            "aggregate state/output retain the DuckDB bound result, before public conversion");
+        const auto output=planning_cast<const c::Alias>(project->project_list()[0]);
+        check(output && output->data_type()==decode_duckdb_type(public_type) && output->child()->resolved(),
+            "PG public aggregate output has an explicit qualified conversion");
+        auto forged=query;
+        test::query_outputs(forged,{{"forged",test::aggregate_reference({TypeKind::BigInt},1)}});
+        rejects([&]{build_catalyst_query(connection,forged);},"aggregate reference scope/signature");
+        if (native_type.id()==d::LogicalTypeId::DECIMAL) {
+            const auto boundary=planning_cast<const c::Cast>(output->child());
+            check(boundary && boundary->child()->data_type()==native_type,
+                "Decimal aggregate reaches its final boundary without rounding through the PG placeholder");
+            test::query_outputs(query,{{"unqualified",slot}});
+            rejects([&]{build_catalyst_query(connection,query);},"output");
+        }
+    };
+    verify("sum",{TypeKind::Decimal,7,2},{TypeKind::Decimal,38,2},d::LogicalType::DECIMAL(38,2));
+    for (const auto &name:{"min","max"})
+        verify(name,{TypeKind::Decimal,7,2},{TypeKind::Decimal,38,2},d::LogicalType::DECIMAL(7,2));
+    verify("sum",{TypeKind::BigInt},{TypeKind::Decimal,38,0},d::LogicalType::HUGEINT);
+}
+// Preserve heterogeneous operands exactly as the PG producer does. The older
+// comparison_expression fixture already inserts casts and cannot expose this
+// adapter boundary regression.
+void duckdb_comparison_coercion(d::Connection &connection) {
+    const auto raw = [](std::string op,Expression left,Expression right,bool distinct=false) -> Expression {
+        auto value=std::make_shared<BoundExpression>();
+        value->kind=distinct?ExpressionKind::Scalar:ExpressionKind::Compare;
+        value->name=distinct?"distinct_from":std::move(op);
+        value->type={TypeKind::Boolean};value->nullable=!distinct;
+        value->children={std::move(left),std::move(right)};
+        return value;
+    };
+    const auto build = [&](Expression expression) {
+        TableDefinition table({"must_not_be_opened.parquet"},Schema{{1,"k",{TypeKind::BigInt},true}});
+        auto query=test::scan_query_fixture("unused",table);
+        query.relational->relations.clear();auto &block=query.native_blocks[0];
+        block.inputs.clear();block.joins.clear();block.join_root=0;
+        test::query_outputs(query,{{"result",std::move(expression)}});
+        const auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+        return planning_cast<const c::Alias>(project->project_list()[0])->child();
+    };
+    const auto verify = [&](Expression left,Expression right,const std::string &op,const std::string &sql,bool distinct=false) {
+        auto expression=build(raw(op,std::move(left),std::move(right),distinct));
+        expression->foreach([&](const c::Expression::Ptr &node) {
+            if(auto comparison=planning_cast<const c::BinaryComparison>(node))
+                check(comparison->left()->data_type().EqualsIncludingCollation(comparison->right()->data_type()) &&
+                    comparison->binding_matches_input(),"DuckDB comparison domain must be explicit and qualified in the LP");
+        });
+        auto expected=connection.Query("SELECT "+sql);
+        check(!expected->HasError(),"independent DuckDB comparison reference must bind");
+        auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+        const auto chunk=expected->Fetch();
+        check(chunk && chunk->size()==1,"DuckDB comparison oracle returns one row");
+        const auto value=chunk->GetValue(0,0);
+        check(actual.type()==value.type() && actual.IsNull()==value.IsNull() &&
+            (actual.IsNull() || actual.GetValue<bool>()==value.GetValue<bool>()),
+            "adapter comparison must agree with actual DuckDB SQL including NULL");
+    };
+    const auto text_value = [](const std::string &value) -> Expression {
+        auto node=std::make_shared<BoundExpression>();node->kind=ExpressionKind::TextLiteral;
+        node->type={TypeKind::Varchar};node->name=value;node->nullable=false;return node;
+    };
+    verify(cast_expression(text_value("7.25"),{TypeKind::Decimal,12,2}),
+        cast_expression(text_value("7.2501"),{TypeKind::Decimal,14,4}),"<",
+        "'7.25'::DECIMAL(12,2) < '7.2501'::DECIMAL(14,4)");
+    verify(cast_expression(text_value("2020-01-01"),{TypeKind::Date}),
+        cast_expression(text_value("2020-01-01 12:00:00"),{TypeKind::Timestamp}),"<",
+        "'2020-01-01'::DATE < '2020-01-01 12:00:00'::TIMESTAMP");
+    verify(cast_expression(integer_expression(7),{TypeKind::Integer}),integer_expression(7),"=","7::INTEGER = 7::BIGINT");
+    verify(integer_expression(-7),cast_expression(integer_expression(8),{TypeKind::Integer}),"<","(-7)::BIGINT < 8::INTEGER");
+    verify(cast_expression(integer_expression(7),{TypeKind::UBigInt}),integer_expression(-1),">","7::UBIGINT > (-1)::BIGINT");
+    verify(null_expression({TypeKind::Decimal,12,2}),null_expression({TypeKind::Decimal,14,4}),"=",
+        "NULL::DECIMAL(12,2) = NULL::DECIMAL(14,4)");
+    verify(null_expression({TypeKind::Date}),null_expression({TypeKind::Timestamp}),"<=",
+        "NULL::DATE <= NULL::TIMESTAMP");
+    verify(null_expression({TypeKind::Float}),null_expression({TypeKind::Double}),"",
+        "NULL::FLOAT IS DISTINCT FROM NULL::DOUBLE",true);
+    auto text=std::make_shared<BoundExpression>();text->kind=ExpressionKind::TextLiteral;
+    text->type={TypeKind::Varchar};text->name="2";text->nullable=false;
+    verify(text,integer_expression(2),"=","'2'::VARCHAR = 2::BIGINT");
+    auto refusal=connection.Query("SELECT NULL::DATE < 2::BIGINT");
+    check(refusal->HasError(),"reference unsupported ordering must remain unsupported");
+    rejects([&]{build(raw("<",null_expression({TypeKind::Date}),integer_expression(2)));},"Cannot");
+    // A failed native bind must leave the query-local construction usable.
+    verify(integer_expression(1),cast_expression(integer_expression(2),{TypeKind::Integer}),"<>","1::BIGINT <> 2::INTEGER");
+}
 void source_free(d::Connection &connection) {
     TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
     test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
@@ -1333,8 +1437,12 @@ void source_free(d::Connection &connection) {
     auto alias=planning_cast<const c::Alias>(project->project_list()[0]);auto native=CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(alias->child());check(native->GetReturnType()==d::LogicalType::BIGINT,"source-free literal consumed by native compiler");
 }
 }
-int main() {
-    try { d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
+int main(int argc,char **argv) {
+    try { const bool types_only=argc==2 && std::string(argv[1])=="--type-coercion";
+        if(argc!=1 && !types_only)throw std::invalid_argument("expected --type-coercion or no arguments");
+        d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);
+            if(types_only)return;
             const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
                 {"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
                 {"terminal_clauses",terminal_clauses},{"arithmetic_terminal_order",arithmetic_terminal_order},
@@ -1348,6 +1456,6 @@ int main() {
             for(const auto &test:cases)try { test.second(connection); }
             catch(const std::exception &error) { failures+=std::string(test.first)+": "+error.what()+"\n"; }
             if(!failures.empty())throw std::runtime_error(failures);
-        }); read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+        }); if(!types_only)read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

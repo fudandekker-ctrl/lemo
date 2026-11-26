@@ -368,7 +368,16 @@ gRPC 保留上游 CMake 导入目标的相对前缀，pkg-config 元数据改为
 
 ## Nightly 测试与显式归档
 
-需要在相同远端增量 workspace 验证原生改动时，可显式使用 `--nightly --prepare-only --nightly-check-tests TEST...`（预览时用 `--list` 替换 `--prepare-only`）。准备后通过同一容器内的正式 `run_tests.py` 运行所选注册测试，保留 `native-checks/report.json` 和命令日志；失败不登记制品。该选项明确执行测试，普通 `--prepare-only` 仍不执行测试或 SQL。只适用于不要求非 root PG frontend 的原生测试；不接管其他 workspace。
+远端原生测试仍通过正式入口选择：`--nightly --nightly-check-tests TEST... --list`。它复用 nightly 的资源申请、按 checkout 隔离的增量 workspace、依赖缓存及容器所有权管理，但不准备 TPC-DS 数据、Scala 驱动或发布包。只适用于不要求非 root PG frontend 的原生注册测试。
+
+```sh
+python3 scripts/run_tests.py --nightly --nightly-check-tests catalyst_query_ingress --prepare-only
+python3 scripts/run_tests.py --nightly --nightly-check-tests catalyst_query_ingress --check-only
+python3 scripts/run_tests.py --nightly --nightly-check-tests catalyst_query_ingress --execute-only
+```
+
+准备阶段增量同步源码并编译所选测试，成功后登记输入、目标和文件身份；不会执行测试。可直接使用 `--execute-only`，无需先单独 check。`--check-only` 仅核对准备记录、输入和文件元数据，不申请资源、不创建容器、不同步、不编译。执行阶段使用同一 workspace 的现成程序，源码或制品变化即报错要求重新准备，绝不隐式编译。省略阶段参数表示依次准备、执行；报告保存在 `runs/remote-tests/`，含准备/执行子报告与命令日志。默认构建预算沿用远端 16 CPU / 48 GiB / 16 并发；显式参数仍覆盖默认。
+
 
 Nightly 是手动触发的固定 TPC-DS SF10 完整观测，不是定时任务，也不代替默认功能回归。内置 `scripts/nightly_remote.py` 驱动负责独立目录、当前 checkout 源码快照、独立的制品准备、部署、两引擎采样、oracle、报告及清理；不复用其他活动 checkout 的构建。默认站点由 `scripts/nightly/site.json` 维护，使用 .194 单机双 Worker / 双 Executor，不自动占用 .192、.193。
 
@@ -440,7 +449,11 @@ python3 scripts/run_tests.py --retain-nightly runs/<本次观测目录>
 
 ### 默认远程环境与认证
 
-`--nightly --list` 只读核对注册；`--nightly --check-only` 先核验已登记制品与当前构建输入一致，再经 SSH 校验 SF10 每个 Parquet、固定依赖归档、Spark JAR、Java、oracle 模块、镜像 ID、端口和当前容量，不创建容器或运行 SQL。`--prepare-only` 新建远端目录，打包当前 checkout（含未提交源码），远端通过同一 runner 准备与构建；PG 按当前补丁独立安装，既有 DuckDB/归档只读挂载；固定 gRPC 的可选上游测试协议下载关闭，自有 proto 与传输库照常构建；`cmake/GrpcSource.cmake` 显式关闭 `gRPC_DOWNLOAD_ARCHIVES`，避免配置期间隐式联网。构建失败会在本次目录保留 `environment-prepare.log` / `build-prepare.log` 和 `build-runner/` 中的 runner 报告及命令日志，并将可识别的编译或 CMake 错误写入状态报告。成功后产出校验过的发布包，不执行任何查询。正式运行只核验和复制现成制品，不调用构建；双引擎每轮交替先后，完成后运行同文件 oracle、生成报告、清理本次带所有权标签的容器；失败保留必要证据，不停止别人的进程。固定端口冲突、数据漂移、容量不足直接失败，不降低规模/轮次或改用旧成绩。
+`--nightly --list` 只读核对注册。`--prepare-only` 完成固定输入的完整字节校验、源码同步、依赖准备、构建和发布包校验；成功后登记 `ready-environment.json`。完整校验涵盖 SF10 Parquet、SQL、依赖归档、Spark JAR、Java、oracle 和固定镜像。准备失败保留构建日志、runner 子报告及状态报告，不执行 SQL。
+
+准备完成后可直接运行 `--nightly`。可选 `--check-only` 和正式执行只核对已登记输入、远端文件身份（设备、inode、类型、大小、mtime、ctime）、镜像身份及 HDFS 元数据/HA 路由；不重新读取 SF10/JAR 全量字节，不同步源码，不编译。执行将已准备源码和发布包只读挂载，避免再次打包和复制。文件、配置、路由或制品变化时立即拒绝，提示重新准备；不会在 check 或执行内部修复环境。旧准备记录缺少环境回执时须重新准备一次。相同输入的后续准备也可在元数据未变时复用既有完整校验；准备前后再次核对身份，防止将变化中的数据登记为已验证。此回执依赖受管理主机的文件元数据与只读制品约束，不提供对恶意宿主篡改的证明。
+
+PG 按当前补丁独立安装，既有 DuckDB/归档只读挂载；固定 gRPC 的可选上游测试协议下载关闭，自有 proto 与传输库照常构建。双引擎每轮交替先后，完成后运行同文件 oracle、生成报告、清理本次带所有权标签的容器。固定端口冲突、数据漂移、容量不足直接失败，不降低规模/轮次或改用旧成绩。
 
 Java 外部时区文件按固定摘要校验，在构建和 Spark 容器统一只读挂载；Scala 驱动先于 C++ 构建编译，环境故障尽早失败。
 
@@ -452,7 +465,7 @@ Java 外部时区文件按固定摘要校验，在构建和 Spark 容器统一�
 
 用户要求跑 nightly 时，授权包含该次运行必要的环境准备与构建，代理无需为编译再次询问。先核验已登记制品：匹配则复用并执行 `--check-only`；缺失、不完整或构建输入不匹配时，代理自动调用独立的 `--nightly --prepare-only`，成功后再执行 `--check-only` 与 `--nightly`。阶段开始时同步准备或复用的决定；准备失败先处理或报告具体原因，不反复盲目重建。配置、认证、固定数据或容量失败不能通过编译、换旧制品或降规模绕过。
 
-`--prepare-only` 成功后登记当前 checkout 的 `runs/nightly/prepared.json`。正常 `--nightly` 仅消费该登记，或通过 `--nightly-prepared /absolute/prepared/directory` 指定准备目录；逐文件核对构建输入、发布文件和 Spark 驱动摘要。单独的执行/只读预检命令仍在制品不合格时停止并提示准备命令，不在阶段内部隐式编译。自动串联是代理的职责，不在脚本中另建一套构建逻辑。用户显式指定准备目录，或只要求预检、只测试、不构建时，按该范围执行，不能自动换目录或补建；已有活动测试与构建不接管或停止。
+`--prepare-only` 成功后登记当前 checkout 的 `runs/nightly/prepared.json`。正常 `--nightly` 仅消费该登记，或通过 `--nightly-prepared /absolute/prepared/directory` 指定准备目录；核对构建输入与准备阶段登记的文件身份。单独的执行/只读预检命令仍在制品不合格时停止并提示准备命令，不在阶段内部隐式编译。自动串联是代理的职责，不在脚本中另建一套构建逻辑。用户显式指定准备目录，或只要求预检、只测试、不构建时，按该范围执行，不能自动换目录或补建；已有活动测试与构建不接管或停止。
 
 运行从初始化阶段就输出 `nightly.html` 状态报告，每 60 秒刷新 `state.json` 与终端状态，并输出报告路径；等待时显示正在等待的引擎轮次或 oracle 阶段，失败时留下失败状态页。成功后最终报告替换状态页并输出实际成功数，始终不自动归档。终端周期输出不会自行向聊天发消息，聊天代理必须保持执行回合，持续等待工具会话直至结束，约每分钟主动同步；不得启动后台命令后结束回合。到终态后主动展示本次报告链接、功能/性能结论及清理异常。
 
@@ -487,7 +500,7 @@ nightly / 单轮 / trace / 准备均由 `nightly_resources.py` 动态申请远�
 
 申请量从现有配置计算：准备使用独立的 `build_cpus`、`build_memory` 和 `build_jobs`；默认远端环境固定为 **16 个逻辑 CPU、48 GiB、16 并发**，持久配置位于 `scripts/nightly/site.json`。资源登记和构建容器使用同一独立 CPU 配额与动态分配的 CPU 编号，不借用或改写查询阶段的 control/worker 配置。未显式传 `--build-jobs` 时，内置 nightly 的预览和执行均读取站点 `build_jobs`；显式参数只覆盖编译并发，不扩大 CPU/内存配额。日常本地准备继续使用原自动预算。旧自定义站点未指定 `build_cpus` 时兼容原 control CPU 数，未指定 `build_jobs` 时使用 4 并发；该兼容回退不改变本环境的固定默认值。完整运行覆盖 lemo 与 Spark 同时驻留的容器上限及随后 oracle 的最大值；单轮/trace 覆盖 lemo 与 oracle 的最大值。CPU 数保持原配置，具体编号动态分配（包含超线程，不保证不同物理核或 NUMA 隔离）。站点 `host_memory_reserve` 默认 16 GiB、`minimum_run_disk` 默认每次 32 GiB；同时检查总量预留、当时可用内存和磁盘。预留不等于给磁盘设置硬配额；其他未登记任务仍可能消耗共享资源。非独占运行不以整机负载拒绝其他合法测试。
 
-`--check-only` 只检查依赖、数据和主机事实，不占资源、不保证后续立即获得容量；实际分配后再检查所分端口。`resource-allocation.json` 与报告资源元数据记录模式、CPU、端口、预算及领取时的并发任务。共享环境耗时仅供参考；动态配置使用新报告序列，不直接并入旧固定 CPU 性能基线。性能独占约束参与协议的测试，并检查已有其他 lemo 容器，不能阻止不遵循协议的新任务或宿主服务。
+`--check-only` 只检查已登记环境的身份、配置和主机事实，不占资源、不保证后续立即获得容量；实际分配后再检查所分端口。`resource-allocation.json` 与报告资源元数据记录模式、CPU、端口、预算及领取时的并发任务。共享环境耗时仅供参考；动态配置使用新报告序列，不直接并入旧固定 CPU 性能基线。性能独占约束参与协议的测试，并检查已有其他 lemo 容器，不能阻止不遵循协议的新任务或宿主服务。
 
 租约通过远端会话保持，容器创建在登记锁内校验租约活性；取消或异常先清理自有容器再关闭会话。连接断开但仍有任何带本次标签的容器时保留资源预留；之后的申请仅在原持有进程已退出且所属容器全部消失时回收。不按 PID 单独判断（核对启动时间与 boot ID），不因超时删除别人的容器；Docker/登记状态无法确认时拒绝分配。遗留容器需按原 run 的所有权清理流程处理。
 
