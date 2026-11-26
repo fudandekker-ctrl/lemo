@@ -3316,9 +3316,9 @@
       "goal": "Range路由只作用于真实完整child输出，保窄融合/原Stage数、输出身份与零map一reducer，不把writer封装嵌入Region节点。",
       "acceptance": "完整Region/变体收尾与actual Range Exchange/分区/Schema源码合同；Join/聚合/隐藏键、零域及失败生命周期需运行验收。",
       "status": "待验收",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "源码已写入，待提交发布；未编译/测试/独立review。",
+      "delivery": "f0973773b 已推送远端main；仅源码交付，未编译/测试/独立review。",
       "next": "集中验收完整child融合后的Range map、零父分区与关闭TopK回退；多输出与未资格图保持原拒绝。",
       "note": "冻结writer spec只归编译记录，窄Region/端口/recipe先完成再封装。零Task窄域保真实根checked声明，零map Range限空bounds一reducer；无占位Task/新状态权威，不改测试。",
       "documents": [
@@ -30331,9 +30331,9 @@
         "goal": "Range路由只作用于真实完整child输出，保窄融合/原Stage数、输出身份与零map一reducer，不把writer封装嵌入Region节点。",
         "acceptance": "完整Region/变体收尾与actual Range Exchange/分区/Schema源码合同；Join/聚合/隐藏键、零域及失败生命周期需运行验收。",
         "status": "待验收",
-        "published": false,
+        "published": true,
         "accepted": false,
-        "delivery": "源码已写入，待提交发布；未编译/测试/独立review。",
+        "delivery": "f0973773b 已推送远端main；仅源码交付，未编译/测试/独立review。",
         "next": "集中验收完整child融合后的Range map、零父分区与关闭TopK回退；多输出与未资格图保持原拒绝。",
         "note": "冻结writer spec只归编译记录，窄Region/端口/recipe先完成再封装。零Task窄域保真实根checked声明，零map Range限空bounds一reducer；无占位Task/新状态权威，不改测试。",
         "documents": [
