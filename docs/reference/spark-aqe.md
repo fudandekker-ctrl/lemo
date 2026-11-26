@@ -1421,6 +1421,18 @@ Registry 准备版本共享保留 cut 的原 runtime、outcome、注册记录和
 
 按用户要求，本轮不编译、不运行测试或文档检查器；新增断言及修正仅有源码和静态审查证据。新图的共享/多分支、真实失效/取消与安装中途失败恢复仍需后续验收，T15/T29 保持开放。
 
+### 准入等待期间的 source 事件与同一 Stage 围栏续接
+
+2026-11-26 在同步 `3706c48e9` 后，沿实际 ASPE → Native controller → action observer → registry observer → Coordinator 链核对：异步 Shuffle/Result 准入已把源 createQueryStages 拆成多个 owner turn，但 advance_final_plan_update 原先仍可消费这段期间到达的 source 事件。新的成本获胜 replan 可能与旧 read 候选同时挂起，而 action 以当前 provisional 类型分派单次回执；这是静态可达性结论，未运行复现。
+
+本批沿原队列补 awaiting_plan_admission：任一 source replan、Shuffle 或 Result 准入挂起时，advance 不 drain、不发布该队列中的完成/失败，也不开始另一轮成本选择。完成消息仍由原 StageMaterializationQueue 持有，没有另建事件缓存。原 installed/rejected 回执先恢复 Stage 创建，再在同一 owner turn 调用原 advance 消费已排队事件；如果创建过程又到下一个准入屏障，事件继续留在原队列。失败随后仍通过原 StageFailure、取消和 action release 收束；本批没有新增失败恢复或回滚承诺。native OutputTracker 的失效通知仍沿原认证/恢复链处理，不被这个 source 队列等待替代。
+
+消费旧回执后可能暴露新候选，不能带着它直接离开当前 Task 派发围栏。原 AdaptiveMaterializationObserver 的 source_revision_pending 只观察“这个 Stage 围栏是否还有候选”，由 registry observer 转交实际 action owner；它不报告输出可用、选择 Attempt 或安装图。Coordinator 沿原 prepare/admit/commit/finish 在同一未启动 Stage 围栏继续处理读域修订/拒绝后的候选，最多 64 轮，与既有 source adapter 的有界准备保持一致；超限明确失败。新图一旦实际安装则退出该回调，原 DAG graph_generation 重启遍历/就绪检查，避免继续使用已退休 Stage 引用。关闭原可选优化时仍通过同一 conservative receipt 流程，不走另一套事件推进路径。
+
+固定上游实读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ASPE.scala:330–382：实际队列批处理、失败取消、成本比较、PP/LP 同步采用及随后的 createQueryStages；QueryStageExec.scala:209–220 的共享 result/error，以及既已实读 AdaptiveQueryExecSuite 的 Exchange reuse 断言。采用其“上一轮 Stage 创建完成后才消费下一批事件”的顺序，异步 native 准入等待与原 Coordinator 围栏续接属于 C++ 边界适配。本项目 source_result_recovery_boundaries 的实际 controller/receipt 拒绝断言及新图 driver/Coordinator prepare 调用已静态核对；未核读完整上游取消/并发 suite。
+
+源码已写入，待发布；按本 chat 授权未新增或修改测试、未编译、未执行测试或独立 review，无本批运行报告。前述聚焦网络/PG 证据属于其原 SHA，不覆盖本批队列边界；同轮不同分支完成、连续准入、拒绝后新图、排队失败、优化关闭与失效/取消须在后续集中验证。
+
 ### 主干编译组件的独立交付记录
 
 以下为主干各组件在对应提交时的交付记录，其中“尚未接通/未验收”描述当时的组件状态。当前生产 Source 主链和运行证据以本节上面的端到端记录为准；独立 NativeSourceReplanCompilation/prefix 编译 API 的细分能力和限制仍保留，不能把当前普通 Hash 主链验证外推为这些 API 全部验收。

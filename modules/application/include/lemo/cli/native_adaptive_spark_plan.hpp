@@ -85,6 +85,9 @@ protected:
     bool defer_result_stage(execution::SparkPlan::Ptr, execution::SparkPlan::Ptr) const override;
     bool defer_shuffle_stage(execution::SparkPlan::Ptr, execution::SparkPlan::Ptr) const override;
     bool defer_reoptimized_plan(execution::SparkPlan::Ptr) const override;
+    bool awaiting_plan_admission() const override {
+        return bool(provisional_replan_plan()) || bool(provisional_shuffle_plan()) || bool(provisional_result_plan());
+    }
     execution::SparkPlan::Ptr prepared_shuffle_stage(execution::SparkPlan::Ptr) const override;
     bool can_restore_admitted_read(execution::PlanningBorrow<const execution::adaptive::AQEShuffleReadExec>) const override;
     PhysicalRules preprocessing_rules() const override;

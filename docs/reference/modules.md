@@ -1151,3 +1151,5 @@ DISTINCT/read grouping-only 资格归原 catalyst_aggregate.hpp/.cpp 并由 Anal
 `plan/physical_lowering.hpp` 的 ComputationInputOrigin/PhysicalTaskInputTrace 是原编译器暂存元数据，仍归 `lemo_plan`；`master/planning/physical_regions.cpp` 及 multi-output 合成沿既有端口重排生成/传递，仍归 `lemo_master`。entry 消费它签发 exact lowering 的 source_read，不进入 Task wire/状态或反向引用 entry，见[原候选图 owner](spark-aqe.md#native-source-replan-graph)。
 
 `native_aqe_observer.cpp` 的 source registry 版本安装继续归 `lemo_entry`，消费私有 Prefix 的 typed snapshot、原 NativeJob 父域与实际 cut/alias/reader 见证；仅更新当前绑定与 Result required 闭包，原 State/output digest/runtime/outcome/registration/历史 cell 不替换。旧 Factory 以 Member 保活，未完成 cell 仍由原 observer close 收尾；新单桶 Hash 仅扩 source Factory，legacy coalesce 资格不变。无新下层依赖或 Worker wire；live 回执/source 采用仍待接线，见[唯一 owner](spark-aqe.md#native-source-replan-graph)。
+
+Source 准入等待的队列屏障归 `lemo_spark_execution` 的 AdaptiveSparkPlanExec；具体 native 三类 pending 判定与回执后原队列续接归 `lemo_entry`。`lemo_master` 的 observer 只接收 source_revision_pending 数字 Stage 观察并在原 Coordinator 未启动 Stage 围栏继续准备；新图仍由原 DAG generation 重启，无新反向依赖、Worker wire、输出或 Attempt 权威。范围与未验证状态见[准入事件续接](spark-aqe.md#native-source-replan-graph)。

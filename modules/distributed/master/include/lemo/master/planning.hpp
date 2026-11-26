@@ -60,6 +60,10 @@ public:
     // A source controller owns decisions for its query as a whole. None means
     // keep the current plan, never fall through to native rule selection.
     virtual bool source_controls_replanning() const noexcept { return false; }
+    // A resolved receipt can release queued completions and expose another
+    // source candidate at this same unstarted Stage fence. No readiness or
+    // output selection is inferred by this owner-local observation.
+    virtual bool source_revision_pending(uint32_t) { return false; }
     virtual std::unique_ptr<SourceAdaptiveRevision> prepare_source_revision(
         std::shared_ptr<const ExecutionPlanSnapshot>, uint32_t, uint32_t) {
         throw std::logic_error("source adaptive revision provider unavailable");

@@ -143,6 +143,11 @@ struct State {
             accept(access,plan->provisional_replan_plan() ? plan->resolve_replan_admission(*receipt) :
                 plan->provisional_shuffle_plan() ? plan->resolve_shuffle_admission(*receipt) :
                 plan->resolve_result_admission(*receipt,revisions->result_fallback(access)));
+            // Native completions may have queued while this admission was
+            // suspended. Resume them in this owner turn; do not require a
+            // later completion to wake an otherwise finished source prefix.
+            // A subsequent admission gate keeps them queued until its receipt.
+            if (active) accept(access,plan->advance_final_plan_update());
             return true;
         }
         return false;
@@ -277,6 +282,16 @@ class Observer final : public AdaptiveMaterializationObserver {
 public:
     explicit Observer(std::weak_ptr<State> state) : state_(std::move(state)) {}
     bool source_controls_replanning() const noexcept override { return true; }
+    bool source_revision_pending(uint32_t stage) override {
+        auto state = get(); bool pending = false;
+        state->owner_turn([&](e::PlanningOwnerAccess &access) {
+            if (state->detached) return;
+            auto plan = access.borrow(state->controller);
+            pending = bool(plan->provisional_replan_plan()) || plan->has_pending_shuffle_admission(stage) ||
+                (stage == state->initial_definition->plan().result_stage && bool(plan->provisional_result_plan()));
+        });
+        return pending;
+    }
     void completed(uint32_t stage, std::shared_ptr<const Materialization> source) override {
         auto state = get();
         // Read scheduler state on the execution callback thread, before owner

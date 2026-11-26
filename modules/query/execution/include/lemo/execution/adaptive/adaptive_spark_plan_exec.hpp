@@ -104,6 +104,9 @@ protected:
     virtual bool defer_result_stage(SparkPlan::Ptr, SparkPlan::Ptr) const { return false; }
     virtual bool defer_shuffle_stage(SparkPlan::Ptr, SparkPlan::Ptr) const { return false; }
     virtual bool defer_reoptimized_plan(SparkPlan::Ptr) const { return false; }
+    // Async native admission splits source createQueryStages into owner turns.
+    // Its completion queue must not start another replan during that split.
+    virtual bool awaiting_plan_admission() const { return bool(pending_reoptimized_plan()); }
     SparkPlan::Ptr pending_reoptimized_plan() const { return catalyst::CurrentAccess::get().local(pending_replan_.get<0>()); }
     catalyst::LogicalPlan::Ptr pending_reoptimized_logical_plan() const { return catalyst::CurrentAccess::get().local(pending_replan_.get<1>()); }
     template<class Function> decltype(auto) with_adaptive_logical_link_scope(Function &&function) const {

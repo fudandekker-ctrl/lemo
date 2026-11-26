@@ -758,48 +758,55 @@ struct NetworkCoordinator::Impl {
                 if (!checked_stages.insert(id).second) return;
                 uint32_t parallelism;
                 { auto lock = task_scheduler->lock_state(); parallelism = task_scheduler->default_parallelism_locked(); }
-                const auto base = active_plan;
-                auto candidate = materialization_observer->prepare_source_revision(base, id, parallelism);
-                check(active_plan == base, "source controller changed installed EP during candidate preparation");
-                if (!candidate) return; // This query never falls through to native rule selection.
-                check(candidate->decision.rule == AdaptiveRule::SourceReplan || candidate->decision.consumer_stage == id,
-                    "source read candidate targets a foreign consumer Stage");
-                const auto consumer = candidate->decision.consumer_stage;
-                if (!adaptive_state) adaptive_state.emplace(base);
-                const AdaptivePlanState::CurrentMaterialization selected = [&](uint32_t producer) {
-                    return outputs->materialization_snapshot(producer);
-                };
-                auto candidate_bases = task_bases;
-                for (auto it=candidate_bases.begin();it!=candidate_bases.end();) {
-                    if(std::find(candidate->retired_stages.begin(),candidate->retired_stages.end(),it->first.first)!=candidate->retired_stages.end())
-                        it=candidate_bases.erase(it);
-                    else ++it;
-                }
-                std::set<std::pair<uint32_t,uint32_t>> admitted_computations;
-                const auto proposed = candidate->decision.snapshot;
-                const auto candidate_job = candidate->native_job;
-                const bool graph_replacement = candidate->decision.rule == AdaptiveRule::SourceReplan;
-                auto prepared = adaptive_state->prepare_source_revision(std::move(*candidate), selected,
-                    [&](const AdaptivePlanRevision &revision) {
-                        return admit_adaptive_candidate(revision, candidate_bases, admitted_computations);
+                for (size_t turn = 0; turn < 64; ++turn) {
+                    const auto base = active_plan;
+                    auto candidate = materialization_observer->prepare_source_revision(base, id, parallelism);
+                    check(active_plan == base, "source controller changed installed EP during candidate preparation");
+                    if (!candidate) return; // This query never falls through to native rule selection.
+                    check(candidate->decision.rule == AdaptiveRule::SourceReplan || candidate->decision.consumer_stage == id,
+                        "source read candidate targets a foreign consumer Stage");
+                    const auto consumer = candidate->decision.consumer_stage;
+                    if (!adaptive_state) adaptive_state.emplace(base);
+                    const AdaptivePlanState::CurrentMaterialization selected = [&](uint32_t producer) {
+                        return outputs->materialization_snapshot(producer);
+                    };
+                    auto candidate_bases = task_bases;
+                    for (auto it=candidate_bases.begin();it!=candidate_bases.end();) {
+                        if(std::find(candidate->retired_stages.begin(),candidate->retired_stages.end(),it->first.first)!=candidate->retired_stages.end())
+                            it=candidate_bases.erase(it);
+                        else ++it;
+                    }
+                    std::set<std::pair<uint32_t,uint32_t>> admitted_computations;
+                    const auto proposed = candidate->decision.snapshot;
+                    const auto candidate_job = candidate->native_job;
+                    const bool graph_replacement = candidate->decision.rule == AdaptiveRule::SourceReplan;
+                    auto prepared = adaptive_state->prepare_source_revision(std::move(*candidate), selected,
+                        [&](const AdaptivePlanRevision &revision) {
+                            return admit_adaptive_candidate(revision, candidate_bases, admitted_computations);
+                        });
+                    const bool installed = prepared.has_value();
+                    const auto tasks_before = find_stage(id).tasks.size();
+                    if (prepared) install_adaptive_candidate(std::move(*prepared), candidate_bases, selected, candidate_job);
+                    materialization_observer->finish_source_revision(base, proposed, installed);
+                    check(active_plan == (installed ? proposed : base), "source outcome callback changed installed EP");
+                    if (installed) capture_log([&] {
+                        LogRecord record("master", "aqe", "INFO", "adaptive_source_revision");
+                        record.context(query_context()).field("stage_id", id)
+                            .field("graph_replacement", graph_replacement)
+                            .field("plan_sha256", proposed->sha256())
+                            .field("stages_after", uint64_t(proposed->plan().stages.size()))
+                            .field("tasks_before", uint64_t(tasks_before))
+                            .field("consumer_stage", consumer)
+                            .field("tasks_after", uint64_t(find_stage(consumer).tasks.size()));
+                        diagnostics->events.append(log_message(std::move(record)));
                     });
-                const bool installed = prepared.has_value();
-                const auto tasks_before = find_stage(id).tasks.size();
-                if (prepared) install_adaptive_candidate(std::move(*prepared), candidate_bases, selected, candidate_job);
-                materialization_observer->finish_source_revision(base, proposed, installed);
-                check(active_plan == (installed ? proposed : base), "source outcome callback changed installed EP");
-                if (installed) capture_log([&] {
-                    LogRecord record("master", "aqe", "INFO", "adaptive_source_revision");
-                    record.context(query_context()).field("stage_id", id)
-                        .field("graph_replacement", graph_replacement)
-                        .field("plan_sha256", proposed->sha256())
-                        .field("stages_after", uint64_t(proposed->plan().stages.size()))
-                        .field("tasks_before", uint64_t(tasks_before))
-                        .field("consumer_stage", consumer)
-                        .field("tasks_after", uint64_t(find_stage(consumer).tasks.size()));
-                    diagnostics->events.append(log_message(std::move(record)));
-                });
-                return;
+                    // A new graph restarts the original DAG traversal. For a
+                    // read receipt or rejection, finish this same Stage fence
+                    // before allowing the first Task to be dispatched.
+                    if (installed && graph_replacement) return;
+                    if (!materialization_observer->source_revision_pending(id)) return;
+                }
+                throw std::logic_error("source receipts did not settle the bounded Stage preparation turn");
             }
             if(shuffle_policy && (!shuffle_policy->enabled || !shuffle_policy->coalesce ||
                     !shuffle_policy->groups.count(id))){return;}

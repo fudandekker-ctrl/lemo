@@ -274,6 +274,10 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::begin_final_plan_up
 AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::advance_final_plan_update() const {
     if (!action_active_) throw std::logic_error("AQE final plan action is not active");
     if (action_turn_active_) throw std::logic_error("AQE final plan action cannot reenter its owner turn");
+    // Leave all events, including failures, in the original queue. The receipt
+    // resumes Stage creation first, then the adapter drains this same queue.
+    // No publication/statistics update may start an overlapping candidate.
+    if (awaiting_plan_admission()) return {};
     action_turn_active_ = true;
     try {
         auto active = context()->session()->activate_query();
