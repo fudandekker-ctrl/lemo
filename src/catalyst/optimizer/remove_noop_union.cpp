@@ -58,7 +58,7 @@ LogicalPlan::Ptr RemoveNoopUnion::apply(const Ptr &plan) const {
     return plan->transform_up_with_pruning([](const TreePatternBits &bits) {
         return bits.contains_all_patterns({TreePattern::DISTINCT_LIKE,TreePattern::UNION});
     },unknown_rule_id,[](const Ptr &node)->std::optional<Ptr> {
-        if (!CurrentAccess::get().cast<const Distinct>(node) && !CurrentAccess::get().cast<const Deduplicate>(node)) return {};
+        if (!CurrentAccess::get().cast<const Distinct>(node) && !CurrentAccess::get().cast<const Deduplicate>(node) && !CurrentAccess::get().cast<const DeduplicateWithinWatermark>(node)) return {};
         const auto u = CurrentAccess::get().cast<const Union>(node->children().front());
         if (!u) return {};
         return node->with_new_children({simplify_union(*u)});

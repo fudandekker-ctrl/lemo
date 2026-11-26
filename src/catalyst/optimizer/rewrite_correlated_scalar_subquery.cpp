@@ -16,6 +16,8 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
+#include "lemo/catalyst/optimizer/correlated_subquery_error.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 namespace lemo::catalyst {
@@ -147,7 +149,7 @@ std::pair<LogicalPlan::Ptr,AttributeMap<AttributePtr>> RewriteCorrelatedScalarSu
                 if (const auto project=CurrentAccess::get().cast<const Project>(*it)) {
                     auto fields=project->project_list().to_vector();fields.insert(fields.end(),inputs.begin(),inputs.end());root=[&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, fields,root); }();
                 } else if (const auto alias=CurrentAccess::get().cast<const SubqueryAlias>(*it)) root=alias->with_new_children({root});
-                else throw std::invalid_argument("unexpected scalar subquery operator above HAVING");
+                else throw CorrelatedSubqueryOperatorError((*it)->tree_string());
             }
             auto expression=[&] { auto access = CurrentAccess::get(); return NodeFactory<CaseWhen>::make(access, CaseWhen::Branches{{[&] { auto access = CurrentAccess::get(); return NodeFactory<IsNull>::make(access, marker_ref); }(),*zero},
                 {[&] { auto access = CurrentAccess::get(); return NodeFactory<Not>::make(access, split.having->condition()); }(),typed_null(original)}},original); }();
@@ -185,7 +187,7 @@ LogicalPlan::Ptr RewriteCorrelatedScalarSubquery::apply(const Ptr &plan) const {
             const auto correlated=[](const Expr&e){return ScalarSubquery::has_correlated_scalar_subquery(*e);};
             if ([&] { const auto planning_range_0 = next->grouping_expressions(); return std::any_of(planning_range_0.begin(),planning_range_0.end(),correlated); }() &&
                 ![&] { const auto planning_range_0 = next->aggregate_expressions(); return std::any_of(planning_range_0.begin(),planning_range_0.end(),correlated); }())
-                throw std::logic_error("failed to rewrite correlated scalar subqueries in Aggregate grouping");
+                throw CatalystInternalError("Fail to rewrite correlated scalar subqueries in Aggregate:\n" + next->tree_string(), CurrentOrigin::get());
             result=next;
         } else if (const auto project=CurrentAccess::get().cast<const Project>(p)) {
             Expression::Children expressions;

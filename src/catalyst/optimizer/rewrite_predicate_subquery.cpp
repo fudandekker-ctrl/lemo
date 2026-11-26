@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/rewrite_predicate_subquery.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/planning/patterns.hpp"
@@ -37,7 +38,15 @@ bool RewritePredicateSubquery::exprs_contains_aggregate_in_subquery(const Exprs 
 LogicalPlan::Ptr RewritePredicateSubquery::dedup_subquery(const Ptr &outer,const Ptr &sub,const std::optional<Exprs>&values,const std::optional<Expr>&condition){
  auto references=outer->output_set();if(values)references=references.united(AttributeSet::from_expressions(*values));const auto duplicates=references.intersect(sub->output_set());
  if(duplicates.empty())return sub;
- if(condition&&!(*condition)->references().intersect(duplicates).empty())throw std::invalid_argument("conflicting attributes in predicate subquery join condition");
+ if(condition) {
+  const auto conflicts=(*condition)->references().intersect(duplicates);
+  if(!conflicts.empty()) {
+   std::string attrs;
+   for(const auto &a:conflicts.to_seq()){if(!attrs.empty())attrs+=",";attrs+=a->simple_string();}
+   throw AnalysisException("_LEGACY_ERROR_TEMP_1212","",{{"conflictingAttrs",attrs},{"outerPlan",outer->tree_string()},{"subplan",sub->tree_string()}},
+    CurrentOrigin::get(),"Found conflicting attributes "+attrs+" in the condition joining outer plan:\n"+outer->tree_string()+"and subplan:\n"+sub->tree_string());
+  }
+ }
  AttributeMap<PlanningBorrow<const Alias>>::Entries entries;
  for(const auto&a:duplicates.iterator())entries.emplace_back(a,[&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, a,a->simple_string(25)); }());
  const AttributeMap<PlanningBorrow<const Alias>> aliases(std::move(entries));Names output;
@@ -125,10 +134,16 @@ LogicalPlan::Ptr RewritePredicateSubquery::apply(const Ptr &plan)const{
    }return current;
   }
   if(const auto join=CurrentAccess::get().cast<const Join>(p);join&&join->condition()&&relevant(*join->condition())&&options_value().decorrelate_predicate_subqueries_in_join_condition){
-   Exprs left,right;bool both=false;
+   Exprs left,right,both;
    (*join->condition())->foreach([&](const Expr&e){bool use=false;if(const auto in=CurrentAccess::get().cast<const InSubquery>(e))use=in->query()->is_correlated()||options_value().optimize_uncorrelated_in_subqueries_in_join_condition;else if(const auto exists=CurrentAccess::get().cast<const Exists>(e))use=exists->is_correlated();if(!use)return;
-    const auto references=e->references();const bool l=!references.intersect(join->left()->output_set()).empty(),r=!references.intersect(join->right()->output_set()).empty();if(l&&r)both=true;else if(l)left.push_back(e);else if(r)right.push_back(e);});
-   if(both)throw std::invalid_argument("correlated predicate subquery references both join inputs");if(left.empty()&&right.empty())return {};
+    const auto references=e->references();const bool l=!references.intersect(join->left()->output_set()).empty(),r=!references.intersect(join->right()->output_set()).empty();if(l&&r)both.push_back(e);else if(l)left.push_back(e);else if(r)right.push_back(e);});
+   if(!both.empty()) {
+    std::string unsupported;
+    for(const auto &e:both){if(!unsupported.empty())unsupported+=", ";unsupported+=e->sql();}
+    throw AnalysisException("UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.UNSUPPORTED_CORRELATED_EXPRESSION_IN_JOIN_CONDITION","0A000",
+     {{"subqueryExpression",unsupported}},CurrentOrigin::get(),"Correlated subqueries in the join predicate cannot reference both join inputs:\n"+unsupported);
+   }
+   if(left.empty()&&right.empty())return {};
    Expr condition=*join->condition();Ptr new_left=join->left(),new_right=join->right();
    const auto rewrite=[&](const Exprs&expressions,Ptr&input){for(const auto&e:expressions){auto result=rewrite_existential({e},input);if(!result.expression)throw std::logic_error("join predicate lost expression");condition=condition->transform([&](const Expr&node)->std::optional<Expr>{if(node->fast_equals(*e))return *result.expression;return {};});input=result.plan;}};
    rewrite(left,new_left);rewrite(right,new_right);return project_original(join,[&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, new_left,new_right,join->join_type(),condition,join->hint()); }());

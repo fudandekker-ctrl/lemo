@@ -19,8 +19,7 @@
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
 namespace lemo::catalyst {
-// Fixed upstream batch branches. DeduplicateWithinWatermark is a streaming
-// node outside the assigned batch-SQL porting scope, not an alias of Deduplicate.
+// All three source distinct-like wrappers; streaming execution remains separate.
 class RemoveNoopUnion final : public Rule<LogicalPlan> {
 private:
     struct GCArgs { std::string rule_name; };

@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "lemo/catalyst/optimizer/object_rules.hpp"
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "lemo/catalyst/optimizer/finish_analysis.hpp"
 #include "lemo/catalyst/optimizer/optimizer_services.hpp"
@@ -293,12 +294,11 @@ Optimizer::Batch Optimizer::decimal_optimizations_batch() const {
         {NodeFactory<DecimalAggregates>::make(access, services().decimal_aggregates)}};
 }
 Optimizer::Batch Optimizer::object_expressions_optimization_batch() const {
-    const auto excluded = excluded_rules_for_assembly();
-    for (const auto *name : {"EliminateMapObjects", "CombineTypedFilters", "ObjectSerializerPruning", "ReassignLambdaVariableID"}) {
-        if (!has_read_profile() && !excluded.count(std::string("org.apache.spark.sql.catalyst.optimizer.") + name))
-            throw UnsupportedOptimizerPath(std::string("Object Expressions Optimization: ") + name + " unavailable");
-    }
-    return {"Object Expressions Optimization", optimizer_fixed_point(), {}};
+    auto access = CurrentAccess::get();
+    return {"Object Expressions Optimization", optimizer_fixed_point(), {
+        NodeFactory<EliminateMapObjects>::make(access), NodeFactory<CombineTypedFilters>::make(access),
+        NodeFactory<ObjectSerializerPruning>::make(access, services().normalize_floating_numbers.bind_named_struct),
+        NodeFactory<ReassignLambdaVariableID>::make(access)}};
 }
 Optimizer::Batch Optimizer::optimize_one_row_plan_batch() const {
     return {"Optimize One Row Plan", optimizer_fixed_point(), {[&] { auto access = CurrentAccess::get(); return NodeFactory<OptimizeOneRowPlan>::make(access); }()}};

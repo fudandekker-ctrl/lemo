@@ -125,6 +125,8 @@ NameScope前置的 [LateralColumnAliasRegistry三类](catalyst-rules.md#lateral-
 <a id="rules"></a>
 ### 规则执行（rules）
 
+优化器按固定源码文件顺序迁移。唯一队列、四项覆盖状态和当前游标维护在[迁移看板](../development/spark-tracker/index.html#optimizer-source-migration)及其[数据](../development/spark-tracker/spark-work-tracker.json)的 `optimizer_source_migration`；源码覆盖、DuckDB 适配、默认启用、运行验证分开登记。待对账不表示尚未实现；必要适配/启用/验证缺口不自动改变下一源码单元。JSON/CSV 排除，Rand 保留资格门禁；本工作流不编译、不运行测试。
+
 **固定源码入口：** [Rule.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/rules/Rule.scala)、[RuleExecutor.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/rules/RuleExecutor.scala)、[RuleIdCollection.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/rules/RuleIdCollection.scala)。
 
 **关键类/合同：** Rule/Batch/Once/FixedPoint、终止与上限、输入/结果完整性、幂等和观测。

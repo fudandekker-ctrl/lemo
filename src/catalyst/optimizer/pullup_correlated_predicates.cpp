@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/pullup_correlated_predicates.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/optimizer/boolean_simplification.hpp"
 #include "lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/sub_expr_utils.hpp"
@@ -69,7 +70,8 @@ std::pair<LogicalPlan::Ptr,Expression::Children> PullupCorrelatedPredicates::pul
             return [&] { auto access = CurrentAccess::get(); return NodeFactory<Aggregate>::make(access, grouping,output,aggregate->child()); }();
         }
         if(const auto global=CurrentAccess::get().cast<const GlobalLimit>(p);global&&Limit::unapply(*global)&&!predicates.empty())
-            throw std::invalid_argument("UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.ACCESSING_OUTER_QUERY_COLUMN_IS_NOT_ALLOWED: legacy correlated LIMIT");
+            throw AnalysisException("UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.ACCESSING_OUTER_QUERY_COLUMN_IS_NOT_ALLOWED","0A000",
+                {{"treeNode",global->tree_string()}},global->origin(),"Accessing outer query column is not allowed in this location:\n"+global->tree_string());
         return {};
     });
     Exprs conditions;for(const auto &entry:predicates)conditions.insert(conditions.end(),entry.second.begin(),entry.second.end());

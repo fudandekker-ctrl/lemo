@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
+#include "lemo/catalyst/optimizer/correlated_subquery_error.hpp"
 namespace lemo::catalyst {
 RewriteCorrelatedScalarSubquery::SplitSubquery RewriteCorrelatedScalarSubquery::split_subquery(const LogicalPlan::Ptr &plan) {
     if (!plan) throw std::invalid_argument("null scalar subquery plan");
@@ -33,7 +34,9 @@ RewriteCorrelatedScalarSubquery::SplitSubquery RewriteCorrelatedScalarSubquery::
         }
         const auto rows = bottom->max_rows();
         if (rows && *rows <= 1) return result;
-        throw std::invalid_argument("unexpected operator in correlated scalar subquery: " + bottom->node_name());
+        if (const auto filter = CurrentAccess::get().cast<const Filter>(bottom))
+            throw CorrelatedSubqueryOperatorError(filter->child()->tree_string(), " below filter");
+        throw CorrelatedSubqueryOperatorError(bottom->tree_string());
     }
 }
 } // namespace lemo::catalyst

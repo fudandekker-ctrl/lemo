@@ -120,6 +120,8 @@ bool is_native_grouping_callable(const catalyst::NativeScalarFunction &function)
 }
 duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Connection &connection,
     const catalyst::NativeScalarFunction &function) {
+    if (dynamic_cast<const catalyst::OrderedFilterCallable *>(&function))
+        throw std::invalid_argument("ordered filter composition requires a qualified native short-circuit provider; generic AND is not equivalent");
     if (const auto *scalar = dynamic_cast<const NativeExpressionFunction *>(&function))
         return restore_native_expression(connection, scalar->snapshot());
     const auto *native = dynamic_cast<const NativeExpressionCallable *>(&function);
@@ -137,8 +139,6 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
     return restore_native_expression(connection,native->snapshot());
 }
 duckdb::unique_ptr<duckdb::Expression> restore_native_callable(duckdb::Connection &connection, const catalyst::NativeScalarCallable &callable) {
-    const auto *native = dynamic_cast<const NativeExpressionCallable *>(&callable);
-    if (!native) throw std::invalid_argument("unported native callable definition provider");
     return restore_native_scalar_function(connection,callable);
 }
 } // namespace lemo
