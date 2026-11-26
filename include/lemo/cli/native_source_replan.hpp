@@ -28,6 +28,8 @@ private:
 // Compiled suffix after authentic prefix import and source-selected ordinary
 // reducer-spec replay. It has a typed definition and matching native Job graph,
 // but NO action/revision interface: live registry/source receipts remain pending.
+// This is an external owner object: binding witnesses use explicit Roots and
+// must never enter a managed field, qualified RDD core or native Job artifact.
 class NativeSourceReplanPrefix final {
 public:
     struct EmptyReducerPadding {
@@ -48,6 +50,7 @@ public:
     const std::vector<uint32_t> &retired_stages() const { return retired_; }
     bool read_specs_replayed() const { return read_specs_replayed_; }
     const std::vector<EmptyReducerPadding> &empty_reducer_padding() const { return padding_; }
+    std::vector<NativeSourceShuffleStageRegistry::ReplanBinding> registry_bindings(execution::PlanningOwnerAccess &) const;
 private:
     friend class NativeSourceReplanCompilation;
     NativeSourceReplanPrefix() = default;
@@ -58,6 +61,16 @@ private:
     std::vector<uint32_t> retained_, revised_, retired_;
     bool read_specs_replayed_ = false;
     std::vector<EmptyReducerPadding> padding_;
+    struct BoundShuffle {
+        execution::PlanningRoot<const execution::exchange::ShuffleExchangeLike> exchange;
+        execution::PlanningRoot<const execution::PlanningRDD> reader;
+        int32_t shuffle;
+        uint32_t id, producer, port, buckets;
+        bool required;
+        std::vector<execution::PlanningRoot<const execution::exchange::ShuffleExchangeLike>> aliases;
+    };
+    execution::PlanningDispatcher owner_;
+    std::vector<BoundShuffle> bindings_;
 };
 
 // Compile-only product owned by the external native revision driver. Explicit
@@ -109,16 +122,21 @@ public:
     void validate_current_inputs(execution::PlanningOwnerAccess &) const;
 private:
     void replay_reads(execution::PlanningOwnerAccess &, NativeSourceReplanPrefix &) const;
+    void bind_registry(execution::PlanningOwnerAccess &, NativeSourceReplanPrefix &) const;
     struct Boundary {
         execution::PlanningRoot<const execution::SparkPlan> stage;
         execution::PlanningRoot<const execution::PlanningRDD> reader;
         execution::PlanningRoot<const execution::SparkPlan> normalized;
         execution::PlanningRoot<const execution::PlanningRDD> normalized_reader;
     };
+    struct Exchange {
+        execution::PlanningRoot<const execution::SparkPlan> source;
+        execution::PlanningRoot<const execution::PlanningRDD> reader;
+    };
     NativeSourceReplanCompilation(execution::PlanningOwnerAccess &, execution::QueryExecutionSession::Ptr,
         NativeSourceShuffleStageRegistry::Ptr, std::shared_ptr<const ExecutionPlanSnapshot>,
         execution::SparkPlan::Ptr, execution::SparkPlan::Ptr, execution::PlanningRDD::Ptr,
-        NativeRDDExecution, std::vector<Input>, std::vector<Boundary>);
+        NativeRDDExecution, std::vector<Input>, std::vector<Boundary>, std::vector<Exchange>);
     const execution::PlanningDispatcher owner_;
     const execution::PlanningRoot<const execution::QueryExecutionSession> session_;
     const execution::PlanningRoot<const NativeSourceShuffleStageRegistry> registry_;
@@ -128,5 +146,6 @@ private:
     const NativeRDDExecution lowered_;
     const std::vector<Input> inputs_;
     const std::vector<Boundary> boundaries_;
+    const std::vector<Exchange> exchanges_;
 };
 } // namespace lemo
