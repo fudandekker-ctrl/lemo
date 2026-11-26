@@ -1,3 +1,5 @@
+#include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/rdd/thread_context.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with

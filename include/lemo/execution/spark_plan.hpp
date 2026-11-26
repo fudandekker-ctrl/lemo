@@ -28,6 +28,7 @@
 #include <mutex>
 
 namespace duckdb { class DataChunk; }
+namespace lemo { class NativeSourceReplanCompilation; }
 namespace lemo::broadcast { template<class T> class Broadcast; }
 namespace lemo::connector { class WriterCommitMessage; }
 namespace lemo::catalyst { class LogicalPlan; }
@@ -87,6 +88,7 @@ protected:
         wait_for_subqueries();
         return std::forward<Function>(query)();
     }
+    friend class ::lemo::NativeSourceReplanCompilation;
     PlanningBorrow<const SparkPlanRDDBackend> rdd_backend() const;
     virtual void prepare_subqueries() const;
     virtual void wait_for_subqueries() const;
@@ -102,7 +104,8 @@ private:
     // in one optimized AQE input. No global bypass and no graph stored native.
     class AdaptiveLogicalLinkScope final {
     public:
-        explicit AdaptiveLogicalLinkScope(PlanningBorrow<const catalyst::LogicalPlan>);
+        explicit AdaptiveLogicalLinkScope(PlanningBorrow<const catalyst::LogicalPlan>,
+            PlanningBorrow<const catalyst::LogicalPlan> installed = {});
         ~AdaptiveLogicalLinkScope() noexcept;
         AdaptiveLogicalLinkScope(const AdaptiveLogicalLinkScope &) = delete;
         AdaptiveLogicalLinkScope &operator=(const AdaptiveLogicalLinkScope &) = delete;

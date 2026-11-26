@@ -45,6 +45,7 @@ namespace pc = p::compilation;
 namespace e = execution;
 namespace c = catalyst;
 using namespace native_rdd_execution_detail;
+namespace pc = physical::compilation;
 NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema,
         execution::PlanningDispatcher planning_owner, NativeJobCaptures *action_captures,

@@ -87,11 +87,16 @@ PlanningBorrow<const c::LogicalPlan> SparkPlan::logical_link() const {
     return {};
 }
 thread_local SparkPlan::AdaptiveLogicalLinkScope *SparkPlan::adaptive_logical_link_scope_ = nullptr;
-SparkPlan::AdaptiveLogicalLinkScope::AdaptiveLogicalLinkScope(PlanningBorrow<const c::LogicalPlan> root) {
+SparkPlan::AdaptiveLogicalLinkScope::AdaptiveLogicalLinkScope(PlanningBorrow<const c::LogicalPlan> root,
+        PlanningBorrow<const c::LogicalPlan> installed) {
     auto access = c::CurrentAccess::get(); frame_ = access.frame_stamp();
     if (!root) throw std::invalid_argument("AQE logical-link scope requires optimized logical plan");
     (void)access.member(root);
     std::vector<c::LogicalPlan::Ptr> pending{root};
+    if (installed && installed != root) {
+        (void)access.member(installed);
+        pending.push_back(installed);
+    }
     std::unordered_set<const c::LogicalPlan *> visited;
     while (!pending.empty()) {
         auto node = pending.back(); pending.pop_back();

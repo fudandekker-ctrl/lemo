@@ -2716,9 +2716,9 @@ private:
     c::PlanningFields<Connection,bool> fields_;
 };
 void source_chained_application_entry(const Directory &directory,const TableDefinition &fixed,const std::string &source,
-        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,bool graph_only=false) {
+        DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,bool graph_only=false,bool graph_loss=false) {
     check(!NativeReadPlanningConfiguration{}.source_coalesced_aqe,"application source mode must remain opt-in");
-    for(int mode=graph_only?5:0;mode<(graph_only?7:5);++mode) {
+    for(int mode=graph_only?5:0;mode<(graph_loss?6:graph_only?7:5);++mode) {
         auto runtime=NativePlanningRuntime::create_native_safe();
         auto context=NativeSparkContext::create_native_safe(native_read_stack_call_site_capture(),NativeShuffleHostOptions(false,NoExternalDriverRegistration{},{}));
         auto host=std::make_shared<e::PlanningHeapHost>();NativeReadPlanningRoots roots;
@@ -2776,8 +2776,56 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
         check(execution.query.stages.size()==3 && execution.query.result_action_factory,
             "application must lower the actual two-Hash input and install its Result action");
         NetworkOptions options;options.task_timeout_ms=60000;options.admission_timeout_ms=60000;options.aqe_enabled=mode!=4;
-        test::RegisteredCoordinator coordinator(directory.path/("source-chain-application-"+std::to_string(mode)),workers,options);
+        std::set<uint32_t> original_ids;
+        for(const auto &stage:execution.query.stages)original_ids.insert(stage.id);
+        std::optional<TaskIdentity> removed;
+        std::optional<uint32_t> replacement_stage;
+        SchedulingHooks hooks;
+        hooks.reserve=[&](const SchedulingWorker &,const TaskIdentity &consumer) {
+            if(!graph_loss || removed || original_ids.count(consumer.stage_id))return true;
+            // A fresh EP Stage cannot dispatch until the graph is installed.
+            for(const auto &stage:execution.query.stages)for(const auto &task:stage.tasks)
+                for(const auto &input:task.inputs)if(input.producer && stage.id!=execution.query.result_stage) {
+                    const auto producer=input.producer->stage_id;
+                    for(const auto &map:execution.query.stages)if(map.id==producer)for(const auto &partition:map.tasks)
+                        for(const auto *worker:{"graph-worker-a","graph-worker-b"})
+                            for(const auto &session:fs::directory_iterator(directory.path/worker)) {
+                                TaskIdentity identity{consumer.query_id,producer,partition.id,0};
+                                const auto output=session.path()/"tasks"/remote_task_key(identity)/"output";
+                                const auto manifest=output/"manifest.txt";
+                                if(!fs::is_regular_file(manifest))continue;
+                                const auto selected=read_result_manifest(manifest);
+                                check(selected.identity==identity,"unexpected retained Shuffle identity");
+                                for(const auto &file:selected.outputs)if(file.rows && file.bytes) {
+                                    check(fs::remove(output/output_file_name(file.port,file.partition)),
+                                        "cannot remove retained Shuffle payload");
+                                    removed=identity;replacement_stage=consumer.stage_id;
+                                    return true;
+                                }
+                            }
+                }
+            throw std::runtime_error("no retained Shuffle payload at new Stage dispatch");
+        };
+        test::RegisteredCoordinator coordinator(directory.path/("source-chain-application-"+std::to_string(mode)),workers,options,hooks);
         auto result=execute_source_action(coordinator,execution.query);
+        if(graph_loss) {
+            check(removed && replacement_stage,"new graph did not dispatch before fault injection");
+            size_t map_retries=0;
+            bool fetched=false,repaired=false;
+            for(const auto &attempt:coordinator.attempts()) {
+                const auto &id=attempt.identity;
+                fetched |= id.stage_id==*replacement_stage && attempt.state=="fetch_failed";
+                if(id.stage_id!=removed->stage_id || !id.attempt_id)continue;
+                ++map_retries;
+                repaired |= id.task_id==removed->task_id && attempt.state=="selected";
+            }
+            check(fetched && repaired && map_retries==1,"expected FetchFailed and exactly one missing-map retry");
+            for(const auto &attempt:coordinator.attempts())
+                check(!original_ids.count(attempt.identity.stage_id) || attempt.identity.stage_id==removed->stage_id ||
+                    attempt.identity.stage_id==execution.query.result_stage,"retired suffix dispatched during recovery");
+            std::cout<<"SOURCE_GRAPH_RECOVERY retained_stage="<<removed->stage_id<<" retried_task="<<removed->task_id
+                <<" map_retries="<<map_retries<<" replacement_stage="<<*replacement_stage<<'\n';
+        }
         if(mode>=5) {
             std::map<uint32_t,size_t> selected;
             for(const auto &attempt:coordinator.attempts())if(attempt.state=="selected")++selected[attempt.identity.stage_id];
@@ -2914,7 +2962,7 @@ void source_result_driver(const Directory &directory,const TableDefinition &fixe
     factory={};execution.reset();heap.collect();check(runtime_probe.expired(),"source Result factory/driver roots must release their Session Runtime");
 }
 
-void run(const Directory &directory,bool source_graph_only=false) {
+void run(const Directory &directory,bool source_graph_only=false,bool graph_loss=false) {
     auto planning_heap = std::make_unique<e::PlanningHeapHost>();
     auto planning_owner = planning_heap->dispatcher();
     rejects([&] { make_native_shuffle_query_stage_observer({}, planning_owner); });
@@ -2925,12 +2973,14 @@ void run(const Directory &directory,bool source_graph_only=false) {
     const auto fixed=discover_parquet_table({a,b,a});
     const auto source="read_parquet(["+sql_string(a.string())+","+sql_string(b.string())+","+sql_string(a.string())+"])";
     if(source_graph_only) {
+        std::optional<FileBackedShuffleFixture> file_backed;
+        if(graph_loss)file_backed.emplace();
         planning_owner={};planning_heap->close();
         WorkerServer first({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-a");first.start();
         WorkerServer second({"127.0.0.1",0},"127.0.0.1",directory.path/"graph-worker-b");second.start();
         const std::vector<Endpoint> workers{first.endpoint(),second.endpoint()};
-        source_empty_graph_application(directory,fixed,source,workers);
-        source_chained_application_entry(directory,fixed,source,oracle,workers,true);
+        if(!graph_loss)source_empty_graph_application(directory,fixed,source,workers);
+        source_chained_application_entry(directory,fixed,source,oracle,workers,true,graph_loss);
         return;
     }
     const std::vector<Case> cases{{},{false},{true,false},{true,true,false},{true,true,true,false},
@@ -3514,8 +3564,8 @@ int main(int argc,char **argv) {
             return internal::config::EnvProvider{}.get(key);
         }));
         auto root=util::ThreadContext::bind_root();Directory directory;
-        if(argc==2 && std::string(argv[1])=="--source-graph") {
-            run(directory,true);directory.success=true;std::cout<<"Native source graph replan passed\n";return 0;
+        if(argc==2 && (std::string(argv[1])=="--source-graph" || std::string(argv[1])=="--source-graph-loss")) {
+            run(directory,true,std::string(argv[1])=="--source-graph-loss");directory.success=true;std::cout<<"Native source graph replan passed\n";return 0;
         }
         run(directory);
         generation_recovery(directory);source_shuffle_recovery(directory);lifecycle_network(directory);final_result_recovery(directory);final_result_recovery(directory,QueryResultDelivery::RemotePartitions);running_job_cancellation(directory);native_task_context_lifecycle(directory);directory.success=true;

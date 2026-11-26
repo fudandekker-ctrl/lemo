@@ -22,6 +22,7 @@
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/planning/patterns.hpp"
+#include "lemo/catalyst/plans/logical/domain_join.hpp"
 #include <unordered_set>
 namespace lemo::catalyst {
 namespace {

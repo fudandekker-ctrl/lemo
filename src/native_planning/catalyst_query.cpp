@@ -484,7 +484,10 @@ private:
             require(!block.distinct || !missing,
                 "Catalyst ingress DISTINCT ordering must reference its selected bound expressions");
             if (!hidden_keys.empty()) {
-                auto expanded=project->project_list();expanded.insert(expanded.end(),hidden_keys.begin(),hidden_keys.end());
+                const auto visible=project->project_list();
+                c::Project::ProjectList expanded;
+                for(const auto &column:visible)expanded.push_back(column);
+                expanded.insert(expanded.end(),hidden_keys.begin(),hidden_keys.end());
                 result=c::NodeFactory<c::Project>::make(access,std::move(expanded),project->child());
             }
             auto sort=c::NodeFactory<c::Sort>::make(access, std::move(order),true,result);

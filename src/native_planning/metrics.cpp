@@ -148,7 +148,7 @@ void NativeMetricsAggregation::update(Buffer &target, const d::DataChunk &batch)
     if (!buffer.updating) buffer.updating = std::make_unique<AggregateState>(impl_->database, impl_->definition.update);
     if (!impl_->definition.input_columns) {
         d::DataChunk carrier; carrier.InitializeEmpty({d::LogicalType::BOOLEAN});
-        carrier.data[0].Reference(d::Value::BOOLEAN(true)); carrier.SetCardinalityUnsafe(batch.size());
+        carrier.data[0].Reference(d::Value::BOOLEAN(true), d::count_t(batch.size())); carrier.SetCardinalityUnsafe(batch.size());
         buffer.updating->add(carrier);
     } else buffer.updating->add(batch);
 }

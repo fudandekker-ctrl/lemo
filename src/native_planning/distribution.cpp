@@ -1,3 +1,4 @@
+#include <duckdb/function/aggregate_function.hpp>
 #include "lemo/native_planning/distribution.hpp"
 #include "lemo/native_planning/state.hpp"
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>

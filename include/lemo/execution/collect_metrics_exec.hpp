@@ -15,7 +15,10 @@ public:
     CollectMetricsExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : UnaryExecNode(access, std::move(args.base)), fields_(std::move(args.fields)) {}
     const std::string &name() const { return fields_.get<0>(); }
-    Metrics metric_expressions() const { return catalyst::FieldRead<StoredMetrics>::read(catalyst::CurrentAccess::get(), fields_.get<1>()); }
+    Metrics metric_expressions() const {
+        auto access = catalyst::CurrentAccess::get();
+        return catalyst::FieldRead<StoredMetrics>::read(access, fields_.get<1>());
+    }
     Attributes metrics_schema() const;
     AggregatingAccumulator::NativePtr accumulator() const;
     int64_t accumulator_id() const { return accumulator()->id(); }

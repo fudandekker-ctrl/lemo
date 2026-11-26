@@ -32,7 +32,8 @@ SparkPlan::Expressions CollectMetricsExec::expression_arguments() const {
 }
 SparkPlan::Ptr CollectMetricsExec::copy_with_children(Children children) const {
     if (children.size() != 1) throw std::invalid_argument("CollectMetrics requires one child");
-    return c::NodeFactory<CollectMetricsExec>::make(c::CurrentAccess::get(), name(), metric_expressions(), children[0]);
+    auto access = c::CurrentAccess::get();
+    return c::NodeFactory<CollectMetricsExec>::make(access, name(), metric_expressions(), children[0]);
 }
 SparkPlan::Ptr CollectMetricsExec::copy_with_expressions(Expressions expressions) const {
     auto access = c::CurrentAccess::get(); Metrics named;

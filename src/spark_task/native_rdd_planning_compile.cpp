@@ -18,6 +18,7 @@
 #include "lemo/spark_task/local_table_scan.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/spark_task/input.hpp"
+#include "lemo/spark_task/scan.hpp"
 #include "lemo/rdd/coalesced_partitioner.hpp"
 #include "lemo/spark_task/region.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"

@@ -1,4 +1,6 @@
 #include "physical_builder.hpp"
+#include <duckdb/main/connection.hpp>
+#include <duckdb/planner/operator/logical_aggregate.hpp>
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/native_planning/distribution.hpp"
 #include "lemo/native_planning/state.hpp"

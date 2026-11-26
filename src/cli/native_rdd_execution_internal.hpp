@@ -1,10 +1,11 @@
 #pragma once
+#include "lemo/plan/physical_lowering.hpp"
+#include "lemo/plan/capacity.hpp"
 #include "lemo/cli/native_rdd_execution.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 namespace lemo { class NativeCartesianPlanningRDD; class NativeJoinPlanningRDD; class NativeWindowPlanningRDD; }
 namespace lemo::native_rdd_execution_detail {
 namespace p = physical;
-namespace pc = p::compilation;
 namespace e = execution;
 namespace c = catalyst;
 using BatchRDD = rdd::RDD<duckdb::DataChunk>;

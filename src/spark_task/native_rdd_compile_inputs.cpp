@@ -13,6 +13,7 @@
 #include "lemo/spark_task/empty_relation.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/spark_task/input.hpp"
+#include "lemo/spark_task/scan.hpp"
 #include "lemo/spark_task/region.hpp"
 #include "lemo/native_planning/fragment_compilation.hpp"
 #include "lemo/native_planning/task.hpp"

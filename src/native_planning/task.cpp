@@ -568,7 +568,7 @@ d::unique_ptr<d::LogicalOperator> restore_task_node(d::Connection &connection,
         else if (std::any_of(definition.types.begin(), definition.types.end(), native_value_codec_type)) {
             if (input->native_catalogs.empty()) binding.query = private_file_query(connection, definition, *input);
             else binding.logical = mixed_private_file_plan(connection, definition, *input);
-        } else binding.logical = file_plan(connection, definition, *input);
+        } else binding.logical = file_plan(connection, definition, *input, {});
         bindings.push_back(std::move(binding));
     }
     if (!metadata && bindings.size() != inputs.size() + internal.size()) throw std::invalid_argument("unused native file input");

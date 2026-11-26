@@ -1,3 +1,4 @@
+#include "lemo/plan/physical_nodes.hpp"
 #include "lemo/native_planning/hash_contract.hpp"
 #include "lemo/native_planning/state.hpp"
 #include <duckdb/main/database.hpp>

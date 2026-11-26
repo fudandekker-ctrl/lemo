@@ -231,6 +231,7 @@ ResultQueryStageExec::Handler AdaptiveSparkPlanExec::action_handler() const {
 }
 void AdaptiveSparkPlanExec::release_action_state() const {
     discard_reoptimized_plan();
+    installed_replan_logical_ = nullptr;
     action_fields_.get<0>() = StoredHandler{};
     fields_.get<5>() = nullptr;
     fields_.get<6>().clear();
@@ -335,7 +336,7 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_query_sta
         ResultQueryStageExec::Handler handler, SparkPlan::Ptr plan, bool first_run) const {
     auto access = c::CurrentAccess::get();
     std::optional<SparkPlan::AdaptiveLogicalLinkScope> links;
-    if (auto logical=current_logical_plan()) links.emplace(logical);
+    if (auto logical=current_logical_plan()) links.emplace(logical, access.local(installed_replan_logical_));
     if (!plan) throw std::invalid_argument("AQE stage creation requires a physical plan");
     if (auto result_stage = access.cast<const ResultQueryStageExec>(plan)) {
         assert_stage_not_failed(result_stage);
@@ -489,7 +490,7 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::resume_prepared_res
         auto active = context()->session()->activate();
         auto access = c::CurrentAccess::get();
         std::optional<SparkPlan::AdaptiveLogicalLinkScope> links;
-        if (auto logical=current_logical_plan()) links.emplace(logical);
+        if (auto logical=current_logical_plan()) links.emplace(logical, access.local(installed_replan_logical_));
         auto stage = c::NodeFactory<ResultQueryStageExec>::make(access,stage_ids()->current_id(),prepared,action_handler());
         stage_ids()->next_id();
         set_logical_link_for_new_query_stage(stage,logical_source);
@@ -707,6 +708,7 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::resume_reoptimized_
         if (installed) {
             clean_up_temp_tags(candidate);
             fields_.get<4>() = pending_replan_.get<0>(); fields_.get<5>() = pending_replan_.get<1>();
+            installed_replan_logical_ = pending_replan_.get<1>();
             fields_.get<6>().clear();
         }
         discard_reoptimized_plan();

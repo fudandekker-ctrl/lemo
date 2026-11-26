@@ -69,7 +69,7 @@ public:
     bool supports_columnar() const override { return fields_.get<3>(); }
     std::string node_name() const override { return "AdaptiveSparkPlan"; }
     void Trace(cppgc::Visitor *visitor) const override {
-        LeafExecNode::Trace(visitor); fields_.Trace(visitor); action_fields_.Trace(visitor); assembly_fields_.Trace(visitor); pending_replan_.Trace(visitor);
+        LeafExecNode::Trace(visitor); fields_.Trace(visitor); action_fields_.Trace(visitor); assembly_fields_.Trace(visitor); pending_replan_.Trace(visitor); visitor->Trace(installed_replan_logical_);
         for (auto rule : preparation_rules_) visitor->Trace(rule);
         for (auto rule : optimizer_rules_) visitor->Trace(rule);
         for (auto outcome : retired_shuffle_outcomes_) visitor->Trace(outcome);
@@ -110,7 +110,7 @@ protected:
         auto logical = pending_reoptimized_logical_plan();
         if (!logical) logical = current_logical_plan();
         std::optional<SparkPlan::AdaptiveLogicalLinkScope> links;
-        if (logical) links.emplace(logical);
+        if (logical) links.emplace(logical, catalyst::CurrentAccess::get().local(installed_replan_logical_));
         return std::forward<Function>(function)();
     }
     ActionProgress resume_reoptimized_plan(bool installed) const;
@@ -228,6 +228,9 @@ private:
     mutable bool action_active_ = false;
     mutable catalyst::PlanningFields<cppgc::Member<const SparkPlan>, cppgc::Member<const catalyst::LogicalPlan>> pending_replan_{
         std::tuple<cppgc::Member<const SparkPlan>, cppgc::Member<const catalyst::LogicalPlan>>{}};
+    // Identity witness for physical back-links in the installed EP. Recovery
+    // may reset the optimizer logical plan without replacing that EP.
+    mutable cppgc::Member<const catalyst::LogicalPlan> installed_replan_logical_;
     mutable bool action_turn_active_ = false;
     mutable bool is_final_plan_ = false;
     mutable bool final_plan_update_done_ = false;

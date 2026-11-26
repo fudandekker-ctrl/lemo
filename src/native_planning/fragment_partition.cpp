@@ -115,7 +115,7 @@ NativePartitionContract partition_contract(d::LogicalOperator &root,bool broad_j
     std::set<uint32_t> union_ports; bool has_union = false;
     if (union_local(root, union_ports, has_union) && has_union && union_ports.size() >= 2)
         return {NativePartitionScope::UnionLocal, {}};
-    if (composition_graph(root) && GroupedUnionProof{}.prove(root))
+    if (composition_graph(root) && native_grouped_union_graph(root))
         return {NativePartitionScope::GroupedUnionLocal, {}};
     const auto window=hash_window_partition(root,composite_window_keys);
     if(window.scope==NativePartitionScope::HashWindow)return window;

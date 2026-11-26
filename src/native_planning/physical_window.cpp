@@ -1,3 +1,4 @@
+#include <duckdb/main/connection.hpp>
 #include "physical_window.hpp"
 #include "window_limit.hpp"
 #include "lemo/native_planning/state.hpp"

@@ -52,8 +52,8 @@ struct NativePlanningSession::Impl {
     void select_window_limits(d::LogicalOperator &op);
     p::OutputRef window_candidates(d::LogicalOperator &op, p::OutputRef parent, p::DraftPhysicalPlan &draft,
                                   const std::vector<uint32_t> &path, const native_physical::WindowLimitCandidate &candidate);
-    p::PlanIdentity identity{p::PlanId(compilation_identity()), 0};
-    p::SessionId session{compilation_identity()};
+    p::PlanIdentity identity{p::PlanId(native_physical::compilation_identity()), 0};
+    p::SessionId session{native_physical::compilation_identity()};
     // Destruction order: regions/logical plan, connection, then database.
     std::shared_ptr<NativePlanningRuntime> runtime;
     d::DuckDB *database = nullptr;
