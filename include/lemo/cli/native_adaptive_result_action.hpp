@@ -39,8 +39,9 @@ using NativeAdaptiveRevisionDriverFactory = std::function<std::unique_ptr<Native
     execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
     std::shared_ptr<const ExecutionPlanSnapshot>)>;
 
-// Serial ordinary row-local/Partial/grouped Hash or Sort Final consumers and the
-// terminal decision are admitted independently, in source order.
+// Ordinary row-local/Partial/grouped Hash or Sort Final consumers in an authenticated
+// DAG and the terminal decision are admitted independently. Source creation
+// order is retained; unsupported joint read rewrites use conservative domains.
 // Source rules choose specs;
 // lowering preserves computations/Exchanges, repairs mapper references and delegates installation
 // to existing TaskBase admission. Unsupported families keep the original plan.

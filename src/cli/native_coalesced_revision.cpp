@@ -43,13 +43,16 @@ public:
         const bool intermediate = stage != base->plan().result_stage;
         auto provisional = intermediate ? controller->provisional_shuffle_plan() : controller->provisional_result_plan();
         if (intermediate && !provisional) return {};
-        require(provisional && !pending_ && !receipt_,"source Result candidate is missing or already awaiting a receipt");
         auto before = intermediate ? controller->conservative_shuffle_plan() : controller->conservative_result_plan();
         if (intermediate) {
             auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(before);
-            require(exchange && controller->registry()->binding_for(exchange).producer_stage == stage,
-                "intermediate admission targets another Exchange");
+            require(bool(exchange),"intermediate admission has no actual Exchange");
+            // An independent native sibling may reach its submission fence
+            // while the source traversal is waiting for another Exchange.
+            // It must neither consume that receipt nor fail the whole Job.
+            if (controller->registry()->binding_for(exchange).producer_stage != stage) return {};
         }
+        require(provisional && !pending_ && !receipt_,"source Result candidate is missing or already awaiting a receipt");
         pending_shuffle_ = intermediate;
         auto original = intermediate ? native_adaptive_task_plan(access,before) : access.borrow(original_);
         if (!intermediate) {
@@ -94,6 +97,7 @@ public:
         if (!source_stage || !source_stage->is_materialized()) return reject();
         auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(source_stage->plan());
         const auto binding = controller->registry()->binding_for(exchange);
+        if (intermediate && controller->registry()->has_admitted_intermediate_input(binding.exchange_id)) return reject();
         auto source = sources_.find(binding.producer_stage);
         require(source != sources_.end(),"source coalescing lacks its actual completed materialization");
         const auto &specs = read->partition_specs();
@@ -201,7 +205,7 @@ public:
         result_submitted_ = true;
         sources_.clear(); // Native OutputTracker owns replacement materializations.
         // The registry authenticates either the single ordinary read domain
-        // or both serial domains with their independently admitted reads.
+        // or the authenticated Hash DAG with independently admitted reads.
         return true;
     }
     void close(std::exception_ptr) override {

@@ -6,6 +6,8 @@
 #include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
 #include <set>
+#include <map>
+#include <functional>
 
 namespace lemo {
 namespace e = execution;
@@ -17,43 +19,52 @@ namespace {
 e::SparkPlan::Ptr bind_source_lineage(e::PlanningOwnerAccess &access, e::PlanningRDD::Ptr source,
         const NativeRDDExecution &lowered, std::vector<NativeShuffleQueryStageBinding> &bindings,
         NativeSourceShuffleStageRegistry::Ptr registry = {}) {
-    if (auto sql = access.cast<const e::SQLPlanningRDD>(source))
-        return bind_source_lineage(access,sql->sql_rdd(),lowered,bindings,registry);
-    auto native = access.cast<const NativeBatchPlanningRDD>(source);
-    if (!native) throw std::invalid_argument("source AQE requires actual native planning lineage");
-    auto region = native->region();
-    if (auto reader = access.cast<const NativeShuffledPlanningRDD>(native)) {
-        auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(region);
-        if (!exchange || !reader->hash_binding())
-            throw std::invalid_argument("source coalescing lineage requires its original Hash Exchange");
-        if (!exchange->child()->fast_equals(*reader->parent()->region()))
-            throw std::invalid_argument("source Hash child differs from its actual lowered parent");
-        auto child = bind_source_lineage(access,reader->parent(),lowered,bindings,registry);
-        auto binding = lowered.result_plan.source_shuffle(access,reader,lowered.query);
-        bindings.push_back(binding);
-        const bool nested = child->exists([&](const auto &node) {
+    std::map<const NativeBatchPlanningRDD *,e::SparkPlan::Ptr> memo;
+    std::set<const NativeBatchPlanningRDD *> active;
+    const std::function<e::SparkPlan::Ptr(e::PlanningRDD::Ptr)> visit = [&](e::PlanningRDD::Ptr source) -> e::SparkPlan::Ptr {
+        if (auto sql = access.cast<const e::SQLPlanningRDD>(source))
+            return visit(sql->sql_rdd());
+        auto native = access.cast<const NativeBatchPlanningRDD>(source);
+        if (!native) throw std::invalid_argument("source AQE requires actual native planning lineage");
+        const auto identity=&*native;
+        if(auto previous=memo.find(identity);previous!=memo.end())return previous->second;
+        if(!active.insert(identity).second)throw std::invalid_argument("source lineage contains a cycle");
+        const auto finish=[&](e::SparkPlan::Ptr plan) { active.erase(identity);memo.emplace(identity,plan);return plan; };
+        auto region = native->region();
+        if (auto reader = access.cast<const NativeShuffledPlanningRDD>(native)) {
+            auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(region);
+            if (!exchange || !reader->hash_binding())
+                throw std::invalid_argument("source coalescing lineage requires its original Hash Exchange");
+            if (!exchange->child()->fast_equals(*reader->parent()->region()))
+                throw std::invalid_argument("source Hash child differs from its actual lowered parent");
+            auto child = visit(reader->parent());
+            auto binding = lowered.result_plan.source_shuffle(access,reader,lowered.query);
+            bindings.push_back(binding);
+            const bool nested = child->exists([&](const auto &node) {
+                return bool(access.cast<const e::exchange::ShuffleExchangeLike>(node));
+            });
+            // A producer with no upstream Shuffle needs no source child rewrite.
+            // Keep its original Exchange even if narrow RDD views cloned regions.
+            return finish(registry && nested ? registry->with_source_child(exchange,child) : region);
+        }
+        const auto inputs = native->inputs();
+        const auto children = region->children();
+        if (children.size() != inputs.size())
+            throw std::invalid_argument("source lineage does not have an exact physical child mapping");
+        e::SparkPlan::Children replacements;
+        for (size_t i = 0; i < children.size(); ++i) {
+            if (!children[i]->fast_equals(*inputs[i]->region()))
+                throw std::invalid_argument("source lineage physical child differs from actual lowered input");
+            replacements.push_back(visit(inputs[i]));
+        }
+        // make_copy is intentional: with_new_children may retain equal cloned
+        // children, which would discard the exact lowering-issued Exchange edge.
+        const bool contains_shuffle = region->exists([&](const auto &node) {
             return bool(access.cast<const e::exchange::ShuffleExchangeLike>(node));
         });
-        // A producer with no upstream Shuffle needs no source child rewrite.
-        // Keep its original Exchange even if narrow RDD views cloned regions.
-        return registry && nested ? registry->with_source_child(exchange,child) : region;
-    }
-    const auto inputs = native->inputs();
-    const auto children = region->children();
-    if (children.size() != inputs.size())
-        throw std::invalid_argument("source lineage does not have an exact physical child mapping");
-    e::SparkPlan::Children replacements;
-    for (size_t i = 0; i < children.size(); ++i) {
-        if (!children[i]->fast_equals(*inputs[i]->region()))
-            throw std::invalid_argument("source lineage physical child differs from actual lowered input");
-        replacements.push_back(bind_source_lineage(access,inputs[i],lowered,bindings,registry));
-    }
-    // make_copy is intentional: with_new_children may retain equal cloned
-    // children, which would discard the exact lowering-issued Exchange edge.
-    const bool contains_shuffle = region->exists([&](const auto &node) {
-        return bool(access.cast<const e::exchange::ShuffleExchangeLike>(node));
-    });
-    return !registry || !contains_shuffle || children.empty() ? region : region->make_copy(std::move(replacements));
+        return finish(!registry || !contains_shuffle || children.empty() ? region : region->make_copy(std::move(replacements)));
+    };
+    return visit(source);
 }
 }
 NativeAdaptiveSparkPlanExec::GCArgs NativeAdaptiveSparkPlanExec::prepare(e::PlanningOwnerAccess &access,
@@ -75,7 +86,8 @@ NativeAdaptivePlanServices::Ptr NativeAdaptiveSparkPlanExec::services() const {
     return e::CurrentAccess::get().local(native_fields_.get<1>());
 }
 void NativeAdaptiveSparkPlanExec::Trace(cppgc::Visitor *v) const {
-    AdaptiveSparkPlanExec::Trace(v); native_fields_.Trace(v); pending_result_.Trace(v); pending_shuffle_.Trace(v);
+    AdaptiveSparkPlanExec::Trace(v); native_fields_.Trace(v); pending_result_.Trace(v);
+    for (const auto &pending : pending_shuffles_) pending.Trace(v);
 }
 void NativeAdaptiveSparkPlanExec::enable_result_admission() const {
     if (source_action_suspended() || provisional_result_plan())
@@ -112,34 +124,54 @@ void NativeAdaptiveSparkPlanExec::enable_shuffle_admission() const {
     shuffle_admission_enabled_ = true;
 }
 e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::provisional_shuffle_plan() const {
-    return e::CurrentAccess::get().local(pending_shuffle_.get<1>());
+    auto access=e::CurrentAccess::get();
+    return pending_shuffles_.empty()?e::SparkPlan::Ptr{}:access.local(pending_shuffles_.front().provisional);
 }
 e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::conservative_shuffle_plan() const {
-    return e::CurrentAccess::get().local(pending_shuffle_.get<0>());
+    auto access=e::CurrentAccess::get();
+    return pending_shuffles_.empty()?e::SparkPlan::Ptr{}:access.local(pending_shuffles_.front().before);
+}
+bool NativeAdaptiveSparkPlanExec::has_pending_shuffle_admission(uint32_t producer_stage) const {
+    auto access = e::CurrentAccess::get();
+    return std::any_of(pending_shuffles_.begin(),pending_shuffles_.end(),[&](const auto &pending) {
+        auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(access.local(pending.before));
+        return registry()->binding_for(exchange).producer_stage == producer_stage;
+    });
 }
 bool NativeAdaptiveSparkPlanExec::defer_shuffle_stage(e::SparkPlan::Ptr before,e::SparkPlan::Ptr optimized) const {
-    if (!shuffle_admission_enabled_ || !optimized->exists([](const auto &node) {
-            return bool(e::CurrentAccess::get().cast<const a::AQEShuffleReadExec>(node)); })) return false;
-    if (provisional_shuffle_plan()) throw std::logic_error("only one intermediate Shuffle may await admission");
+    if (!shuffle_admission_enabled_) return false;
     auto access = e::CurrentAccess::get();
-    pending_shuffle_.get<0>() = access.member(before);pending_shuffle_.get<1>() = access.member(optimized);
+    const auto domain = registry()->binding_for(access.cast<const e::exchange::ShuffleExchangeLike>(before)).exchange_id;
+    for (const auto &pending : pending_shuffles_) {
+        const auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(access.local(pending.before));
+        // One actual shared cut can appear with distinct source reuse children.
+        // Its first occurrence owns the receipt; later occurrences share the
+        // issued runtime, with optional Stage reuse handled by source cache.
+        if (registry()->binding_for(exchange).exchange_id == domain) return true;
+    }
+    if (pending_shuffles_.empty() && !optimized->exists([](const auto &node) {
+            return bool(e::CurrentAccess::get().cast<const a::AQEShuffleReadExec>(node)); })) return false;
+    // Once an earlier sibling suspended creation, retain the subsequent Hash
+    // Exchanges in the same order even if they need only conservative admission.
+    pending_shuffles_.push_back({access.member(before),access.member(optimized),{}});
     return true;
 }
 NativeAdaptiveSparkPlanExec::ActionProgress NativeAdaptiveSparkPlanExec::resolve_shuffle_admission(bool installed) const {
     auto access = e::CurrentAccess::get();
-    if (!provisional_shuffle_plan() || !conservative_shuffle_plan() || pending_shuffle_.get<2>())
-        throw std::logic_error("Shuffle has no unique pending admission");
-    auto before = conservative_shuffle_plan();
-    auto chosen = installed ? provisional_shuffle_plan() : apply_post_stage_creation_rules(before,before->supports_columnar());
-    pending_shuffle_.get<2>() = access.member(chosen);
+    if (pending_shuffles_.empty() || pending_shuffles_.front().chosen)
+        throw std::logic_error("Shuffle has no unresolved front admission");
+    auto &pending = pending_shuffles_.front();
+    auto before = access.local(pending.before);
+    auto chosen = installed ? access.local(pending.provisional) : apply_post_stage_creation_rules(before,before->supports_columnar());
+    pending.chosen = access.member(chosen);
     return resume_prepared_shuffle_stage();
 }
 e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::prepared_shuffle_stage(e::SparkPlan::Ptr plan) const {
     auto access = e::CurrentAccess::get();
-    if (pending_shuffle_.get<2>()) {
-        if (plan != conservative_shuffle_plan()) throw std::logic_error("Shuffle admission resumed another Exchange");
-        auto chosen = access.local(pending_shuffle_.get<2>());
-        pending_shuffle_.get<0>() = nullptr;pending_shuffle_.get<1>() = nullptr;pending_shuffle_.get<2>() = nullptr;
+    if (!pending_shuffles_.empty() && pending_shuffles_.front().chosen &&
+            access.local(pending_shuffles_.front().before)==plan) {
+        auto chosen = access.local(pending_shuffles_.front().chosen);
+        pending_shuffles_.erase(pending_shuffles_.begin());
         return chosen;
     }
     auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(plan);
@@ -257,7 +289,7 @@ NativeAdaptiveSparkPlanExec::ActionProgress NativeAdaptiveSparkPlanExec::recover
             registry()->preserve_historical_stage(stage,executed_plan());
     }
     retire_shuffle_stages(stages);
-    pending_shuffle_.get<0>() = nullptr;pending_shuffle_.get<1>() = nullptr;pending_shuffle_.get<2>() = nullptr;
+    pending_shuffles_.clear();
     pending_result_.get<0>() = nullptr; pending_result_.get<1>() = nullptr;
     auto progress = resume_after_shuffle_invalidation();
     auto all = progress;

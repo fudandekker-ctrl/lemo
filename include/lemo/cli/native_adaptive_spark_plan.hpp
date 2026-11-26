@@ -63,6 +63,7 @@ public:
     void enable_shuffle_admission() const;
     execution::SparkPlan::Ptr provisional_shuffle_plan() const;
     execution::SparkPlan::Ptr conservative_shuffle_plan() const;
+    bool has_pending_shuffle_admission(uint32_t producer_stage) const;
     ActionProgress resolve_shuffle_admission(bool installed) const;
     execution::SparkPlan::Ptr provisional_result_plan() const;
     execution::SparkPlan::Ptr conservative_result_plan() const;
@@ -94,8 +95,15 @@ protected:
 private:
     NativeAdaptivePlanServices::Ptr services() const;
     mutable bool result_admission_enabled_ = false, shuffle_admission_enabled_ = false;
-    mutable catalyst::PlanningFields<cppgc::Member<const execution::SparkPlan>,cppgc::Member<const execution::SparkPlan>,cppgc::Member<const execution::SparkPlan>> pending_shuffle_{
-        std::tuple<cppgc::Member<const execution::SparkPlan>,cppgc::Member<const execution::SparkPlan>,cppgc::Member<const execution::SparkPlan>>{}};
+    struct ShuffleAdmission {
+        cppgc::Member<const execution::SparkPlan> before, provisional, chosen;
+        void Trace(cppgc::Visitor *visitor) const {
+            visitor->Trace(before); visitor->Trace(provisional); visitor->Trace(chosen);
+        }
+    };
+    // Source traversal order, not EP Stage order. Each receipt resolves only
+    // the front Exchange; a sibling cannot overwrite or consume its candidate.
+    mutable std::vector<ShuffleAdmission> pending_shuffles_;
     mutable bool result_read_recovery_ = false;
     mutable catalyst::PlanningFields<cppgc::Member<const execution::SparkPlan>, cppgc::Member<const execution::SparkPlan>> pending_result_{
         std::tuple<cppgc::Member<const execution::SparkPlan>, cppgc::Member<const execution::SparkPlan>>{}};
