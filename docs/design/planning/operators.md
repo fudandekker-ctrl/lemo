@@ -442,6 +442,8 @@ Range排序的保留键以首个输出ValueId出现位置建立证明；同值�
 
 实际核对固定DuckDB **v2.0.0** `LogicalOrder::GetColumnBindings/ResolveTypes`、`LogicalOperatorDeepCopy::DeepCopy` 和 `ColumnBindingReplacer` 的绑定与投影映射，以及 `test/sql/order/test_order_by.test` 的隐藏键、多键、输出序号与OFFSET。采用原生绑定作为字段来源依据，项目只在自己的ValueId/列槽到原生片段交接处统一同值别名位置，不改内核排序、排名或Range算法。未运行上游测试。
 
+Spark普通聚合窗口沿完整分区域执行：无partition键要求AllTuples，有partition键要求完整ClusteredDistribution；局部frame、聚合函数和NULL政策由DuckDB原生Window负责。无ORDER的完整分区不要求虚构排序键，有ORDER的默认RANGE必须保留peers，不能使用ranking的ROWS等价改写。正式WindowSpec必须对应实际函数的共同frame，不能以首函数描述替代不同frame。该路径复用现有Shuffle/Window RDD，不调用旧全局窗口优化器，不新增跨Task窗口状态合并；当前六函数及三个基础frame的源码资格和未运行边界见[消费者owner](../../reference/catalyst-rules.md#optimizer-basic-sql-closure)。
+
 ### 分区窗口的完整组分布
 
 普通窗口在固定内核分布分析可证明任一物化 PARTITION BY 键具有现有标量 Hash 合同时，选择 `WindowSpec.hash/buckets`。输入域为 CoPartitioned，必要准备建立选定键的 Hash Exchange；按完整复合键相等的行一定同桶，桶内仍比较全部分区表达式，不能把选定路由键冒充完整窗口分组。无分区键或无可证明 Hash 键的窗口保留已有 Single 合同，不以 Single 假称已分布式执行。

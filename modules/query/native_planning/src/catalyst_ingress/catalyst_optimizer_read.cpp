@@ -33,7 +33,7 @@
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include <duckdb/planner/expression/bound_aggregate_expression.hpp>
 #include "lemo/native_planning/catalyst_optimizer_primitives.hpp"
-#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
@@ -384,8 +384,9 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
         require(consumer->children().size()==1,"native Window consumer has invalid unary arity");
         consumer=consumer->children()[0];
     }
-    if (node.is_streaming() || node.window_expressions().empty() || node.order_spec().empty())
+    if (node.is_streaming() || node.window_expressions().empty())
         unsupported("native read Window requires its bound-ranking domain");
+    validate_native_basic_window_frames(node.window_expressions());
     const bool partitioned=!node.partition_spec().empty();
     auto leaf=node.child();
     const auto candidate=c::CurrentAccess::get().cast<const c::WindowGroupLimit>(leaf);
@@ -463,17 +464,25 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
         for(size_t i=0;i<orders.size();++i)
             require(orders[i]->fast_equals(*node.order_spec()[i]),"native Window expression ORDER differs from its actual node");
         const auto function=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
-        if(!function || !function->binding_matches_input())
-            unsupported("native read Window requires an actual bound native ranking definition");
-        if(candidate)require(function->kind()==c::RankingWindowKind::RowNumber &&
+        const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
+        const auto native=aggregate?c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):c::PlanningBorrow<const c::NativeAggregateFunction>{};
+        if((!function || !function->binding_matches_input()) && (!native || !native->binding_matches_input()))
+            unsupported("native read Window requires an actual bound native function definition");
+        if(candidate && function)require(function->kind()==c::RankingWindowKind::RowNumber &&
             function->definition()->equals(*c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->definition()),
             "native WindowGroupLimit function differs from Window");
-        for(const auto &argument:function->children()) check_expression(argument,input,compiler,connection);
+        if(function)for(auto argument:function->children())check_expression(argument,input,compiler,connection);
+        if(native)for(auto argument:native->children())check_expression(argument,input,compiler,connection);
+        if(candidate) {
+            const auto frame=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+            require(frame && frame->frame_type()==c::RowFrame && c::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()),
+                "WindowGroupLimit can feed only expanding ROWS-prefix functions");
+        }
         // The original native owner validates the private builtin definition,
         // environment, required frame, internal rank ORDER and every slot.
-        const auto bound=compile_native_ranking_window_expression(connection,*expression,c::AttributeSeq(input));
+        const auto bound=compile_native_basic_window_expression(connection,*expression,c::AttributeSeq(input));
         require(bound->GetReturnType().EqualsIncludingCollation(named->data_type()) && named->resolved() &&
-            !named->nullable(),"native Window output differs from its actual native definition");
+            named->nullable()==expression->window_function()->nullable(),"native Window output differs from its actual native definition");
     }
 }
 void check_source(const execution::PlanningBorrow<const c::DataSourceV2Relation> &relation) {

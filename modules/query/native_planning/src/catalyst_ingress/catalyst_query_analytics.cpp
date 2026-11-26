@@ -20,7 +20,7 @@
 #include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/common/integer_series.hpp"
 #include "lemo/catalyst/plans/logical/range.hpp"
-#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
@@ -44,13 +44,19 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
     c::SortOrder::Ordering common_order;
     c::Window::WindowExpressions outputs;
     for (const auto &call:block.windows) {
-        require(call.arguments.empty() && !call.filter && !call.order.empty(),
-            "Catalyst ingress Window requires zero-argument ranking with ORDER");
+        const bool ranking=call.function=="row_number" || call.function=="rank" || call.function=="dense_rank";
+        const bool aggregate=call.function=="count_star" || call.function=="count" || call.function=="sum" ||
+            call.function=="avg" || call.function=="min" || call.function=="max";
+        require((ranking || aggregate) && !call.filter &&
+            (ranking?call.arguments.empty() && !call.order.empty():
+                (call.function=="count_star"?call.arguments.empty():call.arguments.size()==1)),
+            "Catalyst ingress Window requires a canonical ranking or basic aggregate instruction");
         require((call.frame_unit==NativeWindowFrameUnit::Rows || call.frame_unit==NativeWindowFrameUnit::Range) &&
-            call.start==NativeWindowBoundary::UnboundedPreceding && call.end==NativeWindowBoundary::CurrentRow &&
+            call.start==NativeWindowBoundary::UnboundedPreceding &&
+            (call.end==NativeWindowBoundary::CurrentRow || (aggregate && call.end==NativeWindowBoundary::UnboundedFollowing)) &&
             call.exclusion==NativeWindowExclusion::NoOthers && !call.start_offset && !call.end_offset &&
             !call.start_expression && !call.end_expression && !call.start_calendar && !call.end_calendar,
-            "Catalyst ingress Window requires canonical unbounded-preceding/current-row frame without offsets or exclusion");
+            "Catalyst ingress Window requires a basic whole-partition or prefix frame without offsets or exclusion");
         // Owned PG references resolve by source occurrence/column ID to
         // the actual immediate child attributes. Preserve complete tuple
         // order and repetitions; display labels never select a key.
@@ -84,26 +90,38 @@ c::LogicalPlan::Ptr Builder::window(const NativeQueryBlock &block,const c::Logic
         require(common_order.size()==orders.size(),"Catalyst ingress Window requires one common ORDER specification");
         for (size_t i=0;i<orders.size();++i)
             require(common_order[i]->fast_equals(*orders[i]),"Catalyst ingress Window requires one common ORDER specification");
-        execution::PlanningBorrow<const c::RankingWindowFunction> raw;
-        if (call.function=="row_number") raw=c::NodeFactory<c::RowNumber>::make(access);
-        else if (call.function=="rank") raw=c::NodeFactory<c::Rank>::make(access, internal_order);
-        else if (call.function=="dense_rank") raw=c::NodeFactory<c::DenseRank>::make(access, internal_order);
-        else throw std::invalid_argument("Catalyst ingress Window requires a canonical native ranking instruction");
-        auto function=bind_native_ranking_window(connection_,raw);
-        require(function->data_type()==d::LogicalType::BIGINT &&
-            function->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
-            "Catalyst ingress Window result type disagrees with PG descriptor");
-        // PG 17.4 ranking prosupport functions normalize this equivalent
-        // ROWS/RANGE subset to ROWS UP/CURRENT ROW. Construct the complete
-        // native-bound expression before the application's Before proof;
-        // the ordinary Analyzer still owns analysis of the returned LP.
-        auto frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access, c::RowFrame,
-            c::NodeFactory<c::UnboundedPreceding>::make(access),c::NodeFactory<c::CurrentRow>::make(access));
-        auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access, partitions,orders,frame);
-        auto expression=c::NodeFactory<c::WindowExpression>::make(access, function,spec);
+        c::Expression::Ptr function;
+        if(ranking) {
+            execution::PlanningBorrow<const c::RankingWindowFunction> raw;
+            if(call.function=="row_number")raw=c::NodeFactory<c::RowNumber>::make(access);
+            else if(call.function=="rank")raw=c::NodeFactory<c::Rank>::make(access,internal_order);
+            else raw=c::NodeFactory<c::DenseRank>::make(access,internal_order);
+            function=bind_native_ranking_window(connection_,raw);
+            require(function->data_type().EqualsIncludingCollation(decode_duckdb_type(call.type)),
+                "Catalyst ingress ranking Window result type disagrees with PG descriptor");
+        } else {
+            c::Expression::Children arguments;
+            for(const auto &argument:call.arguments)arguments.push_back(scalar(argument,input));
+            const auto native=bind_native_catalyst_aggregate(connection_,call.function,std::move(arguments));
+            function=c::NodeFactory<c::AggregateExpression>::make(access,native,c::AggregateMode::Complete,false,std::optional<c::Expression::Ptr>{});
+        }
+        // Only ranking has the PG prosupport ROWS/RANGE equivalence. For an
+        // aggregate, retain RANGE peers; with no ORDER all rows are peers.
+        const bool whole=aggregate && (call.end==NativeWindowBoundary::UnboundedFollowing ||
+            (call.order.empty() && call.frame_unit==NativeWindowFrameUnit::Range));
+        require(ranking || whole || !orders.empty(),"native aggregate Window ROWS prefix requires ORDER");
+        const auto unit=ranking || whole || call.frame_unit==NativeWindowFrameUnit::Rows?c::RowFrame:c::RangeFrame;
+        c::Expression::Ptr end=whole?c::Expression::Ptr(c::NodeFactory<c::UnboundedFollowing>::make(access)):
+            c::Expression::Ptr(c::NodeFactory<c::CurrentRow>::make(access));
+        auto frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(access,unit,
+            c::NodeFactory<c::UnboundedPreceding>::make(access),end);
+        auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(access,partitions,orders,frame);
+        auto expression=c::NodeFactory<c::WindowExpression>::make(access,function,spec);
+        (void)compile_native_basic_window_expression(connection_,*expression,c::AttributeSeq(input));
         auto alias=c::NodeFactory<c::Alias>::make(access, expression,"__native_window_"+std::to_string(window_slots_.size()+1));
-        window_slots_.push_back(alias->to_attribute());outputs.push_back(std::move(alias));
+        window_slots_.push_back(alias->to_attribute());if(aggregate)aggregate_window_slots_.insert(window_slots_.size());outputs.push_back(std::move(alias));
     }
+    validate_native_basic_window_frames(outputs);
     // Keep the complete actual child (including hidden ORDER columns).
     // Only the final public Project may drop or rename these positions.
     return c::NodeFactory<c::Window>::make(access, std::move(outputs),std::move(common_partitions),std::move(common_order),child);

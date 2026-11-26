@@ -54,6 +54,7 @@
 #include "lemo/execution/window/window_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
+#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
 #include "lemo/catalyst/analysis/analyzer.hpp"
@@ -372,7 +373,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 consumer=consumer->children()[0];
             }
             const bool partitioned=!window_node->partition_spec().empty();
-            if(window_node->window_expressions().empty() || window_node->order_spec().empty() ||
+            if(window_node->window_expressions().empty() ||
                 !exchange::ValidateRequirements::validate_node(*node) ||
                 (!partitioned && !plan_cast<const c::SinglePartition>(window_node->child()->output_partitioning())))
                 throw UnsupportedQueryExecutionPath("native Window requires its actual complete Single or Hash domain");
@@ -395,7 +396,8 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             if(const auto sorted=plan_cast<const SortExec>(input)) {
                 if(sorted->global())throw UnsupportedQueryExecutionPath("native Window input Sort must be local");
                 input=sorted->child();
-            } else throw UnsupportedQueryExecutionPath("native Window requires its actual qualified Sort input");
+            } else if(!window_node->required_child_ordering().at(0).empty())
+                throw UnsupportedQueryExecutionPath("native Window requires its actual qualified Sort input");
             const auto gathered=plan_cast<const exchange::ShuffleExchangeExec>(input);
             if(!gathered)throw UnsupportedQueryExecutionPath("native Window requires its actual Shuffle input");
             if(partitioned) {
@@ -420,18 +422,31 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             }
             if(!plan_cast<const datasources::v2::BatchScanExec>(leaf))
                 throw UnsupportedQueryExecutionPath("native Window requires actual fixed-source Project/Filter input");
+            c::PlanningBorrow<const c::WindowFrame> common_frame;
             for(const auto &named:window_node->window_expressions()) {
                 const auto alias=plan_cast<const c::Alias>(named);
                 const auto expression=alias?plan_cast<const c::WindowExpression>(alias->child()):nullptr;
                 const auto function=expression?plan_cast<const c::RankingWindowFunction>(expression->window_function()):nullptr;
                 const auto spec=expression?expression->window_spec():nullptr;
                 const auto frame=spec?plan_cast<const c::SpecifiedWindowFrame>(spec->frame_specification()):nullptr;
-                if(!function || !function->binding_matches_input() || spec->partition_spec().size()!=window_node->partition_spec().size() || !frame ||
-                    !(frame->frame_type()==c::RowFrame) || !plan_cast<const c::UnboundedPreceding>(frame->lower()) ||
-                    !plan_cast<const c::CurrentRow>(frame->upper()) ||
-                    spec->order_spec().size()!=window_node->order_spec().size())
-                    throw UnsupportedQueryExecutionPath("native Window requires actual bound ranking and required ROWS frame");
-                if(candidate) {
+                const auto aggregate=expression?plan_cast<const c::AggregateExpression>(expression->window_function()):nullptr;
+                const auto native=aggregate?plan_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):nullptr;
+                const bool prefix=frame && plan_cast<const c::CurrentRow>(frame->upper()) && !window_node->order_spec().empty();
+                const bool whole=frame && frame->frame_type()==c::RowFrame && plan_cast<const c::UnboundedFollowing>(frame->upper());
+                if(!expression || !expression->resolved() || !frame || !plan_cast<const c::UnboundedPreceding>(frame->lower()) ||
+                    spec->partition_spec().size()!=window_node->partition_spec().size() ||
+                    spec->order_spec().size()!=window_node->order_spec().size() ||
+                    !((function && function->binding_matches_input() && frame->frame_type()==c::RowFrame && prefix) ||
+                      (native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
+                        !aggregate->is_distinct() && !aggregate->filter() &&
+                        (whole || (prefix && (frame->frame_type()==c::RowFrame || frame->frame_type()==c::RangeFrame))))))
+                    throw UnsupportedQueryExecutionPath("native Window requires a complete bound ranking/basic aggregate and its actual frame");
+                if(common_frame && !common_frame->fast_equals(*frame))
+                    throw UnsupportedQueryExecutionPath("native Window requires one common actual frame");
+                common_frame=frame;
+                if(candidate && (frame->frame_type()!=c::RowFrame || !prefix))
+                    throw UnsupportedQueryExecutionPath("WindowGroupLimit can feed only expanding ROWS-prefix functions");
+                if(candidate && function) {
                     const auto candidate_function=plan_cast<const c::RankingWindowFunction>(candidate->rank_like_function());
                     if(function->kind()!=c::RankingWindowKind::RowNumber ||
                         !function->definition()->equals(*candidate_function->definition()))

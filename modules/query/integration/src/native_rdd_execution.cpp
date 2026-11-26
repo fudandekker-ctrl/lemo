@@ -1047,9 +1047,14 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                     "native Window lost its actual complete prepared input layout");
                 p::WindowSpec spec;
                 spec.functions={session,p::RegionId(next_region++)};description.regions.push_back(spec.functions);
-                spec.mode=p::WindowFrameMode::Rows;
+                const auto alias=e::CurrentAccess::get().cast<const c::Alias>(actual.window_expressions().at(0));
+                const auto expression=alias?e::CurrentAccess::get().cast<const c::WindowExpression>(alias->child()):e::PlanningBorrow<const c::WindowExpression>{};
+                const auto frame=expression?e::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):e::PlanningBorrow<const c::SpecifiedWindowFrame>{};
+                require(bool(frame),"native Window EP lost its actual common frame");
+                spec.mode=frame->frame_type()==c::RangeFrame?p::WindowFrameMode::Range:p::WindowFrameMode::Rows;
                 spec.start.kind=p::FrameBoundary::UnboundedPreceding;
-                spec.end.kind=p::FrameBoundary::CurrentRow;
+                spec.end.kind=e::CurrentAccess::get().cast<const c::UnboundedFollowing>(frame->upper())?
+                    p::FrameBoundary::UnboundedFollowing:p::FrameBoundary::CurrentRow;
                 const auto &attributes=input_layout.business_attributes();const c::AttributeSeq scope(attributes);
                 if(binding.hash_binding()) {
                     const auto &hash=*binding.hash_binding();
@@ -1081,7 +1086,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                     spec.order.push_back({{input.producer,ordinal,column.value},!order->direction().is_ascending(),
                         order->null_ordering().is_nulls_first(),fact->second.comparison});
                 }
-                require(!spec.order.empty(),"native ranking Window requires its complete analyzed ORDER specification");
+
                 // The Hash computation contains the real Sort; its external
                 // input promises bucket completeness, not materialized order.
                 if(!window_reader)request.inputs[0].ordering=spec.order;

@@ -416,6 +416,37 @@ void default_pipeline_composition() {
                 unsafe.native_blocks[0].output_schema);}catch(const std::exception &){rejected=true;}
             check(rejected,"Full BNLJ must retain the potentially throwing ON safety gate");
         }
+        {
+            const TableDefinition source({"aggregate-window-must-not-open.parquet"},
+                {{1,"grp",{TypeKind::BigInt},true},{2,"key",{TypeKind::BigInt},true},{3,"value",{TypeKind::BigInt},true}});
+            for(bool partitioned:{false,true})for(unsigned profile:{0u,1u,2u}) {
+                auto window=test::basic_aggregate_window_query(source,partitioned,profile);
+                auto planned=application.compile(window,{{"window_source",source}},conf,configuration,
+                    identity(),session_identity(),[]{},window.native_blocks[0].output_schema);
+                bool native_window=false;
+                std::function<void(const NativeTaskFragment &)> inspect=[&](const NativeTaskFragment &fragment) {
+                    native_window|=fragment.window;
+                    if(is_native_region(fragment))for(const auto &node:decode_native_region(fragment).nodes)inspect(node.fragment);
+                };
+                for(const auto &stage:planned.query.stages)if(stage.native_fragment)inspect(*stage.native_fragment);
+                check(planned.query.validation && planned.query.result_action_factory && native_window &&
+                    planned.public_schema.fields.size()==9 && !planned.public_schema.fields[3].nullable &&
+                    !planned.public_schema.fields[4].nullable && planned.public_schema.fields[5].nullable &&
+                    planned.public_schema.fields[6].nullable,
+                    "default/optional-off six aggregate windows require formal complete Single/Hash consumers and native nullable/type facts");
+                auto mixed=window;mixed.native_blocks[0].windows[0].end=profile?NativeWindowBoundary::UnboundedFollowing:NativeWindowBoundary::CurrentRow;
+                bool rejected=false;
+                try{(void)application.compile(mixed,{{"window_source",source}},conf,configuration,
+                    identity(),session_identity(),[]{},mixed.native_blocks[0].output_schema);}catch(const std::exception &){rejected=true;}
+                check(rejected,"mixed aggregate Window frames must not use the first function's EP frame");
+                auto bounded=window;bounded.native_blocks[0].windows[0].start=NativeWindowBoundary::Preceding;
+                bounded.native_blocks[0].windows[0].start_offset=1;
+                rejected=false;
+                try{(void)application.compile(bounded,{{"window_source",source}},conf,configuration,
+                    identity(),session_identity(),[]{},bounded.native_blocks[0].output_schema);}catch(const std::exception &){rejected=true;}
+                check(rejected,"bounded aggregate Window is outside this profile");
+            }
+        }
         for (auto kind : {NativeQueryKind::IntersectAll, NativeQueryKind::ExceptAll}) {
             auto set = test::scan_query_fixture("default_source", fixed);
             set.native_query_version = 20;

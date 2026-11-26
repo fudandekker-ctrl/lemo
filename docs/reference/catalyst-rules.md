@@ -122,6 +122,21 @@
 
 新增断言源码：正式 compile 默认/可选关闭的专用95/96消费者、两 build 方向的实际 RDD 分支/身份、codec 空/NULL/重复行编号和匹配集合及篡改拒绝、Task106 全封套/旧 Worker 拒绝，以及注册的双 Worker 非等值 Full bag oracle 场景（多分区、重复文件/行、NULL、两侧空域、上层过滤、OR/区间、两 build 方向及重复执行）。预期来自固定 Spark 与独立 DuckDB FULL oracle，未编译、未运行。实现、默认接线、DuckDB资格仅为静态源码状态；两位独立agent在完整隔离快照静态审查发现新用例分类/资源登记及旧Join拓扑/计数断言遗漏，修正后复审确认关闭且无新增可操作问题；运行验收仍未执行，不据静态结论声称运行通过。
 
+### 普通聚合窗口消费者接续（源码接入，未运行）
+
+用户确认的最小范围为 COUNT(*)/COUNT/SUM/AVG/MIN/MAX 的既有原生认证类型；同一 PARTITION/ORDER/frame 下多个调用，支持完整分区 ROWS UP/UF、显式 ROWS UP/CURRENT ROW、保留 peers 的 RANGE UP/CURRENT ROW。无 ORDER 的默认完整分区沿 PG 已有规范描述；显式无 ORDER RANGE 前缀因所有行均为 peers，可等价转为完整分区。ranking 原有归一化不套用于有 ORDER 的聚合。固定源/确定性 Project/Filter、直接 partition/order、无终端 ORDER/slice 的原输入资格保留；不同 frame 混用、多层 Window、Join/聚合输入、LAG/LEAD、偏移 RANGE、GROUPS、EXCLUDE、DISTINCT/FILTER 不在本包范围，继续拒绝。
+
+| 交接 | 本次源码接入及必要证明 |
+|---|---|
+| 绑定与输出 | [Builder](../../modules/query/native_planning/src/catalyst_ingress/catalyst_query_analytics.cpp)构造现有 NativeAggregateFunction → Complete AggregateExpression → WindowExpression；原生聚合窗口槽沿实际绑定结果类型/nullable，PG临时返回类型不是强制cast。COUNT保留非空，SUM/AVG/MIN/MAX保留原生NULL政策及最终公共出口适配 |
+| 函数、frame、重绑定 | [原生窗口适配](../../modules/query/native_planning/src/catalyst_binding/catalyst_aggregate_window.cpp)恢复已有私有聚合定义快照，逐参数原槽/类型替换，再按DuckDB原生结构构造BoundWindowExpression；不用SQL重解析，不新增C++聚合状态。Before/After、QE、RDD metadata及重绑定同时核对完整函数/frame；不同frame不能借EP首函数描述放行 |
+| 完整输入与顺序 | 原WindowExec的AllTuples/ClusteredDistribution及必需局部排序不变。复用Single/完整Hash Shuffle和现有Window RDD；无partition/order的完整窗口允许直接消费实际Single reader，不能强造排序键；有partition仍保留实际分区排序。WindowGroupLimit只允许原源规则可安全提前截断的ROWS前缀，不能裁断完整/peer聚合域 |
+| 正式EP及Worker | [正式EP](../../modules/query/integration/src/native_rdd_execution.cpp)从实际共同frame填写WindowSpec，去除ranking-only的非空ORDER假设；Hash完整域、存储槽、原producer和OneToOne交接照旧。原Window/frame/codec资格和Worker恢复复用，不新增Stage类型、Worker数据字段、Task版本或DuckDB补丁。计算、状态、内存/spill仍属DuckDB |
+
+实读固定Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的WindowExecBase、WindowEvaluatorFactoryBase、WindowExec、windowExpressions及DataFrameWindowFunctionsSuite，保留完整分区、必需排序和frame/peers约束；采用DuckDB 2.0.0 `bind_window_expression.cpp` 的真实聚合函数/bind_info/children交接及 `window_aggregate_function.cpp`、`physical_window.cpp` 的局部原生计算，不迁JVM窗口循环。未运行上游测试，未测量性能。
+
+断言依据：同值排序行的RANGE前缀必须共享peer聚合结果；ROWS前缀按实际行域累计；完整窗口不可被候选前缀截断；空输入零行，非空全NULL组COUNT(value)=0而SUM/AVG/MIN/MAX为NULL；重复文件/行保持bag，函数输出沿原生类型/nullable。新增正式compile默认/可选关闭、绑定和拒绝断言源码，以及独立注册的双Worker聚合窗口用例（完整/ROWS/RANGE、Single/Hash、NULL、重复文件/行、typed空输入、重放）；业务expected由独立DuckDB FULL窗口SQL和双向EXCEPT ALL给出，不从actual回填。所有新增断言均未编译、未运行；两位独立agent在完整隔离快照静态复审未发现本轮新增可操作问题。正向参数主要是BIGINT，不能外推全部既有类型；默认/关闭仅为compile断言，网络矩阵显式关闭AQE。基线已有WGL父级重绑定疑点另归[原owner](spark-plan.md#native-window-group-limit)，真实child图扩展仍归[输入包](rdd-core.md#native-general-window-input)；本包不据源码或历史ranking结果声称运行贯通。
+
 ### 可选或专项能力
 
 Bloom/runtime filter、CBO/metadata-only等可选优化的provider，MapObjects/ExternalMapToCatalyst及JVM对象适配、Python/Pandas/UDTF、流式和写入能力单列，不阻挡基本读SQL收口。可选优化关闭时仍应有合法的基础执行计划；缺必需的普通Join/聚合消费者不能伪装成“可选优化未开”。JSON/CSV继续排除；Rand维持已确认资格门禁，随机执行合同不扩展。完整日期/集合函数家族也不因B03涉及日期类型而自动纳入。

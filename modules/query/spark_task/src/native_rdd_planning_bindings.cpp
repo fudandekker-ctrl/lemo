@@ -10,7 +10,7 @@
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/spark_task/unary.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
-#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/duckdb/types.hpp"
 #include "lemo/native_planning/state.hpp"
 #include "lemo/native_planning/distribution.hpp"
@@ -1321,8 +1321,8 @@ void direct_orders(const c::SortOrder::Ordering &orders, const e::SparkPlan::Att
 }
 void metadata(const e::window::WindowExec &node) {
     auto access=e::CurrentAccess::get();
-    require(!node.window_expressions().empty() && !node.order_spec().empty(),
-        "native Window first profile requires ordered ranking");
+    require(!node.window_expressions().empty(),"native Window requires actual window expressions");
+    validate_native_basic_window_frames(node.window_expressions());
     require(node.child() && !node.child()->output().empty() &&
         (node.partition_spec().empty()?bool(access.cast<const c::SinglePartition>(node.child()->output_partitioning())):
             bool(access.cast<const c::HashPartitioning>(node.child()->output_partitioning()))) &&
@@ -1353,10 +1353,7 @@ void metadata(const e::window::WindowExec &node) {
     for (const auto &named : node.window_expressions()) {
         const auto alias=c::CurrentAccess::get().cast<const c::Alias>(named);
         const auto expression=c::CurrentAccess::get().cast<const c::WindowExpression>(alias ? alias->child() : c::Expression::Ptr{});
-        const auto function=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression ? expression->window_function() : c::Expression::Ptr{});
-        require(alias && expression && expression->resolved() && function && function->binding_matches_input() &&
-            function->data_type()==d::LogicalType::BIGINT && !function->nullable(),
-            "native Window requires an actual native-bound ranking Alias");
+        require(alias && expression && expression->resolved(),"native Window requires an actual resolved Window Alias");
         require(expression->window_spec()->partition_spec().size()==node.partition_spec().size() &&
             expression->window_spec()->order_spec().size()==node.order_spec().size(),
             "native Window expression specification differs from its actual operator");
@@ -1366,11 +1363,18 @@ void metadata(const e::window::WindowExec &node) {
         for (size_t i=0;i<node.order_spec().size();++i)
             require(expression->window_spec()->order_spec()[i]->fast_equals(*node.order_spec()[i]),
                 "native Window expression ORDER differs from its actual operator");
-        const auto frame=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
-        require(frame && frame->frame_type()==c::RowFrame &&
-            access.cast<const c::UnboundedPreceding>(frame->lower()) &&
-            access.cast<const c::CurrentRow>(frame->upper()),
-            "native Window first profile requires the analyzed ranking ROWS frame");
+        const auto frame=e::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+        const auto rank=e::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
+        const auto aggregate=e::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
+        const auto native=aggregate?e::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>{};
+        const bool whole=frame && frame->frame_type()==c::RowFrame && e::CurrentAccess::get().cast<const c::UnboundedFollowing>(frame->upper());
+        const bool prefix=frame && (frame->frame_type()==c::RowFrame || frame->frame_type()==c::RangeFrame) &&
+            e::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()) && !node.order_spec().empty();
+        require(frame && e::CurrentAccess::get().cast<const c::UnboundedPreceding>(frame->lower()) &&
+            ((rank && rank->binding_matches_input() && prefix && frame->frame_type()==c::RowFrame) ||
+             (aggregate && native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
+                !aggregate->is_distinct() && !aggregate->filter() && (whole || prefix))),
+            "native Window requires a bound ranking or basic aggregate and its complete actual frame");
         require(std::find(ids.begin(),ids.end(),alias->expr_id())==ids.end(),
             "native Window result identity shadows an actual input/result");
         ids.push_back(alias->expr_id());
@@ -1383,6 +1387,11 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
         "native Window differs from its actual complete parent domain");
     if (const auto candidate=dynamic_cast<const NativeWindowGroupLimitPlanningRDD *>(&parent)) {
         candidate->validate();
+        const auto alias=c::CurrentAccess::get().cast<const c::Alias>(node.window_expressions().at(0));
+        const auto expression=alias?c::CurrentAccess::get().cast<const c::WindowExpression>(alias->child()):c::PlanningBorrow<const c::WindowExpression>{};
+        const auto frame=expression?c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):c::PlanningBorrow<const c::SpecifiedWindowFrame>{};
+        require(frame && frame->frame_type()==c::RowFrame && c::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()),
+            "WindowGroupLimit cannot truncate a complete/peer aggregate frame");
         const auto final=candidate->actual();
         require(final->mode()==e::window::WindowGroupLimitMode::Final && node.partition_spec().size()==1 &&
             final->partition_spec()[0]->fast_equals(*node.partition_spec()[0]) &&
@@ -1395,10 +1404,12 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
     }
     const auto sorted=dynamic_cast<const NativeNarrowPlanningRDD *>(&parent);
     const auto sort=c::CurrentAccess::get().cast<const e::SortExec>(parent.region());
-    require(sorted && sort && sorted->sort_binding() && !sorted->limit_binding(),
-        "native Window first profile requires its actual qualified Sort parent");
-    sorted->sort_binding()->validate(*sort,sorted->parent()->region()->output(),native_rdd_task_output_schema(*sorted->parent()));
-    const auto shuffle=c::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(sorted->parent());
+    if(sorted) {
+        require(sort && sorted->sort_binding() && !sorted->limit_binding(),"native Window requires its actual qualified Sort parent");
+        sorted->sort_binding()->validate(*sort,sorted->parent()->region()->output(),native_rdd_task_output_schema(*sorted->parent()));
+    } else require(node.required_child_ordering().at(0).empty() && node.partition_spec().empty() && node.order_spec().empty(),
+        "only an unordered global complete Window may consume the Single reader directly");
+    const auto shuffle=c::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(sorted?sorted->parent():parent.self());
     const auto exchange=c::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle ? shuffle->region() : e::SparkPlan::Ptr{});
     require(shuffle && exchange && !shuffle->collect_origin() && !shuffle->take_ordered_origin() &&
         parent.context()==shuffle->context() && parent.services()==shuffle->services(),
@@ -1410,14 +1421,14 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
         "native Window requires its complete ordinary reducer domain");
     const auto deps=parent.dependencies();
     const auto dependency=deps->size()==1?std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(deps->front()):nullptr;
-    require(dependency && dependency->rdd()==sorted->parent()->native_core(),
+    require(!sorted || (dependency && dependency->rdd()==sorted->parent()->native_core()),
         "native Window Sort lost its actual one-to-one Shuffle parent");
     for(size_t i=0;i<parts->size();++i) {
         const auto part=std::dynamic_pointer_cast<const NativeShuffledRDDPartition>(parts->at(i));
         const auto spec=part?std::dynamic_pointer_cast<const e::CoalescedPartitionSpec>(part->spec()):nullptr;
         require(part && spec && part->spec()==shuffle->partition_specs()[i] && part->index()==int32_t(i) &&
             spec->start_reducer_index==int32_t(i) && spec->end_reducer_index==int32_t(i+1) &&
-            dependency->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)},
+            (!sorted || dependency->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)}),
             "native Window requires matching complete ordinary bucket indices");
     }
     if(node.partition_spec().empty()) {
@@ -1503,12 +1514,13 @@ void NativeWindowBinding::revalidate_prepared(d::Connection &connection, const e
     validate_prepared(node, actual, layout, hash, *layout->owner());
     auto access = e::CurrentAccess::get();
     const auto sorted = access.cast<const NativeNarrowPlanningRDD>(layout->owner());
-    sorted->sort_binding()->revalidate(connection, *access.cast<const e::SortExec>(node.child()));
+    if(sorted)sorted->sort_binding()->revalidate(connection, *access.cast<const e::SortExec>(node.child()));
+    else require(node.required_child_ordering().at(0).empty(),"native Window direct input acquired ordering");
     const c::AttributeSeq input(node.child()->output());
     for (const auto &named : node.window_expressions()) {
         const auto alias = access.cast<const c::Alias>(named);
         const auto expression = access.cast<const c::WindowExpression>(alias->child());
-        (void)compile_native_ranking_window_expression(connection, *expression, input);
+        (void)compile_native_basic_window_expression(connection, *expression, input);
     }
 }
 } // namespace lemo
