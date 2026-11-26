@@ -50,6 +50,13 @@ duckdb::Value evaluate_native_empty_aggregate(duckdb::Connection &,
 duckdb::unique_ptr<duckdb::Expression> bind_native_scalar(
     duckdb::Connection &, const std::string &schema, const std::string &name,
     duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> arguments, bool is_operator = false);
+// Fixed system error kernel, preserving its native volatile/throw properties.
+duckdb::unique_ptr<duckdb::Expression> bind_native_error(
+    duckdb::Connection &, duckdb::unique_ptr<duckdb::Expression> message);
+// Native TRY may repeat a vector expression per row after an execution error.
+// Admit the fixed pure-throw error kernel, but still reject other volatile
+// work and subqueries, including executable bodies in lambda bind data.
+bool native_try_child_is_repeatable(duckdb::Connection &, const duckdb::Expression &);
 // Native named-argument binding to catalog struct_pack; duplicate/empty
 // logical names use native row/TUPLE with positional Schema attachments.
 duckdb::unique_ptr<duckdb::Expression> bind_native_struct(

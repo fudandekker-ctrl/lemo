@@ -63,6 +63,52 @@ protected:
 using BitwiseAnd = BitwiseBinaryExpression<BinaryArithmeticKind::BitwiseAnd>;
 using BitwiseOr = BitwiseBinaryExpression<BinaryArithmeticKind::BitwiseOr>;
 using BitwiseXor = BitwiseBinaryExpression<BinaryArithmeticKind::BitwiseXor>;
+class BitwiseGet final : public ImplicitCastInputTypesExpression<BinaryExpression> {
+    using Shape = ImplicitCastInputTypesExpression<BinaryExpression>;
+    struct GCArgs { PreparedOrigin origin; PreparedChildren children; };
+    friend struct NodeFactory<BitwiseGet>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr target, Ptr position) {
+        auto origin = capture_origin();
+        auto children = BinaryLike<Expression>::prepare_children(access, Children{std::move(target), std::move(position)});
+        return {std::move(origin), std::move(children)};
+    }
+public:
+    BitwiseGet(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Shape(access, std::move(args.origin), std::move(args.children)) {}
+    InputTypes input_types() const override {
+        return {NativeInputType::one_of({NativeInputType::exact(duckdb::LogicalType::TINYINT),
+            NativeInputType::exact(duckdb::LogicalType::SMALLINT), NativeInputType::exact(duckdb::LogicalType::INTEGER),
+            NativeInputType::exact(duckdb::LogicalType::BIGINT)}), NativeInputType::exact(duckdb::LogicalType::INTEGER)};
+    }
+    int32_t bit_size() const {
+        switch (left()->data_type().id()) {
+        case duckdb::LogicalTypeId::TINYINT: return 8;
+        case duckdb::LogicalTypeId::SMALLINT: return 16;
+        case duckdb::LogicalTypeId::INTEGER: return 32;
+        case duckdb::LogicalTypeId::BIGINT: return 64;
+        default: throw std::invalid_argument("BitwiseGet requires a prepared signed integer target");
+        }
+    }
+    duckdb::LogicalType data_type() const override { return duckdb::LogicalType::TINYINT; }
+    bool nullable() const override { return true; }
+    bool null_intolerant() const override { return true; }
+    bool throwable() const override { return true; }
+    std::string node_name() const override { return "BitwiseGet"; }
+    std::string pretty_name() const override {
+        return get_tag_value(TreeNodeTag<std::string>{"functionAliasName"}).value_or("bit_get");
+    }
+    std::string arg_string(size_t fields) const override { return left()->simple_string(fields) + ", " + right()->simple_string(fields); }
+    std::string code_arguments() const override { return left()->as_code() + "," + right()->as_code(); }
+    JsonFields json_fields() const override { return {{"left", left()->to_json()}, {"right", right()->to_json()}}; }
+protected:
+    bool same_parameters(const Expression &) const override { return true; }
+    size_t parameter_hash() const override { return 0; }
+    Ptr copy_with_children(Children children) const override {
+        if (children.size() != 2) throw std::invalid_argument("BitwiseGet child arity");
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<BitwiseGet>::make(access, children[0], children[1]);
+    }
+};
 class BitwiseNot final : public InputTypesExpression<UnaryExpression> {
     using Shape = InputTypesExpression<UnaryExpression>;
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; };

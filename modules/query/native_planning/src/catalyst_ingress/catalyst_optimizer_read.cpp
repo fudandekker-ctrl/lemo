@@ -336,8 +336,8 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         if(!contains_planning_subquery(expression) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
             compile_in_scope(expression);
-    } else if (exact<c::BitwiseNot>(*expression) || exact<c::BitwiseCount>(*expression)) {
-        require(expression->resolved(), "native read unary bitwise expression requires prepared inputs");
+    } else if (exact<c::BitwiseNot>(*expression) || exact<c::BitwiseCount>(*expression) || exact<c::BitwiseGet>(*expression)) {
+        require(expression->resolved(), "native read bitwise expression requires prepared inputs");
         if (!contains_planning_subquery(expression) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
             compile_in_scope(expression);

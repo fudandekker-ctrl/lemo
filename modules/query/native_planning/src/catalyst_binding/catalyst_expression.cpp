@@ -886,10 +886,11 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
     } else if (auto attempt = access.cast<const c::TryEval>(expression)) {
         if(!attempt->resolved())throw std::invalid_argument("TryEval requires a resolved child");
         auto child=compile_child(attempt->child());
-        // Mirror the native binder's TRY admission: its vector-to-row retry
-        // cannot repeat volatile work or execute a scalar subquery. Binding
-        // and contract errors stay outside this runtime execution boundary.
-        if(child->HasSubquery() || child->IsVolatile())
+        // Native vector-to-row retry cannot repeat volatile work or scalar
+        // subqueries. The fixed pure-throw error kernel has a separate native
+        // repeatability proof; its optimizer volatility flag stays unchanged.
+        // Binding and contract errors remain outside this runtime boundary.
+        if(child->HasSubquery() || !native_try_child_is_repeatable(connection_, *child))
             throw std::invalid_argument("TryEval native execution does not admit subqueries or volatile expressions");
         auto native=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_TRY,child->GetReturnType());
         native->GetChildrenMutable().push_back(std::move(child));
@@ -1058,6 +1059,59 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                 throw std::invalid_argument("native unary math argument differs from bound input");
             node = child->Copy();
         });
+    } else if (auto bit = access.cast<const c::BitwiseGet>(expression)) {
+        if (!bit->resolved()) throw std::invalid_argument("BitwiseGet requires prepared target and INTEGER position");
+        for (const auto &child : bit->children()) {
+            const auto type = child->data_type();
+            if (type.HasAlias() || type.HasExtensionInfo() || child->type_annotations())
+                throw std::invalid_argument("BitwiseGet native execution requires qualified unannotated inputs");
+        }
+        auto target = compile_child(bit->left());
+        const auto target_type = target->GetReturnType();
+        CompilationScope target_scope;
+        target_scope.parent = &scope;
+        target_scope.slots = {target_type};
+        auto position = compile_bound(bit->right(), target_scope);
+        // Inner frame: [position, already-computed target]. Range checking
+        // uses the original target width, before its native BIGINT promotion.
+        const auto pos = [&] { return d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::INTEGER, 0); };
+        auto negative = bind_native_comparison(connection_, pos(),
+            d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(0)), d::ExpressionType::COMPARE_LESSTHAN);
+        auto past_end = bind_native_comparison(connection_, pos(),
+            d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(bit->bit_size())), d::ExpressionType::COMPARE_GREATERTHANOREQUALTO);
+        auto invalid = d::make_uniq<d::BoundConjunctionExpression>(d::ExpressionType::CONJUNCTION_OR,
+            std::move(negative), std::move(past_end));
+        d::vector<d::unique_ptr<d::Expression>> message;
+        message.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value(
+            "INVALID_PARAMETER_VALUE.BIT_POSITION_RANGE: " + bit->pretty_name() + " pos=")));
+        message.push_back(bind_native_cast(connection_, pos(), d::LogicalType::VARCHAR));
+        message.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value("; expected 0 <= pos < " + std::to_string(bit->bit_size()))));
+        auto error = bind_native_cast(connection_, bind_native_error(connection_,
+            bind_native_scalar(connection_, "main", "concat", std::move(message))), d::LogicalType::TINYINT);
+        d::vector<d::unique_ptr<d::Expression>> shifted;
+        shifted.push_back(bind_native_cast(connection_, d::make_uniq<d::BoundReferenceExpression>(target_type, 1), d::LogicalType::BIGINT));
+        shifted.push_back(bind_native_cast(connection_, pos(), d::LogicalType::BIGINT));
+        auto value = bind_native_scalar(connection_, "main", ">>", std::move(shifted), true);
+        if (value->GetReturnType() != d::LogicalType::BIGINT)
+            throw std::logic_error("BitwiseGet native shift result differs from BIGINT");
+        d::vector<d::unique_ptr<d::Expression>> masked;
+        masked.push_back(std::move(value));
+        masked.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(1)));
+        value = bind_native_binary_intrinsic(connection_, c::BinaryArithmeticKind::BitwiseAnd, std::move(masked));
+        value = bind_native_cast(connection_, std::move(value), d::LogicalType::TINYINT);
+        d::unique_ptr<d::Expression> body = d::make_uniq<d::BoundCaseExpression>(std::move(invalid), std::move(error), std::move(value));
+        const auto guard = [&](const d::LogicalType &type, d::unique_ptr<d::Expression> operation) {
+            auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::TINYINT)), std::move(operation));
+        };
+        d::vector<d::unique_ptr<d::Expression>> captures;
+        captures.push_back(d::make_uniq<d::BoundReferenceExpression>(target_type, 0));
+        auto operation = bind_native_lambda_invoke(connection_, std::move(position), guard(d::LogicalType::INTEGER, std::move(body)), std::move(captures));
+        result = bind_native_lambda_invoke(connection_, std::move(target), guard(target_type, std::move(operation)), std::move(target_scope.native_captures));
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
+            result = d::ExpressionBarrier::Wrap(std::move(result));
     } else if (access.cast<const c::BitwiseNot>(expression) || access.cast<const c::BitwiseCount>(expression)) {
         const auto child = expression->children()[0];
         const auto type = child->data_type();
