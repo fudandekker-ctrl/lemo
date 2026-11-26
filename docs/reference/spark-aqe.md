@@ -1409,7 +1409,7 @@ source read 的每个真实使用位置记录从候选根开始的 children 索�
 
 本模块已有 compiler 调用接口，尚未由 source revision driver 调用；它输出的是前缀合并后的 baseline，**尚未重放各 occurrence 的 source PartitionSpecs**，也未生产 SourceAdaptiveRevision、更新 registry 或开放 gate。原生输入域不满足所选物理要求时仍明确拒绝，完整域重放和源 receipts 继续属于同一主干包。实读固定 ASPE.scala:301–345 的实际提交/完成事件、576–623 的真实子 Stage/复用边界、AQEShuffleReadExec.scala:250–263 的 lazy RDD/specs、AdaptiveQueryExecSuite.scala:520–536 的重规划后 Exchange 复用断言；本项目 source metadata 恢复夹具、native lowering 的 attach_exchange/shuffle_read/最终 source binding、原 Job capture 父域和 typed region 分区域校验。只采用输入身份、Stage 创建/复用及既有边界适配，未核读完整上游恢复用例；未编译、未新增或执行测试、未独立 review，无本批运行报告。
 
-**读取位置到最终 Task 输入的编译证明（2026-11-26 源码已写，未验收）。** 候选编译器把上述结构路径交给原 native lowerer。locate_read 只沿真实 RDD inputs 位置与既有 Region.parents 走图：Union 使用实际分支 evaluation scope，Join 保实际左右输入角色，其它窄链跟随原区域边界。相同 producer/RDD 身份不因此合并读取位置；缺实际 Shuffle 消费域或角色歧义时明确拒绝。修正上一批为相同输出插透明 Project 的实现，因为现有 NativeJoinPlanningRDD::prepare 的 SHJ 及 Final 聚合依赖直接 Shuffle 输入；输出不变时保持源已有调用结构。
+**读取位置到最终 Task 输入的编译证明（2026-11-26 `967b558f3`，合并 `85fac257d` 已发布 main，未验收）。** 候选编译器把上述结构路径交给原 native lowerer。locate_read 只沿真实 RDD inputs 位置与既有 Region.parents 走图：Union 使用实际分支 evaluation scope，Join 保实际左右输入角色，其它窄链跟随原区域边界。相同 producer/RDD 身份不因此合并读取位置；缺实际 Shuffle 消费域或角色歧义时明确拒绝。修正上一批为相同输出插透明 Project 的实现，因为现有 NativeJoinPlanningRDD::prepare 的 SHJ 及 Final 聚合依赖直接 Shuffle 输入；输出不变时保持源已有调用结构。
 
 原 execution region 编译器增加纯内存 ComputationInputOrigin/PhysicalTaskInputTrace。singleton、窄链/Union 融合和 multi-output 合成在重排外部输入时，逐端口保原 computation、partition 和 native port；最终 Stage 编号发布后才输出最终 Stage/Task/port/read_group。该事实随实际端口重建产生，不用 fragment equality、字段名、原/新 Stage 数字相等或展开校验图反推。它不进入 Task 编码、运行时状态、选中输出或恢复记录，也不持受管图；普通编译产物消费后释放该暂存元数据。
 
