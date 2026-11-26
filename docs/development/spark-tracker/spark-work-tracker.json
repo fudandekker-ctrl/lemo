@@ -2761,9 +2761,9 @@
       "goal": "保属性覆盖顺序、UTF16分块/重组及目录损坏错误；类型/前端适配不驻留声明。",
       "acceptance": "完整元数据流程源码写入；生产adapter/loader及真实目录往返另验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码写入；未编译/测试/review。",
+      "delivery": "5405d2f9f已推送main；仅源码发布，未编译/测试/review。",
       "next": "按源推进 SessionCatalog永久装载/注册及native parser/DDL provider，不改变计算与元信息authority。",
       "note": "有renderer重载执行真实编码，无参数路径仍明确拒绝未配置adapter；未执行目录/SQL。",
       "documents": [

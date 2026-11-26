@@ -160,7 +160,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 SQLFunction/UserDefinedFunction 元数据完整 companion、CatalogFunction/资源三类与 UTF-16 分块/重组、函数体两种源简化已按固定源码写入，见[原 owner](../reference/catalyst-catalog.md#sql-function-catalog)。Parser/DDL renderer 为调用期 native 适配，具体 provider、永久函数 loader 与真实目录往返仍未闭合；本轮只写代码，未编译/测试/review。
+2026-11-26 SQLFunction/UserDefinedFunction 元数据完整 companion、CatalogFunction/资源三类与 UTF-16 分块/重组、函数体两种源简化已按固定源码写入并以 `5405d2f9f` 推送 main，见[原 owner](../reference/catalyst-catalog.md#sql-function-catalog)。Parser/DDL renderer 为调用期 native 适配，具体 provider、永久函数 loader 与真实目录往返仍未闭合；本轮只写代码，未编译/测试/review。
 
 2026-11-26 ResolveFunctions 整组命令/TVF/TABLE/Generator 分支及必要 Star、命令结果描述依赖已按固定源码写入并以 `33a71796a` 推送 main，见[原 owner](../reference/catalyst-rules.md#resolve-functions-tvf-routing)。保原目录权威、配置与作用域，永久函数 loader/生产 provider/UDTF Task 仍未闭合；本轮只写代码，未编译/测试/review。
 
