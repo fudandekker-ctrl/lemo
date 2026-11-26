@@ -311,7 +311,8 @@ NativeRDDOutputLayout::GCArgs NativeRDDOutputLayout::prepare(e::PlanningOwnerAcc
             access.cast<const NativeCollectTailPlanningRDD>(owner) ||
             access.cast<const NativeTakeOrderedPlanningRDD>(owner) ||
             access.cast<const NativeShuffledPlanningRDD>(owner) ||
-            access.cast<const NativeLocalTablePlanningRDD>(owner),
+            access.cast<const NativeLocalTablePlanningRDD>(owner) ||
+            access.cast<const NativeBroadcastJoinPlanningRDD>(owner),
             "native zero-column output requires an actual supported row-domain owner");
         schema = {{1, "__native_rdd_row_domain", {TypeKind::BigInt}, false}};
         require(!storage || *storage == schema, "native zero-column storage differs from canonical row carrier layout");

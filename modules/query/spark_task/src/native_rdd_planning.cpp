@@ -121,6 +121,8 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
                 bool(access.cast<const execution::aggregate::HashAggregateExec>(region)) ||
                 bool(access.cast<const execution::aggregate::SortAggregateExec>(region)) ||
                 bool(access.cast<const execution::window::WindowExec>(region)) ||
+                bool(access.cast<const execution::joins::BroadcastHashJoinExec>(region)) ||
+                bool(access.cast<const execution::joins::BroadcastNestedLoopJoinExec>(region)) ||
                 bool(access.cast<const execution::LocalLimitExec>(region)) || bool(access.cast<const execution::GlobalLimitExec>(region)) ||
                 (access.cast<const execution::SortExec>(region) &&
                  (!access.cast<const execution::SortExec>(region)->global() ||
@@ -141,11 +143,12 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
                 bool(access.cast<const execution::aggregate::HashAggregateExec>(region)) ||
                 bool(access.cast<const execution::aggregate::SortAggregateExec>(region)) ||
                 bool(access.cast<const execution::window::WindowExec>(region)) ||
+                bool(access.cast<const execution::joins::BroadcastHashJoinExec>(region)) ||
+                bool(access.cast<const execution::joins::BroadcastNestedLoopJoinExec>(region)) ||
                 bool(access.cast<const execution::BaseLimitExec>(region)) || bool(access.cast<const execution::SortExec>(region)) ||
                 bool(access.cast<const execution::CollectLimitExec>(region)) || bool(access.cast<const execution::CollectTailExec>(region)) ||
                 bool(access.cast<const execution::TakeOrderedAndProjectExec>(region)) || bool(access.cast<const execution::UnionExec>(region)) ||
-                bool(access.cast<const execution::CoalesceExec>(region)) || bool(access.cast<const execution::exchange::ShuffleExchangeExec>(region)) ||
-                bool(access.cast<const execution::joins::BroadcastNestedLoopJoinExec>(region)),
+                bool(access.cast<const execution::CoalesceExec>(region)) || bool(access.cast<const execution::exchange::ShuffleExchangeExec>(region)),
                 "OneRowRelation requires a qualified row-domain consumer");
         auto member = access.member(input);
         if (dependencies->at(i)->rdd_node() != inputs[i]->native_core())
@@ -761,33 +764,53 @@ void qualify_join(const Join &join,
 
 namespace {
 void qualify_broadcast_parent(NativeBatchPlanningRDD::Ptr parent,bool complete_build=false) {
+    auto access=execution::CurrentAccess::get();
     auto leaf=parent;
-    while(const auto narrow=execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(leaf)) {
-        if(execution::CurrentAccess::get().cast<const e::joins::FullOuterStageExec>(narrow->region())) break;
-        require(::lemo::is_native_projection(narrow->region()) ||
-            execution::CurrentAccess::get().cast<const e::FilterExec>(narrow->region()),
-            "native broadcast input currently requires fixed Scan/Project/Filter");
-        for(const auto &expression:narrow->region()->expressions())
-            require(expression && expression->deterministic(),"native broadcast input requires deterministic Project/Filter");
+    while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(leaf)) {
+        if(access.cast<const e::joins::FullOuterStageExec>(narrow->region())) break;
         require(narrow->native_core()->get_storage_level()->equals(*storage::StorageLevel::none()) &&
             !narrow->native_core()->is_checkpointed_and_materialized(),"native broadcast input does not support cached/checkpointed lineage");
+        const auto sort=access.cast<const e::SortExec>(narrow->region());
+        const auto limit=access.cast<const e::BaseLimitExec>(narrow->region());
+        if(sort || limit) {
+            // These are complete computed outputs, not row-local steps to
+            // replay inside the Join or a newly discovered fixed-file scan.
+            NativeNarrowPlanningRDD::validate_input(narrow->region(),narrow->parent(),
+                narrow->sort_binding(),narrow->limit_binding(),narrow->services(),narrow->context());
+            if(sort) {
+                require(bool(narrow->sort_binding()),"broadcast Sort input lost its native binding");
+                narrow->sort_binding()->validate(*sort,narrow->parent()->region()->output(),
+                    native_rdd_task_output_schema(*narrow->parent()));
+            } else {
+                require(bool(narrow->limit_binding()),"broadcast Limit input lost its phase binding");
+                narrow->limit_binding()->validate(*limit,*narrow->parent());
+            }
+            // Inspect the remaining lineage for cache and producer eligibility;
+            // the Join still consumes parent itself as its complete cutoff.
+            leaf=narrow->parent();continue;
+        }
+        require(::lemo::is_native_projection(narrow->region()) ||
+            access.cast<const e::FilterExec>(narrow->region()),
+            "native broadcast input requires P/F or an authenticated computed producer");
+        for(const auto &expression:narrow->region()->expressions())
+            require(expression && expression->deterministic(),"native broadcast input requires deterministic Project/Filter");
         leaf=narrow->parent();
     }
-    auto access=execution::CurrentAccess::get();
     // Each computed producer already owns its validated layout and actual RDD
     // dependencies. The entry materializes its complete output in the existing
     // Broadcast exchange; it must not be mistaken for a fresh fixed scan.
     const auto coalesced=access.cast<const NativeCoalescedPlanningRDD>(leaf);
     if(coalesced) {
         const auto node=access.cast<const e::CoalesceExec>(coalesced->region());
-        require(node && node->num_partitions()==1 && coalesced->parent()->get_num_partitions()==0,
-            "broadcast empty adapter requires the actual zero-partition parent and Coalesce(1)");
+        require(node && node->num_partitions()>0,
+            "broadcast Coalesce requires its actual positive-count physical owner");
         coalesced->validate();qualify_broadcast_parent(coalesced->parent());
     }
     const auto full=access.cast<const NativeNarrowPlanningRDD>(leaf);
     const bool full_stage=full && access.cast<const e::joins::FullOuterStageExec>(full->region());
     if(full_stage)NativeNarrowPlanningRDD::validate_input(full->region(),full->parent(),{},{},full->services(),full->context());
     const bool supported=full_stage || access.cast<const NativeDataSourcePlanningRDD>(leaf) ||
+        access.cast<const NativeRangePlanningRDD>(leaf) || access.cast<const NativeWindowPlanningRDD>(leaf) ||
         access.cast<const NativeAggregatePlanningRDD>(leaf) || access.cast<const NativeJoinPlanningRDD>(leaf) ||
         access.cast<const NativeBroadcastJoinPlanningRDD>(leaf) || access.cast<const NativeShuffledPlanningRDD>(leaf) ||
         access.cast<const NativeCollectLimitPlanningRDD>(leaf) || access.cast<const NativeTakeOrderedPlanningRDD>(leaf) ||
