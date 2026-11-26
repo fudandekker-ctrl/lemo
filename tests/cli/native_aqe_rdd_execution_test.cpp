@@ -80,6 +80,21 @@ using test::native_query::SplitCounter;
 template<class T> using Borrow = e::PlanningBorrow<const T>;
 using Services = test::native_query::PlanningServices;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
+struct PublishedShuffleSnapshot {
+    e::adaptive::MaterializationOutcome::Ptr outcome;
+    e::adaptive::ShuffleQueryStageExec::MapStatsPtr stats;
+    bool operator==(const PublishedShuffleSnapshot &other) const {
+        return outcome == other.outcome && stats == other.stats;
+    }
+};
+PublishedShuffleSnapshot published_shuffle(Borrow<e::adaptive::ShuffleQueryStageExec> stage) {
+    check(stage && stage->is_materialized() && !stage->has_failed(),
+        "historical Shuffle stage must retain its successful publication");
+    // Observe the published typed payload and fixed outcome through public
+    // contracts, without exposing the stage's private publication authority.
+    return {stage->outcome(), stage->map_stats()};
+}
+
 template<class F> void rejects(F action) {
     try { action(); } catch (const std::exception &) { return; }
     throw std::runtime_error("expected invalid native AQE boundary to reject");
@@ -849,7 +864,7 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
     auto foreign=access.cast<const e::exchange::ShuffleExchangeLike>(outer->shuffle()->make_copy(outer->shuffle()->children().to_vector()));
     rejects([&] { (void)controller->registry()->runtime_for(foreign); });
     if(scenario==1 || scenario==7 || scenario==8) {
-        const auto pending=outer->outcome();const auto published=inner->map_stats();
+        const auto pending=outer->outcome();const auto published=published_shuffle(inner);
         const auto count=ids->ids(access,*definition)->current_id();
         observer->invalidated(first->statistics.selected.front(),"historical inner loss");
         check(controller->recover_invalidated_shuffles().submissions.empty() && outer->outcome()==pending &&
@@ -863,7 +878,7 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
         auto replacement=selected(inner_binding,2);observer->completed(inner_binding.producer_stage,replacement);
         observer->completed(inner_binding.producer_stage,first);
         rejects([&] { (void)observer->shuffle_statistics(replacement,inner_binding.output_port); });
-        check(controller->advance_final_plan_update().submissions.empty() && inner->map_stats()==published &&
+        check(controller->advance_final_plan_update().submissions.empty() && published_shuffle(inner)==published &&
             outer->outcome()==pending && !outer->outcome()->ready(),"native inner replacement cannot republish history or fill outer's Future");
         first=replacement;
     }
@@ -1000,7 +1015,7 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
     if(scenario>=3) {
         auto inner_read=make<aq::AQEShuffleReadExec>(inner,full_source_shuffle_spec(inner));
         auto inner_core=access.cast<const NativeAQEShuffleReadPlanningRDD>(inner_read->execute())->read_core();
-        const auto inner_publication=inner->map_stats(),outer_publication=outer->map_stats();
+        const auto inner_publication=published_shuffle(inner),outer_publication=published_shuffle(outer);
         auto submitted=controller->resolve_result_admission(installed,fallback);
         check(submitted.submissions.size()==1,"chained recovery needs one actual Result submission");
         auto record=submitted.submissions[0];check(gate->result_submitted(access,controller,record),"conservative chain must request authenticated recovery handoff");
@@ -1024,7 +1039,7 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
         auto progress=controller->advance_final_plan_update();
         check(progress.submissions.empty() && !progress.result && controller->executed_plan()==record->stage() &&
             !record->future().ready() && ids->ids(access,*definition)->current_id()==count &&
-            inner->map_stats()==inner_publication && outer->map_stats()==outer_publication,
+            published_shuffle(inner)==inner_publication && published_shuffle(outer)==outer_publication,
             "two replacement generations must preserve historical publications and the exact pending Result Future");
         if(scenario==4) {
             auto failure=std::make_exception_ptr(Cancelled());
@@ -1296,12 +1311,12 @@ void source_deep_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRDDE
         if(layer+1==cuts && scenario>=1) {
             const auto count=ids->ids(access,*definition)->current_id();const auto pending=stage->outcome();
             for(size_t i=0;i+1<cuts;++i) {
-                const auto publication=stages[i]->map_stats();
+                const auto publication=published_shuffle(stages[i]);
                 observer->invalidated(sources[i]->statistics.selected.front(),"deep historical ancestor loss");gate->invalidated(sources[i]->statistics.selected.front());
                 check(controller->recover_invalidated_shuffles().submissions.empty() && stage->outcome()==pending &&
                     ids->ids(access,*definition)->current_id()==count,"historical loss at any depth must preserve the pending frontier");
                 sources[i]=selected(bindings[i],2);observer->completed(bindings[i].producer_stage,sources[i]);gate->completed(bindings[i].producer_stage,sources[i]);
-                check(controller->advance_final_plan_update().submissions.empty() && stages[i]->map_stats()==publication,
+                check(controller->advance_final_plan_update().submissions.empty() && published_shuffle(stages[i])==publication,
                     "deep replacement metadata must not republish a historical source cell");
                 rejects([&] { (void)observer->shuffle_statistics(sources[i],bindings[i].output_port); });
             }

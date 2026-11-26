@@ -1046,7 +1046,7 @@ RowLevelOperation/SupportsDelta/RowLevelOperationTable 和投影描述保持 DEL
 
 固定 PruneFileSourcePartitions、CatalogFileIndex、InMemoryFileIndex、PartitioningAwareFileIndex、FileStatusCache、pathFilters 与必要 PartitionSpec/PartitioningUtils 已成包接入。裁剪仅匹配实际 CatalogFileIndex 与非空分区 schema；选 deterministic、非 subquery 的原谓词，归一名字并拆分 partition/data 过滤，实际取得 InMemoryFileIndex 后更新关系和目录统计。原 LogicalRelation 输出身份和全部原始过滤保留给物理规划，未用目录裁剪替代残余计算。PythonUDF 在本 native 树没有 producer，未造名字 marker 冒充源分类。
 
-CatalogFileIndex 保 metastore-pruning 开/关路径：开时查询真实 catalog.byFilter，关时列原 partitions 并用 actual native predicate 选取；不把策略全藏给任意 listing 回调。InMemoryFileIndex 保 root 次序、重复数/排序相等语义、leaf 快照、成功后发布/refresh 与 lazy partitionSpec；PartitioningAwareFileIndex 保 base paths、隐藏路径、空文件、recursive lookup 和分区过滤，必要字段/类型常量由明确 provider 绑定，不产生 C++ 业务表达式计算器。
+CatalogFileIndex 保 metastore-pruning 开/关路径：开时查询真实 catalog.byFilter，关时列原 partitions 并用 actual native predicate 选取；不把策略全藏给任意 listing 回调。InMemoryFileIndex 保 root 次序、重复数/排序相等语义、leaf 快照、成功后发布/refresh 与 lazy partitionSpec；listing 的 `ignoreMissingFiles` 选项优先于已注册的 `spark.sql.files.ignoreMissingFiles`（默认 false），该配置只传给 typed listing provider，不开放[原生 Reader 跳过缺失文件](scan-planning.md)的能力；PartitioningAwareFileIndex 保 base paths、隐藏路径、空文件、recursive lookup 和分区过滤，必要字段/类型常量由明确 provider 绑定，不产生 C++ 业务表达式计算器。
 
 FileStatusCache 是单独的应用级文件元信息缓存，client key 域隔离、共享容量和 expire-after-write TTL 保留；不是 SQL 缓存或表提交权威。JVM Guava/SizeEstimator 适配为封闭 native 元信息状态、C++ footprint 权重与加锁容量/TTL，不能宣称字节估计或并发淘汰细节逐项等同 JVM。source 配置关闭才用 Noop；开启却无应用共享服务时拒绝。静态 metadataCacheTTLSeconds 默认 -1、秒单位和正数过期保留，初始化使用既有 SQLConf 的 raw 注册路径，避免模块构造递归。
 

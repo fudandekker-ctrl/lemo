@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_functions.hpp"
+#include "lemo/catalyst/analysis/unresolved_generator.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 #include "lemo/catalyst/expressions/higher_order_functions.hpp"
@@ -33,6 +34,18 @@ namespace {
 template<class T,class... Args> auto make_node(Args &&...args){auto access=lemo::execution::CurrentAccess::get();return lemo::catalyst::NodeFactory<T>::make(access,std::forward<Args>(args)...);}
 using namespace lemo::catalyst;
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+void unresolved_generator_contract() {
+    auto generator = make_node<UnresolvedGenerator>(FunctionIdentifier("explode"), Expression::Children{});
+    check(!generator->resolved(), "unresolved generator must remain unresolved");
+    try { (void)generator->foldable(); }
+    catch (const std::logic_error &error) {
+        check(std::string(error.what()).find("unresolved generator: foldable") != std::string::npos,
+            "source unresolved foldability rejection");
+        return;
+    }
+    throw std::runtime_error("unresolved generator foldability was treated as a resolved property");
+}
+
 class Session final:public SessionCatalog {
     struct GCArgs{BaseGCArgs base;};friend struct lemo::catalyst::NodeFactory<Session>;static GCArgs prepare(lemo::execution::PlanningOwnerAccess &access,lemo::execution::PlanningBorrow<const FunctionRegistry> registry={},lemo::execution::PlanningBorrow<const FunctionRegistry> builtin={}){return {prepare_base(access,registry,builtin)};}
 public:
@@ -241,4 +254,4 @@ f.scalar("upper",CaseConversionKind::Upper);
     try{f.functions->resolve_function(located);throw std::runtime_error("missing error");}catch(const AnalysisException &e){check(e.origin.line==17,"validation errors keep unresolved-call position");}
 }
 }
-int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){binding_and_scope();clauses();});std::cout<<"Function resolution contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{lemo::execution::PlanningHeapHost heap;heap.invoke([](PlanningOwnerAccess &){unresolved_generator_contract();binding_and_scope();clauses();});std::cout<<"Function resolution contracts passed\n";}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

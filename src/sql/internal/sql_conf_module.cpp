@@ -129,6 +129,7 @@ SQLConfModule::SQLConfModule()
       parallel_partition_discovery_parallelism(declaration("spark.sql.sources.parallelPartitionDiscovery.parallelism", "Maximum source parallelism for recursive file listing.", "2.1.1", true)->int_conf().create_with_default(10000)),
       ignore_data_locality(declaration("spark.sql.sources.ignoreDataLocality", "Do not fetch file block locations during listing.", "3.0.0", true)->boolean_conf().create_with_default(false)),
       use_list_files_filesystem_list(declaration("spark.sql.sources.useListFilesFileSystemList", "Comma-separated filesystem schemes using listFiles for a single root.", "4.0.0", true)->string_conf().transform(root_lower).create_with_default("s3a")),
+      ignore_missing_files(declaration("spark.sql.files.ignoreMissingFiles", "Continue file-based reads when files are missing, retaining contents already read.", "2.3.0", false)->boolean_conf().create_with_default(false)),
       ignore_invalid_partition_paths(declaration("spark.sql.files.ignoreInvalidPartitionPaths", "Ignore invalid partition directories that do not match column=value.", "4.0.0", false)->boolean_conf().create_with_default(false)),
       validate_partition_columns(declaration("spark.sql.sources.validatePartitionColumns", "Validate partition constants against the supplied schema; otherwise invalid casts become NULL.", "3.0.0", true)->boolean_conf().create_with_default(true)),
       default_size_in_bytes(declaration("spark.sql.defaultSizeInBytes", "Conservative default table size used when query planning has no table size statistics.", "1.1.0", true)->bytes_conf(lemo::network::util::ByteUnit::BYTE).create_with_default(std::numeric_limits<int64_t>::max())),
@@ -264,6 +265,7 @@ int32_t SQLConf::parallel_partition_discovery_threshold() const { return get_con
 int32_t SQLConf::parallel_partition_discovery_parallelism() const { return get_conf(*SQLConfModule::get().parallel_partition_discovery_parallelism); }
 bool SQLConf::ignore_data_locality() const { return get_conf(*SQLConfModule::get().ignore_data_locality); }
 std::string SQLConf::use_list_files_filesystem_list() const { return get_conf(*SQLConfModule::get().use_list_files_filesystem_list); }
+bool SQLConf::ignore_missing_files() const { return get_conf(*SQLConfModule::get().ignore_missing_files); }
 bool SQLConf::ignore_invalid_partition_paths() const { return get_conf(*SQLConfModule::get().ignore_invalid_partition_paths); }
 bool SQLConf::validate_partition_columns() const { return get_conf(*SQLConfModule::get().validate_partition_columns); }
 int64_t SQLConf::default_size_in_bytes() const { return get_conf(*SQLConfModule::get().default_size_in_bytes); }
