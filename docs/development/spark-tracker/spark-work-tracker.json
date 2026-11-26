@@ -644,7 +644,7 @@
       "risk": "R1",
       "title": "完整入口与分析接线",
       "status": "待讨论",
-      "next": "先列单块、派生表/多块、子查询/CTE 的真实入口支持域；选一个完整组合补 ingress、Analyzer 与结果身份。",
+      "next": "已绑定VALUES身份/集合生命周期源码已接续；其余子查询、materialized共享执行与既定入口组合按真实消费者继续，整项未验收。",
       "acceptance": "不靠预置 analyzed/resolved 绕过分析；作用域、自连接/相关引用和错误条件正确。",
       "published": false,
       "delivery": "",
@@ -3403,6 +3403,41 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-BOUND-VALUES-INPUT",
+      "title": "接通PG已绑定VALUES的字段身份与原生LocalRelation生命周期",
+      "risk": "R1",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "绑定后输入适配",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-BOUND-VALUES-INPUT",
+      "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e LocalRelation.scala、util/EvaluateUnresolvedInlineTable.scala、LocalTableScanExec.scala及ResolveInlineTablesSuite相关片段；既有NativeInlineTableEvaluator/native collection与LocalTable RDD。",
+      "goal": "将PG已定schema/rows/occurrence的VALUES沿原生集合交给永久LP与既有RDD/Task，保持身份、行袋及受控native owner。",
+      "acceptance": "绑定列类型/NULL、常量作用域/报错、重复行/输入引用身份、递归FROM/set、裸连接拒绝、集合生命周期及LocalTable Task交接；原能力域外不静默回退。",
+      "status": "待验收",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码与owner/模块参考已写入，待提交发布；未编译/测试/review。",
+      "next": "集中验收VALUES→LocalRelation→LocalTable分片及组合消费者，确认类型/空域拒绝、owner退出和跨query身份；当前不运行。",
+      "note": "实际compile入口传既有受控Connection；同一evaluator供递归Builder，PG声明类型用原native Cast，空字段scope/foldable/native资格、实际NULL声明与immutable集合持有均接线。同一input描述的构造栈模板经原LocalRelation.new_instance共享数据并重新分配ExprId。不扩名称/类型推断、IntegerSeries/ProjectSet、Worker wire或调度；类型/标量覆盖留原策略。",
+      "documents": [
+        "docs/reference/planning-kernel.md#bound-values-input"
+      ],
+      "depends_on": [
+        "CORE-BOUND-QUERY-BLOCK-INGRESS"
+      ],
+      "related_task_ids": [
+        "T20",
+        "T25",
+        "T26"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [
@@ -5140,7 +5175,7 @@
         "risk": "R1",
         "title": "完整入口与分析接线",
         "status": "待讨论",
-        "next": "先列单块、派生表/多块、子查询/CTE 的真实入口支持域；选一个完整组合补 ingress、Analyzer 与结果身份。",
+        "next": "已绑定VALUES身份/集合生命周期源码已接续；其余子查询、materialized共享执行与既定入口组合按真实消费者继续，整项未验收。",
         "acceptance": "不靠预置 analyzed/resolved 绕过分析；作用域、自连接/相关引用和错误条件正确。",
         "published": false,
         "delivery": "",
@@ -30483,6 +30518,41 @@
         "related_task_ids": [
           "T29",
           "T15",
+          "T26"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-BOUND-VALUES-INPUT",
+        "title": "接通PG已绑定VALUES的字段身份与原生LocalRelation生命周期",
+        "risk": "R1",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "绑定后输入适配",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-BOUND-VALUES-INPUT",
+        "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e LocalRelation.scala、util/EvaluateUnresolvedInlineTable.scala、LocalTableScanExec.scala及ResolveInlineTablesSuite相关片段；既有NativeInlineTableEvaluator/native collection与LocalTable RDD。",
+        "goal": "将PG已定schema/rows/occurrence的VALUES沿原生集合交给永久LP与既有RDD/Task，保持身份、行袋及受控native owner。",
+        "acceptance": "绑定列类型/NULL、常量作用域/报错、重复行/输入引用身份、递归FROM/set、裸连接拒绝、集合生命周期及LocalTable Task交接；原能力域外不静默回退。",
+        "status": "待验收",
+        "published": false,
+        "accepted": false,
+        "delivery": "源码与owner/模块参考已写入，待提交发布；未编译/测试/review。",
+        "next": "集中验收VALUES→LocalRelation→LocalTable分片及组合消费者，确认类型/空域拒绝、owner退出和跨query身份；当前不运行。",
+        "note": "实际compile入口传既有受控Connection；同一evaluator供递归Builder，PG声明类型用原native Cast，空字段scope/foldable/native资格、实际NULL声明与immutable集合持有均接线。同一input描述的构造栈模板经原LocalRelation.new_instance共享数据并重新分配ExprId。不扩名称/类型推断、IntegerSeries/ProjectSet、Worker wire或调度；类型/标量覆盖留原策略。",
+        "documents": [
+          "docs/reference/planning-kernel.md#bound-values-input"
+        ],
+        "depends_on": [
+          "CORE-BOUND-QUERY-BLOCK-INGRESS"
+        ],
+        "related_task_ids": [
+          "T20",
+          "T25",
           "T26"
         ],
         "reports": [],

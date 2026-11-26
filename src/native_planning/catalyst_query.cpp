@@ -6,6 +6,8 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_inline_table.hpp"
+#include "lemo/native_planning/catalyst_local_relation.hpp"
 #include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
@@ -22,10 +24,15 @@ namespace c=catalyst;
 namespace d=duckdb;
 namespace {
 void require(bool value,const char *message) { if (!value) throw std::invalid_argument(message); }
+// Construction-local immutable VALUES templates. The descriptor address is
+// valid only during this build; no query/cache/execution handle is retained.
+using BoundValues = std::map<const NativeQueryInput *,execution::PlanningBorrow<const c::LocalRelation>>;
 class Builder : private c::PredicateHelper {
 public:
-    Builder(d::Connection &connection, NativeQueryTable::ReadBuilder read_builder,size_t &expanded_entries)
-        : connection_(connection), read_builder_(std::move(read_builder)),expanded_entries_(expanded_entries) {}
+    Builder(d::Connection &connection, NativeQueryTable::ReadBuilder read_builder,size_t &expanded_entries,BoundValues &bound_values,
+            execution::PlanningBorrow<const NativeInlineTableEvaluator> inline_values = {})
+        : connection_(connection), read_builder_(std::move(read_builder)),expanded_entries_(expanded_entries),
+          bound_values_(bound_values),inline_values_(inline_values) {}
     c::LogicalPlan::Ptr build(const NativeQuery &query) {
         validate_native_query(query);
         require(!query.native_analysis_only,"Catalyst ingress rejects analysis-only metadata templates");
@@ -78,14 +85,16 @@ private:
         uint32_t occurrence=0;
         for (const auto &input:block.inputs) {
             ++occurrence;
-            require(input.kind==NativeQueryInputKind::Existing && !input.generator && input.rows.empty(),
-                "Catalyst ingress Values/generator input requires its own lowering");
             c::LogicalPlan::Ptr child;
-            if (input.query) {
+            if (input.kind==NativeQueryInputKind::Values) {
+                child=values(input);
+            } else if (input.kind!=NativeQueryInputKind::Existing) {
+                throw std::invalid_argument("Catalyst ingress generator input requires its own lowering");
+            } else if (input.query) {
                 require(!input.source && input.query<id,"Catalyst ingress derived input must precede its owner");
                 // No name lookup or parent-scope reuse: the child allocates its
                 // own scan/output/aggregate identities, including repeated refs.
-                Builder nested(connection_,read_builder_,expanded_entries_);
+                Builder nested(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
                 child=nested.build_block(query,input.query);
             } else {
                 const auto found=definitions.find(input.source);require(found!=definitions.end(),"Catalyst ingress fixed source ID is missing");
@@ -157,6 +166,56 @@ private:
             "Catalyst ingress Aggregate requires a referenced aggregate slot in output, HAVING or ORDER BY");
         return check_block_output(block,result);
     }
+    c::LogicalPlan::Ptr values(const NativeQueryInput &input) {
+        auto access = execution::CurrentAccess::get();
+        require(bool(inline_values_),"Catalyst bound VALUES requires a controlled native collection owner");
+        if (const auto found=bound_values_.find(&input);found!=bound_values_.end())
+            return found->second->new_instance(); // Share only immutable data; every occurrence gets fresh ExprIds.
+        require(!input.source && !input.query && !input.generator && input.infer_numeric_columns.empty(),
+            "Catalyst bound VALUES requires final PG column types without source or inference metadata");
+        c::LogicalPlan::Attributes output;
+        for (const auto &field : input.schema)
+            output.push_back(c::NodeFactory<c::AttributeReference>::make(access,field.name,
+                decode_duckdb_type(field.type),field.nullable));
+        c::ResolvedInlineTable::Rows rows;
+        rows.reserve(input.rows.size());
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq({}));
+        for (const auto &row : input.rows) {
+            require(row.size()==output.size(),"Catalyst bound VALUES row/output width mismatch");
+            c::Expression::Children expressions;
+            expressions.reserve(row.size());
+            for (size_t i=0;i<row.size();++i) {
+                // Each cell has an empty field scope. A bound query reference
+                // cannot capture a preceding input, aggregate or Window slot.
+                auto value=scalar(row[i],{});
+                const auto type=output[i]->data_type();
+                if (!value->data_type().EqualsIncludingCollation(type)) {
+                    consume_entries(1);
+                    value=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,value,type));
+                }
+                require(value->resolved() && value->foldable() && value->deterministic() &&
+                    inline_values_->evaluable(value),"Catalyst bound VALUES requires a qualified constant expression");
+                expressions.push_back(std::move(value));
+            }
+            rows.push_back(std::move(expressions));
+        }
+        // Reuse the native evaluator and immutable collection used by the
+        // translated inline-table mechanism; do not parse VALUES SQL or send
+        // business source rows through a new evaluator or Task codec.
+        auto table=c::NodeFactory<c::ResolvedInlineTable>::make(access,std::move(rows),output);
+        auto data=inline_values_->evaluate(*table);
+        require(data && data->row_count()==input.rows.size(),"Catalyst bound VALUES changed its row bag");
+        const auto native=native_local_relation_data(*data);
+        if (std::any_of(output.begin(),output.end(),[](const auto &field) { return !field->nullable(); }))
+            native->for_each_chunk([&](const d::DataChunk &batch) {
+                for (size_t col=0;col<output.size();++col) if (!output[col]->nullable())
+                    for (d::idx_t row=0;row<batch.size();++row)
+                        require(!batch.GetValue(col,row).IsNull(),"Catalyst bound VALUES contradicts a nonnullable PG column");
+            });
+        auto local=c::NodeFactory<c::LocalRelation>::make(access,std::move(output),data);
+        bound_values_.emplace(&input,local);
+        return local;
+    }
     c::LogicalPlan::Ptr check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const {
         require(bool(plan),"Catalyst ingress query block produced no LP");
         const auto output=plan->output();
@@ -186,7 +245,7 @@ private:
     }
     c::LogicalPlan::Ptr build_set(const NativeQuery &query,const NativeQueryBlock &block) {
         auto access=execution::CurrentAccess::get();
-        Builder left_builder(connection_,read_builder_,expanded_entries_),right_builder(connection_,read_builder_,expanded_entries_);
+        Builder left_builder(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_),right_builder(connection_,read_builder_,expanded_entries_,bound_values_,inline_values_);
         auto left=align_set_branch(block,left_builder.build_block(query,block.left));
         auto right=align_set_branch(block,right_builder.build_block(query,block.right));
         c::LogicalPlan::Ptr result;
@@ -589,6 +648,8 @@ private:
     d::Connection &connection_;
     const NativeQueryTable::ReadBuilder read_builder_;
     size_t &expanded_entries_; // Stack-local translation budget; never stored in the planning graph.
+    BoundValues &bound_values_; // Query-construction stack only; no materialization or output authority.
+    const execution::PlanningBorrow<const NativeInlineTableEvaluator> inline_values_; // Same owner frame only.
     std::map<std::pair<uint32_t,uint32_t>,c::AttributePtr> attributes_;
     c::LogicalPlan::Attributes aggregate_slots_;
     c::AttributePtr grouping_slot_;
@@ -627,7 +688,17 @@ c::PlanSchema NativeQueryTable::schema() const { return c::CatalogV2Util::v2_col
 c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection, const NativeQuery &query,
         NativeQueryTable::ReadBuilder read_builder) {
     size_t expanded_entries=0;
-    return Builder(connection, std::move(read_builder),expanded_entries).build(query);
+    BoundValues values;
+    return Builder(connection, std::move(read_builder),expanded_entries,values).build(query);
+}
+c::LogicalPlan::Ptr build_catalyst_query(NativePlanningConnection connection, const NativeQuery &query,
+        NativeQueryTable::ReadBuilder read_builder) {
+    require(bool(connection),"Catalyst bound ingress requires its controlled native Connection");
+    auto access=execution::CurrentAccess::get();
+    auto values=c::NodeFactory<NativeInlineTableEvaluator>::make(access,connection);
+    size_t expanded_entries=0;
+    BoundValues templates;
+    return Builder(*connection.get(),std::move(read_builder),expanded_entries,templates,values).build(query);
 }
 c::LogicalPlan::Ptr lower_native_count_grouping_sets(const c::LogicalPlan::Ptr &plan) {
     require(bool(plan), "null native grouping sets plan");
