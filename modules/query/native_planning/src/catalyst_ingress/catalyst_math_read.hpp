@@ -1,5 +1,7 @@
 #pragma once
 #include "lemo/native_planning/catalyst_math.hpp"
+#include "lemo/native_planning/catalyst_least.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
 #include <typeinfo>
 
 namespace lemo::native_read_detail {
@@ -32,9 +34,13 @@ inline bool validate_native_read_math(const catalyst::Expression::Ptr &expressio
         (void)restore_native_bin(connection, *access.cast<const c::Bin>(expression));
     } else if (kind == typeid(c::Hex)) {
         (void)restore_native_hex(connection, *access.cast<const c::Hex>(expression));
-    } else {
+    } else if (kind == typeid(c::Least)) {
+        (void)restore_native_least(connection, *access.cast<const c::Least>(expression));
+    } else if (kind != typeid(c::UnaryPositive)) {
         return false;
     }
+    // UnaryPositive's prepared numeric/interval child is its replacement;
+    // it needs no extra native kernel or independent binding descriptor.
     if (!expression->resolved() || expression->check_input_data_types().is_failure())
         throw std::invalid_argument("native read math expression requires its resolved bound input types");
     return true;
