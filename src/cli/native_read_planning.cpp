@@ -525,7 +525,7 @@ NativeRDDExecution NativeReadPlanningApplication::compile(const NativeQuery &que
                 check_cancelled();
                 auto result=lower_native_rdd_execution(rdd,identity,session,storage_output_schema,access.dispatcher());
                 result.query.result_action_factory=state->source_coalesced_aqe() ?
-                    state->session()->make_source_coalesced_result_action(result,state->query(),request) :
+                    state->session()->make_source_hash_result_action(result,state->query(),request) :
                     make_native_result_action_factory(access,result,rdd,state->session(),request);
                 check_cancelled();return result;
             });

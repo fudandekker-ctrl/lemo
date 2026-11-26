@@ -126,6 +126,27 @@ e::SparkPlan::Ptr native_adaptive_task_plan(e::PlanningOwnerAccess &access, e::S
 NativeAdaptivePlanServices::Ptr make_native_row_adaptive_plan_services(e::PlanningOwnerAccess &access, e::QueryExecution::Ptr query) {
     return c::NodeFactory<NativeRowAdaptivePlanServices>::make(access,query);
 }
+std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_hash_result_action(
+        const NativeRDDExecution &lowered, e::QueryExecution::Ptr query, PlanningRequestContext request) const {
+    auto access = e::CurrentAccess::get();
+    require(query && query->session() == local_self<NativeReadSession>(),"source Hash entry requires this Session's exact QueryExecution");
+    auto active = activate_query();
+    const auto source = query->to_rdd();
+    require(lowered.query.native_job && lowered.result_plan.matches(access,source->region(),lowered.query),
+        "source Hash entry requires its actual native lowering");
+    if (!sql_conf()->adaptive_execution_enabled())
+        return make_native_result_action_factory(access,lowered,source,local_self<NativeReadSession>(),std::move(request));
+    const auto outer = source_final_reader(access,source);
+    (void)lowered.result_plan.source_shuffle(access,outer,lowered.query);
+    const auto partial = access.cast<const NativeAggregatePlanningRDD>(outer->parent());
+    const auto inner = partial ? access.cast<const NativeShuffledPlanningRDD>(partial->parent()) :
+        e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
+    if (inner) {
+        (void)lowered.result_plan.source_shuffle(access,inner,lowered.query);
+        return make_source_chained_hash_result_action(lowered,query,std::move(request));
+    }
+    return make_source_coalesced_result_action(lowered,query,std::move(request));
+}
 std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_coalesced_result_action(
         const NativeRDDExecution &lowered, e::QueryExecution::Ptr query, PlanningRequestContext request) const {
     auto access = e::CurrentAccess::get();

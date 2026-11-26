@@ -53,7 +53,7 @@ struct NativeReadPlanningRoots {
 struct NativeReadPlanningConfiguration {
     NativeReadSessionOptions session;
     NativeFixedSplitProvider split;
-    // Explicit per-compilation mode. The default native Result action stays
+    // Explicit single/two-Hash source mode for this compilation. The default native Result action stays
     // unchanged; unsupported source shapes reject without native fallback.
     bool source_coalesced_aqe = false;
 };
