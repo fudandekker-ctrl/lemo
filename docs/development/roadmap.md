@@ -162,6 +162,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 V2列统计到LP/CBO的完整交接源码已写入：可选列/直方图报告、原raw relation fallback、统一实际属性映射及固定来源已证事实producer；见[唯一 owner](../reference/optimizer-statistics.md#catalyst-v2-source-statistics)。保未知/字节单位和原缓存/AQE失效，不补扫描、不切策略开关；未编译/测试/review。
+
 2026-11-26 `e76dd1977` 已发布 main：PG 已绑定布尔条件树适配源码已写入：复用原平衡二元谓词、多元连接预算及作用域，接固定NOT/不等/NULL-safe否定与Analyzer事实检查；见[唯一 owner](../reference/planning-kernel.md#bound-predicate-adaptation)。不修改前端解析或放宽叶子/算术政策；未编译/测试/review，旧n-ary拒绝断言未改。
 
 2026-11-26 `08a673511` 已发布 main：DISTINCT 集合降低与 NULL-safe Join 键槽源码已写入：整数 Intersect/Except 经原 semi/anti/Distinct 规则，统一 Planner/AQE default 与实际 Project 键槽，保原算法选择/分布和公开身份；见[唯一 owner](../reference/spark-plan.md#native-null-safe-set-keys)。不扩 ALL/前端解析或 wire；未编译/测试/review。

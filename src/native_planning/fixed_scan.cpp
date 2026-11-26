@@ -1,6 +1,9 @@
 #include "lemo/native_planning/fixed_scan.hpp"
 #include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
 #include "fixed_source.hpp"
+#include "lemo/duckdb/types.hpp"
+#include <duckdb/common/types/date.hpp>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 
@@ -66,6 +69,46 @@ public:
         if (statistics && statistics->rows_known && statistics->rows <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
             result.num_rows = static_cast<int64_t>(statistics->rows);
         // Stored file bytes are not Spark FileScan size estimates.
+        if (!statistics) return result;
+        const auto known_fact = [](const StatisticsEvidence &evidence) {
+            return evidence.unavailable == StatisticsUnavailable::None &&
+                (evidence.origin == StatisticsOrigin::Provided || evidence.origin == StatisticsOrigin::ParquetFooter ||
+                 evidence.origin == StatisticsOrigin::FullScan || evidence.origin == StatisticsOrigin::Derived);
+        };
+        const auto count = [&](const std::optional<uint64_t> &value, const StatisticsEvidence &evidence)
+                -> std::optional<int64_t> {
+            if (!value || !known_fact(evidence) || *value > uint64_t(std::numeric_limits<int64_t>::max()) ||
+                    (statistics->rows_known && *value > statistics->rows)) return {};
+            return static_cast<int64_t>(*value);
+        };
+        for (const auto &field : input()->definition().schema) {
+            const auto found = statistics->columns.find(field.id);
+            if (found == statistics->columns.end() || found->second.type != field.type) continue;
+            const auto &column = found->second;
+            c::ScanColumnStatistics report;
+            report.distinct_count = count(column.distinct_count, column.ndv_evidence);
+            report.null_count = count(column.null_count, column.null_evidence);
+            if (statistics->rows_known && column.null_count && report.distinct_count && report.null_count &&
+                    uint64_t(*report.distinct_count) > statistics->rows - *column.null_count)
+                report.distinct_count.reset();
+            if (statistics_has_exact_range(column, field.type)) {
+                const auto type = decode_duckdb_type(field.type);
+                const auto endpoint = [&](int64_t value) {
+                    return field.type.kind == TypeKind::Date ?
+                        duckdb::Value::DATE(duckdb::date_t(static_cast<int32_t>(value))) :
+                        duckdb::Value::Numeric(type, value);
+                };
+                report.min = endpoint(*column.minimum); report.max = endpoint(*column.maximum);
+            }
+            if ((field.type.kind == TypeKind::Varchar || field.type.kind == TypeKind::Blob) &&
+                    column.average_width && *column.average_width >= 0 && known_fact(column.width_evidence)) {
+                const auto width = std::ceil(*column.average_width);
+                if (std::isfinite(width) && width >= 0 && width < double(std::numeric_limits<int64_t>::max()))
+                    report.avg_len = static_cast<int64_t>(width);
+            }
+            if (report.distinct_count || report.null_count || report.min || report.max || report.avg_len)
+                result.column_stats.emplace(std::vector<std::string>{field.name}, std::move(report));
+        }
         return result;
     }
     void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }

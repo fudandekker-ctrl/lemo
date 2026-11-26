@@ -733,15 +733,17 @@
       "id": "T24",
       "risk": "R2",
       "title": "统计来源到 CBO 的真实接入",
-      "status": "待讨论",
-      "next": "核新 LP 的 Scan 行数/列统计 producer 与估算、JoinReorder 消费者；未知统计保持未知。",
+      "status": "待验收",
+      "next": "V2列报告/统一LP转换及固定来源producer已写入；核真实CBO策略变化与缓存/AQE组合证据，保持未知指标，不关闭整项。",
       "acceptance": "不能用旧链统计存在代替新链已接；统计改变策略但不改变正确性。",
       "published": false,
       "delivery": "",
-      "note": "",
+      "note": "源码包CORE-V2-COLUMN-STATISTICS沿实际Scan→LP属性→原估算器/JoinReorder接线；未编译/测试/review，缺失指标及真实入口验收仍保留。",
       "package": "P2",
       "record_type": "具体任务",
-      "related_task_ids": [],
+      "related_task_ids": [
+        "CORE-V2-COLUMN-STATISTICS"
+      ],
       "depends_on": [],
       "source_id": "T24",
       "scope_note": "不能用旧链统计存在代替新链已接；统计改变策略但不改变正确性。",
@@ -3197,6 +3199,37 @@
       "depends_on": [],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-V2-COLUMN-STATISTICS",
+      "title": "接通V2列统计报告到固定扫描LP和CBO消费者",
+      "risk": "R3",
+      "package": "P2",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-V2-COLUMN-STATISTICS",
+      "source": "固定Spark4.0.1 DataSourceV2Relation.computeStats/transformV2Stats与Statistics/ColumnStatistics/Histogram/Bin API，V2 reporter及现有fixed_scan统计/缓存/CBO测试源码。",
+      "goal": "保来源身份、指标未知和单位，完整可选列报告接当前ExprId，固定来源仅提供已有可信指标，沿原缓存/传播/CBO和AQE失效消费。",
+      "acceptance": "统一raw/ScanRelation转换和实际固定producer源码；真实PG/CBO选型、改写/缓存/错误及AQE组合另行运行验收。",
+      "status": "待验收",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码已写入，待提交/发布；未编译/测试/独立review。",
+      "next": "发布完整源码包；继续核实际CBO选型与AQE生命周期，不伪造缺失NDV/长度或采样扫描。",
+      "note": "可选rows/bytes/NDV/NULL/minmax/长度/histogram保持独立；native已有可信NDV/NULL、整数DATE范围及变量均宽按ID/类型发布。原生collector无maxLen/histogram/更广端点不补假值；无新增cache/策略开关或wire。raw旧拒绝断言未改，历史row-only结果不认证本包。",
+      "documents": [
+        "docs/reference/optimizer-statistics.md#catalyst-v2-source-statistics"
+      ],
+      "related_task_ids": [
+        "T24"
+      ],
+      "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [
@@ -4956,15 +4989,17 @@
         "id": "T24",
         "risk": "R2",
         "title": "统计来源到 CBO 的真实接入",
-        "status": "待讨论",
-        "next": "核新 LP 的 Scan 行数/列统计 producer 与估算、JoinReorder 消费者；未知统计保持未知。",
+        "status": "待验收",
+        "next": "V2列报告/统一LP转换及固定来源producer已写入；核真实CBO策略变化与缓存/AQE组合证据，保持未知指标，不关闭整项。",
         "acceptance": "不能用旧链统计存在代替新链已接；统计改变策略但不改变正确性。",
         "published": false,
         "delivery": "",
-        "note": "",
+        "note": "源码包CORE-V2-COLUMN-STATISTICS沿实际Scan→LP属性→原估算器/JoinReorder接线；未编译/测试/review，缺失指标及真实入口验收仍保留。",
         "package": "P2",
         "record_type": "具体任务",
-        "related_task_ids": [],
+        "related_task_ids": [
+          "CORE-V2-COLUMN-STATISTICS"
+        ],
         "depends_on": [],
         "source_id": "T24",
         "scope_note": "不能用旧链统计存在代替新链已接；统计改变策略但不改变正确性。",
@@ -30072,6 +30107,37 @@
         ],
         "related_task_ids": [
           "CORE-BOUND-QUERY-BLOCK-INGRESS"
+        ],
+        "depends_on": [],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-V2-COLUMN-STATISTICS",
+        "title": "接通V2列统计报告到固定扫描LP和CBO消费者",
+        "risk": "R3",
+        "package": "P2",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-V2-COLUMN-STATISTICS",
+        "source": "固定Spark4.0.1 DataSourceV2Relation.computeStats/transformV2Stats与Statistics/ColumnStatistics/Histogram/Bin API，V2 reporter及现有fixed_scan统计/缓存/CBO测试源码。",
+        "goal": "保来源身份、指标未知和单位，完整可选列报告接当前ExprId，固定来源仅提供已有可信指标，沿原缓存/传播/CBO和AQE失效消费。",
+        "acceptance": "统一raw/ScanRelation转换和实际固定producer源码；真实PG/CBO选型、改写/缓存/错误及AQE组合另行运行验收。",
+        "status": "待验收",
+        "published": false,
+        "accepted": false,
+        "delivery": "源码已写入，待提交/发布；未编译/测试/独立review。",
+        "next": "发布完整源码包；继续核实际CBO选型与AQE生命周期，不伪造缺失NDV/长度或采样扫描。",
+        "note": "可选rows/bytes/NDV/NULL/minmax/长度/histogram保持独立；native已有可信NDV/NULL、整数DATE范围及变量均宽按ID/类型发布。原生collector无maxLen/histogram/更广端点不补假值；无新增cache/策略开关或wire。raw旧拒绝断言未改，历史row-only结果不认证本包。",
+        "documents": [
+          "docs/reference/optimizer-statistics.md#catalyst-v2-source-statistics"
+        ],
+        "related_task_ids": [
+          "T24"
         ],
         "depends_on": [],
         "reports": [],

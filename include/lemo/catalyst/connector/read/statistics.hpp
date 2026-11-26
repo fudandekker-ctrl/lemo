@@ -18,12 +18,39 @@
 #pragma once
 #include <cstdint>
 #include <optional>
+#include <map>
+#include <string>
+#include <vector>
+#include "lemo/catalyst/expressions/planning_native_values.hpp"
 
 namespace lemo::catalyst {
-// Statistics.java: independent OptionalLong facts for this exact Scan.
-// Column statistics are not reported in this supported scope.
+// ColumnStatistics/Histogram/HistogramBin.java: immutable provider snapshots.
+// Endpoints retain the native computation type, not a JVM Object conversion.
+struct ScanHistogramBin { double lo, hi; int64_t ndv; };
+struct ScanHistogram { double height; std::vector<ScanHistogramBin> bins; };
+struct ScanColumnStatistics {
+    std::optional<int64_t> distinct_count;
+    std::optional<duckdb::Value> min, max;
+    std::optional<int64_t> null_count, avg_len, max_len;
+    std::optional<ScanHistogram> histogram;
+};
+// Statistics.java: independent OptionalLong facts for this exact Scan. A key
+// snapshots NamedReference.fieldNames, keeping literal dots and nested paths
+// distinct without retaining a provider graph or parsing a displayed name.
 struct ScanStatistics {
     std::optional<int64_t> size_in_bytes;
     std::optional<int64_t> num_rows;
+    std::map<std::vector<std::string>, ScanColumnStatistics> column_stats;
+};
+template<> struct NativeQualification<ScanColumnStatistics> {
+    static ScanColumnStatistics prepare(ScanColumnStatistics value) {
+        if (value.min) value.min = NativeQualification<duckdb::Value>::prepare(std::move(*value.min));
+        if (value.max) value.max = NativeQualification<duckdb::Value>::prepare(std::move(*value.max));
+        return value;
+    }
+    static void validate(const ScanColumnStatistics &value) {
+        if (value.min) NativeQualification<duckdb::Value>::validate(*value.min);
+        if (value.max) NativeQualification<duckdb::Value>::validate(*value.max);
+    }
 };
 } // namespace lemo::catalyst

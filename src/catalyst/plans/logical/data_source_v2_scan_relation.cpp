@@ -56,9 +56,10 @@ void validate_scan_output(const Scan &scan, const LogicalPlan::Attributes &outpu
 Statistics DataSourceV2ScanRelation::compute_stats(const StatisticsOptions &options) const {
     if (const auto *reporter = dynamic_cast<const SupportsReportStatistics *>(&*scan())) {
         const auto reported = reporter->estimate_statistics();
-        std::optional<BigInt> rows;
-        if (reported.num_rows) rows = BigInt(*reported.num_rows);
-        return Statistics(BigInt(reported.size_in_bytes.value_or(options.default_size_in_bytes)), std::move(rows));
+        const auto attributes = output();
+        const auto schema = scan()->read_schema();
+        return DataSourceV2Relation::transform_v2_stats(reported, {},
+            options.default_size_in_bytes, attributes, schema);
     }
     // Original no-SupportsReportStatistics path: size-only, no fabricated rows.
     return Statistics(BigInt(options.default_size_in_bytes));

@@ -794,7 +794,7 @@ require_write_privileges按源序列（包括重复）写入 `__required_write_p
 
 目录定位的UnresolvedNamespace/CurrentNamespace/UnresolvedIdentifier、LeafNodeWithoutStats、ResolvedNamespace/ResolvedIdentifier及FakeSystemCatalog，以及Create/DropVariable与DefaultValueExpression永久描述的固定源码和当前边界归[ResolveCatalogs合同](catalyst-catalog.md#resolve-catalogs)。变量描述用于保留父节点专用保护，不能据节点存在或qualify返回推导变量SQL/命令执行已支持。
 
-DataSourceV2RelationBase/DataSourceV2Relation 已有 catalog 依赖的 batch 关系描述；源码对应、原生类型适配及 metadata/Scan 统计拒绝边界见[目录 owner](catalyst-catalog.md#data-source-v2-relation)。未据此宣称生产关系解析完成。
+DataSourceV2RelationBase/DataSourceV2Relation 已有 catalog 依赖的 batch 关系描述；源码对应、原生类型适配及 metadata 边界见[目录 owner](catalyst-catalog.md#data-source-v2-relation)。未据此宣称生产关系解析完成。
 
 
 <a id="pipe-operator"></a>

@@ -25,6 +25,7 @@
 #include "lemo/catalyst/catalog/function_catalog.hpp"
 #include "lemo/catalyst/plans/logical/planning_native_relations.hpp"
 namespace lemo::catalyst {
+struct ScanStatistics;
 class DataSourceV2RelationBase : public LeafNode, public MultiInstanceRelation, public NamedRelation {
 protected:
     using TablePtr = PlanningBorrow<const Table>;
@@ -71,6 +72,8 @@ class DataSourceV2Relation final : public ExposesMetadataColumns<DataSourceV2Rel
     }
 public:
     DataSourceV2Relation(PlanningOwnerAccess &access, GCArgs &&args) noexcept : Base(access, std::move(args.base)) {}
+    static Statistics transform_v2_stats(const ScanStatistics &, std::optional<BigInt> default_row_count,
+        int64_t default_size_in_bytes, const Attributes &output = {}, const std::optional<PlanSchema> &read_schema = {});
     static PlanningBorrow<const DataSourceV2Relation> create(PlanningOwnerAccess &, TablePtr,
         CatalogPtr = {}, IdPtr = {}, CaseInsensitiveStringMap = CaseInsensitiveStringMap{});
     Ptr new_instance() const override;

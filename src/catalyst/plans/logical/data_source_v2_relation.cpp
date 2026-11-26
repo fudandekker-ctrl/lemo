@@ -19,6 +19,9 @@
 #include "lemo/catalyst/catalog/catalog_v2_util.hpp"
 #include "lemo/catalyst/catalog/supports_metadata_columns.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/catalog/supports_read.hpp"
+#include "lemo/catalyst/connector/read/supports_report_statistics.hpp"
+#include <cmath>
 namespace lemo::catalyst {
 namespace {
 std::string quote_if_needed(const std::string &part) {
@@ -65,7 +68,69 @@ bool DataSourceV2RelationBase::skip_schema_resolution() const {
 }
 Statistics DataSourceV2RelationBase::compute_stats(const StatisticsOptions &options) const {
     if (options.testing) throw CatalystInternalError("BUG: computeStats called before pushdown on DSv2 relation: " + name(), origin());
-    throw UnsupportedAnalysisPath("DataSourceV2Relation SupportsRead/Scan statistics");
+    const auto *readable = dynamic_cast<const SupportsRead *>(&*table());
+    if (!readable) throw UnsupportedAnalysisPath("DataSourceV2Relation statistics require SupportsRead");
+    const auto builder = readable->new_scan_builder(this->options());
+    if (!builder) throw std::logic_error("DataSourceV2Relation statistics provider returned no ScanBuilder");
+    const auto scan = builder->build();
+    if (!scan) throw std::logic_error("DataSourceV2Relation statistics provider returned no Scan");
+    if (const auto *reporter = dynamic_cast<const SupportsReportStatistics *>(&*scan))
+        return DataSourceV2Relation::transform_v2_stats(reporter->estimate_statistics(), {},
+            options.default_size_in_bytes, output());
+    return Statistics(BigInt(options.default_size_in_bytes));
+}
+Statistics DataSourceV2Relation::transform_v2_stats(const ScanStatistics &reported,
+        std::optional<BigInt> default_rows, int64_t default_bytes, const Attributes &output,
+        const std::optional<PlanSchema> &read_schema) {
+    const auto nonnegative = [](const std::optional<int64_t> &value) {
+        if (value && *value < 0) throw std::invalid_argument("negative V2 statistics metric");
+    };
+    nonnegative(reported.num_rows); nonnegative(reported.size_in_bytes);
+    if (default_bytes < 0 || (default_rows && *default_rows < 0))
+        throw std::invalid_argument("negative V2 statistics fallback");
+    if (read_schema && read_schema->fields.size() != output.size())
+        throw std::invalid_argument("V2 statistics read/output width differs");
+    std::optional<BigInt> rows = reported.num_rows ? std::optional<BigInt>(BigInt(*reported.num_rows)) : std::move(default_rows);
+    AttributeMap<ColumnStat>::Entries entries;
+    for (size_t i = 0; i < output.size(); ++i) {
+        const auto &attribute = output[i];
+        if (!attribute) throw std::invalid_argument("null V2 statistics output attribute");
+        if (read_schema && (!read_schema->fields[i].data_type.EqualsIncludingCollation(attribute->data_type()) ||
+                !same_type_annotations(read_schema->fields[i].type_annotations, attribute->type_annotations())))
+            throw std::invalid_argument("V2 statistics read/output type differs");
+        const auto &name = read_schema ? read_schema->fields[i].name : attribute->name();
+        const auto found = reported.column_stats.find(std::vector<std::string>{name});
+        if (found == reported.column_stats.end()) continue;
+        // Scan output can be renamed while retaining its actual ordinal and
+        // ExprId. Resolve provider metadata against read_schema, not a query's
+        // display labels, and attach it only to the current LP occurrence.
+        const auto facts = NativeQualification<ScanColumnStatistics>::prepare(found->second);
+        nonnegative(facts.distinct_count); nonnegative(facts.null_count);
+        nonnegative(facts.avg_len); nonnegative(facts.max_len);
+        for (const auto *endpoint : {&facts.min, &facts.max}) if (*endpoint &&
+                ((*endpoint)->IsNull() || !(*endpoint)->type().EqualsIncludingCollation(attribute->data_type())))
+            throw std::invalid_argument("V2 statistics endpoint differs from its output type");
+        ColumnStat stat;
+        if (facts.distinct_count) stat.distinct_count = BigInt(*facts.distinct_count);
+        stat.min = facts.min; stat.max = facts.max;
+        if (facts.null_count) stat.null_count = BigInt(*facts.null_count);
+        stat.avg_len = facts.avg_len; stat.max_len = facts.max_len;
+        if (facts.histogram) {
+            const auto &histogram = *facts.histogram;
+            if (!std::isfinite(histogram.height) || histogram.height < 0)
+                throw std::invalid_argument("invalid V2 statistics histogram height");
+            Histogram converted{histogram.height, {}};
+            for (const auto &bin : histogram.bins) {
+                if (std::isnan(bin.lo) || std::isnan(bin.hi) || bin.lo > bin.hi || bin.ndv < 0)
+                    throw std::invalid_argument("invalid V2 statistics histogram bin");
+                converted.bins.push_back({bin.lo, bin.hi, bin.ndv});
+            }
+            stat.histogram = std::move(converted);
+        }
+        entries.emplace_back(attribute, std::move(stat));
+    }
+    return Statistics(BigInt(reported.size_in_bytes.value_or(default_bytes)), std::move(rows),
+        AttributeMap<ColumnStat>(std::move(entries)));
 }
 std::string DataSourceV2RelationBase::arg_string(size_t max_fields) const {
     std::string result = "[";
