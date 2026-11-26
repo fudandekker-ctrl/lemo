@@ -9,11 +9,43 @@ from rpc_fixture import observe_queries
 from test_pg_custom_scan import packet
 
 
+def check_ordered_region(client, db, scan, endpoint):
+    sql = ('SELECT l.amount,count(*) FROM business.orders l JOIN business.orders r '
+           'ON l.user_id=r.user_id WHERE r.amount IS NOT NULL GROUP BY l.amount')
+    reference = [[None if value is None else str(value) for value in row]
+                 for row in db.execute(sql.replace('business.orders', scan)).fetchall()]
+    assert reference, sql
+    previous = set(observe_queries(endpoint))
+    portal = b'shared_graph'
+    parse = b'shared_graph\0' + sql.encode() + b'\0' + struct.pack('!H', 0)
+    bind = portal + b'\0shared_graph\0' + struct.pack('!HHH', 0, 0, 0)
+    client.socket.sendall(packet(b'P', parse) + packet(b'B', bind) +
+                          packet(b'E', portal + b'\0' + struct.pack('!I', 0)) + packet(b'H'))
+    rows, errors, _, kind = client.read_until(b's')
+    assert not errors and kind == b'C', (sql, errors, kind)
+    assert Counter(map(tuple, rows)) == Counter(map(tuple, reference)), (sql, rows, reference)
+    observations = observe_queries(endpoint)
+    added = set(observations) - previous
+    assert len(added) == 1, added
+    observation = observations[added.pop()]
+    plan = observation.execution_plan
+    assert 'Spark SQLExecutionRDD' in plan, plan
+    assert any(stage.startswith('format 26 ') and
+               '\nrequired_task_protocol 86\n' in stage
+               for stage in plan.split(' native_fragment\n')[1:]), plan
+    client.socket.sendall(packet(b'S'))
+    _, errors, _, _ = client.read_until(b'Z')
+    assert not errors, errors
+    print('PASS PG ordered Inner Join inside Region (Task86); DuckDB row bags match', flush=True)
+
+
 def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, case):
     assert len(source_files) == 3 and source_files[0] == source_files[2], source_files
     enabled = case == 'spark-aqe'
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     query('SET lemo.query_partitions=3')
+    if case == 'spark-ordered-region':
+        return check_ordered_region(client, db, scan, endpoint)
     evidence = []
 
     def expected(sql):

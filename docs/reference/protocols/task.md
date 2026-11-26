@@ -853,7 +853,7 @@ Task84 文本在 `computation_task_protocol` 后编码 `collection_partition`；
 
 显式 format65 使用既有 native Join flags、两来源和成对 Hash 键（单键或复合键），最低 Task86；format65 不代表 Spark 本地 merge 算法。协议层拒绝非 HashJoin、状态/广播/其它混合能力、缺失或不成对的键及类型/端口不一致。Worker 恢复原生树时重证普通 Inner、隔离来源、完整同序排序与输出排序，具体合同归[SMJ owner](../spark-plan.md#ordered-hash-join-codec-decision)。不放宽旧 Hash Join/Sort 编码。
 
-Region 取子计算最高能力；普通、计算定义、结果端口和 sparse 封套保留86，Worker85 在派发前拒绝。使用原 WorkerInventory.task_protocol 上限，不新增 Protobuf 字段、数据传输或执行阶段。本批拒绝表写和 mapped-read 封套组合，能力计算不能被较旧封套遮蔽。当前源码与配套用例已写入，用户要求不编译、不运行测试；往返与拒绝尚无本次运行证据。
+Region V3/V4 的写出与读取共用子计算格式检查，允许既有有序 Join format65/72/76/77。Region 取子计算和封套的最高能力；普通、计算定义、结果端口和 sparse 封套保留86，Worker85 在派发前拒绝。使用原 WorkerInventory.task_protocol 上限，不新增 Protobuf 字段、数据传输或执行阶段。本批拒绝表写和 mapped-read 封套组合，能力计算不能被较旧封套遮蔽。PG SQL 聚焦场景验证了含 format65 的 Region 按 Task86 派发、两台 Worker 执行及与 DuckDB 一致的完整结果行袋。
 
 <a id="ordered-existence-join"></a>
 ### 有序 Semi/Anti Join：format76/77 / Task90

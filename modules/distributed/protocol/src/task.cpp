@@ -903,6 +903,16 @@ void validate_native_task_fragment(const NativeTaskFragment &fragment) {
     validate_native_fragment_impl(fragment, true);
 }
 bool is_native_region(const NativeTaskFragment &fragment) { return fragment.format_version == 26; }
+static void validate_region_child_format(uint32_t version, uint32_t format) {
+    const bool ordered_join = format == 65 || format == 72 || format == 76 || format == 77;
+    const bool supported = format <= 67 || ordered_join || format == 82 || format == 88 ||
+        (version == 4 && (format <= 83 || format == 89));
+    if (!supported)
+        require(false,"unsupported region computation format " + std::to_string(format) +
+            " in Region V" + std::to_string(version));
+    require(format>=1 && format!=26 && format!=43 && format!=44 && format!=47 && format!=48,"nested region is forbidden");
+}
+
 static void validate_region_graph(const NativeTaskRegion &region, const std::vector<NativeTaskSource> &sources,
     const Schema &output) {
     require(!region.nodes.empty() && region.nodes.size()<=128, "region computation count");
@@ -914,6 +924,7 @@ static void validate_region_graph(const NativeTaskRegion &region, const std::vec
         require(!is_native_range_sample(region.nodes[i].fragment) && !is_native_range_map(region.nodes[i].fragment),
             "Range input transformations require a standalone computation");
         const auto &node=region.nodes[i];
+        validate_region_child_format(region.version, node.fragment.format_version);
         const auto partitions = node.fragment.range_input ? node.fragment.range_input->partitions : node.fragment.collection_partitions;
         require(v4 || !partitions, "partitioned recipe requires Region V4");
         require(bool(node.partition_id) == bool(partitions) && (!node.partition_id || *node.partition_id < partitions),
@@ -977,12 +988,8 @@ NativeTaskRegion decode_native_region(const NativeTaskFragment &fragment) {
             node.computation_identity = number(in,UINT32_MAX);
         }
         const auto encoded=quoted(in);
-        std::istringstream header(encoded);field(header,"native_fragment");const auto format=number(header,88);
-        if (!(version==4 ? (format<=64 || (format>=66 && format<=83) || format==88) :
-                (format<=64 || format==66 || format==67 || format==88)))
-            require(false,"unsupported region computation format " + std::to_string(format) +
-                " in Region V" + std::to_string(version));
-        require(format>=1 && format!=26 && format!=43 && format!=44 && format!=47 && format!=48,"nested region is forbidden");
+        std::istringstream header(encoded);field(header,"native_fragment");const auto format=number(header,89);
+        validate_region_child_format(version, format);
         node.fragment=decode_native_task_fragment(encoded);
         field(in,"inputs");const auto inputs=number(in,128);
         for(uint32_t i=0;i<inputs;++i) {

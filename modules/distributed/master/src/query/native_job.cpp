@@ -282,7 +282,6 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
         bool metrics = stage.native_fragment && !task_metrics_bindings(*stage.native_fragment).empty();
         for (const auto &fragment : stage.native_variants) metrics |= !task_metrics_bindings(fragment).empty();
         if (!metrics) continue;
-        has_metric_targets=true;
         bool source_result = false, source_map = false;
         for (const auto &source : impl_->compilation->stages) if (source.execution_stage == stage.id) {
             if (source.broadcast || source.id == impl_->compilation->result_stage) source_result = true;

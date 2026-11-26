@@ -175,7 +175,7 @@ void range_external_roundtrip(const TaskSpec &seed,const NativeTaskFragment &inp
             !task_protocol_compatible(task,route?96:95),"external Range capability must be distinct from source-free/Expand/Tail");
         const auto encoded=encode_task_spec(task);
         require(encode_task_spec(make_task_spec_snapshot(task))==encoded,"uncached external Range snapshot drift");
-        RemoteTask raw_remote;raw_remote.spec=task;
+        RemoteTask raw_remote;raw_remote.spec=task;raw_remote.files.resize(task.inputs.size());
         require(encode_remote_task(make_remote_task_snapshot(raw_remote))==encode_remote_task(raw_remote),"uncached external Range Remote drift");
         task.computation_base=make_task_computation_base(*task.native_fragment);task.native_fragment.reset();
         const auto parts=task_text_parts(task);
@@ -183,7 +183,7 @@ void range_external_roundtrip(const TaskSpec &seed,const NativeTaskFragment &inp
         require(encode_task_spec(task)==encoded && encode_task_spec(make_task_spec_snapshot(task))==encoded &&
             encode_task_spec(protobuf::from_wire(protobuf::to_wire(task)))==encoded &&
             encode_task_spec(decode_task_spec(encoded))==encoded,"external Range lost checked child or original split zero");
-        RemoteTask remote;remote.spec=task;
+        RemoteTask remote;remote.spec=task;remote.files.resize(task.inputs.size());
         require(encode_remote_task(make_remote_task_snapshot(remote))==encode_remote_task(remote) &&
             encode_remote_task(decode_remote_task(encode_remote_task(remote)))==encode_remote_task(remote),"external Range Remote drift");
         auto wrong=task;wrong.input_partition=7;rejects([&]{validate_task_spec(wrong);});
