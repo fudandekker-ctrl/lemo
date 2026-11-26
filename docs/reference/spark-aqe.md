@@ -1377,7 +1377,7 @@ SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实�
 
 2026-11-26 下一完整主干包，按既定完整 Spark AQE 迁移目标推进。固定 Stage/父域是当前读区间修订的实现限制，不能作为目标架构约束：下一不可变版本可以重新降低尚未启动的后缀，保已物化输出、已派发 Task 契约和原状态权威。此方向已明确，无需再次选择架构方向。当前先完成下面的执行版本安装内核源码；候选重新降低、Job/registry 版本见证和 source 采用/回执仍未接通，不将内核方法存在作为完整能力。固定源仍为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。
 
-**执行版本安装内核（2026-11-26 源码已写入，未验收）。** SourceAdaptiveRevision/AdaptivePlanRevision 增加明确退休域，SourceReplan 使用独立候选类别，不冒充 Coalesce；原四类候选仍走固定图合同。AdaptivePlanState 按当前 immutable base 认证增删域、已选中输入、未声明 Stage、原 cut/结果 schema、完整 source 围栏和新 Stage 身份；累计退休 ID 在后续版本不得复用。ValidatedAdaptivePlan 携带私有签发的 graph 标记、base 与退休域，prepare 阶段预建 ID 集，commit 沿原双围栏及限额发布。
+**执行版本安装内核（2026-11-26 `5d27c295e` 已发布 main，未验收）。** SourceAdaptiveRevision/AdaptivePlanRevision 增加明确退休域，SourceReplan 使用独立候选类别，不冒充 Coalesce；原四类候选仍走固定图合同。AdaptivePlanState 按当前 immutable base 认证增删域、已选中输入、未声明 Stage、原 cut/结果 schema、完整 source 围栏和新 Stage 身份；累计退休 ID 在后续版本不得复用。ValidatedAdaptivePlan 携带私有签发的 graph 标记、base 与退休域，prepare 阶段预建 ID 集，commit 沿原双围栏及限额发布。
 
 DAGScheduler::replace_unstarted_graph 对所有修改/退休现有 Stage 核 Waiting、round0、无 TaskSet；Result 亦须从未提交。它预建新增/修订域和拓扑顺序，保其它 Stage 的状态/轮次及定义，原输出/Job 安装 callback 成功后才以无额外分配的节点合并和 swap 切换；安装异常仍终结查询，不新增回滚承诺。submit_ready 在 prepare 改变 graph generation 时放弃旧 Stage 引用和旧 required/order，立即按新图重新检查；可选准备的旧 deadline 提示不泄漏到已退休图。
 
