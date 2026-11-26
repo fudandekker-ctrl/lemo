@@ -160,7 +160,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 ColumnResolutionHelper 定向列/star 递归及视图/零基 ordinal 输出映射已按固定源写入，见[原 owner](../reference/catalyst-rules.md#column-resolution-directed)。保 matched/filtered、深度合并与歧义，生产输入/捕获配置资格未开放；本包未编译/测试/review。
+2026-11-26 源码提交 `b1b094633` 已推送 main：ColumnResolutionHelper 定向列/star 递归及视图/零基 ordinal 输出映射已按固定源写入，见[原 owner](../reference/catalyst-rules.md#column-resolution-directed)。保 matched/filtered、深度合并与歧义，生产输入/捕获配置资格未开放；本包未编译/测试/review。
 
 2026-11-26 源码提交 `a7ed8b81f` 已推送 main：ViewResolution 的 captured AnalysisContext/SQLConf、深度与 eager CheckAnalysis 及必要 metadata/config helper 已按固定源写入，ResolveRelations 对目录返回 View 接同一 Analyzer 两个原 callback，见[原 owner](../reference/catalyst-catalog.md#view-resolution)。生产 View 构造、预先输入树的未解析 View 与 per-view native 配置资格仍未开放；本轮只写代码，未编译/测试/review。
 
