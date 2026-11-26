@@ -11,6 +11,9 @@ void assemble_multi_output_regions(LoweringResult &result, std::vector<CompiledR
                 if(input.producer)consumers[input.producer->stage_id].insert(stage.id);
         }
         const auto offset_boundary = [](const CompiledRegion &stage) {
+            // A Range action owns one complete writer output and its layout.
+            // It cannot become a leaf of a multi-output region envelope.
+            if (stage.range_map) return true;
             if (stage.fragment.rank || stage.fragment.offset || (stage.fragment.range && !stage.fragment.range->output_keys.empty())) return true;
             for (const auto &variant : stage.variants) if (variant.rank || variant.offset || (variant.range && !variant.range->output_keys.empty())) return true;
             return false;

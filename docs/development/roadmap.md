@@ -162,6 +162,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 Range writer 完整 Region 收尾包源码已写入，待发布：路由移到窄融合后，同步核完整输出/分区与零 map 一 reducer 声明；见[唯一 owner](../reference/rdd-core.md#native-range-writer-finalization)。保原实际 Stage 数及多输出资格，不增物化；未编译/测试/review。
+
 2026-11-26 `ef2f8d4c7` 已发布 main：通用查询结果 Range 输入包源码已写入：真实 child 多 Stage 准备 Job、原 captures、Task101/102 sample/map 与封装内输入证明同步接线；详见[唯一 owner](../reference/rdd-core.md#native-general-range-input)。只交付源码，未编译/测试/review。
 
 2026-11-26 `63b34fc2a` 已发布 main：绑定后终端输出作用域、可选切片及纯 GROUP BY 入口沿真实 LP/原 key-only 与空边界 consumer 接通，见[唯一 owner](../reference/planning-kernel.md#bound-terminal-output-scope)。不扩 PG 解析，通用 Join/分组结果的 Range/fallback 资格仍待推进；未编译/测试/review。

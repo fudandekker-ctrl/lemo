@@ -1057,6 +1057,17 @@ MetadataReadPlanningJobs 继续按已固定 snapshot/table/revision/schema 为�
 
 **未编译、运行测试、新增/修改测试或独立 review。** 当前源码接线不能认证真实 PG/Join/聚合/多 Worker 的全局顺序、TopK关闭回退、重采样/NULL/空/零分区、旧 Worker 拒绝或取消恢复。复杂隐藏键、类型/函数资格、Range AQE 的重规划准备等仍归各自 owner；子图剪裁后实际 producer/capture 或全域证明不成立的组合仍明确拒绝，不声称任意 Union/Coalesce/多输出形状已覆盖。旧 Range 测试中固定来源门禁/单 stage 前提的拒绝断言未在本包更新，历史报告不覆盖本能力。
 
+<a id="native-range-writer-finalization"></a>
+#### Range writer 的完整 Region 收尾（源码已写入，未运行）
+
+通用输入包的实际后继检查发现：在叶子 encoder 内包 Range map 后，原物理编译器仍会把相连窄计算融合成 Region，导致 writer action 成为 Region 内的节点；原 Region V4 不接这种封装，且 action 的正确输入应是完整 child 输出。现由 `PhysicalComputation.range_map` 保存 actual Range binding 导出的冻结 writer 参数，CLI 不再改叶子编码。原 region selection、窄依赖/Task occurrence、port 重映射和 local computation 编码先完成；`compile_execution_regions` 再给最终完整 checked Region/变体包原 `make_native_range_map`。input_partitions、单一实际 Range Exchange/端口、buckets、输出键 field ID 和实际父分区序列同时核对；外层 input_partition 使用父 RDD 索引，内部 recipe 的原分区身份仍冻结在 child 内。
+
+这些参数只在现有物理编译记录中流转，完成封装即移除，不进入另一个计划或运行状态权威。旧独立/单固定来源仍选择原格式，完整 Region 等通用输入选择 Task102；不改变已选键、边界、方向、NULL、输入/output layout 或 Worker 本地计算。多输出 assembly 不把单输出 Range writer 吞进另一信封；不能维持原实际 Stage/捕获数量的图仍拒绝，不为绕过限制增设物化、复制一次求值或强制 Gather。普通单输出链保原窄融合，预计 Shuffle/Broadcast/结果 Stage 数门禁保留。
+
+零父分区时，child 编译与主 writer 均保零 Task。空窄区域保存真实根计算的 checked 输出声明，不因缺少逐 Task 的 Region composition 而留下未初始化模板，也不制造输入行或占位 Task；该零域没有运行内部计算。实际零 map 的 Range 只开放空 bounds/一个 reducer 的冻结声明；map 输入数量、键及输出 Schema 继续认证，后续 reducer 沿既有空 Shuffle 读取。非零分区零行与零分区保持不同，不根据行数统计省 Task。
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实读 ShuffleExchangeExec.prepareShuffleDependency:334–367/393–398：采样与路由都消费原 child RDD 的完整输出；SortExec.doExecute:107–125 在已准备 child 上逐分区排序；SortSuite:37–55 的多键全局顺序对照源码。项目实读 CLI attach_exchange/encoder、物理 region selection/compile/multi-output/task expansion、普通全局 Sort backend，以及 region_compile_audit 与 native_range_rdd_execution 的窄融合/零 map 源码场景。Region writer 收尾是 DuckDB 原生区域边界的必要适配，不迁入 JVM 行布局。**本包未编译、运行测试、新增/修改测试或独立 review；Join/聚合融合、0 map/1 reducer、变体与隐藏键、优化关闭、重放/取消恢复均待集中验收，旧源码断言和旧报告不认证本包。**
+
 <a id="native-expand-rdd"></a>
 ## Expand 的真实窄依赖
 

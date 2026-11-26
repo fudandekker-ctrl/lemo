@@ -18,6 +18,9 @@ struct PhysicalComputation {
     std::vector<ComputationPartition> partitions;
     std::vector<PlanExchange> exchanges;
     std::optional<TableOutput> table_output;
+    // Frozen writer action on this computation's complete result. Apply after
+    // narrow region fusion; it is not a node inside the local computation.
+    std::optional<NativeRangeMapSpec> range_map;
 };
 struct ComputationPlanHeader {
     std::vector<SourceSnapshot> snapshots;

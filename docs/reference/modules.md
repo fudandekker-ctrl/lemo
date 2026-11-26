@@ -963,6 +963,8 @@ Native Result Job（B）新增私有依赖 lemo_master→lemo_scheduler_core；s
 
 [通用 Range 输入](rdd-core.md#native-general-range-input)沿原 entry 的 lower/capture 导出构造期 NativeJobCaptures；仅保实际 RDD core 的 Shuffle/Broadcast 声明，用后随构造释放，不进入 sealed artifact。spark_task 保 Range binding，protocol/typed proof/native restore 保版本化 sample/map 和内部输入认证，master 只扩既有准备 Job 校验；无新模块依赖边或调度/物化权威。源码已写入，未运行 module/编译/测试。
 
+[Range writer 收尾](rdd-core.md#native-range-writer-finalization)由 entry 在原 PhysicalComputation 中提供冻结 NativeRangeMapSpec，沿 master 的同一编译记录保留至窄 Region 完成，再由原协议工厂封装并清除构造元数据。键/边界策略仍来自 actual Range binding；不扩模块依赖、执行阶段或运行权威。零 Task 窄区域仅保真实根的 checked 输出声明，零 map Range 限原空边界一 reducer，均未运行验收。
+
 
 全图迁移隔离分支的构建登记：Catalyst公开消费planning_heap，规划相关execution/native_planning/spark_task可直接消费同一heap基础；heap/member-view本身不依赖Catalyst或执行角色。低层planning_failure.cpp归现lemo_catalyst，具体analysis错误重放仍归原analysis层，不新建失败权威或库。新增deferred、managed_rules、planning_sql_conf、failure_record与native_materialization_failure测试沿现UT/plan/resource_1/30秒登记；本登记尚未集中构建验证，不代表完整图生产交接已闭合。
 

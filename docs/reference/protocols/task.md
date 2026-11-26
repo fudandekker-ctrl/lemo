@@ -968,6 +968,8 @@ format90 为通用键采样、format91 为通用 Range map；最低 Worker 能�
 
 Task input_partition 绑定原父 RDD 分区，resample Task ID 可稠密重排。存在时的 read-schema、结果端口与 sparse Shuffle 封套保留实际计算所需的101/102能力；旧 Worker 不接收。Worker 先按实际输入端口恢复 child，再执行原采样/route；有序 child 的输入顺序与分区绑定不能丢失。通用输入只通过调度 Job 的已解析 Task 输入执行，未开放通用 in-process RDD input adapter。
 
+Range map 在[完整 Region 收尾](../rdd-core.md#native-range-writer-finalization)后封装，不作为 Region V4 的内部节点；窄融合先于 writer action，原格式不借此接纳嵌套 Range。
+
 外层 schema/输出及内部原 Join/聚合/Region 语义图同时检查，具体分桶、选中分区/完整 map 域、构造期 Job/固定读取生命周期见[唯一 owner](../rdd-core.md#native-general-range-input)。没有新 Coordinator、Stage 类型、Attempt 或恢复状态权威。本批仅源码交付，未编译/测试/review；协议往返、旧 Worker 拒绝和真实多 Stage 输入尚待运行验收。
 
 <a id="ordered-window-group-limit"></a>

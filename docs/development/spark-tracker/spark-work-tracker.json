@@ -3299,6 +3299,40 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-RANGE-WRITER-FINALIZATION",
+      "title": "在完整Region收尾时安装Range writer并保持零map域",
+      "risk": "R2",
+      "package": "P6",
+      "epic": "EPIC-OPERATORS",
+      "component": "物理编译与Range交接",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-RANGE-WRITER-FINALIZATION",
+      "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e ShuffleExchangeExec.prepareShuffleDependency/SortExec.doExecute/SortSuite相关段；当前CLI、物理region compiler与融合/零map测试源码。",
+      "goal": "Range路由只作用于真实完整child输出，保窄融合/原Stage数、输出身份与零map一reducer，不把writer封装嵌入Region节点。",
+      "acceptance": "完整Region/变体收尾与actual Range Exchange/分区/Schema源码合同；Join/聚合/隐藏键、零域及失败生命周期需运行验收。",
+      "status": "待验收",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码已写入，待提交发布；未编译/测试/独立review。",
+      "next": "集中验收完整child融合后的Range map、零父分区与关闭TopK回退；多输出与未资格图保持原拒绝。",
+      "note": "冻结writer spec只归编译记录，窄Region/端口/recipe先完成再封装。零Task窄域保真实根checked声明，零map Range限空bounds一reducer；无占位Task/新状态权威，不改测试。",
+      "documents": [
+        "docs/reference/rdd-core.md#native-range-writer-finalization"
+      ],
+      "depends_on": [
+        "CORE-GENERAL-RANGE-INPUT"
+      ],
+      "related_task_ids": [
+        "T26",
+        "T19"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [
@@ -30273,6 +30307,40 @@
         ],
         "depends_on": [
           "CORE-BOUND-TERMINAL-OUTPUT-SCOPE"
+        ],
+        "related_task_ids": [
+          "T26",
+          "T19"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-RANGE-WRITER-FINALIZATION",
+        "title": "在完整Region收尾时安装Range writer并保持零map域",
+        "risk": "R2",
+        "package": "P6",
+        "epic": "EPIC-OPERATORS",
+        "component": "物理编译与Range交接",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-RANGE-WRITER-FINALIZATION",
+        "source": "固定Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e ShuffleExchangeExec.prepareShuffleDependency/SortExec.doExecute/SortSuite相关段；当前CLI、物理region compiler与融合/零map测试源码。",
+        "goal": "Range路由只作用于真实完整child输出，保窄融合/原Stage数、输出身份与零map一reducer，不把writer封装嵌入Region节点。",
+        "acceptance": "完整Region/变体收尾与actual Range Exchange/分区/Schema源码合同；Join/聚合/隐藏键、零域及失败生命周期需运行验收。",
+        "status": "待验收",
+        "published": false,
+        "accepted": false,
+        "delivery": "源码已写入，待提交发布；未编译/测试/独立review。",
+        "next": "集中验收完整child融合后的Range map、零父分区与关闭TopK回退；多输出与未资格图保持原拒绝。",
+        "note": "冻结writer spec只归编译记录，窄Region/端口/recipe先完成再封装。零Task窄域保真实根checked声明，零map Range限空bounds一reducer；无占位Task/新状态权威，不改测试。",
+        "documents": [
+          "docs/reference/rdd-core.md#native-range-writer-finalization"
+        ],
+        "depends_on": [
+          "CORE-GENERAL-RANGE-INPUT"
         ],
         "related_task_ids": [
           "T26",

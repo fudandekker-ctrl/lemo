@@ -40,9 +40,22 @@ void validate_computation_graph(const PhysicalComputationPlan &plan) {
             break;
         }
         partitions.try_emplace(record.id); // A genuine zero-partition computation has no Task.
+        if (record.range_map) {
+            const auto &map = *record.range_map;
+            require(!record.table_output && record.exchanges.size() == 1 &&
+                record.exchanges.front().kind == ExchangeKind::Range &&
+                record.exchanges.front().port == 0 && record.exchanges.front().buckets == map.buckets &&
+                record.partitions.size() == map.input_partitions && !map.keys.empty() &&
+                map.keys.front().column_index < record.request.output_schema.size() &&
+                record.exchanges.front().single_key() == record.request.output_schema[map.keys.front().column_index].id,
+                "Range writer differs from its actual computation output and Exchange");
+        }
         require(!record.partitions.empty() || record.exchanges.empty() ||
-            std::all_of(record.exchanges.begin(), record.exchanges.end(), [](const auto &exchange) {
-                return exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::Gather;
+            std::all_of(record.exchanges.begin(), record.exchanges.end(), [&](const auto &exchange) {
+                return exchange.kind == ExchangeKind::Hash || exchange.kind == ExchangeKind::Gather ||
+                    (exchange.kind == ExchangeKind::Range && record.range_map &&
+                     record.range_map->input_partitions == 0 && record.range_map->buckets == 1 &&
+                     record.range_map->bounds.empty());
             }), "unsupported zero-map Exchange");
         for (const auto &part : record.partitions)
             require(partitions[record.id].insert(part.id).second, "duplicate computation partition");
@@ -281,7 +294,11 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
         CompiledRegion stage;
         bool has_fragment = false;
         stage.id = root.id; stage.exchanges = root.exchanges; stage.table_output = root.table_output;
-        if (group->second.size() == 1) {
+        stage.range_map = std::move(root.range_map);
+        if (group->second.size() == 1 || root.partitions.empty()) {
+            // A zero-Task region never evaluates its internal graph. Retain
+            // the actual root's checked output declaration; do not manufacture
+            // a Task merely to obtain a region template.
             stage.fragment = std::move(root.fragment);
             stage.checked_computations.push_back(root.checked);
             if (const auto &region = root.checked->region()) {
@@ -461,6 +478,32 @@ CompiledExecutionPlan compile_execution_regions(ExecutionRegionPlan selected, co
             stage.checked_computations.push_back(std::move(checked));
         }
         stage.definitions.clear();
+    }
+    // Range routing consumes the complete child output, including all fused
+    // Project/Filter/Join/aggregate work. It is a writer action, not a leaf that
+    // can be nested into another local Region or moved before its producers.
+    for (auto &stage : regions) if (stage.range_map) {
+        const auto &map = *stage.range_map;
+        require(stage.checked_computations.size() == stage.variants.size() + 1 &&
+            stage.partitions.size() == map.input_partitions && stage.exchanges.size() == 1 &&
+            stage.exchanges.front().kind == ExchangeKind::Range &&
+            stage.exchanges.front().buckets == map.buckets && !stage.table_output,
+            "completed Range writer lost its checked region or partition domain");
+        for (size_t i = 0; i < stage.partitions.size(); ++i) {
+            require(stage.partitions[i].id == i, "Range writer changed the actual parent Partition sequence");
+            stage.partitions[i].partition_id = uint32_t(i);
+        }
+        for (size_t i = 0; i < stage.checked_computations.size(); ++i) {
+            const auto &input = stage.checked_computations[i]->fragment();
+            const bool general = is_native_region(input) || is_native_tail(input) ||
+                input.sources.size() > 1 || input.range || input.offset || input.rank || input.topn ||
+                (!input.sources.empty() && input.partitioning.scope != NativePartitionScope::RowLocal);
+            auto routed = make_task_computation_base(make_native_range_map(input, map, general));
+            if (i) stage.variants[i - 1] = routed->fragment();
+            else stage.fragment = routed->fragment();
+            stage.checked_computations[i] = std::move(routed);
+        }
+        stage.range_map.reset();
     }
     return CompiledExecutionPlan(std::move(result), std::move(regions));
 }

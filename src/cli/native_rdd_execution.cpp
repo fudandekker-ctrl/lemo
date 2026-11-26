@@ -1150,7 +1150,6 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         std::vector<p::FragmentInput> union_inputs;
         AggregateEncoding aggregate = AggregateEncoding::None;
         KeyedEncoding keyed = KeyedEncoding::None;
-        std::optional<NativeRangeMapSpec> range_map;
         ExpandEncoding expand = ExpandEncoding::None;
     };
     struct Output { p::OutputRef ref; p::PhysicalOutput output; Schema schema; size_t computation;
@@ -1186,9 +1185,8 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         if(range_binding) {
             NativeRangeMapSpec spec;spec.input_partitions=uint32_t(shuffle->parent()->get_num_partitions());
             spec.buckets=buckets;spec.keys=range_binding->keys();spec.bounds=range_binding->partitioner().range_bounds();
-            auto &encoding=encodings.at(maps.request.node.id);
-            require(!encoding.range_map,"native Range producer has another completed partitioner");
-            encoding.range_map=std::move(spec);
+            require(!maps.range_map,"native Range producer has another completed partitioner");
+            maps.range_map=std::move(spec);
         }
         if(const auto actual=e::CurrentAccess::get().cast<const e::exchange::ShuffleExchangeExec>(shuffle->region())) {
             shuffle_origins.emplace(id,actual->shuffle_origin());
@@ -2372,13 +2370,6 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
                     "native independent leaf acquired a fictitious external input");
             std::vector<p::FragmentPortBinding> ports;
             for(const auto &port:compiled.ports) ports.push_back({port.physical_port,port.native_port});
-            if(encoding.range_map) {
-                const auto &input=compiled.computation->fragment();
-                const bool general=is_native_region(input) || is_native_tail(input) || ports.size()>1 ||
-                    input.sources.size()>1 || input.range || input.offset || input.rank || input.topn ||
-                    (!input.sources.empty() && input.partitioning.scope!=NativePartitionScope::RowLocal);
-                compiled.computation=make_task_computation_base(make_native_range_map(input,*encoding.range_map,general));
-            }
             return p::EncodedPhysicalFragment{compiled.computation->fragment(),std::move(ports),compiled.computation};
         });
     require(lowered.execution.stages.size()==expected_materializations,"native DAG acquired or removed a real Shuffle boundary");
