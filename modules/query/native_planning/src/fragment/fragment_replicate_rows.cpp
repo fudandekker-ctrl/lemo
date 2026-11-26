@@ -25,7 +25,7 @@ NativePartitionContract replicate_rows_contract(d::LogicalOperator &root) {
     }
     auto &op = *payload.children[0];
     require(op.type == O::LOGICAL_GET, "ReplicateRows requires its native streaming range");
-    const auto &get = op.Cast<d::LogicalGet>();
+    auto &get = op.Cast<d::LogicalGet>();
     require(validate_if_integer_series(get) && get.function.GetName().GetIdentifierName() == "range" &&
         !get.ordinality_idx.IsValid() && get.GetColumnIds().size() == 1 &&
         get.GetColumnIds()[0].GetPrimaryIndex() == 0 && get.projection_ids.empty() &&
