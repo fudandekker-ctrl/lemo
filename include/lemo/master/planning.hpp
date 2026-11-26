@@ -17,6 +17,21 @@ struct SourceAdaptiveRevision;
 // by the output writer, independently of the fragment's inferred nullability.
 void plan_table_output(ExecutionPlan &plan, const Schema &target, bool count_matched_rows = false);
 
+// Replay a source-selected ordinary reducer layout against the compiler's
+// certified read groups. No statistics/policy selection or runtime installation.
+// Empty boundaries mean zero Tasks; [0,0] means one empty read Task. Both need
+// actual zero-map input domains. Other boundaries must cover every reducer.
+// definition must certify the baseline and changes only after complete typed
+// validation succeeds; a refused proposal leaves both input owners unchanged.
+struct SourceShuffleReadBoundaries {
+    uint32_t stage = 0, group = 0;
+    std::vector<uint32_t> boundaries;
+};
+std::shared_ptr<const ExecutionPlanSnapshot> replay_source_shuffle_read_boundaries(
+    std::shared_ptr<const ExecutionPlanSnapshot>, const std::vector<SourceShuffleReadBoundaries> &,
+    std::shared_ptr<const ExecutionPlanValidation> &definition,
+    std::string *reason = nullptr);
+
 // Spark ShufflePartitionsUtil's contiguous, size-based read arrangement.
 std::vector<uint32_t> coalesce_shuffle_boundaries(const std::vector<uint64_t> &sizes,
     uint64_t target_bytes, uint64_t minimum_bytes);

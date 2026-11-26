@@ -7,6 +7,7 @@
 #include <map>
 
 namespace lemo {
+class MapOutputStatistics;
 // Execution-owner local identity budget, retained across accepted AND rejected
 // proposals. These are native EP/Job identities, never source AQE QueryStage ids.
 class NativeSourceReplanIds final {
@@ -24,12 +25,18 @@ private:
     uint64_t next_stage_ = 0, next_exchange_ = 1, next_job_stage_ = 0;
 };
 
-// Baseline after authentic input cuts have replaced their provisional producer
-// subgraphs. It has a typed, immutable definition and matching native Job graph,
-// but deliberately NO action/revision interface: per-occurrence source read
-// specs still need replay and registry/source receipts before live admission.
+// Compiled suffix after authentic prefix import and source-selected ordinary
+// reducer-spec replay. It has a typed definition and matching native Job graph,
+// but NO action/revision interface: live registry/source receipts remain pending.
 class NativeSourceReplanPrefix final {
 public:
+    struct EmptyReducerPadding {
+        size_t input;
+        std::vector<uint32_t> reducers;
+        // Exact current source publication observed by the compiler, never an
+        // independent availability proof. Null is allowed only for zero maps.
+        std::shared_ptr<const MapOutputStatistics> statistics;
+    };
     const std::shared_ptr<const ExecutionPlanSnapshot> &base() const { return base_; }
     const std::shared_ptr<const ExecutionPlanSnapshot> &definition() const { return definition_; }
     const std::shared_ptr<const NativeJobCompilation> &native_job() const { return native_job_; }
@@ -39,6 +46,8 @@ public:
     const std::vector<uint32_t> &retained_stages() const { return retained_; }
     const std::vector<uint32_t> &revised_stages() const { return revised_; }
     const std::vector<uint32_t> &retired_stages() const { return retired_; }
+    bool read_specs_replayed() const { return read_specs_replayed_; }
+    const std::vector<EmptyReducerPadding> &empty_reducer_padding() const { return padding_; }
 private:
     friend class NativeSourceReplanCompilation;
     NativeSourceReplanPrefix() = default;
@@ -47,6 +56,8 @@ private:
     std::map<uint32_t,uint32_t> stage_ids_, exchange_ids_;
     std::map<int32_t,int32_t> job_stage_ids_;
     std::vector<uint32_t> retained_, revised_, retired_;
+    bool read_specs_replayed_ = false;
+    std::vector<EmptyReducerPadding> padding_;
 };
 
 // Compile-only product owned by the external native revision driver. Explicit
@@ -54,8 +65,8 @@ private:
 // an RDD core, Task, publication or native Job attachment.
 //
 // The normalized Task lowering contains original producer computations.
-// merge_prefix replaces authenticated input cuts with the installed prefix;
-// per-occurrence read specs and source/registry receipts still need replay.
+// merge_prefix replaces authenticated input cuts and replays ordinary source
+// reducer specs; mapper/split-domain lowering and source/registry receipts remain.
 // Neither product is an executable revision.
 // No dispatchable CompiledQuery or ResultAction is exposed here.
 class NativeSourceReplanCompilation final {
@@ -97,6 +108,7 @@ public:
     // this does not replace the Coordinator's prepare/commit materialization fences.
     void validate_current_inputs(execution::PlanningOwnerAccess &) const;
 private:
+    void replay_reads(execution::PlanningOwnerAccess &, NativeSourceReplanPrefix &) const;
     struct Boundary {
         execution::PlanningRoot<const execution::SparkPlan> stage;
         execution::PlanningRoot<const execution::PlanningRDD> reader;
