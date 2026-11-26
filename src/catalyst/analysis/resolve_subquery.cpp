@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_subquery.hpp"
+#include "lemo/catalyst/analysis/unresolved_table_valued_function.hpp"
 #include "lemo/catalyst/analysis/analysis_context.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
@@ -89,8 +90,9 @@ LogicalPlan::Ptr ResolveSubquery::apply(const Ptr &plan) const {
         if (const auto join = CurrentAccess::get().cast<const Join>(node); join && join->children_resolved() && join->duplicate_resolved()) {
             return resolve_sub_queries(node, node);
         }
+        if (CurrentAccess::get().cast<const UnresolvedTableValuedFunction>(node)) return resolve_sub_queries(node, node);
         if (dynamic_cast<const SupportsSubquery *>(&*node) && node->children_resolved()) return resolve_sub_queries(node, node);
-        // RelationTimeTravel / UnresolvedTableValuedFunction have no node yet.
+        // RelationTimeTravel still has no node.
         return {};
     });
 }

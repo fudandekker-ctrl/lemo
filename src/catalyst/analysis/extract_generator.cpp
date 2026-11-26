@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/extract_generator.hpp"
+#include "lemo/catalyst/analysis/unresolved_table_valued_function.hpp"
 #include "lemo/catalyst/analysis/resolve_generate.hpp"
 #include "lemo/catalyst/analysis/unresolved_alias.hpp"
 #include "lemo/catalyst/analysis/star.hpp"
@@ -149,6 +150,9 @@ LogicalPlan::Ptr ExtractGenerator::apply(const Ptr &plan) const {
                 }
                 return {};
             }
+            // Source exempts unresolved TVF arguments from outside-SELECT
+            // generator errors; ResolveFunctions owns their eventual LP.
+            if (CurrentAccess::get().cast<const UnresolvedTableValuedFunction>(node)) return {};
             for (const auto &expression : node->expressions()) {
                 if (has_generator(expression)) throw QueryCompilationErrors::generator_outside_select_error(*node, max_to_string_fields_value());
             }

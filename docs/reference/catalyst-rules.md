@@ -1734,7 +1734,7 @@ aggregate filter依次拒绝非确定性、非BOOLEAN、包含AggregateExpressio
 | V2函数 / catalog functions、原生适配 | 缺ScalarFunction/V2AggregateFunction具体类型及原生binding；按load→输入schema→bind→input arity→分类及合法修饰语接通，不假定所有BoundFunction都能计算 |
 | Window/IGNORE NULLS、Python/trim / expressions、analysis | 窗口分类接口与特殊分支已有[组件](#window-frame-order)；[NthValue永久节点及native builder限定范围](#optimize-window-functions)已有；Lead/Lag、Python/trim节点及native builder仍未迁移；FunctionResolution的NthValue/Lead/Lag IGNORE NULLS复制接缝仍明确拒绝，须补原分析分支和绑定重建验证后开放，重载/复杂类型在owner单独拒绝 |
 | 普通函数FILTER诊断 / analysis | 既有generic helper仍输出syntax="FILTER CLAUSE"，固定FunctionResolution.scala:263为"FILTER clause"；不影响拒绝行为，后续按该模块修正并加参数断言。本批新增window-only分支已独立保留源值并测试，不顺带修改普通函数域 |
-| 函数命令、TVF/TABLE、generator描述 / plans、expressions、analysis | 当前未定义的function command/TVF/TABLE pattern明确拒绝；UnresolvedGenerator/PythonUDTF尚无对应类；开放前补2112–2244和2269–2298的完整作用域/别名/路由合同 |
+| 函数命令、TVF/TABLE、generator描述 / plans、expressions、analysis | TVF 两个永久节点、输出别名与多态 UDTF 解析已按[后续源码包](#unresolved-tvf-analysis)接续；命令结果节点、完整 TVF 查找/TABLE Lateral 改写及 UnresolvedGenerator 仍缺，开放前补全剩余路由/作用域合同 |
 | 默认Resolution / analysis | 当前新增规则是独立真实部件，完整批次仍拒绝；References/LCA相邻部件已有[两阶段机制](#resolve-lateral-column-alias-reference)；仍需其余必需解析/CheckAnalysis，不把扩展插槽当核心实现 |
 | builtin/internal默认集合 / DuckDB适配、analysis | 测试明确注册native builders，尚无生产默认人口；未知函数不能因空注册表静默退回旧全局规划器 |
 
@@ -1869,7 +1869,7 @@ ResolveGenerate只在child和generator都resolved、而Generate尚未resolved时
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
 | UnresolvedStarWithColumns / expressions、analysis | 现有Star域已有展开前保护，但尚无该具体永久描述及源Project单项优先分支；补原描述后把该case放在嵌套检测之前，验证generator藏于列替换时的错误先后，当前不接受相应adapter支持计划 |
-| UnresolvedTableValuedFunction / plans、analysis | 当前尚无该具体LP及源豁免分支，函数解析相关域仍明确未支持；补永久节点时接相应ExtractGenerator case和完整TVF解析，不能把它误报成普通outside-select |
+| UnresolvedTableValuedFunction / plans、analysis | 永久 LP 与源 ExtractGenerator 豁免分支已按[后续源码包](#unresolved-tvf-analysis)接入；完整 TVF 解析仍未接通，不误报普通 outside-select，也不宣称 SQL 可运行 |
 | 复杂组合与诊断 / analysis测试 | 聚合outer/MultiAlias、零列schema、更多错误Origin/SQL片段及真实RuleExecutor全链尚未全部覆盖；按模块里程碑补充，不用测试fixture宣称全域完成 |
 | 原生UDTF计算及默认Analyzer / DuckDB、analysis、Task | 此处只规划与绑定schema；生产函数builder、完整Resolution/CheckAnalysis和Task原生执行仍须闭合后验证，缺失路径继续拒绝，不引入C++ generator evaluator |
 
@@ -2038,7 +2038,7 @@ SubExprUtils新增表达式/计划get_outer_references重载，按源首次顺�
 | 所属模块 | 影响与完成条件 |
 |---|---|
 | analysis / Analyzer | 默认Resolution完整装配仍缺；装配时以本Analyzer executeSameContext注入规则，不reset context，验证完整固定点和CheckAnalysis |
-| plans、analysis / TVF与time travel | 三个未定义节点分支尚无可达描述；按各自固定源码迁移永久节点后接入，不能提前开放这些SQL |
+| plans、analysis / TVF与time travel | TVF 永久节点及 ResolveSubquery 原分支已按[后续源码包](#unresolved-tvf-analysis)接入；RelationTimeTravel 等其余描述仍缺，完整 TVF SQL 未开放 |
 | expressions、plans / SubExprUtils | [相关性与分组等价事实](#subquery-correlation)已有；[Validator主干](#validate-subquery-expression)已有；完整去关联及全局CheckAnalysis接线仍待闭合 |
 | analysis测试 | 完整上游suite还涉及star、输出去重、歧义及higher-order检查；留到对应模块/里程碑验证，不将局部递归合同外推为完整子查询SQL |
 | 原生绑定测试 / DuckDB适配、analysis | 源码静态确认重建IN不携带旧native_binding；现测试输入绑定为空，只验证未绑定输出，尚未直接证明非空旧proof清除。后续以真实非空绑定输入验证失效和重绑，不把空保持空写成完整失效运行证据 |
@@ -4165,7 +4165,21 @@ PythonUDTFAnalyzeResult 保真实带附件 STRUCT schema、single、partition/or
 
 来源实读[固定 TABLE 参数源码](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/FunctionTableSubqueryArgumentExpression.scala)全文、PythonUDF.scala 中两个元数据类、Analyzer.scala:2403–2448 的子查询分支、2188–2256/2270–2310 的上游消费者，以及 QueryCompilationErrors 对应 condition/参数；未核完整错误目录 SQLSTATE。测试源码实读 PythonUDTFSuite:178–240 的 TABLE 分区/单分区/复合表达式与排序计划形状，仅阅读、未执行。本项目核对 SubqueryExpression/PlanExpression、ResolveSubquery、CreateStruct 原生绑定、Repartition/Sort 和字段寿命合同。
 
-本批未实现 UnresolvedTableValuedFunction/多态 analyze 调用与整个 ResolveFunctions TVF 分支；该规则对 TVF/TABLE 未装配域的拒绝仍保留。TABLE/选列表达式完整绑定、注册、Lateral 消费、UDTF native Task、PG/多 Worker 和 collector 运行均未由此验收。按用户要求未编译、测试、新增 tests 或独立 review；不能把结构/元数据源码翻译算成 TABLE SQL 已可运行。
+UnresolvedTableValuedFunction/TVF aliases 永久节点与多态 analyze 调用已由[后续源码包](#unresolved-tvf-analysis)接续；完整 ResolveFunctions TVF 查找及 TABLE Lateral 改写尚未实现，对这些未装配域仍明确拒绝。TABLE/选列表达式完整绑定、注册、Lateral 消费、UDTF native Task、PG/多 Worker 和 collector 运行均未由此验收。按用户要求未编译、测试、新增 tests 或独立 review；不能把结构/元数据源码翻译算成 TABLE SQL 已可运行。
 
 
-TableFunctionRegistry 三类、克隆与 SessionCatalog 的 builtin/temp table 元数据及 LP 构造查找已按[目录 owner](catalyst-catalog.md#table-function-registry)接续。上层 ResolveFunctions TVF/多态解析域仍明确拒绝，不能把注册表源码接入记作整个解析规则完成。
+TableFunctionRegistry 三类、克隆与 SessionCatalog 的 builtin/temp table 元数据及 LP 构造查找已按[目录 owner](catalyst-catalog.md#table-function-registry)接续。上层 ResolveFunctions 的多态解析已由[后续源码包](#unresolved-tvf-analysis)接续；完整 TVF 查找及 TABLE Lateral 改写仍未闭合，不能把注册表源码接入记作整个解析规则完成。
+
+
+<a id="unresolved-tvf-analysis"></a>
+## 未解析 TVF 节点与多态 UDTF 分析
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `unresolved.scala:188–248` 两类与 companion 构造、`PythonUDF.scala:209–229` 多态表达式、`Analyzer.scala:2180–2197/2280–2298/2441–2442/3186` 消费分支已按源码翻译。上游 unresolved.scala 上述节点全文、PythonUDF.scala trait/UnevaluableGenerator/多态节点和 Analyzer 相关分支实际读过；测试源码沿用已读 PythonUDTFSuite 的 TABLE 元数据场景，未声称新增行为有运行证据。
+
+`UnresolvedTableValuedFunction` 是永久未解析叶子，保 multipart name、functionArgs、streaming；参数列入 plan expression 改写与追踪，不误作逻辑子节点。`UnresolvedTVFAliases` 是永久未解析一元节点，保 name/outputNames 与 child。两类保各自 pattern、结构相等/哈希与不可变复制；String 和 FunctionIdentifier 构造沿源转换 multipart，输出仍为空、resolved 永为 false。ResolveSubquery 在 TVF 上解析参数内子查询；ExtractGenerator 保留 TVF 豁免。ResolveFunctions 在 child 已解析时校验别名数并生成真实 Project/Alias（新别名身份），保 `NUM_TABLE_VALUE_ALIASES_MISMATCH` 三个参数；完整错误目录 SQLSTATE 尚未核对，因此不捏造 SQLSTATE。
+
+`UnresolvedPolymorphicPythonUDTF` 保 NativeTableFunction 身份、children、evalType、determinism、元数据 callback、完整 resultId；metadata callback 用 PlanningClosure/Member/Trace 存储。仅作源码 PythonFunction 边界适配，不新增 Python 进程或计算器。elementSchema 在未解析阶段拒绝访问；换子和普通 canonicalization 保原 callback 与 resultId，不套用已解析 PythonUDTF 的 id=-1 特例。
+
+ResolveFunctions 等 children_resolved 后，在原 origin 调用 metadata resolver；对直接 TABLE 及 NamedArgumentExpression 中的 TABLE 应用已有 AnalyzeResult 合并/冲突检查，其余参数原样保留，生成 PythonUDTF 并携带真实 schema、opaque analyze bytes 和原 resultId。空 callback/空结果显式失败。TABLE 待改写拒绝只在父 plan 已 resolved 时触发，使分析 metadata 分支能先运行；这不是开放 TABLE 执行。
+
+**剩余边界：** builtin/temp TVF 与 persistent 查找的完整解析规则、命令结果节点、UnresolvedGenerator、TABLE→LateralJoin 的 scope/别名/分区索引传播尚未完成；当前 TVF 入口仍拒绝，不以新节点/元数据分支代替这些主干依赖。生产 native analyze provider、完整 STRUCT binding、UDTF Task 和 PG/多 Worker 仍待原 owner 推进。按用户要求，本包只写代码及同步现有进度，未编译、测试、新增测试或独立 review，不升级父模块为闭合。

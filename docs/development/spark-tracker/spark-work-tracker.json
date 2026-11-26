@@ -2672,13 +2672,45 @@
       "published": true,
       "accepted": false,
       "delivery": "47eb3acfc已推送main；仅源码发布，未编译/测试/review。",
-      "next": "继续固定源TVF未解析节点、多态UDTF及ResolveFunctions整规则依赖；实际registry provider/population待接。",
+      "next": "未解析 TVF/多态分析节点及原分支已接续；继续完整 TVF 查找与 TABLE Lateral 改写，registry provider/population待接。",
       "note": "复用既有generic注册表和同一个AnalysisContext；缺provider明确失败，无假builtin/空成功。",
       "documents": [
         "docs/reference/catalyst-catalog.md#table-function-registry"
       ],
       "related_task_ids": [],
       "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-UNRESOLVED-TVF-ANALYSIS",
+      "title": "翻译未解析 TVF 节点与多态 UDTF 分析",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-UNRESOLVED-TVF-ANALYSIS",
+      "source": "固定 Spark4.0.1 unresolved.scala TVF两类、PythonUDF多态节点及Analyzer对应消费分支。",
+      "goal": "保永久描述、原作用域入口、metadata解析顺序及resultId/回调生命周期。",
+      "acceptance": "源码包包含描述与原消费者；全TVF路由/Lateral及运行另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/review。",
+      "next": "按依赖继续完整 TVF 查找、命令/Generator 与 TABLE Lateral scope/分区索引传播。",
+      "note": "TVF SQL仍拒绝，native analyze provider/UDTF Task未接；不提高父模块闭合状态。",
+      "documents": [
+        "docs/reference/catalyst-rules.md#unresolved-tvf-analysis"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-TABLE-FUNCTION-REGISTRY",
+        "CORE-FUNCTION-TABLE-ARGUMENT"
+      ],
       "reports": [],
       "updated": "2026-11-26"
     }

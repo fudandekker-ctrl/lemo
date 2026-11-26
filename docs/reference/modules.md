@@ -1048,3 +1048,6 @@ PythonUDTFSelectedExpression 只含 Expression/alias，归表达式模块；Func
 
 
 `analysis/table_function_registry.hpp` 的 Table/Simple/Empty 三类与原 FunctionRegistry 共同基座归 Catalyst analysis；SessionCatalog 只持有真实 scalar/table 注册表引用并复用源会话/视图查找，不拥有函数计算或另一份 temp 名字权威。Builder 返回 LP 但不反向依赖 execution/native Task；原生种子/provider 填充仍在原边界。来源及未接范围见[表函数注册表 owner](catalyst-catalog.md#table-function-registry)。
+
+
+TVF 未解析叶子/一元节点（`analysis/unresolved_table_valued_function.hpp`、`plans/logical/unresolved_table_valued_function.cpp`）归 `lemo_catalyst_plans`，沿用既有 UnresolvedPlanNode 基座，无目录/运行依赖。`expressions/unresolved_polymorphic_python_udtf.hpp` 的实现同归 plans：其 typed metadata callback 连接 plan-owned PythonUDTFAnalyzeResult；不会让 expressions target 反向依赖 plans。ResolveFunctions/ResolveSubquery/ExtractGenerator 在 analysis 单向消费。机制及未接边界归[TVF 分析 owner](catalyst-rules.md#unresolved-tvf-analysis)。

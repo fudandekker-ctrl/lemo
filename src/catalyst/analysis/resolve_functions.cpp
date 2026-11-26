@@ -16,7 +16,12 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/analysis/resolve_functions.hpp"
+#include "lemo/catalyst/analysis/unresolved_table_valued_function.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/higher_order_functions.hpp"
+#include "lemo/catalyst/expressions/unresolved_polymorphic_python_udtf.hpp"
+#include "lemo/catalyst/expressions/python_udtf_analyze_result.hpp"
+#include "lemo/catalyst/expressions/named_argument_expression.hpp"
 namespace lemo::catalyst {
 LogicalPlan::Ptr ResolveFunctions::apply(const Ptr &plan) const {
     if (!plan) throw std::invalid_argument("null ResolveFunctions plan");
@@ -24,9 +29,33 @@ LogicalPlan::Ptr ResolveFunctions::apply(const Ptr &plan) const {
         return bits.contains_any_pattern({TreePattern::UNRESOLVED_FUNC,TreePattern::UNRESOLVED_FUNCTION,TreePattern::GENERATOR,
             TreePattern::UNRESOLVED_TABLE_VALUED_FUNCTION,TreePattern::UNRESOLVED_TVF_ALIASES});
     },rule_id(),[&](const Ptr &node) -> std::optional<Ptr> {
+        if (const auto aliases = CurrentAccess::get().cast<const UnresolvedTVFAliases>(node);
+                aliases && aliases->child()->resolved()) {
+            return CurrentOrigin::with_origin(aliases->origin(), [&]() -> Ptr {
+                const auto output = aliases->child()->output();
+                if (aliases->output_names().size() != output.size()) {
+                    std::string name;
+                    for (const auto &part : aliases->name()) {
+                        if (!name.empty()) name += '.';
+                        name += '`';
+                        for (char c : part) { name += c; if (c == '`') name += c; }
+                        name += '`';
+                    }
+                    throw AnalysisException("NUM_TABLE_VALUE_ALIASES_MISMATCH", "",
+                        {{"funcName", name}, {"aliasesNum", std::to_string(aliases->output_names().size())},
+                         {"outColsNum", std::to_string(output.size())}}, aliases->origin(), "TVF output alias count mismatch");
+                }
+                auto access = CurrentAccess::get();
+                Project::ProjectList projected;
+                for (size_t i = 0; i < output.size(); ++i)
+                    projected.push_back(NodeFactory<Alias>::make(access, output[i], aliases->output_names()[i]));
+                return NodeFactory<Project>::make(access, std::move(projected), aliases->child());
+            });
+        }
         if (node->tree_pattern_bits().contains_any_pattern({TreePattern::UNRESOLVED_FUNC,
-                TreePattern::UNRESOLVED_TABLE_VALUED_FUNCTION,TreePattern::UNRESOLVED_TVF_ALIASES,
-                TreePattern::FUNCTION_TABLE_RELATION_ARGUMENT_EXPRESSION}))
+                TreePattern::UNRESOLVED_TABLE_VALUED_FUNCTION,TreePattern::UNRESOLVED_TVF_ALIASES}) ||
+                (node->resolved() && node->tree_pattern_bits().contains_pattern(
+                    TreePattern::FUNCTION_TABLE_RELATION_ARGUMENT_EXPRESSION)))
             throw UnsupportedAnalysisPath("ResolveFunctions function command/TVF/TABLE-argument descriptors");
         return node->transform_expressions_up_with_pruning([](const TreePatternBits &bits) {
             return bits.contains_any_pattern({TreePattern::UNRESOLVED_FUNCTION,TreePattern::GENERATOR});
@@ -44,6 +73,30 @@ LogicalPlan::Ptr ResolveFunctions::apply(const Ptr &plan) const {
             }
             if (!expression->children_resolved()) return expression;
             if (u) return function_resolution()->resolve_function(u);
+            if (const auto polymorphic = CurrentAccess::get().cast<const UnresolvedPolymorphicPythonUDTF>(expression)) {
+                return CurrentOrigin::with_origin(polymorphic->origin(), [&]() -> Expression::Ptr {
+                    auto access = CurrentAccess::get();
+                    const auto arguments = polymorphic->children().to_vector();
+                    const auto analyze = polymorphic->resolve_element_metadata()(polymorphic->table_function(), arguments);
+                    if (!analyze) throw std::logic_error("polymorphic UDTF metadata resolver returned null");
+                    Expression::Children rewritten;
+                    for (auto argument : arguments) {
+                        if (const auto named = access.cast<const NamedArgumentExpression>(argument)) {
+                            if (const auto table = access.cast<const FunctionTableSubqueryArgumentExpression>(named->value())) {
+                                rewritten.push_back(NodeFactory<NamedArgumentExpression>::make(access, named->key(),
+                                    analyze->apply_to_table_argument(polymorphic->name(), table)));
+                                continue;
+                            }
+                        }
+                        if (const auto table = access.cast<const FunctionTableSubqueryArgumentExpression>(argument))
+                            rewritten.push_back(analyze->apply_to_table_argument(polymorphic->name(), table));
+                        else rewritten.push_back(argument);
+                    }
+                    return NodeFactory<PythonUDTF>::make(access, polymorphic->name(), polymorphic->table_function(),
+                        analyze->schema(), PythonUDTF::AnalyzeResult(analyze->pickled_analyze_result()),
+                        std::move(rewritten), polymorphic->eval_type(), polymorphic->udf_deterministic(), polymorphic->result_id());
+                });
+            }
             return {};
         });
     });

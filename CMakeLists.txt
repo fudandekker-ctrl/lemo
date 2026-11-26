@@ -159,6 +159,8 @@ endif()
 lemo_module(lemo_catalyst_plans
   src/catalyst/plans/logical/function_table_subquery_argument_expression.cpp
   src/catalyst/plans/logical/python_udtf_analyze_result.cpp
+  src/catalyst/plans/logical/unresolved_polymorphic_python_udtf.cpp
+  src/catalyst/plans/logical/unresolved_table_valued_function.cpp
   src/catalyst/plans/logical/python_logical_operators.cpp
   src/catalyst/planning/group_based_row_level_operation.cpp
   src/catalyst/connector/write/write_builder.cpp
