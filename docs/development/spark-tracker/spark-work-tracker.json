@@ -3061,13 +3061,44 @@
       "published": true,
       "accepted": false,
       "delivery": "61b9a06e0 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
-      "next": "继续绑定后必要降低/重绑及QueryExecution→Optimizer/Planner/执行准备真实消费者，补集合等模块资格而非名称解析。",
+      "next": "Distinct原规则及key-only主干接线已写入，继续Intersect/Except等实际后继模块与绑定后必要重绑，不扩名称解析。",
       "note": "物化CTE/相关子查询有明确拒绝；Distinct/Intersect/Except未接完整read/backend；共享翻译entry预算，不共享运行状态；未更新或运行测试。",
       "documents": [
         "docs/reference/planning-kernel.md#bound-query-block-ingress"
       ],
       "related_task_ids": [],
       "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-NATIVE-KEY-ONLY-DISTINCT",
+      "title": "接续DISTINCT原规则降低与key-only聚合执行合同",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-NATIVE-KEY-ONLY-DISTINCT",
+      "source": "固定Spark4.0.1 Optimizer.scala ReplaceDistinctWithAggregate、ReplaceOperator/ColumnPruning suite相关片段；原AggUtils及真实LocalKeys/GlobalKeys消费者。",
+      "goal": "绑定后DISTINCT按原规则降低，完整键域贯通准入、Planner与既有无函数聚合，公开裁剪不改变去重语义。",
+      "acceptance": "原不可排除规则、真实read/Session/phase binding接线；整数键Hash或实际Single域及零列公开结果后续运行验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/独立review。",
+      "next": "继续集合NULL-safe Join/ALL后继模块及绑定后重绑、Planner/准备与AQE实际消费者；不扩前端解析。",
+      "note": "无假COUNT；局部保完整键、全局裁剪由普通Project表达。Sort key-only/普通无Shuffle Hash复用及更广类型仍未资格；历史报告不计本包通过。",
+      "documents": [
+        "docs/reference/spark-plan.md#native-key-only-distinct"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-BOUND-QUERY-BLOCK-INGRESS"
+      ],
       "reports": [],
       "updated": "2026-11-26"
     }
@@ -29813,13 +29844,44 @@
         "published": true,
         "accepted": false,
         "delivery": "61b9a06e0 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
-        "next": "继续绑定后必要降低/重绑及QueryExecution→Optimizer/Planner/执行准备真实消费者，补集合等模块资格而非名称解析。",
+        "next": "Distinct原规则及key-only主干接线已写入，继续Intersect/Except等实际后继模块与绑定后必要重绑，不扩名称解析。",
         "note": "物化CTE/相关子查询有明确拒绝；Distinct/Intersect/Except未接完整read/backend；共享翻译entry预算，不共享运行状态；未更新或运行测试。",
         "documents": [
           "docs/reference/planning-kernel.md#bound-query-block-ingress"
         ],
         "related_task_ids": [],
         "depends_on": [],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-NATIVE-KEY-ONLY-DISTINCT",
+        "title": "接续DISTINCT原规则降低与key-only聚合执行合同",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-NATIVE-KEY-ONLY-DISTINCT",
+        "source": "固定Spark4.0.1 Optimizer.scala ReplaceDistinctWithAggregate、ReplaceOperator/ColumnPruning suite相关片段；原AggUtils及真实LocalKeys/GlobalKeys消费者。",
+        "goal": "绑定后DISTINCT按原规则降低，完整键域贯通准入、Planner与既有无函数聚合，公开裁剪不改变去重语义。",
+        "acceptance": "原不可排除规则、真实read/Session/phase binding接线；整数键Hash或实际Single域及零列公开结果后续运行验收。",
+        "status": "方案成型",
+        "published": false,
+        "accepted": false,
+        "delivery": "本地源码写入；未编译/测试/独立review。",
+        "next": "继续集合NULL-safe Join/ALL后继模块及绑定后重绑、Planner/准备与AQE实际消费者；不扩前端解析。",
+        "note": "无假COUNT；局部保完整键、全局裁剪由普通Project表达。Sort key-only/普通无Shuffle Hash复用及更广类型仍未资格；历史报告不计本包通过。",
+        "documents": [
+          "docs/reference/spark-plan.md#native-key-only-distinct"
+        ],
+        "related_task_ids": [],
+        "depends_on": [
+          "CORE-BOUND-QUERY-BLOCK-INGRESS"
+        ],
         "reports": [],
         "updated": "2026-11-26"
       }

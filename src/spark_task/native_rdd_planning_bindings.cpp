@@ -775,7 +775,8 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         }
         if (!request.required_child_distribution_expressions) {
             require(request.initial_input_buffer_offset == 0, "DISTINCT local keys have invalid buffer offset");
-            if (width >= 3) {
+            if (native_expand_in_local_lineage(*parent)) {
+                require(width>=3,"expanded DISTINCT keys require the complete multi-set tuple");
                 const auto expand_owner = native_expand_input(*parent);
                 const auto expand = expand_owner ? access.cast<const e::ExpandExec>(expand_owner->region()) : e::PlanningBorrow<const e::ExpandExec>{};
                 require(expand && expand->output().size() == width && native_multi_count_distinct_expansion(expand->projections(),expand->output(),expand->child()->output()),

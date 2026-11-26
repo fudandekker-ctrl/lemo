@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/cli/native_read_session.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/cli/native_scalar_subquery_runtime.hpp"
 #include "lemo/cli/native_in_subquery_runtime.hpp"
 #include "lemo/cli/native_metadata_only_query_host.hpp"
@@ -25,6 +26,7 @@
 #include "lemo/native_planning/catalyst_optimizer_settings.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/distribution.hpp"
 #include "lemo/duckdb/semantic.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
@@ -164,15 +166,37 @@ public:
         auto connection = fields_.get<0>().get().get();
         if (request.is_streaming) throw e::UnsupportedQueryExecutionPath("native read aggregation requires batch phases");
         const bool keys_only = request.aggregate_expressions.empty();
+        const auto requested_results=request.result_expressions;
+        bool project_key_results=false;
         if (keys_only) {
-            if (request.grouping_expressions.empty() ||
-                request.result_expressions.size() != request.grouping_expressions.size() || !request.aggregate_attributes.empty())
-                throw e::UnsupportedQueryExecutionPath("native DISTINCT key phase requires a nonempty qualified key tuple");
-            for (size_t i = 0; i < request.grouping_expressions.size(); ++i) {
-                const auto key = access.cast<const c::AttributeReference>(request.grouping_expressions[i]);
-                if (!key || !request.result_expressions[i]->to_attribute()->fast_equals(*key) || key->type_annotations() ||
-                    key->data_type().HasAlias() || (key->data_type() != duckdb::LogicalType::INTEGER && key->data_type() != duckdb::LogicalType::BIGINT))
-                    throw e::UnsupportedQueryExecutionPath("native DISTINCT keys require unchanged INTEGER/BIGINT columns");
+            if (request.grouping_expressions.empty() || !request.aggregate_attributes.empty())
+                throw e::UnsupportedQueryExecutionPath("native key-only phase requires a nonempty complete grouping tuple");
+            c::AttributeSet keys;
+            c::LogicalPlan::Attributes key_attributes;
+            for (const auto &group : request.grouping_expressions) {
+                const auto key=access.cast<const c::AttributeReference>(group);
+                if (!key) throw e::UnsupportedQueryExecutionPath("native key-only phase requires actual grouping attributes");
+                key_attributes.push_back(key);keys=keys.added(key);
+            }
+            if (!native_distinct_key_attributes(key_attributes))
+                throw e::UnsupportedQueryExecutionPath("native key-only phase requires qualified INTEGER/BIGINT attributes");
+            bool exact=request.result_expressions.size()==request.grouping_expressions.size();
+            if (exact) for (size_t i=0;i<request.grouping_expressions.size();++i) {
+                const auto result=access.cast<const c::AttributeReference>(request.result_expressions[i]);
+                exact=exact && result && result->fast_equals(*request.grouping_expressions[i]);
+            }
+            if (!exact) {
+                if (!request.required_child_distribution_expressions)
+                    throw e::UnsupportedQueryExecutionPath("native local key phase must publish the complete grouping tuple");
+                for (const auto &result : requested_results)
+                    if (!result || !result->deterministic() || c::AggregateExpression::contains_aggregate(*result) ||
+                            !result->references().subset_of(keys))
+                        throw e::UnsupportedQueryExecutionPath("native key-only result escapes its grouping domain");
+                // Retain every key through global de-duplication. ColumnPruning
+                // changes only the public result, which is a normal narrow Project.
+                // An empty public list must still preserve the grouped row bag.
+                request.result_expressions=request.grouping_expressions;
+                project_key_results=true;
             }
         }
         if (!keys_only && !request.aggregate_expressions.front())
@@ -200,10 +224,13 @@ public:
                 throw e::UnsupportedQueryExecutionPath("native DISTINCT count phase requires one prepared global COUNT");
         }
         const auto support=qualify_native_hash_aggregate(*connection,request);
-        return c::NodeFactory<e::aggregate::HashAggregateExec>::make(access,request.required_child_distribution_expressions,
+        e::SparkPlan::Ptr result=c::NodeFactory<e::aggregate::HashAggregateExec>::make(access,request.required_child_distribution_expressions,
             request.is_streaming,request.num_shuffle_partitions,std::move(request.grouping_expressions),
             std::move(request.aggregate_expressions),std::move(request.aggregate_attributes),request.initial_input_buffer_offset,
             std::move(request.result_expressions),std::move(request.child),support);
+        if (project_key_results)
+            return c::NodeFactory<e::ProjectExec>::make(access,requested_results,result);
+        return result;
     }
     e::PlanningBorrow<const c::Literal> default_literal(const c::Expression::Ptr &) const override {
         throw e::UnsupportedQueryExecutionPath("native read has no NULL-safe key default factory");

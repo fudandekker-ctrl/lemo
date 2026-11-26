@@ -332,6 +332,28 @@ bool distinct_count_results(const c::Aggregate::AggregateList &results) {
     return true;
 }
 }
+bool native_distinct_key_attributes(const c::LogicalPlan::Attributes &keys) {
+    auto access = c::CurrentAccess::get();
+    return !keys.empty() && std::all_of(keys.begin(),keys.end(),[&](const auto &key) {
+        return access.cast<const c::AttributeReference>(key) && distinct_integer(key);
+    });
+}
+bool native_key_only_aggregate_input(const c::Aggregate &node) {
+    auto access = c::CurrentAccess::get();
+    c::LogicalPlan::Attributes groups;
+    for (const auto &group : node.grouping_expressions()) {
+        const auto attribute = access.cast<const c::AttributeReference>(group);
+        if (!attribute) return false;
+        groups.push_back(attribute);
+    }
+    if (!native_distinct_key_attributes(groups)) return false;
+    c::AttributeSet keys;
+    for (const auto &group : groups) keys = keys.added(group);
+    for (const auto &result : node.aggregate_expressions())
+        if (!result || !result->deterministic() || c::AggregateExpression::contains_aggregate(*result) ||
+                !result->references().subset_of(keys)) return false;
+    return true;
+}
 bool native_ordinary_count_aggregate_input(const c::Aggregate &node) {
     auto access = c::CurrentAccess::get();
     const auto groups = node.grouping_expressions();

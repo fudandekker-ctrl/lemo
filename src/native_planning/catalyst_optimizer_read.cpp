@@ -499,6 +499,14 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             visit(window->child());
             return; // Window owns its native window verifier, never scalar/aggregate buffers.
         }
+        if (const auto distinct=c::CurrentAccess::get().cast<const c::Distinct>(node)) {
+            if (phase!=c::OptimizerReadPhase::Before)
+                unsupported("native read DISTINCT must be lowered by the original Replace Operators batch");
+            visit(distinct->child());
+            if (!native_distinct_key_attributes(distinct->child()->output()))
+                unsupported("native read DISTINCT requires its actual INTEGER/BIGINT result tuple");
+            return; // Structural analysis only; the source optimizer owns lowering.
+        }
         if (exact<c::Union>(*node)) {
             const auto union_node=c::CurrentAccess::get().cast<const c::Union>(node);
             check_union(*union_node);
@@ -602,6 +610,7 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         const auto aggregate=c::CurrentAccess::get().cast<const c::Aggregate>(node);
         if (aggregate && !two_distinct_keys.count(&*node)) check_expand_aggregate(*aggregate);
         if (aggregate) {
+            const bool key_only=native_key_only_aggregate_input(*aggregate);
             size_t distinct_calls = 0, calls = 0;
             for (const auto &result : aggregate->aggregate_expressions()) result->foreach([&](const Expr &value) {
                 if (const auto call = c::CurrentAccess::get().cast<const c::AggregateExpression>(value)) {
@@ -629,23 +638,24 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
                     (group->data_type() == duckdb::LogicalType::INTEGER || group->data_type() == duckdb::LogicalType::BIGINT),
                     "DISTINCT grouping requires one actual INTEGER/BIGINT column");
             if (aggregate->grouping_expressions().size() > 1) {
-                if (!native_ordinary_count_aggregate_input(*aggregate) &&
+                if (!key_only && !native_ordinary_count_aggregate_input(*aggregate) &&
                         !has_expand_input(aggregate->child()) && !native_multi_count_distinct_input(*aggregate) &&
                         !native_mixed_multi_count_distinct_input(*aggregate) && !native_multi_count_distinct_rewrite(*aggregate) &&
                         !mixed_distinct_outers.count(&*node))
-                    unsupported("native read composite aggregate requires qualified ordinary COUNT or Expand/multi-DISTINCT rewrite");
-                // Each admitted family authenticates its native COUNT definitions;
-                // actual tuple routing and state layouts remain backend contracts.
+                    unsupported("native read composite aggregate requires qualified key-only/ordinary COUNT or Expand/multi-DISTINCT rewrite");
+                // The key-only domain or actual native COUNT family is authenticated;
+                // tuple routing and state layouts remain backend contracts.
             }
-            if (aggregate->aggregate_expressions().empty())
-                unsupported("native read Aggregate requires ordinary function results");
+            if (aggregate->aggregate_expressions().empty() && !key_only)
+                unsupported("native read Aggregate requires functions or its complete key-only domain");
             for (const auto &key:aggregate->grouping_expressions())
                 if (!key || !exact<c::AttributeReference>(*key) || !key->deterministic())
                     unsupported("native read Aggregate requires actual AttributeReference grouping keys");
             bool functions=false;
             for (const auto &result:aggregate->aggregate_expressions())
                 functions|=c::AggregateExpression::contains_aggregate(*result);
-            if (!functions && !two_distinct_keys.count(&*node)) unsupported("native read Aggregate requires a nonempty native function phase");
+            if (!functions && !two_distinct_keys.count(&*node) && !key_only)
+                unsupported("native read Aggregate requires functions or its qualified key-only domain");
         }
         if (const auto filter=c::CurrentAccess::get().cast<const c::Filter>(node))
             require(filter->condition()->data_type()==duckdb::LogicalType::BOOLEAN,

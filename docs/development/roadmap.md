@@ -162,6 +162,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 DISTINCT→原 key-only 分组链已写入：原不可排除 Replace Operators 降低、两个 read check、Session/AggUtils→LocalKeys/GlobalKeys；公开结果裁剪仍保完整去重域，见[唯一 owner](../reference/spark-plan.md#native-key-only-distinct)。无假 COUNT 或新状态权威；Hash/Single 与整数键资格之外仍明确拒绝，本包未编译/测试/review。
+
 2026-11-26 `61b9a06e0` 已发布 main：PG 已绑定多查询块结构包已写入：按 query 边递归、每次 occurrence 独立字段/聚合/窗口作用域，集合按 PG 目标类型对齐并映射原节点；详见[绑定块 owner](../reference/planning-kernel.md#bound-query-block-ingress)。物化/相关子查询仍要求各自 owner，Distinct/Intersect/Except 结构不等于已接完整 read/backend 资格；本包未编译/测试/review。
 
 2026-11-26 `a5d422be7` 已发布 main：已绑定 Aggregate 输入/输出作用域包已写入：沿原 child output 接 Join/Filter 子树、有序普通分组元组及聚合后 HAVING 槽位，两个 read check 共用真实 COUNT 资格；详见[唯一 owner](../reference/catalyst-catalog.md#bound-count-input-output-scope)。未扩前端解析或类型/函数家族，本包未编译/测试/review。

@@ -403,7 +403,7 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 
 每个子 block 的 terminal 在其内部完成，父块不会把自己的排序/切片下推进去；集合根也沿同一 Sort→Offset→Global/LocalLimit 入口准备。现有正 LIMIT/INTEGER 上界和已资格排序表达式政策保留，SELECT terminal 的 Join/Aggregate 等原拒绝组合未在本包放宽。原有原生 Sort 绑定、缺属性回写与输出投影仍由原 owner 管理，不以行数据 Gather 掩盖缺能力。
 
-**实际消费者及资格边界：** build_catalyst_query→NativeReadPlanningApplication.compile→两个 native read check→原 QueryExecution/Optimizer/Planner→既有 Union/Source/Narrow/聚合等 RDD consumer。没有跳过准入或安装旧链 fallback。UnionAll 仍须满足原按位置类型/annotation、确定性及后端输入域；Distinct、Intersect/Except 在当前 read check 中尚无完整准入，生成这些 LP 不等于其执行资格已接，必须继续完善真实规则/Planner/backend 后才能开放。Materialized CTE/query block 明确要求共享执行 owner，不当普通 FROM 重复展开；scalar/相关子查询、Values/生成器、DISTINCT ON、ProjectSet、WITH TIES 及未资格类型/函数保留实际拒绝域。
+**实际消费者及资格边界：** build_catalyst_query→NativeReadPlanningApplication.compile→两个 native read check→原 QueryExecution/Optimizer/Planner→既有 Union/Source/Narrow/聚合等 RDD consumer。没有跳过准入或安装旧链 fallback。UnionAll 仍须满足原按位置类型/annotation、确定性及后端输入域；Distinct 的原规则→key-only 聚合/read/Planner/RDD 源码接线见[无状态分组 owner](spark-plan.md#native-key-only-distinct)，未运行验收；Intersect/Except 仍未接完整 read/backend，生成节点不等于其执行资格已接。Materialized CTE/query block 明确要求共享执行 owner，不当普通 FROM 重复展开；scalar/相关子查询、Values/生成器、DISTINCT ON、ProjectSet、WITH TIES 及未资格类型/函数保留实际拒绝域。
 
 展开有查询局部的100000 entry预算，计 block/输出schema/inputschema/Join 的结构成本和实际 scalar 访问，所有 occurrence 共用；避免紧凑 DTO DAG 无界复制。该预算是栈上翻译 admission，不存进规划对象或运行时；topological/cycle/version/schema 检查仍由原 DTO validator 负责。超限和任一绑定/子块失败直接终止本次构造，不发布部分结果或重读来源。
 

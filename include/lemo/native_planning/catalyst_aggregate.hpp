@@ -44,6 +44,10 @@ bool native_mixed_multi_count_distinct_rewrite(duckdb::Connection &, const catal
 // grouping attributes. Child algorithms are admitted recursively by their owner.
 // This authenticates native definitions and result identities, not display names.
 bool native_ordinary_count_aggregate_input(const catalyst::Aggregate &);
+// Source DISTINCT / grouping-only Aggregate admission. Outputs may project a
+// subset (including none) of the keys, but cannot change the grouping domain.
+bool native_distinct_key_attributes(const catalyst::LogicalPlan::Attributes &);
+bool native_key_only_aggregate_input(const catalyst::Aggregate &);
 // Exact multi-set COUNT DISTINCT closure: distinct integer columns, no SQL FILTER,
 // regular aggregates, integer grouping keys. Uses identities, never names.
 bool native_multi_count_distinct_input(const catalyst::Aggregate &);
