@@ -23,6 +23,14 @@ inline bool validate_native_read_string(const catalyst::Expression::Ptr &express
         (void)restore_native_string_predicate(connection, *access.cast<const c::StringPredicate>(expression));
     } else if (kind == typeid(c::Length)) {
         (void)restore_native_string_unary(connection, *access.cast<const c::Length>(expression));
+    } else if (kind == typeid(c::BitLength)) {
+        (void)restore_native_string_unary(connection, *access.cast<const c::BitLength>(expression));
+    } else if (kind == typeid(c::OctetLength)) {
+        (void)restore_native_string_unary(connection, *access.cast<const c::OctetLength>(expression));
+    } else if (kind == typeid(c::Ascii)) {
+        (void)restore_native_string_unary(connection, *access.cast<const c::Ascii>(expression));
+    } else if (kind == typeid(c::Chr)) {
+        (void)restore_native_string_unary(connection, *access.cast<const c::Chr>(expression));
     } else if (kind == typeid(c::Concat)) {
         (void)restore_native_concat(connection, *access.cast<const c::Concat>(expression));
     } else if (kind == typeid(c::Upper) || kind == typeid(c::Lower)) {
