@@ -1079,3 +1079,5 @@ TimezoneAwareExpressionResolver、TypeCoercionResolver、[UnaryMinusResolver/Con
 已绑定多查询块/FROM/set 的递归结构适配及 occurrence 字段隔离仍归原 `native_planning/catalyst_query.hpp/.cpp` / ingress 库，复用永久 LP 与既有 native Cast 服务；不引入 PG/frontend 解析依赖或新的运行时共享/cache 权威。结构可构造与 read check/Planner/backend 可执行分开记录，见[绑定块 owner](planning-kernel.md#bound-query-block-ingress)。
 
 DISTINCT/read grouping-only 资格归原 catalyst_aggregate.hpp/.cpp 并由 Analyzer/Optimizer 的 native read check 共享；原不可排除的 ReplaceDistinctWithAggregate/AggUtils 仍拥有降低与阶段请求。entry 的 NativeReadPlannerBackend 只补完整键域后的公开 Project；NativeAggregatePhaseBinding 沿既有 LocalKeys/GlobalKeys 与真实 Shuffle/Single，不新增状态或模块依赖，见[无状态分组 owner](spark-plan.md#native-key-only-distinct)。
+
+无状态 SortAggregate 阶段/ordering-only 输入证明仍归原 spark_task/native_rdd_planning_bindings.cpp，CLI 只扩经过绑定的 Complete 空状态元组准入。替换与排序仍由原 execution 规则/SortAggregate 和原 native core→output Sort 承担，未新增模块/协议/状态权威，见[排序阶段 owner](spark-plan.md#native-key-only-sort-aggregate)。

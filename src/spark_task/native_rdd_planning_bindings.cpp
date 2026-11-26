@@ -624,11 +624,41 @@ bool distinct_integer_key(const c::Attribute &key) {
     return !key.data_type().HasAlias() && !key.type_annotations() &&
         (key.data_type() == d::LogicalType::INTEGER || key.data_type() == d::LogicalType::BIGINT);
 }
+e::PlanningBorrow<const NativeBatchPlanningRDD> ordering_only_input(
+        e::PlanningBorrow<const NativeBatchPlanningRDD> input) {
+    auto access=e::CurrentAccess::get();
+    while (const auto sorted=access.cast<const NativeNarrowPlanningRDD>(input)) {
+        // A Project/Filter is an actual boundary, not an ordering wrapper.
+        // Callers that require a local aggregate producer must still find it.
+        if (!access.cast<const e::SortExec>(sorted->region())) break;
+        const auto source=sorted->parent();
+        require(source &&
+            sorted->context()==source->context() && sorted->services()==source->services() &&
+            same_attributes(sorted->region()->output(),source->region()->output()) &&
+            native_rdd_task_output_schema(*sorted)==native_rdd_task_output_schema(*source) &&
+            *sorted->region()->output_partitioning()==*source->region()->output_partitioning(),
+            "native aggregate requires exact ordering-only input wrappers");
+        const auto dependencies=sorted->dependencies();
+        const auto dependency=dependencies->size()==1 ?
+            std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(dependencies->front()) : nullptr;
+        require(dependency && typeid(*dependency)==typeid(rdd::OneToOneDependency<d::DataChunk>) &&
+            dependency->rdd_node()==source->native_core(),"native aggregate Sort input lost its actual OneToOne dependency");
+        const auto parts=sorted->partitions(), parent_parts=source->partitions();
+        require(parts->size()==parent_parts->size(),"native aggregate Sort input changed its partition domain");
+        for(size_t i=0;i<parts->size();++i)
+            require(parts->at(i)==parent_parts->at(i) && parts->at(i)->index()==int32_t(i) &&
+                dependency->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)},
+                "native aggregate Sort input changed its actual parent partition mapping");
+        input=source;
+    }
+    return input;
+}
 e::PlanningBorrow<const NativeAggregatePlanningRDD> global_distinct_keys_producer(
         const e::PlanningBorrow<const NativeBatchPlanningRDD> &parent) {
     auto access = e::CurrentAccess::get();
-    const auto shuffle = access.cast<const NativeShuffledPlanningRDD>(parent);
-    const auto producer = access.cast<const NativeAggregatePlanningRDD>(shuffle ? shuffle->parent() : parent);
+    const auto ordered_input=ordering_only_input(parent);
+    const auto shuffle = access.cast<const NativeShuffledPlanningRDD>(ordered_input);
+    const auto producer = access.cast<const NativeAggregatePlanningRDD>(shuffle ? shuffle->parent() : ordered_input);
     require(producer && producer->context() == parent->context() && producer->services() == parent->services() &&
         producer->phase_binding()->distinct_role() == NativeCountDistinctRole::LocalKeys &&
         !producer->phase_binding()->group_input_ordinals().empty() &&
@@ -763,10 +793,11 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         });
     NativeCountDistinctRole distinct_role = NativeCountDistinctRole::None;
     bool multi_distinct_upper = false;
+    bool key_only_complete=false;
     e::PlanningBorrow<const NativeAggregatePlanningRDD> distinct_producer;
     if (keys_only) {
         const auto width = request.grouping_expressions.size();
-        require(!is_sort && width > 0 && width <= size_t(std::numeric_limits<int32_t>::max()) && request.aggregate_attributes.empty() &&
+        require(width > 0 && width <= size_t(std::numeric_limits<int32_t>::max()) && request.aggregate_attributes.empty() &&
             request.result_expressions.size() == width, "DISTINCT key phase requires a nonempty qualified key tuple");
         for (size_t i = 0; i < width; ++i) {
             const auto key = access.cast<const c::AttributeReference>(request.grouping_expressions[i]);
@@ -792,13 +823,25 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             for (size_t i = 0; i < width; ++i)
                 require(request.required_child_distribution_expressions->at(i)->semantic_equals(*request.grouping_expressions[i]),
                     "DISTINCT global key distribution order differs");
-            distinct_role = NativeCountDistinctRole::GlobalKeys;
-            distinct_producer = global_distinct_keys_producer(parent);
-            const auto produced = distinct_producer->region()->output();
-            require(produced.size() == width, "DISTINCT global keys dropped part of the local key tuple");
-            for (size_t i = 0; i < width; ++i)
-                require(request.grouping_expressions[i]->to_attribute()->fast_equals(*produced[i]),
-                    "DISTINCT global keys changed the local key tuple order/identity");
+            const auto ordered_input=ordering_only_input(parent);
+            const auto shuffled=access.cast<const NativeShuffledPlanningRDD>(ordered_input);
+            const auto candidate=access.cast<const NativeAggregatePlanningRDD>(shuffled?shuffled->parent():ordered_input);
+            const bool local_keys=candidate && candidate->phase_binding()->distinct_role()==NativeCountDistinctRole::LocalKeys;
+            if (is_sort && !local_keys) {
+                // ReplaceHashWithSortAgg may combine a linked empty-function
+                // Partial/Final pair. There is no expression carrying Complete;
+                // retain that scope only with the actual complete input-domain
+                // validation below, never by inventing an aggregate or producer.
+                key_only_complete=true;
+            } else {
+                distinct_role = NativeCountDistinctRole::GlobalKeys;
+                distinct_producer = global_distinct_keys_producer(parent);
+                const auto produced = distinct_producer->region()->output();
+                require(produced.size() == width, "DISTINCT global keys dropped part of the local key tuple");
+                for (size_t i = 0; i < width; ++i)
+                    require(request.grouping_expressions[i]->to_attribute()->fast_equals(*produced[i]),
+                        "DISTINCT global keys changed the local key tuple order/identity");
+            }
         }
     } else require(bool(request.aggregate_expressions.front()), "null native aggregate phase");
     require(request.child->fast_equals(*parent->region()) && same_attributes(request.child->output(),input),
@@ -806,7 +849,8 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
     require(e::exchange::ValidateRequirements::validate_node(node),"native aggregate RDD has unmet physical requirements");
     // The mixed phase emits Partial states while each request expression keeps
     // its real PartialMerge or Partial mode for the native compiler.
-    phase = keys_only ? (distinct_role == NativeCountDistinctRole::GlobalKeys ? c::AggregateMode::PartialMerge : c::AggregateMode::Partial) :
+    phase = keys_only ? (key_only_complete ? c::AggregateMode::Complete :
+        distinct_role == NativeCountDistinctRole::GlobalKeys ? c::AggregateMode::PartialMerge : c::AggregateMode::Partial) :
         mixed ? c::AggregateMode::Partial : request.aggregate_expressions.front()->mode();
     require(keys_only || phase==c::AggregateMode::Partial || phase==c::AggregateMode::Final ||
         (!is_sort && phase==c::AggregateMode::PartialMerge) ||
@@ -830,8 +874,9 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
         }
     }
     if (is_sort) {
-        require(request.grouping_expressions.size()==1 && parent->get_num_partitions()>0,
-            "native SortAggregate requires one grouping key and a nonzero actual partition domain");
+        require((request.grouping_expressions.size()==1 || (keys_only && !request.grouping_expressions.empty())) &&
+            parent->get_num_partitions()>0,
+            "native SortAggregate requires one ordinary key or a complete key-only tuple and a nonzero actual partition domain");
         require(c::SortOrder::ordering_satisfies(request.child->output_ordering(),input_ordering),
             "native SortAggregate input ordering is not satisfied");
     }
@@ -1014,28 +1059,7 @@ NativeAggregatePhaseBinding::GCArgs NativeAggregatePhaseBinding::prepare_actual(
             require(output[i]->fast_equals(*request.grouping_expressions[i]->to_attribute()),
                 "native Partial output grouping identity differs");
     } else if (phase==c::AggregateMode::Final) {
-        auto shuffle_parent=parent;
-        while (const auto sorted=access.cast<const NativeNarrowPlanningRDD>(shuffle_parent)) {
-            const auto source=sorted->parent();
-            require(access.cast<const e::SortExec>(sorted->region()) &&
-                sorted->context()==source->context() && sorted->services()==source->services() &&
-                same_attributes(sorted->region()->output(),source->region()->output()) &&
-                native_rdd_task_output_schema(*sorted)==native_rdd_task_output_schema(*source) &&
-                *sorted->region()->output_partitioning()==*source->region()->output_partitioning(),
-                "native Final requires exact ordering-only input wrappers");
-            const auto dependencies=sorted->dependencies();
-            const auto dependency=dependencies->size()==1 ?
-                std::dynamic_pointer_cast<rdd::OneToOneDependency<d::DataChunk>>(dependencies->front()) : nullptr;
-            require(dependency && typeid(*dependency)==typeid(rdd::OneToOneDependency<d::DataChunk>) &&
-                dependency->rdd_node()==source->native_core(),"native Final Sort input lost its actual OneToOne dependency");
-            const auto parts=sorted->partitions(), parent_parts=source->partitions();
-            require(parts->size()==parent_parts->size(),"native Final Sort input changed its partition domain");
-            for(size_t i=0;i<parts->size();++i)
-                require(parts->at(i)==parent_parts->at(i) && parts->at(i)->index()==int32_t(i) &&
-                    dependency->get_parents(int32_t(i))==std::vector<int32_t>{int32_t(i)},
-                    "native Final Sort input changed its actual parent partition mapping");
-            shuffle_parent=source;
-        }
+        const auto shuffle_parent=ordering_only_input(parent);
         const auto shuffle=access.cast<const NativeShuffledPlanningRDD>(shuffle_parent);
         const auto partial=shuffle ? access.cast<const NativeAggregatePlanningRDD>(shuffle->parent()) :
             access.cast<const NativeAggregatePlanningRDD>(shuffle_parent);

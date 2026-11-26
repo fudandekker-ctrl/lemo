@@ -1611,9 +1611,26 @@ DAG region在实际Sort RDD停下，选择真实SortNode/OrderSpec，输入为�
 
 NativeAggregatePhaseBinding 沿原 LocalKeys→完整 Hash Shuffle 或实际 Single→GlobalKeys 交接，保持同 query/parent、完整 key 顺序、实际 local producer、Shuffle handle/dependency/hash binding、partition 域与 buffer-offset 检查。旧的“键宽>=3即必须来自多 DISTINCT Expand”改为仅在**真实 Expand lineage**存在时执行其专用认证；普通三列及更宽整数 tuple 不冒充 Expand。无新的角色枚举、wire、Stage、物化或 Attempt 权威；空 states 与原 key-only 编译路径相同，DuckDB 仍拥有局部分组计算/资源。计数 DISTINCT 的实际 Expand producer、gid 元组和后继状态验证没有撤销。
 
-**仍未资格：** 初始零键 Distinct、非整数/带 annotation 或 alias 的键、computed grouping、SortAggregate key-only、无新 Shuffle 的普通 Hash local/global 复用，以及 INTERSECT/EXCEPT 的 NULL-safe Join/ALL→Generate 等完整后继能力。默认 native preparation 的可选 Hash→Sort 替换仍为关闭；本包没有靠修改它的开关获得路径。可用域的完整 Hash writer/reader 或实际 Single 是本包原 backend 前置，不宣称所有合法 Spark 物理替代都已覆盖。不同输入组合、优化开关、空/NULL/重复域和取消恢复仍需真实运行验收。
+**仍未资格：** 初始零键 Distinct、非整数/带 annotation 或 alias 的键、computed grouping、无新 Shuffle 的普通 Hash local/global 复用，以及 INTERSECT/EXCEPT 的 NULL-safe Join/ALL→Generate 等完整后继能力。Sort key-only 的后继源码及未验证范围见[排序阶段](#native-key-only-sort-aggregate)。默认 native preparation 的可选 Hash→Sort 替换仍为关闭，没有靠修改开关获得路径。可用域的完整 Hash writer/reader 或实际 Single 是本包原 backend 前置，不宣称所有合法 Spark 物理替代都已覆盖。不同输入组合、优化开关、空/NULL/重复域和取消恢复仍需真实运行验收。
 
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实读 Optimizer.scala 的 ReplaceDistinctWithAggregate、既有 C++ protected rule 列表/Replace Operators/AggUtils；固定 ReplaceOperatorSuite 的 Distinct→Aggregate 片段和 ColumnPruningSuite 的 Distinct/集合与被裁 Aggregate 输出片段只作源码依据。当前 native read checks、Session factory、NativeAggregatePhaseBinding/global_distinct_keys_producer、native group-only compiler、Project(empty) 行域和既有多 DISTINCT 夹具中 LocalKeys/GlobalKeys/空状态断言也已核读。**未编译、运行测试、新增/修改测试或独立 review；历史 COUNT DISTINCT、聚合或单块 PG 报告不认证本次 DISTINCT/UNION DISTINCT 新路径。**
+
+<a id="native-key-only-sort-aggregate"></a>
+### 无状态 SortAggregate 的阶段与排序包装（源码已接，未运行）
+
+本节接续 [DISTINCT grouping-only 链](#native-key-only-distinct)，不改变原 ReplaceHashWithSortAgg 默认开关。固定源既可将一个已满足输入排序的 HashAggregate 替为 SortAggregate，也可将有相同 logicalLink 的 Partial/Final 对合成 Complete；聚合函数列表为空时，源 forall(mode) 和 map(Complete) 都为空操作，不能从第一项或虚构函数取得阶段。
+
+[NativeAggregatePhaseBinding](../../src/spark_task/native_rdd_planning_bindings.cpp)现在区分实际边界：无 required distribution 是 LocalKeys；有分布要求且输入确为 LocalKeys producer 时仍经原 global_distinct_keys_producer 认证 GlobalKeys；仅 Sort key-only 且没有该 producer 的合并形状，才按 Complete 处理，并必须通过原 actual input/schema/ValidateRequirements、输入排序与完整 Single/Hash 分布域检查。Complete 不伪造 LocalKeys、Partial 或 buffer/state；实际聚合函数/attributes/states 都为空。只有分区数等于1的 UnknownPartitioning 仍不能冒充 Single。
+
+共享 ordering_only_input helper 从原普通 Final 的校验抽取，普通 Final 和 key-only producer 查找共用：只跨越实际 SortExec 的 NativeNarrowPlanningRDD，核同 context/services、完整 output/schema、partitioning、唯一精确 OneToOneDependency、父 core、每个分区对象/index/父映射。Project/Filter 是实际边界，不跳过；需要 local aggregate 的调用者仍必须找到它。此证明也在 GlobalKeys 重验时执行，不能仅靠 Sort 的名称或属性声明定位生产者。
+
+SortAggregate 的单键限制只为**无聚合状态的非空键元组**扩展；原普通函数阶段仍保单键域，整数键/type/annotation、输入顺序及非零实际分区域资格继续核验。局部与全局完整 tuple、offset、真实 Hash writer/reader 或 Single、Expand/gid 及计数 DISTINCT 的专用认证继续保留。CLI lowering 仅为经过绑定的 Sort Complete 零函数/零attributes/零states 多键形状补准入，未放开一般复合 COUNT 或任意 Complete。没有新增角色枚举、协议、准备批次或运行时权威。
+
+原 compile_native_aggregate_core 仍交 DuckDB 构建完整局部分组；原 compile_native_aggregate_output_sort 和 CLI core→PartitionLocal Sort 交接逐列安装实际输出顺序，因此有多个键时也保完整字典序及每列方向/NULL事实。内部核心/排序沿同一个 SortAggregate owner，不造中间 RDD 或强制额外 Stage；公开裁剪继续由原 Project（含零列行袋）完成。此处是既定 DuckDB Task 内实现适配，不声称照搬 JVM SortBasedAggregationIterator 的本地算法或性能。
+
+仍未资格：普通无新 Shuffle 的 Hash LocalKeys/GlobalKeys 复用、零实际分区域、raw computed/更广类型键、普通多键带状态 SortAggregate及其它未接生产者组合。没有改变可选 Hash→Sort 的默认值，关闭时原 Hash 路径仍在；启用后的实际查询、空/NULL/重复、多键顺序、公开裁剪、失败/取消/恢复及 AQE 组合尚未运行验收。
+
+实际读取固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ReplaceHashWithSortAgg.scala、SortAggregateExec.scala 和 ReplaceHashWithSortAggSuite.scala 全文；包括输入排序门禁、logicalLink、单/双替换、空输入按 grouping 区分及开启/关闭比较的源职责。原 C++ 替换规则、SortAggregate、phase binding/GlobalKeys/Final、CLI native aggregate、原分组核心/输出 Sort，以及 native_sort_aggregate_rdd_test 的排序证书/Complete/实际Single拒绝等相关片段只作源码依据。**本包未编译、运行/新增/修改测试或独立 review；不复用历史 Sort COUNT/多 DISTINCT 的报告宣称新 key-only 路径通过。**
 
 <a id="sort-aggregate-native-handoff-proposal"></a>
 ### SortAggregate 的原生生产交接（Complete FILTER 修订待验证）

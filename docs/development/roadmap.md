@@ -162,6 +162,8 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
+2026-11-26 key-only SortAggregate 阶段接缝已写入：真实排序包装/OneToOne/partition proof 共用原 Final 校验，区分 LocalKeys/GlobalKeys 与合并 Complete，完整多键顺序仍由原 native core→输出 Sort 承担；见[唯一 owner](../reference/spark-plan.md#native-key-only-sort-aggregate)。不改变默认 Hash→Sort 开关、不造假状态；本包未编译/测试/review。
+
 2026-11-26 `c2fe7cc1b` 已发布 main：DISTINCT→原 key-only 分组链已写入：原不可排除 Replace Operators 降低、两个 read check、Session/AggUtils→LocalKeys/GlobalKeys；公开结果裁剪仍保完整去重域，见[唯一 owner](../reference/spark-plan.md#native-key-only-distinct)。无假 COUNT 或新状态权威；Hash/Single 与整数键资格之外仍明确拒绝，本包未编译/测试/review。
 
 2026-11-26 `61b9a06e0` 已发布 main：PG 已绑定多查询块结构包已写入：按 query 边递归、每次 occurrence 独立字段/聚合/窗口作用域，集合按 PG 目标类型对齐并映射原节点；详见[绑定块 owner](../reference/planning-kernel.md#bound-query-block-ingress)。物化/相关子查询仍要求各自 owner，Distinct/Intersect/Except 结构不等于已接完整 read/backend 资格；本包未编译/测试/review。

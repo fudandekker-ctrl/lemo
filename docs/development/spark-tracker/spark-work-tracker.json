@@ -3090,7 +3090,7 @@
       "published": true,
       "accepted": false,
       "delivery": "c2fe7cc1b 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
-      "next": "继续集合NULL-safe Join/ALL后继模块及绑定后重绑、Planner/准备与AQE实际消费者；不扩前端解析。",
+      "next": "Sort key-only阶段/排序包装后继源码已写入；继续真实集合/准备/AQE消费者及剩余Hash域，不扩前端解析。",
       "note": "无假COUNT；局部保完整键、全局裁剪由普通Project表达。Sort key-only/普通无Shuffle Hash复用及更广类型仍未资格；历史报告不计本包通过。",
       "documents": [
         "docs/reference/spark-plan.md#native-key-only-distinct"
@@ -3098,6 +3098,37 @@
       "related_task_ids": [],
       "depends_on": [
         "CORE-BOUND-QUERY-BLOCK-INGRESS"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-NATIVE-KEY-ONLY-SORT-AGGREGATE",
+      "title": "接续无状态SortAggregate阶段与排序包装证明",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-NATIVE-KEY-ONLY-SORT-AGGREGATE",
+      "source": "固定Spark4.0.1 ReplaceHashWithSortAgg/SortAggregateExec及替换suite全文；原native phase/Final/GlobalKeys、CLI core与输出Sort实际消费者。",
+      "goal": "保空聚合函数时的真实阶段、排序包装依赖、完整键域与多键输出顺序，不用假COUNT或新状态表达。",
+      "acceptance": "原准备/phase binding/CLI接线；开启与关闭、空/NULL/重复、多键顺序、裁剪/取消恢复等运行另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/独立review。",
+      "next": "继续真实物理准备/绑定后重绑与集合/AQE消费者；Hash无新Shuffle复用和其它未资格域沿原owner。",
+      "note": "仅空状态非空整数键元组扩多键Sort；普通带状态Sort仍保原单键域。默认开关未变，零实际分区及更广类型未资格。",
+      "documents": [
+        "docs/reference/spark-plan.md#native-key-only-sort-aggregate"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-NATIVE-KEY-ONLY-DISTINCT"
       ],
       "reports": [],
       "updated": "2026-11-26"
@@ -29873,7 +29904,7 @@
         "published": true,
         "accepted": false,
         "delivery": "c2fe7cc1b 已推送远端 main；仅源码交付，未编译/测试/独立 review。",
-        "next": "继续集合NULL-safe Join/ALL后继模块及绑定后重绑、Planner/准备与AQE实际消费者；不扩前端解析。",
+        "next": "Sort key-only阶段/排序包装后继源码已写入；继续真实集合/准备/AQE消费者及剩余Hash域，不扩前端解析。",
         "note": "无假COUNT；局部保完整键、全局裁剪由普通Project表达。Sort key-only/普通无Shuffle Hash复用及更广类型仍未资格；历史报告不计本包通过。",
         "documents": [
           "docs/reference/spark-plan.md#native-key-only-distinct"
@@ -29881,6 +29912,37 @@
         "related_task_ids": [],
         "depends_on": [
           "CORE-BOUND-QUERY-BLOCK-INGRESS"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-NATIVE-KEY-ONLY-SORT-AGGREGATE",
+        "title": "接续无状态SortAggregate阶段与排序包装证明",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-NATIVE-KEY-ONLY-SORT-AGGREGATE",
+        "source": "固定Spark4.0.1 ReplaceHashWithSortAgg/SortAggregateExec及替换suite全文；原native phase/Final/GlobalKeys、CLI core与输出Sort实际消费者。",
+        "goal": "保空聚合函数时的真实阶段、排序包装依赖、完整键域与多键输出顺序，不用假COUNT或新状态表达。",
+        "acceptance": "原准备/phase binding/CLI接线；开启与关闭、空/NULL/重复、多键顺序、裁剪/取消恢复等运行另验收。",
+        "status": "方案成型",
+        "published": false,
+        "accepted": false,
+        "delivery": "本地源码写入；未编译/测试/独立review。",
+        "next": "继续真实物理准备/绑定后重绑与集合/AQE消费者；Hash无新Shuffle复用和其它未资格域沿原owner。",
+        "note": "仅空状态非空整数键元组扩多键Sort；普通带状态Sort仍保原单键域。默认开关未变，零实际分区及更广类型未资格。",
+        "documents": [
+          "docs/reference/spark-plan.md#native-key-only-sort-aggregate"
+        ],
+        "related_task_ids": [],
+        "depends_on": [
+          "CORE-NATIVE-KEY-ONLY-DISTINCT"
         ],
         "reports": [],
         "updated": "2026-11-26"
