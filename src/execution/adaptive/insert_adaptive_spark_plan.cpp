@@ -62,7 +62,7 @@ PlanAdaptiveSubqueries::SubqueryMap InsertAdaptiveSparkPlan::build_subquery_map(
             c::TreePattern::DYNAMIC_PRUNING_SUBQUERY})) return result;
     auto access = c::CurrentAccess::get();
     plan->foreach([&](Ptr node) {
-        for (auto expression : node->expressions()) if (expression->contains_pattern(c::TreePattern::PLAN_EXPRESSION))
+        for (auto expression : node->expressions()) if (expression->tree_pattern_bits().contains_pattern(c::TreePattern::PLAN_EXPRESSION))
             expression->foreach([&](c::Expression::Ptr value) {
                 if (!access.cast<const c::ScalarSubquery>(value) && !access.cast<const c::ListQuery>(value) &&
                         !access.cast<const c::DynamicPruningSubquery>(value)) return;

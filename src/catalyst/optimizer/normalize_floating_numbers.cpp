@@ -8,6 +8,7 @@
 #include "lemo/catalyst/expressions/higher_order_functions.hpp"
 #include "lemo/catalyst/expressions/constraint_expressions.hpp"
 #include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/catalyst/planning/patterns.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"

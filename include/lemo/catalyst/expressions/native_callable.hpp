@@ -18,7 +18,7 @@
 #pragma once
 #include "lemo/catalyst/expressions/struct_field.hpp"
 #include "lemo/catalyst/expressions/expr_id.hpp"
-#include "lemo/catalyst/trees/planning_fields.hpp"
+#include "lemo/catalyst/expressions/planning_native_values.hpp"
 #include "lemo/catalyst/expressions/native_function_definition.hpp"
 namespace lemo::catalyst {
 // Backend-owned unary calculation definition. The planner has no invocation
@@ -80,8 +80,8 @@ class OrderedFilterCallable final : public NativeScalarCallable {
 public:
     OrderedFilterCallable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : NativeScalarCallable(access), fields_(std::move(args.fields)) {}
-    NativeCallablePtr inner() const { auto access = CurrentAccess::get(); return access.local(fields_.get<1>()); }
-    NativeCallablePtr outer() const { auto access = CurrentAccess::get(); return access.local(fields_.get<2>()); }
+    NativeCallablePtr inner() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<1>()); }
+    NativeCallablePtr outer() const { auto access = execution::CurrentAccess::get(); return access.local(fields_.get<2>()); }
     ExprId identity() const override { return fields_.get<0>(); }
     const AnnotatedType &argument_type() const override { return inner()->argument_type(); }
     const AnnotatedType &result_type() const override { return outer()->result_type(); }

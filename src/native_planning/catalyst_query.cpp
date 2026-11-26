@@ -658,6 +658,26 @@ private:
         }
         return c::NodeFactory<c::Aggregate>::make(access, std::move(groups),std::move(outputs),child);
     }
+    void coerce_comparison_inputs(c::Expression::Ptr &left, c::Expression::Ptr &right,
+            d::ExpressionType operation, const c::LogicalPlan::Attributes &visible) {
+        // PG has admitted the operator and retained its typed operands. DuckDB
+        // owns the comparison domain; materialize its required conversions in
+        // the permanent LP before publishing native comparison facts.
+        d::LogicalType common;
+        connection_.context->RunFunctionInTransaction([&] {
+            common = d::BoundComparisonExpression::BindComparison(*connection_.context,
+                left->data_type(), right->data_type(), operation);
+        });
+        auto access = execution::CurrentAccess::get();
+        CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
+        const auto convert = [&](c::Expression::Ptr value) -> c::Expression::Ptr {
+            if (value->data_type().EqualsIncludingCollation(common)) return value;
+            consume_entries(1);
+            return compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,value,common));
+        };
+        left = convert(left);
+        right = convert(right);
+    }
     bool same_group_descriptor(const Expression &left,const Expression &right) {
         consume_entries(1);
         if (!left || !right) return left==right;
@@ -914,6 +934,7 @@ private:
             consume_entries(1); // One bound description becomes Not(EqualNullSafe).
             auto left=scalar(value->children[0],visible);
             auto right=scalar(value->children[1],visible);
+            coerce_comparison_inputs(left,right,d::ExpressionType::COMPARE_NOT_DISTINCT_FROM,visible);
             auto equality=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_equality(
                 c::NodeFactory<c::EqualNullSafe>::make(access,left,right));
             return c::NodeFactory<c::Not>::make(access,equality);
@@ -922,20 +943,14 @@ private:
         if (value->kind==ExpressionKind::Compare) {
             require(value->children.size()==2,"Catalyst ingress comparison arity");
             auto left=scalar(value->children[0],visible),right=scalar(value->children[1],visible);
-            if (!left->data_type().EqualsIncludingCollation(right->data_type())) {
-                // Native type-only comparison binding selects its exact common
-                // domain; publish each required conversion as a permanent Cast.
-                d::LogicalType target;
-                connection_.context->RunFunctionInTransaction([&] {
-                    require(d::BoundComparisonExpression::TryBindComparison(*connection_.context,left->data_type(),
-                        right->data_type(),target,value->name=="=" || value->name=="<>"?
-                        d::ExpressionType::COMPARE_EQUAL:d::ExpressionType::COMPARE_LESSTHAN),
-                        "Catalyst ingress comparison has no native common input type");
-                });
-                CatalystExpressionCompiler compiler(connection_,c::AttributeSeq(visible));
-                for (auto *operand : {&left,&right}) if (!(*operand)->data_type().EqualsIncludingCollation(target))
-                    *operand=compiler.bind_cast(c::NodeFactory<c::Cast>::make(access,*operand,target));
-            }
+            d::ExpressionType operation;
+            if (value->name=="=" || value->name=="<>") operation=d::ExpressionType::COMPARE_EQUAL;
+            else if (value->name=="<") operation=d::ExpressionType::COMPARE_LESSTHAN;
+            else if (value->name=="<=") operation=d::ExpressionType::COMPARE_LESSTHANOREQUALTO;
+            else if (value->name==">") operation=d::ExpressionType::COMPARE_GREATERTHAN;
+            else if (value->name==">=") operation=d::ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+            else throw std::invalid_argument("Catalyst ingress comparison operator is not yet supported");
+            coerce_comparison_inputs(left,right,operation,visible);
             execution::PlanningBorrow<const c::BinaryComparison> result;
             if(value->name=="=" || value->name=="<>") result=c::NodeFactory<c::EqualTo>::make(access, left,right);
             else if(value->name=="<") result=c::NodeFactory<c::LessThan>::make(access, left,right);
