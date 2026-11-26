@@ -2939,9 +2939,9 @@
       "goal": "保child/表达式顺序、唯一scope/ID/evaluator及原控制流分类，不增计算或状态权威。",
       "acceptance": "原Resolver全行为配套调用及完整Limit验证；真实native表达式/目录/PG组合另验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码写入；未编译/测试/review。",
+      "delivery": "源码提交 8861d7183 已推送远端 main；未编译/测试/review。",
       "next": "继续完整ExpressionResolver专用helper及原模块依赖；native输入和View捕获服务资格留原owner。",
       "note": "复用原ConstantEvaluator/NativeInlineTableEvaluator；generic表达式仍拒绝，未声明任意Limit/VALUES SQL成功。",
       "documents": [

@@ -160,7 +160,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 Resolver inline table/子查询列别名/Global-LocalLimit 分派、完整 LimitExpressionResolver、Project Star 及 Guard/Validator 配套已按固定源写入，见[原 owner](../reference/catalyst-rules.md#resolver-operator-dispatch)。复用原 native 求值，不改生产输入资格；完整表达式 binder/目录/真实组合仍待闭合，本包未编译/测试/review。
+2026-11-26 源码提交 `8861d7183` 已推送 main：Resolver inline table/子查询列别名/Global-LocalLimit 分派、完整 LimitExpressionResolver、Project Star 及 Guard/Validator 配套已按固定源写入，见[原 owner](../reference/catalyst-rules.md#resolver-operator-dispatch)。复用原 native 求值，不改生产输入资格；完整表达式 binder/目录/真实组合仍待闭合，本包未编译/测试/review。
 
 2026-11-26 源码提交 `a2ccc2468` 已推送 main：UnionResolver 完整分支 scope/mapping、源两层去重、pairwise widening/Cast 与外层身份合并已写入并接原 Resolver，见[原 owner](../reference/catalyst-rules.md#union-resolver)。native wider 策略与实际 SQL/Worker 组合未验收；本包未编译/测试/review。
 
