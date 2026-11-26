@@ -20,10 +20,10 @@
 #include "lemo/catalyst/rules/rule.hpp"
 namespace lemo::execution::reuse {
 class ReuseExchangeAndSubquery final : public catalyst::Rule<SparkPlan> {
-    struct GCArgs { std::string name; std::tuple<bool, bool> fields; };
+    struct GCArgs { std::string name; std::tuple<bool, bool, bool> fields; };
     friend struct catalyst::NodeFactory<ReuseExchangeAndSubquery>;
-    static GCArgs prepare(PlanningOwnerAccess &, bool exchange_enabled = true, bool subquery_enabled = true) {
-        return {"org.apache.spark.sql.execution.reuse.ReuseExchangeAndSubquery", {exchange_enabled, subquery_enabled}};
+    static GCArgs prepare(PlanningOwnerAccess &, bool exchange_enabled = true, bool subquery_enabled = true, bool native_hash_only = false) {
+        return {"org.apache.spark.sql.execution.reuse.ReuseExchangeAndSubquery", {exchange_enabled, subquery_enabled, native_hash_only}};
     }
 public:
     ReuseExchangeAndSubquery(PlanningOwnerAccess &access, GCArgs &&args) noexcept
@@ -33,6 +33,6 @@ public:
 private:
     bool exchange_reuse_enabled() const { return fields_.get<0>(); }
     bool subquery_reuse_enabled() const { return fields_.get<1>(); }
-    catalyst::PlanningFields<bool, bool> fields_;
+    catalyst::PlanningFields<bool, bool, bool> fields_;
 };
 } // namespace lemo::execution::reuse

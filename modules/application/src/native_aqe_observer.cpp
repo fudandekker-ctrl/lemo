@@ -921,18 +921,23 @@ public:
             throw e::UnsupportedQueryExecutionPath("source Exchange child substitution changes lowered computation");
         // Every substituted Shuffle edge is an issued original or a clone
         // constructed here. Equal foreign Exchanges cannot mint provenance.
-        after->foreach([&](const auto &node) {
+        const std::function<void(e::SparkPlan::Ptr)> verify = [&](const auto &node) {
+            if (auto reused = access.cast<const e::exchange::ReusedExchangeExec>(node)) {
+                verify(reused->child());
+                return;
+            }
             if (auto shuffle = access.cast<const e::exchange::ShuffleExchangeLike>(node)) (void)binding(shuffle);
-        });
-        child->foreach([&](const auto &node) {
             if (auto stage = access.cast<const aq::ShuffleQueryStageExec>(node)) {
                 const auto source = binding(stage->shuffle());
                 const auto found = fields_.get<4>().find(source.exchange_id);
                 nd::require(found != fields_.get<4>().end() && !fields_.get<6>().count(source.exchange_id) &&
                     stage->runtime() == std::get<0>(found->second).get() && stage->outcome() == access.local(std::get<1>(found->second)),
                     "source child substitution contains a foreign or revoked Stage");
+                return;
             }
-        });
+            for (auto input : node->children()) verify(input);
+        };
+        verify(child);
         auto rebuilt = access.cast<const e::exchange::ShuffleExchangeLike>(exchange->make_copy({child}));
         nd::require(bool(rebuilt),"source Hash reconstruction changed Exchange type");
         derived_.get<0>().emplace_back(access.member(rebuilt),b.exchange_id);

@@ -1,3 +1,4 @@
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -585,7 +586,28 @@ AdaptiveSparkPlanExec::LogicalPtr AdaptiveSparkPlanExec::replace_with_query_stag
         auto logical = stage->get_tag_value(TEMP_LOGICAL_PLAN_TAG);
         if (!logical) if (auto link = stage->logical_link()) logical = link;
         if (!logical) throw std::logic_error("AQE stage replacement requires actual logical node");
-        auto physical = current->collect_first<SparkPlan::Ptr>([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
+        // A native shared reader can have an ordinal Alias projection for
+        // the other logical occurrence. That projection, not the cached
+        // producer's logical link, defines the reused occurrence's output.
+        std::optional<SparkPlan::Ptr> occurrence;
+        if (auto shuffle = access.cast<const ShuffleQueryStageExec>(stage);
+                shuffle && access.cast<const exchange::ReusedExchangeExec>(shuffle->plan())) {
+            occurrence = current->collect_first<SparkPlan::Ptr>([&](const auto &node) -> std::optional<SparkPlan::Ptr> {
+                auto project = access.cast<const ProjectExec>(node);
+                if (!project || project->child() != stage ||
+                        !access.cast<const c::RepartitionByExpression>(project->logical_link())) return {};
+                const auto input = stage->output();
+                const auto expressions = project->project_list();
+                if (input.size() != expressions.size()) return {};
+                for (size_t i = 0; i < input.size(); ++i) {
+                    auto alias = access.cast<const c::Alias>(expressions[i]);
+                    if (!alias || !alias->child()->fast_equals(*input[i])) return {};
+                }
+                return node;
+            });
+            if (occurrence) logical = (*occurrence)->logical_link();
+        }
+        auto physical = occurrence ? occurrence : current->collect_first<SparkPlan::Ptr>([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
             if (node == stage) return node;
             if (auto tag = node->get_tag_value(TEMP_LOGICAL_PLAN_TAG); tag && *tag == *logical) return node;
             if (node->logical_link() == *logical) return node;
@@ -622,7 +644,8 @@ AdaptiveSparkPlanExec::LogicalPtr AdaptiveSparkPlanExec::replace_with_query_stag
             SparkPlan::AdaptiveLogicalLinkScope links(logical_plan);
             semantic_physical->set_logical_link(*logical);
         }
-        set_temp_tag_recursive(semantic_physical,*logical);
+        if (occurrence) semantic_physical->set_tag_value(TEMP_LOGICAL_PLAN_TAG,*logical);
+        else set_temp_tag_recursive(semantic_physical,*logical);
         auto replacement = c::NodeFactory<LogicalQueryStage>::make(access,*logical,semantic_physical);
         logical_plan = logical_plan->transform_down([&](const LogicalPtr &node) -> std::optional<LogicalPtr> {
             if (node == *logical) return replacement;
