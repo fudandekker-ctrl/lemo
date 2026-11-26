@@ -387,6 +387,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 const auto spec=expression?expression->window_spec():nullptr;
                 const auto frame=spec?plan_cast<const c::SpecifiedWindowFrame>(spec->frame_specification()):nullptr;
                 const auto nth=expression?plan_cast<const c::NthValue>(expression->window_function()):nullptr;
+                const auto navigation=expression?plan_cast<const c::LeadLag>(expression->window_function()):nullptr;
                 const auto aggregate=expression?plan_cast<const c::AggregateExpression>(expression->window_function()):nullptr;
                 const auto native=aggregate?plan_cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):nullptr;
                 const bool prefix=frame && plan_cast<const c::CurrentRow>(frame->upper()) && !window_node->order_spec().empty();
@@ -396,6 +397,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                     spec->order_spec().size()!=window_node->order_spec().size() ||
                     !((function && function->binding_matches_input() && !window_node->order_spec().empty() && function->accepts_frame(*frame)) ||
                       (nth && nth->binding_matches_input() && !window_node->order_spec().empty()) ||
+                      (navigation && navigation->binding_matches_input() && !window_node->order_spec().empty() && navigation->accepts_frame(*frame)) ||
                       (native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
                         !aggregate->is_distinct() && !aggregate->filter())))
                     throw UnsupportedQueryExecutionPath("native Window requires a complete bound ranking/value/basic aggregate and its actual frame");

@@ -1394,12 +1394,14 @@ void metadata(const e::window::WindowExec &node) {
                 "native Window expression ORDER differs from its actual operator");
         const auto frame=e::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
         const auto rank=e::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
+        const auto navigation=e::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function());
         const auto nth=e::CurrentAccess::get().cast<const c::NthValue>(expression->window_function());
         const auto aggregate=e::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
         const auto native=aggregate?e::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>{};
         require(frame && native_basic_window_frame_supported(*frame,!node.order_spec().empty()) &&
             ((rank && rank->binding_matches_input() && !node.order_spec().empty() && rank->accepts_frame(*frame)) ||
              (nth && nth->binding_matches_input() && !node.order_spec().empty()) ||
+             (navigation && navigation->binding_matches_input() && !node.order_spec().empty() && navigation->accepts_frame(*frame)) ||
              (aggregate && native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
                 !aggregate->is_distinct() && !aggregate->filter())),
             "native Window requires a bound function and its complete actual frame");

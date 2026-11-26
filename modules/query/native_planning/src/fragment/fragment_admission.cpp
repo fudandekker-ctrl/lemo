@@ -321,7 +321,11 @@ void validate_fragment(d::LogicalOperator &op, size_t depth, std::vector<d::vect
             // IGNORE NULLS is implemented by the fixed NthValue native kernel.
             // Authenticate that kernel on both serialization and Worker restore;
             // a same-name function or an aggregate cannot gain the modifier.
-            if(window.IgnoreNulls())validate_native_nth_value_window(window);
+            if(window.IgnoreNulls()) {
+                if(window.WindowFunction() && window.WindowFunction()->window_enum==d::ExpressionType::WINDOW_NTH_VALUE)
+                    validate_native_nth_value_window(window);
+                else validate_native_lead_lag_window(window);
+            }
             require(!window.Distinct() && window.ArgOrders().empty(),
                 "unsupported native window modifiers");
             using X=d::WindowExcludeMode;

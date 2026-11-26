@@ -12,56 +12,65 @@
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <tuple>
+#include <limits>
 namespace lemo {
 namespace c=catalyst;namespace d=duckdb;
 namespace {
 auto callbacks(const d::WindowFunctionCallbacks &f){return std::tie(f.bind,f.bounds,f.sharing,f.global,f.local,f.sink,f.finalize,f.evaluate,f.can_stream,f.streaming_state,f.stream,f.serialize,f.deserialize);}
 auto properties(const d::WindowFunctionProperties &p){return std::tie(p.stability,p.null_handling,p.errors,p.collation_handling,p.can_distinct,p.can_filter,p.can_order_by,p.can_exclude,p.can_ignore_nulls);}
-void validate(const d::BoundWindowExpression &window,const d::LogicalType &type,bool ignore){
-    const auto expected=d::NthValueFun::GetFunction();const auto &fn=window.WindowFunction();
+d::WindowFunction value_builtin(c::NativeValueWindowKind kind) {
+    if(kind==c::NativeValueWindowKind::Lead)return d::LeadFun::GetFunction();
+    if(kind==c::NativeValueWindowKind::Lag)return d::LagFun::GetFunction();
+    return d::NthValueFun::GetFunction();
+}
+void validate(const d::BoundWindowExpression &window,const d::LogicalType &type,bool ignore,c::NativeValueWindowKind kind=c::NativeValueWindowKind::NthValue){
+    const auto expected=value_builtin(kind);const auto &fn=window.WindowFunction();
     if(!fn || window.AggregateFunction() || fn->window_enum!=expected.window_enum ||
         callbacks(fn->GetCallbacks())!=callbacks(expected.GetCallbacks()) || properties(fn->GetProperties())!=properties(expected.GetProperties()) ||
-        !window.GetReturnType().EqualsIncludingCollation(type) || window.IgnoreNulls()!=ignore || window.GetChildren().size()!=2)
+        !window.GetReturnType().EqualsIncludingCollation(type) || window.IgnoreNulls()!=ignore || window.GetChildren().size()!=(kind==c::NativeValueWindowKind::NthValue?size_t(2):size_t(3)))
         throw std::invalid_argument("native NthValue is not the fixed builtin value-window implementation");
 }
-d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,const d::LogicalType &type,int32_t offset,bool ignore){
+d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,const d::LogicalType &type,int32_t offset,bool ignore,c::NativeValueWindowKind kind=c::NativeValueWindowKind::NthValue){
     d::unique_ptr<d::BoundWindowExpression> result;
     connection.context->RunFunctionInTransaction([&]{
-        auto &entry=d::Catalog::GetEntry<d::WindowFunctionCatalogEntry>(*connection.context,d::QualifiedName(d::Identifier("system"),d::Identifier("main"),d::Identifier("nth_value")));
+        auto &entry=d::Catalog::GetEntry<d::WindowFunctionCatalogEntry>(*connection.context,d::QualifiedName(d::Identifier("system"),d::Identifier("main"),d::Identifier(kind==c::NativeValueWindowKind::Lead?"lead":kind==c::NativeValueWindowKind::Lag?"lag":"nth_value")));
         d::vector<std::pair<d::Identifier,d::unique_ptr<d::Expression>>> arguments;
         arguments.emplace_back(d::Identifier(),d::make_uniq<d::BoundReferenceExpression>(type,0));
         arguments.emplace_back(d::Identifier(),d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(offset)));
+        if(kind!=c::NativeValueWindowKind::NthValue)
+            arguments.emplace_back(d::Identifier(),d::make_uniq<d::BoundConstantExpression>(d::Value(type)));
         d::vector<d::LogicalType> orders,arg_orders;d::ErrorData error;
         result=d::FunctionBinder(*connection.context).BindWindowFunction(entry,std::move(arguments),error,orders,arg_orders);
         if(!result)error.Throw();if(!result)throw std::logic_error("native NthValue binding returned no window");
         result->IgnoreNullsMutable()=ignore;result->WindowStartMutable()=d::WindowBoundary::UNBOUNDED_PRECEDING;
-        result->WindowEndMutable()=d::WindowBoundary::CURRENT_ROW_ROWS;validate(*result,type,ignore);
+        result->WindowEndMutable()=d::WindowBoundary::CURRENT_ROW_ROWS;validate(*result,type,ignore,kind);
     });return result;
 }
 bool same_snapshot(const NativeExpressionSnapshot&a,const NativeExpressionSnapshot&b){return a.version==b.version && a.build==b.build && a.dialect_compatibility_mode==b.dialect_compatibility_mode && a.payload==b.payload && a.properties.type.EqualsIncludingCollation(b.properties.type) && a.properties.foldable==b.properties.foldable && a.properties.consistent==b.properties.consistent && a.properties.volatile_expression==b.properties.volatile_expression && a.properties.can_throw==b.properties.can_throw;}
 class Definition final:public c::NativeNthValueDefinition{
-    using Fields = c::PlanningFields<c::QualifiedNative<d::LogicalType>, int32_t, bool, c::QualifiedNative<NativeExpressionSnapshot>>;
+    using Fields = c::PlanningFields<c::QualifiedNative<d::LogicalType>, int32_t, bool, c::QualifiedNative<NativeExpressionSnapshot>, c::NativeValueWindowKind>;
     struct GCArgs { Fields fields; };
     friend struct c::NodeFactory<Definition>;
-    static GCArgs prepare(c::PlanningOwnerAccess &, d::LogicalType type, int32_t offset, bool ignore, NativeExpressionSnapshot snapshot) {
+    static GCArgs prepare(c::PlanningOwnerAccess &, d::LogicalType type, int32_t offset, bool ignore, NativeExpressionSnapshot snapshot, c::NativeValueWindowKind kind=c::NativeValueWindowKind::NthValue) {
         auto value_0 = c::qualify_native(std::move(type));
         auto value_1 = offset;
         auto value_2 = ignore;
         auto value_3 = c::qualify_native(std::move(snapshot));
-        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3)))};
+        return {Fields(std::make_tuple(std::move(value_0), std::move(value_1), std::move(value_2), std::move(value_3), kind))};
     }
 public:
     Definition(c::PlanningOwnerAccess &access, GCArgs &&args) noexcept : c::NativeNthValueDefinition(access), fields_(std::move(args.fields)) {}
     void Trace(cppgc::Visitor *v) const override { c::NativeNthValueDefinition::Trace(v); fields_.Trace(v); }
+    c::NativeValueWindowKind value_window_kind() const override { return fields_.get<4>(); }
     const d::LogicalType &input_type()const override{return stored_type();}int32_t offset()const override{return stored_offset();}bool ignore_nulls()const override{return stored_ignore();}
     bool deterministic()const override{return stored_snapshot().properties.consistent&&!stored_snapshot().properties.volatile_expression;}
-    bool equals(const c::NativeNthValueDefinition&other)const override{const auto*p=dynamic_cast<const Definition*>(&other);return p&&stored_type().EqualsIncludingCollation(p->stored_type())&&stored_offset()==p->stored_offset()&&stored_ignore()==p->stored_ignore()&&same_snapshot(stored_snapshot(),p->stored_snapshot());}
+    bool equals(const c::NativeNthValueDefinition&other)const override{const auto*p=dynamic_cast<const Definition*>(&other);return p&&value_window_kind()==p->value_window_kind()&&stored_type().EqualsIncludingCollation(p->stored_type())&&stored_offset()==p->stored_offset()&&stored_ignore()==p->stored_ignore()&&same_snapshot(stored_snapshot(),p->stored_snapshot());}
     size_t hash_code()const override{return std::hash<std::string>{}(stored_snapshot().payload);}
     d::unique_ptr<d::BoundWindowExpression> restore(d::Connection&connection)const{
-        auto current=bind_template(connection,stored_type(),stored_offset(),stored_ignore());
+        auto current=bind_template(connection,stored_type(),stored_offset(),stored_ignore(),value_window_kind());
         if(!same_snapshot(stored_snapshot(),snapshot_native_expression(connection,*current)))throw std::invalid_argument("native NthValue binding environment changed; rebind required");
         auto restored=restore_native_expression(connection,stored_snapshot());auto *window=dynamic_cast<d::BoundWindowExpression*>(restored.get());
-        if(!window)throw std::invalid_argument("native NthValue restored a different expression family");validate(*window,stored_type(),stored_ignore());
+        if(!window)throw std::invalid_argument("native NthValue restored a different expression family");validate(*window,stored_type(),stored_ignore(),value_window_kind());
         restored.release();return d::unique_ptr<d::BoundWindowExpression>(window);
     }
 private:
@@ -106,6 +115,74 @@ void validate_native_nth_value_window(const d::BoundWindowExpression &window) {
     if(!window.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()) ||
         window.GetChildren()[1]->GetReturnType()!=d::LogicalType::BIGINT)
         throw std::invalid_argument("native NthValue Window argument types differ from its fixed kernel");
+}
+void validate_native_lead_lag_window(const d::BoundWindowExpression &window) {
+    const auto kind=window.WindowFunction() && window.WindowFunction()->window_enum==d::ExpressionType::WINDOW_LEAD?
+        c::NativeValueWindowKind::Lead:c::NativeValueWindowKind::Lag;
+    validate(window,window.GetReturnType(),window.IgnoreNulls(),kind);
+    if(!window.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()) ||
+        window.GetChildren()[1]->GetReturnType()!=d::LogicalType::BIGINT ||
+        !window.GetChildren()[2]->GetReturnType().EqualsIncludingCollation(window.GetReturnType()))
+        throw std::invalid_argument("native Lead/Lag kernel argument types changed");
+}
+execution::PlanningBorrow<const c::LeadLag> bind_native_lead_lag(d::Connection &connection,const execution::PlanningBorrow<const c::LeadLag> &function) {
+    auto access=c::CurrentAccess::get();
+    if(!function || (!access.cast<const c::Lead>(function) && !access.cast<const c::Lag>(function)) || !function->children_resolved())
+        throw std::invalid_argument("native Lead/Lag requires its concrete descriptor and resolved operands");
+    const auto check=function->check_input_data_types();
+    if(!check.is_success())throw std::invalid_argument("native Lead/Lag: "+check.message);
+    auto control=function->input_offset();auto count=c::IntegerLiteral::unapply(*control);
+    if(!count) {
+        auto value=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(control);
+        if(value.type()!=d::LogicalType::INTEGER || value.IsNull())throw std::invalid_argument("native Lead/Lag offset must be non-NULL INTEGER");
+        count=value.GetValue<int32_t>();
+        const auto original=control;
+        control=c::CurrentOrigin::with_origin(original->origin(),[&]{return c::NodeFactory<c::Literal>::make(access,std::move(value),original->type_annotations());});
+        control->copy_tags_from(*original);
+    }
+    if(!function->is_lead() && *count==std::numeric_limits<int32_t>::min())
+        throw std::invalid_argument("native Lag source offset negation overflows INTEGER");
+    auto value=function->default_value();
+    if(value->data_type()==d::LogicalType::SQLNULL) {
+        const auto literal=access.cast<const c::Literal>(value);
+        if(!literal || !literal->value().IsNull())throw std::invalid_argument("Lead/Lag NULL default must be a literal");
+        const auto original=value;
+        value=c::CurrentOrigin::with_origin(original->origin(),[&] {
+            return c::NodeFactory<c::Literal>::make(access,d::Value(function->input()->data_type()),function->input()->type_annotations());
+        });
+        value->copy_tags_from(*original);
+    }
+    if(!value->data_type().EqualsIncludingCollation(function->input()->data_type()) ||
+        !c::same_type_annotations(value->type_annotations(),function->input()->type_annotations()))
+        throw std::invalid_argument("native Lead/Lag default requires its prepared input type and annotations");
+    const auto kind=function->is_lead()?c::NativeValueWindowKind::Lead:c::NativeValueWindowKind::Lag;
+    auto native=bind_template(connection,function->input()->data_type(),*count,function->ignore_nulls(),kind);
+    auto definition=c::NodeFactory<Definition>::make(access,function->input()->data_type(),*count,function->ignore_nulls(),snapshot_native_expression(connection,*native),kind);
+    auto result=c::CurrentOrigin::with_origin(function->origin(),[&]()->execution::PlanningBorrow<const c::LeadLag>{
+        if(function->is_lead())return c::NodeFactory<c::Lead>::make(access,function->input(),control,value,function->ignore_nulls(),definition);
+        return c::NodeFactory<c::Lag>::make(access,function->input(),control,value,function->ignore_nulls(),definition);
+    });
+    result->copy_tags_from(*function);return result;
+}
+d::unique_ptr<d::BoundWindowExpression> compile_native_lead_lag_kernel(d::Connection &connection,const c::WindowExpression &expression,const c::AttributeSeq &input,bool presence) {
+    const auto function=c::CurrentAccess::get().cast<const c::LeadLag>(expression.window_function());
+    const auto frame=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression.window_spec()->frame_specification());
+    if(!function || !function->binding_matches_input() || !expression.window_spec()->resolved() ||
+        expression.window_spec()->order_spec().empty() || !frame || frame->frame_type()!=c::RowFrame ||
+        !frame->lower()->fast_equals(*function->offset()) || !frame->upper()->fast_equals(*function->offset()))
+        throw std::invalid_argument("native Lead/Lag requires its actual analyzed ORDER and fake offset frame");
+    const auto definition=c::CurrentAccess::get().cast<const Definition>(function->definition());
+    if(!definition)throw std::invalid_argument("Lead/Lag requires the native definition owner");
+    auto result=definition->restore(connection);
+    if(presence)result=bind_template(connection,d::LogicalType::BOOLEAN,definition->offset(),
+        function->ignore_nulls() && definition->offset()!=0,definition->value_window_kind());
+    else result->GetChildrenMutable()[0]=CatalystExpressionCompiler(connection,input).compile(function->input());
+    CatalystExpressionCompiler compiler(connection,input);
+    for(const auto &partition:expression.window_spec()->partition_spec()) {
+        auto key=prepare_native_grouping_key(connection,compiler.compile(partition));result->PartitionsMutable().push_back(std::move(key.key));
+    }
+    for(const auto &order:expression.window_spec()->order_spec())result->OrderByMutable().push_back(compiler.compile_order(*order));
+    apply_native_basic_window_frame(connection,*result,*frame);return result;
 }
 execution::PlanningBorrow<const c::NthValue> bind_native_nth_value(d::Connection&connection,const execution::PlanningBorrow<const c::NthValue>&nth){
     auto access = execution::CurrentAccess::get();

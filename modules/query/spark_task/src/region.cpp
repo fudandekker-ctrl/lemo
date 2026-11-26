@@ -16,6 +16,7 @@
 #include "lemo/execution/exchange/validate_requirements.hpp"
 #include "lemo/execution/spark_strategies.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/nth_value.hpp"
 #include <duckdb/planner/operator/logical_order.hpp>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/expression/bound_columnref_expression.hpp>
@@ -155,9 +156,16 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
                 "Native Task Window has unmet complete-input or ordering requirements");
             auto child=compile(window->child());
             const auto window_index=allocate();
-            std::optional<d::TableIndex> zero_input_projection;
-            if (window->child()->output().empty()) zero_input_projection=allocate();
-            auto native=compile_native_window(connection,*window,std::move(child),window_index,zero_input_projection);
+            bool navigation=false;
+            for(const auto &named:window->window_expressions()) {
+                const auto alias=c::CurrentAccess::get().cast<const c::Alias>(named);
+                const auto expression=alias?c::CurrentAccess::get().cast<const c::WindowExpression>(alias->child()):nullptr;
+                navigation|=expression && bool(c::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function()));
+            }
+            std::optional<d::TableIndex> zero_input_projection,value_input_projection;
+            if (window->child()->output().empty() || navigation) zero_input_projection=allocate();
+            if(navigation)value_input_projection=allocate();
+            auto native=compile_native_window(connection,*window,std::move(child),window_index,zero_input_projection,value_input_projection);
             validate_layout(*node,*native);return native;
         }
         const auto project=::lemo::native_project_view(node);

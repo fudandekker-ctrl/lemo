@@ -27,6 +27,9 @@
 #include <limits>
 #include <numeric>
 #include "lemo/native_planning/catalyst_aggregate_window.hpp"
+#include "lemo/native_planning/catalyst_value_window.hpp"
+#include <duckdb/planner/expression/bound_case_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include <duckdb/planner/operator/logical_window.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 namespace lemo {
@@ -109,12 +112,14 @@ void metadata(const e::window::WindowExec &node) {
                 "native Window expression ORDER differs from its actual operator");
         const auto frame=e::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
         const auto rank=e::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
+        const auto navigation=e::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function());
         const auto nth=e::CurrentAccess::get().cast<const c::NthValue>(expression->window_function());
         const auto aggregate=e::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
         const auto native=aggregate?e::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>{};
         require(frame && native_basic_window_frame_supported(*frame,!node.order_spec().empty()) &&
             ((rank && rank->binding_matches_input() && !node.order_spec().empty() && rank->accepts_frame(*frame)) ||
              (nth && nth->binding_matches_input() && !node.order_spec().empty()) ||
+             (navigation && navigation->binding_matches_input() && !node.order_spec().empty() && navigation->accepts_frame(*frame)) ||
              (aggregate && native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
                 !aggregate->is_distinct() && !aggregate->filter())),
             "native Window requires a bound function and its complete actual frame");
@@ -127,7 +132,7 @@ void metadata(const e::window::WindowExec &node) {
 
 d::unique_ptr<d::LogicalOperator> compile_native_window(d::Connection &connection,
         const e::window::WindowExec &node, d::unique_ptr<d::LogicalOperator> child, d::TableIndex index,
-        std::optional<d::TableIndex> zero_input_projection) {
+        std::optional<d::TableIndex> zero_input_projection,std::optional<d::TableIndex> value_input_projection) {
     metadata(node);
     require(bool(child),"native Window requires its actual native child");
     child->ResolveOperatorTypes();
@@ -135,42 +140,103 @@ d::unique_ptr<d::LogicalOperator> compile_native_window(d::Connection &connectio
     require(child->types.size()==input.size(),"native Window child width differs");
     for (size_t i=0;i<input.size();++i)
         require(child->types[i].EqualsIncludingCollation(input[i]->data_type()),"native Window child type differs");
-    const auto child_bindings=child->GetColumnBindings();
     const c::AttributeSeq attributes(input);
-    auto window=d::make_uniq<d::LogicalWindow>(index);
-    for (const auto &named : node.window_expressions()) {
-        const auto alias=e::CurrentAccess::get().cast<const c::Alias>(named);
-        const auto expression=e::CurrentAccess::get().cast<const c::WindowExpression>(alias->child());
-        const auto ready=e::CurrentAccess::get().cast<const c::WindowExpression>(completed_native_subqueries(expression));
-        d::unique_ptr<d::Expression> bound=compile_native_basic_window_expression(connection,*ready,attributes);
-        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(bound,[&](auto &reference, auto &value) {
-            require(reference.Index()<child_bindings.size(),"native Window input slot is outside its actual child");
-            value=d::make_uniq<d::BoundColumnRefExpression>(reference.GetReturnType(),child_bindings[reference.Index()]);
+    const auto source_bindings=child->GetColumnBindings();
+    const auto rebase=[&](d::unique_ptr<d::Expression> &bound,const d::vector<d::ColumnBinding> &bindings) {
+        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(bound,[&](auto &reference,auto &value) {
+            require(reference.Index()<input.size() && reference.Index()<bindings.size(),"native Window operand escaped its actual input");
+            value=d::make_uniq<d::BoundColumnRefExpression>(reference.GetReturnType(),bindings[reference.Index()]);
         });
-        window->expressions.push_back(std::move(bound));
+    };
+    std::vector<e::PlanningBorrow<const c::WindowExpression>> ready;
+    d::vector<d::unique_ptr<d::Expression>> values;
+    std::vector<std::optional<size_t>> value_slots;
+    for(size_t i=0;i<input.size();++i)values.push_back(d::make_uniq<d::BoundColumnRefExpression>(input[i]->data_type(),source_bindings[i]));
+    CatalystExpressionCompiler input_compiler(connection,attributes);
+    bool navigation=false;
+    for(const auto &named:node.window_expressions()) {
+        const auto alias=e::CurrentAccess::get().cast<const c::Alias>(named);
+        const auto expression=e::CurrentAccess::get().cast<const c::WindowExpression>(completed_native_subqueries(alias->child()));
+        ready.push_back(expression);
+        const auto function=e::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function());
+        if(!function){value_slots.push_back({});continue;}
+        navigation=true;value_slots.push_back(values.size());
+        auto value=input_compiler.compile(function->input());rebase(value,source_bindings);values.push_back(std::move(value));
     }
-    window->children.push_back(std::move(child));
-    window->ResolveOperatorTypes();
-    if (input.empty()) {
+    if(navigation) {
+        require(value_input_projection && zero_input_projection && *value_input_projection!=index &&
+            *zero_input_projection!=index && *value_input_projection!=*zero_input_projection,"Lead/Lag requires distinct owned native projection indexes");
+        auto projected=d::make_uniq<d::LogicalProjection>(*value_input_projection,std::move(values));
+        projected->children.push_back(std::move(child));projected->ResolveOperatorTypes();child=std::move(projected);
+    }
+    const auto child_bindings=child->GetColumnBindings();
+    const auto child_width=child->types.size();
+    auto window=d::make_uniq<d::LogicalWindow>(index);
+    std::vector<size_t> results;
+    std::vector<std::optional<size_t>> markers;
+    for(size_t i=0;i<ready.size();++i) {
+        const auto &expression=ready[i];
+        const auto function=e::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function());
+        d::unique_ptr<d::Expression> bound=compile_native_basic_window_expression(connection,*expression,attributes);
+        if(function) {
+            auto &kernel=bound->Cast<d::BoundWindowExpression>();
+            kernel.GetChildrenMutable()[0]=d::make_uniq<d::BoundColumnRefExpression>(function->data_type(),child_bindings[*value_slots[i]]);
+        }
+        rebase(bound,child_bindings);results.push_back(window->expressions.size());window->expressions.push_back(std::move(bound));
+        if(!function){markers.push_back({});continue;}
+        auto marker=compile_native_lead_lag_kernel(connection,*expression,attributes,true);
+        d::unique_ptr<d::Expression> present=d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true));
+        if(function->ignore_nulls() && function->definition()->offset()!=0) {
+            auto missing=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL,d::LogicalType::BOOLEAN);
+            missing->GetChildrenMutable().push_back(d::make_uniq<d::BoundColumnRefExpression>(function->data_type(),child_bindings[*value_slots[i]]));
+            present=d::make_uniq<d::BoundCaseExpression>(std::move(missing),d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::BOOLEAN)),std::move(present));
+        }
+        marker->GetChildrenMutable()[0]=std::move(present);
+        d::unique_ptr<d::Expression> root=std::move(marker);rebase(root,child_bindings);
+        markers.push_back(window->expressions.size());window->expressions.push_back(std::move(root));
+    }
+    window->children.push_back(std::move(child));window->ResolveOperatorTypes();
+    d::unique_ptr<d::LogicalOperator> body=std::move(window);
+    if(navigation) {
+        const auto bindings=body->GetColumnBindings();d::vector<d::unique_ptr<d::Expression>> output;
+        for(size_t i=0;i<input.size();++i)output.push_back(d::make_uniq<d::BoundColumnRefExpression>(input[i]->data_type(),bindings[i]));
+        for(size_t i=0;i<ready.size();++i) {
+            d::unique_ptr<d::Expression> value=d::make_uniq<d::BoundColumnRefExpression>(ready[i]->data_type(),bindings[child_width+results[i]]);
+            if(markers[i]) {
+                const auto function=e::CurrentAccess::get().cast<const c::LeadLag>(ready[i]->window_function());
+                auto present=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NOT_NULL,d::LogicalType::BOOLEAN);
+                present->GetChildrenMutable().push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BOOLEAN,bindings[child_width+*markers[i]]));
+                auto fallback=input_compiler.compile(function->default_value());rebase(fallback,bindings);
+                value=d::make_uniq<d::BoundCaseExpression>(std::move(present),std::move(value),std::move(fallback));
+            }
+            output.push_back(std::move(value));
+        }
+        // The presence kernel distinguishes a NULL value in an existing row
+        // from a missing row. Keep defaults behind CASE, outside Window's eager
+        // argument evaluator. Input occurrences are each computed once above.
+        auto projected=d::make_uniq<d::LogicalProjection>(*zero_input_projection,std::move(output));
+        projected->children.push_back(std::move(body));projected->ResolveOperatorTypes();body=std::move(projected);
+    }
+    if (input.empty() && !navigation) {
         require(zero_input_projection && *zero_input_projection!=index,
             "zero-column Window requires its owning public projection index");
         // Row-domain retention will add a private witness to the zero-field
         // child. Freeze the original public Window result slots beforehand:
         // LogicalWindow appends child columns, while this projection exposes
         // exactly its functions, preserving cardinality on empty input too.
-        const auto result_bindings=window->GetColumnBindings();
+        const auto result_bindings=body->GetColumnBindings();
         d::vector<d::unique_ptr<d::Expression>> expressions;
         for (size_t i=0;i<result_bindings.size();++i)
-            expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(window->types.at(i),result_bindings[i]));
+            expressions.push_back(d::make_uniq<d::BoundColumnRefExpression>(body->types.at(i),result_bindings[i]));
         auto projected=d::make_uniq<d::LogicalProjection>(*zero_input_projection,std::move(expressions));
-        projected->children.push_back(std::move(window));
+        projected->children.push_back(std::move(body));
         projected->ResolveOperatorTypes();
         return projected;
     }
     // DuckDB's partitioned Window has NO_ORDER; global FIXED_ORDER is not an
     // independent proof of every stronger trailing child-order key Spark
     // WindowExecBase promises. Restore the complete declared order natively.
-    const auto bindings=window->GetColumnBindings();
+    const auto bindings=body->GetColumnBindings();
     CatalystExpressionCompiler compiler(connection,c::AttributeSeq(node.output()));
     d::vector<d::BoundOrderByNode> orders;
     for (const auto &key : node.output_ordering()) {
@@ -181,9 +247,9 @@ d::unique_ptr<d::LogicalOperator> compile_native_window(d::Connection &connectio
         });
         orders.push_back(std::move(order));
     }
-    if(orders.empty())return window; // A global complete window needs no artificial order.
+    if(orders.empty())return body; // A global complete window needs no artificial order.
     auto restored=d::make_uniq<d::LogicalOrder>(std::move(orders));
-    restored->children.push_back(std::move(window));
+    restored->children.push_back(std::move(body));
     restored->ResolveOperatorTypes();
     return restored;
 }

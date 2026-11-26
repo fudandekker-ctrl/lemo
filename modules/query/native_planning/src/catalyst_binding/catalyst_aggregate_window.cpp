@@ -181,6 +181,8 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_basic_window_expression(d
     auto access=c::CurrentAccess::get();
     if(access.cast<const c::RankingWindowFunction>(expression.window_function()))
         return compile_native_ranking_window_expression(connection,expression,input);
+    if(access.cast<const c::LeadLag>(expression.window_function()))
+        return compile_native_lead_lag_kernel(connection,expression,input);
     if(access.cast<const c::NthValue>(expression.window_function()))
         return compile_native_nth_value_window_expression(connection,expression,input);
     const auto aggregate=access.cast<const c::AggregateExpression>(expression.window_function());

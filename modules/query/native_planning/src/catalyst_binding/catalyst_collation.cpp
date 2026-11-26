@@ -187,6 +187,10 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(
                 const auto native=access.cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
                 if(!native)throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires a bound native Window aggregate");
                 (void)native_aggregate_definition_identity(connection,*native);
+            } else if(const auto navigation=access.cast<const c::LeadLag>(function)) {
+                const auto current=bind_native_lead_lag(connection,navigation);
+                if(!navigation->binding_matches_input() || !current->definition()->equals(*navigation->definition()))
+                    throw std::invalid_argument("native Lead/Lag binding environment changed");
             } else if(const auto nth=access.cast<const c::NthValue>(function)) {
                 (void)restore_native_nth_value(connection,*nth);
             } else {

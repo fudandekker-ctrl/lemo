@@ -529,6 +529,20 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         require(orders.size()==node.order_spec().size(),"native Window expression ORDER differs from its actual node");
         for(size_t i=0;i<orders.size();++i)
             require(orders[i]->fast_equals(*node.order_spec()[i]),"native Window expression ORDER differs from its actual node");
+        if(const auto navigation=c::CurrentAccess::get().cast<const c::LeadLag>(expression->window_function())) {
+            require(navigation->binding_matches_input() && !orders.empty() && !candidate,
+                "native Lead/Lag requires its bound controls, complete input and actual ORDER");
+            const auto current=bind_native_lead_lag(connection,navigation);
+            require(current->definition()->equals(*navigation->definition()),"native Lead/Lag binding environment changed");
+            for(const auto &argument:navigation->children())check_expression(argument,input,compiler,connection);
+            const auto frame=expression->window_spec()->frame_specification();
+            const auto specified=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(frame);
+            require(c::CurrentAccess::get().cast<const c::UnspecifiedFrame>(frame) || (specified && navigation->accepts_frame(*specified)),
+                "native Lead/Lag requires its default or exact fake offset frame");
+            require(named->data_type().EqualsIncludingCollation(navigation->data_type()) && named->nullable()==navigation->nullable(),
+                "native Lead/Lag output differs from its input/default contract");
+            continue;
+        }
         if(const auto nth=c::CurrentAccess::get().cast<const c::NthValue>(expression->window_function())) {
             require(nth->binding_matches_input() && !orders.empty(),
                 "native Window NthValue requires its bound offset, input and actual ORDER");

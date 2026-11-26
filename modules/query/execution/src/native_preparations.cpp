@@ -479,12 +479,13 @@ SparkPlan::Ptr prepare_native_window_frames(const SparkPlan::Ptr &plan) {
             const auto aggregate=access.cast<const c::AggregateExpression>(function);
             const auto native=aggregate?access.cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):nullptr;
             const auto nth=access.cast<const c::NthValue>(function);
+            const auto navigation=access.cast<const c::LeadLag>(function);
             if(access.cast<const c::RankingWindowFunction>(function))continue;
-            const c::Expression::Ptr value_function=nth?c::Expression::Ptr(nth):c::Expression::Ptr(native);
+            const c::Expression::Ptr value_function=nth?c::Expression::Ptr(nth):navigation?c::Expression::Ptr(navigation):c::Expression::Ptr(native);
             if(!value_function)throw UnsupportedNativePreparation("Window frame splitting requires its bound native function family");
             const auto original=value_function->children();
             c::Expression::Children arguments(original.begin(),original.end());
-            const auto count=nth?size_t(1):arguments.size();
+            const auto count=(nth || navigation)?size_t(1):arguments.size();
             bool changed=false;
             for(size_t j=0;j<count;++j) {
                 if(access.cast<const c::AttributeReference>(arguments[j]))continue;
