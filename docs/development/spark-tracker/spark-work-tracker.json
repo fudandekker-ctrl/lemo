@@ -3281,9 +3281,9 @@
       "goal": "在实际Join/聚合等child输出上采样和Range map，保真实Stage/Partition/producer与原运行时权威。",
       "acceptance": "完整版本化sample/map输入和准备Job Stage图交接；关闭可选优化、全局有序结果及故障生命周期另行验收。",
       "status": "待验收",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "按用户确认完成源码接线，待提交发布；未编译/测试/独立review。",
+      "delivery": "ef2f8d4c7 已推送远端main；按用户确认交付源码，未编译/测试/独立review。",
       "next": "集中运行通用Join/聚合后的Range、TopK关闭回退、重采样及失败/生命周期；Range AQE和未资格图仍归原owner。",
       "note": "真实child Stage/captures、末端PartitionPruning、Task101/102；同时保外层输出和内部原语义/bucket证明。仅选中域可缺完整分区，所选bucket仍读全map；无新状态权威。direct compute通用输入、部分剪裁图和Range AQE未资格；未改测试。",
       "documents": [
@@ -30262,9 +30262,9 @@
         "goal": "在实际Join/聚合等child输出上采样和Range map，保真实Stage/Partition/producer与原运行时权威。",
         "acceptance": "完整版本化sample/map输入和准备Job Stage图交接；关闭可选优化、全局有序结果及故障生命周期另行验收。",
         "status": "待验收",
-        "published": false,
+        "published": true,
         "accepted": false,
-        "delivery": "按用户确认完成源码接线，待提交发布；未编译/测试/独立review。",
+        "delivery": "ef2f8d4c7 已推送远端main；按用户确认交付源码，未编译/测试/独立review。",
         "next": "集中运行通用Join/聚合后的Range、TopK关闭回退、重采样及失败/生命周期；Range AQE和未资格图仍归原owner。",
         "note": "真实child Stage/captures、末端PartitionPruning、Task101/102；同时保外层输出和内部原语义/bucket证明。仅选中域可缺完整分区，所选bucket仍读全map；无新状态权威。direct compute通用输入、部分剪裁图和Range AQE未资格；未改测试。",
         "documents": [
