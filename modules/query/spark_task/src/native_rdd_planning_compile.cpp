@@ -175,7 +175,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     }
     if(window) {
         window->validate();
-        if(window->window_binding()->hash_binding() && !e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent())) {
+        if(window->window_binding()->direct_hash_input()) {
             const auto sorted=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(window->parent());
             const auto shuffle=sorted?e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(sorted->parent()):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
             require(shuffle && selection.inputs.size()==1 && selection.inputs[0].owner==shuffle &&
@@ -582,12 +582,14 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     auto fragment=partial_groups ? serialize_native_partial_groups_fragment(connection,plan) :
         native_subquery ? serialize_native_partitioned_subquery_fragment(connection,plan,
         broadcast_roles.probe_port,{broadcast_roles.build_port}) : candidate ? serialize_native_ordered_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(rdd.region()) ? serialize_native_replicate_rows_fragment(connection,plan) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join,ordered_outer_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
-        serialize_native_broadcast_fragment(connection,plan,broadcast_roles)) :
+        serialize_native_broadcast_fragment(connection,plan,broadcast_roles,lineage==NativeRegionLineage::HashOutput)) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
+        lineage==NativeRegionLineage::HashOutput && ordered_local ? serialize_native_local_sort_lineage_fragment(connection,plan) :
+        lineage==NativeRegionLineage::HashOutput && !composite_join ? serialize_native_hash_lineage_fragment(connection,plan) :
         window_hash && window_hash->input_ordinals().size()>1 ? serialize_native_composite_window_fragment(connection,plan) :
         local_pipeline && !partition_input ? serialize_native_local_pipeline_fragment(connection,plan) :
-        composite_join ? serialize_native_composite_join_fragment(connection,plan) :
+        composite_join ? serialize_native_composite_join_fragment(connection,plan,{},lineage==NativeRegionLineage::HashOutput) :
         range && range->get_num_partitions()>1 ? serialize_native_range_input_fragment(connection,plan,
             {range->range()->start(),range->range()->end(),range->range()->step(),uint32_t(range->get_num_partitions())},input_pipeline,local_limits>0,false,local_sort) :
         local && local->get_num_partitions()>1 ? serialize_native_collection_fragment(connection,plan,uint32_t(local->get_num_partitions()),input_pipeline,local_limits>0,false,local_sort) :
@@ -617,6 +619,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         } else require(fragment.partitioning->scope==NativePartitionScope::Single,
             "native Window fragment differs from its qualified complete Single capability");
     }
+    if(window && window_hash)attach_native_window_lineage(fragment,plan);
     // Ordinary local Partial phases precede the actual Hash writer. Their
     // grouping fields do not prove an inherited bucket layout-> Keep the
     // native PartialAggregate capability without claiming retained Hash lineage.
@@ -702,6 +705,8 @@ NativeRDDCompiledRegion compile_native_keyed_chain_lineage(const NativeRDDRegion
     if(e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(selection.root))
         return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::HashShuffle);
     const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(selection.root);
+    if(!aggregate)
+        return compile_native_rdd_region_impl(selection,storage_schema,NativeRegionLineage::HashOutput);
     require(aggregate && final_hash_input(*aggregate),"keyed chain lineage requires actual Hash reader or grouped Final");
     if(aggregate->phase_binding()->is_sort_aggregate()) {
         require(selection.inputs.empty(),"SortAggregate core lineage uses only its own certified parent/layout");

@@ -56,8 +56,7 @@ void metadata(const e::window::WindowExec &node) {
     require(!node.window_expressions().empty(),"native Window requires actual window expressions");
     validate_native_basic_window_frames(node.window_expressions());
     require(node.child() && !node.child()->output().empty() &&
-        (node.partition_spec().empty()?bool(e::CurrentAccess::get().cast<const c::SinglePartition>(node.child()->output_partitioning())):
-            bool(e::CurrentAccess::get().cast<const c::HashPartitioning>(node.child()->output_partitioning()))) &&
+        node.child()->output_partitioning()->num_partitions()>0 &&
         e::exchange::ValidateRequirements::validate_node(node),
         node.partition_spec().empty()?"native Window requires its actual complete Single input and ordering":
             "native Window requires its actual complete Hash input and ordering");

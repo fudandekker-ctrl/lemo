@@ -58,7 +58,7 @@ bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::A
 }
 
 e::PlanningBorrow<const NativeShuffledPlanningRDD> window_hash_reader(const e::PlanningBorrow<const NativeWindowPlanningRDD> &window) {
-    if(!window || !window->window_binding()->hash_binding())return {};
+    if(!window || !window->window_binding()->direct_hash_input())return {};
     window->validate();
     if(e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent()))return {};
     const auto inputs=window->task_inputs();
@@ -482,18 +482,16 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
                 region.parents={scoped_visit(reader?reader->parent():candidate->parent())};
             }
         } else if (const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(boundary)) {
-            require((current==root || (current==window && native_window_input(*root)==window)) &&
-                native_window_input(*current)==window,
+            require(native_window_input(*current)==window,
                 "native Window EP requires its actual deterministic Project/Filter root chain");
             window->validate();one_to_one(window,window->parent());
             const auto actual=e::CurrentAccess::get().cast<const e::window::WindowExec>(physical);
             require(actual && window->window_binding(),"native Window EP lost its actual binding");
             const auto hash_reader=window_hash_reader(window);
             if(hash_reader)validate_shuffle(hash_reader);
-            require(hash_reader || e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent()) || (actual->partition_spec().empty() &&
-                bool(e::CurrentAccess::get().cast<const c::SinglePartition>(actual->child()->output_partitioning())) &&
+            require(window->window_binding()->hash_binding() || (actual->partition_spec().empty() &&
                 window->get_num_partitions()==1 && window->parent()->get_num_partitions()==1),
-                "native Window EP requires its actual complete Single or ordinary Hash parent");
+                "native Window EP requires its actual complete Single or authenticated Hash parent");
             window->window_binding()->validate(*actual,*window->parent());
             require((window->window_binding()->input_layout()->owner() ? &*window->window_binding()->input_layout()->owner() : nullptr)==(window->parent() ? &*window->parent() : nullptr),
                 "native Window EP input layout belongs to another RDD");

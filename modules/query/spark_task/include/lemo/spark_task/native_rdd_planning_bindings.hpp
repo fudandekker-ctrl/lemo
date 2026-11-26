@@ -356,8 +356,9 @@ private:
     catalyst::PlanningFields<Stored> fields_;
 };
 class NativeWindowBinding final : public execution::PlanningHeapObject {
+    using StoredOrdering = catalyst::FieldCodec<catalyst::SortOrder::Ordering>::Stored;
     struct GCArgs { std::tuple<cppgc::Member<const execution::window::WindowExec>,
-        cppgc::Member<const NativeRDDOutputLayout>, cppgc::Member<const NativeHashShuffleBinding>> fields; };
+        cppgc::Member<const NativeRDDOutputLayout>, cppgc::Member<const NativeHashShuffleBinding>, StoredOrdering> fields; };
     friend struct catalyst::NodeFactory<NativeWindowBinding>;
     friend class NativeSparkPlanRDDBackend;
     static void validate_source(const execution::window::WindowExec &, const NativeBatchPlanningRDD &);
@@ -376,11 +377,13 @@ public:
     execution::PlanningBorrow<const execution::window::WindowExec> actual() const;
     NativeRDDOutputLayout::Ptr input_layout() const;
     NativeHashShuffleBinding::Ptr hash_binding() const;
+    bool direct_hash_input() const;
+    catalyst::SortOrder::Ordering orders() const;
     void validate(const execution::window::WindowExec &, const NativeBatchPlanningRDD &) const;
     void revalidate(duckdb::Connection &, const execution::window::WindowExec &) const;
     void Trace(cppgc::Visitor *) const override;
 private:
     catalyst::PlanningFields<cppgc::Member<const execution::window::WindowExec>,
-        cppgc::Member<const NativeRDDOutputLayout>, cppgc::Member<const NativeHashShuffleBinding>> fields_;
+        cppgc::Member<const NativeRDDOutputLayout>, cppgc::Member<const NativeHashShuffleBinding>, StoredOrdering> fields_;
 };
 } // namespace lemo

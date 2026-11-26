@@ -373,10 +373,9 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
 void check_window_group_limit(const c::WindowGroupLimit &node, duckdb::Connection &connection) {
     auto access=c::CurrentAccess::get();
     const auto function=access.cast<const c::RankingWindowFunction>(node.rank_like_function());
-    require(!node.is_streaming() && node.limit()>0 && node.limit()<=1000 && node.partition_spec().size()==1 &&
-        !node.order_spec().empty() && function && function->kind()==c::RankingWindowKind::RowNumber &&
+    require(!node.is_streaming() && node.limit()>0 && !node.order_spec().empty() && function &&
         function->binding_matches_input() && function->data_type()==duckdb::LogicalType::BIGINT && !function->nullable(),
-        "native WindowGroupLimit requires single-key bound ROW_NUMBER and N in [1,1000]");
+        "native WindowGroupLimit requires positive ordered bound ranking");
     const auto rebound=bind_native_ranking_window(connection,function);
     require(rebound->definition()->equals(*function->definition()),"native WindowGroupLimit native function identity differs");
     const auto input=node.child()->output();
@@ -390,76 +389,22 @@ void check_window_group_limit(const c::WindowGroupLimit &node, duckdb::Connectio
         check_expression(order,input,compiler,connection);
     }
 }
-void check_window(const c::Window &node, const LP &root, duckdb::Connection &connection, c::OptimizerReadPhase phase) {
-    auto consumer=root;
-    // Follow only the actual unary, row-local consumers. The ordinary visitor
-    // independently checks every expression against its immediate child scope.
-    while ((consumer ? &*consumer : nullptr)!=&node) {
-        if (exact<c::SubqueryAlias>(*consumer) && phase==c::OptimizerReadPhase::Before) {
-            require(consumer->children().size()==1,"native Window qualifier has invalid unary arity");
-            consumer=consumer->children()[0];
-            continue;
-        }
-        if (!(exact<c::Project>(*consumer) || exact<c::Filter>(*consumer)))
-            unsupported("native Window requires actual Project/Filter consumers");
-        for (const auto &expression:consumer->expressions())
-            if (!expression || !expression->deterministic())
-                unsupported("native Window requires deterministic Project/Filter consumers");
-        require(consumer->children().size()==1,"native Window consumer has invalid unary arity");
-        consumer=consumer->children()[0];
-    }
+void check_window(const c::Window &node, const LP &, duckdb::Connection &connection, c::OptimizerReadPhase) {
+    // WindowExecBase accepts the real child; distribution and ordering are
+    // prepared later. Each child/consumer is independently admitted by visit.
     if (node.is_streaming() || node.window_expressions().empty())
         unsupported("native read Window requires its bound-ranking domain");
     validate_native_basic_window_frames(node.window_expressions());
-    const bool partitioned=!node.partition_spec().empty();
-    auto leaf=node.child();
-    const auto candidate=c::CurrentAccess::get().cast<const c::WindowGroupLimit>(leaf);
+    const auto candidate=c::CurrentAccess::get().cast<const c::WindowGroupLimit>(node.child());
     if(candidate) {
         check_window_group_limit(*candidate,connection);
-        require(node.partition_spec().size()==1 && candidate->partition_spec()[0]->fast_equals(*node.partition_spec()[0]) &&
+        require(node.partition_spec().size()==candidate->partition_spec().size() &&
             candidate->order_spec().size()==node.order_spec().size(),"native WindowGroupLimit differs from its Window specification");
+        for(size_t i=0;i<node.partition_spec().size();++i)
+            require(candidate->partition_spec()[i]->fast_equals(*node.partition_spec()[i]),"native WindowGroupLimit PARTITION differs from Window");
         for(size_t i=0;i<node.order_spec().size();++i)
             require(candidate->order_spec()[i]->fast_equals(*node.order_spec()[i]),"native WindowGroupLimit ORDER differs from Window");
-        leaf=candidate->child();
     }
-    const auto hash_input=[&](const LP &input) {
-        const auto hash=c::CurrentAccess::get().cast<const c::RepartitionByExpression>(input);
-        require(hash && hash->shuffle() && hash->num_partitions()>0 &&
-            bool(c::CurrentAccess::get().cast<const c::HashPartitioning>(hash->partitioning())) &&
-            hash->partition_expressions().size()==node.partition_spec().size(),
-            "native Window explicit partitioned input requires its actual Hash tuple");
-        for(size_t i=0;i<node.partition_spec().size();++i)
-            require(hash->partition_expressions()[i]->fast_equals(*node.partition_spec()[i]),
-                "native Window explicit Hash input differs from its actual partition tuple");
-        return hash;
-    };
-    if (const auto sort=c::CurrentAccess::get().cast<const c::Sort>(leaf)) {
-        if(sort->global()) unsupported("native read Window input requires a local Sort");
-        leaf=sort->child();
-        if(partitioned) (void)hash_input(leaf);
-        else {
-            const auto single=c::CurrentAccess::get().cast<const c::Repartition>(leaf);
-            if(!single || !single->shuffle() || single->num_partitions()!=1)
-                unsupported("native read Window explicit input Sort requires its actual count-one Shuffle");
-        }
-    }
-    if (const auto shuffle=c::CurrentAccess::get().cast<const c::Repartition>(leaf)) {
-        if(partitioned || !shuffle->shuffle() || shuffle->num_partitions()!=1)
-            unsupported("native read Window input requires its actual count-one Shuffle");
-        leaf=shuffle->child();
-    } else if(c::CurrentAccess::get().cast<const c::RepartitionByExpression>(leaf)) {
-        if(!partitioned) unsupported("global native Window cannot consume an explicit Hash input");
-        leaf=hash_input(leaf)->child();
-    }
-    while (exact<c::Project>(*leaf) || exact<c::Filter>(*leaf) || exact<c::SubqueryAlias>(*leaf)) {
-        for(const auto &expression:leaf->expressions())
-            if(!expression || !expression->deterministic())
-                unsupported("native read Window requires deterministic Project/Filter input");
-        require(leaf->children().size()==1,"native Window input has invalid unary arity");
-        leaf=leaf->children()[0];
-    }
-    if(!(exact<c::DataSourceV2Relation>(*leaf) || exact<c::DataSourceV2ScanRelation>(*leaf)))
-        unsupported("native read Window requires actual fixed-source Project/Filter input");
     const auto input=node.child()->output();
     std::unordered_set<c::ExprId,c::ExprIdHash> identities;
     for(const auto &attribute:input)
@@ -475,6 +420,7 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
         check_expression(partition,input,compiler,connection);
     }
     for(const auto &order:node.order_spec()) check_expression(order,input,compiler,connection);
+    bool matching_candidate=!candidate;
     for(const auto &named:node.window_expressions()) {
         const auto alias=c::CurrentAccess::get().cast<const c::Alias>(named);
         const auto expression=alias?c::CurrentAccess::get().cast<const c::WindowExpression>(alias->child()):execution::PlanningBorrow<const c::WindowExpression>{};
@@ -492,9 +438,8 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
         const auto native=aggregate?c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):c::PlanningBorrow<const c::NativeAggregateFunction>{};
         if((!function || !function->binding_matches_input()) && (!native || !native->binding_matches_input()))
             unsupported("native read Window requires an actual bound native function definition");
-        if(candidate && function)require(function->kind()==c::RankingWindowKind::RowNumber &&
-            function->definition()->equals(*c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->definition()),
-            "native WindowGroupLimit function differs from Window");
+        if(candidate && function)matching_candidate |= function->kind()==c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->kind() &&
+            function->definition()->equals(*c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->definition());
         if(function)for(auto argument:function->children())check_expression(argument,input,compiler,connection);
         if(native)for(auto argument:native->children())check_expression(argument,input,compiler,connection);
         if(candidate) {
@@ -508,6 +453,7 @@ void check_window(const c::Window &node, const LP &root, duckdb::Connection &con
         require(bound->GetReturnType().EqualsIncludingCollation(named->data_type()) && named->resolved() &&
             named->nullable()==expression->window_function()->nullable(),"native Window output differs from its actual native definition");
     }
+    require(matching_candidate,"native WindowGroupLimit has no matching ranking result in its Window");
 }
 void check_source(const execution::PlanningBorrow<const c::DataSourceV2Relation> &relation) {
     const auto source = c::CurrentAccess::get().cast<const NativeQueryTable>(relation->table());

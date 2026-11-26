@@ -7,7 +7,7 @@ namespace e = execution;
 namespace c = catalyst;
 namespace d = duckdb;
 using Correspondence = std::vector<NativeRDDTaskInput>;
-enum class NativeRegionLineage { None, LocalSort, HashShuffle, FinalAggregate };
+enum class NativeRegionLineage { None, LocalSort, HashShuffle, FinalAggregate, HashOutput };
 void require(bool value,const char *message);
 bool same_attributes(const e::SparkPlan::Attributes &left, const e::SparkPlan::Attributes &right);
 bool same_native_output_slot(const NativeBatchPlanningRDD &owner, size_t left, size_t right);

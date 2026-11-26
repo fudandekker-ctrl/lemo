@@ -143,7 +143,7 @@ void collect_correspondence(const e::PlanningBorrow<const NativeBatchPlanningRDD
     }
     if (const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(rdd)) {
         window->validate();
-        if(window->window_binding()->hash_binding() && !e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent()))
+        if(window->window_binding()->direct_hash_input())
             collect_correspondence(window->parent(),node->children()[0],result,leaves_only);
         else result.push_back({node->children()[0],window->parent()});
         return;

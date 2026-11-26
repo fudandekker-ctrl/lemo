@@ -38,6 +38,10 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/window/window_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
+#include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
+#include "lemo/catalyst/optimizer/infer_window_group_limit.hpp"
+#include "lemo/catalyst/expressions/ranking_window_functions.hpp"
+#include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/execution/remove_redundant_projects.hpp"
@@ -58,6 +62,76 @@
 namespace lemo::execution {
 namespace {
 namespace c = catalyst;
+// InferWindowGroupLimit is optional early pruning. The native candidate
+// backend has a narrower domain than the complete ranking Window backend.
+// Retract only an authenticated inferred pair, retaining its original Filter;
+// a standalone WindowGroupLimit remains an operator, never a removable hint.
+SparkPlan::Ptr retract_unsupported_window_candidates(const SparkPlan::Ptr &plan) {
+    auto access=c::CurrentAccess::get();
+    const auto inference=c::NodeFactory<c::InferWindowGroupLimit>::make(access);
+    return plan->transform_up([&](const SparkPlan::Ptr &node)->std::optional<SparkPlan::Ptr> {
+        const auto filter=access.cast<const FilterExec>(node);
+        const auto window_node=filter?access.cast<const window::WindowExec>(filter->child()):nullptr;
+        const auto final=window_node?access.cast<const window::WindowGroupLimitExec>(window_node->child()):nullptr;
+        const auto partial=final?access.cast<const window::WindowGroupLimitExec>(final->child()):nullptr;
+        if(!partial || final->mode()!=window::WindowGroupLimitMode::Final ||
+            partial->mode()!=window::WindowGroupLimitMode::Partial || final->limit()<=0 ||
+            final->limit()!=partial->limit())return {};
+        const auto function=access.cast<const c::RankingWindowFunction>(final->rank_like_function());
+        const auto original=access.cast<const c::RankingWindowFunction>(partial->rank_like_function());
+        if(!function || !original || !function->binding_matches_input() || !original->binding_matches_input() ||
+            function->kind()!=original->kind() || !function->fast_equals(*original))return {};
+        const auto same_expressions=[](const auto &left,const auto &right) {
+            if(left.size()!=right.size())return false;
+            for(size_t i=0;i<left.size();++i)if(!left[i]->fast_equals(*right[i]))return false;
+            return true;
+        };
+        if(!same_expressions(final->partition_spec(),partial->partition_spec()) ||
+            !same_expressions(final->partition_spec(),window_node->partition_spec()) ||
+            !same_expressions(final->order_spec(),partial->order_spec()) ||
+            !same_expressions(final->order_spec(),window_node->order_spec()))return {};
+        bool filtered_result=false,only_candidate_function=true;
+        for(const auto &named:window_node->window_expressions()) {
+            const auto alias=access.cast<const c::Alias>(named);
+            const auto expression=alias?access.cast<const c::WindowExpression>(alias->child()):nullptr;
+            const auto rank=expression?access.cast<const c::RankingWindowFunction>(expression->window_function()):nullptr;
+            const auto aggregate=expression?access.cast<const c::AggregateExpression>(expression->window_function()):nullptr;
+            const auto native=aggregate?access.cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):nullptr;
+            const bool bound_function=(rank && rank->binding_matches_input()) ||
+                (native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
+                 !aggregate->is_distinct() && !aggregate->filter());
+            const auto frame=expression?access.cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):nullptr;
+            if(!bound_function || !frame || frame->frame_type()!=c::RowFrame ||
+                !access.cast<const c::UnboundedPreceding>(frame->lower()) ||
+                !access.cast<const c::CurrentRow>(frame->upper()) ||
+                !same_expressions(expression->window_spec()->partition_spec(),final->partition_spec()) ||
+                !same_expressions(expression->window_spec()->order_spec(),final->order_spec()))return {};
+            const bool matching=rank && rank->kind()==function->kind() && rank->fast_equals(*function);
+            only_candidate_function &= matching;
+            const auto bound=matching?inference->extract_limits(filter->condition(),alias->to_attribute()):std::optional<int32_t>{};
+            filtered_result |= bound && *bound>0 && *bound<=final->limit();
+        }
+        if(!filtered_result)return {};
+        auto source=partial->child();
+        bool fixed_source=true;
+        while(access.cast<const ProjectExec>(source) || access.cast<const FilterExec>(source)) {
+            for(const auto &expression:source->expressions())fixed_source &= expression && expression->deterministic();
+            if(source->children().size()!=1)return {};
+            source=source->children()[0];
+        }
+        fixed_source &= bool(access.cast<const datasources::v2::BatchScanExec>(source));
+        // Preserve the installed format-89 path only where requirements insert
+        // its real Hash Exchange and local Sort. Inherited distributions use
+        // the complete Window path instead of manufacturing an Exchange.
+        const bool installed=fixed_source && only_candidate_function &&
+            function->kind()==c::RankingWindowKind::RowNumber && final->limit()<=1000 &&
+            final->partition_spec().size()==1 && !final->order_spec().empty() &&
+            partial->child()->output_ordering().empty() &&
+            !partial->output_partitioning()->satisfies(*final->required_child_distribution().at(0));
+        if(installed)return {};
+        return filter->with_new_children({window_node->with_new_children({partial->child()})});
+    });
+}
 // Spark binds SortOrder expressions against the real input (SortExec) and
 // projects sampled/main Range keys separately (ShuffleExchangeExec). Native
 // transport uses actual slots: materialize the same checked expression in a
@@ -314,7 +388,8 @@ NativeBatchPreparationRules build_native_batch_preparations(const NativeBatchPre
 SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
     const NativeBatchPreparationOptions &options, catalyst::PlanChangeLogSettings logging) {
     validate_native_batch_preparation_input(plan, options);
-    auto result = QueryExecution::prepare_for_execution(build_native_batch_preparations(options), plan,
+    auto candidate=retract_unsupported_window_candidates(plan);
+    auto result = QueryExecution::prepare_for_execution(build_native_batch_preparations(options), candidate,
         std::move(logging));
     if (options.exchange_reuse) {
         auto access = catalyst::CurrentAccess::get();

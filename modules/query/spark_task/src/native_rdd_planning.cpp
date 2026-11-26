@@ -489,7 +489,7 @@ std::vector<NativeRDDTaskInput> NativeWindowPlanningRDD::task_inputs() const {
     validate();
     if (execution::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(parent()))
         return {{region()->children()[0],parent()}};
-    if (window_binding()->hash_binding()) {
+    if (window_binding()->direct_hash_input()) {
         auto sorted = execution::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(parent());
         return {{region()->children()[0]->children()[0], sorted->parent()}};
     }

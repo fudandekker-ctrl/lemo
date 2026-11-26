@@ -113,10 +113,9 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         require(unique_read_paths.insert(path).second,"duplicate source read occurrence path");
         requested_reads.push_back(locate_read(root,lineage,path));
     }
-    // Only a selected grouped Final's actual Hash input chain receives the
-    // additional value-identity proof. Ordinary Sort/reader compilation keeps
-    // its original capability and a map Partial never acquires bucket lineage.
-    std::unordered_set<const NativeBatchPlanningRDD *> keyed_sort_inputs, keyed_readers, keyed_finals;
+    // Selected grouped Final and inherited Window input chains publish their
+    // actual native field lineage. A map Partial never acquires bucket lineage.
+    std::unordered_set<const NativeBatchPlanningRDD *> keyed_sort_inputs, keyed_readers, keyed_finals, keyed_outputs;
     for(const auto &region:lineage) {
         const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary);
         if(!aggregate || aggregate->phase_binding()->phase()!=c::AggregateMode::Final ||
@@ -133,6 +132,46 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         }
         keyed_readers.insert((shuffle ? &*shuffle : nullptr));keyed_finals.insert((aggregate ? &*aggregate : nullptr));
     }
+    // Inherited Window domains need actual native field lineage for every
+    // computed producer, up to the original complete Shuffle read.
+    std::unordered_set<const NativeBatchPlanningRDD *> window_inputs;
+    std::function<void(e::PlanningBorrow<const NativeBatchPlanningRDD>)> retain_window_input;
+    retain_window_input=[&](e::PlanningBorrow<const NativeBatchPlanningRDD> input) {
+        if(!input || !window_inputs.insert(&*input).second)return;
+        if(const auto reader=e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(input)) {
+            if(reader->hash_binding())keyed_readers.insert(&*reader);
+            return;
+        }
+        if(const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(input)) {
+            if(e::CurrentAccess::get().cast<const e::SortExec>(narrow->region()))keyed_sort_inputs.insert(&*narrow);
+            else keyed_outputs.insert(&*narrow);
+            retain_window_input(narrow->parent());return;
+        }
+        if(const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(input)) {
+            const auto reader=aggregate_shuffle_reader(aggregate);
+            if(aggregate->phase_binding()->phase()==c::AggregateMode::Final && reader && reader->hash_binding()) {
+                keyed_finals.insert(&*aggregate);retain_window_input(aggregate->parent());
+            }
+            return;
+        }
+        if(const auto previous=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(input)) {
+            if(!previous->window_binding()->direct_hash_input())retain_window_input(previous->parent());
+            return; // Its own Window lineage is authenticated by the compiler.
+        }
+        if(e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(input)) {
+            keyed_outputs.insert(&*input);return; // Join ports are actual Shuffle reads.
+        }
+        if(const auto join=e::CurrentAccess::get().cast<const NativeBroadcastJoinPlanningRDD>(input)) {
+            if(!join->is_nested_loop()) {
+                keyed_outputs.insert(&*input);retain_window_input(join->stream());
+            }
+        }
+    };
+    for(const auto &region:lineage)if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary))
+        if(window->get_num_partitions()>1 && window->window_binding()->hash_binding() &&
+                !window->window_binding()->direct_hash_input() &&
+                !e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(window->parent()))
+            retain_window_input(window->parent());
     pc::PhysicalComputationPlan graph; graph.identity = identity; graph.session = session;
     graph.execution.partition_count = uint32_t(root->get_num_partitions());
     graph.execution.strategy_reason = "Spark SQLExecutionRDD native Source/Narrow/Union/Coalesce/Shuffle/Inner-LeftOuter-RightOuter-BuildLeft-FullOuter-Semi-Anti-SHJ/Sort/Window/Partial-Final DAG / selected closed Task regions";
@@ -143,9 +182,9 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
     // domain: comparison(HUGEINT) carries decoded_type, whose physical owner
     // is a private NativeValue role rather than this adapter's Business column.
     std::unordered_map<c::ExprId,p::HashContract,c::ExprIdHash> hash_columns;
-    const auto record_hash = [&](const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle) {
-        if (!shuffle || !shuffle->hash_binding()) return;
-        const auto &binding = *shuffle->hash_binding();
+    const auto record_hash_binding = [&](NativeHashShuffleBinding::Ptr certificate) {
+        if (!certificate) return;
+        const auto &binding = *certificate;
         const auto &ids = binding.key_expr_ids();
         const auto &contract = binding.hash().physical_contract();
         require(ids.size() == binding.input_ordinals().size() && ids.size() == contract.key_types.size() &&
@@ -158,12 +197,15 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                 "native Hash key ExprId has conflicting native comparison facts");
         }
     };
+    const auto record_hash = [&](const e::PlanningBorrow<const NativeShuffledPlanningRDD> &shuffle) {
+        if(shuffle)record_hash_binding(shuffle->hash_binding());
+    };
     for (const auto &region:lineage) {
         record_hash(e::CurrentAccess::get().cast<const NativeShuffledPlanningRDD>(region.boundary));
         if(const auto candidate=e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(region.boundary))
             record_hash(candidate->hash_reader());
         if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary))
-            record_hash(window_hash_reader(window));
+            record_hash_binding(window->window_binding()->hash_binding());
         if(const auto aggregate=e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(region.boundary)) {
             const auto &phase=*aggregate->phase_binding();
             const auto reader=phase.phase()==c::AggregateMode::Final?aggregate_shuffle_reader(aggregate):e::PlanningBorrow<const NativeShuffledPlanningRDD>{};
@@ -244,6 +286,28 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
             record_sort(e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(window->parent()));
         if(const auto candidate=e::CurrentAccess::get().cast<const NativeWindowGroupLimitPlanningRDD>(region.boundary))
             record_sort(e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(candidate->parent()));
+    }
+    // Window's local DuckDB evaluator owns its sort, including when the
+    // immediate child already satisfies PP ordering without a SortExec.
+    // Bind the exact native keys in its frozen certificate; do not infer an
+    // order/comparison fact from a display name or a same-type column.
+    for(const auto &region:lineage)if(const auto window=e::CurrentAccess::get().cast<const NativeWindowPlanningRDD>(region.boundary)) {
+        window->validate();
+        const auto &attributes=window->window_binding()->input_layout()->business_attributes();
+        const c::AttributeSeq input(attributes);
+        for(const auto &order:window->window_binding()->orders()) {
+            const auto key=e::CurrentAccess::get().cast<const c::AttributeReference>(order->child());
+            const auto ordinal=key?input.index_of(key->expr_id()):-1;
+            require(key && ordinal>=0 && order->native_binding() && order->binding_matches_input(),
+                "native Window order has no actual sealed input binding");
+            const auto &binding=*order->native_binding();
+            require(binding.input_type.EqualsIncludingCollation(attributes[size_t(ordinal)]->data_type()) &&
+                binding.prepared_type.EqualsIncludingCollation(binding.input_type) && !native_value_codec_type(binding.input_type),
+                "native Window order is outside the direct scalar comparison domain");
+            const auto fact=order_columns.emplace(key->expr_id(),OrderFact{key->data_type(),native_physical::comparison(key->data_type())});
+            require(fact.second || fact.first->second.type.EqualsIncludingCollation(key->data_type()),
+                "native Window ordering identity has conflicting comparison facts");
+        }
     }
     // TopK order facts come from its actual sealed phase, never a fake SortExec
     // or a same-name/type match. Candidate and Final bind the full child layout.
@@ -777,7 +841,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                 aggregate->phase_binding()->request().aggregate_expressions.empty())}},{},{}};
         p::FragmentRequest request;request.identity=identity;request.session=session;request.output_schema=output_schema;
         request.hash_lineage=keyed_sort_inputs.count((region.root ? &*region.root : nullptr)) ||
-            keyed_readers.count((region.root ? &*region.root : nullptr)) || keyed_finals.count((region.root ? &*region.root : nullptr));
+            keyed_readers.count((region.root ? &*region.root : nullptr)) || keyed_finals.count((region.root ? &*region.root : nullptr)) || keyed_outputs.count((region.root ? &*region.root : nullptr));
         std::map<p::OutputRef,p::PhysicalOutput> external_outputs;
         const auto add_input=[&](uint32_t port,p::OutputRef producer,const p::PhysicalOutput &external,
                 const Schema &schema,p::ConsumptionDomain domain) {
@@ -1088,14 +1152,14 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
                     const auto &column=input.columns.at(ordinal);
                     const auto fact=order_columns.find(key->expr_id());
                     require(fact!=order_columns.end() && fact->second.type.EqualsIncludingCollation(key->data_type()),
-                        "native Window ordering lacks its original Sort binding facts");
+                        "native Window ordering lacks its sealed native binding facts");
                     spec.order.push_back({{input.producer,ordinal,column.value},!order->direction().is_ascending(),
                         order->null_ordering().is_nulls_first(),fact->second.comparison});
                 }
+                // DuckDB Window owns the local partition/order sort. The EP
+                // input proves complete groups, not a second materialized order.
+                // SparkPlan's required ordering is still prepared/validated.
 
-                // The Hash computation contains the real Sort; its external
-                // input promises bucket completeness, not materialized order.
-                if(!window_reader)request.inputs[0].ordering=spec.order;
                 // WindowNode publishes conservative distribution-only
                 // output properties. The actual native body restores the PP's
                 // complete child ordering. Row-local consumers do not demand
@@ -1520,7 +1584,7 @@ NativeRDDExecution NativeRDDGraphCompiler::lower(e::PlanningRDD::Ptr wrapped,
         encodings.at(node_id).full_outer_stage=bool(full_stage);
         if (generated_body) encodings.at(node_id).expand = expand && expand->output().empty() ? ExpandEncoding::MarkerBody : ExpandEncoding::Body;
         if(keyed_sort_inputs.count((region.root ? &*region.root : nullptr)))encodings.at(node_id).keyed=KeyedEncoding::LocalSort;
-        else if(keyed_readers.count((region.root ? &*region.root : nullptr)) || keyed_finals.count((region.root ? &*region.root : nullptr)))
+        else if(keyed_readers.count((region.root ? &*region.root : nullptr)) || keyed_finals.count((region.root ? &*region.root : nullptr)) || keyed_outputs.count((region.root ? &*region.root : nullptr)))
             encodings.at(node_id).keyed=KeyedEncoding::Chain;
         outputs.push_back({{node_id,0},description.outputs.front(),output_schema,graph.computations.size(),layout});
         graph.execution.result_stage=computation.id;graph.execution.result_port=0;

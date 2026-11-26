@@ -360,28 +360,14 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             visit(candidate->child());return;
         }
         if(const auto window_node=plan_cast<const window::WindowExec>(node)) {
-            auto consumer=root;
-            while(consumer!=node) {
-                if(!(plan_cast<const ProjectExec>(consumer) ||
-                        plan_cast<const FilterExec>(consumer)))
-                    throw UnsupportedQueryExecutionPath("native Window consumers require actual Project/Filter");
-                for(const auto &expression:consumer->expressions())
-                    if(!expression || !expression->deterministic())
-                        throw UnsupportedQueryExecutionPath("native Window requires deterministic Project/Filter consumers");
-                if(consumer->children().size()!=1)
-                    throw UnsupportedQueryExecutionPath("native Window consumer has invalid unary arity");
-                consumer=consumer->children()[0];
-            }
-            const bool partitioned=!window_node->partition_spec().empty();
             if(window_node->window_expressions().empty() ||
                 !exchange::ValidateRequirements::validate_node(*node) ||
-                (!partitioned && !plan_cast<const c::SinglePartition>(window_node->child()->output_partitioning())))
+                window_node->child()->output_partitioning()->num_partitions()<=0)
                 throw UnsupportedQueryExecutionPath("native Window requires its actual complete Single or Hash domain");
             for(const auto &partition:window_node->partition_spec())
                 if(!plan_cast<const c::AttributeReference>(partition))
                     throw UnsupportedQueryExecutionPath("native Window requires actual direct partition attributes");
-            auto input=window_node->child();
-            const auto candidate=plan_cast<const window::WindowGroupLimitExec>(input);
+            const auto candidate=plan_cast<const window::WindowGroupLimitExec>(window_node->child());
             if(candidate) {
                 require_window_group_limit(candidate);
                 if(candidate->mode()!=window::WindowGroupLimitMode::Final || window_node->partition_spec().size()!=1 ||
@@ -391,37 +377,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 for(size_t i=0;i<window_node->order_spec().size();++i)
                     if(!candidate->order_spec()[i]->fast_equals(*window_node->order_spec()[i]))
                         throw UnsupportedQueryExecutionPath("native Window ORDER differs from WindowGroupLimit Final");
-                input=candidate->child();
             }
-            if(const auto sorted=plan_cast<const SortExec>(input)) {
-                if(sorted->global())throw UnsupportedQueryExecutionPath("native Window input Sort must be local");
-                input=sorted->child();
-            } else if(!window_node->required_child_ordering().at(0).empty())
-                throw UnsupportedQueryExecutionPath("native Window requires its actual qualified Sort input");
-            const auto gathered=plan_cast<const exchange::ShuffleExchangeExec>(input);
-            if(!gathered)throw UnsupportedQueryExecutionPath("native Window requires its actual Shuffle input");
-            if(partitioned) {
-                const auto hash=plan_cast<const c::HashPartitioning>(gathered->output_partitioning());
-                if(!hash || hash->num_partitions()<=0 || hash->expressions().size()!=window_node->partition_spec().size())
-                    throw UnsupportedQueryExecutionPath("native Window requires its actual complete Hash Shuffle tuple");
-                for(size_t i=0;i<hash->expressions().size();++i)
-                    if(!hash->expressions()[i]->fast_equals(*window_node->partition_spec()[i]))
-                        throw UnsupportedQueryExecutionPath("native Window Hash tuple differs from its actual partition specification");
-            } else if(!plan_cast<const c::SinglePartition>(gathered->output_partitioning()))
-                throw UnsupportedQueryExecutionPath("native Window requires its actual Single Shuffle input");
-            auto leaf=gathered->child();
-            if(candidate) {
-                const auto partial=plan_cast<const window::WindowGroupLimitExec>(leaf);
-                require_window_group_limit(partial);
-                leaf=plan_cast<const SortExec>(partial->child())->child();
-            }
-            while(plan_cast<const ProjectExec>(leaf) || plan_cast<const FilterExec>(leaf)) {
-                for(const auto &expression:leaf->expressions())if(!expression || !expression->deterministic())
-                    throw UnsupportedQueryExecutionPath("native Window requires deterministic Project/Filter input");
-                leaf=leaf->children()[0];
-            }
-            if(!plan_cast<const datasources::v2::BatchScanExec>(leaf))
-                throw UnsupportedQueryExecutionPath("native Window requires actual fixed-source Project/Filter input");
             c::PlanningBorrow<const c::WindowFrame> common_frame;
             for(const auto &named:window_node->window_expressions()) {
                 const auto alias=plan_cast<const c::Alias>(named);
