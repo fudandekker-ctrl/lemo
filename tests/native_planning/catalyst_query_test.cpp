@@ -20,6 +20,8 @@
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/optimizer/pull_out_grouping_expressions.hpp"
 #include <limits>
 #include <duckdb/planner/expression/expression_barrier.hpp>
 #include "lemo/duckdb/expression_definition.hpp"
@@ -623,6 +625,48 @@ void aggregates(d::Connection &connection) {
     check(build_readable_query(connection,grouped_star)->resolved(),"single actual group permits COUNTSTAR-only even if group is not public");
     auto integer_group=query;integer_group.native_blocks[0].groups={value};
     check(build_readable_query(connection,integer_group)->resolved(),"INTEGER grouping attribute is supported");
+    // Spark PullOutGroupingExpressions preserves complete expression identity,
+    // shares duplicate keys and keeps raw input columns outside aggregate scope.
+    auto nullable_key=std::make_shared<BoundExpression>(BoundExpression{
+        ExpressionKind::IsNull,{TypeKind::Boolean},false,0,0,{},{},0,{value}});
+    auto same_key=std::make_shared<BoundExpression>(*nullable_key);
+    auto negated=std::make_shared<BoundExpression>(BoundExpression{
+        ExpressionKind::Scalar,{TypeKind::Boolean},false,0,0,{},"not",0,{same_key}});
+    auto compound=query;compound.native_blocks[0].groups={nullable_key,same_key};
+    compound.native_blocks[0].having=same_key;
+    test::query_outputs(compound,{{"key",same_key},{"not_key",negated},{"rows",star}});
+    auto compound_project=planning_cast<const c::Project>(build_readable_query(connection,compound));
+    auto having=planning_cast<const c::Filter>(compound_project->child());
+    auto compound_aggregate=planning_cast<const c::Aggregate>(having->child());
+    auto exported_key=compound_aggregate->output()[0];
+    auto selected_key=planning_cast<const c::Alias>(compound_project->project_list()[0]);
+    auto selected_not=planning_cast<const c::Alias>(compound_project->project_list()[1]);
+    check(compound_aggregate->grouping_expressions().size()==2 &&
+        compound_aggregate->aggregate_expressions().size()==3 &&
+        planning_cast<const c::IsNull>(compound_aggregate->grouping_expressions()[0]) &&
+        selected_key->child()->fast_equals(*exported_key) && having->condition()->fast_equals(*exported_key) &&
+        planning_cast<const c::Not>(selected_not->child())->child()->fast_equals(*exported_key),
+        "compound keys share one aggregate output across projection, nested expressions and HAVING");
+    validate_native_analyzer_read_plan(connection,compound_project);
+    validate_native_optimizer_read_plan(connection,compound_project,c::OptimizerReadPhase::Before);
+    auto extracted=planning_cast<const c::Aggregate>(planning_node<c::PullOutGroupingExpressions>()->apply(compound_aggregate));
+    auto grouping_project=planning_cast<const c::Project>(extracted->child());
+    check(grouping_project && grouping_project->project_list().size()==compound_aggregate->child()->output().size()+1 &&
+        extracted->grouping_expressions()[0]->fast_equals(*extracted->grouping_expressions()[1]) &&
+        extracted->output()[0]->expr_id()==exported_key->expr_id(),
+        "source extraction owns one canonical pre-aggregate computation and retains public output identity");
+    auto escaped=compound;test::query_outputs(escaped,{{"raw",value},{"rows",star}});
+    rejects([&]{build_readable_query(connection,escaped);},"escapes its input scope");
+    auto constant_group=query;constant_group.native_blocks[0].groups={integer_expression(7)};
+    test::query_outputs(constant_group,{{"key",integer_expression(7)},{"rows",star}});
+    check(build_readable_query(connection,constant_group)->resolved(),"foldable group stays in the grouped domain");
+    auto cast_group=query;auto cast_key=cast_expression(value,{TypeKind::BigInt});
+    cast_group.native_blocks[0].groups={cast_key};
+    test::query_outputs(cast_group,{{"key",cast_expression(value,{TypeKind::BigInt})},{"rows",star}});
+    check(build_readable_query(connection,cast_group)->resolved(),"bound Cast grouping key reuses its actual output");
+    auto compound_sets=compound;compound_sets.native_blocks[0].having={};
+    compound_sets.native_blocks[0].groups={nullable_key};compound_sets.native_blocks[0].grouping_sets={{0},{}};
+    rejects([&]{build_readable_query(connection,compound_sets);},"GROUPING SETS");
     auto bad=query;test::query_outputs(bad,{{"bad",test::aggregate_reference({TypeKind::BigInt},3)}});
     rejects([&]{build_readable_query(connection,bad);},"aggregate");
     bad=query;bad.native_blocks[0].aggregates[0].type={TypeKind::Integer};

@@ -123,3 +123,5 @@ BLOB MIN/MAX 的导出状态保持 BLOB 列类型，现与 VARCHAR 一样经过�
 多参数 COUNT 的兼容构造须附每个参数 IS NOT NULL 条件，并与原 FILTER 组合；DISTINCT 使用原生具名 STRUCT 元组比较。STRUCT 外层非 NULL 不能证明所有参数非 NULL，FILTER 也不能下推为丢失整组的 WHERE。REGR_COUNT 使用 BIGINT COUNT 兼容映射：PG 17.4 公开 int8，而固定 DuckDB 2.0.0 `regr_count.cpp` 使用 uint64 状态却返回 UINTEGER，超 UINT32 的原生 finalize 会报错，事后 CAST 不能扩大该计数域。依据包括 `count.cpp`、`combine_aggr_count_overflow.test`、`struct_pack.cpp`、`distinct_aggregate_data.cpp` 和 PG `pg_proc.dat/FUNC_MAX_ARGS`。当前参数上限及版本准入归[查询协议](protocols/frontend-master.md#原生-count-参数向量与-bigint-兼容)，不据小数据测试宣称四十亿行容量已验证；内部 STRUCT 的交接继续遵守现行内部类型合同。以上归位既有源码依据，未重新运行上游测试。
 
 CollectMetrics 的物理翻译、原生状态资格与 Task103 完成回执见[指标包合同](spark-aqe.md#collect-metrics-translation-design)。本包实现/断言已写入，未编译或运行验证；保持原业务输出、Shuffle 和 Attempt 选择合同。
+
+显式 Spark 读链的完整分组表达式身份、源提取规则与 Partial/Final/Distinct 消费者核对归 [B02 owner](catalyst-rules.md#optimizer-basic-sql-closure)；该入口接续未编译或运行，不扩大本页原生状态/类型资格。
