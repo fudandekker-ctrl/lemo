@@ -1538,15 +1538,16 @@
       "owner_line": "AQE完善",
       "status": "方案成型",
       "goal": "核实阶段就绪、统计、重规划安装及各项自适应能力的当前实现、真实消费者和证据，区分局部组件与生产闭环。",
-      "next": "沿固定源清单、当前调用链及可复用报告逐项核实并回填原任务；确认实现或证据缺口后登记关联工作，不自行运行产品测试。",
+      "next": "按用户决定单独设计指标与 UI 依赖；后续整合通用宿主与读域，并补编译/运行证据。",
       "acceptance": "保留已有阶段/规则切片；分别核实控制链及分区合并/倾斜/动态Join/复用等能力，记录有效物化身份、失败/取消/安装及owner/GC相关证据与剩余项，确认缺口再关联具体任务；不重选生命周期模型或重建执行权威。",
-      "note": "新增核实任务；目标与原则已确定，具体做法由执行者形成。本次未新增源码核实、实现或产品验证结论，已有任务状态及证据保留。",
+      "note": "固定 Spark 4.0.1 29434ea 的 adaptive 26 文件/49 声明已逐项核对；补 Insert/helper、ShuffleRead 驱动指标及 reset/equals/hash/成本工厂缺口。AQEUtils 指标和 ASPE UI 依赖按用户决定单独设计；通用收集及 native 安装边界见 owner。新增代码/断言未编译未测试，未发布，不关闭父任务。",
       "published": false,
       "delivery": "",
       "accepted": false,
       "documents": [
         "docs/design/planning/spark-framework.md#aqe-migration-goal",
-        "docs/reference/spark-aqe.md"
+        "docs/reference/spark-aqe.md",
+        "docs/reference/spark-aqe.md#aqe-class-translation-audit"
       ],
       "depends_on": [],
       "related_task_ids": [
@@ -3541,6 +3542,41 @@
       "related_task_ids": [
         "T29",
         "T15"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-AQE-SOURCE-REPLAN-GRAPH",
+      "title": "接通source候选计算与Hash后缀图重新降低和原生安装",
+      "risk": "R1",
+      "package": "P6",
+      "epic": "EPIC-AQE",
+      "component": "AQE Stage生命周期",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-AQE-SOURCE-REPLAN-GRAPH",
+      "source": "固定Spark4.0.1 ASPE完成事件/reOptimize/Stage创建；现有native validate_reoptimized_plan、source revision、固定Stage/父域和Job compilation合同。",
+      "goal": "真实物化后的source候选图重新降低，按同一版本交给原Coordinator/DAG/输出/Job权威安装并继续执行。",
+      "acceptance": "完整候选LP/PP→native计算/新Hash cut→安装→同一Job/Result；身份与物化围栏、分支共享、空域、拒绝/安装异常/恢复取消及寿命集中验收。",
+      "status": "方案成型",
+      "published": true,
+      "accepted": false,
+      "delivery": "范围已明确，源码取证与完整方案已发布main；产品源码尚未修改。未编译/测试/review，无运行报告。",
+      "next": "按候选cut认证/重新降低→版本化提案→原DAG/输出/Job安装→source回执/恢复依赖顺序成包实施；仍不编译/测试。",
+      "note": "固定Stage/父域是当前读区间安装限制，不是目标架构约束；用户已澄清该方向属于既定设计，不重复索要方向确认。纯读普通Hash完整后缀，保已物化/运行域与原状态权威；不扩Broadcast/Range runtime、PG前端、表提交或默认切换。不仅删除gate或只接EmptyRelation特例；公共安装合同随同完整版本证明和恢复交接实现。",
+      "documents": [
+        "docs/reference/spark-aqe.md#native-source-replan-graph"
+      ],
+      "depends_on": [
+        "CORE-AQE-HASH-DAG-STAGE-HANDOFF"
+      ],
+      "related_task_ids": [
+        "T15",
+        "T29",
+        "T26"
       ],
       "reports": [],
       "updated": "2026-11-26"
@@ -29997,15 +30033,16 @@
         "owner_line": "AQE完善",
         "status": "方案成型",
         "goal": "核实阶段就绪、统计、重规划安装及各项自适应能力的当前实现、真实消费者和证据，区分局部组件与生产闭环。",
-        "next": "沿固定源清单、当前调用链及可复用报告逐项核实并回填原任务；确认实现或证据缺口后登记关联工作，不自行运行产品测试。",
+        "next": "按用户决定单独设计指标与 UI 依赖；后续整合通用宿主与读域，并补编译/运行证据。",
         "acceptance": "保留已有阶段/规则切片；分别核实控制链及分区合并/倾斜/动态Join/复用等能力，记录有效物化身份、失败/取消/安装及owner/GC相关证据与剩余项，确认缺口再关联具体任务；不重选生命周期模型或重建执行权威。",
-        "note": "新增核实任务；目标与原则已确定，具体做法由执行者形成。本次未新增源码核实、实现或产品验证结论，已有任务状态及证据保留。",
+        "note": "固定 Spark 4.0.1 29434ea 的 adaptive 26 文件/49 声明已逐项核对；补 Insert/helper、ShuffleRead 驱动指标及 reset/equals/hash/成本工厂缺口。AQEUtils 指标和 ASPE UI 依赖按用户决定单独设计；通用收集及 native 安装边界见 owner。新增代码/断言未编译未测试，未发布，不关闭父任务。",
         "published": false,
         "delivery": "",
         "accepted": false,
         "documents": [
           "docs/design/planning/spark-framework.md#aqe-migration-goal",
-          "docs/reference/spark-aqe.md"
+          "docs/reference/spark-aqe.md",
+          "docs/reference/spark-aqe.md#aqe-class-translation-audit"
         ],
         "depends_on": [],
         "related_task_ids": [
@@ -30766,6 +30803,41 @@
         "related_task_ids": [
           "T29",
           "T15"
+        ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-AQE-SOURCE-REPLAN-GRAPH",
+        "title": "接通source候选计算与Hash后缀图重新降低和原生安装",
+        "risk": "R1",
+        "package": "P6",
+        "epic": "EPIC-AQE",
+        "component": "AQE Stage生命周期",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-AQE-SOURCE-REPLAN-GRAPH",
+        "source": "固定Spark4.0.1 ASPE完成事件/reOptimize/Stage创建；现有native validate_reoptimized_plan、source revision、固定Stage/父域和Job compilation合同。",
+        "goal": "真实物化后的source候选图重新降低，按同一版本交给原Coordinator/DAG/输出/Job权威安装并继续执行。",
+        "acceptance": "完整候选LP/PP→native计算/新Hash cut→安装→同一Job/Result；身份与物化围栏、分支共享、空域、拒绝/安装异常/恢复取消及寿命集中验收。",
+        "status": "方案成型",
+        "published": true,
+        "accepted": false,
+        "delivery": "范围已明确，源码取证与完整方案已发布main；产品源码尚未修改。未编译/测试/review，无运行报告。",
+        "next": "按候选cut认证/重新降低→版本化提案→原DAG/输出/Job安装→source回执/恢复依赖顺序成包实施；仍不编译/测试。",
+        "note": "固定Stage/父域是当前读区间安装限制，不是目标架构约束；用户已澄清该方向属于既定设计，不重复索要方向确认。纯读普通Hash完整后缀，保已物化/运行域与原状态权威；不扩Broadcast/Range runtime、PG前端、表提交或默认切换。不仅删除gate或只接EmptyRelation特例；公共安装合同随同完整版本证明和恢复交接实现。",
+        "documents": [
+          "docs/reference/spark-aqe.md#native-source-replan-graph"
+        ],
+        "depends_on": [
+          "CORE-AQE-HASH-DAG-STAGE-HANDOFF"
+        ],
+        "related_task_ids": [
+          "T15",
+          "T29",
+          "T26"
         ],
         "reports": [],
         "updated": "2026-11-26"

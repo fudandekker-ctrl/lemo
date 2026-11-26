@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 #include "lemo/execution/adaptive/plan_adaptive_dynamic_pruning_filters.hpp"
+#include "lemo/execution/adaptive/adaptive_spark_plan_helper.hpp"
 #include "lemo/execution/in_subquery_exec.hpp"
 #include "lemo/execution/subquery_adaptive_broadcast_exec.hpp"
 #include "lemo/execution/subquery_exec.hpp"
@@ -36,10 +37,8 @@ bool PlanAdaptiveDynamicPruningFilters::can_reuse(SparkPlan::Ptr plan, SparkPlan
         auto build = join->build_side() == c::BuildLeft ? join->left() : join->right();
         if (build->same_result(*exchange)) return true;
     }
-    // Source AdaptiveSparkPlanHelper.allChildren, deliberately not subqueries.
-    if (auto adaptive = access.cast<const AdaptiveSparkPlanExec>(plan)) return can_reuse(adaptive->executed_plan(), exchange);
-    if (auto stage = access.cast<const QueryStageExec>(plan)) return can_reuse(stage->plan(), exchange);
-    for (auto child : plan->children()) if (can_reuse(child, exchange)) return true;
+    for (auto child : AdaptiveSparkPlanHelper::all_children(plan))
+        if (can_reuse(child, exchange)) return true;
     return false;
 }
 PlanAdaptiveDynamicPruningFilters::Ptr PlanAdaptiveDynamicPruningFilters::apply(const Ptr &plan) const {

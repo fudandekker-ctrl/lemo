@@ -76,7 +76,7 @@ public:
     virtual void prepare() const final;
     virtual void cleanup_resources() const;
     virtual metric::SQLMetricMap metrics() const { return {}; }
-    void reset_metrics() const;
+    virtual void reset_metrics() const;
     metric::SQLMetric::Ptr long_metric(const std::string &name) const { return metrics().at(name); }
 protected:
     SparkPlan(PlanningOwnerAccess &, PreparedOrigin &&) noexcept;

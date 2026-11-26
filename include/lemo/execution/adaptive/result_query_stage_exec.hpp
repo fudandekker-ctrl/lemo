@@ -17,6 +17,7 @@ private:
 public:
     ResultQueryStageExec(PlanningOwnerAccess &access, GCArgs &&args) noexcept
         : QueryStageExec(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    void reset_metrics() const override { plan()->reset_metrics(); }
     catalyst::Statistics get_runtime_statistics() const override { return catalyst::Statistics::dummy(); }
     std::string node_name() const override { return "ResultQueryStage"; }
     void Trace(cppgc::Visitor *visitor) const override { QueryStageExec::Trace(visitor); fields_.Trace(visitor); }

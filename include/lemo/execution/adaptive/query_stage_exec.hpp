@@ -41,6 +41,7 @@ public:
     // Fixed submission for Exchange stages; handler-based Result stages have no fixed outcome.
     MaterializationOutcome::Ptr outcome() const { return catalyst::CurrentAccess::get().local(fields_.get<3>()); }
     Attributes output() const override { return plan()->output(); }
+    std::vector<AnyPtr> inner_children() const override { return {plan()}; }
     catalyst::PartitioningPtr output_partitioning() const override { return plan()->output_partitioning(); }
     catalyst::SortOrder::Ordering output_ordering() const override { return plan()->output_ordering(); }
     bool supports_row_based() const override { return plan()->supports_row_based(); }

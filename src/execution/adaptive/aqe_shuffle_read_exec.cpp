@@ -16,6 +16,9 @@
  */
 
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
+#include "lemo/execution/query_execution.hpp"
+#include "lemo/execution/sql_execution.hpp"
+#include "lemo/execution/adaptive/shuffle_partitions_util.hpp"
 #include <algorithm>
 #include <set>
 namespace lemo::execution::adaptive {
@@ -190,11 +193,61 @@ size_t AQEShuffleReadExec::parameter_hash() const {
     }
     return hash;
 }
+metric::SQLMetricMap AQEShuffleReadExec::metrics(SparkContext &context) const {
+    if (metrics_) return metrics_->get().get();
+    metric::SQLMetricMap result;
+    if (c::CurrentAccess::get().cast<const ShuffleQueryStageExec>(child())) {
+        result.emplace("numPartitions", metric::SQLMetrics::create_metric(context, "number of partitions"));
+        if (!is_local_read()) result.emplace("partitionDataSize", metric::SQLMetrics::create_size_metric(context, "partition data size"));
+        if (has_skewed_partition()) {
+            result.emplace("numSkewedPartitions", metric::SQLMetrics::create_metric(context, "number of skewed partitions"));
+            result.emplace("numSkewedSplits", metric::SQLMetrics::create_metric(context, "number of skewed partition splits"));
+        }
+        if (has_coalesced_partition()) result.emplace("numCoalescedPartitions", metric::SQLMetrics::create_metric(context, "number of coalesced partitions"));
+    }
+    metrics_.emplace(c::qualify_native(metric::SQLMetricMapLease::acquire(result)));
+    return result;
+}
+metric::SQLMetricMap AQEShuffleReadExec::metrics() const {
+    if (metrics_) return metrics_->get().get();
+    if (!c::CurrentAccess::get().cast<const ShuffleQueryStageExec>(child())) return {};
+    const auto session = QueryExecutionSession::active_session();
+    if (!session) throw UnsupportedQueryExecutionPath("AQE Shuffle metrics require the actual active Session Context");
+    const auto context = session->spark_context();
+    if (!context) throw UnsupportedQueryExecutionPath("AQE Shuffle metrics require the actual SparkContext");
+    return metrics(*context);
+}
+void AQEShuffleReadExec::send_driver_metrics(SparkContext &context) const {
+    const auto values = metrics(context);
+    std::vector<std::pair<int64_t,int64_t>> updates;
+    const auto set = [&](const char *name, int64_t value) {
+        const auto metric = values.at(name); metric->set(value); updates.emplace_back(metric->id(), value);
+    };
+    set("numPartitions", int64_t(partition_specs().size()));
+    if (has_skewed_partition()) {
+        std::set<int32_t> reducers; int64_t splits = 0;
+        for (const auto &spec : partition_specs()) if (const auto *partial = dynamic_cast<const PartialReducerPartitionSpec *>(spec.get())) {
+            reducers.insert(partial->reducer_index); ++splits;
+        }
+        set("numSkewedPartitions", int64_t(reducers.size())); set("numSkewedSplits", splits);
+    }
+    if (has_coalesced_partition()) set("numCoalescedPartitions", std::count_if(partition_specs().begin(), partition_specs().end(), coalesced_spec));
+    if (const auto sizes = partition_data_sizes()) {
+        const auto metric = values.at("partitionDataSize"); int64_t total = 0;
+        for (auto bytes : *sizes) { updates.emplace_back(metric->id(), bytes); total = spark_long_add(total, bytes); }
+        metric->set(total);
+    }
+    metric::SQLMetrics::post_driver_metrics_updated_by_value(context, context.get_local_property(SQLExecution::EXECUTION_ID_KEY), updates);
+}
 PlanningRDD::Ptr AQEShuffleReadExec::do_execute() const {
     return shuffle_rdd_.get([&] {
         const auto stage = c::CurrentAccess::get().cast<const ShuffleQueryStageExec>(child());
         if (!stage) throw std::logic_error("operating on canonicalized plan");
-        (void)partition_data_sizes();
+        const auto session = QueryExecutionSession::active_session();
+        if (!session) throw UnsupportedQueryExecutionPath("AQE Shuffle execution requires its actual metrics Context");
+        const auto context = session->spark_context();
+        if (!context) throw UnsupportedQueryExecutionPath("AQE Shuffle execution requires its actual SparkContext");
+        send_driver_metrics(*context);
         const auto rdd = stage->runtime()->get_shuffle_rdd(stage->shuffle(), partition_specs(), stage->read_source());
         if (!rdd) throw std::logic_error("AQE Shuffle backend returned no actual RDD");
         return rdd;

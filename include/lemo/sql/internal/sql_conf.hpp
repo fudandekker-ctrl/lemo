@@ -118,6 +118,7 @@ public:
     bool exchange_reuse_enabled() const;
     bool subquery_reuse_enabled() const;
     bool adaptive_execution_enabled() const;
+    bool adaptive_force_apply() const;
     bool adaptive_apply_final_stage_shuffle_optimizations() const;
     bool adaptive_force_optimize_skewed_join() const;
     int64_t auto_broadcast_join_threshold() const;

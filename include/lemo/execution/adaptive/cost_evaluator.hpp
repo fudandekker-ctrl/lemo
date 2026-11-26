@@ -17,6 +17,7 @@
 // Spark 4.0.1 costing.scala / simpleCosting.scala, fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
 #include "lemo/execution/spark_plan.hpp"
+namespace lemo::execution { class QueryExecutionSession; }
 namespace lemo::execution::adaptive {
 class Cost : public PlanningHeapObject {
 protected:
@@ -51,6 +52,7 @@ protected:
 public:
     using Ptr = PlanningBorrow<const CostEvaluator>;
     virtual Cost::Ptr evaluate_cost(SparkPlan::Ptr) const = 0;
+    static Ptr instantiate(const std::string &, PlanningBorrow<const QueryExecutionSession>);
 };
 class SimpleCostEvaluator final : public CostEvaluator {
     struct GCArgs { bool force; };
