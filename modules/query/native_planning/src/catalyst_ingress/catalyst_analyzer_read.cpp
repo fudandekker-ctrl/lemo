@@ -1,3 +1,4 @@
+#include "catalyst_lambda_read.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -139,9 +140,32 @@ bool contains_planning_subquery(const Expr &expression) {
             bool(access.cast<const c::OuterReference>(node));
     });
 }
-void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false, bool column_offset_scope = false, SubqueryReadScope *subqueries = nullptr) {
+void check_expression(const Expr &expression, const Attributes &visible, const CatalystExpressionCompiler &compiler, duckdb::Connection &connection, bool aggregate_scope = false, bool limit_bound_scope = false, bool column_offset_scope = false, SubqueryReadScope *subqueries = nullptr, const native_read_detail::LambdaReadScope *lambda_scope = nullptr) {
     require(bool(expression), "null native analysis expression");
     auto access=c::CurrentAccess::get();
+    const auto compile_in_scope = [&](const Expr &value) {
+        // A lambda body uses its own slots; only its enclosing complete HOF
+        // may compile it against the real query inputs and lexical captures.
+        if (!lambda_scope) (void)compiler.compile(value);
+    };
+    if (const auto variable=access.cast<const c::NamedLambdaVariable>(expression)) {
+        require(lambda_scope,"native read lambda variable has no lexical scope");
+        lambda_scope->validate(variable);
+        return;
+    }
+    if (const auto higher=native_read_detail::native_read_higher_order(expression)) {
+        require(!contains_planning_subquery(higher->function()),
+            "native read lambda body does not admit planning subqueries or OuterReference");
+        check_expression(higher->argument(),visible,compiler,connection,aggregate_scope,
+            false,false,subqueries,lambda_scope);
+        const auto local=native_read_detail::make_lambda_read_scope(higher,lambda_scope);
+        check_expression(higher->function_for_eval(),visible,compiler,connection,false,
+            false,false,subqueries,&local);
+        if (!contains_planning_subquery(higher) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*higher)))
+            compile_in_scope(higher);
+        return;
+    }
     if(const auto outer=access.cast<const c::OuterReference>(expression)) {
         require(subqueries,
             "native read left an OuterReference after decorrelation");
@@ -166,13 +190,13 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         const auto rebound=compiler.bind_in_subquery(in);
         require(rebound->binding_matches_input(),"native read IN subquery binding no longer qualifies");
         for(const auto &value:in->values())check_expression(value,visible,compiler,connection,aggregate_scope,
-            limit_bound_scope,column_offset_scope,subqueries);
-        check_expression(in->query(),visible,compiler,connection,false,false,false,subqueries);
+            limit_bound_scope,column_offset_scope,subqueries,lambda_scope);
+        check_expression(in->query(),visible,compiler,connection,false,false,false,subqueries,lambda_scope);
         return;
     }
     if (const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression)) {
         const auto function=c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
-        if (!aggregate_scope || aggregate->mode()!=c::AggregateMode::Complete ||
+        if (lambda_scope || !aggregate_scope || aggregate->mode()!=c::AggregateMode::Complete ||
                 !function || (function->order_dependent() &&
                  native_first_ignore_nulls(connection,*function) != std::optional<bool>(true) &&
                  !native_boolean_first(connection,*function)))
@@ -185,14 +209,14 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         (void)native_aggregate_definition_identity(connection,*function);
         const bool intrinsic_filter = bool(restore_native_aggregate_function(connection,*function)->GetFilter());
         for (const auto &argument:function->children()) {
-            check_expression(argument,visible,compiler,connection,false,false,false,subqueries);
+            check_expression(argument,visible,compiler,connection,false,false,false,subqueries,lambda_scope);
             if(contains_planning_subquery(argument))continue;
             const auto native = compiler.compile(argument);
             if (intrinsic_filter) require(!native->CanThrow() && !native->IsVolatile() && native->IsConsistent(),
                 "intrinsic aggregate FILTER requires nonthrowing deterministic arguments");
         }
         if (aggregate->filter()) {
-            check_expression(*aggregate->filter(),visible,compiler,connection,false,false,false,subqueries);
+            check_expression(*aggregate->filter(),visible,compiler,connection,false,false,false,subqueries,lambda_scope);
             require((*aggregate->filter())->data_type().id()==duckdb::LogicalTypeId::BOOLEAN,
                 "native aggregate FILTER must have its actual Boolean type");
             const auto native = compiler.compile(*aggregate->filter());
@@ -208,6 +232,9 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else if (exact<c::Coalesce>(*expression) || exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
         exact<c::Or>(*expression) || exact<c::Not>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // These are the real permanent classes emitted by the PG/native adapter.
+    } else if (lambda_scope && (exact<c::If>(*expression) || exact<c::CaseWhen>(*expression))) {
+        // Bound conditional predicates retain native branch evaluation inside
+        // the lambda; their children still undergo ordinary read admission.
     } else if (exact<c::Cast>(*expression)) {
         const auto cast = c::CurrentAccess::get().cast<const c::Cast>(expression);
         // PG has already selected the target (including positional set
@@ -223,7 +250,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         // recursive validation below still authenticates the real aggregate.
         if (!contains_planning_subquery(cast) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*cast)))
-            (void)compiler.compile(cast);
+            compile_in_scope(cast);
     } else if (limit_bound_scope && exact<c::Add>(*expression)) {
         const auto add=c::CurrentAccess::get().cast<const c::Add>(expression);
         require(add->binding_matches_input() && add->data_type()==duckdb::LogicalType::INTEGER,
@@ -258,8 +285,10 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     } else unsupported("native read analysis expression family is not yet supported");
     // Validate descendants explicitly: a resolved parent must not hide a UDF,
     // object expression, subquery, Cast, or stale reference inside its children.
-    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope,column_offset_scope || exact<c::SortOrder>(*expression),subqueries);
+    for (const auto &child : expression->children()) check_expression(child, visible, compiler,connection,aggregate_scope,limit_bound_scope,column_offset_scope || exact<c::SortOrder>(*expression),subqueries,lambda_scope);
     require(expression->resolved(), "native analysis expression is unresolved");
+    if (lambda_scope) require(!expression->check_input_data_types().is_failure(),
+        "native read lambda body has invalid expression input types");
 }
 void check_window_group_limit(const c::WindowGroupLimit &node, duckdb::Connection &connection) {
     auto access=c::CurrentAccess::get();
