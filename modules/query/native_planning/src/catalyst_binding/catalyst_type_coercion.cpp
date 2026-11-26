@@ -17,6 +17,7 @@
 #include "lemo/catalyst/expressions/higher_order_functions.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
+#include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/catalyst/expressions/bound_attribute.hpp"
 #include <duckdb/planner/expression_binder.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -130,7 +131,8 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
     if (dynamic_cast<const c::Base64Encode *>(&*expression) || dynamic_cast<const c::FindInSet *>(&*expression) ||
         dynamic_cast<const c::ArrayAggregate *>(&*expression) || dynamic_cast<const c::GetDateField *>(&*expression) ||
         dynamic_cast<const c::DateDiff *>(&*expression) || dynamic_cast<const c::BitwiseNot *>(&*expression) ||
-        dynamic_cast<const c::BitwiseCount *>(&*expression) || dynamic_cast<const c::BitwiseGet *>(&*expression)) {
+        dynamic_cast<const c::BitwiseCount *>(&*expression) || dynamic_cast<const c::BitwiseGet *>(&*expression) ||
+        dynamic_cast<const c::BitShiftOperation *>(&*expression)) {
         if(!expression->resolved())throw c::UnsupportedAnalysisPath("native scalar binding probe requires a resolved intrinsic");
         // Their compiler paths always return native invoke functions over
         // value slots, even for literal/NULL inputs. GetExpressionReturnType

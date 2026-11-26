@@ -15,6 +15,7 @@
 #include <duckdb/planner/expression/expression_barrier.hpp>
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
+#include "lemo/catalyst/expressions/math_expressions.hpp"
 #include "lemo/catalyst/expressions/in_subquery.hpp"
 #include "lemo/catalyst/expressions/dynamic_pruning.hpp"
 #include "lemo/catalyst/expressions/generators.hpp"
@@ -1059,6 +1060,56 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                 throw std::invalid_argument("native unary math argument differs from bound input");
             node = child->Copy();
         });
+    } else if (auto shift = access.cast<const c::BitShiftOperation>(expression)) {
+        if (!shift->resolved()) throw std::invalid_argument("bit shift requires prepared INTEGER/BIGINT target and INTEGER count");
+        for (const auto &child : shift->children()) {
+            const auto type = child->data_type();
+            if (type.HasAlias() || type.HasExtensionInfo() || child->type_annotations())
+                throw std::invalid_argument("bit shift native execution requires qualified unannotated inputs");
+        }
+        auto target = compile_child(shift->left());
+        const auto type = target->GetReturnType();
+        CompilationScope target_scope;
+        target_scope.parent = &scope;
+        target_scope.slots = {type};
+        auto count = compile_bound(shift->right(), target_scope);
+        // JVM shifts use only the low 5/6 count bits, including for negative
+        // counts. Inner frame: [count, already-computed target].
+        d::vector<d::unique_ptr<d::Expression>> mask;
+        mask.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::INTEGER, 0));
+        mask.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(type == d::LogicalType::INTEGER ? 31 : 63)));
+        auto distance = bind_native_binary_intrinsic(connection_, c::BinaryArithmeticKind::BitwiseAnd, std::move(mask));
+        d::unique_ptr<d::Expression> value = d::make_uniq<d::BoundReferenceExpression>(type, 1);
+        const bool bit_string = shift->kind() != c::BitShiftKind::Right;
+        if (bit_string) {
+            // Native BIT casts preserve the full 32/64-bit representation.
+            // BIT shifts truncate/fill at that width, unlike signed native
+            // left shift, which rejects negatives and arithmetic overflow.
+            value = bind_native_cast(connection_, std::move(value), d::LogicalType::BIT);
+        } else {
+            distance = bind_native_cast(connection_, std::move(distance), type);
+        }
+        d::vector<d::unique_ptr<d::Expression>> arguments;
+        arguments.push_back(std::move(value));
+        arguments.push_back(std::move(distance));
+        auto body = bind_native_scalar(connection_, "main", shift->kind() == c::BitShiftKind::Left ? "<<" : ">>", std::move(arguments), true);
+        if (bit_string) {
+            if (body->GetReturnType() != d::LogicalType::BIT) throw std::logic_error("native BIT shift result changed");
+            body = bind_native_cast(connection_, std::move(body), type);
+        }
+        if (body->GetReturnType() != type) throw std::logic_error("native bit shift public result width changed");
+        const auto guard = [&](const d::LogicalType &input_type, d::unique_ptr<d::Expression> operation) {
+            auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(input_type, 0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(type)), std::move(operation));
+        };
+        d::vector<d::unique_ptr<d::Expression>> captures;
+        captures.push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
+        auto operation = bind_native_lambda_invoke(connection_, std::move(count), guard(d::LogicalType::INTEGER, std::move(body)), std::move(captures));
+        result = bind_native_lambda_invoke(connection_, std::move(target), guard(type, std::move(operation)), std::move(target_scope.native_captures));
+        if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow())
+            result = d::ExpressionBarrier::Wrap(std::move(result));
     } else if (auto bit = access.cast<const c::BitwiseGet>(expression)) {
         if (!bit->resolved()) throw std::invalid_argument("BitwiseGet requires prepared target and INTEGER position");
         for (const auto &child : bit->children()) {
