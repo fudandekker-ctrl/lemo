@@ -50,6 +50,28 @@ bool assemble_coalesced_tasks(const PlanStage &sink, PlanStage &updated,
     }
     return true;
 }
+// The Region envelope deliberately carries no leaf partition contract. Inspect
+// its checked computation instead of treating that envelope as a global Task.
+// Only one external iterator feeding RowLocal computations inherits the
+// parent's revised partition domain; fixed source recipes cannot be regrouped.
+bool source_row_local_computation(const PlanStage &stage, uint32_t variant) {
+    const auto &fragment=variant?stage.native_variants.at(variant-1):*stage.native_fragment;
+    if(fragment.sources.size()!=1)return false;
+    if(!is_native_region(fragment))return fragment.partitioning.scope==NativePartitionScope::RowLocal;
+    const auto checked=checked_stage_computation(stage,variant);
+    const auto &region=checked->region();
+    if(!region || region->nodes.empty())return false;
+    for(size_t i=0;i<region->nodes.size();++i) {
+        const auto &node=region->nodes[i];
+        if(node.partition_id || node.computation_identity ||
+            node.fragment.partitioning.scope!=NativePartitionScope::RowLocal || node.fragment.sources.size()!=1 ||
+            node.inputs.size()!=1)return false;
+        const auto &input=node.inputs.front();
+        if(input.port!=node.fragment.sources.front().port || input.read_group || !input.nodes.empty())return false;
+        if(input.node ? (input.node>i || input.external) : (input.external!=fragment.sources.front().port))return false;
+    }
+    return true;
+}
 // Rebind the actual Task domain through a source-selected Narrow DAG. This
 // consumes no statistics and never schedules a replacement producer. Wide
 // descendants retain their existing complete shared mapper-range contract.
@@ -100,11 +122,14 @@ bool rebind_source_task_domain(ExecutionPlan &plan, const std::vector<uint32_t> 
             auto before=previous_stages.emplace(id,child).first;
             const auto &parent=changed.at(parent_id);
             std::map<uint32_t,std::vector<const PlanTask *>> members;
+            std::map<uint32_t,bool> row_local;
             std::set<uint32_t> seen;
             std::optional<uint32_t> source_port;
             for(const auto &task:before->second.tasks) {
-                const auto &fragment=plan_native_fragment(before->second,task);
-                if(fragment.partitioning.scope!=NativePartitionScope::RowLocal || fragment.sources.size()!=1 ||
+                auto qualified=row_local.find(task.native_variant);
+                if(qualified==row_local.end())qualified=row_local.emplace(task.native_variant,
+                    source_row_local_computation(before->second,task.native_variant)).first;
+                if(!qualified->second ||
                     task.inputs.size()!=1 || task.input_ports.size()!=1 || task.input_ports[0].inputs!=std::vector<uint32_t>{0} ||
                     task.input_ports[0].kind!=PartitionReadKind::Narrow || task.input_ports[0].exchange || task.input_ports[0].read_group)
                     return fail("source-Narrow-consumer-needs-a-certified-row-local-domain");
