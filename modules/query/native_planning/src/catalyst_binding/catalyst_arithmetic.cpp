@@ -5,6 +5,8 @@
 #include <duckdb/planner/expression/bound_function_expression.hpp>
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/settings.hpp>
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp>
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include "lemo/native_planning/catalyst_expression.hpp"
@@ -130,6 +132,9 @@ const char *binary_name(c::BinaryArithmeticKind kind) {
     case c::BinaryArithmeticKind::Multiply: return "*";
     case c::BinaryArithmeticKind::IntegralDivide: return "//";
     case c::BinaryArithmeticKind::Divide: return "/";
+    case c::BinaryArithmeticKind::BitwiseAnd: return "&";
+    case c::BinaryArithmeticKind::BitwiseOr: return "|";
+    case c::BinaryArithmeticKind::BitwiseXor: return "xor";
     }
     throw std::invalid_argument("invalid binary arithmetic kind");
 }
@@ -142,6 +147,13 @@ d::unique_ptr<d::Expression> bind_binary_template(d::Connection &connection, c::
             case c::BinaryArithmeticKind::Add: return d::OperatorAddFun::GetFunctions();
             case c::BinaryArithmeticKind::Subtract: return d::OperatorSubtractFun::GetFunctions();
             case c::BinaryArithmeticKind::Multiply: return d::OperatorMultiplyFun::GetFunctions();
+            case c::BinaryArithmeticKind::BitwiseAnd:
+            case c::BinaryArithmeticKind::BitwiseOr:
+            case c::BinaryArithmeticKind::BitwiseXor:
+                // Pin lookup to the system builtin set, not the user's search
+                // path. Preserve native signatures/bind state for restoration.
+                return d::Catalog::GetEntry<d::ScalarFunctionCatalogEntry>(*connection.context,
+                    d::QualifiedName("system", "main", d::Identifier(binary_name(kind)))).functions;
             case c::BinaryArithmeticKind::Divide:
                 if (!type_only && (d::Settings::Get<d::IeeeFloatingPointOpsSetting>(*connection.context) ||
                     !d::Settings::Get<d::ErrorOnDivisionByZeroSetting>(*connection.context)))
@@ -247,7 +259,8 @@ public:
     bool null_intolerant() const override { return stored_null_intolerant(); }
     bool can_commute() const override {
         const auto &type = stored_arguments()[0].native_type;
-        return (stored_kind() == c::BinaryArithmeticKind::Add || stored_kind() == c::BinaryArithmeticKind::Multiply) && stored_arguments()[0] == stored_arguments()[1] && stored_original_types()[0] == stored_original_types()[1] && !type.HasAlias() &&
+        return (stored_kind() == c::BinaryArithmeticKind::Add || stored_kind() == c::BinaryArithmeticKind::Multiply ||
+            c::is_bitwise_arithmetic(stored_kind())) && stored_arguments()[0] == stored_arguments()[1] && stored_original_types()[0] == stored_original_types()[1] && !type.HasAlias() &&
             (type.IsIntegral() || type.id() == d::LogicalTypeId::DECIMAL) && !stored_probes()[0].properties.foldable && !stored_probes()[1].properties.foldable;
     }
     bool can_reassociate() const override { return false; }
@@ -309,7 +322,10 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
     const c::PlanningBorrow<const c::BinaryArithmetic> &expression) {
     auto access = execution::CurrentAccess::get();
     if (!expression || !expression->children_resolved()) throw std::invalid_argument("binary arithmetic requires resolved inputs");
-    if (expression->eval_mode() != c::EvalMode::Ansi && expression->eval_mode() != c::EvalMode::Try)
+    const bool bitwise = c::is_bitwise_arithmetic(expression->kind());
+    if (bitwise && expression->eval_mode() != c::EvalMode::Legacy)
+        throw std::invalid_argument("binary bitwise arithmetic requires its fixed LEGACY mode");
+    if (!bitwise && expression->eval_mode() != c::EvalMode::Ansi && expression->eval_mode() != c::EvalMode::Try)
         throw std::invalid_argument("Spark legacy binary arithmetic requires native engine support");
     if (expression->eval_mode() == c::EvalMode::Try) {
         if (expression->kind() != c::BinaryArithmeticKind::Add && expression->kind() != c::BinaryArithmeticKind::Subtract &&
@@ -339,9 +355,13 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
         const auto &child = expression->children()[i];
         original_types.emplace_back(child->data_type(), child->type_annotations());
         const auto *constant = dynamic_cast<const c::Literal *>(child.operator->());
-        literals.push_back(constant ? std::optional<d::Value>(constant->value()) : std::nullopt);
+        literals.push_back(constant && !bitwise ? std::optional<d::Value>(constant->value()) : std::nullopt);
         if (!expression->input_type().accepts_type(child->data_type())) throw std::invalid_argument("binary arithmetic requires prepared source input family");
-        if (const auto *literal = dynamic_cast<const c::Literal *>(child.operator->())) probes.push_back(d::make_uniq<d::BoundConstantExpression>(literal->value()));
+        if (bitwise && (child->data_type().HasAlias() || child->data_type().HasExtensionInfo() || child->type_annotations()))
+            throw std::invalid_argument("binary bitwise arithmetic requires qualified signed integer inputs");
+        // Bitwise operations retain the operand width, including typed
+        // literals. Their overload choice never depends on literal values.
+        if (constant && !bitwise) probes.push_back(d::make_uniq<d::BoundConstantExpression>(constant->value()));
         else probes.push_back(d::make_uniq<d::BoundReferenceExpression>(child->data_type(), i));
         probe_snapshots.push_back(snapshot_native_expression(connection, *probes.back()));
     }
@@ -351,6 +371,10 @@ c::PlanningBorrow<const c::BinaryArithmetic> bind_native_binary_arithmetic(d::Co
     if (expression->kind() == c::BinaryArithmeticKind::IntegralDivide && native->GetReturnType() != d::LogicalType::BIGINT)
         throw std::invalid_argument("native IntegralDivide result differs from BIGINT contract");
     const auto &function = binary_function(*native);
+    if (bitwise && (!expression->input_type().accepts_type(native->GetReturnType()) ||
+            !function.GetChildren()[0]->GetReturnType().EqualsIncludingCollation(native->GetReturnType()) ||
+            !function.GetChildren()[1]->GetReturnType().EqualsIncludingCollation(native->GetReturnType())))
+        throw std::invalid_argument("native binary bitwise result differs from prepared operand width");
     c::Expression::Children children(expression->children().begin(), expression->children().end());
     CatalystExpressionCompiler compiler(connection, c::AttributeSeq({}));
     std::vector<c::AnnotatedType> arguments;

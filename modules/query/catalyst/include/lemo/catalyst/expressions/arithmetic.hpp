@@ -164,7 +164,11 @@ protected:
     size_t parameter_hash() const override { return 0; }
     Ptr copy_with_children(Children children) const override { auto access = execution::CurrentAccess::get(); return NodeFactory<UnaryPositive>::make(access, children.at(0)); }
 };
-enum class BinaryArithmeticKind { Add, Subtract, Multiply, IntegralDivide, Divide };
+enum class BinaryArithmeticKind { Add, Subtract, Multiply, IntegralDivide, Divide, BitwiseAnd, BitwiseOr, BitwiseXor };
+inline bool is_bitwise_arithmetic(BinaryArithmeticKind kind) {
+    return kind == BinaryArithmeticKind::BitwiseAnd || kind == BinaryArithmeticKind::BitwiseOr ||
+        kind == BinaryArithmeticKind::BitwiseXor;
+}
 class NativeBinaryArithmeticDefinition : public NativeScalarFunction {
 protected:
     explicit NativeBinaryArithmeticDefinition(PlanningOwnerAccess &access) noexcept : NativeScalarFunction(access) {}

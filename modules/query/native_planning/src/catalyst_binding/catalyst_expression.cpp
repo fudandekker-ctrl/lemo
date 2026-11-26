@@ -1186,10 +1186,12 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         if ((preserve_checked_arithmetic_ || scope.boolean_context()) && result->CanThrow()) result=d::ExpressionBarrier::Wrap(std::move(result));
     } else if (auto arithmetic = access.cast<const c::BinaryArithmetic>(expression)) {
         result = restore_native_binary_arithmetic(connection_, *arithmetic);
-        if(arithmetic->eval_mode()==c::EvalMode::Try) {
+        if(arithmetic->eval_mode()==c::EvalMode::Try || c::is_bitwise_arithmetic(arithmetic->kind())) {
             // Spark BinaryArithmetic evaluates each operand before entering
             // its TRY block. Freeze those values in separate invoke frames;
             // only the native operation on references may be retried/caught.
+            // Fixed LEGACY bitwise nodes use the same NULL/operand order but
+            // their restored operation has no TRY wrapper.
             const auto output_type=result->GetReturnType();
             auto left=compile_child(arithmetic->left());
             const auto left_type=left->GetReturnType();
@@ -1199,7 +1201,7 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node) {
                 const auto index=reference.Index();
                 if(index>1 || !reference.GetReturnType().EqualsIncludingCollation(index?right_type:left_type))
-                    throw std::invalid_argument("native TRY arithmetic slot differs from bound operand");
+                    throw std::invalid_argument("native guarded arithmetic slot differs from bound operand");
                 // The inner frame is [right, already-computed left].
                 node=d::make_uniq<d::BoundReferenceExpression>(reference.GetReturnType(),index?0:1);
             });

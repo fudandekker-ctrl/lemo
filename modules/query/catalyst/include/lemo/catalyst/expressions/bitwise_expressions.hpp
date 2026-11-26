@@ -17,9 +17,52 @@
 // C++ adaptation of Apache Spark 4.0.1 bitwiseExpressions.scala, commit
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #pragma once
-#include "lemo/catalyst/expressions/expects_input_types.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
 
 namespace lemo::catalyst {
+template<BinaryArithmeticKind Kind>
+class BitwiseBinaryExpression final : public BinaryArithmetic, public CommutativeExpression {
+    static_assert(Kind == BinaryArithmeticKind::BitwiseAnd || Kind == BinaryArithmeticKind::BitwiseOr ||
+        Kind == BinaryArithmeticKind::BitwiseXor, "closed binary bitwise kind");
+    struct GCArgs { PreparedBase base; };
+    friend struct NodeFactory<BitwiseBinaryExpression>;
+    static GCArgs prepare(PlanningOwnerAccess &access, Ptr left, Ptr right, Definition definition = {}, CommutativeOptions options = {}) {
+        return {prepare_base(access, std::move(left), std::move(right), EvalMode::Legacy, std::move(definition), options, false)};
+    }
+public:
+    BitwiseBinaryExpression(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : BinaryArithmetic(access, std::move(args.base)) {}
+    BinaryArithmeticKind kind() const override { return Kind; }
+    NativeInputType input_type() const override {
+        return NativeInputType::one_of({NativeInputType::exact(duckdb::LogicalType::TINYINT),
+            NativeInputType::exact(duckdb::LogicalType::SMALLINT), NativeInputType::exact(duckdb::LogicalType::INTEGER),
+            NativeInputType::exact(duckdb::LogicalType::BIGINT)});
+    }
+    std::string symbol() const override {
+        return Kind == BinaryArithmeticKind::BitwiseAnd ? "&" : Kind == BinaryArithmeticKind::BitwiseOr ? "|" : "^";
+    }
+    std::string node_name() const override {
+        return Kind == BinaryArithmeticKind::BitwiseAnd ? "BitwiseAnd" : Kind == BinaryArithmeticKind::BitwiseOr ? "BitwiseOr" : "BitwiseXor";
+    }
+protected:
+    PlanningBorrow<const BinaryArithmetic> rebuild(Ptr left, Ptr right, Definition definition) const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<BitwiseBinaryExpression>::make(access, std::move(left), std::move(right), std::move(definition), commutative_options());
+    }
+    Ptr compute_canonicalized() const override {
+        if (!can_commute()) return Expression::compute_canonicalized();
+        auto result = build_canonicalized_plan(*this, [&](const Expression &expression) -> std::optional<Children> {
+            const auto *node = dynamic_cast<const BitwiseBinaryExpression *>(&expression);
+            if (!node || !node->can_commute() || (node != this && !function()->can_reassociate())) return {};
+            return Children(node->children().begin(), node->children().end());
+        }, [&](Ptr left, Ptr right) { return rebuild(std::move(left), std::move(right), function()); }, commutative_options());
+        return result->resolved() && result->data_type().EqualsIncludingCollation(data_type()) ?
+            result : Expression::compute_canonicalized();
+    }
+};
+using BitwiseAnd = BitwiseBinaryExpression<BinaryArithmeticKind::BitwiseAnd>;
+using BitwiseOr = BitwiseBinaryExpression<BinaryArithmeticKind::BitwiseOr>;
+using BitwiseXor = BitwiseBinaryExpression<BinaryArithmeticKind::BitwiseXor>;
 class BitwiseNot final : public InputTypesExpression<UnaryExpression> {
     using Shape = InputTypesExpression<UnaryExpression>;
     struct GCArgs { PreparedOrigin origin; PreparedChildren children; };
