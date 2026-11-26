@@ -2910,9 +2910,9 @@
       "goal": "保独立scope/mapping、两层ExprId去重、顺序pairwise widening和外层old/new映射；类型策略仍插件化。",
       "acceptance": "完整模块源码及原Resolver/Validator接线；native wider/真实SQL和Worker组合另验收。",
       "status": "方案成型",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "本地源码写入；未编译/测试/review。",
+      "delivery": "源码提交 a2ccc2468 已推送远端 main；未编译/测试/review。",
       "next": "继续Resolver/Analyzer源码依赖整包；native wider及STRUCT字段名对齐策略留原owner，不提前放行SQL。",
       "note": "沿现有query Settings传真实ANSI及Cast，缺wider明确拒绝；byName/missing仍不在single-pass域。",
       "documents": [
