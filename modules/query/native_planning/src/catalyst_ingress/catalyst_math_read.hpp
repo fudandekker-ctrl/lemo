@@ -26,6 +26,12 @@ inline bool validate_native_read_math(const catalyst::Expression::Ptr &expressio
             kind == typeid(c::Cot) || kind == typeid(c::Tanh) || kind == typeid(c::Atanh) ||
             kind == typeid(c::ToDegrees) || kind == typeid(c::ToRadians)) {
         (void)restore_native_unary_math(connection, *access.cast<const c::UnaryMathExpression>(expression));
+    } else if (kind == typeid(c::Factorial)) {
+        (void)restore_native_factorial(connection, *access.cast<const c::Factorial>(expression));
+    } else if (kind == typeid(c::Bin)) {
+        (void)restore_native_bin(connection, *access.cast<const c::Bin>(expression));
+    } else if (kind == typeid(c::Hex)) {
+        (void)restore_native_hex(connection, *access.cast<const c::Hex>(expression));
     } else {
         return false;
     }
