@@ -3389,7 +3389,7 @@
       "status": "待验收",
       "published": true,
       "accepted": false,
-      "delivery": "9c11bb909 已发布main；根结果入口补充源码已写入，待发布。未编译/测试/review，无运行报告。",
+      "delivery": "9c11bb909 主体及 22bf012cd 根结果入口补充均已发布main；源码、原owner、模块参考与进度同步。未编译/测试/review，无本批运行报告。",
       "next": "集中验收直接Join根及原聚合根、AQE/reuse关闭、真实Hash分支/共享域与反序gate、Result前后FetchFailed/取消与GC；本包不自动运行。",
       "note": "用户已确认完整包；实际RDD/EP依赖图、兄弟准入队列及前缀保守回执、历史/Result父域与根前沿见证已写入。保持原ASPE与Coordinator/OutputTracker，联合Join候选整体拒绝，共享域第二中间合并在安装前拒绝；不扩非Hash runtime，无运行报告。 以main 69e8c6b66整合：保留已发布准入/恢复实现，补独立canonical cut身份门禁与多分支/共享/恢复断言；本补充未编译运行，静态复审不替代运行验收。 根结果入口补充：共用实际SQLPlanningRDD/签发Hash cuts/EP Stage图证明；通用opt-in不再要求grouped Final，专用入口限制不变。原Result fallback/父域与根前沿/恢复权威继续复用，联合多读候选仍整体拒绝；直接Join根未运行验收。",
       "documents": [
@@ -30580,7 +30580,7 @@
         "status": "待验收",
         "published": true,
         "accepted": false,
-        "delivery": "9c11bb909 已发布main；根结果入口补充源码已写入，待发布。未编译/测试/review，无运行报告。",
+        "delivery": "9c11bb909 主体及 22bf012cd 根结果入口补充均已发布main；源码、原owner、模块参考与进度同步。未编译/测试/review，无本批运行报告。",
         "next": "集中验收直接Join根及原聚合根、AQE/reuse关闭、真实Hash分支/共享域与反序gate、Result前后FetchFailed/取消与GC；本包不自动运行。",
         "note": "用户已确认完整包；实际RDD/EP依赖图、兄弟准入队列及前缀保守回执、历史/Result父域与根前沿见证已写入。保持原ASPE与Coordinator/OutputTracker，联合Join候选整体拒绝，共享域第二中间合并在安装前拒绝；不扩非Hash runtime，无运行报告。 以main 69e8c6b66整合：保留已发布准入/恢复实现，补独立canonical cut身份门禁与多分支/共享/恢复断言；本补充未编译运行，静态复审不替代运行验收。 根结果入口补充：共用实际SQLPlanningRDD/签发Hash cuts/EP Stage图证明；通用opt-in不再要求grouped Final，专用入口限制不变。原Result fallback/父域与根前沿/恢复权威继续复用，联合多读候选仍整体拒绝；直接Join根未运行验收。",
         "documents": [
