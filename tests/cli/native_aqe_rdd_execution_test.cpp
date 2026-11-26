@@ -22,6 +22,10 @@
 #include "lemo/native_planning/catalyst_expression.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/spark_strategies.hpp"
+#include "lemo/plan/shared_shuffle.hpp"
 #include "lemo/cli/query_planning.hpp"
 #include "lemo/master/planning.hpp"
 #include "lemo/master/materialization.hpp"
@@ -1344,9 +1348,9 @@ void source_deep_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRDDE
 // Metadata-only per-Stage row-local/Partial admissions and recovery. The fixture
 // uses the real source rules/registry and existing admission owner API.
 void source_serial_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRDDExecution &lowered,
-        e::QueryExecution::Ptr qe,size_t cuts,int scenario,bool partial_earlier=false) {
+        e::QueryExecution::Ptr qe,size_t cuts,int scenario,bool partial_earlier=false,bool sort_final=false) {
     namespace aq=e::adaptive;
-    auto definition=lowered.query.bind_execution("source-serial-"+std::to_string(cuts)+"-"+std::to_string(partial_earlier)+"-"+std::to_string(scenario)).plan;
+    auto definition=lowered.query.bind_execution("source-serial-"+std::to_string(cuts)+"-"+std::to_string(partial_earlier)+"-"+std::to_string(sort_final)+"-"+std::to_string(scenario)).plan;
     auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
     auto controller=make_native_adaptive_spark_plan(access,lowered,qe->to_rdd()->region(),
         make<aq::AdaptiveExecutionContext>(qe->session(),qe),definition,*ids,{},
@@ -1451,14 +1455,27 @@ void source_serial_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRD
                 auto final=std::find_if(next.begin(),next.end(),[&](const auto &stage) { return stage.id!=consumer &&
                     std::find(proposal->decision.revised_stages.begin(),proposal->decision.revised_stages.end(),stage.id)!=proposal->decision.revised_stages.end(); });
                 check(final!=next.end() && final->id!=definition->plan().result_stage && final->native_fragment &&
-                    final->native_fragment->partitioning.scope==NativePartitionScope::HashAggregate,
+                    (final->native_fragment->partitioning.scope==NativePartitionScope::HashAggregate || (sort_final &&
+                        coalescible_sort_final_region(*proposal->decision.snapshot->task_base(final->id,0)->region()))),
                     "earlier Partial must repair the actual intermediate Final mapper input");
             }
             if(partial_earlier && layer==2) {
                 auto changed=proposal->base->plan();
                 auto final=std::find_if(changed.stages.begin(),changed.stages.end(),[&](const auto &stage) { return stage.id==consumer; });
                 check(final!=changed.stages.end() && final->native_fragment &&
-                    final->native_fragment->partitioning.scope==NativePartitionScope::HashAggregate,"candidate must execute the actual intermediate Final");
+                    (final->native_fragment->partitioning.scope==NativePartitionScope::HashAggregate || (sort_final &&
+                        coalescible_sort_final_region(*proposal->base->task_base(final->id,0)->region()))),"candidate must execute the actual intermediate Final");
+                if(sort_final) {
+                    const auto &program=*proposal->base->task_base(consumer,0)->region();
+                    check(coalescible_sort_final_region(program),"Sort Final must retain its input Sort/core/output Sort program");
+                    auto missing_sort=program;missing_sort.nodes.back().fragment.format_version=39;
+                    check(!coalescible_sort_final_region(missing_sort),"ordinary pipeline cannot replace the certified output Sort");
+                    auto shared=program;shared.nodes[0].shared=true;
+                    check(!coalescible_sort_final_region(shared),"shared evaluation cannot acquire Sort Final coalescing");
+                    auto undeclared=proposal->decision.snapshot->plan();
+                    for(auto &stage:undeclared.stages)if(stage.id==consumer)stage.shuffle_reads.clear();
+                    rejects([&] { (void)make_plan_snapshot(undeclared,definition->query(),proposal->base); });
+                }
                 final->native_variants.push_back(*final->native_fragment);
                 const auto variants=make_plan_snapshot(std::move(changed),definition->query(),proposal->base);
                 const auto producer=bindings.back().producer_stage;
@@ -1746,9 +1763,58 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
     }
 }
 
+// Fixture-owned physical choice. Run after requirements, retaining the real
+// Partial/Hash cut and sorting every complete Final input partition anew.
+class SortedInnerFinal final : public c::Rule<e::SparkPlan> {
+    using GCArgs=c::ExprId;
+    friend struct c::NodeFactory<SortedInnerFinal>;
+    static GCArgs prepare(e::PlanningOwnerAccess &,c::ExprId target) { return target; }
+public:
+    SortedInnerFinal(e::PlanningOwnerAccess &access,GCArgs &&target) noexcept
+        : Rule(access,"test.SortedInnerFinal"),target_(std::move(target)) {}
+    Ptr apply(const Ptr &plan) const override {
+        return plan->transform_up([&](const Ptr &node)->std::optional<Ptr> {
+            auto access=e::CurrentAccess::get();auto hash=access.cast<const e::aggregate::HashAggregateExec>(node);
+            if(!hash || hash->grouping_expressions().size()!=1 || hash->aggregate_expressions().empty())return {};
+            bool target=false;for(const auto &column:hash->output())target|=column->expr_id()==target_;
+            const auto calls=hash->aggregate_expressions();
+            if(!target || std::any_of(calls.begin(),calls.end(),[](const auto &call) { return call->mode()!=c::AggregateMode::Final; }))return {};
+            c::SortOrder::Ordering order{make<c::SortOrder>(hash->grouping_expressions()[0],c::SortDirection::ascending())};
+            auto sorted=hash->to_sort_aggregate()->with_new_children({make<e::SortExec>(order,false,hash->child())});
+            sorted->set_logical_link(hash->logical_link());return sorted;
+        });
+    }
+private:
+    c::ExprId target_;
+};
+// Initial QueryExecution uses the already prepared, exact-output inner plan.
+// Runtime replanning keeps materialized logical Stages and uses the registered
+// post-requirements rule above, rather than reinserting the captured Shuffle.
+class SortedInnerStrategy final : public e::SparkStrategy {
+    using GCArgs=std::tuple<c::ExprId,cppgc::Member<const e::SparkPlan>>;
+    friend struct c::NodeFactory<SortedInnerStrategy>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,c::ExprId target,e::SparkPlan::Ptr plan) { return {target,access.member(plan)}; }
+public:
+    SortedInnerStrategy(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : SparkStrategy(access),fields_(std::move(args)) {}
+    Candidates apply(const c::LogicalPlan::Ptr &logical) const override {
+        auto access=e::CurrentAccess::get();
+        if(!access.cast<const c::Aggregate>(logical) || logical->exists([&](const auto &node) {
+                return bool(access.cast<const e::adaptive::LogicalQueryStage>(node)); }))return {};
+        bool target=false;for(const auto &column:logical->output())target|=column->expr_id()==fields_.get<0>();
+        if(!target)return {};
+        auto plan=access.local(fields_.get<1>());const auto expected=plan->output(),actual=logical->output();
+        check(actual.size()==expected.size(),"sorted inner strategy lost its exact output");
+        for(size_t i=0;i<actual.size();++i)check(actual[i]->fast_equals(*expected[i]),"sorted inner strategy changed an output occurrence");
+        return {plan->clone()};
+    }
+    void Trace(cppgc::Visitor *visitor) const override { SparkStrategy::Trace(visitor);fields_.Trace(visitor); }
+private:
+    c::PlanningFields<c::ExprId,cppgc::Member<const e::SparkPlan>> fields_;
+};
+
 void source_chained_result_driver(const Directory &directory,const TableDefinition &fixed,const std::string &source,
         DuckDBExecutor &oracle,const std::vector<Endpoint> &workers,e::PlanningHeapHost &heap,
-        const std::vector<std::pair<fs::path,std::string>> &loss_workers={},int loss_mode=0,bool coalesce_terminal=false,bool coalesce_intermediate=false,size_t hash_cuts=2,bool coalesce_earlier=false,bool partial_earlier=false,bool final_loss=false) {
+        const std::vector<std::pair<fs::path,std::string>> &loss_workers={},int loss_mode=0,bool coalesce_terminal=false,bool coalesce_intermediate=false,size_t hash_cuts=2,bool coalesce_earlier=false,bool partial_earlier=false,bool final_loss=false,bool sort_final=false) {
     // Independent SQL coalescing/network AQE switches, the real Session API,
     // and Spark's SQL adaptive-disabled branch retain original Tasks when disabled.
     for(int mode=0;mode<(loss_workers.empty()?5:1);++mode) {
@@ -1775,13 +1841,11 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             options.planner.join_selection.join_selection.num_shuffle_partitions=4;
             options.preparations.requirements.num_shuffle_partitions=4;
             options.preparations.requirements.default_num_shuffle_partitions=4;
-            auto session=NativeReadSession::create(access,connection,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
-                make<sql::ExperimentalMethods>(),make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),
-                make_native_read_log_diagnostics(access),NativeReadCachePolicy::DisabledRegistration,options);
             auto query=test::scan_query_fixture("orders",fixed);
             test::query_outputs(query,{{"key",test::query_column(query,1,"key")},{"value",test::query_column(query,1,"value")}});
             auto logical=build_catalyst_query(*connection.get(),query,make_native_fixed_read_builder(access,{{"orders",fixed}}));
-            auto attrs=logical->output();
+            auto attrs=logical->output();c::LogicalPlan::Ptr inner;std::optional<c::ExprId> inner_value;
+            check(!sort_final || partial_earlier,"Sort Final fixture requires its nested aggregate");
             check(hash_cuts>=2 && (!partial_earlier || (hash_cuts>=4 && coalesce_earlier)),"serial fixture needs its actual qualified Hash cuts");
             const auto repartitions=hash_cuts-1-size_t(partial_earlier);
             for(size_t i=0;i<repartitions;++i) {
@@ -1789,9 +1853,9 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                 logical=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{attrs[field]},logical,
                     (coalesce_earlier || (coalesce_intermediate && i==repartitions-1))?std::optional<int32_t>{}:std::optional<int32_t>(4));
                 if(partial_earlier && i==0) {
-                    logical=make<c::Aggregate>(c::LogicalPlan::Expressions{attrs[0]},c::Aggregate::AggregateList{
-                        attrs[0],make<c::Alias>(bind_native_count_star(*connection.get())->to_aggregate_expression(),"value")},logical);
-                    attrs=logical->output();
+                    auto value=make<c::Alias>(bind_native_count_star(*connection.get())->to_aggregate_expression(),"value");
+                    logical=make<c::Aggregate>(c::LogicalPlan::Expressions{attrs[0]},c::Aggregate::AggregateList{attrs[0],value},logical);
+                    inner=logical;inner_value=value->expr_id();attrs=logical->output();
                 }
             }
             // Preserve the inner COUNT value in the final oracle: counting its
@@ -1799,6 +1863,20 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             const auto result_function=partial_earlier?bind_native_max(*connection.get(),attrs[1]):bind_native_count_star(*connection.get());
             logical=make<c::Aggregate>(c::LogicalPlan::Expressions{attrs[0]},c::Aggregate::AggregateList{
                 attrs[0],make<c::Alias>(result_function->to_aggregate_expression(),"row_count")},logical);
+            auto experimental=make<sql::ExperimentalMethods>();e::PlanningBorrow<const SortedInnerFinal> sorted_rule;
+            if(sort_final) {
+                sorted_rule=make<SortedInnerFinal>(*inner_value);
+                options.adaptive_rules=make<e::adaptive::AdaptiveRulesHolder>(
+                    e::adaptive::AdaptiveRulesHolder::PhysicalRules{sorted_rule});
+            }
+            auto session=NativeReadSession::create(access,connection,make_bound_native_read_catalog(access),make<Hints>(),c::NativeSQLConfLease::acquire(conf),
+                experimental,make<NativeSparkPlanRDDBackend>(NativePlanningServicesAttachment::from(c::qualify_native(services))),
+                make_native_read_log_diagnostics(access),NativeReadCachePolicy::DisabledRegistration,options);
+            if(sort_final) {
+                auto prepared=sorted_rule->apply(session->execute_plan(inner)->executed_plan());
+                e::validate_native_batch_preparation_output(prepared,options.preparations);
+                experimental->set_extra_strategies({make<SortedInnerStrategy>(*inner_value,prepared)});
+            }
             auto qe=session->execute_plan(logical);auto view=qe->to_rdd();
             execution=lower_native_rdd_execution(view,{p::PlanId(370+mode),0},p::SessionId(380+mode),{},access.dispatcher());
             check(execution->query.stages.size()==hash_cuts+1,"serial Result must use one actual producer per Hash cut");
@@ -1807,7 +1885,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             if(hash_cuts>2 && mode==0 && loss_workers.empty())
                 for(int scenario=0;scenario<5;++scenario)source_deep_hash_boundaries(access,*execution,qe,hash_cuts,scenario);
             if(coalesce_earlier && mode==0 && loss_workers.empty())
-                for(int scenario=0;scenario<(partial_earlier?8:6);++scenario)source_serial_hash_boundaries(access,*execution,qe,hash_cuts,scenario,partial_earlier);
+                for(int scenario=0;scenario<(partial_earlier?8:6);++scenario)source_serial_hash_boundaries(access,*execution,qe,hash_cuts,scenario,partial_earlier,sort_final);
             facts->result_stage=execution->query.result_stage;
             for(const auto &stage:execution->query.stages)if(stage.id==facts->result_stage)result_tasks=stage.tasks.size();
             std::set<uint32_t> outer_producers;
@@ -1823,7 +1901,9 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
                 check(earlier==1,"nested aggregate fixture must expose exactly one earlier Partial consumer");
                 size_t finals=0;
                 for(const auto &stage:execution->query.stages)if(stage.id!=execution->query.result_stage && stage.native_fragment &&
-                        stage.native_fragment->partitioning.scope==NativePartitionScope::HashAggregate) {
+                        (stage.native_fragment->partitioning.scope==NativePartitionScope::HashAggregate ||
+                         (sort_final && is_native_region(*stage.native_fragment) &&
+                          coalescible_sort_final_region(*checked_stage_computation(stage,0)->region())))) {
                     ++finals;earlier_final_stage=stage.id;
                 }
                 check(finals==1,"nested aggregate fixture must expose its actual intermediate Final consumer");
@@ -1943,7 +2023,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             return true; // An empty reducer has no payload to remove; try the next Task.
         };
         const auto suffix=loss_workers.empty()?std::to_string(mode):"loss-"+std::to_string(loss_mode);
-        test::RegisteredCoordinator coordinator(directory.path/("source-chain-result-"+std::to_string(hash_cuts)+"-"+(final_loss?"final-loss-":"")+(partial_earlier?"partial-":"")+(coalesce_earlier?"earlier-":"")+std::string(coalesce_intermediate?"intermediate-":coalesce_terminal?"coalesced-":"conservative-")+suffix),workers,options,hooks);
+        test::RegisteredCoordinator coordinator(directory.path/("source-chain-result-"+std::to_string(hash_cuts)+"-"+(sort_final?"sorted-":"")+(final_loss?"final-loss-":"")+(partial_earlier?"partial-":"")+(coalesce_earlier?"earlier-":"")+std::string(coalesce_intermediate?"intermediate-":coalesce_terminal?"coalesced-":"conservative-")+suffix),workers,options,hooks);
         std::future<bool> cancellation;
         struct StopCancellation {
             std::mutex &mutex;std::condition_variable &changed;bool &stop;
@@ -2058,6 +2138,9 @@ void source_shuffle_recovery(const Directory &directory) {
     source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,7,false,true,6,true,true);
     for(int mode=4;mode<=6;++mode)
         source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,false,true,4,true,true,true);
+    for(int mode=0;mode<7;++mode)
+        source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,mode,false,true,4,true,true,mode>=4,true);
+    source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},heap,files,7,false,true,6,true,true,false,true);
 }
 
 // Exercise the public application configuration, without a fixture service or
@@ -2283,6 +2366,7 @@ void run(const Directory &directory) {
     for(size_t cuts:{3U,5U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts);
     for(size_t cuts:{3U,5U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true);
     for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true,true);
+    for(size_t cuts:{4U,6U})source_chained_result_driver(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()},*planning_heap,{},0,false,true,cuts,true,true,false,true);
     source_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
     source_chained_application_entry(directory,fixed,source,oracle,{first.endpoint(),second.endpoint()});
     // Separate real Stage -> handler -> Future -> publication executions.

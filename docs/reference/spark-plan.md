@@ -1726,6 +1726,8 @@ Complete 融合的关闭路径另有必要适配：固定源保留的相邻 Part
 
 当前推荐显式lineage，是因为它保留真实RegionIR的独立Sort/aggregate组合，把分布键的值身份及逐桶来源作为可持久化、可重放的局部证明扩展；成本是明确的新format/Task能力、严格decoder重证和旧Worker隔离，并非更快的性能结论。另一更小替代仅保Single完整域、继续拒绝多bucket输入Sort→Final，不能关闭已批准完整目标；不携wire证明的driver缓存/反向DuckDB decoder回调也未解决原重放/旧Worker准入，且扩大模块职责。该显式lineage扩展已经确认并按上述范围接线；原r2错误仍是旧制品的真实失败证据，新制品须运行验证后才能判断是否关闭，不改expected或删实际Sort来掩盖。
 
+与 AQE 的新接线限[单键中间 Sort Final 的封闭 region](spark-aqe.md#native-intermediate-coalescing)：Hash-backed Final 的输出排序使用已有66认证，保输入 Sort/core/输出 Sort；仅已声明完整连续合并区间对应的未发布内部节点可承载该桶集合。原发布输出及其它 region 的单桶 lineage 约束保持。此 AQE 接线和新增断言尚未编译/运行，不复用本段历史 SortAggregate 验收结果。
+
 #### 验证与关闭条件
 
 已补[独立 RDD 测试](../../tests/duckdb/native_sort_aggregate_rdd_test.cpp)与[独立网络测试](../../tests/cli/native_sort_aggregate_rdd_execution_test.cpp)，保持原 Hash 矩阵独立；后者保原八场景及两次重放，另准备独立四场景关闭 RemoveRedundantSorts/Projects，必要 EnsureRequirements 与输出校验仍保留，并结合实际 final publication receipt 与原 RemotePartitions reader 验证每个 reducer 的输出顺序及空分区合同。cleanup-off 与最终 reducer/Complete 顺序场景已随上述 r4 网络检查通过；未直接测得 Partial 中间输出顺序。须以实际准备链及 RDD→EP→Worker 消费证明：规则 enabled/disabled 均合法，Partial/Final/Complete 结果对独立 DuckDB oracle 等价；覆盖 NULL/重复 key、真实空分区、FILTER、result projection/alias，以及输入排序/phase/state/producer 不匹配拒绝。启用 RemoveRedundantSorts 删掉下游冗余 Sort 后，SortAggregate 所声明顺序仍由同 Task 的显式 Sort 实现；关闭其它可选清理不能关闭 EnsureRequirements、输入资格或输出 ValidateRequirements。检查 Partial state 非 key 透传、Final 实际完整分桶、Complete 原行输入、同 EP 重放、编译 owner 释放后的制品独立性及最终 cleanup，并断言双 computation 未增加 Stage/Task/物化。仅局部 NativeLogicalPlan 执行通过不足以关闭 RDD/codec 接缝；本项仅按上述报告及固定快照审查登记为限定链已验收，不外推完整聚合家族。其它类型、复合 Final、PartialMerge、零域、取消/恢复及性能分别保留原边界，不由本项验收外推。

@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/plan/plan.hpp"
+#include "lemo/plan/shared_shuffle.hpp"
 #include <deque>
 #include <iterator>
 #include <map>
@@ -126,6 +127,7 @@ struct TaskView {
     uint32_t native_variant;
     std::optional<uint32_t> partition_id;
     bool publishes_output;
+    std::optional<std::pair<uint32_t,uint32_t>> sort_read_interval;
     TaskView(const NodeView &,const PlanTask &);
 };
 struct NodeView {
@@ -227,7 +229,18 @@ inline TaskView::TaskView(const NodeView &node,const PlanTask &task)
      input_ports({&node,&task,0},node.definition.region?node.leaf(task).inputs.size():task.input_ports.size(),NodeView::port),
      output_ports({&node,&task,0},node.definition.region?1:task.output_ports.size(),NodeView::output),
      native_variant(node.variant(task)),partition_id(node.definition.region && node.leaf(task).partition_id?node.leaf(task).partition_id:task.partition_id),
-     publishes_output(!node.definition.region || node.definition.bindings.at(task.native_variant).output_port.has_value()) {}
+     publishes_output(!node.definition.region || node.definition.bindings.at(task.native_variant).output_port.has_value()) {
+    const auto &groups=node.evidence.original.shuffle_reads;
+    if (!publishes_output && node.definition.region && groups.size()==1 && groups[0].revision==1 &&
+            groups[0].boundaries.size()==groups[0].tasks.size()+1 &&
+            coalescible_sort_final_region(*node.evidence.regions.at(task.native_variant))) {
+        auto found=std::find(groups[0].tasks.begin(),groups[0].tasks.end(),task.id);
+        if (found!=groups[0].tasks.end()) {
+            const auto index=size_t(found-groups[0].tasks.begin());
+            sort_read_interval=std::make_pair(groups[0].boundaries[index],groups[0].boundaries[index+1]);
+        }
+    }
+}
 inline NodeView::NodeView(const StageEvidence &stage,const NodeDefinition &node,const Aliases &map)
     :evidence(stage),definition(node),aliases(map),id(node.id),tasks({this,nullptr,0},node.task_count,task,stage.original.tasks.size(),
         node.task_count == stage.original.tasks.size() ? nullptr : task_present),

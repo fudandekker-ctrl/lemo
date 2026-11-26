@@ -3,6 +3,9 @@
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
+#include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/plan/shared_shuffle.hpp"
 #include <algorithm>
 #include <map>
 
@@ -128,7 +131,9 @@ public:
             }
             if (!access.cast<const a::ShuffleQueryStageExec>(node)) return reject();
         }
-        if (intermediate && consumer->native_fragment && consumer->native_fragment->partitioning.scope==NativePartitionScope::HashAggregate) {
+        const auto region=base->task_base(stage,0)->region();
+        const bool sort_region=region && coalescible_sort_final_region(*region);
+        if (intermediate && consumer->native_fragment && (consumer->native_fragment->partitioning.scope==NativePartitionScope::HashAggregate || sort_region)) {
             auto output=access.cast<const e::exchange::ShuffleExchangeLike>(before);
             auto node=output->child();
             while (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) {
@@ -136,9 +141,16 @@ public:
                 if (node->children().size()!=1) return reject();
                 node=node->children()[0];
             }
-            const auto final=access.cast<const e::aggregate::HashAggregateExec>(node);
-            if (!final || final->is_streaming() || final->grouping_expressions().empty() || final->aggregate_expressions().empty() ||
-                    final->child()!=source_stage) return reject();
+            auto final=access.cast<const e::aggregate::BaseAggregateExec<>>(node);
+            const auto sorted=access.cast<const e::aggregate::SortAggregateExec>(node);
+            if (!final || (!access.cast<const e::aggregate::HashAggregateExec>(node) && !(sort_region && sorted)) ||
+                    final->is_streaming() || final->grouping_expressions().empty() || final->aggregate_expressions().empty()) return reject();
+            if (sorted) {
+                const auto sort=access.cast<const e::SortExec>(final->child());
+                if (!sort || sort->global() || sort->child()!=source_stage ||
+                        !catalyst::SortOrder::ordering_satisfies(sort->output_ordering(),final->required_child_ordering().at(0))) return reject();
+                for (const auto &expression:sort->expressions()) if (!expression || !expression->deterministic()) return reject();
+            } else if (final->child()!=source_stage) return reject();
             for (const auto &expression:final->expressions()) if (!expression || !expression->deterministic()) return reject();
             for (const auto &call:final->aggregate_expressions())
                 if (!call || call->mode()!=catalyst::AggregateMode::Final || call->is_distinct() ||

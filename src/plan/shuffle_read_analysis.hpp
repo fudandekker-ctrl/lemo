@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/plan/plan.hpp"
+#include "lemo/plan/shared_shuffle.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -28,11 +29,12 @@ PhysicalShuffleReadAnalysis analyze(const Plan &plan,const Stage &stage) {
             if (cached == region_compatibility.end()) {
                 const auto computation = checked_stage_computation(stage,task.native_variant);
                 const auto &region = *computation->region();
+                const bool sort_final=coalescible_sort_final_region(region);
                 region_compatible = std::all_of(region.nodes.begin(), region.nodes.end(), [&](const auto &node) {
                     const auto &part = node.fragment; const auto scope = part.partitioning.scope;
                     // PartialWindow retains candidates only; the final Window/Filter
                     // recomputes ranks after the unchanged output Exchange.
-                    const bool compatible = !part.partition_pairs && !part.topn && !part.range && part.output_lineage.empty() &&
+                    const bool compatible = !part.partition_pairs && !part.topn && !part.range && (part.output_lineage.empty() || sort_final) &&
                         (scope == NativePartitionScope::RowLocal || scope == NativePartitionScope::HashAggregate ||
                          scope == NativePartitionScope::PartialAggregate || scope == NativePartitionScope::PartialWindow ||
                          scope == NativePartitionScope::HashDistinct ||

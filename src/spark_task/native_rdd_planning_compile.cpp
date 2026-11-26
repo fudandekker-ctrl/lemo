@@ -1439,7 +1439,12 @@ NativeRDDCompiledRegion compile_native_aggregate_output_sort(const NativeAggrega
     const auto proof=retain_native_row_domains(plan.root,*binder);layout->validate_native(rdd,*plan.root,proof);
     plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
     for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
-    auto checked=finalize_native_task_fragment(serialize_native_local_pipeline_fragment(connection,plan),{source},layout->storage_schema());
+    // A Hash-backed Final already needs the local Sort lineage capability at
+    // its input. Preserve the same ordering-only proof at its output so the
+    // enclosing immutable region can carry a coalesced bucket set internally.
+    auto fragment=phase->phase()==c::AggregateMode::Final && phase->group_input_ordinals().size()==1 && final_hash_input(rdd)?
+        serialize_native_local_sort_lineage_fragment(connection,plan):serialize_native_local_pipeline_fragment(connection,plan);
+    auto checked=finalize_native_task_fragment(fragment,{source},layout->storage_schema());
     return {std::move(checked),1,{{0,1}},std::move(layout)};
 }
 namespace {
