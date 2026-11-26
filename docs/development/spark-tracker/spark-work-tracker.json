@@ -3280,14 +3280,15 @@
       "source": "Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e ShuffleExchangeExec.prepareShuffleDependency、RangePartitioner sketch/resample与SortSuite相关源码；实际CLI/binding/protocol/restore/QueryService准备门禁。",
       "goal": "在实际Join/聚合等child输出上采样和Range map，保真实Stage/Partition/producer与原运行时权威。",
       "acceptance": "完整版本化sample/map输入和准备Job Stage图交接；关闭可选优化、全局有序结果及故障生命周期另行验收。",
-      "status": "待讨论",
+      "status": "待验收",
       "published": false,
       "accepted": false,
-      "delivery": "依赖与兼容方案已记录，产品边界扩展未实现。",
-      "next": "讨论是否扩展既有Range准备Job为真实child多Stage图，并同步版本化Task sample/map输入；确认前保持原拒绝域。",
-      "note": "明确准备Job无Exchange门禁和Task region/多port限制；不新增调度器/状态权威或借另一execution句柄，不用强制TopK/Gather代替；未编译/测试/review。",
+      "delivery": "按用户确认完成源码接线，待提交发布；未编译/测试/独立review。",
+      "next": "集中运行通用Join/聚合后的Range、TopK关闭回退、重采样及失败/生命周期；Range AQE和未资格图仍归原owner。",
+      "note": "真实child Stage/captures、末端PartitionPruning、Task101/102；同时保外层输出和内部原语义/bucket证明。仅选中域可缺完整分区，所选bucket仍读全map；无新状态权威。direct compute通用输入、部分剪裁图和Range AQE未资格；未改测试。",
       "documents": [
-        "docs/reference/rdd-core.md#native-general-range-input"
+        "docs/reference/rdd-core.md#native-general-range-input",
+        "docs/reference/protocols/task.md#general-range-actions"
       ],
       "depends_on": [
         "CORE-BOUND-TERMINAL-OUTPUT-SCOPE"
@@ -30260,14 +30261,15 @@
         "source": "Spark4.0.1 29434ea766b0fc3c3bf6eaadb43a8f931133649e ShuffleExchangeExec.prepareShuffleDependency、RangePartitioner sketch/resample与SortSuite相关源码；实际CLI/binding/protocol/restore/QueryService准备门禁。",
         "goal": "在实际Join/聚合等child输出上采样和Range map，保真实Stage/Partition/producer与原运行时权威。",
         "acceptance": "完整版本化sample/map输入和准备Job Stage图交接；关闭可选优化、全局有序结果及故障生命周期另行验收。",
-        "status": "待讨论",
+        "status": "待验收",
         "published": false,
         "accepted": false,
-        "delivery": "依赖与兼容方案已记录，产品边界扩展未实现。",
-        "next": "讨论是否扩展既有Range准备Job为真实child多Stage图，并同步版本化Task sample/map输入；确认前保持原拒绝域。",
-        "note": "明确准备Job无Exchange门禁和Task region/多port限制；不新增调度器/状态权威或借另一execution句柄，不用强制TopK/Gather代替；未编译/测试/review。",
+        "delivery": "按用户确认完成源码接线，待提交发布；未编译/测试/独立review。",
+        "next": "集中运行通用Join/聚合后的Range、TopK关闭回退、重采样及失败/生命周期；Range AQE和未资格图仍归原owner。",
+        "note": "真实child Stage/captures、末端PartitionPruning、Task101/102；同时保外层输出和内部原语义/bucket证明。仅选中域可缺完整分区，所选bucket仍读全map；无新状态权威。direct compute通用输入、部分剪裁图和Range AQE未资格；未改测试。",
         "documents": [
-          "docs/reference/rdd-core.md#native-general-range-input"
+          "docs/reference/rdd-core.md#native-general-range-input",
+          "docs/reference/protocols/task.md#general-range-actions"
         ],
         "depends_on": [
           "CORE-BOUND-TERMINAL-OUTPUT-SCOPE"

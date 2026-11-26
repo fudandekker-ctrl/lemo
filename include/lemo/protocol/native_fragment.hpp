@@ -9,9 +9,9 @@
 #include <algorithm>
 
 namespace lemo {
-// Only sampled Range leaves need the larger bounded native computation recipe.
+// Range actions retain a bounded child computation recipe and optional bounds.
 constexpr uint64_t native_fragment_payload_limit(uint32_t format) {
-    return ((format == 85 || format == 87) ? 5u : (format == 84 || format == 86 || format == 88) ? 3u : format == 52 ? 2u : 1u) * 1024u * 1024u;
+    return ((format == 85 || format == 87 || format == 91) ? 5u : (format == 84 || format == 86 || format == 88 || format == 90) ? 3u : format == 52 ? 2u : 1u) * 1024u * 1024u;
 }
 
 // Scope 9 is retired and must never be reused.
@@ -231,8 +231,9 @@ struct NativeRangeSampleProgram {
 };
 bool is_native_range_sample(const NativeTaskFragment &);
 bool is_native_range_external(const NativeTaskFragment &);
+bool is_native_range_general(const NativeTaskFragment &);
 NativeRangeSampleProgram decode_native_range_sample(const NativeTaskFragment &);
-NativeTaskFragment make_native_range_sample(const NativeTaskFragment &, const NativeRangeSampleSpec &);
+NativeTaskFragment make_native_range_sample(const NativeTaskFragment &, const NativeRangeSampleSpec &, bool general = false);
 struct NativeRangeMapSpec {
     uint32_t input_partitions = 1, buckets = 1;
     std::vector<NativeTopNKey> keys;
@@ -246,5 +247,5 @@ NativeTaskFragment make_native_tail(const NativeTaskFragment &, uint64_t limit, 
 struct NativeRangeMapProgram { NativeRangeMapSpec map; NativeTaskFragment input; };
 bool is_native_range_map(const NativeTaskFragment &);
 NativeRangeMapProgram decode_native_range_map(const NativeTaskFragment &);
-NativeTaskFragment make_native_range_map(const NativeTaskFragment &, const NativeRangeMapSpec &);
+NativeTaskFragment make_native_range_map(const NativeTaskFragment &, const NativeRangeMapSpec &, bool general = false);
 } // namespace lemo

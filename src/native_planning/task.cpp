@@ -1367,7 +1367,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
         const auto &sample=computation->range_sample();
         const auto &map=computation->range_map();
         const uint32_t count=sample?sample->partitions:map->input_partitions;
-        if(collection_partition || range_partition || (!is_native_range_external(fragment) && !inputs.empty()) || *input_partition>=count ||
+        if(collection_partition || range_partition || (!is_native_range_external(fragment) && !is_native_range_general(fragment) && !inputs.empty()) || *input_partition>=count ||
             computation->children().size()!=1)
             throw std::invalid_argument("invalid native Range transform input domain");
         const auto &checked=computation->children().front();
@@ -1376,6 +1376,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_task(d::Connection &connection,
         input->root=restore_native_task(connection,child,inputs, {}, checked,
             child.collection_partitions?input_partition:std::optional<uint32_t>{},
             child.range_input?input_partition:std::optional<uint32_t>{});
+        if(child.offset || child.rank)bind_native_task_partition(*input->root,*input_partition);
         input->types=input->root->types;
         for(const auto &field:child.output_schema)input->names.emplace_back(field.name);
         return sample?native_range_sample_plan(connection,std::move(input),*sample,*input_partition).root:

@@ -1017,7 +1017,7 @@ LocalTable/Range 或已固定单来源 Scan → 实际 P/F → `SortExec(global=
 
 `RangePartitioner` 构造时先运行 sketch Job，按需要再对偏斜源片运行 Bernoulli resample Job，完成后固定边界及实际 `bounds.size()+1` 个 reducer，才继续生成 ShuffleDependency、handle 和主执行计划。SQL hint `spark.sql.execution.rangeExchange.sampleSizePerPartition` 默认 100；总采样目标上限 1,000,000，sketch 每片预算为 `ceil(3*sampleSize/inputPartitions)`。计数与样本权重、偏斜判定、Float 权重、加权选界、跳过重复边界以及 inclusive upper bound 均沿固定 Spark 源码；实际桶数允许小于请求值。空输入没有 sketch Task，完成为空边界、一 reducer；非零空片仍运行其真实 Task。
 
-准备 Job 通过 `PlanningJobExecutor` 临时借用查询执行所有者，退出 planning owner 回调后才执行。QueryService 复用现有 Registry、调度队列、Coordinator、取消和清理；准备期间仍是同一查询的 Planning 状态。只允许无 Shuffle、无表写入的 checked sampling Job；无源 Job 保留原限制，固定外部输入沿[单来源读取接缝](#native-fixed-source-global-sort)携带原输入与独立读取生命周期。完成的 Job 保活本地样本结果直到读取结束，成功临时目录在桥释放时回收；失败目录保留诊断。边界以无 callback、无 planning Borrow 的不可变 Partitioner 回传托管 continuation；重采样通过真实 PartitionPruningRDD 保留原 parent split，dense Task 编号与源分片索引分开。
+准备 Job 通过 `PlanningJobExecutor` 临时借用查询执行所有者，退出 planning owner 回调后才执行。QueryService 复用现有 Registry、调度队列、Coordinator、取消和清理；准备期间仍是同一查询的 Planning 状态。原无源/单固定来源路径的限定见下节；后继[通用输入包](#native-general-range-input)允许准备 Job 内的真实受证 Shuffle，仍禁表写入并要求采样末端。固定外部输入沿[单来源读取接缝](#native-fixed-source-global-sort)携带原输入与独立读取生命周期。完成的 Job 保活本地样本结果直到读取结束，成功临时目录在桥释放时回收；失败目录保留诊断。边界以无 callback、无 planning Borrow 的不可变 Partitioner 回传托管 continuation；重采样通过真实 PartitionPruningRDD 保留原 parent split，dense Task 编号与源分片索引分开。
 
 DuckDB 2.0.0 的原生 `ReservoirSample` 同时拥有有界采样状态与 `GetTuplesSeen()` 输入计数，避免用 COUNT window 缓存整片。Bernoulli 委托原生 LogicalSample。样本和路由共享 `create_sort_key` 编码；master 只收样本键和计数，不收整行。Task94/95 封套及原分片字段见[协议合同](protocols/task.md#ordinary-sort-range-shuffle)。Shuffle 写出保持原业务 schema，借用 native key batch 生成 partition sidecar，复用现有 DuckDB Shuffle writer、内存和文件回收。既有 legacy SampledRangeV1 的静态分阶段 Bounds/Route 流程保持独立；本链路的 driver 完成边界用 `fixed_range_bounds` 表达，不伪造 BoundsId。
 
@@ -1032,7 +1032,7 @@ DuckDB 2.0.0 的原生 `ReservoirSample` 同时拥有有界采样状态与 `GetT
 
 限定 BIGINT 加减排序表达式在[terminal owner](planning-kernel.md#native-pg-terminal-clauses)拥有完整范围与上游依据。必要准备把已绑定表达式放入原 Filter 之后的同 Task Project，sampling/主 map 对同一固定输入分别执行该原生 Project，Range 比较使用真实键槽，末端删除内部键；TopK 同样保留键到 final slice 后投影。复用本节现有协议、读取持有、取消/失败/释放边界，算术错误沿原准备 Job/Worker 错误路径上抛；未迁移新的恢复机制。新增测试源码含 NULL、安全极值、溢出与过滤移除溢出行，未编译、未运行，不声称已完成故障恢复验收。 公开 BIGINT 加减计算列及其别名排序的完整准入/身份和未运行状态归 [Project owner](planning-kernel.md#native-pg-bigint-project)：已公开的同一表达式直接使用其输出槽；不同隐藏表达式继续上述准备路径。底层 NativeNarrowRDD/Project、Range、TopK 及协议不变，计算列的 NULL/溢出仍由 DuckDB 执行；无排序时保留真实父分片且不引入 sampling/Shuffle。 WHERE 同型加减比较的入口范围、BOOLEAN 校验、NULL/溢出及 AND/OR 求值边界归 [Filter owner](planning-kernel.md#native-pg-bigint-filter)，复用原 Filter→Project 窄链后再进入 Sort/TopK。新增正常与独立 WHERE 溢出测试源码未编译、未运行。
 
-外部来源使用独立 [format86/87、Task96/97](protocols/task.md#fixed-source-range-shuffle)，旧无源 format84/85 保持严格。原 native source pipeline 与采样键投影在同一 Task 恢复、执行，不增加来源物化；源码界面沿真实单 source port 传递既有输入。原生 Source reader/Task iterator、局部排序、采样状态、编码及 spill 保持既有所有者。多来源/Join/Aggregate/Expand/Union/Coalesce 的输入不获得这项资格。
+外部来源使用独立 [format86/87、Task96/97](protocols/task.md#fixed-source-range-shuffle)，旧无源 format84/85 保持严格。原 native source pipeline 与采样键投影在同一 Task 恢复、执行，不增加来源物化；源码界面沿真实单 source port 传递既有输入。原生 Source reader/Task iterator、局部排序、采样状态、编码及 spill 保持既有所有者。该固定来源格式不授予多来源/Join/Aggregate 等资格；后继版本及完整 child 交接见[通用输入包](#native-general-range-input)，不能借旧格式放宽。
 
 元信息来源由入口的 `MetadataReadPlanningJobs` 给每个采样 Job 创建独立的现有 MetadataReadScope，以同一已固定 table ID、正 revision、metadata URI、snapshot ID 和 Schema 核对 snapshot-only 读取；不重新规划文件。主查询原 scope 在整个构造期持续持有。准备 Job 以自己的执行 query ID 登记精确 Worker，沿既有 execution_started/before_dispatch/local_drained/finish 交接退出；未知远端退出保留自己的持有，不因主查询编译失败或另一个 Job 完成而释放。QueryService 复用同一调度票据、取消路由和 Coordinator，并在执行结果返回后结束该 Job 的读取；失败走独立 scope 的取消收尾。持久日志、Registry drain 和 TM pin 算法均不修改。额外成本是每个采样 Job 再建立一次固定版本的读取持有；固定普通文件仍依赖其查询期间不可变的原约定，不伪造 TM pin。
 
@@ -1041,24 +1041,21 @@ DuckDB 2.0.0 的原生 `ReservoirSample` 同时拥有有界采样状态与 `GetT
 测试源码扩展已有 `native_range_rdd_execution`、`task_protocol`：真实 NativeQuery→原默认阶段→sampling Job→Source/Range Exchange→双 Worker 排序及重放，ASC/DESC、双键/NULL/重复、非空同键缩桶、全过滤/空文件、偏斜重采样、行组分片及固定输入逐字段相等；新格式经过 text/protobuf/cache/snapshot/Remote，旧版本及 source-free 伪装拒绝。读取适配的独立 RPC 夹具核对固定版本请求、不同 Job 的持有、主持有保留、失败/取消、远端退出未知和版本错配的派发前拒绝；夹具不是实际 Iceberg GC 运行证明。**本次未编译、未运行测试，以上为源码覆盖，尚无运行验收。** 普通Sort的[隐藏直接键](planning-kernel.md#native-pg-terminal-clauses)复用相同Range输入、Task和读取生命周期；新增末端Project不向结果暴露隐藏列，删除键后的输出不伪造已不存在的排序/Range属性。网络测试源码新增可见/隐藏混排、多隐藏键、误导标签及重复输出与同一计划重放；未运行。不扩展外部 Catalog/格式连接器、PG source-free ingress、任意表达式排序或 Range AQE。
 
 <a id="native-general-range-input"></a>
-### 通用查询结果的 Range 输入依赖（待讨论，未实现）
+### 通用查询结果的 Range 输入交接（源码已写入，未运行）
 
-2026-11-26 针对[绑定后终端作用域](planning-kernel.md#bound-terminal-output-scope)的实际后继核查：通用 Join、聚合等 child 的全局 Sort 不能仅删除 fixed-source 检查。固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ShuffleExchangeExec.scala:334–367 对同一实际 child RDD 做 mapPartitions 键投影，再构造 RangePartitioner；Partitioner.scala:198–235 在该 RDD 上 sketch，必要时 PartitionPruningRDD 重采样。上游不要求 child 是扫描，采样必须在 child 关系运算之后，不能以源表分布代替 Join/分组结果。实读 SortSuite.scala:37–55 的多键全局 Sort 对照源码，未运行。
+2026-11-26 经确认扩展既有 Range 准备 Job 与版本化 Task 输入。绑定后终端作用域的真实下游不再只接受固定 Scan/P/F：`NativeReadConstruction::next` 消费 actual child 的 NativeBatchPlanningRDD，经原 lower_native_rdd_execution 编译其完整 Stage/Exchange 图，并导出仅在构造期持有的实际 Shuffle/Broadcast captures。普通 Join、聚合等仍须通过各自原 read/Planner/RDD/native 编译资格，不因 Range 接口通用就绕过算子认证。
 
-当前阻塞是同一个完整交接链：
+`NativeRangeSamplingInput` 保留全部上游 Stage、producer/port/input/variant，仅把实际 result Stage 的计算包为键采样。`NativeRangeSampleRDD` 保实际父 RDD 与分区；resample 沿原 PartitionPruningRDD 选择末端父分区，dense Task ID 与原 input_partition 分开。Job 捕获继续核实际 captures/依赖/parents 和完整 Stage 域，不借另一 execution 的 selected handle；QueryService 只放宽准备 Job 内的受证 Shuffle，末端仍须是 checked Range sample、所有 stage 禁表写入。取消、FetchFailed、重试、迟到 Attempt 与选中输出/清理由原 Coordinator、Registry、OutputTracker 负责，没有新执行阶段或运行状态权威。
 
-- `NativeReadConstruction::next` 与 `NativeRangeShuffleBinding::require_range_declaration` 只认证 LocalTable/Range 或固定 Scan 的确定性 P/F 链。
-- `NativeRangeSamplingInput` 只接一 stage、无 Exchange/variant 的 child 编译；sample RDD 保 source partition，直接执行无源/单固定输入 sealed computation，没有通用父计算输入。
-- QueryService 的 `PlanningJobExecutor::run_job` 明确拒绝准备 Job 的 Exchange、producer/shuffle 输入，仅允许每 stage 都是采样结果。现有 Coordinator 本身不因此缺少多 Stage 能力；这里是准备边界的显式限制。
-- `make_native_range_sample/map`、TaskSpec 检查、Task restore 和 native RDD encoder 只接无源或单固定来源；并明确拒绝 region 子封装/多实际 port。一般 Join/聚合会同时碰到这些限制，放宽 CLI 检查不能获得真实执行能力。
+通用 sample/map 使用 [format90/91、Task101/102](protocols/task.md#general-range-actions)，旧无源/固定来源 format84–87 的拒绝边界不变。封装保原 child computation、来源 Schema、实际 port、storage layout 和 Sort 键 ordinal；Worker 用同一原生 child restore，再沿既有 DuckDB key projection/sample 或 Range route 执行。原 child 的 Tail/有序 Region 输入顺序要求继续传播，独立 offset/rank 的 Task 绑定使用实际父分区。允许单个完整 child 输出，拒绝嵌套 Range action 或借多输出 Shuffle sink 充作一份输入。main map 在原 child 完成后路由，不提前采样/路由源表，不强制 TopK 或 Gather。
 
-**拟议完整工作包，尚待对公共边界扩展确认：** 沿现有 Range 准备 continuation、PlanningJobExecutor、NativeJobCompilation、Coordinator 和 typed Task 路径，使采样 Job 能保留实际 child RDD 的完整受证 Stage/Exchange 图，仅将终端改为键采样；重采样只裁实际末端父分区，不能裁 Join/聚合所需的上游输入。通用 child 输出以真实 business/storage layout、port、Partition 域和 producer 身份进入采样，map 仍消费同一已固定 child 计算定义及完成边界，键槽/方向/NULL 与真实 Sort 一致。同步扩展 Range sample/map 的版本化 Task 封装及所有编码、检查、restore/Worker消费者，保留旧格式严格拒绝域；不靠现有格式号接受此前不合法载荷。
+**输入合同不能被外层 RowLocal/RangeRoute 擦掉。** typed execution 同时核外层 Task 输出合同和封装内原 child 的语义图：以该 child 为结果 cut，借用已经通过实际外图证明的不可变祖先记录，仅重核该 action 的原 Join/聚合/region 输入及 bucket/完整性合同；检查图不生成实际 Stage 或物化。更改的 action 或上游依赖均使相应旧证明失效；未改祖先不复制整套计算图或逐项重验。resample 只允许该末端 cut 的选中域省略完整父分区；被选 Shuffle bucket 仍须包含完整 map 域，拒绝重叠、跨消费者拆桶、漏 map 或伪来源，普通 Job 的全域覆盖不变。Region recipe 保原计算身份、计数范围及不重复约束，不以采样允许部分分区放松主执行。
 
-边界变化限于允许**同一准备 Job 自己的**受证 Shuffle 依赖，不消费另一 execution 的句柄或借主执行选中输出，不引入第二套 Attempt/物化权威。实际 Job 的调度、FetchFailed/重试、取消、迟到 Attempt 和清理仍归既有 Coordinator/Registry/OutputTracker；同一 Job 的上游重算由这些机制承担。跨 sketch/resample/主执行的物化复用不在首包要求，不承诺该优化或性能收益。元信息读取继续由 MetadataReadPlanningJobs 按已固定快照逐源取得独立 scope，主 scope 构造期持续持有，不重新查 latest；其现有实现已逐 snapshot 处理，但通用多 stage 的完整性尚未运行认证。
+MetadataReadPlanningJobs 继续按已固定 snapshot/table/revision/schema 为每个准备 Job 逐源取得独立 scope，主 scope 构造期持续持有；不查 latest 或分享另一 Job 的读取完成状态。跨 sketch/resample/main 的物化复用不在本包，可能重复执行上游 Shuffle，不声称性能收益。普通 Job 的单机 direct compute 接缝没有获得通用输入服务；通用 Range sample 通过现有调度 Job 的真实 Task 输入执行，直接调用其 in-process compute 明确拒绝，原无源/固定来源 direct 路径保留。
 
-涉及 owner：CLI 的 `native_read_planning.cpp` / `native_rdd_execution.cpp` / native job capture，spark_task 的 Range binding 与实际父 RDD 适配，协议/task computation/typed execution/native restore，以及 QueryService 的准备 Job 校验。没有新 PG 解析、单机算法、Stage 类型或调度器；具体 wire 版本及实际父计算装配须在获确认后沿现有原生 region/输入合同落定，不能据本方案声称已实现。
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实读 ShuffleExchangeExec.scala:334–367 对同一 child RDD 投影排序键并构造 RangePartitioner；Partitioner.scala:198–235 的 sketch、偏斜选择和 PartitionPruningRDD 重采样；SortSuite.scala:37–55 的全局多键对照源码。项目实际 CLI continuation、lower/capture、Range binding、Task 编解码/TaskBase/Worker restore、typed proof、QueryService 准备门禁及 metadata scope 均已沿链核读。上游不限定 child 为扫描；保留 lemo 构造期同步 Job、固定快照 scope、原生列式 Task/Shuffle 和 DuckDB 局部计算这些必要适配，不移植 JVM 行布局。
 
-保留现状的最小替代是继续明确拒绝这些通用 Range 输入；强制 TopK、以 Single/Gather 替换 OrderedDistribution、提前采样源表均不能补上目标机制，因此不采用为闭合声明。验证成本会覆盖新增 Task 协议往返/旧 Worker 拒绝、多 stage Join/分组后的全局有序结果、优化关闭、重采样、零/空分区、FetchFailed/取消/重试与所有者释放；本轮仍受只写代码限制，**未编译、测试或独立 review，未改产品代码**。获确认前保留上述拒绝边界。
+**未编译、运行测试、新增/修改测试或独立 review。** 当前源码接线不能认证真实 PG/Join/聚合/多 Worker 的全局顺序、TopK关闭回退、重采样/NULL/空/零分区、旧 Worker 拒绝或取消恢复。复杂隐藏键、类型/函数资格、Range AQE 的重规划准备等仍归各自 owner；子图剪裁后实际 producer/capture 或全域证明不成立的组合仍明确拒绝，不声称任意 Union/Coalesce/多输出形状已覆盖。旧 Range 测试中固定来源门禁/单 stage 前提的拒绝断言未在本包更新，历史报告不覆盖本能力。
 
 <a id="native-expand-rdd"></a>
 ## Expand 的真实窄依赖

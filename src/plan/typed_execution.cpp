@@ -417,7 +417,7 @@ public:
 // enclosing Stage; validating each one-partition view alone would lose this
 // completeness proof.
 static void validate_region_partition_domains(const PlanStage &stage,
-        const std::map<uint32_t,std::shared_ptr<const StageTaskBase>> &bases) {
+        const std::map<uint32_t,std::shared_ptr<const StageTaskBase>> &bases, bool selected_domain = false) {
     struct Domain {
         const NativeTaskFragment *fragment=nullptr;
         uint32_t partitions=0;
@@ -445,7 +445,7 @@ static void validate_region_partition_domains(const PlanStage &stage,
         }
     }
     for (const auto &entry:domains)
-        require(entry.second.seen.size()==entry.second.partitions,
+        require(selected_domain || entry.second.seen.size()==entry.second.partitions,
             "region source domain omits an original partition");
 }
 struct ExpandedRegionPlan {
@@ -720,7 +720,7 @@ static std::string graph_metadata_breakdown(const validation_detail::GraphView &
     return out.str();
 }
 
-static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphView &plan, const std::set<uint32_t> &reused) {
+static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphView &plan, const std::set<uint32_t> &reused, const std::set<uint32_t> &selected_domains = {}) {
     require(!plan.stages.empty() && plan.stages.size()<=10000,"invalid stage count");
     std::map<uint32_t, const NodeView *> stages;
     std::map<std::pair<uint32_t,uint32_t>,bool> local_union_domains;
@@ -810,7 +810,7 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         if(stage.native_fragment && stage.native_fragment->range_input) {
             const auto count=stage.native_fragment->range_input->partitions;
             require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output &&
-                (stage.tasks.size()==count || (stage.definition.partition_domain_slice && stage.tasks.size()==1)),
+                (stage.tasks.size()==count || ((stage.definition.partition_domain_slice && stage.tasks.size()==1) || selected_domains.count(stage.id))),
                 "Range input Stage must cover its actual standalone RDD domain");
             std::set<uint32_t> partitions;
             for(const auto &task:stage.tasks)
@@ -819,23 +819,23 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         }
         if(stage.native_fragment && is_native_range_sample(*stage.native_fragment)) {
             const auto sample=decode_native_range_sample(*stage.native_fragment).sample;
-            require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output &&
+            require((is_native_range_general(*stage.native_fragment) || stage.native_variants.empty()) && stage.exchanges.empty() && !stage.table_output &&
                 (sample.resample ? stage.tasks.size()<=sample.partitions : stage.tasks.size()==sample.partitions),
                 "Range sampling Stage differs from its selected input RDD domain");
             std::set<uint32_t> partitions;
             for(const auto &task:stage.tasks) require(task.partition_id && *task.partition_id<sample.partitions &&
                 task.id<stage.tasks.size() && (sample.resample || task.id==*task.partition_id) &&
-                partitions.insert(*task.partition_id).second && !task.native_variant &&
-                (is_native_range_external(*stage.native_fragment) ? task.input_ports.size()==1 &&
+                partitions.insert(*task.partition_id).second && (is_native_range_general(*stage.native_fragment) || !task.native_variant) &&
+                (is_native_range_general(*stage.native_fragment) || (is_native_range_external(*stage.native_fragment) ? task.input_ports.size()==1 &&
                     task.input_ports.front().kind==PartitionReadKind::Source &&
                     std::all_of(task.inputs.begin(),task.inputs.end(),[](const auto &input){return !input.producer && !input.shuffle;}) :
-                    task.inputs.empty() && task.input_ports.empty()),
+                    task.inputs.empty() && task.input_ports.empty())),
                 "Range sampling Stage repeats or changes an input Partition");
         }
         if(stage.native_fragment && stage.native_fragment->collection_partitions) {
             require(stage.native_variants.empty() && stage.exchanges.empty() && !stage.table_output &&
                 (stage.tasks.size()==stage.native_fragment->collection_partitions ||
-                 (stage.definition.partition_domain_slice && stage.tasks.size()==1)),
+                 ((stage.definition.partition_domain_slice && stage.tasks.size()==1) || selected_domains.count(stage.id))),
                 "parallel collection Stage must cover its actual standalone RDD domain");
             std::set<uint32_t> partitions;
             for(const auto &task:stage.tasks)
@@ -1412,17 +1412,17 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
         const auto &fragment=*stage.native_fragment;const auto &range=*fragment.range;
         if(is_native_range_map(fragment)) {
             const auto &map=*checked_stage_computation(stage,0)->range_map();
-            require(stage.id!=plan.result_stage && stage.native_variants.empty() && stage.exchanges.size()==1 &&
+            require(stage.id!=plan.result_stage && (is_native_range_general(fragment) || stage.native_variants.empty()) && stage.exchanges.size()==1 &&
                 stage.exchanges[0].kind==ExchangeKind::Range && stage.exchanges[0].buckets==map.buckets &&
                 stage.exchanges[0].single_key()==fragment.output_schema.at(map.keys.front().column_index).id &&
                 stage.tasks.size()==map.input_partitions,"fixed Range map has another actual input/output domain");
             std::set<uint32_t> source_parts;
             for(const auto &task:stage.tasks)require(task.partition_id && *task.partition_id==task.id &&
-                task.id<map.input_partitions && source_parts.insert(task.id).second && !task.native_variant &&
-                (is_native_range_external(fragment) ? task.input_ports.size()==1 &&
+                task.id<map.input_partitions && source_parts.insert(task.id).second && (is_native_range_general(fragment) || !task.native_variant) &&
+                (is_native_range_general(fragment) || (is_native_range_external(fragment) ? task.input_ports.size()==1 &&
                     task.input_ports.front().kind==PartitionReadKind::Source &&
                     std::all_of(task.inputs.begin(),task.inputs.end(),[](const auto &input){return !input.producer && !input.shuffle;}) :
-                    task.inputs.empty() && task.input_ports.empty()),"fixed Range map changed an actual source Partition");
+                    task.inputs.empty() && task.input_ports.empty())),"fixed Range map changed an actual source Partition");
             continue;
         }
         if(range.role==NativeRangeRole::PartialBounds) {
@@ -1541,13 +1541,14 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
                     (contract.scope == NativePartitionScope::PartialAggregate && contract.keys.empty()) || probe ||
                     (range_route && port.port==plan_native_fragment(stage, task).range->data_port) ||
                     complete_partition_reads(stage,task));
-                const bool broadcast=(build || (probe && stage.tasks.size()==1) || (range_route && port.port==plan_native_fragment(stage, task).range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;
+                const bool general_range=is_native_range_general(plan_native_fragment(stage,task));
+                const bool broadcast=(general_range || build || (probe && stage.tasks.size()==1) || (range_route && port.port==plan_native_fragment(stage, task).range->bounds_port)) && port.kind==PartitionReadKind::Broadcast;
                 // Concatenated branch tasks share one row-local identity
                 // fragment. Each read group remains a separate parent dataset
                 // and must pass the exact block-coverage checks below.
                 const bool row_group = (contract.scope == NativePartitionScope::RowLocal || contract.scope == NativePartitionScope::GroupedUnionLocal) &&
                     (port.kind == PartitionReadKind::Shuffle || port.kind == PartitionReadKind::Gather);
-                require((!port.read_group || row_narrow || row_group || has_native_partition_domains(stage)) && (port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Shuffle ||
+                require((!port.read_group || row_narrow || row_group || general_range || has_native_partition_domains(stage)) && (general_range || port.kind == PartitionReadKind::Source || port.kind == PartitionReadKind::Shuffle ||
                     port.kind == PartitionReadKind::Gather || row_narrow || broadcast || (probe && port.kind==PartitionReadKind::MapRange) || (plan_native_fragment(stage,task).partition_pairs && port.kind==PartitionReadKind::PartitionPairs)), "unsupported native read kind");
 
             std::set<Block> task_blocks;
@@ -1655,7 +1656,17 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
             const auto parent = parent_ports.at(kind.first);
             if (shared_modes[kind.first]) {
                 const auto &coverage = shared_coverage.at(kind.first);
-                require(coverage.complete(0,coverage.domain().buckets,kind.second == PartitionReadKind::Shuffle),"incomplete/overlapping shared Shuffle coverage");
+                require(coverage.complete(0,coverage.domain().buckets,kind.second == PartitionReadKind::Shuffle,
+                    selected_domains.count(stage.id)!=0),"incomplete/overlapping shared Shuffle coverage");
+            } else if(selected_domains.count(stage.id)) {
+                // A pruned final action may omit whole parent partitions, but
+                // every selected Shuffle bucket still needs all map outputs.
+                if(kind.second==PartitionReadKind::Shuffle || kind.second==PartitionReadKind::MapRange) {
+                    std::map<uint32_t,std::set<Block>> buckets;
+                    for(const auto &block:read_blocks[kind.first])buckets[std::get<2>(block)].insert(block);
+                    for(const auto &bucket:buckets)require(emitted(parent.first,parent.second).matches(bucket.second,bucket.first),
+                        "selected Range sample bucket omits producer blocks");
+                }
             } else require(read_blocks[kind.first] == emitted(parent.first,parent.second), kind.second == PartitionReadKind::Narrow ? "incomplete native narrow coverage" : "incomplete shuffle coverage");
         }
     }
@@ -1675,6 +1686,83 @@ static std::vector<uint32_t> validate_typed_impl(const validation_detail::GraphV
     }
     return order;
 }
+namespace {
+// Validate the computation inside a general Range action as its own result
+// cut of the same Stage graph. The action's RowLocal/RangeRoute output cannot
+// erase Join, aggregate, region or complete-input proofs. These are inspection
+// graphs only; no extra runtime Stage/materialization or selected output exists.
+void validate_general_range_inputs(const ExecutionPlan &plan,const ExecutionPlanValidation &outer,
+        const std::set<uint32_t> &reused = {}) {
+    std::map<uint32_t,const PlanStage *> stages;
+    for(const auto &stage:plan.stages)require(stages.emplace(stage.id,&stage).second,"duplicate Range input Stage");
+    for(const auto &action:plan.stages) {
+        if(!action.native_fragment || !is_native_range_general(*action.native_fragment) || reused.count(action.id))continue;
+        const bool sampling=is_native_range_sample(*action.native_fragment);
+        require(!sampling || (action.id==plan.result_stage && plan.result_port==0),"general Range sampling must be the result action");
+        const auto base=checked_stage_computation(action,0);
+        require(base->children().size()==1,"general Range action has no unique checked input");
+        const bool selected=sampling && base->range_sample()->resample;
+        const auto same_action=[&](const std::shared_ptr<const TaskComputationBase> &value) {
+            require(is_native_range_general(value->fragment()) && value->children().size()==1 &&
+                bool(value->range_sample())==sampling,"general Range variant changes action kind");
+            if(sampling) {
+                const auto &a=*base->range_sample(),&b=*value->range_sample();
+                require(std::tie(a.resample,a.partitions,a.sample_size,a.seed,a.fraction,a.keys)==
+                    std::tie(b.resample,b.partitions,b.sample_size,b.seed,b.fraction,b.keys),"general Range variant changes sample domain or keys");
+            } else {
+                const auto &a=*base->range_map(),&b=*value->range_map();
+                require(std::tie(a.input_partitions,a.buckets,a.keys,a.bounds)==
+                    std::tie(b.input_partitions,b.buckets,b.keys,b.bounds),"general Range variant changes map domain or bounds");
+            }
+        };
+        PlanStage input=action;input.exchanges.clear();input.shuffle_reads.clear();input.table_output.reset();
+        input.checked_computations.clear();
+        for(uint32_t variant=0;variant<=action.native_variants.size();++variant) {
+            const auto wrapped=checked_stage_computation(action,variant);same_action(wrapped);
+            const auto child=wrapped->children().front();
+            if(!variant)input.native_fragment=child->fragment();
+            else input.native_variants.at(variant-1)=child->fragment();
+            input.checked_computations.push_back(child);
+        }
+        for(auto &task:input.tasks)task.output_ports={{0,OutputLayout::Single,1,0,0}};
+        ExecutionPlan semantic=copy_plan_header(plan);semantic.result_stage=action.id;semantic.result_port=0;
+        std::set<uint32_t> reachable;std::vector<uint32_t> pending{action.id};
+        while(!pending.empty()) {
+            const auto id=pending.back();pending.pop_back();if(!reachable.insert(id).second)continue;
+            const auto found=stages.find(id);require(found!=stages.end(),"general Range input has a foreign producer");
+            for(const auto &task:found->second->tasks)for(const auto &port:task.inputs)
+                if(port.producer)pending.push_back(port.producer->stage_id);
+        }
+        semantic.stages.push_back(std::move(input));
+        auto evidence=build_validation_evidence(semantic,&outer,
+            selected?std::optional<uint32_t>(action.id):std::nullopt,&plan);
+        validation_detail::GraphView graph(semantic);
+        for(const auto id:reachable) {
+            const auto &proof=id==action.id?evidence->stages.at(id):outer.stages.at(id);
+            for(const auto &alias:proof->output_nodes)graph.aliases.emplace(std::make_pair(id,alias.first),alias.second);
+        }
+        std::set<uint32_t> selected_nodes,verified_ancestors;
+        for(const auto &stage:plan.stages)if(reachable.count(stage.id)) {
+            const auto &proof=stage.id==action.id?evidence->stages.at(stage.id):outer.stages.at(stage.id);
+            graph.add(*proof);
+            for(const auto &node:proof->nodes) {
+                if(stage.id!=action.id)verified_ancestors.insert(node.id);
+                else if(selected)selected_nodes.insert(node.id);
+            }
+        }
+        // Actual ancestor records have already passed the outer graph proof.
+        // Reuse those immutable records; only inspect this action's child cut.
+        (void)validate_typed_impl(graph,verified_ancestors,selected_nodes);
+    }
+}
+std::set<uint32_t> selected_range_actions(const ExecutionPlan &plan) {
+    std::set<uint32_t> result;
+    for(const auto &stage:plan.stages)if(stage.native_fragment && is_native_range_general(*stage.native_fragment) &&
+        is_native_range_sample(*stage.native_fragment) && checked_stage_computation(stage,0)->range_sample()->resample)
+        result.insert(stage.id);
+    return result;
+}
+} // namespace
 std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
     require(!plan.stages.empty() && plan.stages.size()<=10000,"invalid stage count");
     auto checked=build_validation_evidence(plan,nullptr);
@@ -1683,7 +1771,8 @@ std::vector<uint32_t> validate_typed_execution_plan(const ExecutionPlan &plan) {
             "region Shuffle read groups differ from computation/input domains");
     }
     validation_detail::GraphView graph(plan);populate_validation_view(graph,*checked,&plan);
-    const auto proof_order=validate_typed_impl(graph,{});std::vector<uint32_t> order;
+    const auto proof_order=validate_typed_impl(graph,{},selected_range_actions(plan));std::vector<uint32_t> order;
+    validate_general_range_inputs(plan,*checked);
     for(auto id:proof_order)if(checked->stages.count(id))order.push_back(id);
     require(order.size()==plan.stages.size(),"region proof lost a Stage");return order;
 }
@@ -1741,7 +1830,8 @@ std::vector<uint32_t> validate_plan_reusing(const ExecutionPlan &plan,
                 "Shuffle read groups differ from computation/input domains");
         }
     }
-    const auto proof_order=validate_typed_impl(graph,reused);std::vector<uint32_t> order;
+    const auto proof_order=validate_typed_impl(graph,reused,selected_range_actions(plan));std::vector<uint32_t> order;
+    validate_general_range_inputs(plan,*checked,reused);
     for(auto id:proof_order)if(originals.count(id))order.push_back(id);
     require(order.size()==plan.stages.size(),"region proof lost a Stage");
     reuse={reused.size(),graph.stages.size()-reused.size()};result=std::move(checked);return order;

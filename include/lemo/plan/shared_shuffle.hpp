@@ -80,7 +80,8 @@ public:
         domain_ = &domain;
         reads_.push_back({*input.shuffle,input.producer->partition,consumer});
     }
-    bool complete(uint32_t first,uint32_t last,bool one_consumer_per_bucket) const {
+    bool complete(uint32_t first,uint32_t last,bool one_consumer_per_bucket,
+            bool selected_buckets_only = false) const {
         if (!domain_ || first >= last || last > domain_->buckets) return false;
         struct Event {uint32_t bucket; bool add; size_t read;};
         std::vector<Event> events;
@@ -97,7 +98,8 @@ public:
         uint64_t covered = 0; uint32_t previous = first;
         for (const auto &event : events) {
             if (event.bucket != previous) {
-                if (consumers.empty() || covered != domain_->maps->size() || (one_consumer_per_bucket && consumers.size() != 1)) return false;
+                const bool omitted = selected_buckets_only && consumers.empty() && !covered && active.empty();
+                if (!omitted && (consumers.empty() || covered != domain_->maps->size() || (one_consumer_per_bucket && consumers.size() != 1))) return false;
                 previous = event.bucket;
             }
             const auto &read = reads_[event.read];
@@ -115,7 +117,7 @@ public:
                 if (!--consumers.at(read.consumer)) consumers.erase(read.consumer);
             }
         }
-        return previous == last && covered == 0 && active.empty();
+        return (previous == last || selected_buckets_only) && covered == 0 && active.empty();
     }
     const PlanShuffleDomains::Domain &domain() const { return *domain_; }
 private:

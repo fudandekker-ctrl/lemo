@@ -714,7 +714,7 @@ std::vector<p::PhysicalSourcePartition> coalesced_source_splits(
 } // namespace
 NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
         p::PlanIdentity identity, p::SessionId session, const std::optional<Schema> &storage_output_schema,
-        execution::PlanningDispatcher planning_owner) {
+        execution::PlanningDispatcher planning_owner, NativeJobCaptures *action_captures) {
     auto access = e::CurrentAccess::get();
     if (planning_owner) planning_owner.assert_owner_thread();
     else planning_owner = access.dispatcher();
@@ -2373,9 +2373,11 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
             std::vector<p::FragmentPortBinding> ports;
             for(const auto &port:compiled.ports) ports.push_back({port.physical_port,port.native_port});
             if(encoding.range_map) {
-                require(ports.empty() || (ports.size()==1 && compiled.computation->fragment().sources.size()==1),
-                    "native Range map requires its standalone or single fixed-source computation");
-                compiled.computation=make_task_computation_base(make_native_range_map(compiled.computation->fragment(),*encoding.range_map));
+                const auto &input=compiled.computation->fragment();
+                const bool general=is_native_region(input) || is_native_tail(input) || ports.size()>1 ||
+                    input.sources.size()>1 || input.range || input.offset || input.rank || input.topn ||
+                    (!input.sources.empty() && input.partitioning.scope!=NativePartitionScope::RowLocal);
+                compiled.computation=make_task_computation_base(make_native_range_map(input,*encoding.range_map,general));
             }
             return p::EncodedPhysicalFragment{compiled.computation->fragment(),std::move(ports),compiled.computation};
         });
@@ -2451,6 +2453,7 @@ NativeRDDExecution lower_native_rdd_execution(e::PlanningRDD::Ptr wrapped,
     const auto sealed = e::export_execution_rdd(wrapped);
     require(sealed == sql, "native RDD export changed the actual SQLExecutionRDD core");
     query.native_job=capture_native_job_compilation(sql,query,job_shuffles,job_broadcasts);
+    if(action_captures)*action_captures={std::move(job_shuffles),std::move(job_broadcasts)};
     auto result_binding = NativeResultPlanBinding(e::CurrentAccess::get().identity_key(wrapped->region()), query.validation);
     result_binding.shuffles_ = std::move(source_bindings);
     return {std::move(query),std::move(result),std::move(public_schema),std::move(expr_ids),std::move(result_binding)};

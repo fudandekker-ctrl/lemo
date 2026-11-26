@@ -1,12 +1,13 @@
 // Private evidence builder. Own one original Stage per revision, retain only
 // computation/task-position indexes; inputs and payloads are never expanded.
 static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
-    const ExecutionPlan &plan,const ExecutionPlanValidation *previous) {
+    const ExecutionPlan &plan,const ExecutionPlanValidation *previous, std::optional<uint32_t> selected_stage = {},
+    const ExecutionPlan *source_graph = nullptr) {
     using namespace validation_detail;
     auto checked=std::make_shared<ExecutionPlanValidation>();checked->header=copy_plan_header(plan);
     uint32_t next=1;
     const bool has_regions=std::any_of(plan.stages.begin(),plan.stages.end(),[](const auto &stage){return stage.native_fragment && is_native_region(*stage.native_fragment);});
-    if(has_regions)for(const auto &stage:plan.stages) {require(stage.id<UINT32_MAX,"Stage identity exhausted");next=std::max(next,stage.id+1);}
+    if(has_regions)for(const auto &stage:(source_graph?source_graph->stages:plan.stages)) {require(stage.id<UINT32_MAX,"Stage identity exhausted");next=std::max(next,stage.id+1);}
     if(previous && has_regions)for(const auto &entry:previous->stages)for(const auto &node:entry.second->nodes) {
         require(node.id<UINT32_MAX,"cached Stage identity exhausted");next=std::max(next,node.id+1);
     }
@@ -30,7 +31,7 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
         }
         proof->original.checked_computations.clear();
         for(const auto &base:proof->task_bases)proof->original.checked_computations.push_back(base.second->computation());
-        proof->shuffle_analysis=analyze_physical_shuffle_reads(plan,proof->original);
+        proof->shuffle_analysis=analyze_physical_shuffle_reads(source_graph?*source_graph:plan,proof->original);
         if(!is_native_region(*stage.native_fragment)) {
             NodeDefinition node;node.id=stage.id;
             node.task_count=stage.tasks.size();
@@ -40,7 +41,7 @@ static std::shared_ptr<ExecutionPlanValidation> build_validation_evidence(
         } else {
             require(stage.native_variants.size()<=128,"invalid region variants");
             for(const auto &variant:stage.native_variants)require(is_native_region(variant) && variant.output_schema==stage.native_fragment->output_schema,"region variant changes output or computation format");
-            validate_region_partition_domains(stage,proof->task_bases);
+            validate_region_partition_domains(stage,proof->task_bases,selected_stage && *selected_stage==stage.id);
             std::map<uint32_t,NodeDefinition> nodes;
             for(size_t task_index=0;task_index<stage.tasks.size();++task_index) {
                 const auto &task=stage.tasks[task_index];

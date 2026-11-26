@@ -4,7 +4,7 @@ Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固�
 
 Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../src/protocol/task.cpp)。
 
-Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94/v95/v96/v97/v98/v99/v100：v100 对应[有序 WindowGroupLimit 候选](#ordered-window-group-limit)；v99 对应[多父窄依赖 Region V4](#native-many-to-one-region)；v98 对应[CollectTail](#native-collect-tail)；v96/v97 对应[固定来源 Range Shuffle](#fixed-source-range-shuffle)；v94/v95 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v93 对应[Expand](#native-expand)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
+Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94/v95/v96/v97/v98/v99/v100/v101/v102：v101/v102 对应[通用 Range actions](#general-range-actions)；v100 对应[有序 WindowGroupLimit 候选](#ordered-window-group-limit)；v99 对应[多父窄依赖 Region V4](#native-many-to-one-region)；v98 对应[CollectTail](#native-collect-tail)；v96/v97 对应[固定来源 Range Shuffle](#fixed-source-range-shuffle)；v94/v95 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v93 对应[Expand](#native-expand)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
 内部 RPC 使用生成的 protobuf；下文版本号是保存格式及能力门禁，不是网络文本信封。
 
@@ -960,6 +960,15 @@ format86 是固定单外部来源的 Range sampling，最低 Task96；format87 �
 沿用 `input_partition` 标记原 RDD split，且保留现有 TaskInput/PlanInput 的固定 URI、empty、行组 range、parquet_read_schema 和单 Source 输入端口，不新增 Task 消息字段。非空字段映射沿既有 Task77 外层承载，内层只额外准入本次 Task96/97，完整派发能力仍为96/97；旧 mapped-read 组合不因此取得新计算资格。Stage 的 sketch/map 覆盖原输入域；Bernoulli resample 允许真实剪枝子集但保留原索引；外部输入不得含 producer/shared shuffle，也不得携带表写入。sample 输出元数据、map 的业务 schema/partition sidecar、strict boundary/NUL 保真均沿原合同。TaskComputationBase 缓存 spec/checked child，恢复时将实际已解析的文件输入交给原 child，再构造原生键投影；不是传输用户 SQL 或新增通用行编码。
 
 读取版本、独立准备 Job 持有和源码/验证边界统一见[固定单来源排序](../rdd-core.md#native-fixed-source-global-sort)。本次已补测试源码，未编译、未运行测试。
+
+<a id="general-range-actions"></a>
+### 通用 child 的 Range actions：format90/91、Task101/102
+
+format90 为通用键采样、format91 为通用 Range map；最低 Worker 能力分别为 Task101/102。保留已有 sample/map 参数、实际 input_partition、严格递增 bounds、键方向/NULL 顺序及 BLOB 元信息，只将 child 输入扩为原已验证的单输出原生计算或 Region。原子计算保持自己的版本与完整来源 Schema/port；外层不带假 Scan，不准嵌套 Range action，不把多输出 Shuffle sinks 当一份输入。旧 format84–87 仍按原无源/单固定来源合同解码，改 header 不能升级旧载荷。新 sample/map 载荷上界分别 3/5 MiB，沿现有有界文本 hex、protobuf、共享 TaskBase/snapshot/Remote 字段传递，不新建行 serde。
+
+Task input_partition 绑定原父 RDD 分区，resample Task ID 可稠密重排。存在时的 read-schema、结果端口与 sparse Shuffle 封套保留实际计算所需的101/102能力；旧 Worker 不接收。Worker 先按实际输入端口恢复 child，再执行原采样/route；有序 child 的输入顺序与分区绑定不能丢失。通用输入只通过调度 Job 的已解析 Task 输入执行，未开放通用 in-process RDD input adapter。
+
+外层 schema/输出及内部原 Join/聚合/Region 语义图同时检查，具体分桶、选中分区/完整 map 域、构造期 Job/固定读取生命周期见[唯一 owner](../rdd-core.md#native-general-range-input)。没有新 Coordinator、Stage 类型、Attempt 或恢复状态权威。本批仅源码交付，未编译/测试/review；协议往返、旧 Worker 拒绝和真实多 Stage 输入尚待运行验收。
 
 <a id="ordered-window-group-limit"></a>
 ### 有序 WindowGroupLimit 候选：format89 / Task100

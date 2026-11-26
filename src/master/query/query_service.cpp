@@ -1499,14 +1499,19 @@ struct ClusterQueryService::Impl : wire::Cluster::CallbackService {
                     } read_guard{compiled.lifecycle};
                     check_cancelled();
                     require(bool(compiled.validation),"preparation Job requires a validated definition");
+                    bool sample_action=false;
                     for (const auto &stage : compiled.stages) {
-                        require(stage.exchanges.empty() && !stage.table_output,
-                            "source preparation Job cannot acquire Shuffle or table-write responsibilities");
-                        require(stage.native_fragment && is_native_range_sample(*stage.native_fragment),
-                            "preparation Job must be a checked Range sampling action");
-                        for (const auto &task : stage.tasks)for(const auto &input:task.inputs)
-                            require(!input.producer && !input.shuffle,"preparation Job cannot consume another execution");
+                        require(!stage.table_output,"preparation Job cannot acquire table-write responsibilities");
+                        if(stage.id==compiled.result_stage) {
+                            require(stage.exchanges.empty() && stage.native_fragment && is_native_range_sample(*stage.native_fragment),
+                                "preparation Job must end in its checked Range sampling action");
+                            sample_action=true;
+                        }
+                        // Plan validation proves producer/Exchange membership in
+                        // this Job. No materialization from another execution is
+                        // imported, and the existing Coordinator owns all stages.
                     }
+                    require(sample_action,"preparation Job has no Range result action");
                     auto hooks = service.scheduling_queue.scheduling(query->ticket, service.registry.scheduling());
                     hooks.trace_parent = query->trace_parent;
                     auto options = service.options;

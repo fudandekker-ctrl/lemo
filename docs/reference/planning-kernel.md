@@ -435,7 +435,7 @@ PG 把只有 GROUP BY 的块也标为 aggregation；非空既有 INTEGER/BIGINT 
 
 切片沿原 Sort→Offset→Limit.apply 节点映射。非负 LIMIT 包含零；未提供 LIMIT（含 PG 已处理的 LIMIT ALL）不制造界限，正 OFFSET 单独保留，OFFSET 0 不生成节点。offset 和存在时的 limit+offset 均须在 INTEGER 上界内。QueryExecution 的 RDD 准入允许零/空边界进入既有、认证真实 parent 的 NativeEmpty 分支，CollectLimit 也保原 offset-only 交接；没有跳过 child 资格或新增空执行器。非空 TopK 的 Candidate/Final phase、算法选择、严格阈值和回退保持原 owner。
 
-**LP 交接不等于所有物理组合执行接通。** 一般 Join/分组 Aggregate 的全局 Range 输入域和关闭 TopK 等可选优化后的部分 fallback 尚缺后端资格；仍按实际 consumer 拒绝，不以 Gather、强制 TopK 或旧 planner fallback 掩盖。零输入分区、零公开列、取消恢复等组合也未由本包认证。
+**LP 交接不等于所有物理组合执行接通。** 后继[通用 Range 输入包](rdd-core.md#native-general-range-input)已写入一般 child 的多 Stage 采样/map 交接源码，但未运行认证一般 Join/分组 Aggregate 或关闭 TopK 后的组合；仍按实际 consumer 拒绝未资格图，不以 Gather、强制 TopK 或旧 planner fallback 掩盖。零输入分区、零公开列、取消恢复等组合也未由本包认证。
 
 实际核读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 AstBuilder.withQueryResultClauses、basicLogicalOperators.Aggregate、limit.scala 的 CollectLimitExec/TakeOrderedAndProjectExec.doExecute 与 TakeOrderedAndProjectSuite 的空/非空分区片段；AstBuilder 仅作节点映射依据，不移植 parser。当前 PG native_scope_value/native_aggregate_slots/native_block_terminal、适配器、SpecialLimits、QueryExecution 准入、NativeTakeOrdered/CollectLimit binding/backend/NativeEmptyPlanningRDD 及对应测试源码均已核读。DuckDB 仍拥有计算，既有 Shuffle、RDD/Stage/Task 状态权威不变。**未编译、运行测试、新增/修改测试或独立 review；旧 ingress 拒绝零 LIMIT/offset-only/多输入 terminal 的断言尚未更新，下面历史报告不证明本包能力。**
 
