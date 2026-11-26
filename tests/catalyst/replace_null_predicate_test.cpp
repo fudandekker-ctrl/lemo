@@ -13,6 +13,10 @@
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include <algorithm>
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
+#include "lemo/catalyst/plans/logical/row_level_predicate_commands.hpp"
+#include "lemo/catalyst/plans/logical/v2_write_commands.hpp"
+#include "lemo/catalyst/analysis/unresolved_relation.hpp"
 #include <duckdb/common/error_data.hpp>
 #include <duckdb/execution/expression_executor.hpp>
 #include <duckdb/main/client_context.hpp>
@@ -152,6 +156,82 @@ public:
     void Trace(cppgc::Visitor *v)const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}
 private:mutable PlanningFields<std::vector<std::string>>fields_;
 };
+// Source predicate/descriptor checks only; no DML or lambda execution.
+void remaining_source_branches() {
+    const auto rule=make<ReplaceNullWithFalseInPredicate>();
+    const auto nil=boolean_null(), no=Literal::false_literal();
+    auto table=make<UnresolvedRelation>(std::vector<std::string>{"target"});
+    auto value=make<AttributeReference>("value",d::LogicalType::BOOLEAN);
+    auto assignment=make<Assignment>(value,nil);
+    MergeAction::Assignments assignments{assignment};
+    auto update=make<UpdateTable>(table,assignments,std::optional<Expr>{nil});
+    auto updated=planning_cast<const UpdateTable>(rule->apply(update));
+    check(updated && (*updated->condition())->fast_equals(*no) && updated->assignments()==assignments,
+        "UPDATE rewrites only its condition, not NULL assignment values");
+    auto unconditional=make<UpdateTable>(table,assignments,std::optional<Expr>{});
+    check(rule->apply(unconditional)==unconditional,"UPDATE without condition preserves assignments");
+    auto deleted=planning_cast<const DeleteFromTable>(rule->apply(make<DeleteFromTable>(table,nil)));
+    check(deleted->condition()->fast_equals(*no),"DELETE condition is a search predicate");
+    ProjectingInternalRow row_projection{PlanSchema{},std::vector<int32_t>{}};
+    auto query=empty_leaf();
+    auto replace=make<ReplaceData>(table,nil,query,table,ReplaceDataProjections{row_projection,{}},std::optional<Expr>{nil});
+    auto replaced=planning_cast<const ReplaceData>(rule->apply(replace));
+    check(replaced->condition()->fast_equals(*no) && (*replaced->group_filter_condition())->fast_equals(*no) && replaced->query()==query,
+        "ReplaceData rewrites both search conditions and preserves its query/projections");
+    auto delta=make<WriteDelta>(table,nil,query,table,WriteDeltaProjections{{},row_projection,{}});
+    check(planning_cast<const WriteDelta>(rule->apply(delta))->condition()->fast_equals(*no),
+        "WriteDelta condition is a search predicate");
+    MergeIntoTable::Actions actions{make<UpdateAction>(std::optional<Expr>{nil},assignments),
+        make<UpdateStarAction>(std::optional<Expr>{nil}),make<DeleteAction>(std::optional<Expr>{nil}),
+        make<InsertAction>(std::optional<Expr>{nil},assignments),make<InsertStarAction>(std::optional<Expr>{nil}),
+        make<DeleteAction>(std::optional<Expr>{})};
+    auto merge=make<MergeIntoTable>(table,query,nil,actions,actions,actions,true);
+    auto merged=planning_cast<const MergeIntoTable>(rule->apply(merge));
+    check(merged->merge_condition()->fast_equals(*no) && merged->with_schema_evolution(),
+        "MERGE root search predicate and schema flag survive copying");
+    for (const auto &group:{merged->matched_actions(),merged->not_matched_actions(),merged->not_matched_by_source_actions()}) {
+        check(group.size()==actions.size(),"MERGE preserves all three action partitions");
+        for (size_t i=0;i<group.size();++i) {
+            check(group[i]->node_name()==actions[i]->node_name() && group[i]->assignments()==actions[i]->assignments(),
+                "MERGE preserves action kind/order and assignments");
+            check(i+1==group.size()? !group[i]->condition(): (*group[i]->condition())->fast_equals(*no),
+                "all five conditional action families rewrite NULL; absent condition remains absent");
+        }
+    }
+    check(merged->clone()->fast_equals(*merged) && !merge->fast_equals(*merged),
+        "MERGE clone/identity includes conditions and action fields");
+    auto array=make<AttributeReference>("items",d::LogicalType::LIST(d::LogicalType::INTEGER));
+    auto map=make<AttributeReference>("pairs",d::LogicalType::MAP(d::LogicalType::INTEGER,d::LogicalType::INTEGER));
+    auto element=make<NamedLambdaVariable>("element",d::LogicalType::INTEGER,true);
+    auto key=make<NamedLambdaVariable>("key",d::LogicalType::INTEGER,false);
+    auto lambda=make<LambdaFunction>(nil,LambdaFunction::Arguments{element});
+    auto map_lambda=make<LambdaFunction>(nil,LambdaFunction::Arguments{key,element});
+    const auto rewrite_function=[&](Expr function) {
+        auto plan=make<Project>(Project::ProjectList{make<Alias>(function,"result")},
+            make<LocalRelation>(LogicalPlan::Attributes{array,map}));
+        auto projection=planning_cast<const Project>(rule->apply(plan));
+        return planning_cast<const Alias>(projection->project_list()[0])->child();
+    };
+    for (const Expr &expression:Expression::Children{make<ArrayFilter>(array,lambda),
+            make<ArrayExists>(array,lambda,false),make<MapFilter>(map,map_lambda)}) {
+        auto result=planning_cast<const SimpleHigherOrderFunction>(rewrite_function(expression));
+        auto old=planning_cast<const SimpleHigherOrderFunction>(expression);
+        auto new_lambda=planning_cast<const LambdaFunction>(result->function());
+        auto old_lambda=planning_cast<const LambdaFunction>(old->function());
+        check(new_lambda->function()->fast_equals(*no) && new_lambda->arguments().to_vector()==old_lambda->arguments().to_vector() &&
+            new_lambda->hidden()==old_lambda->hidden() && result->argument()==old->argument(),
+            "source filter/legacy exists/map filter rewrites only lambda body and preserves binding identities");
+    }
+    auto three_valued=make<ArrayExists>(array,lambda,true);
+    check(rewrite_function(three_valued)==three_valued && three_valued->nullable() &&
+        !three_valued->fast_equals(*make<ArrayExists>(array,lambda,false)),
+        "three-valued exists retains UNKNOWN body and its flag participates in identity");
+    auto conf=lemo::sql::internal::SQLConf::get();
+    check(make<ArrayExists>(array,lambda)->follow_three_valued_logic(),"ArrayExists default reads source true config");
+    conf->set_conf_string("spark.sql.legacy.followThreeValuedLogicInArrayExists","false");
+    check(!make<ArrayExists>(array,lambda)->follow_three_valued_logic(),"ArrayExists two-arg constructor captures explicit legacy config");
+    conf->unset_conf("spark.sql.legacy.followThreeValuedLogicInArrayExists");
+}
 void structural_contracts() {
     auto b=make<AttributeReference>("b",d::LogicalType::BOOLEAN);
     auto nil=boolean_null(); auto yes=Literal::true_literal(); auto no=Literal::false_literal();
@@ -267,4 +347,4 @@ void native_results_and_combinations() {
 }
 
 }
-int main() { lemo::test::initialize_planner_conf(); try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){native_qualification(); structural_contracts(); native_results_and_combinations();});return 0; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }
+int main() { lemo::test::initialize_planner_conf(); try { lemo::execution::PlanningHeapHost heap;heap.invoke([&](PlanningOwnerAccess &){native_qualification(); structural_contracts(); remaining_source_branches(); native_results_and_combinations();});return 0; } catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }

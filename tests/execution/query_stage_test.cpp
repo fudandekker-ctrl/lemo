@@ -34,6 +34,8 @@
 #include "lemo/execution/adaptive/aqe_propagate_empty_relation.hpp"
 #include "lemo/execution/adaptive/dynamic_join_selection.hpp"
 #include "lemo/execution/adaptive/adaptive_spark_plan_exec.hpp"
+#include "lemo/execution/adaptive/adaptive_spark_plan_helper.hpp"
+#include "lemo/execution/adaptive/insert_adaptive_spark_plan.hpp"
 #include "lemo/execution/adaptive/invalid_aqe_plan_exception.hpp"
 #include "lemo/execution/adaptive/stage_materialization_exception.hpp"
 #include "lemo/execution/adaptive/aqe_utils.hpp"
@@ -65,6 +67,8 @@
 #include "lemo/catalyst/analysis/planning_native_error.hpp"
 #include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/extended_analysis_exception.hpp"
+#include "lemo/rdd/live_listener_bus.hpp"
+#include "lemo/configuration/spark_conf.hpp"
 #include <iostream>
 #include <thread>
 #include <atomic>
@@ -154,7 +158,8 @@ public:
         const auto attributes=output();
         return attributes.empty()?c::SortOrder::Ordering{}:c::SortOrder::Ordering{make<c::SortOrder>(attributes[0],c::SortDirection::ascending())};
     }
-    mutable int rows=0,columns=0,broadcasts=0,cleanups=0;
+    mutable int rows=0,columns=0,broadcasts=0,cleanups=0,resets=0;
+    void reset_metrics() const override { ++resets; e::SparkPlan::reset_metrics(); }
     void cleanup_resources() const override { ++cleanups; }
     std::string node_name() const override { return "StageInputFixture"; }
     std::string arg_string(size_t) const override { return {}; }
@@ -858,13 +863,18 @@ private:
 // Supplies only execution-dependent roles, leaving the source default
 // optimizer/cost/distribution/extension accessors under test.
 class AssemblyPlan final : public aq::AdaptiveSparkPlanExec {
-    struct GCArgs { BaseGCArgs base; };
+    using Rules = aq::InsertAdaptiveSparkPlan::Rules;
+    using StoredRules = c::FieldCodec<Rules>::Stored;
+    struct GCArgs { BaseGCArgs base; StoredRules preprocessing; };
     friend struct c::NodeFactory<AssemblyPlan>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access, PP input, aq::AdaptiveExecutionContext::Ptr context, bool subquery = false) {
-        return {prepare_base(access, input, context, make<aq::QueryStageIdGenerator>(), false, subquery)};
+    static GCArgs prepare(e::PlanningOwnerAccess &access, PP input, aq::AdaptiveExecutionContext::Ptr context, bool subquery = false, Rules preprocessing = {}) {
+        return {prepare_base(access, input, context, make<aq::QueryStageIdGenerator>(), false, subquery), c::FieldCodec<Rules>::store(access, preprocessing)};
     }
 public:
-    AssemblyPlan(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : AdaptiveSparkPlanExec(access, std::move(args.base)) {}
+    AssemblyPlan(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : AdaptiveSparkPlanExec(access, std::move(args.base)), preprocessing_(std::make_tuple(std::move(args.preprocessing))) {}
+    Rules preprocessing() const { return c::FieldRead<StoredRules>::read(c::CurrentAccess::get(), preprocessing_.get<0>()); }
+    void Trace(cppgc::Visitor *v) const override { AdaptiveSparkPlanExec::Trace(v); preprocessing_.Trace(v); }
     auto optimizer() const { return replanning_optimizer(); }
     auto cost() const { return replanning_cost_evaluator(); }
     auto distribution() const { return required_distribution(); }
@@ -876,29 +886,34 @@ public:
     JsonFields json_fields() const override { return {}; }
 protected:
     e::PlanningBorrow<const aq::AdaptiveSparkPlanExec> copy_with_input_plan(PP input) const override {
-        return make<AssemblyPlan>(input, context(), is_subquery());
+        return make<AssemblyPlan>(input, context(), is_subquery(), preprocessing());
     }
+    PhysicalRules preprocessing_rules() const override { return preprocessing(); }
     PP apply_post_stage_creation_rules(PP, bool) const override { throw Error("fixture has no native post-stage runtime"); }
     ShuffleStageRuntime shuffle_stage_runtime(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike>) const override { throw Error("fixture has no actual Shuffle binding"); }
     BroadcastStageRuntime broadcast_stage_runtime(e::PlanningBorrow<const e::exchange::BroadcastExchangeLike>) const override { throw Error("fixture has no actual Broadcast binding"); }
     PP copy_with_children(Children) const override { throw Error("assembly fixture is not copied"); }
     PP copy_with_expressions(Expressions) const override { throw Error("assembly fixture is not copied"); }
     e::PlanningRDD::Ptr do_execute() const override { throw Error("assembly fixture does not execute rows"); }
-};
-// Fixture-only replacement for the uninstalled complete InsertAdaptiveSparkPlan assembly.
-class DppWrapRule final : public c::Rule<e::SparkPlan> {
-    struct GCArgs { cppgc::Member<const aq::AdaptiveExecutionContext> context; };
-    friend struct c::NodeFactory<DppWrapRule>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access, aq::AdaptiveExecutionContext::Ptr context) { return {access.member(context)}; }
-public:
-    DppWrapRule(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Rule(access, "fixture.DppWrap"), context_(args.context) {}
-    Ptr apply(const Ptr &input) const override { return make<AssemblyPlan>(input, c::CurrentAccess::get().local(context_), true); }
-    void Trace(cppgc::Visitor *v) const override { Rule<e::SparkPlan>::Trace(v); v->Trace(context_); }
 private:
-    cppgc::Member<const aq::AdaptiveExecutionContext> context_;
+    c::PlanningFields<StoredRules> preprocessing_;
 };
+// This host supplies only the concrete runtime-dependent constructor. The
+// actual InsertAdaptiveSparkPlan rule owns all eligibility and subquery logic.
+auto insertion_factory(e::PlanningOwnerAccess &access, e::PlanningBorrow<const ReplanTrace> trace) {
+    using Capture = std::tuple<e::PlanningBorrow<const ReplanTrace>>;
+    return aq::InsertAdaptiveSparkPlan::Factory::make(access, Capture{trace},
+        +[](e::PlanningOwnerAccess &, const Capture &capture, PP input, aq::AdaptiveExecutionContext::Ptr context,
+                aq::InsertAdaptiveSparkPlan::Rules rules, bool subquery) -> e::PlanningBorrow<const aq::AdaptiveSparkPlanExec> {
+            std::get<0>(capture)->events().push_back(subquery ? 1 : 0);
+            return make<AssemblyPlan>(input, context, subquery, std::move(rules));
+        });
+}
 std::vector<e::PlanningBorrow<const c::Rule<e::SparkPlan>>> CreationSession::adaptive_subquery_preparations(
-        e::PlanningBorrow<const aq::AdaptiveExecutionContext> context) const { return {make<DppWrapRule>(context)}; }
+        e::PlanningBorrow<const aq::AdaptiveExecutionContext> context) const {
+    auto access = c::CurrentAccess::get();
+    return {make<aq::InsertAdaptiveSparkPlan>(context, insertion_factory(access, make<ReplanTrace>()))};
+}
 class DppStrategy final : public e::SparkStrategy {
     struct GCArgs {}; friend struct c::NodeFactory<DppStrategy>;
     static GCArgs prepare(e::PlanningOwnerAccess &) { return {}; }
@@ -920,6 +935,118 @@ public:
 private:
     cppgc::Member<const DppStrategy> strategy_;
 };
+class StageMetricContext final : public lemo::SparkContext {
+public:
+    StageMetricContext() : bus_(std::make_shared<lemo::scheduler::LiveListenerBus>(std::make_shared<lemo::SparkConf>(false))) {}
+    int32_t new_rdd_id() override { throw Error("metric fixture does not create RDDs"); }
+    std::shared_ptr<lemo::ContextCleaner> cleaner() const override { return {}; }
+    std::shared_ptr<lemo::scheduler::LiveListenerBus> listener_bus() const override { return bus_; }
+    std::shared_ptr<lemo::LocalProperties> get_local_properties() const override { return properties_; }
+    void set_local_properties(std::shared_ptr<lemo::LocalProperties> value) override { properties_ = std::move(value); }
+private:
+    const std::shared_ptr<lemo::scheduler::LiveListenerBus> bus_;
+    std::shared_ptr<lemo::LocalProperties> properties_ = std::make_shared<lemo::LocalProperties>();
+};
+void adaptive_insertion_and_helpers() {
+    lemo::test::initialize_planner_conf();
+    auto access = c::CurrentAccess::get();
+    auto k = attribute();
+    auto logical = make<c::LocalRelation>(Attributes{k});
+    auto input = make<Input>(Attributes{k}); input->set_logical_link(logical);
+    auto session = make<CreationSession>();
+    auto strategy = make<ReplanStrategy>(); strategy->candidate(input);
+    session->set_planner(make<ReplanPlanner>(strategy));
+    auto context = make<aq::AdaptiveExecutionContext>(session, make<e::QueryExecution>(session, logical));
+    auto trace = make<ReplanTrace>();
+    auto rule = make<aq::InsertAdaptiveSparkPlan>(context, insertion_factory(access, trace));
+    check(!session->configuration()->adaptive_force_apply(), "source forceApply defaults to false");
+    check(rule->apply(input) == input && trace->events().empty(), "AQE skips a plain plan without exchange, distribution requirement, cache or subquery");
+    session->configuration()->set_conf_string("spark.sql.adaptive.forceApply", "true");
+    auto wrapped = cast<AssemblyPlan>(rule->apply(input));
+    check(wrapped && wrapped->input_plan() == input && wrapped->context() == context && !wrapped->is_subquery() &&
+        wrapped->preprocessing().size() == 1 && cast<aq::PlanAdaptiveSubqueries>(wrapped->preprocessing()[0]),
+        "forceApply constructs the real controller with its retained preprocessing rule");
+    auto same_subquery_input = make<AssemblyPlan>(input,context,true);
+    check(wrapped->fast_equals(*same_subquery_input) && wrapped->hash_code() == same_subquery_input->hash_code(),
+        "source adaptive equality and hash depend only on inputPlan, including across isSubquery values");
+    using NoCapture = std::tuple<>;
+    auto dropping_factory = aq::InsertAdaptiveSparkPlan::Factory::make(access, NoCapture{},
+        +[](e::PlanningOwnerAccess &, const NoCapture &, PP plan, aq::AdaptiveExecutionContext::Ptr ctx,
+                aq::InsertAdaptiveSparkPlan::Rules, bool subquery) -> e::PlanningBorrow<const aq::AdaptiveSparkPlanExec> {
+            return make<AssemblyPlan>(plan, ctx, subquery);
+        });
+    auto dropping_rule = make<aq::InsertAdaptiveSparkPlan>(context, dropping_factory);
+    bool dropped_rules_rejected = false;
+    try { (void)dropping_rule->apply(input); } catch (const std::logic_error &) { dropped_rules_rejected = true; }
+    check(dropped_rules_rejected, "controller construction must retain the source preprocessing rules for later reoptimization");
+    session->configuration()->set_conf_string("spark.sql.adaptive.enabled", "false");
+    const auto count = trace->events().size();
+    check(rule->apply(input) == input && trace->events().size() == count, "disabled AQE precedes forceApply and avoids controller creation");
+    session->configuration()->set_conf_string("spark.sql.adaptive.enabled", "true");
+    auto unsigned_input = make<Input>(Attributes{k});
+    check(rule->apply(unsigned_input) == unsigned_input, "forceApply cannot bypass the required actual logical link");
+    // Set only the parent's own source link, leaving its child unsigned.
+    auto missing_parent = make<Input>(Attributes{k}, e::SparkPlan::Children{make<Input>(Attributes{k})});
+    missing_parent->set_tag_value(e::SparkPlan::LOGICAL_PLAN_TAG, logical);
+    check(rule->apply(missing_parent) == missing_parent, "source recursively checks each child's logical link");
+    session->configuration()->set_conf_string("spark.sql.adaptive.forceApply", "false");
+    auto sub = cast<aq::AdaptiveSparkPlanExec>(rule->compile_subquery(logical));
+    check(sub && sub->context() == context && sub->is_subquery(), "subquery compilation shares the original context and forces AQE eligibility");
+    auto pruning = make<c::DynamicPruningSubquery>(k, logical, Expressions{k}, std::vector<int32_t>{0}, true, c::ExprId(7101));
+    auto filter = make<e::FilterExec>(make<c::And>(pruning, pruning), input); filter->set_logical_link(logical);
+    trace->events().clear();
+    auto parent = cast<AssemblyPlan>(rule->apply(filter));
+    auto preprocessing = parent ? cast<aq::PlanAdaptiveSubqueries>(parent->preprocessing()[0]) : nullptr;
+    check(preprocessing && preprocessing->subquery_map().size() == 1 && trace->events() == std::vector<int>({1,0}),
+        "one ExprId compiles once and the actual preprocessing map is retained by its parent controller");
+    using Helper = aq::AdaptiveSparkPlanHelper;
+    auto nested = Helper::subqueries_all(parent);
+    check(nested.size() == 2 && !Helper::collect_leaves(parent).empty(), "adaptive traversal includes both subquery occurrences without deduplicating shared expressions");
+    const auto found = Helper::collect_first<PP>(parent, [&](PP node) -> std::optional<PP> { return node == input ? std::optional<PP>(node) : std::nullopt; });
+    check(found && *found == input && Helper::find(parent, [&](PP node) { return node == input; }) == input,
+        "adaptive find and collectFirst enter the retained plan of an AQE leaf");
+    auto shuffle = make<e::exchange::ShuffleExchangeExec>(make<c::HashPartitioning>(Expressions{k},4),input);
+    ShuffleSource source(7102,shuffle,shuffle->canonicalized());
+    auto outer = make<AssemblyPlan>(source.stage,context);
+    auto order = Helper::map_plans<PP>(outer, [](PP node) { return node; });
+    check(order == std::vector<PP>({outer,source.stage,shuffle,input}) && outer->collect_leaves().size() == 1,
+        "adaptive preorder traverses Stage plan while the ordinary tree still treats AQE as a leaf");
+    std::vector<PP> reverse; Helper::foreach_up(outer,[&](PP node) { reverse.push_back(node); });
+    check(reverse == std::vector<PP>({input,shuffle,source.stage,outer}) && Helper::strip_aqe_plan(outer) == source.stage,
+        "adaptive postorder and stripAQEPlan retain the source Stage boundary");
+    auto streaming_logical = make<c::LocalRelation>(Attributes{k}, e::PlanningBorrow<const c::LocalRelationData>{}, true);
+    auto unsupported = make<c::DynamicPruningSubquery>(k, streaming_logical, Expressions{k}, std::vector<int32_t>{0}, true, c::ExprId(7103));
+    auto unsupported_filter = make<e::FilterExec>(unsupported,input); unsupported_filter->set_logical_link(logical);
+    strategy->candidate(make<Input>(Attributes{k}));
+    trace->events().clear();
+    check(rule->apply(unsupported_filter) == unsupported_filter && trace->events().empty(),
+        "an unsupported streaming subquery falls back to the exact original parent before preprocessing");
+    using Empty = std::tuple<>;
+    auto result_handler = aq::ResultQueryStageExec::Handler::make(access, Empty{},
+        +[](e::PlanningOwnerAccess &,const Empty &,PP) -> aq::MaterializationFuture { throw Error("reset must not invoke the Result handler"); });
+    auto result = make<aq::ResultQueryStageExec>(7104,input,result_handler);
+    auto result_root = make<AssemblyPlan>(result,context);
+    const auto resets = input->resets; result_root->reset_metrics();
+    check(input->resets == resets+1 && aq::AdaptiveSparkPlanHelper::strip_aqe_plan(result_root) == input,
+        "virtual resetMetrics and stripAQEPlan cross the actual AQE/Result non-child plan edges");
+    auto map_stats = aq::NativeMaterializationMapStats::create(source.runtime->shuffle_id(shuffle),{10,20,30,40});
+    source.finish(map_stats); aq::ShuffleQueryStageCompletion::success(*source.stage,map_stats);
+    StageMetricContext metrics_context;
+    auto read = make<aq::AQEShuffleReadExec>(source.stage,e::PartitionSpecs{
+        std::make_shared<const e::CoalescedPartitionSpec>(0,2,30),
+        std::make_shared<const e::PartialReducerPartitionSpec>(2,0,1,15),
+        std::make_shared<const e::PartialReducerPartitionSpec>(2,1,2,15),
+        std::make_shared<const e::CoalescedPartitionSpec>(3,4,40)});
+    read->send_driver_metrics(metrics_context); const auto metrics = read->metrics(metrics_context);
+    check(metrics.at("numPartitions")->value()==4 && metrics.at("numSkewedPartitions")->value()==1 &&
+        metrics.at("numSkewedSplits")->value()==2 && metrics.at("numCoalescedPartitions")->value()==1 &&
+        metrics.at("partitionDataSize")->value()==100, "source read metrics count distinct skew reducers, splits, coalesced intervals and per-spec bytes");
+    check(read->metrics().at("numPartitions")==metrics.at("numPartitions"), "source SQL metrics retain their original registered handles");
+    strategy->candidate({},2); bool actual_error = false;
+    try { (void)rule->apply(filter); } catch(const Error &) { actual_error = true; }
+    check(actual_error, "real subquery planner failures are not mistaken for the dedicated unsupported fallback");
+}
+
 void adaptive_dpp_planning() {
     lemo::test::initialize_planner_conf();
     auto k = attribute(), probe_key = attribute();
@@ -1093,9 +1220,9 @@ void adaptive_assembly_dependencies() {
     check(bool(cast<c::UnspecifiedDistribution>(*subquery->distribution())), "subquery always requests Unspecified distribution");
     auto same_main = make<AssemblyPlan>(dropped, context);
     check(dropped_controller->fast_equals(*same_main) && dropped_controller->hash_code() == same_main->hash_code() &&
-        !dropped_controller->fast_equals(*subquery) && dropped_controller->hash_code() != subquery->hash_code() &&
+        dropped_controller->fast_equals(*subquery) && dropped_controller->hash_code() == subquery->hash_code() &&
         dropped_controller->canonicalized()->fast_equals(*subquery->canonicalized()),
-        "subquery flag participates in ordinary source case-class identity while canonicalization still delegates to inputPlan");
+        "source adaptive equality/hash ignore the subquery flag and canonicalization delegates to inputPlan");
     session->configuration()->set_conf_string("spark.sql.requireAllClusterKeysForDistribution", "true");
     auto strict = make<AssemblyPlan>(by_num, context);
     check(cast<c::ClusteredDistribution>(*strict->distribution())->require_all_cluster_keys(),
@@ -2781,7 +2908,7 @@ void NativeQualification<std::shared_ptr<stage_fixture::BroadcastRuntime>>::vali
 int main() {
     try {
         lemo::execution::PlanningHeapHost host;
-        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::adaptive_dpp_planning();stage_fixture::adaptive_assembly_dependencies();stage_fixture::adaptive_replanning_core();stage_fixture::adaptive_materialization_events();stage_fixture::adaptive_final_plan_action();stage_fixture::aqe_shuffle_coalescing();stage_fixture::optimize_shuffle_with_local_read();stage_fixture::optimize_skew_in_rebalance_partitions();stage_fixture::optimize_skewed_join();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
+        host.invoke([](lemo::execution::PlanningOwnerAccess &){stage_fixture::stage_contract();stage_fixture::concrete_shuffle_stage();stage_fixture::concrete_broadcast_stage();stage_fixture::logical_stage_strategy();stage_fixture::dynamic_join_selection();stage_fixture::adaptive_stage_creation();stage_fixture::adaptive_insertion_and_helpers();stage_fixture::adaptive_dpp_planning();stage_fixture::adaptive_assembly_dependencies();stage_fixture::adaptive_replanning_core();stage_fixture::adaptive_materialization_events();stage_fixture::adaptive_final_plan_action();stage_fixture::aqe_shuffle_coalescing();stage_fixture::optimize_shuffle_with_local_read();stage_fixture::optimize_skew_in_rebalance_partitions();stage_fixture::optimize_skewed_join();stage_fixture::logical_stats();stage_fixture::adaptive_empty_propagation();});
         host.collect();host.close();
         stage_fixture::query_stage_id_scope();stage_fixture::skew_join_wrapper_lifetime();stage_fixture::adaptive_assembly_lifetime();stage_fixture::adaptive_replanning_lifetime();stage_fixture::materialization_failure_group_lifetime();stage_fixture::adaptive_event_queue_lifetime();stage_fixture::adaptive_final_action_lifetime();stage_fixture::result_handler_stage();stage_fixture::publication_concurrency();stage_fixture::pinned_back_link_lifetime();stage_fixture::future_lifetime_contract();stage_fixture::managed_failure_future();stage_fixture::producer_close_during_collection();
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}

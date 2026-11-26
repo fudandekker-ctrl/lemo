@@ -2,6 +2,7 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/spark_task/metrics.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/python/eval_python_exec.hpp"
 #include "lemo/execution/expand_exec.hpp"
@@ -63,13 +64,50 @@ NativeSparkPlanRDDBackend::Prepared NativeSparkPlanRDDBackend::prepare(execution
     auto prepared_services = catalyst::qualify_native(std::move(services));
     if (!coalescer) coalescer = access.cast<const NativePartitionCoalescer>(
         catalyst::NodeFactory<NativeContiguousPartitionCoalescer>::make(access));
-    return {GCArgs{std::move(prepared_services), access.member(coalescer), {}}};
+    return {GCArgs{std::move(prepared_services), access.member(coalescer), {}, {}}};
 }
 NativeSparkPlanRDDBackend::NativeSparkPlanRDDBackend(execution::PlanningOwnerAccess &access, GCArgs &&args) noexcept
     : SparkPlanRDDBackend(access), fields_(std::move(args)) {}
 void NativeSparkPlanRDDBackend::Trace(cppgc::Visitor *visitor) const {
     fields_.Trace(visitor);
     SparkPlanRDDBackend::Trace(visitor);
+}
+void NativeSparkPlanRDDBackend::prepare_subquery(e::PlanningBorrow<const e::CollectedSubqueryExec> subquery) const {
+    require(subquery && e::CurrentAccess::get().cast<const e::SubqueryExec>(subquery),
+        "native read preparation requires an actual ordinary SubqueryExec");
+    auto access=e::CurrentAccess::get();
+    for(const auto &entry:fields_.get<3>())if(access.local(entry.first)==subquery)return;
+    fields_.get<3>().emplace_back(access.member(subquery),nullptr);
+}
+bool NativeSparkPlanRDDBackend::subquery_ready(e::PlanningBorrow<const e::CollectedSubqueryExec> subquery) const {
+    auto access=e::CurrentAccess::get();
+    for(const auto &entry:fields_.get<3>())if(access.local(entry.first)==subquery)return bool(entry.second);
+    return false;
+}
+e::CollectedSubqueryResult::Ptr NativeSparkPlanRDDBackend::collect_subquery_ready(
+        e::PlanningBorrow<const e::CollectedSubqueryExec> subquery) const {
+    auto access=e::CurrentAccess::get();
+    for(const auto &entry:fields_.get<3>())if(access.local(entry.first)==subquery) {
+        require(bool(entry.second),"native subquery preparation result is not ready");
+        return access.local(entry.second);
+    }
+    throw std::logic_error("native subquery has no same-query preparation");
+}
+void NativeSparkPlanRDDBackend::install_subquery_result(e::PlanningBorrow<const e::CollectedSubqueryExec> subquery,
+        e::CollectedSubqueryResult::Ptr result) const {
+    require(subquery && result,"native subquery publication requires an actual completed result");
+    const auto output=subquery->output();
+    require(result->types().size()==output.size(),"native subquery completed width changed");
+    for(size_t i=0;i<output.size();++i)
+        require(result->types()[i].EqualsIncludingCollation(output[i]->data_type()),"native subquery completed type changed");
+    require(!subquery->max_num_rows() || result->row_count()<=uint64_t(*subquery->max_num_rows()),
+        "native subquery preparation exceeded its original bound");
+    auto access=e::CurrentAccess::get();
+    for(auto &entry:fields_.get<3>())if(access.local(entry.first)==subquery) {
+        require(!entry.second,"native subquery result was already published");
+        entry.second=access.member(result);return;
+    }
+    throw std::logic_error("native subquery publication has no registered preparation");
 }
 NativeRangeShuffleBinding::Ptr NativeSparkPlanRDDBackend::range_shuffle(
         e::PlanningBorrow<const e::exchange::ShuffleExchangeExec> exchange) const {
@@ -220,7 +258,7 @@ std::any NativeSparkPlanRDDBackend::broadcast_exchange(
     auto access=e::CurrentAccess::get();auto parent=access.cast<const NativeBatchPlanningRDD>(input);
     const auto mode=node?access.cast<const e::joins::HashedRelationBroadcastMode>(node->mode()):nullptr;
     const bool identity=node && bool(access.cast<const c::IdentityBroadcastMode>(node->mode()));
-    require(node && parent && (identity || (mode && !mode->is_null_aware())) && parent->context()==context() && parent->services()==services() &&
+    require(node && parent && (identity || mode) && parent->context()==context() && parent->services()==services() &&
         node->child()->fast_equals(*parent->region()) && same_attributes(node->output(),parent->region()->output()),
         "native BroadcastExchange requires its actual same-query hashed/identity build child");
     NativeBroadcastBuild value(parent->native_core(),native_rdd_task_output_schema(*parent));
@@ -234,8 +272,21 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_nest
     const auto exchange=access.cast<const e::exchange::BroadcastExchangeExec>(node->children()[sides.build_index]);
     require(bool(exchange),"native BNLJ requires its actual BroadcastExchange");
     const auto build=access.cast<const NativeBatchPlanningRDD>(exchange->child()->execute());
-    auto result=c::NodeFactory<NativeBroadcastJoinPlanningRDD>::make(access,node,stream,build,
-        std::any_cast<const NativeBroadcastBuild &>(payload),services_attachment());
+    auto declaration=std::any_cast<const NativeBroadcastBuild &>(payload);
+    require(build && declaration.parent()==build->native_core() &&
+        declaration.schema()==native_rdd_task_output_schema(*build),"native broadcast declaration changed its actual build");
+    NativeBatchPlanningRDD::Ptr complete=build;
+    if(build->get_num_partitions()==0) {
+        // Existing Coalesce(1) supplies one typed empty partition for an empty
+        // RDD. No source row is invented and the ordinary Broadcast consumer
+        // still receives a positive complete build domain.
+        auto empty=c::NodeFactory<e::CoalesceExec>::make(access,1,exchange->child());
+        auto groups=coalescer()->coalesce(1,*build->partitions());
+        complete=c::NodeFactory<NativeCoalescedPlanningRDD>::make(access,empty,build,services_attachment(),std::move(groups));
+        declaration=NativeBroadcastBuild(complete->native_core(),native_rdd_task_output_schema(*complete));
+    }
+    auto result=c::NodeFactory<NativeBroadcastJoinPlanningRDD>::make(access,node,stream,complete,
+        std::move(declaration),services_attachment());
     result->validate();return result;
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_hash_join(
@@ -248,8 +299,21 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::broadcast_hash
     // execute is lazy/cached on this same child: recover its owner-local view,
     // never a new source plan or another build evaluation.
     const auto build=access.cast<const NativeBatchPlanningRDD>(exchange->child()->execute());
-    auto result=c::NodeFactory<NativeBroadcastJoinPlanningRDD>::make(access,node,stream,build,
-        std::any_cast<const NativeBroadcastBuild &>(payload),services_attachment());
+    auto declaration=std::any_cast<const NativeBroadcastBuild &>(payload);
+    require(build && declaration.parent()==build->native_core() &&
+        declaration.schema()==native_rdd_task_output_schema(*build),"native broadcast declaration changed its actual build");
+    NativeBatchPlanningRDD::Ptr complete=build;
+    if(build->get_num_partitions()==0) {
+        // Existing Coalesce(1) supplies one typed empty partition for an empty
+        // RDD. No source row is invented and the ordinary Broadcast consumer
+        // still receives a positive complete build domain.
+        auto empty=c::NodeFactory<e::CoalesceExec>::make(access,1,exchange->child());
+        auto groups=coalescer()->coalesce(1,*build->partitions());
+        complete=c::NodeFactory<NativeCoalescedPlanningRDD>::make(access,empty,build,services_attachment(),std::move(groups));
+        declaration=NativeBroadcastBuild(complete->native_core(),native_rdd_task_output_schema(*complete));
+    }
+    auto result=c::NodeFactory<NativeBroadcastJoinPlanningRDD>::make(access,node,stream,complete,
+        std::move(declaration),services_attachment());
     result->validate();return result;
 }
 NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::sort_merge_join(
@@ -306,7 +370,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_limit(
     NativeBatchShuffleDependency::Options roles; roles.serializer = std::shared_ptr<serializer::Serializer>{};
     roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
     auto dependency = NativeBatchShuffleDependency::create(parent->native_core(), std::make_shared<rdd::ConstantPartitioner>(), roles);
-    auto origin = access.cast<const e::CollectLimitExec>(node->clone());
+    auto origin = access.cast<const e::CollectLimitExec>(clone_native_region(node));
     auto shuffled = c::NodeFactory<NativeShuffledPlanningRDD>::make(access, node, parent, std::move(dependency), services_attachment(),
         NativeHashShuffleBinding::Ptr{}, origin);
     return phase(NativeCollectLimitScope::Final, shuffled);
@@ -329,7 +393,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::take_ordered(
     NativeBatchShuffleDependency::Options roles; roles.serializer = std::shared_ptr<serializer::Serializer>{};
     roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
     auto dependency = NativeBatchShuffleDependency::create(parent->native_core(), std::make_shared<rdd::ConstantPartitioner>(), roles);
-    auto origin = access.cast<const e::TakeOrderedAndProjectExec>(node->clone());
+    auto origin = access.cast<const e::TakeOrderedAndProjectExec>(clone_native_region(node));
     auto shuffled = c::NodeFactory<NativeShuffledPlanningRDD>::make(access, node, parent, std::move(dependency), services_attachment(),
         NativeHashShuffleBinding::Ptr{}, origin);
     return phase(NativeTakeOrderedScope::Final, shuffled);
@@ -403,3 +467,19 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::window_group_l
     result->validate();return result;
 }
 }
+
+namespace lemo {
+execution::AggregatingAccumulator::NativePtr NativeSparkPlanRDDBackend::aggregating_accumulator(
+        execution::PlanningBorrow<const execution::CollectMetricsExec> node) const {
+    if (!node) throw std::invalid_argument("metrics backend requires its actual source node");
+    auto session = services()->open_compile_session();
+    auto definition = compile_metrics_aggregation(session->connection(), node->metric_expressions(), node->child()->output());
+    return execution::AggregatingAccumulator::create_native(make_metrics_aggregate_kernel(std::move(definition), services_attachment()));
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_metrics(
+        execution::PlanningBorrow<const execution::CollectMetricsExec> node, BatchRDDPtr input,
+        execution::AggregatingAccumulator::NativePtr collector) const {
+    if (!node || collector != node->accumulator()) throw std::invalid_argument("metrics RDD requires its original registered accumulator");
+    return narrow(node, input);
+}
+} // namespace lemo

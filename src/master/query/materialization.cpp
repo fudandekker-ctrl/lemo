@@ -96,6 +96,18 @@ void MaterializationState::replace_unstarted_tasks(const ExecutionPlan &plan, co
 
     plan_ = std::move(owned_plan);
 }
+void MaterializationState::replace_unstarted_graph(const ValidatedAdaptivePlan &proof,
+    const std::vector<uint32_t> &revised) {
+    if (!proof.graph_replacement() || proof.base() != plan_ || !proof.snapshot() || proof.snapshot()->query() != query_)
+        throw std::runtime_error("source graph differs from current materialization version");
+    for (auto id : revised) if (ready_.count(id))
+        throw std::runtime_error("source graph rewrites a materialized Stage");
+    for (auto id : proof.retired_stages()) if (ready_.count(id))
+        throw std::runtime_error("source graph retires a materialized Stage");
+    // OutputTracker checked partial selections and prepared the new empty
+    // records. Existing materializations keep their original generation/digest.
+    plan_ = proof.snapshot();
+}
 MaterializationState::MaterializationState(const ExecutionPlan &plan, std::string query, std::string digest)
     : query_(std::move(query)), digest_(std::move(digest)) {
     // Establish ownership/complete validation once at plan admission. Retain

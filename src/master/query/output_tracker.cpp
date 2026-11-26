@@ -16,6 +16,48 @@ void OutputTracker::replace_unstarted_tasks(const ExecutionPlan &plan, const std
     }
     materializations_.replace_unstarted_tasks(plan, stages, validated);
 }
+void OutputTracker::replace_unstarted_graph(const ValidatedAdaptivePlan &proof, const std::vector<uint32_t> &revised) {
+    if (!materializations_.plan_ || proof.base() != materializations_.plan_ || !proof.graph_replacement())
+        throw std::invalid_argument("output tracker: source graph has another installed base");
+    const std::set<uint32_t> changed(revised.begin(),revised.end());
+    const std::set<uint32_t> retired(proof.retired_stages().begin(),proof.retired_stages().end());
+    if (changed.size() != revised.size() || retired.size() != proof.retired_stages().size())
+        throw std::invalid_argument("output tracker: duplicate source graph domain");
+    std::map<uint32_t,const PlanStage *> next;
+    for (const auto &stage : proof.snapshot()->plan().stages) next.emplace(stage.id,&stage);
+    const auto empty = [&](uint32_t id) {
+        const auto found = stages_.find(id);
+        if (found != stages_.end() && (found->second.ready || !found->second.tasks.empty()))
+            throw std::invalid_argument("output tracker: source graph changes selected output");
+        for (const auto &entry : latest_) if (entry.first.first == id)
+            throw std::invalid_argument("output tracker: source graph reuses selected Attempt identity");
+    };
+    std::map<uint32_t,StageOutputs> additions;
+    for (const auto &entry : next) if (!stages_.count(entry.first)) {
+        if (!changed.count(entry.first) || retired_stage_ids_.count(entry.first))
+            throw std::invalid_argument("output tracker: source graph has an undeclared or retired new Stage");
+        empty(entry.first);
+        additions.emplace(entry.first,StageOutputs{});
+    }
+    for (auto id : changed) {
+        if (!next.count(id) || retired.count(id)) throw std::invalid_argument("output tracker: invalid revised Stage");
+        empty(id);
+    }
+    for (const auto &entry : stages_) if (!next.count(entry.first) && !retired.count(entry.first))
+        throw std::invalid_argument("output tracker: source graph omitted an undeclared Stage");
+    for (auto id : retired) {
+        if (!stages_.count(id) || next.count(id)) throw std::invalid_argument("output tracker: invalid retired Stage");
+        empty(id);
+    }
+    auto retired_ids = retired_stage_ids_;
+    retired_ids.insert(retired.begin(),retired.end());
+    materializations_.replace_unstarted_graph(proof,revised);
+    // Node transfer preserves all retained selection owners without copying
+    // their maps or allocating after the materialization version has advanced.
+    stages_.merge(additions);
+    for (auto id : retired) stages_.erase(id);
+    retired_stage_ids_.swap(retired_ids);
+}
 namespace {
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(std::string("output tracker: ") + message);
@@ -244,6 +286,7 @@ void OutputTracker::release() {
     stages_.clear();
     latest_.clear();
     invalidated_.clear();
+    retired_stage_ids_.clear();
     materializations_.plan_.reset();
     query_.clear();
 }

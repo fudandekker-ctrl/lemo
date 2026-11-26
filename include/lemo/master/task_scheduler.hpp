@@ -21,6 +21,9 @@ struct PreparedTaskResult {
     // already belong to the selected output, while DAG events need its identity
     // and row/byte totals.
     std::optional<ResultManifest> compact_receipt = {};
+    // Optimistically prepared observability state. False means another
+    // completion/reset changed its inputs; reprepare on the result pool.
+    std::function<bool()> before_selected;
 };
 struct NetworkSchedulingCallbacks {
     std::function<void()> check_cancelled;

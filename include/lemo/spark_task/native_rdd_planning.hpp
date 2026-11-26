@@ -12,6 +12,8 @@
 
 namespace lemo::execution::window { class WindowGroupLimitExec; }
 namespace lemo {
+// Preserve actual observation owners while detaching ordinary native PP regions.
+execution::SparkPlan::Ptr clone_native_region(execution::SparkPlan::Ptr);
 class NativeBatchRDD;
 class NativeDataSourcePlanningRDD;
 class NativeRangePlanningRDD;

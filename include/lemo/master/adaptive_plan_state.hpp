@@ -2,6 +2,7 @@
 #include "lemo/master/plan_comparison.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include "lemo/master/planning.hpp"
+#include <set>
 
 namespace lemo {
 struct Materialization;
@@ -20,7 +21,7 @@ public:
         PreparedRevision(const AdaptivePlanState *owner, AdaptivePlanRevision revision,
             ValidatedAdaptivePlan proof, uint64_t bytes, uint32_t base_revision)
             : owner_(owner), revision_(std::move(revision)), proof_(std::move(proof)),
-              bytes_(bytes), base_revision_(base_revision) {}
+              bytes_(bytes), base_revision_(base_revision), retired_stage_ids_(owner->retired_stage_ids_) {}
         const AdaptivePlanState *owner_;
         AdaptivePlanRevision revision_;
         ValidatedAdaptivePlan proof_;
@@ -33,11 +34,16 @@ public:
             std::vector<TaskIdentity> selected;
         };
         std::vector<SourceFence> source_fences_;
+        // Prepared before installation so publication never allocates.
+        std::set<uint32_t> retired_stage_ids_;
     };
 
     AdaptivePlanState(const ExecutionPlan &original, std::string query);
     explicit AdaptivePlanState(std::shared_ptr<const ExecutionPlanSnapshot> original);
-    ValidatedAdaptivePlan validated_plan() const { return {current_state_, previous_state_ ? previous_state_ : current_state_, computations_}; }
+    ValidatedAdaptivePlan validated_plan() const {
+        return {current_state_, previous_state_ ? previous_state_ : current_state_, computations_,
+            graph_replacement_, retired_stages_};
+    }
     // Build and admit a candidate without changing the installed revision or budget.
     std::optional<PreparedRevision> prepare_revision(const ExecutionPlan &current,
         uint32_t stage, const Materialization &source, const Materialization *secondary,
@@ -57,6 +63,9 @@ private:
     std::string query_, original_sha256_;
     std::shared_ptr<const ExecutionPlanSnapshot> current_state_, previous_state_;
     std::vector<uint32_t> computations_;
+    bool graph_replacement_ = false;
+    std::vector<uint32_t> retired_stages_;
+    std::set<uint32_t> retired_stage_ids_;
     uint64_t bytes_ = 0;
     uint32_t revisions_ = 0;
 };

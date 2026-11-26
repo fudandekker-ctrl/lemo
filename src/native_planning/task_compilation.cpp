@@ -39,6 +39,7 @@ std::vector<NativeFragmentSource> task_sources(d::Connection &connection,const N
 
 NativeFragment native_fragment(d::Connection &connection,const NativeTaskFragment &fragment) {
     NativeFragment result; result.format_version = 1; result.engine_version = fragment.engine_version;
+    result.metrics = fragment.metrics;
     result.payload = fragment.payload;
     const auto layout=native_fragment_layout(connection,fragment.payload);
     const bool route=fragment.range && fragment.range->role==NativeRangeRole::Route;
@@ -168,6 +169,7 @@ static NativeTaskFragment assemble_native_task_fragment(const NativeFragment &fr
         throw std::invalid_argument("legacy local pipeline cannot declare output lineage");
     NativeTaskFragment result{fragment.format_version, fragment.engine_version, native_fragment_build_id,
         fragment.payload, std::move(sources), std::move(output_schema), {}};
+    result.metrics = fragment.metrics;
     if (fragment.partitioning) {
         result.format_version = fragment.partitioning->scope==NativePartitionScope::HashJoinAggregate?4:fragment.state_codec?3:2;
         result.partitioning = *fragment.partitioning;

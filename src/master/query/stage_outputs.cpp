@@ -51,6 +51,19 @@ void StageOutputTracker::selected(SelectedStageOutput output) {
     require(output.local.identity.query_id == query_, "selected foreign query output");
     require(pending_.emplace(key, std::move(output)).second, "duplicate selected output");
 }
+void StageOutputTracker::replace_unstarted_graph(const ValidatedAdaptivePlan &proof,
+    const std::vector<uint32_t> &revised) {
+    shuffle_.require_active();
+    require(proof.graph_replacement() && proof.snapshot() && proof.snapshot()->query() == query_,
+        "source Shuffle graph differs from its query proof");
+    ShuffleManager next_shuffle(proof.snapshot());
+    const std::set<uint32_t> changed(revised.begin(),revised.end());
+    const std::set<uint32_t> retired(proof.retired_stages().begin(),proof.retired_stages().end());
+    for (const auto &entry : pending_) require(!changed.count(entry.second.local.identity.stage_id) &&
+        !retired.count(entry.second.local.identity.stage_id), "source graph has pending selections");
+    tracker_.replace_unstarted_graph(proof,revised);
+    shuffle_ = std::move(next_shuffle);
+}
 void StageOutputTracker::register_selected(SelectedStageOutput output) {
     const auto identity = output.local.identity;
     require(identity.query_id == query_, "registered foreign query output");

@@ -1,6 +1,7 @@
 #include "lemo/cli/native_adaptive_result_action.hpp"
 #include "lemo/cli/native_aqe_shuffle_read.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
+#include "lemo/catalyst/expressions/aggregate/native_aggregate.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/aggregate/hash_aggregate_exec.hpp"
 #include "lemo/execution/aggregate/sort_aggregate_exec.hpp"
@@ -156,9 +157,12 @@ public:
                 for (const auto &expression:sort->expressions()) if (!expression || !expression->deterministic()) return reject();
             } else if (final->child()!=source_stage) return reject();
             for (const auto &expression:final->expressions()) if (!expression || !expression->deterministic()) return reject();
-            for (const auto &call:final->aggregate_expressions())
+            for (const auto &call:final->aggregate_expressions()) {
+                const auto function=call ? access.cast<const catalyst::NativeAggregateFunction>(call->aggregate_function()) :
+                    e::PlanningBorrow<const catalyst::NativeAggregateFunction>{};
                 if (!call || call->mode()!=catalyst::AggregateMode::Final || call->is_distinct() ||
-                        !call->deterministic() || call->aggregate_function()->order_dependent()) return reject();
+                        !call->deterministic() || !function || function->order_dependent()) return reject();
+            }
         }
         auto decision = coalesce_shuffle_reads_to_boundaries(base,stage,*source->second,boundaries,initial_);
         if (!decision) return reject();

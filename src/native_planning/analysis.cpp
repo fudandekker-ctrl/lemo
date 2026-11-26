@@ -1,3 +1,4 @@
+#include <duckdb/main/database.hpp>
 #include <duckdb/main/connection.hpp>
 #include "lemo/common/startup_trace.hpp"
 #include "lemo/native_planning/analysis.hpp"

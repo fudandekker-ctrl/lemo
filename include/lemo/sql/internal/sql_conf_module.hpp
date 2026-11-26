@@ -28,6 +28,9 @@ public:
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> optimizer_excluded_rules;
     const Entry<int32_t> optimizer_max_iterations;
     const Entry<int32_t> optimizer_in_set_conversion_threshold;
+    const Entry<bool> avoid_collapse_udf_with_expensive_expr;
+    const Entry<bool> serializer_nested_schema_pruning_enabled;
+    const Entry<bool> legacy_array_exists_follows_three_valued_logic;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<bool>> legacy_null_in_empty_list_behavior;
     const Entry<std::string> plan_change_log_level;
     const std::shared_ptr<lemo::internal::config::OptionalConfigEntry<std::string>> plan_change_log_rules;
@@ -51,6 +54,7 @@ public:
     const Entry<bool> exchange_reuse_enabled;
     const Entry<bool> subquery_reuse_enabled;
     const Entry<bool> adaptive_execution_enabled;
+    const Entry<bool> adaptive_force_apply;
     const Entry<bool> adaptive_apply_final_stage_shuffle_optimizations;
     const Entry<bool> adaptive_force_optimize_skewed_join;
     const Entry<int64_t> auto_broadcast_join_threshold;
@@ -80,6 +84,7 @@ public:
     const Entry<int32_t> parallel_partition_discovery_parallelism;
     const Entry<bool> ignore_data_locality;
     const Entry<std::string> use_list_files_filesystem_list;
+    const Entry<bool> ignore_missing_files;
     const Entry<bool> ignore_invalid_partition_paths;
     const Entry<bool> validate_partition_columns;
     const Entry<int64_t> default_size_in_bytes;

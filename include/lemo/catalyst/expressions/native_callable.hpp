@@ -61,4 +61,42 @@ protected:
     explicit NativeScalarCallable(PlanningOwnerAccess &access) noexcept : NativeScalarFunction(access) {}
 };
 using NativeCallablePtr = PlanningBorrow<const NativeScalarCallable>;
+// Source CombineTypedFilters composition. This is an immutable planning recipe,
+// never a C++ row evaluator. The native owner restores it as scoped invoke +
+// selected CASE branches, preserving exceptions and non-NULL filter results.
+class OrderedFilterCallable final : public NativeScalarCallable {
+    using Fields = PlanningFields<ExprId, cppgc::Member<const NativeScalarCallable>,
+        cppgc::Member<const NativeScalarCallable>, std::string>;
+    struct GCArgs { Fields fields; };
+    friend struct NodeFactory<OrderedFilterCallable>;
+    static GCArgs prepare(PlanningOwnerAccess &access, NativeCallablePtr inner, NativeCallablePtr outer) {
+        if (!inner || !outer || !(inner->argument_type() == outer->argument_type()) ||
+                inner->result_type().native_type.id() != duckdb::LogicalTypeId::BOOLEAN ||
+                outer->result_type().native_type.id() != duckdb::LogicalTypeId::BOOLEAN)
+            throw std::invalid_argument("ordered filter composition requires two Boolean functions of the same native input");
+        return {Fields(std::make_tuple(ExprId::new_expr_id(), access.member(inner), access.member(outer),
+            std::string("ordered_filter_and")))};
+    }
+public:
+    OrderedFilterCallable(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : NativeScalarCallable(access), fields_(std::move(args.fields)) {}
+    NativeCallablePtr inner() const { auto access = CurrentAccess::get(); return access.local(fields_.get<1>()); }
+    NativeCallablePtr outer() const { auto access = CurrentAccess::get(); return access.local(fields_.get<2>()); }
+    ExprId identity() const override { return fields_.get<0>(); }
+    const AnnotatedType &argument_type() const override { return inner()->argument_type(); }
+    const AnnotatedType &result_type() const override { return outer()->result_type(); }
+    const std::string &debug_name() const override { return fields_.get<3>(); }
+    bool result_nullable() const override { return false; }
+    bool deterministic() const override { return inner()->deterministic() && outer()->deterministic(); }
+    bool throwable() const override { return inner()->throwable() || outer()->throwable(); }
+    bool equals(const NativeScalarCallable &other) const override {
+        const auto *recipe = dynamic_cast<const OrderedFilterCallable *>(&other);
+        return recipe && identity() == recipe->identity();
+    }
+    size_t hash_code() const override { return identity().hash_code(); }
+    void Trace(cppgc::Visitor *visitor) const override { NativeScalarCallable::Trace(visitor); fields_.Trace(visitor); }
+private:
+    const Fields fields_;
+};
+
 } // namespace lemo::catalyst

@@ -176,15 +176,14 @@ class RepositoryDownloads(unittest.TestCase):
         self.assertGreater(result['bytes'], 0)
 
     def test_nightly_cold_hdfspp_plan_reads_repository_archive_names(self):
-        from nightly_build_dependencies import plan
-        options = dict(duckdb='/duckdb', grpc='/grpc', hdfspp=None, archives=None,
-                       with_hdfspp=True, diagnostics=False)
-        with patch('nightly_build_dependencies.verify_duckdb', return_value=True), \
-                patch('nightly_build_dependencies.grpc_install', return_value=Path('/grpc')), \
-                patch('nightly_build_dependencies.hdfspp.verified', return_value=False):
-            result = plan(ROOT, options)
+        from types import SimpleNamespace
+        import native_preflight
+        import run_tests
+        environment = SimpleNamespace(root=ROOT, hdfspp=Path('/fixture/sdk'),
+                                      args=run_tests.parser().parse_args([]))
+        result = native_preflight.inspect(environment, {'hdfspp'})
         self.assertEqual(result['errors'], [])
-        self.assertIn('verified repository archive', result['dependencies']['Boost'])
+        self.assertIn(str(downloads.archive(ROOT, 'boost.tar.bz2')), result['components'][0]['source'])
 
     def test_hdfs_lockfile_crates_and_git_bundle_are_complete(self):
         import re

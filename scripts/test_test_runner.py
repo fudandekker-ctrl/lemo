@@ -24,6 +24,23 @@ from bootstrap_iceberg import extract_source
 
 
 class Contracts(unittest.TestCase):
+    def test_nightly_build_parallelism_defaults_are_independent_of_local_defaults(self):
+        with patch.dict(runner.os.environ, {'LEMO_TPCDS_REMOTE_CONFIG': ''}):
+            for argv, expected in [(['--nightly', '--list'], 16),
+                                   (['--nightly', '--build-jobs', '7'], 7),
+                                   (['--nightly', '--build-jobs=9'], 9),
+                                   (['--tpcds-lemo-once', '--list'], 16),
+                                   (['--tpcds-trace', '1', '--list'], 16)]:
+                with self.subTest(argv=argv), patch('nightly_remote.site_config', return_value={'build_jobs': 16}):
+                    args = runner.parser().parse_args(argv)
+                    runtime = runner.Runner(runner.ROOT, args)
+                    self.assertEqual(runtime.args.build_jobs, expected)
+                    self.assertEqual(runtime.report['build_jobs'], expected)
+            args = runner.parser().parse_args(['--tests', 'documentation'])
+            local = args.build_jobs
+            with patch('nightly_remote.site_config', side_effect=AssertionError('local builds do not read nightly site')):
+                self.assertEqual(runner.Runner(runner.ROOT, args).args.build_jobs, local)
+
     def setUp(self):
         from unittest.mock import patch
         isolation = patch.dict('os.environ', {'LEMO_DOWNLOADS_DIR': '', 'CSPARK_DOWNLOADS_DIR': ''})
@@ -306,28 +323,18 @@ class Contracts(unittest.TestCase):
             deployment.directory = Path(tmp)
             deployment.remote = SimpleNamespace(run=lambda *a, **k: '', upload=lambda *a, **k: None)
             deployment.launch = lambda *a, **k: 'fixture-build'
-            dependency_options = []
-            def docker(*args, **kwargs):
-                if 'scripts/nightly_build_dependencies.py' in args:
-                    options = json.loads(args[-1])
-                    dependency_options.append(options)
-                    arguments = ['--duckdb-dependency-cache', options['duckdb_cache']]
-                    if options['with_hdfspp']:
-                        arguments += ['--with-hdfspp']
-                    return json.dumps({'arguments': arguments, 'dependencies': {}, 'errors': []})
-                return ''
-            deployment.docker = docker
+            deployment.docker = lambda *args, **kwargs: ''
             commands = []
             def capture(build, command, phase):
                 commands.append(command)
                 raise Captured()
             deployment.build_step = capture
             with self.assertRaises(Captured):
-                deployment.prepare(runner.ROOT, {'source_sha256': 'fixture'}, 2, {})
+                deployment.prepare(runner.ROOT, {'source_sha256': 'fixture', 'build_keep_going': True}, 2, {})
             self.assertIn('--with-hdfspp', commands[0])
-            self.assertIsNone(dependency_options[0]['duckdb'])
-            self.assertEqual(dependency_options[0]['duckdb_cache'], '/duckdb-cache')
-            self.assertEqual(commands[0][commands[0].index('--duckdb-dependency-cache') + 1], '/duckdb-cache')
+            self.assertIn('--build-keep-going', commands[0])
+            self.assertNotIn('--duckdb-root', commands[0])
+            self.assertEqual(commands[0][commands[0].index('--dependency-cache') + 1], '/native-cache')
             deployment.site.pop('hdfs_dataset', None)  # Exercise explicit source selection below.
             for source, expected in [
                 ({'prefix': 'hdfs://cluster/data/'}, True),
@@ -346,8 +353,8 @@ class Contracts(unittest.TestCase):
             self.assertEqual(command[command.index('--compiler-cache') + 1], 'ccache')
             self.assertNotIn('--pg-deps', command)
             self.assertEqual(command[command.index('--pg-source-archive') + 1], '/pg-source.tar.bz2')
-            self.assertEqual(command[command.index('--dependency-reuse') + 1], 'off')
-            self.assertEqual([command[i+1] for i, value in enumerate(command) if value=='--cache-from'], ['/grpc-cache','/deps'])
+            self.assertEqual(command[command.index('--dependency-reuse') + 1], 'auto')
+            self.assertEqual([command[i+1] for i, value in enumerate(command) if value=='--cache-from'], ['/duckdb-cache','/grpc-cache','/deps'])
 
     def test_duckdb_sdk_verifies_json_header_and_cancellation_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -896,9 +903,72 @@ class Contracts(unittest.TestCase):
             self.assertFalse((root / 'outside').exists())
 
     def test_defaults_are_resource_bounded(self):
-        self.assertEqual(environment.default_jobs(16, 32 * 1024**3), (8, 12))
-        self.assertEqual(environment.default_jobs(16, 4 * 1024**3), (2, 2))
+        self.assertEqual(environment.default_jobs(16, 32 * 1024**3), (8, 8))
+        self.assertEqual(environment.default_jobs(8, 16 * 1024**3), (6, 4))
+        self.assertEqual(environment.default_jobs(8, 8 * 1024**3), (3, 2))
+        self.assertEqual(environment.default_jobs(16, 4 * 1024**3), (1, 1))
         self.assertEqual(environment.default_jobs(1, 512 * 1024**2), (1, 1))
+        self.assertEqual(environment.default_jobs(8, 0), (1, 1))
+
+    def test_local_cpu_probe_respects_affinity_and_linux_quota(self):
+        def read(path, *args, **kwargs):
+            if str(path) == '/sys/fs/cgroup/cpu.max':
+                return '200000 100000'
+            raise OSError('fixture path unavailable')
+        with patch.object(environment.platform, 'system', return_value='Linux'), \
+                patch.object(environment.os, 'cpu_count', return_value=16), \
+                patch.object(environment.os, 'sched_getaffinity', return_value=set(range(4)), create=True), \
+                patch.object(Path, 'read_text', read):
+            self.assertEqual(environment.available_cpu_count(), 2)
+        with patch.object(environment.platform, 'system', return_value='Darwin'), \
+                patch.object(environment.os, 'cpu_count', return_value=8), \
+                patch.object(environment.os, 'sched_getaffinity', return_value=set(range(8)), create=True), \
+                patch.object(environment.subprocess, 'check_output', return_value='6\n'):
+            self.assertEqual(environment.available_cpu_count(), 6)
+
+    def test_local_memory_probe_uses_reclaimable_pages_not_total_or_swap(self):
+        output = ('Mach Virtual Memory Statistics: (page size of 16384 bytes)\n'
+                  'Pages free: 10.\nPages inactive: 30.\nPages active: 900.\n'
+                  'Pages speculative: 20.\nPages occupied by compressor: 800.\n')
+        with patch.object(environment.platform, 'system', return_value='Darwin'), \
+                patch.object(environment.subprocess, 'check_output', return_value=output):
+            self.assertEqual(environment.available_memory_bytes(), 40 * 16384)
+        values = {'/proc/meminfo': 'MemTotal: 33554432 kB\nMemAvailable: 8388608 kB\nSwapFree: 99999999 kB\n',
+                  '/sys/fs/cgroup/memory.max': str(6 * 1024**3),
+                  '/sys/fs/cgroup/memory.current': str(2 * 1024**3)}
+        with patch.object(environment.platform, 'system', return_value='Linux'), \
+                patch.object(Path, 'read_text', lambda path, *a, **kw: values[str(path)]):
+            self.assertEqual(environment.available_memory_bytes(), 4 * 1024**3)
+
+    def test_known_cgroup_memory_limit_survives_missing_or_invalid_usage(self):
+        for version, prefix, limit_name, usage_name in (
+                (2, '/sys/fs/cgroup/', 'memory.max', 'memory.current'),
+                (1, '/sys/fs/cgroup/memory/', 'memory.limit_in_bytes', 'memory.usage_in_bytes')):
+            for limit_gib in (1, 4):
+                for usage in (None, 'invalid', '-1'):
+                    with self.subTest(version=version, limit_gib=limit_gib, usage=usage):
+                        values = {'/proc/meminfo': 'MemAvailable: 67108864 kB\n',
+                                  prefix + limit_name: str(limit_gib * 1024**3)}
+                        if usage is not None:
+                            values[prefix + usage_name] = usage
+                        def read(path, *args, **kwargs):
+                            if str(path) not in values:
+                                raise OSError('fixture counter unreadable')
+                            return values[str(path)]
+                        with patch.object(environment.platform, 'system', return_value='Linux'), \
+                                patch.object(Path, 'read_text', read):
+                            available = environment.available_memory_bytes()
+                        self.assertEqual(available, min(limit_gib, 2) * 1024**3)
+                        self.assertEqual(environment.default_jobs(16, available), (1, 1))
+
+    def test_local_probe_failures_fall_back_to_one_job(self):
+        with patch.object(environment.platform, 'system', return_value='Darwin'), \
+                patch.object(environment.subprocess, 'check_output', side_effect=OSError('probe unavailable')):
+            self.assertEqual(environment.available_memory_bytes(), 2 * 1024**3)
+            self.assertEqual(environment.default_jobs(), (1, 1))
+        with patch.object(environment, 'available_cpu_count', side_effect=AssertionError('explicit CPU bypasses probe')), \
+                patch.object(environment, 'available_memory_bytes', side_effect=AssertionError('explicit RAM bypasses probe')):
+            self.assertEqual(environment.default_jobs(8, 8 * 1024**3), (3, 2))
 
     def test_source_selection_is_complete(self):
         commands, tiers = runner.source_tests(runner.ROOT)
@@ -1075,6 +1145,44 @@ class Contracts(unittest.TestCase):
                 patch.object(dependency_reuse, 'grpc_install', side_effect=build_cache.BuildCacheError('invalid explicit gRPC')):
             with self.assertRaisesRegex(build_cache.BuildCacheError, 'invalid explicit gRPC'):
                 env.ensure({'native'}, prepare=False)
+
+    def test_hdfs_environment_resolves_grpc_before_sdk_and_preserves_read_only_mode(self):
+        import build_cache
+        import dependency_reuse
+        from unittest.mock import Mock
+        for prepare in (True, False):
+            with self.subTest(prepare=prepare), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / 'scripts').mkdir()
+                for name in ('bootstrap_boost.py', 'boost-headers.json'):
+                    shutil.copyfile(runner.ROOT / 'scripts' / name, root / 'scripts' / name)
+                args = runner.parser().parse_args(['--dependency-reuse', 'off', '--pg-deps', str(root / 'pg')])
+                calls = []
+                with patch.object(environment, 'fingerprint', return_value='fixture'):
+                    env = environment.Environment(root, args, calls.append)
+                sdk = Mock()
+                prefix = root / 'grpc' / 'install'
+                staging = prefix.parent / 'build'
+                staging.mkdir(parents=True)
+                (staging / 'object.o').write_bytes(b'intermediate object')
+                def verify_sdk(*arguments):
+                    self.assertEqual(env.grpc_prefix, str(prefix))
+                    return True
+                sdk.verified.side_effect = verify_sdk
+                with patch.object(dependency_reuse, 'grpc_install', return_value=None), \
+                        patch.object(environment, 'load_module', side_effect=lambda _, name: sdk if name == 'bootstrap_hdfspp' else SimpleNamespace(verified=lambda _: True)), \
+                        patch.object(environment, 'verify_duckdb', return_value=True), \
+                        patch.object(environment, 'verify_pg', return_value=True), \
+                        patch.object(environment, 'verify_boost', return_value=True), \
+                        patch.object(env, 'cache_archives'), \
+                        patch.object(env, 'bootstrap', side_effect=AssertionError('unexpected bootstrap')), \
+                        patch.object(build_cache, 'launcher', return_value=''), \
+                        patch.object(build_cache, 'grpc_package', return_value=prefix) as package:
+                    env.ensure({'native', 'hdfspp'}, prepare=prepare)
+                self.assertEqual(package.call_args.args[-1], prepare)
+                sdk.verified.assert_called_once()
+                self.assertEqual(staging.exists(), not prepare)
+                self.assertTrue(all(command[0] == sys.executable for command in calls))
 
     def test_native_reuse_skips_bootstrap_and_protects_foreign_install(self):
         import component_package

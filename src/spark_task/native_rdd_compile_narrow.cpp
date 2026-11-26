@@ -53,7 +53,7 @@ NativeRDDCompiledRegion compile_native_expand_body(const NativeNarrowPlanningRDD
         plan.root = compile_native_expand_row_witness(connection, *actual, input(), unnest,
             projection, binder->GenerateTableIndex());
     } else {
-        NativeTaskRegionOptions options; options.allocate_index = [&] { return binder->GenerateTableIndex(); };
+        NativeTaskRegionOptions options;options.binder=binder.get(); options.allocate_index = [&] { return binder->GenerateTableIndex(); };
         NativeTaskInputBinding binding{actual->child(), [&](d::Connection &, const NativeTaskIndexAllocator &) { return input(); }};
         plan.root = compile_native_task_region(connection, rdd.region(), {binding}, options);
         layout = native_rdd_output_layout(rdd.self(), output_storage);

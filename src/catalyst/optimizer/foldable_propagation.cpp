@@ -27,6 +27,7 @@ bool can_propagate_foldables(const LogicalPlan::Ptr &plan) {
         CurrentAccess::get().cast<const GlobalLimit>(plan) || CurrentAccess::get().cast<const LocalLimit>(plan) ||
         CurrentAccess::get().cast<const Offset>(plan) || CurrentAccess::get().cast<const Generate>(plan) ||
         CurrentAccess::get().cast<const Distinct>(plan) || CurrentAccess::get().cast<const AppendColumns>(plan) ||
+        CurrentAccess::get().cast<const AppendColumnsWithObject>(plan) || CurrentAccess::get().cast<const TypedFilter>(plan) ||
         CurrentAccess::get().cast<const RepartitionByExpression>(plan) || CurrentAccess::get().cast<const Repartition>(plan) ||
         CurrentAccess::get().cast<const RebalancePartitions>(plan) || CurrentAccess::get().cast<const Sort>(plan);
 }

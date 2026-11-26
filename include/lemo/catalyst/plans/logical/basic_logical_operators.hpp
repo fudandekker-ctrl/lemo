@@ -200,6 +200,34 @@ protected:
 private:
     PlanningFields<StoredKeys> fields_;
 };
+// Source planning descriptor only; no streaming state or execution stage.
+class DeduplicateWithinWatermark final : public UnaryNode {
+private:
+    using StoredKeys = std::vector<cppgc::Member<const Attribute>>;
+    struct GCArgs { PreparedOrigin origin; UnaryLike<LogicalPlan>::PreparedChildren children; std::tuple<StoredKeys> fields; };
+    friend struct NodeFactory<DeduplicateWithinWatermark>;
+    static GCArgs prepare(PlanningOwnerAccess &, Attributes, Ptr);
+public:
+    DeduplicateWithinWatermark(PlanningOwnerAccess &, GCArgs &&) noexcept;
+    Attributes keys() const { auto access = CurrentAccess::get(); return FieldRead<StoredKeys>::read(access, fields_.get<0>()); }
+    void Trace(cppgc::Visitor *visitor) const override { UnaryNode::Trace(visitor); fields_.Trace(visitor); }
+    AttributeSet references() const override;
+    Attributes output() const override { return child()->output(); }
+    std::optional<int64_t> max_rows() const override { return child()->max_rows(); }
+    std::string node_name() const override { return "DeduplicateWithinWatermark"; }
+    std::string arg_string(size_t) const override;
+    std::string code_arguments() const override;
+    JsonFields json_fields() const override;
+protected:
+    Expressions expression_arguments() const override { const auto values=keys();return {values.begin(),values.end()}; }
+    Ptr copy_with_expressions(Expressions) const override;
+    Ptr copy_with_children(Children children) const override { auto access = CurrentAccess::get();return NodeFactory<DeduplicateWithinWatermark>::make(access, keys(),children.at(0)); }
+    bool same_parameters(const LogicalPlan &) const override;
+    size_t parameter_hash() const override;
+    std::vector<TreePattern> node_patterns() const final { return {TreePattern::DISTINCT_LIKE}; }
+private:
+    PlanningFields<StoredKeys> fields_;
+};
 struct SetOperationOptions { bool lazy_output=true; };
 // Shared source abstraction for UNION ALL and recursive UnionLoop metadata.
 // This base owns no recursive-CTE execution policy.

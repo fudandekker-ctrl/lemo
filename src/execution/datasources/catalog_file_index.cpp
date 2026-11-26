@@ -104,5 +104,5 @@ InMemoryFileIndex::Ptr CatalogFileIndex::filter_partitions(const Expressions &fi
 bool CatalogFileIndex::equals(const FileIndex &index) const {
     auto other = dynamic_cast<const CatalogFileIndex *>(&index); return other && table().identifier == other->table().identifier;
 }
-size_t CatalogFileIndex::hash_code() const { return table().identifier.hash_code(); }
+size_t CatalogFileIndex::hash_code() const { return std::hash<std::string>{}(table().identifier.quoted_string()); }
 }

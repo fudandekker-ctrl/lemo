@@ -65,6 +65,73 @@ void DAGScheduler::replace_unstarted_tasks(std::shared_ptr<const ExecutionPlanSn
     plan_snapshot_ = std::move(plan);
     plan_ = &plan_snapshot_->plan();
 }
+void DAGScheduler::replace_unstarted_graph(const ValidatedAdaptivePlan &proof,
+    const std::vector<uint32_t> &revised, const std::function<void()> &install_outputs) {
+    require(proof.graph_replacement() && proof.base() == plan_snapshot_ && bool(install_outputs),
+        "graph replacement requires its exact current version and installation owner");
+    require(graph_generation_ != std::numeric_limits<uint64_t>::max(), "graph generation exhausted");
+    const auto next = proof.snapshot();
+    require(next && next->query() == plan_snapshot_->query(), "graph replacement changed query");
+    const std::set<uint32_t> changed(revised.begin(),revised.end());
+    const std::set<uint32_t> retired(proof.retired_stages().begin(),proof.retired_stages().end());
+    require(changed.size() == revised.size() && retired.size() == proof.retired_stages().size(),
+        "graph replacement duplicated a Stage");
+    const auto unstarted = [&](uint32_t id) {
+        const auto &stage = stages_.at(id);
+        require(stage.state == State::Waiting && stage.round == 0 && !stage.task_set,
+            "graph replacement changes an attempted Stage");
+    };
+    unstarted(plan_->result_stage); // Result submission seals graph replanning.
+    std::map<uint32_t,const PlanStage *> before, after;
+    for (const auto &stage : plan_->stages) before.emplace(stage.id,&stage);
+    for (const auto &stage : next->plan().stages) after.emplace(stage.id,&stage);
+    for (auto id : retired) {
+        require(before.count(id) && !after.count(id) && !changed.count(id), "invalid retired Stage domain");
+        unstarted(id);
+    }
+    for (const auto &entry : before) {
+        const auto found = after.find(entry.first);
+        if (found == after.end()) require(retired.count(entry.first), "graph omitted an undeclared Stage");
+        else if (!changed.count(entry.first)) require(plan_comparison_detail::Comparison::same(*entry.second,*found->second),
+            "graph changed a retained Stage contract");
+    }
+    std::map<uint32_t,Stage> replacements;
+    for (const auto &entry : after) {
+        const bool existing = before.count(entry.first);
+        if (!existing) require(changed.count(entry.first) && !retired_stage_ids_.count(entry.first),
+            "graph reused a retired or undeclared Stage ID");
+        if (!changed.count(entry.first)) continue;
+        if (existing) unstarted(entry.first);
+        Stage stage;
+        if (existing) stage.optional_preparation = stages_.at(entry.first).optional_preparation;
+        for (const auto &task : entry.second->tasks) {
+            require(stage.tasks.insert(task.id).second, "graph duplicated a Task");
+            for (const auto &input : task.inputs) if (input.producer) stage.parents.insert(input.producer->stage_id);
+        }
+        replacements.emplace(entry.first,std::move(stage));
+    }
+    require(replacements.size() == changed.size(), "graph revised Stage is absent");
+    auto retired_ids = retired_stage_ids_;
+    retired_ids.insert(retired.begin(),retired.end());
+    auto order = next->topological_order();
+    // All allocations and state checks precede output/Job installation. As in
+    // task-only activation, an installation exception terminates the query.
+    install_outputs();
+    for (auto id : retired) stages_.erase(id);
+    for (auto it = replacements.begin(); it != replacements.end();) {
+        const auto found = stages_.find(it->first);
+        if (found == stages_.end()) { ++it; continue; }
+        found->second.parents.swap(it->second.parents);
+        found->second.tasks.swap(it->second.tasks);
+        it = replacements.erase(it);
+    }
+    stages_.merge(replacements);
+    retired_stage_ids_.swap(retired_ids);
+    order_.swap(order);
+    plan_snapshot_ = next;
+    plan_ = &plan_snapshot_->plan();
+    ++graph_generation_;
+}
 void DAGScheduler::set_state(uint32_t id, State state, const std::string &detail, const TaskSetEvent *event) {
     auto &stage=stages_.at(id);
     if(stage.state==state)return;
@@ -199,59 +266,70 @@ void DAGScheduler::submit_ready(TaskSchedulerQuery &scheduler, const Callbacks &
     if (!callbacks.make_task && !callbacks.make_task_factory)
         throw std::invalid_argument("incomplete DAG callbacks");
     if (finished()) return;
-    const auto required = required_stages();
     bool optionally_delayed = false;
     next_preparation_ = OptionalPreparation::Time::max();
-    for (auto id : order_) {
-        if (!required.count(id)) continue;
-        auto &stage = stages_.at(id);
-        if (stage.state != State::Waiting || !parents_ready(stage)) continue;
-        if (callbacks.optional_preparation && !stage.optional_preparation.finished()) {
-            const auto requested = callbacks.optional_preparation(id);
-            if (!stage.optional_preparation.ready(OptionalPreparation::Clock::now(), requested)) {
-                optionally_delayed = true;
-                next_preparation_ = std::min(next_preparation_, *stage.optional_preparation.deadline());
-                continue;
+    bool restart;
+    do {
+        restart = false;
+        optionally_delayed = false;
+        next_preparation_ = OptionalPreparation::Time::max();
+        const auto required = required_stages();
+        const auto order = order_; // A prepare callback may install a new suffix.
+        for (auto id : order) {
+            if (!required.count(id)) continue;
+            auto &stage = stages_.at(id);
+            if (stage.state != State::Waiting || !parents_ready(stage)) continue;
+            if (callbacks.optional_preparation && !stage.optional_preparation.finished()) {
+                const auto requested = callbacks.optional_preparation(id);
+                if (!stage.optional_preparation.ready(OptionalPreparation::Clock::now(), requested)) {
+                    optionally_delayed = true;
+                    next_preparation_ = std::min(next_preparation_, *stage.optional_preparation.deadline());
+                    continue;
+                }
+            }
+            const auto generation = graph_generation_;
+            if (callbacks.prepare) { StartupTrace timing("master", "stage.prepare", id, outputs_.query().c_str()); callbacks.prepare(id); }
+            // No Stage reference, old dependency fact or traversal iterator may
+            // cross graph activation. Recompute readiness on the installed version.
+            if (generation != graph_generation_) { restart = true; break; }
+            const auto missing = outputs_.missing(id);
+            const auto definition = std::find_if(plan_->stages.begin(), plan_->stages.end(),
+                [&](const auto &value) { return value.id == id; });
+            require(definition != plan_->stages.end(), "stage definition missing");
+            const std::set<uint32_t> missing_ids(missing.begin(), missing.end());
+            auto materialize = [&] {
+                StartupTrace timing("master", "stage.task_factory", id, outputs_.query().c_str());
+                return callbacks.make_task_factory ? callbacks.make_task_factory(*definition)
+                    : std::function<RemoteTask(const TaskIdentity &)>{};
+            }();
+            require(bool(materialize) || bool(callbacks.make_task), "empty Task factory");
+            std::vector<RemoteTask> tasks;
+            for (const auto &task : definition->tasks)
+                if (missing_ids.count(task.id)) {
+                    if (materialize) {
+                        RemoteTask request;
+                        request.spec.identity = {outputs_.query(), id, task.id, 0};
+                        tasks.push_back(std::move(request));
+                    } else tasks.push_back(callbacks.make_task(*definition, task));
+                }
+            require(stage.round != std::numeric_limits<uint64_t>::max(), "stage round overflow");
+            if (callbacks.before_begin) callbacks.before_begin(*definition, stage.round + 1, missing);
+            const auto execution = begin(id, missing);
+            try {
+                StartupTrace timing("master", "stage.submit_tasks", id, outputs_.query().c_str());
+                stage.task_set = scheduler.submit_tasks(execution, std::move(tasks), std::move(materialize));
+            } catch (const Cancelled &) {
+                set_state(id,State::Cancelled,"submission cancelled");
+                throw;
+            } catch (const std::exception &error) {
+                set_state(id,State::Failed,error.what());
+                throw;
+            } catch (...) {
+                set_state(id,State::Failed,"unknown submission failure");
+                throw;
             }
         }
-        if (callbacks.prepare) { StartupTrace timing("master", "stage.prepare", id, outputs_.query().c_str()); callbacks.prepare(id); }
-        const auto missing = outputs_.missing(id);
-        const auto definition = std::find_if(plan_->stages.begin(), plan_->stages.end(),
-            [&](const auto &value) { return value.id == id; });
-        require(definition != plan_->stages.end(), "stage definition missing");
-        const std::set<uint32_t> missing_ids(missing.begin(), missing.end());
-        auto materialize = [&] {
-            StartupTrace timing("master", "stage.task_factory", id, outputs_.query().c_str());
-            return callbacks.make_task_factory ? callbacks.make_task_factory(*definition)
-                : std::function<RemoteTask(const TaskIdentity &)>{};
-        }();
-        require(bool(materialize) || bool(callbacks.make_task), "empty Task factory");
-        std::vector<RemoteTask> tasks;
-        for (const auto &task : definition->tasks)
-            if (missing_ids.count(task.id)) {
-                if (materialize) {
-                    RemoteTask request;
-                    request.spec.identity = {outputs_.query(), id, task.id, 0};
-                    tasks.push_back(std::move(request));
-                } else tasks.push_back(callbacks.make_task(*definition, task));
-            }
-        require(stage.round != std::numeric_limits<uint64_t>::max(), "stage round overflow");
-        if (callbacks.before_begin) callbacks.before_begin(*definition, stage.round + 1, missing);
-        const auto execution = begin(id, missing);
-        try {
-            StartupTrace timing("master", "stage.submit_tasks", id, outputs_.query().c_str());
-            stage.task_set = scheduler.submit_tasks(execution, std::move(tasks), std::move(materialize));
-        } catch (const Cancelled &) {
-            set_state(id,State::Cancelled,"submission cancelled");
-            throw;
-        } catch (const std::exception &error) {
-            set_state(id,State::Failed,error.what());
-            throw;
-        } catch (...) {
-            set_state(id,State::Failed,"unknown submission failure");
-            throw;
-        }
-    }
+    } while (restart);
     if (!optionally_delayed && std::none_of(stages_.begin(), stages_.end(), [](const auto &entry) { return entry.second.state == State::Running; }))
         throw std::logic_error("DAG has waiting stages but no runnable work");
 }

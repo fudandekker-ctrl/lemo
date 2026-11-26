@@ -40,6 +40,7 @@ public:
     Mode mode;ResultManifest manifest{{"metadata-protocol",1,2,3},{{0,"/virtual/output",1,4}}};
     std::atomic<unsigned> entered{0},active{0};Endpoint endpoint;
     explicit Peer(Mode value):mode(value) {
+        manifest.metrics.push_back({17, std::string(64, 'a'), true, {}, 0, {}});
         grpc::ServerBuilder builder;int port=0;builder.AddListeningPort("127.0.0.1:0",grpc::InsecureServerCredentials(),&port);
         builder.RegisterService(this);server=builder.BuildAndStart();check(bool(server),"metadata peer start");endpoint={"127.0.0.1",static_cast<uint16_t>(port)};
     }
@@ -64,7 +65,9 @@ void protocol_cases() {
         if(!rejected) {
             check(receipt->use_legacy==(mode==Peer::Legacy),"metadata legacy marker changed");
             if(mode==Peer::Good)check(receipt->result && receipt->result->identity==peer.manifest.identity && receipt->sha256.size()==1 &&
-                receipt->observation_sequence==10,"metadata receipt changed");
+                receipt->observation_sequence==10 && receipt->result->metrics.size()==1 &&
+                receipt->result->metrics[0].zero && receipt->result->metrics[0].accumulator==17 &&
+                receipt->result->metrics[0].definition==std::string(64,'a'),"metadata receipt changed");
         }
         check(rejected==(mode==Peer::BadIdentity || mode==Peer::BadHash) && peer.entered==1,"metadata classification or RPC count changed");
     }

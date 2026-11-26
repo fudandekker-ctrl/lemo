@@ -1,3 +1,4 @@
+#include "lemo/native_planning/offset.hpp"
 #include "task_internal.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>

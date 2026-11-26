@@ -89,12 +89,14 @@ public:
         catalyst::QueryPlanningTracker::Ptr = {}) const;
     execution::QueryExecution::Ptr execute_plan(LogicalPtr, execution::CommandExecutionMode) const override;
     static Ptr active_session();
-    // Application opt-in dispatches authenticated single/serial Hash shapes.
+    // Application opt-in authenticates the actual native Hash graph and Result
+    // consumer, without requiring a terminal grouped Final aggregate.
     std::shared_ptr<const ResultActionFactory> make_source_hash_result_action(
         const NativeRDDExecution &, execution::QueryExecution::Ptr, PlanningRequestContext) const;
     // Explicit bounded source-AQE entries; default Result actions are unchanged.
     std::shared_ptr<const ResultActionFactory> make_source_coalesced_result_action(
         const NativeRDDExecution &, execution::QueryExecution::Ptr, PlanningRequestContext) const;
+    // Legacy grouped Final/Partial profile over an authenticated Hash DAG.
     std::shared_ptr<const ResultActionFactory> make_source_chained_hash_result_action(
         const NativeRDDExecution &, execution::QueryExecution::Ptr, PlanningRequestContext) const;
     std::unique_ptr<ActiveScope> activate() const override;

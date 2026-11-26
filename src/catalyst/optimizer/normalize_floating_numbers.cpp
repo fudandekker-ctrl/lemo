@@ -2,6 +2,7 @@
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e, NormalizeFloatingNumbers.scala:61-164.
 #include "lemo/catalyst/optimizer/normalize_floating_numbers.hpp"
 #include "lemo/catalyst/expressions/complex_type_creator.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
 #include "lemo/catalyst/expressions/conditional_expressions.hpp"
 #include "lemo/catalyst/expressions/coalesce.hpp"
 #include "lemo/catalyst/expressions/higher_order_functions.hpp"
@@ -103,10 +104,40 @@ Expression::Ptr NormalizeFloatingNumbers::normalize(const Expression::Ptr &expre
         return CurrentOrigin::with_origin(expression->origin(), [&] {
             return preserve([&] { auto access = CurrentAccess::get(); return NodeFactory<Coalesce>::make(access, normalize_children()); }());
         });
-    // Source's generic struct decomposition remains unqualified. Do not let
-    // collection recursion silently change that domain or duplicate its input.
-    if (duckdb::StructType::IsStruct(type))
-        throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers complex floating key is not qualified: " + type.ToString());
+    if (duckdb::StructType::IsStruct(type)) {
+        const auto native = bindings();
+        if (!native.qualify_struct_decomposition || !native.qualify_struct_decomposition(expression))
+            throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers complex floating key is not qualified: " + type.ToString());
+        if (!expression->resolved() || !native.bind_named_struct)
+            throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers generic struct requires resolved input and native named struct binding");
+        return CurrentOrigin::with_origin(expression->origin(), [&]() -> Expression::Ptr {
+            auto access = CurrentAccess::get();
+            const auto facts = expression->type_annotations();
+            validate_type_annotations(type, facts);
+            Expression::Children fields;
+            for (duckdb::idx_t i = 0; i < duckdb::StructType::GetChildCount(type); ++i) {
+                if (!facts && type.id() == duckdb::LogicalTypeId::TUPLE)
+                    throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers tuple requires positional field metadata");
+                const auto name = facts ? facts->fields().at(i).name :
+                    duckdb::StructType::GetChildName(type, i).GetIdentifierName();
+                fields.push_back(NodeFactory<Literal>::make(access, duckdb::Value(name)));
+                fields.push_back(normalize(NodeFactory<GetStructField>::make(access, expression, static_cast<int32_t>(i))));
+            }
+            const auto request = NodeFactory<CreateNamedStruct>::make(access, fields);
+            const auto structure = native.bind_named_struct(request);
+            if (!structure || typeid(*structure) != typeid(CreateNamedStruct) || structure->children().to_vector() != fields ||
+                !structure->binding_matches_input() || !structure->resolved() ||
+                !structure->data_type().EqualsIncludingCollation(type))
+                throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers invalid native generic struct result");
+            Expression::Ptr value = structure;
+            // Source uses the rebuilt struct's field NULL facts. Avoid adding
+            // an If to a non-NULL parent, including nested struct fields.
+            if (expression->nullable())
+                value = NodeFactory<If>::make(access, NodeFactory<IsNull>::make(access, expression),
+                    NodeFactory<Literal>::make(access, duckdb::Value(structure->data_type()), structure->type_annotations()), structure);
+            return preserve(NodeFactory<KnownFloatingPointNormalized>::make(access, std::move(value)));
+        });
+    }
     if (type.id() == duckdb::LogicalTypeId::LIST || type.id() == duckdb::LogicalTypeId::MAP) {
         if (!expression->resolved())
             throw UnsupportedNormalizeFloatingNumbersPath("NormalizeFloatingNumbers collection input must be resolved");

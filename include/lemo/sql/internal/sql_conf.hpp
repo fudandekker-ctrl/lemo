@@ -118,6 +118,7 @@ public:
     bool exchange_reuse_enabled() const;
     bool subquery_reuse_enabled() const;
     bool adaptive_execution_enabled() const;
+    bool adaptive_force_apply() const;
     bool adaptive_apply_final_stage_shuffle_optimizations() const;
     bool adaptive_force_optimize_skewed_join() const;
     int64_t auto_broadcast_join_threshold() const;
@@ -147,6 +148,7 @@ public:
     int32_t parallel_partition_discovery_parallelism() const;
     bool ignore_data_locality() const;
     std::string use_list_files_filesystem_list() const;
+    bool ignore_missing_files() const;
     bool ignore_invalid_partition_paths() const;
     bool validate_partition_columns() const;
     int64_t default_size_in_bytes() const;
@@ -209,6 +211,9 @@ public:
     int32_t analyzer_max_iterations() const;
     int32_t optimizer_max_iterations() const;
     int32_t optimizer_in_set_conversion_threshold() const;
+    bool avoid_collapse_udf_with_expensive_expr() const;
+    bool serializer_nested_schema_pruning_enabled() const;
+    bool legacy_array_exists_follows_three_valued_logic() const;
     bool legacy_null_in_empty_behavior() const;
     std::optional<std::string> optimizer_excluded_rules() const;
     bool ansi_enabled() const override;

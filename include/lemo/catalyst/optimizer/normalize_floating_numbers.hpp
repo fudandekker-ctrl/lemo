@@ -27,6 +27,10 @@ struct NormalizeFloatingNumbersBindings {
     PlanningClosure<PlanningBorrow<const CreateNamedStruct>(const PlanningBorrow<const CreateNamedStruct> &)> bind_named_struct;
     PlanningClosure<PlanningBorrow<const BinaryComparison>(const PlanningBorrow<const BinaryComparison> &)> bind_comparison;
     PlanningClosure<PlanningBorrow<const NormalizeNaNAndZero>(const PlanningBorrow<const NormalizeNaNAndZero> &)> bind_normalize;
+    // Generic Struct decomposition can evaluate its input once per field.
+    // The native owner must qualify that evaluation/layout contract separately;
+    // having a named-struct binder alone does not authorize this source branch.
+    PlanningClosure<bool(const Expression::Ptr &)> qualify_struct_decomposition;
 };
 class NormalizeFloatingNumbersBindingsStored {
     friend struct FieldCodec<NormalizeFloatingNumbersBindings>;
@@ -35,8 +39,9 @@ class NormalizeFloatingNumbersBindingsStored {
     using S1 = typename FieldCodec<decltype(NormalizeFloatingNumbersBindings::bind_named_struct)>::Stored;
     using S2 = typename FieldCodec<decltype(NormalizeFloatingNumbersBindings::bind_comparison)>::Stored;
     using S3 = typename FieldCodec<decltype(NormalizeFloatingNumbersBindings::bind_normalize)>::Stored;
-    using Fields = PlanningFields<S0, S1, S2, S3>;
-    explicit NormalizeFloatingNumbersBindingsStored(std::tuple<S0, S1, S2, S3> &&values) noexcept : fields_(std::move(values)) {}
+    using S4 = typename FieldCodec<decltype(NormalizeFloatingNumbersBindings::qualify_struct_decomposition)>::Stored;
+    using Fields = PlanningFields<S0, S1, S2, S3, S4>;
+    explicit NormalizeFloatingNumbersBindingsStored(std::tuple<S0, S1, S2, S3, S4> &&values) noexcept : fields_(std::move(values)) {}
 public:
     NormalizeFloatingNumbersBindingsStored(NormalizeFloatingNumbersBindingsStored &&) noexcept = default;
     NormalizeFloatingNumbersBindingsStored(const NormalizeFloatingNumbersBindingsStored &) = default;
@@ -56,7 +61,8 @@ template<> struct FieldCodec<NormalizeFloatingNumbersBindings> {
         return Stored({FieldCodec<decltype(NormalizeFloatingNumbersBindings::default_literal)>::store(access, std::move(value.default_literal)),
             FieldCodec<decltype(NormalizeFloatingNumbersBindings::bind_named_struct)>::store(access, std::move(value.bind_named_struct)),
             FieldCodec<decltype(NormalizeFloatingNumbersBindings::bind_comparison)>::store(access, std::move(value.bind_comparison)),
-            FieldCodec<decltype(NormalizeFloatingNumbersBindings::bind_normalize)>::store(access, std::move(value.bind_normalize))});
+            FieldCodec<decltype(NormalizeFloatingNumbersBindings::bind_normalize)>::store(access, std::move(value.bind_normalize)),
+            FieldCodec<decltype(NormalizeFloatingNumbersBindings::qualify_struct_decomposition)>::store(access, std::move(value.qualify_struct_decomposition))});
     }
 };
 template<> struct FieldRead<NormalizeFloatingNumbersBindingsStored> {
@@ -66,7 +72,8 @@ template<> struct FieldRead<NormalizeFloatingNumbersBindingsStored> {
         return {FieldRead<typename FieldCodec<decltype(NormalizeFloatingNumbersBindings::default_literal)>::Stored>::read(access, value.fields_.get<0>()),
             FieldRead<typename FieldCodec<decltype(NormalizeFloatingNumbersBindings::bind_named_struct)>::Stored>::read(access, value.fields_.get<1>()),
             FieldRead<typename FieldCodec<decltype(NormalizeFloatingNumbersBindings::bind_comparison)>::Stored>::read(access, value.fields_.get<2>()),
-            FieldRead<typename FieldCodec<decltype(NormalizeFloatingNumbersBindings::bind_normalize)>::Stored>::read(access, value.fields_.get<3>())};
+            FieldRead<typename FieldCodec<decltype(NormalizeFloatingNumbersBindings::bind_normalize)>::Stored>::read(access, value.fields_.get<3>()),
+            FieldRead<typename FieldCodec<decltype(NormalizeFloatingNumbersBindings::qualify_struct_decomposition)>::Stored>::read(access, value.fields_.get<4>())};
     }
 };
 

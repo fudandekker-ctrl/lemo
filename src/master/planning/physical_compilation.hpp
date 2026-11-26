@@ -23,6 +23,7 @@ private:
 };
 struct CompiledPartition : ComputationPartition {
     uint32_t native_variant = 0;
+    std::map<uint32_t,ComputationInputOrigin> input_origins;
 };
 // Query-local construction graph. Leaf encodings are retained by checked bases;
 // only final graphs become protocol regions.

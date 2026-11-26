@@ -1,3 +1,4 @@
+#include "lemo/execution/collect_metrics_exec.hpp"
 #include "native_rdd_execution_internal.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/expand_exec.hpp"
@@ -355,7 +356,7 @@ std::vector<Region> regions(const e::PlanningBorrow<const NativeBatchPlanningRDD
             if (const auto narrow=e::CurrentAccess::get().cast<const NativeNarrowPlanningRDD>(boundary)) {
                 one_to_one(narrow,narrow->parent());
                 require(physical->children().size()==1 &&
-                    (::lemo::is_native_projection(physical) || e::CurrentAccess::get().cast<const e::FilterExec>(physical) ||
+                    (::lemo::is_native_projection(physical) || e::CurrentAccess::get().cast<const e::CollectMetricsExec>(physical) || e::CurrentAccess::get().cast<const e::FilterExec>(physical) ||
                      e::CurrentAccess::get().cast<const e::SortExec>(physical) || e::CurrentAccess::get().cast<const e::BaseLimitExec>(physical) || e::CurrentAccess::get().cast<const e::ExpandExec>(physical)) &&
                     physical->children()[0]->fast_equals(*narrow->parent()->region()) &&
                     same_attributes(physical->children()[0]->output(),narrow->parent()->region()->output()),"native narrow physical/RDD parent differs");
@@ -682,5 +683,36 @@ std::vector<p::PhysicalSourcePartition> coalesced_source_splits(
     require(grouped.size()==size_t(coalesced.get_num_partitions()),
         "native Coalesce groups changed the actual output partition count");
     return grouped;
+}
+RequestedRead locate_read(const e::PlanningBorrow<const NativeBatchPlanningRDD> &root,
+        const std::vector<Region> &lineage, const NativeRDDPath &path) {
+    require(!lineage.empty() && lineage.back().root == root,"source read path has no actual root region");
+    auto current = root;
+    size_t region = lineage.size()-1;
+    std::optional<uint32_t> port;
+    for (auto child : path) {
+        const auto children = current->inputs();
+        require(child < children.size(),"source read path is outside actual RDD input positions");
+        const auto next = e::CurrentAccess::get().cast<const NativeBatchPlanningRDD>(children[child]);
+        require(bool(next),"source read path crosses foreign RDD lineage");
+        const auto &record = lineage.at(region);
+        if (e::CurrentAccess::get().cast<const NativeUnionPlanningRDD>(current)) {
+            require(record.root == current && record.parents.size() == children.size() &&
+                lineage.at(record.parents.at(child)).root == next,
+                "source read Union occurrence differs from its actual evaluation scope");
+            region = record.parents.at(child); port.reset();
+        } else {
+            // Local Join inputs are compiled inside this computation. Preserve
+            // the actual left/right occurrence even for one shared reader.
+            if (e::CurrentAccess::get().cast<const NativeJoinPlanningRDD>(current)) port = child;
+            std::optional<size_t> selected;
+            for (auto parent : record.parents) if (lineage.at(parent).root == next) {
+                require(!selected,"source read path has ambiguous region parent identity"); selected = parent;
+            }
+            if (selected) { region = *selected; port.reset(); }
+        }
+        current = next;
+    }
+    return {path,e::CurrentAccess::get().identity_key(current),region,port};
 }
 } // namespace lemo::native_rdd_execution_detail

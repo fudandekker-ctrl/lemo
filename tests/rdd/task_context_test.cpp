@@ -259,11 +259,29 @@ void interruptible_iterator() {
     std::weak_ptr<Context> weak_context = context; std::weak_ptr<Batches> weak_delegate = batches;
     context.reset(); batches.reset(); check(!weak_context.expired() && !weak_delegate.expired(), "native wrapper retains leases");
 }
+void native_metric_completion() {
+    const NativeTaskMetricContribution empty{17, std::string(64, 'a'), {}};
+    Context successful;
+    successful.record_native_metric(empty);
+    intercept<std::logic_error>([&] { successful.completed_native_metrics(); });
+    check(successful.seal_native_metric_candidates().size() == 1, "sealing lost private native state");
+    intercept<std::logic_error>([&] { successful.record_native_metric(empty); });
+    successful.mark_task_completed();
+    const auto completed = successful.completed_native_metrics();
+    check(completed.size() == 1 && completed[0].accumulator == 17 && !completed[0].state,
+        "successful zero contribution lost source identity");
+    Context failed; failed.record_native_metric(empty);
+    failed.mark_task_failed(error("failed body")); failed.mark_task_completed();
+    intercept<std::logic_error>([&] { failed.completed_native_metrics(); });
+    Context killed; killed.record_native_metric(empty); killed.mark_interrupted("cancelled"); killed.mark_task_completed();
+    intercept<std::logic_error>([&] { killed.completed_native_metrics(); });
+    Context bad; intercept<std::logic_error>([&] { bad.record_native_metric({17, "bad", {}}); });
+}
 } // namespace
 int main() {
     try {
         identity_and_thread_local(); callbacks(); callback_failures(); callback_concurrency();
-        cancellation_and_resources(); interruptible_iterator(); native_execution_and_body();
+        cancellation_and_resources(); interruptible_iterator(); native_execution_and_body(); native_metric_completion();
         std::cout << "TaskContext lifecycle / InterruptibleIterator contracts passed\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

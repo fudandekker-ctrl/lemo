@@ -186,7 +186,7 @@ SparkPlan::JsonFields BroadcastHashJoinExec::json_fields() const {
 }
 PlanningRDD::Ptr BroadcastHashJoinExec::do_execute() const {
     const NativeBroadcastJoinSides sides(build_side());
-    if (!sides.supports(join_type()) || is_null_aware_anti_join())
+    if (!sides.supports(join_type()))
         throw std::invalid_argument("native BroadcastHashJoin requires Inner either build side, LeftOuter/LeftSemi/LeftAnti BuildRight or RightOuter BuildLeft");
     // Source evaluates executeBroadcast before the streamed execute. The native
     // value declares a complete build job; only the DAG materializes its data.

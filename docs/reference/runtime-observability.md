@@ -29,6 +29,7 @@ QueryService 在接纳请求前保留 session 下的 `.query-logs` 命名空间�
 | 输出位置/所有者 | 事件与内容 |
 |---|---|
 | `events.log` / Coordinator | `attempt_state`；请求/session、Query、Task/Attempt、Stage round、固定 Worker 身份、状态与耗时 |
+| `events.log` / source AQE | `adaptive_source_revision`：source 控制器候选已安装且回执完成；`stage_id/tasks_before/tasks_after`，不作为恢复或选中输出依据 |
 | 根目录 `logs/scheduling.log` / TaskScheduler 接口 | `dispatch`；sequence、ticket、request_id、query_id、Task/Attempt、Worker、wait_ns |
 | `materializations.log` / StageOutputTracker | `materializations_opened/closed`、`materialization_ready/invalidated`；Query、Stage、generation 及原统计；`statistics` 是保留原统计编码的转义字符串，外层每条事件仍为一行 JSON |
 | `cleanup.log` / Coordinator | 远端结果保留/清理未确认、Worker close/资源清理、本地文件清理；保留原状态、路径、Worker 和错误 |

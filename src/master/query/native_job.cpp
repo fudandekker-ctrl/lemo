@@ -1,4 +1,5 @@
 #include "lemo/master/native_job.hpp"
+#include "lemo/master/plan_comparison.hpp"
 #include "lemo/master/stage_outputs.hpp"
 #include "lemo/scheduler/active_job.hpp"
 #include "lemo/scheduler/result_stage.hpp"
@@ -148,7 +149,10 @@ int64_t now_ms() {
 
 struct NativeJobExecution::Impl {
     std::shared_ptr<const NativeJobCompilation> compilation;
+    NativeJobCompilation::MetricsPreparation prepare_metrics;
     std::shared_ptr<const ExecutionPlanSnapshot> initial;
+    std::shared_ptr<const ExecutionPlanSnapshot> installed;
+    std::set<int32_t> retired_stage_ids;
     std::shared_ptr<StageOutputTracker> outputs;
     AsyncLogFile log;
     std::map<int32_t, const NativeCompiledStage *> definitions;
@@ -263,6 +267,8 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
     require(compilation && snapshot && outputs && snapshot->query() == outputs->query(), "native Job missing execution owners");
     require(execution_plan_matches_validation(snapshot->plan(), compilation->definition), "native Job compilation differs from initial plan");
     impl_->compilation = std::move(compilation); impl_->initial = std::move(snapshot);
+    impl_->installed = impl_->initial;
+    if (impl_->compilation->make_metrics_completion) impl_->prepare_metrics = impl_->compilation->make_metrics_completion();
     impl_->outputs = std::move(outputs); impl_->log = std::move(log);
     impl_->outputs->require_active();
     for (const auto &definition : impl_->compilation->stages) {
@@ -271,6 +277,18 @@ NativeJobExecution::NativeJobExecution(std::shared_ptr<const NativeJobCompilatio
         (void)stage_definition(*impl_->initial, definition.execution_stage);
     }
     require(impl_->definitions.count(impl_->compilation->result_stage), "native Job missing final source Stage");
+    for (const auto &stage : impl_->initial->plan().stages) {
+        bool metrics = stage.native_fragment && !task_metrics_bindings(*stage.native_fragment).empty();
+        for (const auto &fragment : stage.native_variants) metrics |= !task_metrics_bindings(fragment).empty();
+        if (!metrics) continue;
+        bool source_result = false, source_map = false;
+        for (const auto &source : impl_->compilation->stages) if (source.execution_stage == stage.id) {
+            if (source.broadcast || source.id == impl_->compilation->result_stage) source_result = true;
+            else source_map = true;
+        }
+        require(source_result != source_map && bool(impl_->prepare_metrics),
+            "native metrics require an unambiguous source Task role and completion adapter");
+    }
     const auto &result = *impl_->definitions.at(impl_->compilation->result_stage);
     require(!result.broadcast && !result.exchange && !result.shuffle_id && result.execution_stage == impl_->initial->plan().result_stage &&
         result.output_port == impl_->initial->plan().result_port, "native Result Stage mapping differs from execution result");
@@ -295,9 +313,108 @@ NativeJobExecution::~NativeJobExecution() {
         if (impl_->result_observer) std::terminate();
     }
 }
+void NativeJobExecution::replace_unstarted_plan(const ValidatedAdaptivePlan &proof,
+        std::shared_ptr<const NativeJobCompilation> replacement) {
+    require(!impl_->closed && !impl_->publication && proof.base() == impl_->installed && proof.snapshot() &&
+        proof.snapshot()->query() == impl_->initial->query(), "native Job replacement lost its installed version");
+    impl_->outputs->require_active();
+    const auto next = proof.snapshot();
+    // Instantiated native Stages are the actual source objects already exposed
+    // to scheduling/recovery. Even a still-missing output cannot thaw them.
+    for (const auto &entry : impl_->domains) entry.second->matches(*next);
+    if (!proof.graph_replacement()) {
+        require(!replacement, "native read revision cannot replace source Stage witnesses");
+        impl_->installed = next;
+        return;
+    }
+    require(replacement && !impl_->result_job && impl_->jobs.empty() && impl_->broadcast_jobs.empty() &&
+        !impl_->prepared && !impl_->stages.count(impl_->compilation->result_stage),
+        "native graph replacement follows Result submission or lacks compilation");
+    require(execution_plan_matches_validation(next->plan(), replacement->definition) &&
+        replacement->result_stage == impl_->compilation->result_stage,
+        "native graph replacement changed Result identity or its validated definition");
+
+    // Copy only the new graph. Fresh lowering must not register another action,
+    // recreate the listener, or replace the original result observer/properties.
+    auto compilation = std::make_shared<NativeJobCompilation>(*impl_->compilation);
+    compilation->stages = replacement->stages;
+    compilation->definition = replacement->definition;
+    std::map<int32_t,const NativeCompiledStage *> definitions;
+    std::set<uint32_t> execution_stages;
+    for (const auto &definition : compilation->stages) {
+        require(definition.provenance && !definition.broadcast && !impl_->retired_stage_ids.count(definition.id) &&
+            definitions.emplace(definition.id,&definition).second,
+            "native graph has duplicate, retired or non-Hash source Stage witnesses");
+        const auto &planned = stage_definition(*next,definition.execution_stage);
+        execution_stages.insert(definition.execution_stage);
+        if (definition.id == compilation->result_stage) {
+            require(!definition.exchange && !definition.shuffle_id &&
+                definition.execution_stage == next->plan().result_stage && definition.output_port == next->plan().result_port,
+                "native replacement lost its unique Result mapping");
+        } else {
+            require(definition.exchange && definition.shuffle_id,
+                "native replacement map Stage lacks actual Shuffle identity");
+            const auto exchange = std::find_if(planned.exchanges.begin(),planned.exchanges.end(),[&](const auto &value) {
+                return value.id == *definition.exchange && value.port == definition.output_port;
+            });
+            require(exchange != planned.exchanges.end() && exchange->kind == ExchangeKind::Hash,
+                "native replacement Stage differs from its actual Hash cut");
+        }
+    }
+    require(definitions.count(compilation->result_stage) && execution_stages.size() == next->plan().stages.size(),
+        "native replacement has incomplete execution Stage coverage");
+    for (const auto &stage : next->plan().stages) {
+        bool metrics = stage.native_fragment && !task_metrics_bindings(*stage.native_fragment).empty();
+        for (const auto &fragment : stage.native_variants) metrics |= !task_metrics_bindings(fragment).empty();
+        if (!metrics) continue;
+        bool source_result = false, source_map = false;
+        for (const auto &source : compilation->stages) if (source.execution_stage == stage.id) {
+            if (source.id == compilation->result_stage) source_result = true;
+            else source_map = true;
+        }
+        require(source_result != source_map && bool(impl_->prepare_metrics),
+            "native replacement metrics lack an unambiguous source Task role or original completion adapter");
+    }
+    for (const auto &entry : definitions) {
+        std::set<int32_t> unique;
+        for (auto parent : entry.second->parents) require(parent != entry.first && definitions.count(parent) &&
+            unique.insert(parent).second, "native replacement has duplicate or foreign parents");
+    }
+    std::set<int32_t> visited, visiting;
+    const std::function<void(int32_t)> visit = [&](int32_t id) {
+        if (visited.count(id)) return;
+        require(visiting.insert(id).second, "native replacement source Stage graph is cyclic");
+        for (auto parent : definitions.at(id)->parents) visit(parent);
+        visiting.erase(id); visited.insert(id);
+    };
+    for (const auto &entry : definitions) visit(entry.first);
+    const auto same_stage = [](const NativeCompiledStage &left,const NativeCompiledStage &right) {
+        return left.id == right.id && left.execution_stage == right.execution_stage &&
+            left.output_port == right.output_port && left.exchange == right.exchange &&
+            left.shuffle_id == right.shuffle_id && left.provenance == right.provenance &&
+            left.parents == right.parents && left.broadcast == right.broadcast;
+    };
+    for (const auto &entry : impl_->stages) {
+        const auto found = definitions.find(entry.first);
+        require(found != definitions.end() && same_stage(*impl_->definitions.at(entry.first),*found->second),
+            "native graph replacement changed an instantiated source Stage or its parents");
+    }
+    auto retired = impl_->retired_stage_ids;
+    for (const auto &entry : impl_->definitions) if (!definitions.count(entry.first)) retired.insert(entry.first);
+    // All allocations and validation precede publication. The enclosing DAG
+    // callback owns installation failure; no private rollback/output authority.
+    // Result I/O workers borrow Stage-role metadata while healthy prefix Tasks
+    // complete. Publish the immutable version without racing those readers;
+    // the original metrics adapter/ledger is never recreated by replanning.
+    std::atomic_store(&impl_->compilation,std::shared_ptr<const NativeJobCompilation>(std::move(compilation)));
+    impl_->definitions.swap(definitions);
+    impl_->retired_stage_ids.swap(retired);
+    impl_->installed = next;
+}
 void NativeJobExecution::before_begin(std::shared_ptr<const ExecutionPlanSnapshot> snapshot, uint32_t stage,
     uint64_t next_round, const std::vector<uint32_t> &missing) {
-    require(!impl_->closed && !impl_->publication && snapshot && snapshot->query() == impl_->initial->query() && next_round,
+    require(!impl_->closed && !impl_->publication && snapshot && snapshot == impl_->installed &&
+        snapshot->query() == impl_->initial->query() && next_round,
         "native Job invalid before-begin scope");
     impl_->outputs->require_active();
     const auto &planned = stage_definition(*snapshot, stage);
@@ -389,7 +506,8 @@ void NativeJobExecution::stage_completed(uint32_t stage, uint64_t round) {
 }
 void NativeJobExecution::prepare_result(std::shared_ptr<const ExecutionPlanSnapshot> snapshot,
     std::shared_ptr<const Materialization> materialization) {
-    require(!impl_->closed && !impl_->publication && impl_->result_job && snapshot && materialization,
+    require(!impl_->closed && !impl_->publication && impl_->result_job && snapshot &&
+        snapshot == impl_->installed && materialization,
         "native Job result preparation outside active scope");
     impl_->outputs->require_active();
     const auto &definition = *impl_->definitions.at(impl_->compilation->result_stage);
@@ -499,6 +617,18 @@ void NativeJobExecution::close(std::exception_ptr error) noexcept {
     // External Job/Stage references retain their immutable provenance/parents.
     // Availability continues through the original (now retired) Shuffle scope.
     impl_->stages.clear(); impl_->domains.clear();
+}
+std::function<bool()> NativeJobExecution::prepare_task_metrics(const TaskSpec &spec, const ResultManifest &result) const {
+    if (result.metrics.empty()) return {};
+    if (!impl_->prepare_metrics) throw std::logic_error("native Job has no metrics completion adapter");
+    bool source_result = false, source_map = false;
+    const auto compilation = std::atomic_load(&impl_->compilation);
+    for (const auto &stage : compilation->stages) if (stage.execution_stage == spec.identity.stage_id) {
+        if (stage.broadcast || stage.id == compilation->result_stage) source_result = true;
+        else source_map = true;
+    }
+    if (source_result == source_map) throw std::logic_error("native metrics Task has ambiguous source Stage kind");
+    return impl_->prepare_metrics(spec, result, source_result);
 }
 std::shared_ptr<const scheduler::ActiveJob> NativeJobExecution::job() const { return impl_->result_job; }
 std::exception_ptr NativeJobExecution::action_failure() const { return impl_->action_error; }

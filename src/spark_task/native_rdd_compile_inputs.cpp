@@ -293,7 +293,7 @@ NativeRDDCompiledRegion compile_native_coalesced_region(const NativeBatchPlannin
     std::vector<NativeTaskInputBinding> bindings{{scan,[&](d::Connection &target,const NativeTaskIndexAllocator &) {
         return compile_native_scan_input(target,*scan,source,*binder,mapping);
     }}};
-    NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
+    NativeTaskRegionOptions options;options.binder=binder.get();options.allocate_index=[&]{return binder->GenerateTableIndex();};
     NativeLogicalPlan plan;plan.root=compile_native_task_region(connection,cutoff->children()[0],bindings,options);
     if(&rdd!=coalesced) {
         std::vector<NativeTaskInputBinding> grouped{{cutoff,[&](d::Connection &,const NativeTaskIndexAllocator &) {

@@ -4,6 +4,10 @@
 #include "lemo/catalyst/expressions/named_argument_expression.hpp"
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression/bound_case_expression.hpp>
+#include <duckdb/planner/expression/bound_constant_expression.hpp>
+#include <duckdb/planner/expression/bound_lambda_expression.hpp>
+#include <duckdb/planner/expression_iterator.hpp>
 namespace lemo {
 void qualify_native_scalar_udf(const catalyst::PythonUDF &udf) {
     const auto function = udf.scalar_function();
@@ -121,6 +125,46 @@ bool is_native_grouping_callable(const catalyst::NativeScalarFunction &function)
 }
 duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Connection &connection,
     const catalyst::NativeScalarFunction &function) {
+    if (const auto *ordered = dynamic_cast<const catalyst::OrderedFilterCallable *>(&function)) {
+        // Fixed DuckDB 2.0.0 execute_case.cpp selects inner first, then executes
+        // only the selected outer rows. Do not lower this to a conjunction:
+        // execute_conjunction.cpp may adaptively reorder its children.
+        auto inner = restore_native_callable(connection, *ordered->inner());
+        auto outer = restore_native_callable(connection, *ordered->outer());
+        const auto &input_type = ordered->argument_type().native_type;
+        const auto qualify = [&](duckdb::Expression &expression) {
+            if (expression.GetReturnType() != duckdb::LogicalType::BOOLEAN)
+                throw std::invalid_argument("ordered filter native result must remain BOOLEAN");
+            // ExpressionIterator respects bound-lambda scope boundaries. A
+            // restored nested invoke's bind-data locals are not outer slots.
+            duckdb::ExpressionIterator::VisitExpression<duckdb::BoundReferenceExpression>(expression,
+                [&](const duckdb::BoundReferenceExpression &reference) {
+                    if (reference.Index() != 0 || !reference.GetReturnType().EqualsIncludingCollation(input_type))
+                        throw std::invalid_argument("ordered filter native input slot/type mismatch");
+                });
+        };
+        qualify(*inner); qualify(*outer);
+        const auto boolean = [](bool value) {
+            return duckdb::make_uniq<duckdb::BoundConstantExpression>(duckdb::Value::BOOLEAN(value));
+        };
+        // Spark's combined function returns primitive Boolean. Native NULL
+        // predicates have the same rejection result as a standalone filter;
+        // normalize both leaves to non-NULL Boolean, without evaluating twice.
+        auto outer_boolean = duckdb::make_uniq<duckdb::BoundCaseExpression>(
+            std::move(outer), boolean(true), boolean(false));
+        auto body = duckdb::make_uniq<duckdb::BoundCaseExpression>(
+            std::move(inner), std::move(outer_boolean), boolean(false));
+        // Bind data owns the body. The caller's actual input expression is
+        // substituted only at invoke's single argument, so volatile or throwing
+        // deserializers run once, not once for each occurrence in the body.
+        duckdb::vector<duckdb::unique_ptr<duckdb::Expression>> arguments;
+        arguments.push_back(duckdb::make_uniq<duckdb::BoundLambdaExpression>(
+            duckdb::ExpressionType::LAMBDA, duckdb::LogicalType::LAMBDA, std::move(body), 1));
+        arguments.push_back(duckdb::make_uniq<duckdb::BoundReferenceExpression>(input_type, 0));
+        // Native invoke propagates the body's volatility/fallibility and owns
+        // evaluation, vector selection, lambda state and definition serde.
+        return bind_native_scalar(connection, "main", "invoke", std::move(arguments));
+    }
     if (const auto *scalar = dynamic_cast<const NativeExpressionFunction *>(&function))
         return restore_native_expression(connection, scalar->snapshot());
     const auto *native = dynamic_cast<const NativeExpressionCallable *>(&function);
@@ -138,8 +182,6 @@ duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Co
     return restore_native_expression(connection,native->snapshot());
 }
 duckdb::unique_ptr<duckdb::Expression> restore_native_callable(duckdb::Connection &connection, const catalyst::NativeScalarCallable &callable) {
-    const auto *native = dynamic_cast<const NativeExpressionCallable *>(&callable);
-    if (!native) throw std::invalid_argument("unported native callable definition provider");
     return restore_native_scalar_function(connection,callable);
 }
 } // namespace lemo

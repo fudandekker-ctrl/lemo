@@ -20,6 +20,9 @@ catalyst::PlanningBorrow<const catalyst::NativeScalarFunction> bind_native_scala
 // preserve the native collation key and must be paired with first(original).
 std::optional<catalyst::NativeCallablePtr> bind_native_grouping_callable(duckdb::Connection &, catalyst::AnnotatedType);
 bool is_native_grouping_callable(const catalyst::NativeScalarFunction &);
+// OrderedFilterCallable restores recursively to native invoke/CASE. The input
+// is computed once; only TRUE inner rows call outer; NULL predicates reject.
+// Leaf snapshot environment checks and native exception/volatility remain.
 duckdb::unique_ptr<duckdb::Expression> restore_native_scalar_function(duckdb::Connection &, const catalyst::NativeScalarFunction &);
 duckdb::unique_ptr<duckdb::Expression> restore_native_callable(duckdb::Connection &, const catalyst::NativeScalarCallable &);
 } // namespace lemo

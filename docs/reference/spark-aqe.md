@@ -6,6 +6,16 @@
 
 本页按迁移快照 `9dcc3a67` 说明接口及生产拥有边。`native_read_planning` 与 `native_aqe_rdd_execution` 是限定读入口和 AQE 网络交接的复现入口；历史局部构建/运行不能认证当前整图、全部 Catalyst/Spark 夹具、heap/失败合同、正式 PG 或完整 AQE。本文没有重新运行这些测试，LogicalQueryStage 回链保护保留。
 
+## PG 单 Hash source AQE 入口
+
+`--planning-engine spark` 将 master 的 AQE 总开关与 coalesce 开关分别冻结到本次 SQLConf，并设置 `NativeReadPlanningConfiguration::source_single_hash_aqe`。application 在实际 RDD lowering 完成后，只对已有 read-policy 认证的终端 grouped Final/ENSURE_REQUIREMENTS Hash、两个 Stage 和唯一末端读域，装配 `make_source_coalesced_result_action`。沿用翻译版 AdaptiveSparkPlan、运行统计、CoalesceShufflePartitions 和既有 Worker 准入/安装，不使用 native coalesce 规则代替 source 控制器决策。不适用的查询在控制器构造前保留普通 Result action；构造或安装期间的合同错误不吞掉重试其他策略。原显式 `source_coalesced_aqe` 的资格拒绝语义不变，串联 Hash 不在此生产准入范围。
+
+native batch preparation 的通用 `adaptive_execution` 仍关闭：该通用 wrapper 尚不具备本项目执行适配；这里在同一 application 的真实 QueryExecution/RDD 和原 EP 上装配已有专用 Result action，不打开抽象 wrapper。默认 SparkPlanner 按固定源顺序先装入已有 LogicalQueryStageStrategy，使物化后 LP 中的 LogicalQueryStage 能保留其真实 PP 再规划。普通扫描、全局聚合及其他未资格形状保留各自现有执行路径。此接线不承诺完整广播、skew、DPP 或计算结构变更的重规划。
+
+`adaptive_source_revision` 仅在原 Coordinator 已安装 source 候选并完成回执后记录，包含 `stage_id/tasks_before/tasks_after`；日志不成为安装或恢复权威。具名 PG 场景 `spark-aqe`、`spark-aqe-off`、`spark-aqe-coalesce-off` 核对真实 Portal、三份固定文件 occurrence、COUNT 及 BIGINT 输入 SUM/MIN/MAX 的单独与混合聚合、全 NULL 分组、空输入、重复值完整行袋、选中 Task 域和 source 安装事件；运行证据须以实际报告为准。下文较早切片中的默认关闭及未验证结论仅对应各自快照。
+
+PG LP 转换后的 Aggregate 与结果槽使用 DuckDB 实际绑定的返回类型，PG 临时聚合返回描述不决定内部计算类型。整数 SUM 保持 `HUGEINT` 计算与状态；派生输入与其字段引用继承子 LP 的真实类型，仅在最外层公开结果投影复用已有 `HUGEINT` → 有界 `NUMERIC` / `DECIMAL(38,0)` 导出桥，其他公共类型不一致仍拒绝。该桥不代表完整 HUGEINT 公共输出域已支持；HUGEINT 集合分支尚未接入原生公共类型绑定，保持明确拒绝。Cast 若被优化器合入 Aggregate 结果表达式，其校验通过真实类型探针重绑定，并递归验证原聚合；不把未提取的 AggregateExpression 交给局部标量编译器。PG 场景同时核对 NUMERIC/BIGINT 返回 OID。
+
 ## 来源、结构与当前实现
 
 | 固定源码 / 类 | 当前C++ / 合同 |
@@ -862,17 +872,17 @@ canonicalization 按源先以实际 child.output 规范每个 key，再 copy(nam
 
 
 <a id="collected-subquery-result-interface"></a>
-### 已完成原生子查询结果接口（已实现，生产收集/状态未安装、未验证）
+### 已完成原生子查询结果接口（普通标量准备已接，生产广播仍未安装、未验证）
 
 本包在保留上一包 marker 未提交工作的基础上保护修改后同步 `origin/develop-spark` / `d1f2260cb873ba3b85fdd4510b715a8c7784643a` 并恢复；用户已明确确认前节结果接口方案，仍不编译/测试。实际核读固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 subquery.scala:117–181，以及 basicPhysicalOperators.scala:901–916 的 ReusedSubqueryExec.executeCollect 精确委托。实际核读 SubquerySuite.scala 的 SPARK-27279 和 whole-plan reuse 对实际代表身份的断言，未运行 JVM suite。原方案中的结果接口本次落地，未计完整 InSubqueryExec 状态流完成。
 
-[CollectedSubqueryResult](../../include/lemo/execution/collected_subquery_result.hpp)是仅代表已完成结果的受管角色，保存准确 types、row_count 和既有 LocalRelationData 存储对象；不创建 LocalRelation LP，不增加 Future、ready 位、发布单元或 Attempt 选择状态。非空对象可以表示真实零行结果，未就绪不能用零行对象代替。[BaseSubqueryExec](../../include/lemo/execution/spark_plan.hpp)增加 owner-local execute_collect 角色，缺 provider 默认明确拒绝；[ReusedSubqueryExec](../../src/execution/reused_subquery_exec.cpp)沿源直接调用实际 child.execute_collect，不经过 execute/prepare、不添加缓存或调度。provider 必须只读取实际完成结果，不得在 planning owner 等待外部 Task；目前只有夹具提供完成结果，生产收集器仍缺。
+[CollectedSubqueryResult](../../include/lemo/execution/collected_subquery_result.hpp)是仅代表已完成结果的受管角色，保存准确 types、row_count 和既有 LocalRelationData 存储对象；不创建 LocalRelation LP，不增加 Future、ready 位、发布单元或 Attempt 选择状态。非空对象可以表示真实零行结果，未就绪不能用零行对象代替。[BaseSubqueryExec](../../include/lemo/execution/spark_plan.hpp)增加 owner-local execute_collect 角色，缺 provider 默认明确拒绝；[ReusedSubqueryExec](../../src/execution/reused_subquery_exec.cpp)沿源直接调用实际 child.execute_collect，不经过 execute/prepare、不添加缓存或调度。provider 必须只读取实际完成结果，不得在 planning owner 等待外部 Task；普通 SubqueryExec 已由 [B01 正式入口准备链](catalyst-rules.md#optimizer-basic-sql-closure)供给实际完成结果；通用/DPP生产广播收集不由该链补齐。
 
 [组合适配器](../../include/lemo/cli/native_subquery_result.hpp)用已有 catalyst_local_relation_data / NativeLocalRelationSnapshot 封闭资格交接复用 NativeLocalRelationData 的原生不可变 backing。它只组合执行角色与原生适配角色，留在两者之上的入口层，不使 lemo_catalyst_duckdb 反向依赖 lemo_spark_execution；没有新增生产库依赖边。复用已有受控 Connection、精确类型校验和标准封闭 wrapper，原任意 shared Connection 仍拒绝；不扫描/投影/比较行、不引入 codec。结果与 backing 由 Member/Trace 和既有 native 资格生命周期保留，最后根释放后沿原收集机制回收。
 
 原 spark_reuse_exchange_and_subquery 夹具补真实 DuckDB 两列含 NULL/重复的 collection 身份/行数、完成 typed 空集、not-ready 拒绝、复用/复制精确委托、失败传播、placeholder 缺 provider 拒绝、任意 Connection 拒绝，以及仅复用计划外根跨 frame/GC 保活与最后根释放。测试目标增加既有 lemo_catalyst_duckdb 链接以创建真实 native backing，仅测试链接，不修改生产依赖。没有声称上述数据完成了 InSubqueryExec 成员查询：此处保留原完整行数据，单列提取/多列行值、lazy inSet、resultBroadcast、canonical 清结果和原生 membership 已由[后继状态切片](#in-subquery-exec-state)接入显式 provider；生产广播/安装仍未完成。
 
-本包与仍未提交的 marker 组成同一固定完整 Git tree 做独立静态审查。按要求未编译、不运行测试、--list 或文档/模块检查器；git diff 检查及源码对照不等于编译/运行通过，后续获准验证仍走 prepare_dev.py / run_tests.py。生产 Result action→collection 数据交接、非 DPP 广播与完整 DPP/default controller 均保留；DAG/Attempt/OutputTracker 权威、Worker wire 和恢复语义未改变。
+本包与仍未提交的 marker 组成同一固定完整 Git tree 做独立静态审查。按要求未编译、不运行测试、--list 或文档/模块检查器；git diff 检查及源码对照不等于编译/运行通过，后续获准验证仍走 prepare_dev.py / run_tests.py。普通 SubqueryExec 的 Result action→collection 数据交接已在 [B01](catalyst-rules.md#optimizer-basic-sql-closure)接入，尚未运行；非 DPP 广播与完整 DPP/default controller 仍保留。DAG/Attempt/OutputTracker 权威、Worker wire 和恢复语义未改变。
 
 
 <a id="in-subquery-exec-state"></a>
@@ -964,7 +974,7 @@ process_materialization_events 一次 drain 按到达顺序发布所有成功/�
 - [AdaptiveRulesHolder](../../include/lemo/execution/adaptive/adaptive_rules_holder.hpp)保存四类有序扩展：stage preparation、runtime optimizer、stage optimizer、post-planner strategy；全部图边经 Member/Trace，空扩展是合法的源默认值，不代表空默认规则。QueryExecutionSession 提供稳定的默认空 holder；NativeReadSessionOptions 可传入实际 holder，由同 Session 保留。现 controller 默认消费 runtime optimizer、post-planner、stage preparation 和 stage optimizer 四组扩展，均追加在对应源默认组之后。
 - 同一 AdaptiveSparkPlanExec 默认创建并保留实际 AQEOptimizer，追加该 Session 的 runtimeOptimizerRules；NativeReadSession 的本地关系、CAST、投影、常量/Least、grouping 与日志依赖复用现有受控 DuckDB 规划服务。NULL-safe 键 default factory 沿原 native planner 明确拒绝，广播 all-null-key 特例的事实 provider 仍缺；不据此扩大原 native 语义支持域。
 - 默认成本使用原 SimpleCostEvaluator；typed SQLConf 接入 forceOptimizeSkewedJoin（3.3.0、默认 false）与 customCostEvaluatorClass（3.2.0、optional）。显式 class 配置只交 Session 的 C++ provider，缺 provider 或返回空对象拒绝，不能回落到默认模型；未迁入 JVM 反射或宣称 NativeReadSession 有实际自定义插件。optimizer、cost、required distribution 由单 owner 在首次 action 初始准备前依源顺序建立并保留，适配 C++ 构造期间不能调用派生 provider 的约束；首次直接访问也初始化同一缓存。
-- [AQEUtils](../../src/execution/adaptive/aqe_utils.cpp)在当前已有 PP 类型域保留 root Hash repartition 的列键/显式分区数，经 Filter、local Sort 和保留键的 Project 递归；Project 隐藏键返回 None，其余节点返回 Some(Unspecified)。ClusteredDistribution 消费 Session 的 requireAllClusterKeysForDistribution（3.3.0、internal、默认 false）。subquery 总是 Some(Unspecified)，None 与 Unspecified 独立缓存。已增加 DeserializeToObjectExec 的源递归分支；CollectMetricsExec 仍缺，未按节点名字伪造支持。
+- [AQEUtils](../../src/execution/adaptive/aqe_utils.cpp)在当前已有 PP 类型域保留 root Hash repartition 的列键/显式分区数，经 Filter、local Sort 和保留键的 Project 递归；Project 隐藏键返回 None，其余节点返回 Some(Unspecified)。ClusteredDistribution 消费 Session 的 requireAllClusterKeysForDistribution（3.3.0、internal、默认 false）。subquery 总是 Some(Unspecified)，None 与 Unspecified 独立缓存。已增加 DeserializeToObjectExec 的源递归分支；CollectMetricsExec 以实际类型递归 child；指标执行合同见[指标包](#collect-metrics-translation-design)。
 - [ValidateSparkPlan](../../src/execution/adaptive/validate_spark_plan.cpp)保留源递归：BroadcastQueryStage 只允许是 BHJ/BNLJ 直接 build child，probe 侧和普通子树继续验证，非法 Stage 抛原 InvalidAQEPlanException 并保留 actual plan。合法直接 build Stage 不展开内部 plan。该规则要求位于 EnsureRequirements 后；默认阶段准备组已将其放在原位置，不以单独调用替代完整装配。
 
 现有 spark_query_stage、native_read_session、sql_conf 夹具补 holder/Session 接入、真实默认 AQEOptimizer 与扩展运行、成本默认/配置/缺 provider/单实例、分区要求与隐藏键/子查询、BHJ/BNLJ 合法与非法位置、Session 配置捕获、跨 frame/GC 与最后根释放的断言。新源文件编入既有 lemo_spark_execution；未新增生产库依赖边、Job、Attempt、输出发布者、wire 或恢复语义。按用户要求未编译、未运行测试、--list 或文档/模块检查器；断言存在不是通过，无本次运行报告。
@@ -1266,7 +1276,11 @@ SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实�
 
 2026-11-26 `9c11bb909` 已发布 main。用户确认完整包后，沿固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 实现。ASPE.createQueryStages:531–573 / createNonResultQueryStages:586–649 的 C++ 主体已存在：Exchange cache 快查先于孩子遍历；child Stage 均发布物化后才创建父 Stage；二次 canonical cache/复用；泛型父按 children 顺序组合 newStages；Result 仅在无新非结果 Stage 且 child 均就绪时创建，重复 action 创建新 Result。原 materialize/event/replan、稳定 Broadcast 优先提交、失败清理继续复用，本包补实际 native 消费者，不重写这些机制。
 
-**入口与依赖身份。** NativeReadSession 保留既有 make_source_chained_hash_result_action 方法名，实际 source_hash_graph 已沿真实 NativeBatchPlanningRDD 的所有输入位置认证普通 Hash cuts，允许多个已有资格的分布式分支汇入 Join/聚合；按实际 RDD 身份去重共享 cut，主动拒绝循环、模糊 producer、未签发/非 Hash Exchange、外来 child 和多余 EP Stage。首域仍为原 grouped Final/Partial 及其已资格 Hash 输入图，不扩大本地算子、Broadcast/Range runtime 或表写入。bind_source_lineage 在同一次 owner frame 内复用实际 RDD 到 source PP 的映射，确保同一真实 cut 只签发一次 binding/derived Exchange；不以名字、canonical equality 或相等 clone 冒充 lowering 身份。这里的共享域是 lowering 实际复用同一 RDD/EP cut，不声称能合并两个分别签发的相等 native producer。
+**入口与依赖身份。** NativeReadSession 保留既有 make_source_chained_hash_result_action 方法名，实际 source_hash_graph 已沿真实 NativeBatchPlanningRDD 的所有输入位置认证普通 Hash cuts，允许多个已有资格的分布式分支汇入 Join/聚合；按实际 RDD 身份去重共享 cut，主动拒绝循环、模糊 producer、未签发/非 Hash Exchange、外来 child 和多余 EP Stage。通用 make_source_hash_result_action 按真实已降低图准入，不再要求末端 grouped Final/Partial；显式 make_source_coalesced_result_action 与 legacy chained 方法仍保留各自专用形态限制。不扩大本地算子、Broadcast/Range runtime 或表写入。bind_source_lineage 在同一次 owner frame 内复用实际 RDD 到 source PP 的映射，确保同一真实 cut 只签发一次 binding/derived Exchange；不以名字、canonical equality 或相等 clone 冒充 lowering 身份。这里的共享域是 lowering 实际复用同一 RDD/EP cut，不声称能合并两个分别签发的相等 native producer。source Exchange reuse 开启时，入口额外比较独立 cut 的 canonical key；若同 key 对应不同 lowering producer，在创建任何 source Stage 前明确拒绝，避免原 source cache 复用到另一 native 输出权威。真正共享 RDD 在此前已按实际身份去重，不受该门禁影响；关闭 reuse 仍允许独立相等 cut 的保守执行。
+
+**根结果入口（2026-11-26 `22bf012cd` 已发布 main，待验收）。** application 既有 source_coalesced_aqe opt-in 现在直接交给原通用 Result action，不再依据 source_final_reader 的 grouped Final 根形态分派。make_source_hash_result_action 先核同一 Session/QueryExecution、实际 to_rdd 和冻结 result_plan.matches，再由共用 qualify_source_hash_graph 证明实际 SQLPlanningRDD、至少一个真实签发 Hash cut、每 cut 一个 EP producer 以及唯一无 Exchange Result；无表写入、多余 Stage、非 Hash/外来 child、独立 canonical 冲突等旧拒绝保持。legacy chained 复用该证明但仍要求 grouped Final/Partial 及至少两个 cut。由已有 native backend/Task 编译器资格限定本地计算，通用入口不另造 Join 白名单或放宽 native 资格；没有 cut 的查询也不进入本入口。
+
+多个 Hash 分支的直接 Join 结果因而可进入同一 source Stage 创建/物化/Result 交接，省去末端聚合的附加条件。原 driver 的 fallback 从原 PP 仅替换 registry 认证且实际已物化的 Exchange；Result 根前沿及所有源域仍由原 registry 与冻结 EP 逐项对账。多读候选仍整体拒绝，单读候选仍须通过原 reducer 区间、真实 Task 输入端口和完整 mapper 覆盖证明才可能安装；不把入口准入解释为联合 coalescing 已支持。AQE 关闭沿明确普通 Result 配置路径，不新增错误后的旧链回退。本包只扩既有 source_coalesced_aqe 显式通用入口；远端 a057eb2fd 的正式 PG source_single_hash_aqe 仍按其原两 Stage/单 read-policy 资格选专用入口，不据此宣称 PG 已默认开放 Hash DAG。取消/失败/FetchFailed 与 Result 后读取恢复沿原 owner，本次未改 wire、调度或状态权威。实读固定 ASPE.scala:531–573、633–650 的通用 child/Result 创建，以及 AdaptiveQueryExecSuite.scala:890–935 的物化异常/取消片段；采纳其与根算子无关的 Result 创建机制，仅在既有 native lowering 边界证明可执行域。该补充未新增或运行测试、未编译或独立 review，直接 Join 结果、相关优化关闭和故障恢复仍需集中运行验收。
 
 **兄弟 Stage 准入。** NativeAdaptiveSparkPlanExec 用受管且逐项 Trace 的 Exchange 候选队列取代唯一 pending 槽；保原 before/provisional/chosen、post-stage 规则及 exact receipt，按原 source 遍历顺序逐项结清，不预分配 Stage ID，也不在 child 未就绪时创建父 Stage。同遍多个候选和无优化后续兄弟均不会覆盖队首；同一已签发 cut 的多个 source 出现共用首个准入项，启用 Exchange reuse 时，后续出现沿原 canonical cache 复用真实 Stage。关闭该优化时仍按源创建各出现的 Stage；registry 只为同一签发 cut 的原 Exchange/自身构造 clone 记录 exact alias，共用原 runtime/outcome，不以 equality 放宽外来 clone。已构造 cell 见证本 cut 已结清准入，后续出现不重新排候选；不靠开启可选 reuse 才能运行共享图。native 若先请求后一个待准入兄弟，Result action 先通过实际 revision driver 的 prepare/false finish/一次性回执结清其 source 前缀；这些前置候选可合法拒绝，EP 不安装，然后才处理当前 consumer。这样保 Stage ID 创建点和注册先于 native completion；不把外来 consumer 的候选交给当前 Coordinator gate，也不改变原 DAG 就绪/提交顺序。未关联当前 pending 队列的独立 Stage 不消费队首回执。关闭 native replanning 时循环结清全部保守回执，不依赖额外完成事件。
 
@@ -1276,4 +1290,205 @@ SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实�
 
 职责与依赖不变：entry 持实际 lowering 身份、候选/回执和图见证；execution 持 ASPE/QueryStage/物化队列；Coordinator/OutputTracker/Attempt/Shuffle/TaskScheduler 独占 EP 安装、选中输出、FetchFailed 补算、取消及清理。未增加 Worker wire、Stage 类型、执行阶段、跨 execution 句柄、输出账本或本地计算器。旧串联包的历史报告只覆盖原制品；本节是其普通 Hash DAG 后继源码，不把旧串联验收外推到本包。
 
-**来源与验证边界。** 实读上述固定 ASPE 段、DAGScheduler.getMissingParentStages:764–802 的真实依赖遍历，以及 AdaptiveQueryExecSuite 的 SPARK-30291 物化异常、SPARK-47148 取消相关片段；采纳 source Stage 就绪/创建顺序与真实父域约束，native 队列/候选拒绝/EP 身份证明是 PG+DuckDB 既有运行时边界适配，不照搬 JVM 执行。未核读该 suite 全部用例，未运行 JVM suite。本包只写源码与同步文档并自查差异，未编译、测试、新增测试或独立 review，无运行报告。多 ready sibling/反序 native gate、两侧 Hash Join 后聚合、共享 cut/重复 action、关闭优化及候选拒绝、分支失效/健康兄弟、迟到代、Result 前后 FetchFailed/取消/GC 均留待集中验收；T29 不因此关闭或记为通过。
+**来源与验证边界。** 实读上述固定 ASPE 段、DAGScheduler.getMissingParentStages:764–802 的真实依赖遍历，以及 AdaptiveQueryExecSuite 的 SPARK-30291 物化异常、SPARK-47148 取消相关片段；采纳 source Stage 就绪/创建顺序与真实父域约束，native 队列/候选拒绝/EP 身份证明是 PG+DuckDB 既有运行时边界适配，不照搬 JVM 执行。未核读该 suite 全部用例，未运行 JVM suite。初始发布 `9c11bb909` 未编译、测试、新增测试或独立 review。以 main `69e8c6b66` 为基线整合时保留该版兄弟准入、exact runtime alias 及 retired publication 恢复；没有带回另一版“图中间候选全部拒绝”的实现。补充独立 canonical cut 的入口门禁及以下未运行断言，T29 运行验收仍开放。
+
+`native_aqe_rdd_execution_test` 新增两侧双 Hash 分支 Join 后聚合。元数据夹具使用真实 source controller/driver/registry 和合成 manifest，断言后到 sibling 不能消费队首回执、各项顺序创建 ID、pending 分支失效保留健康兄弟、隐藏祖先失效、末端旧候选拒绝、Result 后全域换代及原 Future 结算/Cancelled。真实共享 PP/同一 native backend 经 lowering 的夹具另覆盖 shared leaf、exchange reuse 关闭的嵌套共享 cut，以及 `J(S, B(S))` 可见新代与 B 内旧代共存；这不是公开 Session SQL 共享计划的运行证明。独立相等 cut 则经真实 QueryExecution 在 preparation reuse 关闭时降低，分别断言 source reuse 关闭的工厂可构造、开启时按指定身份门禁拒绝。
+
+网络夹具新增五种开关/准入模式、Result 前后精确选中块丢失、预算耗尽、取消及五 cut 全图级联，保同一 Job/Result、健康输出和独立 Join/COUNT SQL 袋 oracle。其断言沿远端已有 helper 资格：两侧 RowLocal consumer 的下一 Stage 为双输入 Join，mapper 域修正尚不支持，因此该形态中间拒绝；这不是对整个 Hash DAG 禁用中间准入。全图故障选择按真实 Task producer 依赖回溯，候选失败时回滚已积累的路径见证。所有新增断言未编译、未运行；未执行 --list、文档/模块检查器，无本批测试报告。静态复审结果另按最终交付报告，不能据代码或断言存在宣称 Worker payload、恢复时序、GC 或端到端执行正确。
+
+
+<a id="aqe-class-translation-audit"></a>
+## AQE 全类翻译核对
+
+固定源为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；[固定清单](spark-porting-inventory.json)的 adaptive 包共 26 个源文件、49 条声明（包括 trait/object、伴生对象和内部类型）。本轮以 native `b6fe63ed8` 为基线，读取全部 26 文件并逐文件核对清单 SHA256，再沿现有 C++ 方法、消费者和断言对照。下表逐声明记录源码状态；“已有翻译/本轮补齐”均不表示生产接线完整或运行验证通过。对应 `.cpp` 与头文件同名，少量合并类型的位置在表中单列。
+
+| 固定源文件、行及声明 | Native 声明位置 | 源码核对与剩余边界 |
+|---|---|---|
+| `AQEOptimizer.scala:32` `class AQEOptimizer` | [aqe_optimizer.hpp](../../include/lemo/execution/adaptive/aqe_optimizer.hpp) | 已核对默认 batches、排除规则与完整/轻量完整性检查；已有翻译，未新增策略。 |
+| `AQEPropagateEmptyRelation.scala:36` `object AQEPropagateEmptyRelation` | [aqe_propagate_empty_relation.hpp](../../include/lemo/execution/adaptive/aqe_propagate_empty_relation.hpp) | 已核对运行时空关系、join/filter 条件与单分区保留；全 null key 的事实仍由实际 broadcast 后端提供。 |
+| `AQEShuffleReadExec.scala:41` `class AQEShuffleReadExec` | [aqe_shuffle_read_exec.hpp](../../include/lemo/execution/adaptive/aqe_shuffle_read_exec.hpp) | 已核对 specs、属性、canonicalization、RDD 惰性读取；本轮补 metrics 与 sendDriverMetrics。通用四类读域的 Worker 接线仍未闭合。 |
+| `AQEShuffleReadRule.scala:28` `trait AQEShuffleReadRule` | [aqe_shuffle_read_rule.hpp](../../include/lemo/execution/adaptive/aqe_shuffle_read_rule.hpp) | 已核对受支持 ShuffleOrigin 与 SinglePartition 限制；已有翻译。 |
+| `AQEUtils.scala:24` `object AQEUtils` | [aqe_utils.hpp](../../include/lemo/execution/adaptive/aqe_utils.hpp) | 已核对分布保持递归和 Project 属性映射；已补 CollectMetricsExec 的直接类型透传分支；指标执行与未验证边界见[指标包](#collect-metrics-translation-design)。 |
+| `AdaptiveRulesHolder.scala:35` `class AdaptiveRulesHolder` | [adaptive_rules_holder.hpp](../../include/lemo/execution/adaptive/adaptive_rules_holder.hpp) | 已核对四组扩展规则的保存/读取；已有翻译，安装由 Session 控制。 |
+| `AdaptiveSparkPlanExec.scala:69` `class AdaptiveSparkPlanExec` | [adaptive_spark_plan_exec.hpp](../../include/lemo/execution/adaptive/adaptive_spark_plan_exec.hpp) | 已核对初始准备、Stage 创建/复用、事件批处理、统计重规划、成本接纳、清理/失败与 finalPlan；本轮补 reset、诊断 innerChildren 和源 equals/hash。**部分完成**：UI 更新/通用结果收集宿主仍缺，不能标整个类已闭合。 |
+| `AdaptiveSparkPlanExec.scala:228` `class CreateStageResult` | [adaptive_spark_plan_exec.hpp](../../include/lemo/execution/adaptive/adaptive_spark_plan_exec.hpp) | 已核对 newPlan/allChildStagesMaterialized/newStages 三项；对应同名结构，已有翻译。 |
+| `AdaptiveSparkPlanExec.scala:908` `object AdaptiveSparkPlanExec` | [adaptive_spark_plan_exec.hpp](../../include/lemo/execution/adaptive/adaptive_spark_plan_exec.hpp) | 已核对 TEMP_LOGICAL_PLAN_TAG、applyPhysicalRules 与执行上下文；本轮补公共有序规则执行及 PlanChangeLogger；JVM 专属线程池由既有非阻塞 owner 驱动替代。 |
+| `AdaptiveSparkPlanExec.scala:949` `class AdaptiveExecutionContext` | [adaptive_execution_context.hpp](../../include/lemo/execution/adaptive/adaptive_execution_context.hpp) | 已核对 Session/QE、共享 Stage cache、Subquery cache；保留同 owner 身份，已有翻译。 |
+| `AdaptiveSparkPlanExec.scala:969` `trait StageMaterializationEvent` | [stage_materialization_event.hpp](../../include/lemo/execution/adaptive/stage_materialization_event.hpp) | 已核对 Stage 绑定及成功/失败二选一；由受管事件统一表达，原 owner 排队，不引入第二完成权威。 |
+| `AdaptiveSparkPlanExec.scala:974` `class StageSuccess` | [stage_materialization_event.hpp](../../include/lemo/execution/adaptive/stage_materialization_event.hpp) | 已核对 Stage+result；对应同一受管事件的成功分支，由实际物化 Future 产生。 |
+| `AdaptiveSparkPlanExec.scala:979` `class StageFailure` | [stage_materialization_event.hpp](../../include/lemo/execution/adaptive/stage_materialization_event.hpp) | 已核对 Stage+error；对应同一受管事件的 PlanningFailure 分支，原失败身份保留。 |
+| `AdaptiveSparkPlanHelper.scala:28` `trait AdaptiveSparkPlanHelper` | [adaptive_spark_plan_helper.hpp](../../include/lemo/execution/adaptive/adaptive_spark_plan_helper.hpp) | 本轮补齐 allChildren、find、前/后序遍历、map/flatMap、collect/first/leaves、subqueriesAll/collectWithSubqueries、stripAQEPlan；普通 TreeNode 仍按原叶子语义。 |
+| `AdjustShuffleExchangePosition.scala:28` `object AdjustShuffleExchangePosition` | [adjust_shuffle_exchange_position.hpp](../../include/lemo/execution/adaptive/adjust_shuffle_exchange_position.hpp) | 已核对 Project/Filter 交换位置、分布与输出条件；已有翻译。 |
+| `CoalesceShufflePartitions.scala:34` `class CoalesceShufflePartitions` | [coalesce_shuffle_partitions.hpp](../../include/lemo/execution/adaptive/coalesce_shuffle_partitions.hpp) | 已核对分组发现、并行度/目标大小、stats 与 spec 更新；已有翻译。 |
+| `CoalesceShufflePartitions.scala:213` `class ShuffleStageInfo` | [coalesce_shuffle_partitions.hpp](../../include/lemo/execution/adaptive/coalesce_shuffle_partitions.hpp) | 已核对 Stage 与可选已有 specs 的数据模型；已有翻译。 |
+| `CoalesceShufflePartitions.scala:217` `object ShuffleStageInfo` | [coalesce_shuffle_partitions.hpp](../../include/lemo/execution/adaptive/coalesce_shuffle_partitions.hpp) | 已核对 ShuffleQueryStageExec/AQEShuffleReadExec 两种 extractor 输入与已有 specs 保留；合入同名结构的匹配入口。 |
+| `CoalesceShufflePartitions.scala:228` `class CoalesceGroup` | [coalesce_shuffle_partitions.hpp](../../include/lemo/execution/adaptive/coalesce_shuffle_partitions.hpp) | 已核对分组内 stages 与 explode 扩张条件；已有翻译。 |
+| `DynamicJoinSelection.scala:38` `object DynamicJoinSelection` | [dynamic_join_selection.hpp](../../include/lemo/execution/adaptive/dynamic_join_selection.hpp) | 已核对空分区比例、每分区大小、build side 与 outer/anti hint 限制；已有翻译。 |
+| `InsertAdaptiveSparkPlan.scala:44` `class InsertAdaptiveSparkPlan` | [insert_adaptive_spark_plan.hpp](../../include/lemo/execution/adaptive/insert_adaptive_spark_plan.hpp) | 本轮补齐配置/命令分支、shouldApply/supportAdaptive、子查询去重编译、预处理和专用异常回退；forceApply 默认 false。具体 controller 由受管构造工厂提供，尚未接通用生产安装。 |
+| `InsertAdaptiveSparkPlan.scala:167` `class SubqueryAdaptiveNotSupportedException` | [insert_adaptive_spark_plan.hpp](../../include/lemo/execution/adaptive/insert_adaptive_spark_plan.hpp) | 本轮补专用回退异常；native 异常保存诊断字符串，避免把受管 LP Borrow 留在跨帧异常中；其它失败原样传播。 |
+| `InvalidAQEPlanException.scala:29` `class InvalidAQEPlanException` | [invalid_aqe_plan_exception.hpp](../../include/lemo/execution/adaptive/invalid_aqe_plan_exception.hpp) | 已核对仅拒绝可选 AQE 改写的异常用途；受管 PlanningFailure 保留原异常及计划身份，已有翻译。 |
+| `LogicalQueryStage.scala:38` `class LogicalQueryStage` | [logical_query_stage.hpp](../../include/lemo/execution/adaptive/logical_query_stage.hpp) | 已核对运行时 stats、全局空聚合修正、maxRows/maxRowsPerPartition、patterns；已有翻译。 |
+| `LogicalQueryStageStrategy.scala:37` `object LogicalQueryStageStrategy` | [logical_query_stage_strategy.hpp](../../include/lemo/execution/adaptive/logical_query_stage_strategy.hpp) | 已核对 equi/null-aware anti/non-equi Join 的实际 broadcast Stage 保留；已有翻译。 |
+| `OptimizeShuffleWithLocalRead.scala:36` `object OptimizeShuffleWithLocalRead` | [optimize_shuffle_with_local_read.hpp](../../include/lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp) | 已核对本地读条件、equallyDivide、mapper specs、broadcast 两侧及 EnsureRequirements 回退；已有规则翻译，生产读域接线另计。 |
+| `OptimizeShuffleWithLocalRead.scala:123` `object BroadcastJoinWithShuffleLeft` | [optimize_shuffle_with_local_read.hpp](../../include/lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp) | 已核对 extractor 的左 Shuffle 及 broadcast build side 条件；合入规则模式匹配。 |
+| `OptimizeShuffleWithLocalRead.scala:131` `object BroadcastJoinWithShuffleRight` | [optimize_shuffle_with_local_read.hpp](../../include/lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp) | 已核对 extractor 的右 Shuffle 及 broadcast build side 条件；合入规则模式匹配。 |
+| `OptimizeSkewInRebalancePartitions.scala:37` `object OptimizeSkewInRebalancePartitions` | [optimize_skew_in_rebalance_partitions.hpp](../../include/lemo/execution/adaptive/optimize_skew_in_rebalance_partitions.hpp) | 已核对目标分区大小、小分区合并系数、skew 切分与 origin 限制；已有规则翻译。 |
+| `OptimizeSkewedJoin.scala:56` `class OptimizeSkewedJoin` | [optimize_skewed_join.hpp](../../include/lemo/execution/adaptive/optimize_skewed_join.hpp) | 已核对 median/threshold、join type、左右交叉切分、分布检查与强制修复分支；已有翻译，生产 skew 读域未闭合。 |
+| `OptimizeSkewedJoin.scala:248` `object ShuffleStage` | [optimize_skewed_join.hpp](../../include/lemo/execution/adaptive/optimize_skewed_join.hpp) | 已核对仅非 skew join 且已物化的 Shuffle Stage 匹配；对应规则 extractor。 |
+| `OptimizeSkewedJoin.scala:261` `class SkewJoinChildWrapper` | [optimize_skewed_join.hpp](../../include/lemo/execution/adaptive/optimize_skewed_join.hpp) | 已核对对子节点的分布/ordering 透传及最后拆 wrapper；已有翻译。 |
+| `PlanAdaptiveDynamicPruningFilters.scala:33` `class PlanAdaptiveDynamicPruningFilters` | [plan_adaptive_dynamic_pruning_filters.hpp](../../include/lemo/execution/adaptive/plan_adaptive_dynamic_pruning_filters.hpp) | 已核对实际 broadcast 复用、TRUE 回退及 aggregate fallback；本轮复用正式 helper 遍历。键打包沿 DuckDB typed slots 适配，不引入 JVM 行编码。 |
+| `PlanAdaptiveSubqueries.scala:27` `class PlanAdaptiveSubqueries` | [plan_adaptive_subqueries.hpp](../../include/lemo/execution/adaptive/plan_adaptive_subqueries.hpp) | 已核对 scalar/IN/DPP 三分支、ExprId map 与无关表达式保留；已有翻译，本轮 Insert 消费真实规则。 |
+| `QueryStageExec.scala:47` `class QueryStageExec` | [query_stage_exec.hpp](../../include/lemo/execution/adaptive/query_stage_exec.hpp) | 已核对惰性 materialize、结果/失败、runtime stats、leaf 行为；本轮补诊断 innerChildren，Future 由同 owner Outcome/Publication 适配。 |
+| `QueryStageExec.scala:166` `class ExchangeQueryStageExec` | [query_stage_exec.hpp](../../include/lemo/execution/adaptive/query_stage_exec.hpp) | 已核对 Exchange stats/canonicalization 与 reuse 合同；已有翻译，复用不得替换选中输出权威。 |
+| `QueryStageExec.scala:195` `class ShuffleQueryStageExec` | [query_stage_exec.hpp](../../include/lemo/execution/adaptive/query_stage_exec.hpp) | 已核对 MapOutputStatistics、物化/取消/清理、reuse 与 runtime stats；已有翻译，事实取自实际 native runtime。 |
+| `QueryStageExec.scala:244` `class BroadcastQueryStageExec` | [broadcast_query_stage_exec.hpp](../../include/lemo/execution/adaptive/broadcast_query_stage_exec.hpp) | 已核对 broadcast relation、物化/取消、reuse 与统计；已有翻译，native backend 保留实际结果。 |
+| `QueryStageExec.scala:281` `class TableCacheQueryStageExec` | [query_stage_exec.hpp](../../include/lemo/execution/adaptive/query_stage_exec.hpp) | 已核对缓存物化、取消和已物化判定；已有显式 scan/cache backend，不能据接口存在断言默认宿主已安装。 |
+| `QueryStageExec.scala:312` `class ResultQueryStageExec` | [result_query_stage_exec.hpp](../../include/lemo/execution/adaptive/result_query_stage_exec.hpp) | 已核对 handler 每次物化、非取消/清理、runtime stats；本轮补 resetMetrics 委托。结果提交仍走既有 installed/rejected 门控。 |
+| `QueryStageExec.scala:346` `object ResultQueryStageExec` | [result_query_stage_exec.hpp](../../include/lemo/execution/adaptive/result_query_stage_exec.hpp) | 已核对结果异步执行作用域；JVM executor service 适配为已有 owner-local Handler/Future，不迁入线程池。 |
+| `ReuseAdaptiveSubquery.scala:26` `class ReuseAdaptiveSubquery` | [reuse_adaptive_subquery.hpp](../../include/lemo/execution/adaptive/reuse_adaptive_subquery.hpp) | 已核对配置、canonical key、共享 Context 缓存及 ReusedSubqueryExec；已有翻译。 |
+| `ShufflePartitionsUtil.scala:26` `object ShufflePartitionsUtil` | [shuffle_partitions_util.hpp](../../include/lemo/execution/adaptive/shuffle_partitions_util.hpp) | 已核对无/有 skew 合并、attachDataSize、splitSizeListByTargetSize、map sizes 与 skew specs；保留 Spark Int/Long 数值语义，已有翻译。 |
+| `ValidateSparkPlan.scala:30` `object ValidateSparkPlan` | [validate_spark_plan.hpp](../../include/lemo/execution/adaptive/validate_spark_plan.hpp) | 已核对 plan 输出/分布合法性检查与 InvalidAQEPlanException；已有翻译。 |
+| `costing.scala:33` `trait Cost` | [cost_evaluator.hpp](../../include/lemo/execution/adaptive/cost_evaluator.hpp) | 已核对有序成本比较合同；已有抽象接口。 |
+| `costing.scala:41` `trait CostEvaluator` | [cost_evaluator.hpp](../../include/lemo/execution/adaptive/cost_evaluator.hpp) | 已核对 evaluateCost；本轮补伴生 instantiate 经实际 Session 的成本加载接口，未引入 JVM 反射。 |
+| `costing.scala:45` `object CostEvaluator` | [cost_evaluator.hpp](../../include/lemo/execution/adaptive/cost_evaluator.hpp) | 本轮补 instantiate；沿实际 Session provider 保留成本类配置与加载失败，未引入 JVM Utils.loadExtensions。 |
+| `simpleCosting.scala:28` `class SimpleCost` | [cost_evaluator.hpp](../../include/lemo/execution/adaptive/cost_evaluator.hpp) | 已核对同类型 compare/equals 和异类拒绝；已有翻译。 |
+| `simpleCosting.scala:42` `class SimpleCostEvaluator` | [cost_evaluator.hpp](../../include/lemo/execution/adaptive/cost_evaluator.hpp) | 已核对 Shuffle 数量及 forceOptimizeSkewedJoin 的有符号位成本；已有翻译。 |
+
+**采用的语义及适配。** 保留 Spark 原规则顺序、Stage 物化/事件批处理、成本接纳、失败与取消边界；不新增优化策略。C++ 的受管 owner/frame、Outcome/Publication 与非阻塞 Result handler 承接 JVM Future/线程池；Coordinator、OutputTracker、Worker 的准入/Attempt/选中输出权威保持既有合同。新 Insert 仅构造源 controller，工厂必须保留同 input/context/subquery/preprocessing 身份；没有自动安装完整 AQE。SQLConf 的 `spark.sql.adaptive.forceApply` 保留 internal、默认 false。新增 ShuffleRead 指标消费现有 SQLMetrics/SparkContext，不承担 CollectMetrics 的表达式聚合。
+
+**包外依赖与明确剩余项。** CollectMetricsExec、AggregatingAccumulator 及 AQEUtils 的指标透传已写入，实际完成交接与资格限制见[指标包](#collect-metrics-translation-design)，尚未编译/运行验证。ASPE 的 onUpdatePlan 依赖缺失的 SparkPlanInfo、SQLAdaptiveExecutionUpdate 和 SQLAdaptiveSQLMetricUpdates，UI 依赖继续单独设计。通用插入工厂、通用结果收集宿主以及 Local/Skew/Rebalance 的完整 native 读域安装仍需后续整合；现有 opt-in ordinary coalesced Hash DAG 接线不外推为任意 AQE 查询。
+
+直接依赖还包括 SparkPlan/QueryExecution 准备和 Session、Exchange/Reuse/Broadcast、四类 Shuffle PartitionSpec/ShuffledRowRDD、子查询/DPP 与缓存 scan backend；本轮沿 AQE 实际调用边界核对，未全面审计包外 Catalyst、调度、Shuffle 或 SQL listener 实现。默认 `source_coalesced_aqe=false` 未改变。
+
+**断言依据与验证状态。** 对照固定源 AdaptiveSparkPlanHelper、InsertAdaptiveSparkPlan、AQEShuffleReadExec、QueryStageExec、AdaptiveSparkPlanExec、costing 的方法和已有 `AdaptiveQueryExecSuite` / `CoalesceShufflePartitionsSuite` 相关测试片段，扩展 `tests/execution/query_stage_test.cpp`：配置门控、子查询去重/不支持回退/真实错误传播、遍历顺序、Result reset、源 equals 以及分区/倾斜/字节指标。期望值取自固定源合同；没有读取或迁移两套上游 suite 的全部测试。本轮不编译、不运行测试、注册或文档检查器；独立源码审查结果另行报告，运行验收仍缺，原 T15/T29 等父任务不关闭。
+<a id="native-zero-map-shuffle"></a>
+## 零 map Hash Shuffle 的 source 交接（源码已写入，待验收）
+
+2026-11-26 `65f6dde65` 已发布 main；后继 Hash DAG 包沿现有 source registry、standalone observer、原 Materialization 与 QueryStage 完成队列接通冻结零 mapper 域。此前 registry 构造要求 producer.tasks 非空；通用 authenticate_source 又要求从 mapper manifest 汇总出所有 Hash 桶。原 OutputTracker 已能完成空 TaskSet，但其真实空选中集合和空 bucket summary 会被上述适配拒绝，不是运行中丢失 mapper 的情形。
+
+现在仍先核同一 query/原计划 SHA/Stage、正 generation、冻结 Task 数、完整选中身份、manifest、summary 与原 Exchange/reader。只有实际 Stage.tasks 为空，完整选中集合与 summary 也都为空时，才无需 mapper 桶见证；非空 Stage 的缺 mapper、缺桶或不符摘要继续拒绝。registry 接受该真实零 Task 布局，保 Exchange、原 reducer 桶数及 reader 父域身份，既有 MapSizes 和 selected reader generation 持零 map 坐标，不构造 mapper、TaskIdentity、Attempt 或文件。
+
+同一个 selected_shuffle_statistics 供 source/standalone 两个宿主消费：零 map 的已完成结果是 NativeMaterializationMapStats::null，运行时 bytes/rows 为已认证的零；非空 maps 全部产出空桶时仍返回有原 reducer 长度的 MapStats，不能混成 None。source CoalesceShufflePartitions、QueryStage 和物化 Future 直接消费原 typed-null 状态。旧 native 数字策略接口若读取这个已完成的零 map 物化，获得原桶域全零的只读 DTO；这不向 source publication 填造 MapStats，也不把未物化/非空域缺统计改成零。该转换沿既有接口，无 wire/Stage 类型、输出选择账本或第二完成权威。
+
+零 map Stage 的真实完成仍由原 TaskSetManager/DAGScheduler/OutputTracker 交接；Result 等到原 source publication，读取恢复和撤销继续使用原 registry/driver。当前 native 候选安装只接受原完整普通 reducer 区间；源 None 可能产生的 `[0,0)` coalesced 候选仍可按原门禁拒绝并执行原计算，不在本包开放新的 read-spec/wire。AQE 的 EmptyRelation 计算改写仍须 fresh lowering，原 replan 身份门禁保留。原 Gather、表写入、缓存/检查点和默认广域 AQE 不因此开放。
+
+固定来源：实际核读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` ShuffleExchangeExec.scala:213–227 的零 inputRDD 分区→Future.successful(null)，QueryStageExec.scala:224–234 的完成后 Option(stats)，以及 ShufflePartitionsUtilSuite.scala:268–283 的非空 maps 全零桶规格；并核本项目 query_stage_test 的 typed-null 完成断言、shuffle_partitions_util_test 的 None/全零/零长统计区别。采纳源完成/None 语义，native sparse summary 和数字 DTO 是既有边界适配。未核读上游全部用例，未运行 JVM suite。本包未新增测试、未编译/测试/review，无运行报告；零 map 单 Hash、混合空/非空分支、相关优化关闭、取消及 Result 读取生命周期仍须集中验收，T29 不关闭。
+
+<a id="native-source-replan-graph"></a>
+## Source 候选图重新降低与安装（内核与临时编译已有源码，完整交接实现中）
+
+2026-11-26 下一完整主干包，按既定完整 Spark AQE 迁移目标推进。固定 Stage/父域是当前读区间修订的实现限制，不能作为目标架构约束：下一不可变版本可以重新降低尚未启动的后缀，保已物化输出、已派发 Task 契约和原状态权威。此方向已明确，无需再次选择架构方向。当前先完成下面的执行版本安装内核源码；候选输入边界和临时编译亦已有源码；真实前缀合并已有编译期模块，普通 reducer 规格重放已有编译期源码；mapper/split 域、registry 版本见证和 source 采用/回执仍未接通；NativeJob/Coordinator 安装交接已有源码，不将这些组件存在作为完整能力。固定源仍为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。
+
+**执行版本安装内核（2026-11-26 `5d27c295e` 已发布 main，未验收）。** SourceAdaptiveRevision/AdaptivePlanRevision 增加明确退休域，SourceReplan 使用独立候选类别，不冒充 Coalesce；原四类候选仍走固定图合同。AdaptivePlanState 按当前 immutable base 认证增删域、已选中输入、未声明 Stage、原 cut/结果 schema、完整 source 围栏和新 Stage 身份；累计退休 ID 在后续版本不得复用。ValidatedAdaptivePlan 携带私有签发的 graph 标记、base 与退休域，prepare 阶段预建 ID 集，commit 沿原双围栏及限额发布。
+
+DAGScheduler::replace_unstarted_graph 对所有修改/退休现有 Stage 核 Waiting、round0、无 TaskSet；Result 亦须从未提交。它预建新增/修订域和拓扑顺序，保其它 Stage 的状态/轮次及定义，原输出/Job 安装 callback 成功后才以无额外分配的节点合并和 swap 切换；安装异常仍终结查询，不新增回滚承诺。submit_ready 在 prepare 改变 graph generation 时放弃旧 Stage 引用和旧 required/order，立即按新图重新检查；可选准备的旧 deadline 提示不泄漏到已退休图。
+
+StageOutputTracker/OutputTracker/MaterializationState 的对应入口预检 pending/selected/ready 数据、保实际完整 prefix 的共享选中对象和 generation，拒绝退休 ID 再入，重建原 Shuffle 注册并保原 Result header/schema。未启动空 Stage 可以作为新版本中的真实零 Task 域，不伪造 Attempt 或结果。原 Task-only API 保持原边界。Coordinator 已按私有证明的 graph 标记选择对应 DAG/输出安装入口，并在同一 callback 更新 NativeJob；原 source 工厂尚不会提交新类别。后续必须将候选 native lowering、registry 的同版本见证及 source 采用/回执接到该完整内核，不能提前删除 validate_reoptimized_plan 的拒绝条件。
+
+本内核的原生图替换是 ASPE 在物化后选择新 PP 并创建后续 Stage 的 C++ Coordinator 边界适配，未改变 Spark Stage 创建职责或修改运行中 Stage 的 parents。实读固定 DAGScheduler.scala:764–802 按真实依赖/可用 Shuffle 求 missing parent 的片段，以及已记载的 ASPE 完成/replan/create 源码；未核读全部上游新图恢复用例。按用户要求未新增测试、未编译/测试/review、未运行检查器，无运行报告；内核拒绝域、prepare 重入、零 Task、安装异常及与 Job/registry 的真实交接仍待集中验收。
+
+**原 NativeJob 与 Coordinator 的版本交接（2026-11-26 `c31ec58ed`、合并交接 `b55f9e3b2` 已发布 main，未验收）。** SourceAdaptiveRevision/AdaptivePlanRevision 同版本携带 graph-free NativeJobCompilation。NativeJobExecution::replace_unstarted_plan 核 exact installed/base、当前输出作用域及候选 definition 的原验证证据；保所有已实例化源 Stage 的分区域、坐标、原父依赖与 provenance 对象。未启动后缀允许替换，退休源 Stage ID 不可再入；新 metadata 须覆盖实际 EP 域并具备唯一 Result、普通 Hash 绑定、闭合无环父域。Result 已创建/提交、已有 collection Job 或 prepared result 时拒绝图替换。新编译只提供 Stage 图与 definition；原 properties、listener/action 回调和已创建的 result observer 始终归原 owner，不重注册 action。并发 result I/O 以原子 shared snapshot 借用 compilation 的 Task 角色元数据；安装保原 metrics completion adapter/ledger，不重置成功去重历史，并重新校验新版本指标的唯一源 Task 角色。普通 read revision 同步推进 installed snapshot 而保 compilation metadata；before_begin/prepare_result 消费 exact installed snapshot，不能用旧版见证继续派发/交付。
+
+Coordinator 对新 Stage 从候选 snapshot 取 TaskBase 并进行原 Worker 准入，不再要求旧图已有其 ID。graph 安装沿原 AdaptivePlanState 双物化围栏→DAG 预检→原输出/Shuffle 与 NativeJob→active_plan/TaskBase 发布；保原安装异常终结查询边界，无新增回滚承诺。退休域的 TaskBase 清除，旧 checked_stages 在改图后重置；日志允许触发准备的旧 Stage 被退休，以新版本声明的 consumer 记录安装结果。此分支已有调用方，但真实 source 编译器尚不发 SourceReplan，因此不宣称新计算/拓扑已实际安装。
+
+本批实读固定 DAGScheduler.scala:764–802 的真实 Shuffle 父依赖/输出可用性、ASPE.scala:540–572 的 Result 延后创建，以及 DAGSchedulerSuite.scala:2689–2737 的共享 Stage/FetchFailed 重试片段、2884–2904 的直接 Shuffle 父域断言；本项目 native_job_test.cpp:137–253 的稀疏 Task、零 Result、同一 Job 和选中 Attempt 恢复断言。采用已启动 Stage 的原对象与可用性权威、最终结果域在实际启动时冻结；EP 安装和 graph-free provenance 为现有 C++ 调度边界适配。未核读完整上游用例，未新增或执行测试、未编译或独立 review，无本批运行报告。
+
+**候选输入边界与编译（2026-11-26 `5b2062ed6` 已发布 main，未验收）。** lemo_entry 的 native_source_replan.hpp/.cpp 提供外部 revision driver 持有的 NativeSourceReplanCompilation。registry 新增 validate_replan_base/replan_input：只认证已 claim、未关闭/未交接 Result 的 exact snapshot，以及实际登记的 Stage/runtime/outcome/reader；拒绝外来、退休和撤销见证。允许已登记但尚 pending 的 Stage 作为依赖边界，不把 pending 解释为物化完成。绑定仍取原始签发 Exchange 和真实 reader，不按 canonical equality 或名称寻找生产者。
+
+编译器同时保 source PP、原 Session/registry、normalized Task PP 和真实 SQLPlanningRDD 的显式 Roots；原 source 输入节点、normalized 节点、Stage/reader 身份及每次读取的完整 PartitionSpecs 独立记录。共享同一 Exchange 不会因此丢弃不同读取节点/规格。按源 ReusedExchange 的位置语义，用直接引用/Alias 保 source occurrence 的 ExprId、类型、metadata/qualifier；只允许保守 nullable 弱化，annotations 与最终 output 身份重新证明，不做名字解析。普通节点按真实 children 位置复制，QueryStage 只以已认证原 Exchange 为 Task 编译边界，不递归编译其历史 publication 来冒认当前输入；原 native lowerer 仍会构造其原始上游的编译期定义，因此输出明确为 baseline/provisional，尚未裁去这些计算。
+
+normalized PP 经原 native profile/物理要求校验及同一 backend 绑定，沿原 execute→SQLPlanningRDD→lower_native_rdd_execution 实际生成 typed 定义/Job provenance；每个原 reader 再从本次 lowering 取签发 binding，保存原域与临时域的对应。源、normalized 和最终 output ExprId 均复核，编译完成再次核 registry/输入。此模块没有另起本地计算器、读取用户行或派发 Job；只暴露临时 snapshot、graph-free compiled Stage 元数据和 owner-local 规划视图，不暴露可直接派发的 CompiledQuery/ResultAction，也不产生 SourceAdaptiveRevision。
+
+**指标身份限制。** 候选中可见的 CollectMetricsExec 当前由临时编译器明确拒绝：Stage child 归一化会调用普通 make_copy 创建新懒注册 accumulator，而原 candidate 仍持有原观测身份。完整重规划包须成批交接这个身份后才能开放；不得借 native RDD snapshot 的 clone 适配推断候选归一化也已等价。已物化 QueryStage 内部历史观测不穿透重编。
+
+**真实输入前缀合并与版本身份（2026-11-26 `9d22d986f` 已发布 main，未验收）。** native_source_replan_graph.cpp 的 merge_prefix 消费当前 base、原 Job metadata、已认证输入 cut 和执行 owner 提供的 frozen Stage 域，产出仍不可派发的 NativeSourceReplanPrefix。它同时遍历原 EP Task 依赖与原 source Job 父域，保留冻结域、输入 cut 及其恢复祖先；在临时结果反向遍历时遇到真实 cut 就停止，裁掉它的临时 producer 上游。cut 绑定逐项核真实 Stage/Exchange/port/shuffle、完整 schema 和 Hash 域，不按数字相等、SQL 文本或 canonical equality 猜测身份。尚 pending 的实际 source cut 可以作为依赖，不能由本模块宣称物化完成；live DAG 仍是尝试/冻结事实的最终核验者。
+
+NativeSourceReplanIds 是外部执行 owner 持有的单调分配预算，以原验证过的 Job 初始化，并跨成功/拒绝提案保留已消耗 ID；新 EP Stage、Exchange 与 native Job Stage 分域分配，保原 query/header/Result ID，不代分配源 AQE QueryStage ID。合并器重映射后缀全部 ProducerPartition、input port、Shuffle read 声明与 Job 父引用；Task ID 仍只属于各自 Stage。完整共享 map 范围按当前前缀 Task-ID 排序域重新绑定，包含零 map 的 anchor0；不把临时 mapper 编号当成当前事实，不以部分 map 范围冒充完整读取。显式 mapper 输入仅在两个实际 Task 域完全一致时原样重绑定；需要域改写时明确拒绝，普通 native Hash lowering 原本使用共享完整范围。所有保留 Stage/Job provenance/父域直接沿原对象；新后缀用实际 fresh lowering 的 provenance，合并后重新取得 typed plan validation 和匹配 Job definition，并复核当前 registry 输入。退休域为本次未保留的旧非 Result Stage，其是否真正未尝试仍由原 DAG 安装围栏裁定。
+
+source read 的每个真实使用位置记录从候选根开始的 children 索引路径；同一 read 节点在共享图中的多个使用位置分别保留。相同输出直接保原 Shuffle 输入，不为身份标记插透明 Project；只有真实输出身份变化才用位置 Project/Alias。原 SparkPlan.execute 的真实懒 RDD 给 normalized 输入签发身份，但同一 producer 的不同读取位置可以共享该 RDD，必须结合结构路径证明。显式 Roots 持物理节点和 RDD，input_rdd 只在原规划 owner 借用；未给 Task/Job/RDD core 新增受管图，无新增物化或逐行编解码。
+
+本模块已有 compiler 调用接口，尚未由 source revision driver 调用；它输出前缀合并后的编译产物；普通 coalesced reducer 规格现已由下述 replay_reads 在 merge_prefix 返回前重放，仍未生产 SourceAdaptiveRevision、更新 registry 或开放 gate。原生输入域不满足所选物理要求时仍明确拒绝，完整域重放和源 receipts 继续属于同一主干包。实读固定 ASPE.scala:301–345 的实际提交/完成事件、576–623 的真实子 Stage/复用边界、AQEShuffleReadExec.scala:250–263 的 lazy RDD/specs、AdaptiveQueryExecSuite.scala:520–536 的重规划后 Exchange 复用断言；本项目 source metadata 恢复夹具、native lowering 的 attach_exchange/shuffle_read/最终 source binding、原 Job capture 父域和 typed region 分区域校验。只采用输入身份、Stage 创建/复用及既有边界适配，未核读完整上游恢复用例；未编译、未新增或执行测试、未独立 review，无本批运行报告。
+
+**读取位置到最终 Task 输入的编译证明（2026-11-26 `967b558f3`，合并 `85fac257d` 已发布 main，未验收）。** 候选编译器把上述结构路径交给原 native lowerer。locate_read 只沿真实 RDD inputs 位置与既有 Region.parents 走图：Union 使用实际分支 evaluation scope，Join 保实际左右输入角色，其它窄链跟随原区域边界。相同 producer/RDD 身份不因此合并读取位置；缺实际 Shuffle 消费域或角色歧义时明确拒绝。修正上一批为相同输出插透明 Project 的实现，因为现有 NativeJoinPlanningRDD::prepare 的 SHJ 及 Final 聚合依赖直接 Shuffle 输入；输出不变时保持源已有调用结构。
+
+原 execution region 编译器增加纯内存 ComputationInputOrigin/PhysicalTaskInputTrace。singleton、窄链/Union 融合和 multi-output 合成在重排外部输入时，逐端口保原 computation、partition 和 native port；最终 Stage 编号发布后才输出最终 Stage/Task/port/read_group。该事实随实际端口重建产生，不用 fragment equality、字段名、原/新 Stage 数字相等或展开校验图反推。它不进入 Task 编码、运行时状态、选中输出或恢复记录，也不持受管图；普通编译产物消费后释放该暂存元数据。
+
+NativeResultPlanBinding::source_read 按本次实际路径/输入 RDD 签发读取证明，并要求 exact validation 对象及完整执行定义仍匹配。候选编译器已是其消费者：每个输入保存全部真实使用路径和签发的最终 native_reads，含原 computation/port、原 reducer partition 及最终端口。mint 时复核实际 Task 存在、普通 Shuffle read kind、Exchange 与 read_group；调用时再核真实 RDD 身份，外来路径/reader/变更后定义不能复用。此证明供 source PartitionSpecs 逐 occurrence 重放；它本身不选择规格。下述 replay_reads 已是其 Task 域消费者。
+
+固定来源实读 ShuffledRowRDD.scala:150–165 的规格到真实 partition 索引、UnionRDD.scala:27–43/77–105 的 parent RDD/partition 身份，以及已记录 AQEShuffleReadExec 的 lazy RDD/specs 和 AdaptiveQueryExecSuite 的重规划后 Exchange 复用断言；本项目 source compiler、NativeJoinPlanningRDD::prepare、validate_aggregate、原 Region 选择/融合/multi-output 及 native Union 的分支/重复值/replay 断言。上游机制保真实输入位置与 partition specs，本批只做必要的 C++ 编译坐标交接，不新增 source 状态 authority 或任务执行算法。尚未核读完整上游 suite；按用户要求未新增或执行测试、未编译或独立 review，无本批运行报告。普通 reducer 规格重放已有后继编译模块；mapper/split 域与 registry/source 安装回执继续推进，原 gate 未开放。
+
+**按 source 普通 reducer 规格重放（2026-11-26 `1fcb4c4d4`，合并 `9a57251d6` 已发布 main，未验收）。** merge_prefix 返回前调用 native_source_replan_reads.cpp::replay_reads，消费签发的 native_reads 和原 source PartitionSpecs。每个真实输入位置按本次 Stage/Task/port/exchange/read_group 与原 reducer 坐标匹配既有 certified read group；独立 Union 分支分别重放，共享 producer 的多个位置不按 Exchange 合并。联合输入须选择相同有效 reducer 布局并完整提供位置证据，不能只改 Join 的一侧。原始 singleton 规格是严格 no-op；mapper/split spec 当前明确拒绝，仍需原 native 输入域资格，未借数字 DTO 已支持四类规格推断完整 Task lowering。
+
+Master 的 replay_source_shuffle_read_boundaries 只消费已选数值边界，沿既有 assemble_coalesced_tasks 重建对应 Task 输入，不读取字节统计或重选 coalesce 策略。单成员/未变 Task 原样保留，独立固定 Source 分支亦不被合并；多成员沿完整来源去重/合并同一 Shuffle 区间，保同一 native variant、原输出布局和 Task anchor。所有修改域属于新后缀，原保留前缀逐项比较不许改变。按基线拓扑处理多个 reader/writer 域，将后续完整共享 map 范围重绑当前 mapper 数量和排序锚点，显式引用只去重本次重绑后真正相同的块；不改无关输入或重新执行 producer。显式 Narrow 后继、部分 mapper 子域和无法表达的空显式 map 输入仍明确拒绝，不插新 Stage 绕过；普通 native Hash lowering 已在真实 Shuffle 边界间融合窄计算。原 typed validation 重新核验全部改动，opaque definition 与 snapshot/Job metadata 一同更新；没有重新编译 DuckDB recipe 或新增 Task 协议。
+
+空域区分 `PartitionSpecs=[]` 的零 Task 和 `[CoalescedPartitionSpec(0,0)]` 的一个空 Task，二者只在实际 producer Task 域为零时成立。后者使用已有 typed empty Source 读取合同，清除该空输入的 dependency/read_group，不伪造 bucket 或 Attempt；其它输入不受影响。非零 mappers 但全零字节仍走 source 给出的普通完整范围，不能据行数/字节为零改成零 map。最终是否满足相应原生计算的输入/布局合同仍由 typed validation 裁定，不把源码已写当成所有空计算已验收。
+
+Spark 还会省略实际零字节 reducer。原 source 规格逐项保留；只有当前真实已发布 MapStats（或实际零 map 域）证明所省略桶为空，adapter 才把它们补入相邻 native 区间，保 source 分区个数与实际输入行集合，同时满足既有完整 bucket 覆盖合同。非空桶、过期/缺失统计不能补齐。NativeSourceReplanPrefix.empty_reducer_padding 单列原 input、空桶和实际统计对象，**只是编译证据，不是输出可用性权威**；后续 live 提案必须重核实际源 publication/选中物化围栏，不能凭此缓存跳过 SourceAdaptiveRevision 的安装证明。
+
+固定来源实读 ShufflePartitionsUtil.scala:80–105 的零 map/共同规格、233–304 的零输入省略与最少分区，以及 ShufflePartitionsUtilSuite.scala:265–306 对全零五 reducer、双 Shuffle 和中间/尾部空桶的断言；ShuffledRowRDD.scala:149–165/192–230 的规格分区与读取坐标，CoalesceShufflePartitions.scala:96–119 的联合规则输出。采用源已选规格与共同输入对齐；完整区间对已证明空桶的补齐、typed empty 和 native Task anchor 是现有 C++ 计算/验证边界适配。未核读全部上游恢复用例；未新增/执行测试、未编译或独立 review，无本批报告。当前只闭合普通规格的编译期交接，source driver 尚不调用合并器；registry 版本、source 采用/安装回执、mapper/split 输入域及不满足 normalized 原始物理要求的候选仍待同包完成，不开放 gate 或默认入口。
+
+**候选最终 registry 绑定见证（2026-11-26 源码已写，未验收）。** merge_prefix 在普通规格重放后调用 bind_registry：保留域从当前 exact registry 取原 canonical Exchange、真实 reader 和已签发 derived alias；新域从本次 lowering 的真实 reader 取签发 binding，按本次 Stage/Exchange 映射重定位到最终图。编译器在归一化时保 source 原始 Exchange 与实际 normalized reader 的明确对应，不以 fastEquals/canonical equality 猜一个生产者。source alias 的输出 ExprId/类型/metadata 完整复核；复用保留 cut 时恢复原真实 output port，不能把临时 port0 当成当前 port。每个最终 Hash cut 必须恰好有一份与最终 schema、buckets、shuffle 和 native Job 对应的见证，同一物理对象不能被分配给两个 cut。
+
+NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见证，并核最终 typed definition 与 Job validation 仍一致。Prefix 与 compiler 都是外部 owner 对象，canonical/source alias/reader 以显式 Roots 保活；snapshot、native Job、Task 和封闭 RDD core 仍不持受管图。registry 新的 replan_bindings 只导出当前版本的实际签发信息，不更新 Factory、runtime、outcome、registration、选中输出或 Stage。该产物尚不能直接作为新版本安装回执。
+
+每个绑定另有 required 标记，按最终 native Job 从 Result 的真实父域闭包派生；正在执行但已离开新结果链的保留域仍有所有权见证，却不冒充必要 Result 输入。零 Task/typed empty 的真实 source Job 父关系也保留，不凭 EP 没有行输入就删去 source 依赖。这是不可变依赖描述，不是第二份就绪、尝试或物化状态。后续 registry 版本安装必须分别保留旧 runtime/registration/历史发布与当前 Result 所需闭包，再由原状态权威处理失效和释放。
+
+固定来源实读 ASPE.scala:585–616 的两次真实 stageCache 检查和源创建点、QueryStageExec.scala:209–220 的 ReusedExchange 输出与共享 result/error，以及已记载 AdaptiveQueryExecSuite.scala:520–536 的重规划后复用断言；本项目初次 Factory、registry 原 derived alias/reader/registration、observer 同步与候选归一化/最终 Job 绑定。保实际对象与源创建/复用职责，不创建新 QueryStage、不占源 ID 或移交运行时权威。**仍未接通源 stageCache 的候选复用探测**：全新 raw Exchange 可能在源创建点被原缓存复用，不能把本批 fresh binding 当成可以直接采用的最终 source 选择；此项与 provisional source 采用、registry prepare/install/回执必须共同接线。未核读全部上游缓存失效用例；未编译、未新增或执行测试、未独立 review，无本批运行报告，原 gate 保留。
+
+**编译产物尚不是可安装图。** merge_prefix 已提供真实 cut 替换、版本 ID/退休域与匹配 Job baseline；普通 reducer 的 Task 域重放已接到合并器；mapper/split 输入域、合并器 live 接线、registry 及 source 采用/回执尚待后续同包接线。原 producer 定义仍存在于未合并临时图中，不能直接运行而重算其输入；合并后的产物仍不能越过实际 registry/source 安装证明。normalized 原始域不能满足源所选布局的物理要求时，当前以 UnsupportedQueryExecutionPath 明确拒绝，仍需完成相应 native input-domain lowering，不能以忽略 source 规格、另插无依据 Exchange 或回退原图冒充完成。未接到生产 gate，不宣称已安装新计算/拓扑。
+
+固定来源实读 Exchange.scala:43–84 的 ReusedExchange 输出 ID、RDD 委托及分布/排序重映射，AQEShuffleReadExec.scala:250–263 的真实 Stage Shuffle/PartitionSpecs 读取，ReuseExchangeAndSubquerySuite.scala:29–65 的实际 producer 复用身份断言；并读本项目 exchange_test 的 output/partitioning/ordering 映射断言和实际 registry/lowering/SQLPlanningRDD/后端绑定调用。采用原 source 读取节点/身份语义；位置 Project 是 C++ native 输出布局适配，当前仅用于临时编译。未核读完整上游 suite，未新增或运行测试、未编译或独立 review，无本批报告。
+
+**实际断点。** NativeAdaptiveSparkPlanExec::validate_reoptimized_plan 允许当前图中的实际 QueryStage，但对新 Exchange 抛 InvalidAQEPlanException，并要求展开后的 Task 计算与旧图 fast_equals；因此 EmptyRelation 等真实计算改写也会拒绝。原 ASPE.re_optimize 已执行统计失效、AQEOptimizer、SparkPlanner、preprocessing/preparations，replan_and_adopt 保持源成本比较；问题在候选图到 native 执行的交接，不是还缺一次 optimizer.apply。native_coalesced_revision 仅支持原 cut 上的普通完整 reducer 读取修订。原 metadata 边界断言实际覆盖空计算候选、新身份 Exchange 和规则异常时保持旧图且不分配新 Stage，这些断言是现有限制的证据，不能当成重规划计算已执行的证明。
+
+**下游合同必须成包修改。** 原读域修订分支虽已有 changed_computations、Worker 准入和 selected materialization 的 prepare/commit 两次围栏，仍要求相同 Stage/header 集、保全部原 Exchange/table layout；原 replace_unstarted_tasks 入口也继续要求固定 Stage/父域。上述 SourceReplan 与 replace_unstarted_graph 是并存的新内核，Coordinator 已有条件安装分支，source 工厂尚不产出该候选。NativeJob 已支持经验证的同版本 metadata 交接，候选合并器已生成经普通规格重放的同版本 metadata；最终 registry binding 见证已随产物生成，registry 的 Factory/runtime/父域和 source 缓存采用仍未消费该新版本。候选、原 Job/registry 及实际 source 回执必须随同版本接线，不能仅让 master 内核接受新 Stage 就声明完整交接。
+
+**完整实施包。** 保持现有 source cost/规则选择与 Coordinator 安装权威，按以下依赖实现同一个 native replan 模块，而非给 EmptyRelation、Join 分别开旁路：
+
+1. 候选 PP/LP 的真实 source QueryStage 边界和选中物化认证；沿已有 native Task compiler 重新降低既有资格的计算。已物化 Stage 是实际带身份的输入 cut，不能按 canonical equality、文件名或行数冒认，不能重新执行其上游来代替复用。固定输入、输出 ExprId/Schema、原分布/排序与 reducer 坐标仍须证明。新 cut 只在真实 lowering 后获得身份。
+2. 产出持有明确 base/candidate、未启动后缀、保留/新增/退休 Stage、真实源物化围栏、Task/Exchange/provenance 与 compilation 对应关系的版本化提案。候选计算及 Hash 拓扑作为同一完整图提交；不伪装为 Coalesce 决策。保原 query/action/Result 身份，未声明和已派发的执行域不得被改写；新增源 QueryStage ID 仍由原创建点分配，不能预占 ID 伪造已创建。
+3. 扩展现有 SourceAdaptiveRevision/AdaptivePlanState 及原 DAG/OutputTracker/native Job 的兼容安装合同，使尚未启动的普通 Hash 后缀能增删 Stage、改变必要依赖和 Task 计算，并能安装真实零 Task 结果。保留物化、正在执行域、选中 Attempt 及健康输出；过期 base/物化、循环、外来 cut、输出 schema 改变与不合格 Worker 在提交前拒绝。保持现有准备/提交围栏、限额和安装异常终结查询边界，不承诺新增强原子回滚。
+4. source 成本选择、候选 provisional 生命周期、native 安装回执及后续 source Stage 创建共同接线；拒绝时保最后已安装版本，成功后所有 reader/registry/Job 见证消费同一版本。失效、取消、迟到回执、Result 前后恢复和释放必须随同版本交接，不另设恢复/输出选择权威。原 EP/Task 编码能表达的内容直接复用；若确有编码缺事实，应在同包记录并版本化现有定义，禁止另建协议或逐值 serde。
+
+首个完整执行域为已有 native 资格的纯读、普通 Hash 图（含无剩余 Shuffle 的空/本地结果），覆盖现有 PG 已绑定输入、Join/聚合/窄链；不是只接空结果或某一个 Join 特例。复用现有 source 算法，不扩 PG 解析/名字/star/View，不新增类型/UDF 策略、Broadcast/Range runtime、表提交、缓存/检查点或默认切换。Worker 计算、内存和 spill 始终归 DuckDB。新算法家族与上述运行时扩展仍归原 owner。
+
+**来源、替代与验收。** 实读固定 ASPE.scala:330–355 的完成事件/错误收束与重规划入口、793–817 的 reOptimize，以及 556–568/639–647 的通用 Stage/Result 创建；本项目 ASPE.re_optimize/replan_and_adopt、NativeAdaptiveSparkPlanExec 原门禁、NativeAdaptiveRevisionDriver、AdaptivePlanState.prepare_source_revision/commit_revision、DAGScheduler.replacement_tasks、MaterializationState.replace_unstarted_tasks 和 native Job compilation/Stage 对应关系。已读 native_aqe_rdd_execution_test 的 rewrite/异常保守边界；尚未逐项核读上游所有新图恢复测试。最小兼容替代是继续拒绝新计算/新 cut，保持现在已安装图的正确执行，但它不能闭合完整 AQE 主干，因此不作为目标终态。此包按上述既定职责成包演进原安装合同，不把解除当前固定图门禁再次作为待选择方向；不能仅删除门禁而缺失新版本证明和完整安装/恢复交接。集中验收需覆盖真实物化→LP/PP 改写→新 native 计算/新 cut→同一 Job/Result 继续执行，多分支/共享、无拓扑变化与拓扑变化、空域、优化关闭、Worker 拒绝、安装异常和相关失效/取消/生命周期。按用户当前要求仍不编译/测试/review；当前只有安装内核、临时编译、前缀合并与 NativeJob/Coordinator 交接源码，尚无候选新图的完整真实交接或运行报告，T15/T29 保持开放。
+
+
+<a id="collect-metrics-translation-design"></a>
+## CollectMetrics 指标包与 Task 完成交接
+
+本包对应源类、属性收集、原生聚合状态及 Task 完成回执。实现与断言已写入；按用户约束未编译、未跑测试，不能据此声称端到端验收完成。UI 依赖仍保留。
+
+**固定源码与采用语义。** 已读取并按清单 SHA256 核验 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `CollectMetricsExec.scala`、`AggregatingAccumulator.scala`、`AggregatingAccumulatorSuite.scala`，并读取同版本 `Task.scala::collectAccumulatorUpdates`、`TaskSetManager.scala::handleSuccessfulTask`、`DAGScheduler.scala::handleTaskCompletion/updateAccumulators` 相关正文（未审计上述调度文件全部行为）。
+
+| 源码行为 | 翻译必须保留的约束 |
+|---|---|
+| CollectMetricsExec 的 output/partitioning/ordering | 透传原 child；AQEUtils 遇到此类继续向 child 查用户分布，不用节点名推断 |
+| updater = copyAndReset，逐行 add，完成 listener 才 setState/merge | native 按 DataChunk 输入、DuckDB 更新状态；原批次及顺序直接传递。读取完一个批次不等于 Task 完成，不发布半成品；不移植 JVM row eval |
+| excludeFromHeartbeat=true；register 默认 countFailedValues=false | 不在 heartbeat 暴露状态；失败/取消不能把本次未成功贡献加到用户指标 |
+| isZero = buffer 未创建 | 无输入与 sum=0/count=0 是不同状态；value 的空输入默认值不能改变 isZero |
+| copy/copyAndReset/reset/setState | copy 不共享可变状态；copyAndReset 保留定义并清空数据；setState 仅允许空目标或同一状态；重复 merge 是追加，**不幂等** |
+| schema、resultExpressions、带 SQLConf 的 driver value/merge | 保留真实命名/类型/nullability；由 DuckDB 对状态求值和合并，结果表达式不在 master 另写解释器 |
+| companion collect | 使用 AdaptiveSparkPlanHelper 穿过 AQE/Stage/子查询，并递归 cachedPlan；同名指标按源遍历的后项覆盖 |
+
+**源码对恢复语义的限制。** Spark 不是“所有指标对逻辑 Task 永远 exactly-once”。固定 `DAGScheduler.scala:1920–1937` 对 ResultTask 仅在 active job 的 outputId 尚未 finished 时合并；其它成功任务直接调用 updateAccumulators。`Task.scala:212–220` 负责过滤失败外部 accumulator；CollectMetrics 默认不计失败值。新的 native 回执必须区分重复递送同一 completion 与不同成功 attempt，不能在 AggregatingAccumulator.merge 内偷偷去重。若选择只聚合当前选中输出、在重算后替换/撤回历史贡献，那是有意改变 Spark 的观测语义，需要单独确认，不能借“恢复正确”默认引入。
+
+**实现与职责。**
+
+- [CollectMetricsExec](../../src/execution/collect_metrics_exec.cpp)保留 child 属性、命名指标 schema、懒注册 accumulator、reset 与 companion collect。BasicOperators 接 logical CollectMetrics；AQEUtils 按实际类型透传。原 accumulator 以关闭的 native lease 保存，不在 engine 状态里保留受管计划。
+- [AggregatingAccumulator](../../src/execution/aggregating_accumulator.cpp)沿原 AccumulatorV2 合同提供 copy/reset/setState、driver value、typed executor update 和 heartbeat 排除。native 完成候选是独立 TaskContext registry，不调用 NativeExecution 域禁止的 source register_accumulator。只有实际成功且未取消的完成状态允许收集；source Task::collect_accumulator_updates 由原始 accumulator 签发同类型 update。
+- [指标编译](../../src/spark_task/metrics.cpp)冻结三个已校验 native 程序：EXPORT_STATE 更新、combine_aggr 合并和 finalize 后的结果表达式。指标定义在隔离连接编译，输入与状态采用不同 source port，保持外层业务连接的不可变 source 注册；每个聚合都须通过现有真实函数/状态资格证明；无输入列以私有 BOOLEAN 行载体保行数，纯常量指标用隐藏 count 状态标识观察到输入。不存在通用逐行求值器或自写聚合状态格式。
+- [DuckDB 批次适配](../../src/native_planning/metrics.cpp)直接使用 engine 的 Global/LocalUngroupedAggregateState 与 UngroupedAggregateExecuteState，负责状态、内存和表达式运算。规划时使用具名 TRUE Filter，冻结精确 child path 和指标定义；restore 在源替换前校验路径，再于 Region 完成复制后、优化前装入透传 native batch operator。operator finalize 只记录不可变候选，不选择/发布 Task。
+- [Worker Task](../../src/worker/task_execution.cpp)在原 Task 完成边界前封存候选并写单行原生状态文件，未执行的指标标记有显式 zero 回执。文件复用 NativeBoundaryEncoder、完整状态/build 元信息与现有列式文件合同，和业务输出、Shuffle port、表写入布局分开。Worker 在原完成 listener、取消和注册围栏通过后才发布独立 metric artifact；释放仍由原 Task artifact 生命周期管理。
+- [完成适配](../../src/execution/metrics_completion.cpp)由 entry 捕获真实原始 accumulator，按每次 NativeJobExecution 创建独立 ledger。Coordinator 在原 result I/O pool 下载、核验状态文件并准备 native 合并；原成功/注册围栏内只做非阻塞版本检查和状态交换，冲突重新在该结果池准备。它不改变 Coordinator/OutputTracker/Worker 的准入和选中输出权威，不新增执行阶段。
+
+**回执、恢复与兼容。** Task103 封装完整指标定义与严格一致的普通 Task 编码，protobuf 的定义缓存亦保留标记；旧 Worker 明确拒绝，legacy 回退保留同一合同。ResultManifest 增加独立 metric 列表；legacy 使用带版本外层封装，protobuf 使用 typed 字段。候选数量、定义摘要、原输入宽度、程序长度、状态文件 SHA/字节数及实际输出一并校验；不得用 advisory heartbeat 代替完成回执。重复投递同 query/Stage/task/attempt 的相同 receipt 不重复合并，冲突回执拒绝；ResultTask 以逻辑 output 完成身份去重，非 Result 成功重算保留追加，不撤回旧成功贡献。native scheduler 未新增推测执行能力。driver 状态 merge 的非致命异常按 Spark updateAccumulators 记录后跳过该 accumulator；认证、身份、文件损坏仍拒绝回执。
+
+**固定 native 来源与适配差异。** 已核验现有 DuckDB **2.0.0** 归档 SHA256 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`，读取 physical_ungrouped_aggregate.cpp 的 Sink/Combine/Finalize、state 头、LogicalExtensionOperator 和 ColumnBindingResolver 对应正文。[patch 0016](../../patches/duckdb/0016-export-ungrouped-metrics-state.patch)仅导出现有 state API，进入原依赖 recipe；本轮未准备/构建依赖。JVM 的 InternalRow/UnsafeProjection 适配为 native DataChunk，原聚合状态资格及函数限制继续有效；不是全部 Spark imperative/typed aggregate、分区相关非确定表达式均已取得 native 等价证明。未审计 DuckDB 全部 aggregate export 测试或 Spark 调度器全部行为。
+
+**原生提前消费的资格边界。** 固定 [Spark limit.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/limit.scala) 的 BaseLimit/CollectLimit 使用 iterator.take/slice；TakeOrdered 的已排序多分区候选也可 take。它们可能只消费指标节点产生的部分批次。当前 native tap 按 engine 批次更新，尚无逐行需求回传证明；因此有限 Limit/CollectLimit/TakeOrdered 上游存在同流水线 CollectMetrics 时，在原生 binding/编译资格阶段明确拒绝，不静默多计数。这是保留的 native 适配缺口，不是已完成的 1:1 运行等价。检查遇到真实 Shuffle/Broadcast Exchange 才停止，允许独立物化上游 Stage；其它全量消费反例暂不用于放宽资格。指标在 Limit 下游的全量消费不受此限制，不新增逐行求值或执行阶段。
+
+**断言依据与验证边界。** AggregatingAccumulatorSuite 的空聚合、copy/reset/setState、重复 merge 追加和 Task/DAGScheduler 的计数合同作为独立依据。[native_rdd_test](../../tests/duckdb/native_rdd_test.cpp)增加真实 Range 流水线在规划 heap 关闭后的 count=6/sum=15/avg=2.5、组合结果、属性透传、全 NULL 与空默认值、copy/reset/重复 merge、版本冲突、编译连接/source port 隔离、定义拒绝及上游指标/有限 Limit 拒绝；[native_rdd_execution_test](../../tests/cli/native_rdd_execution_test.cpp)增加固定含 NULL/重复输入的 count=6/sum=90/avg=22.5、本地 Task103/legacy/protobuf 往返、重复投递/成功重算/ResultTask 身份及注册 Worker 完成链；[task_context_test](../../tests/rdd/task_context_test.cpp)增加成功前不可见、失败/取消不可收集和封存后拒绝写入。[task_result_metadata_test](../../tests/master/task_result_metadata_test.cpp)另补 typed metadata 的 zero 指标身份往返。以上均为已写但未运行的断言；缓存/子查询与同名覆盖需后续运行验收补证。未执行编译、runner 列表、注册检查、文档/模块检查或测试。
+
+合并交互断言另在 [native_aqe_rdd_execution_test](../../tests/cli/native_aqe_rdd_execution_test.cpp)核对临时重规划编译器对 CollectMetrics 身份交接缺口的明确拒绝；该断言未运行。

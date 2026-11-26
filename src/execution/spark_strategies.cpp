@@ -17,6 +17,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/execution/spark_strategies.hpp"
+#include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/local_table_scan_exec.hpp"
 #include "lemo/execution/empty_relation_exec.hpp"
@@ -204,6 +205,8 @@ SpecialLimits::Candidates SpecialLimits::apply(const catalyst::LogicalPlan::Ptr 
 BasicOperators::Candidates BasicOperators::apply(const catalyst::LogicalPlan::Ptr &plan) const {
     auto access = catalyst::CurrentAccess::get();
     namespace c=catalyst;
+    if (auto metrics = access.cast<const c::CollectMetrics>(plan))
+        return {c::NodeFactory<CollectMetricsExec>::make(access, metrics->name(), metrics->metrics(), plan_later(metrics->child()))};
     if (const auto writing = access.cast<const command::DataWritingCommand>(plan)) {
         const auto session = QueryExecutionSession::active_session();
         if (!session) throw UnsupportedQueryExecutionPath("command planning requires its active query Session");

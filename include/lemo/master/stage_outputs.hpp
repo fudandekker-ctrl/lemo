@@ -36,6 +36,7 @@ public:
     void require_active() const { shuffle_.require_active(); }
     void replace_unstarted_tasks(const ExecutionPlan &plan, const std::vector<uint32_t> &stages,
         const ValidatedAdaptivePlan *validated = nullptr);
+    void replace_unstarted_graph(const ValidatedAdaptivePlan &, const std::vector<uint32_t> &revised);
     std::vector<TaskIdentity> on_worker(const SchedulingWorker &worker) const;
     void retire() { shuffle_.retire(); }
     void release() { shuffle_.release(); pending_.clear(); tracker_.release(); }

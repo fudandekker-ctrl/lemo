@@ -44,7 +44,7 @@ LogicalPlan::Ptr InferFiltersFromGenerate::apply(const Ptr &plan) const {
         if (!comparison || !dynamic_cast<const GreaterThan *>([&] { const auto planning_checked_borrow = comparison; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || !comparison->binding_matches_input() ||
             !comparison->left()->fast_equals(*size) || !comparison->right()->fast_equals(*zero))
             throw std::invalid_argument("InferFiltersFromGenerate native comparison changed predicate contract");
-        const auto filters = ExpressionSet({[&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, input); }(), comparison})
+        const auto filters = ExpressionSet({comparison, [&] { auto access = CurrentAccess::get(); return NodeFactory<IsNotNull>::make(access, input); }()})
             .difference(generate->child()->constraints(options_value().constraints).iterator());
         if (filters.empty()) return {};
         auto condition = filters.iterator().front();

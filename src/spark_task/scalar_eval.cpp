@@ -51,12 +51,13 @@ e::PlanningBorrow<const e::ProjectExec> native_project_view(const e::SparkPlan::
     return view;
 }
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_scalar_eval(duckdb::Connection &connection,
-        const e::python::EvalPythonExec &eval, duckdb::unique_ptr<duckdb::LogicalOperator> input,
+        e::PlanningBorrow<const e::python::EvalPythonExec> eval_view, duckdb::unique_ptr<duckdb::LogicalOperator> input,
         const std::function<duckdb::TableIndex()> &allocate) {
     namespace d = duckdb;
-    if (!input || !allocate) throw std::invalid_argument("native scalar Eval requires actual input and index allocator");
+    if (!eval_view || !input || !allocate) throw std::invalid_argument("native scalar Eval requires actual input and index allocator");
     // Validate the complete field and definition contract before lowering.
-    (void)native_project_view(eval.self());
+    (void)native_project_view(eval_view);
+    const auto &eval = *eval_view;
     input->ResolveOperatorTypes();
     const auto child_output = eval.child()->output();
     if (input->types.size() != child_output.size()) throw std::invalid_argument("native scalar Eval child width differs");

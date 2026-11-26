@@ -23,6 +23,8 @@
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include <unordered_map>
+#include "lemo/catalyst/expressions/python_udf.hpp"
+#include "lemo/sql/internal/sql_conf.hpp"
 
 namespace lemo::catalyst {
 namespace {
@@ -70,8 +72,12 @@ PlanningBorrow<const Project> copy_project(const Project &lower, CollapseProject
 bool CollapseProject::is_cheap(const Expression::Ptr &expression) {
     if (dynamic_cast<const Attribute *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const OuterReference *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())) return true;
     if (expression->foldable()) return true;
-    // Spark's PythonUDF/ExtractPythonUDFs exception does not describe native
-    // DuckDB calls. Nonfoldable native calls are conservatively non-cheap.
+    if (CurrentAccess::get().cast<const PythonUDF>(expression)) {
+        if (!lemo::sql::internal::SQLConf::get()->avoid_collapse_udf_with_expensive_expr()) return true;
+        const auto children = expression->children();
+        return std::all_of(children.begin(), children.end(), is_cheap);
+    }
+    // Generic native calls do not acquire the source PythonUDF exception.
     if (dynamic_cast<const Alias *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()) || dynamic_cast<const ExtractValue *>([&] { const auto planning_checked_borrow = expression; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }()))
         return std::all_of(expression->children().begin(), expression->children().end(), is_cheap);
     return false;

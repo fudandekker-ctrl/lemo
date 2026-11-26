@@ -921,11 +921,13 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
 
                     auto &prepared = *state.prepared_result;
                     check(bool(prepared.selected), "missing result selection callback");
+                    bool retry_metrics = false;
                     const auto publish = [&] {
                         {
                             check(bool(state.request_snapshot), "missing owned request snapshot");
                             validate_memory_selection(*state.request_snapshot, *status.result,
                                 state.output_hashes.value()); }
+                        if (prepared.before_selected && !prepared.before_selected()) { retry_metrics = true; return; }
                         prepared.selected();
                         if (prepared.compact_receipt) state.selected = std::move(*prepared.compact_receipt);
                         else state.selected = *status.result;
@@ -941,6 +943,7 @@ void TaskSetManager::advance(TaskSchedulerQuery &scheduler, std::vector<uint32_t
                     if (callbacks_.select_fenced) {
                         if (!callbacks_.select_fenced(select)) continue;
                     } else callbacks_.submit_fenced(select);
+                    if (retry_metrics) { state.prepared_result.reset(); continue; }
                     release_completed(scheduling_, nodes_[state.node].descriptor(),request.spec.identity, status.observation_sequence);
                     discard_candidate(state);
                 } catch (const Cancelled &) { throw; }

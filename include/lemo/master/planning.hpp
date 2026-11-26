@@ -10,11 +10,27 @@
 
 namespace lemo {
 class AdaptiveControllerContext;
+struct NativeJobCompilation;
 struct SourceAdaptiveRevision;
 // Configure the existing result tasks to write table candidates. No new Stage,
 // shuffle, or transaction commit is introduced. Target constraints are checked
 // by the output writer, independently of the fragment's inferred nullability.
 void plan_table_output(ExecutionPlan &plan, const Schema &target, bool count_matched_rows = false);
+
+// Replay a source-selected ordinary reducer layout against the compiler's
+// certified read groups. No statistics/policy selection or runtime installation.
+// Empty boundaries mean zero Tasks; [0,0] means one empty read Task. Both need
+// actual zero-map input domains. Other boundaries must cover every reducer.
+// definition must certify the baseline and changes only after complete typed
+// validation succeeds; a refused proposal leaves both input owners unchanged.
+struct SourceShuffleReadBoundaries {
+    uint32_t stage = 0, group = 0;
+    std::vector<uint32_t> boundaries;
+};
+std::shared_ptr<const ExecutionPlanSnapshot> replay_source_shuffle_read_boundaries(
+    std::shared_ptr<const ExecutionPlanSnapshot>, const std::vector<SourceShuffleReadBoundaries> &,
+    std::shared_ptr<const ExecutionPlanValidation> &definition,
+    std::string *reason = nullptr);
 
 // Spark ShufflePartitionsUtil's contiguous, size-based read arrangement.
 std::vector<uint32_t> coalesce_shuffle_boundaries(const std::vector<uint64_t> &sizes,
@@ -87,6 +103,12 @@ struct SourceAdaptiveRevision {
     AdaptiveResultPlan decision;
     std::vector<uint32_t> changed_computations;
     std::vector<std::shared_ptr<const Materialization>> sources;
+    // SourceReplan only: exact old Stage IDs absent from the next version.
+    // Retirement never authorizes changing an attempted or materialized Stage.
+    std::vector<uint32_t> retired_stages = {};
+    // SourceReplan only. Graph-free native Stage witnesses for this exact
+    // candidate; the running action keeps its original callbacks and listener.
+    std::shared_ptr<const NativeJobCompilation> native_job;
 };
 // Live admission exposes no mutable computation graph. Copying a revision only
 // shares the immutable version and copies its small declared-change metadata.
@@ -94,6 +116,8 @@ struct AdaptivePlanRevision {
     std::shared_ptr<const ExecutionPlanSnapshot> snapshot;
     std::vector<uint32_t> revised_stages;
     AdaptiveRule rule = AdaptiveRule::Coalesce;
+    std::vector<uint32_t> retired_stages = {};
+    std::shared_ptr<const NativeJobCompilation> native_job;
     const ExecutionPlan &plan() const { return snapshot->plan(); }
 };
 // Pure planning from a complete selected materialization. Does not publish a

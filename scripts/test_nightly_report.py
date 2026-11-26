@@ -73,34 +73,7 @@ class NightlyReport(unittest.TestCase):
             report = json.loads((Path(temp) / 'compiler-cache.json').read_text())
             self.assertIn('fixture compile exited', report['collection_error'])
 
-    def test_build_dependencies_shared_duckdb_hit_needs_no_archives(self):
-        from unittest.mock import patch
-        from nightly_build_dependencies import plan
-        options = dict(duckdb=None, grpc=None, hdfspp=None, archives=None,
-                       with_hdfspp=False, diagnostics=False, duckdb_cache='/shared')
-        with patch('duckdb_package.lookup', return_value=Path('/shared/key')), \
-                patch('nightly_build_dependencies.verify_duckdb', side_effect=AssertionError('no legacy lookup')), \
-                patch('nightly_build_dependencies.grpc_install', return_value=Path('/grpc')):
-            result = plan(Path('/fixture'), options)
-        self.assertEqual(result['errors'], [])
-        self.assertIn('--duckdb-dependency-cache', result['arguments'])
-        self.assertEqual(result['dependencies']['DuckDB'], 'reuse shared package /shared/key')
 
-    def test_shared_duckdb_missing_package_reports_archives_without_building(self):
-        from unittest.mock import patch
-        from nightly_build_dependencies import plan
-        options = dict(duckdb=None, grpc=None, hdfspp=None, archives=None,
-                       with_hdfspp=False, diagnostics=False, duckdb_cache='/shared')
-        with tempfile.TemporaryDirectory() as temp, \
-                patch('duckdb_package.lookup', return_value=None), \
-                patch('duckdb_package.cached_source', return_value=None), \
-                patch('duckdb_package.identity', return_value={'toolchain': {}}), \
-                patch('duckdb_package.source_compatible', return_value=False), \
-                patch('nightly_build_dependencies.grpc_install', return_value=Path('/grpc')):
-            result = plan(Path(temp), options, Path(temp) / 'site')
-        self.assertEqual(result['dependencies']['DuckDB'], 'build from pinned archives')
-        self.assertEqual(len(result['errors']), 3)
-        self.assertIn('--duckdb-dependency-cache', result['arguments'])
     def test_trace_without_oracle_reports_unverified_results(self):
         from nightly_compare import assemble_cspark_once
         with tempfile.TemporaryDirectory() as temp:
@@ -115,100 +88,81 @@ class NightlyReport(unittest.TestCase):
             self.assertEqual(report['queries'][0]['oracle_status'], 'skipped')
             self.assertIsNone(report['queries'][0]['check']['comparison_ok'])
 
-    def test_build_dependencies_reuse_verified_site_install_and_sdk(self):
-        from unittest.mock import patch
-        from nightly_build_dependencies import plan
-        root = Path('/fixture')
-        site = root / 'site'
-        options = dict(duckdb=None, grpc=None, hdfspp='/sdk', archives=None,
-                       with_hdfspp=True, diagnostics=False)
-        with patch('nightly_build_dependencies.verify_duckdb', side_effect=lambda _, p: p == site/'duckdb'), \
-                patch('nightly_build_dependencies.grpc_install', return_value=site/'grpc'), \
-                patch('nightly_build_dependencies.hdfspp.verified', return_value=True) as sdk:
-            resolved = plan(root, options, site)
-        self.assertEqual(resolved['errors'], [])
-        self.assertEqual(resolved['arguments'], ['--duckdb-root', str(site/'duckdb'),
-                         '--grpc-prefix', str(site/'grpc'), '--with-hdfspp', '--hdfspp-root', '/sdk'])
-        self.assertEqual(resolved['dependencies']['Boost'], 'reuse with libhdfspp')
-        sdk.assert_called_once_with(root, Path('/sdk'), site/'grpc')
 
-    def test_build_dependencies_report_missing_install_and_archives_together(self):
-        from unittest.mock import patch
-        from nightly_build_dependencies import plan
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            cache = root / 'archives'
-            cache.mkdir()
-            (cache/'boost_1_84_0.tar.bz2').write_bytes(b'bad archive')
-            options = dict(duckdb='/missing-duckdb', grpc=None, hdfspp=None, archives=str(cache),
-                           with_hdfspp=True, diagnostics=False)
-            with patch('nightly_build_dependencies.verify_duckdb', return_value=False), \
-                    patch('nightly_build_dependencies.grpc_install', return_value=None):
-                resolved = plan(root, options, root/'site')
-        errors = '\n'.join(resolved['errors'])
-        for expected in ('DuckDB: configured installation', 'gRPC: libhdfspp needs',
-                         'hadoop.tar.gz: missing', 'googletest.zip: missing', 'Boost: archive checksum'):
-            self.assertIn(expected, errors)
 
-    def test_build_dependencies_pass_verified_archive_cache_to_sdk_bootstrap(self):
-        from hashlib import sha256
-        from unittest.mock import patch
-        from nightly_build_dependencies import HDFSPP_ARCHIVES, plan
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            cache = root / 'archives'
-            cache.mkdir()
-            pins = {}
-            for name, filename in HDFSPP_ARCHIVES.items():
-                payload = filename.encode()
-                (cache/filename).write_bytes(payload)
-                pins[name] = ('fixture', sha256(payload).hexdigest())
-            options = dict(duckdb='/duckdb', grpc='/grpc', hdfspp=None, archives=str(cache),
-                           with_hdfspp=True, diagnostics=False)
-            with patch('nightly_build_dependencies.verify_duckdb', return_value=True), \
-                    patch('nightly_build_dependencies.grpc_install', return_value=Path('/grpc')), \
-                    patch('nightly_build_dependencies.hdfspp.verified', return_value=False), \
-                    patch('nightly_build_dependencies.hdfspp.PINS', pins):
-                resolved = plan(root, options, root/'site')
-        self.assertEqual(resolved['errors'], [])
-        self.assertEqual(resolved['arguments'][-3:], ['--with-hdfspp', '--hdfspp-archive-cache', str(cache)])
-        self.assertEqual(resolved['dependencies']['Boost'], f'verified archive {cache/"boost_1_84_0.tar.bz2"}')
+    def test_nightly_passes_cache_locations_to_the_shared_preparation_entry(self):
+        from unittest.mock import Mock
+        from nightly_remote import Deployment
+        for explicit in (False, True):
+            with self.subTest(explicit=explicit), tempfile.TemporaryDirectory() as temp:
+                deployment = object.__new__(Deployment)
+                deployment.directory = Path(temp)
+                deployment.base = '/remote/run'
+                deployment.site = {
+                    'remote_parent': '/remote', 'downloads_dir': '/materials', 'images': {'build': 'sha256:build'},
+                    'resources': {'control_cpus': '1'}, 'build_memory': '48g',
+                    '_build_cpu_affinity': ','.join(map(str, range(16))),
+                    'dependencies': '/deps', 'grpc_archives': '/archives',
+                    'pg_archive': '/pg.tar', 'spark': '/spark', 'java': '/java', 'java_tzdb': '/tzdb',
+                    'dependency_cache': '/shared/native', 'cppgc_dependency_cache': '/shared/cppgc',
+                    'hdfspp_archive_cache': '/hdfspp-cache', 'hdfs_dataset': {'prefix': 'hdfs://fixture/data/'},
+                }
+                if explicit:
+                    deployment.site.update(duckdb_root='/readonly/duckdb', grpc_install='/readonly/grpc')
+                (Path(temp) / 'downloads').mkdir()
+                (Path(temp) / 'downloads/manifest.json').write_text('{}')
+                deployment.remote = Mock()
+                deployment.remote.run.return_value = '/deps\n/hdfspp-cache\n/readonly/duckdb\n/readonly/grpc\n'
+                deployment.launch = Mock(return_value='build')
+                deployment.docker = Mock(return_value='')
+                deployment.build_step = Mock(side_effect=RuntimeError('shared preflight rejected inputs'))
+                with self.assertRaisesRegex(RuntimeError, 'shared preflight rejected inputs'):
+                    deployment.prepare(Path(temp), {'source_sha256': 'fixture'}, 4, {})
+                deployment.build_step.assert_called_once()
+                command = deployment.build_step.call_args.args[1]
+                self.assertEqual(command[:2], ['python3', 'scripts/prepare_dev.py'])
+                self.assertEqual(deployment.build_step.call_args.args[2], '--preflight-only')
+                for option, expected in [('--dependency-reuse', 'auto'), ('--dependency-cache', '/native-cache'),
+                                         ('--cppgc-dependency-cache', '/cppgc-cache'), ('--build-jobs', '4')]:
+                    self.assertEqual(command[command.index(option) + 1], expected)
+                self.assertIn('--with-hdfspp', command)
+                self.assertEqual('--grpc-prefix' in command, explicit)
+                self.assertEqual('--duckdb-root' in command, explicit)
+                mounts = deployment.launch.call_args.args[5]
+                self.assertEqual(deployment.launch.call_args.args[3], ','.join(map(str, range(16))))
+                self.assertEqual(deployment.launch.call_args.args[4], '48g')
+                self.assertIn(('/shared/native', '/native-cache', False), mounts)
+                self.assertIn(('/shared/cppgc', '/cppgc-cache', False), mounts)
+                self.assertIn(('/remote/cspark-duckdb-packages-v1', '/duckdb-cache', True), mounts)
+                self.assertFalse(any('scala.tools.nsc.Main' in call.args for call in deployment.docker.call_args_list))
 
-    def test_failed_dependency_plan_stops_before_scala_and_native_build(self):
+    def test_nightly_preflight_and_build_receive_the_same_preparation_arguments(self):
         from unittest.mock import Mock
         from nightly_remote import Deployment
         with tempfile.TemporaryDirectory() as temp:
             deployment = object.__new__(Deployment)
-            deployment.directory = Path(temp)
-            deployment.base = '/remote/run'
+            deployment.directory, deployment.base = Path(temp), '/remote/run'
             deployment.site = {
                 'remote_parent': '/remote', 'downloads_dir': '/materials', 'images': {'build': 'sha256:build'},
                 'resources': {'control_cpus': '1'}, 'build_memory': '1g',
-                'dependencies': '/deps', 'grpc_archives': '/archives',
-                'pg_archive': '/pg.tar', 'spark': '/spark', 'java': '/java', 'java_tzdb': '/tzdb',
-                'hdfspp_archive_cache': '/hdfspp-cache', 'hdfs_dataset': {'prefix': 'hdfs://fixture/data/'},
-            }
+                'dependencies': '/deps', 'grpc_archives': '/archives', 'pg_archive': '/pg.tar',
+                'spark': '/spark', 'java': '/java', 'java_tzdb': '/tzdb'}
             (Path(temp) / 'downloads').mkdir()
             (Path(temp) / 'downloads/manifest.json').write_text('{}')
             deployment.remote = Mock()
-            deployment.remote.run.return_value = '/deps\n/hdfspp-cache\n'
+            deployment.remote.run.return_value = ''
             deployment.launch = Mock(return_value='build')
-            dependency_plan = {'arguments': [], 'dependencies': {'Boost': 'unavailable'},
-                               'errors': ['Boost: missing pinned archive']}
-            deployment.docker = Mock(side_effect=['', '', json.dumps(dependency_plan)])
-            deployment.build_step = Mock()
-            with self.assertRaisesRegex(ValueError, 'Boost: missing pinned archive'):
+            plan = {'status': 'ready', 'components': [], 'errors': []}
+            deployment.docker = Mock(side_effect=lambda *args, **kwargs:
+                json.dumps({'dependency_preflight': plan}) if 'cat' in args else '')
+            deployment.build_step = Mock(side_effect=['runs/preflight', RuntimeError('stop before native build')])
+            with self.assertRaisesRegex(RuntimeError, 'stop before native build'):
                 deployment.prepare(Path(temp), {'source_sha256': 'fixture'}, 4, {})
-            report = json.loads((Path(temp)/'build-dependencies.json').read_text())
-            self.assertEqual(report['errors'], dependency_plan['errors'])
-            self.assertFalse(report['mounts']['/grpc-cache']['mounted'])
-            launch = deployment.launch.call_args
-            self.assertIn(('/materials', '/downloads', True), launch.args[5])
-            self.assertEqual(launch.kwargs['env']['CSPARK_DOWNLOADS_DIR'], '/downloads')
-            self.assertEqual(deployment.docker.call_count, 3)
-            self.assertIn('scripts/nightly_build_dependencies.py', deployment.docker.call_args.args)
-            self.assertIn(('/hdfspp-cache', '/hdfspp-archives', True), deployment.launch.call_args.args[5])
-            deployment.build_step.assert_not_called()
+            preflight, build = deployment.build_step.call_args_list
+            self.assertEqual(preflight.args[2], '--preflight-only')
+            self.assertEqual(build.args[2], 'all')
+            self.assertEqual(build.args[1], [*preflight.args[1], '--phase'])
+            self.assertEqual(json.loads((Path(temp) / 'build-dependencies.json').read_text()), plan)
 
     def test_admission_precedes_preflight_and_cleanup_precedes_release(self):
         from unittest.mock import Mock, patch
@@ -547,8 +501,8 @@ class NightlyReport(unittest.TestCase):
         source=inspect.getsource(Deployment.prepare)
         self.assertIn("(base,'/snapshot',True)",source)
         self.assertIn("sync_script,'/snapshot','/build-cache'",source)
-        self.assertLess(source.index('scripts/nightly_build_dependencies.py'), source.index('scala.tools.nsc.Main'))
-        self.assertLess(source.index('scala.tools.nsc.Main'), source.index('self.build_step('))
+        self.assertLess(source.index("'--preflight-only'"), source.index('scala.tools.nsc.Main'))
+        self.assertLess(source.index('scala.tools.nsc.Main'), source.index("self.build_step(build, [*command, '--phase'], 'all')"))
         self.assertIn("(self.site['pg_archive'],'/pg-source.tar.bz2',True)", source)
         self.assertIn("'--pg-source-archive','/pg-source.tar.bz2'", source)
 
@@ -1058,13 +1012,41 @@ class DynamicResources(unittest.TestCase):
         from nightly_remote import ResourceLease, site_config
         from run_tests import parser
         site=site_config()
-        for prepare,once,gib,cpus in [(True,False,16,4),(False,True,56,20),(False,False,112,20)]:
+        for prepare,once,gib,cpus in [(True,False,48,16),(False,True,56,20),(False,False,112,20)]:
             lease=ResourceLease(Mock(),site,Path('/checkout'),'fixture',prepare,once,False)
             self.assertEqual(lease.request['memory'],gib*1024**3)
             self.assertEqual(lease.request['cpu_count'],cpus)
             self.assertFalse(lease.request['exclusive'])
         self.assertFalse(parser().parse_args(['--nightly']).nightly_exclusive)
         self.assertTrue(parser().parse_args(['--nightly','--nightly-exclusive']).nightly_exclusive)
+
+    def test_preparation_cpu_allocation_preserves_query_resource_configuration(self):
+        import io
+        from unittest.mock import Mock, patch
+        from nightly_remote import ResourceLease, site_config
+        site = site_config()
+        original = copy.deepcopy(site['resources'])
+        remote = Mock(prefix=[], options=[], target='fixture', environment={})
+        lease = ResourceLease(remote, site, Path('/checkout'), 'fixture', True, False, False)
+        allocation = {'cpus': list(range(16)), 'ports': site['ports']}
+        process = Mock(stdout=io.BytesIO((json.dumps({'allocated': allocation}) + '\n').encode()))
+        with patch('nightly_remote.subprocess.Popen', return_value=process):
+            acquired = lease.acquire(Mock())
+        self.assertEqual(acquired['_build_cpu_affinity'], ','.join(map(str, range(16))))
+        self.assertEqual(acquired['resources'], original)
+        self.assertEqual(site['resources'], original)
+        query = ResourceLease(remote, acquired, Path('/checkout'), 'query', False, True, False)
+        self.assertEqual(query.request['cpu_count'], 20)
+        self.assertEqual(query.request['memory'], 56 * 1024**3)
+
+    def test_build_parallelism_uses_site_default_and_explicit_override(self):
+        from nightly_remote import build_parallelism, site_config
+        site = site_config()
+        self.assertEqual((site['build_cpus'], site['build_memory'], build_parallelism(site)), (16, '48g', 16))
+        self.assertEqual(build_parallelism(site, 7), 7)
+        for value in (0, -1, True, '16'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                build_parallelism(site, value)
 
 
 class ResourceLeaseProcesses(unittest.TestCase):

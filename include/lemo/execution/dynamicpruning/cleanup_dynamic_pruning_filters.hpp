@@ -3,6 +3,7 @@
 #pragma once
 #include "lemo/catalyst/rules/rule.hpp"
 #include "lemo/catalyst/plans/logical/logical_plan.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
 namespace lemo::execution::dynamicpruning {
 class CleanupDynamicPruningFilters final : public catalyst::Rule<catalyst::LogicalPlan>,
         public catalyst::PredicateHelper {

@@ -16,6 +16,7 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/optimize_one_row_relation_subquery.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/analysis/eliminate_subquery_aliases.hpp"
 #include "lemo/catalyst/expressions/sub_expr_utils.hpp"
 #include "lemo/catalyst/expressions/scalar_subquery.hpp"
@@ -77,7 +78,7 @@ LogicalPlan::Ptr OptimizeOneRowRelationSubquery::rewrite(const Ptr &plan) const 
                     return [&] { auto access = CurrentAccess::get(); return NodeFactory<Project>::make(access, std::move(list), lateral->left(), projection); }();
                 }
                 if (const auto generator = CurrentAccess::get().cast<const Generate>(candidate)) return move_generator(*generator, lateral->left());
-                throw std::logic_error("Unexpected plan when optimizing one row relation subquery");
+                throw CatalystInternalError("Unexpected plan when optimizing one row relation subquery: " + candidate->tree_string(), CurrentOrigin::get());
             }
         }
         return node->transform_expressions_up_with_pruning([](const TreePatternBits &bits) {

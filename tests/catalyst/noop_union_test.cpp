@@ -4,6 +4,11 @@
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/rules/rule_executor.hpp"
 #include <iostream>
+#include "lemo/catalyst/optimizer/combine_unions.hpp"
+#include "lemo/catalyst/optimizer/column_pruning.hpp"
+#include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
+#include "lemo/catalyst/plans/logical/event_time_watermark.hpp"
+#include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
 namespace {
 namespace c=lemo::catalyst;namespace d=duckdb;
 using Ptr=c::LogicalPlan::Ptr;using Expr=c::Expression::Ptr;using Attrs=c::LogicalPlan::Attributes;
@@ -68,6 +73,64 @@ void deduplicate_contracts() {
     check(invalid->resolved() && invalid->missing_input().contains(*foreign),"missing key scope remains an integrity/CheckAnalysis responsibility");
     rejects([&] {make<c::Deduplicate>(Attrs{c::AttributePtr{}},source);},"key is missing");
 }
+// Source-only descriptor/rewriting checks, not streaming or Python execution.
+void optimizer_source_branches() {
+    auto a=make<c::AttributeReference>("a",d::LogicalType::INTEGER);
+    auto event=make<c::AttributeReference>("time",d::LogicalType::TIMESTAMP);
+    auto source=make<Source>(Attrs{a,event});
+    auto watermark=make<c::EventTimeWatermark>(c::EventTimeWatermark::NodeId{},event,d::interval_t{0,0,1000},source);
+    auto marked=watermark->output()[1];
+    auto dedup=make<c::DeduplicateWithinWatermark>(Attrs{a},watermark);
+    check(dedup->references().contains(*a) && dedup->references().contains(*marked),
+        "watermark dedup references retain event time even outside the keys");
+    check(dedup->clone()->fast_equals(*dedup) && !cast<const c::Deduplicate>(dedup),
+        "watermark dedup has its own structural identity and GC fields");
+    auto united=make<c::Union>(watermark,watermark);
+    auto wrapper=make<c::DeduplicateWithinWatermark>(Attrs{a},united);
+    auto simplified=cast<const c::DeduplicateWithinWatermark>(make<c::RemoveNoopUnion>()->apply(wrapper));
+    check(simplified && simplified->keys()==Attrs{a} && simplified->child()==watermark,
+        "RemoveNoopUnion preserves the watermark wrapper and subset keys");
+    auto nested=make<c::Union>(watermark,make<c::Union>(watermark,watermark));
+    auto all_keys=make<c::DeduplicateWithinWatermark>(nested->output(),nested);
+    auto combined=cast<const c::DeduplicateWithinWatermark>(make<c::CombineUnions>()->apply(all_keys));
+    check(combined && combined->child()->children().size()==3,
+        "CombineUnions includes the source top-level watermark distinct-like branch");
+    auto update=make<c::UpdateEventTimeWatermarkColumn>(event,std::optional<d::interval_t>{},source);
+    auto projection=make<c::Project>(c::Project::ProjectList{a},update);
+    check(make<c::ColumnPruning>()->apply(projection)==projection,
+        "Project cannot prune the input of UpdateEventTimeWatermarkColumn");
+    auto produced=make<c::AttributeReference>("result",d::LogicalType::BOOLEAN);
+    auto pandas=make<c::FlatMapGroupsInPandas>(Attrs{a},make<c::IsNotNull>(a),Attrs{produced},source);
+    check(pandas->produced_attributes().contains(*produced) && !pandas->references().contains(*produced) && pandas->missing_input().empty(),
+        "Pandas output attributes are produced, not child input references");
+    auto pruned=cast<const c::FlatMapGroupsInPandas>(make<c::ColumnPruning>()->apply(pandas));
+    check(pruned && pruned->child()->output()==Attrs{a} && pruned->output()==Attrs{produced} && pruned->clone()->fast_equals(*pruned),
+        "Pandas child pruning preserves grouping/function/result fields through copies");
+    auto other_function=make<c::FlatMapGroupsInPandas>(Attrs{a},make<c::IsNull>(a),Attrs{produced},source);
+    auto other_group=make<c::FlatMapGroupsInPandas>(Attrs{event},pandas->function_expr(),Attrs{produced},source);
+    auto other_output=make<c::FlatMapGroupsInPandas>(Attrs{a},pandas->function_expr(),Attrs{a},source);
+    check(!pandas->fast_equals(*other_function) && !pandas->fast_equals(*other_group) && !pandas->fast_equals(*other_output),
+        "Pandas identity compares actual grouping/function/output fields, not their counts");
+    auto replaced=cast<const c::FlatMapGroupsInPandas>(pandas->map_expressions([&](const Expr &e)->Expr {
+        return e==pandas->function_expr()?other_function->function_expr():e;
+    }));
+    check(replaced && replaced->function_expr()==other_function->function_expr(),
+        "Pandas expression copy retains a same-arity function replacement");
+    auto distinct_pandas=make<c::Distinct>(make<c::Union>(pandas,other_function));
+    check(make<c::RemoveNoopUnion>()->apply(distinct_pandas)->fast_equals(*distinct_pandas),
+        "Union canonical deduplication must preserve distinct Pandas functions");
+    auto rule=make<c::PushPredicateThroughNonJoin>();
+    auto independent=make<c::IsNotNull>(a),touching=make<c::IsNotNull>(marked);
+    auto filter=make<c::Filter>(make<c::And>(independent,touching),watermark);
+    auto partial=cast<const c::Filter>(rule->apply(filter));
+    auto lower_watermark=partial?cast<const c::EventTimeWatermark>(partial->child()):c::PlanningBorrow<const c::EventTimeWatermark>{};
+    auto lower_filter=lower_watermark?cast<const c::Filter>(lower_watermark->child()):c::PlanningBorrow<const c::Filter>{};
+    check(partial && partial->condition()==touching && lower_filter && lower_filter->condition()==independent,
+        "watermark filter partitions predicates and keeps event-time predicates above");
+    check(cast<const c::EventTimeWatermark>(rule->apply(make<c::Filter>(independent,watermark))) &&
+        rule->apply(make<c::Filter>(touching,watermark))->fast_equals(*make<c::Filter>(touching,watermark)),
+        "watermark predicate branch covers full pushdown and no eligible predicate");
+}
 auto source_rule_cases() {
     auto a=make<c::AttributeReference>("a",d::LogicalType::INTEGER),b=make<c::AttributeReference>("b",d::LogicalType::INTEGER);
     auto first=make<Source>(Attrs{a,b}),second=make<Source>(Attrs{a,b},1),third=make<Source>(Attrs{a,b},2);
@@ -114,5 +177,5 @@ auto source_rule_cases() {
     return optimized;
 }
 }
-int main() {try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){deduplicate_contracts();return source_rule_cases();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto distinct=access.borrow(root);check(distinct->output().size()==2 && distinct->child()->max_rows()==42 && !distinct->exists([](const Ptr&p){return bool(cast<const c::Union>(p));}) && distinct->clone()->fast_equals(*distinct),"Root retains first representative and distinct wrapper across frames");});std::cout<<"Deduplicate descriptors and batch RemoveNoopUnion passed\n";return 0;}
+int main() {try {lemo::execution::PlanningHeapHost heap;auto root=heap.export_root([](c::PlanningOwnerAccess &){deduplicate_contracts();optimizer_source_branches();return source_rule_cases();});heap.collect();heap.invoke([&](c::PlanningOwnerAccess &access){auto distinct=access.borrow(root);check(distinct->output().size()==2 && distinct->child()->max_rows()==42 && !distinct->exists([](const Ptr&p){return bool(cast<const c::Union>(p));}) && distinct->clone()->fast_equals(*distinct),"Root retains first representative and distinct wrapper across frames");});std::cout<<"Deduplicate descriptors and batch RemoveNoopUnion passed\n";return 0;}
 catch (const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

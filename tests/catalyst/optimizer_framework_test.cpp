@@ -18,8 +18,21 @@
 #include "lemo/catalyst/optimizer/optimizer.hpp"
 #include "lemo/catalyst/optimizer/optimize_rand.hpp"
 #include "lemo/catalyst/optimizer/eliminate_serialization.hpp"
+#include "lemo/catalyst/optimizer/object_rules.hpp"
+#include "lemo/catalyst/expressions/objects/optimizer_objects.hpp"
+#include "lemo/catalyst/expressions/complex_type_extractors.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
+#include "lemo/native_planning/catalyst_callable.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
 #include "lemo/catalyst/expressions/random_expressions.hpp"
+#include "lemo/catalyst/expressions/apply_function_expression.hpp"
+#include <duckdb/execution/expression_executor.hpp>
+#include <duckdb/main/client_context.hpp>
+#include <duckdb/catalog/catalog.hpp>
+#include <duckdb/catalog/catalog_transaction.hpp>
+#include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
 #include <limits>
 #include "lemo/native_planning/catalyst_set_operations.hpp"
 #include "lemo/catalyst/optimizer/optimizer_services.hpp"
@@ -68,6 +81,223 @@ void native_serialization_identity_contract() {
     const auto alias = cast<const Alias>(optimized->project_list()[0]);
     check(alias && alias->child()->fast_equals(*input), "the identity codec projects the actual original object");
 }
+// Pinned objects.scala and four upstream optimizer suites specify these
+// structural expectations. This batch adds the assertions without running them.
+void object_rule_source_contracts() {
+    auto access = CurrentAccess::get();
+    const auto a = make<AttributeReference>("obj", duckdb::LogicalType::DOUBLE, false);
+    const auto leaf = make<LocalRelation>(LogicalPlan::Attributes{a});
+    duckdb::DuckDB database(nullptr);
+    duckdb::Connection connection(database);
+    const auto inner_function = lemo::bind_native_callable(connection, "main", "isfinite", AnnotatedType(a->data_type(), a->type_annotations()));
+    const auto outer_function = lemo::bind_native_callable(connection, "main", "isnan", AnnotatedType(a->data_type(), a->type_annotations()));
+    const auto inner = make<TypedFilter>(inner_function, a->data_type(), PlanSchema{}, a, leaf);
+    const auto outer = make<TypedFilter>(outer_function, a->data_type(), PlanSchema{}, a, inner);
+    const auto combined = cast<const TypedFilter>(make<CombineTypedFilters>()->apply(outer));
+    const auto recipe = cast<const OrderedFilterCallable>(combined->func());
+    check(recipe && recipe->inner() == inner_function && recipe->outer() == outer_function && combined->child() == leaf &&
+        combined->deserializer() == a && combined->argument_schema().fields == outer->argument_schema().fields,
+        "combine keeps inner-first recipe and outer serializer metadata");
+    check(recipe->deterministic() == (inner_function->deterministic() && outer_function->deterministic()) &&
+        combined->clone()->fast_equals(*combined), "composition metadata and copy preserve function identity");
+    const auto restored = lemo::restore_native_callable(connection, *recipe);
+    check(restored && restored->GetReturnType() == duckdb::LogicalType::BOOLEAN && !recipe->result_nullable(),
+        "ordered composition restores to native Boolean definition with non-NULL filter result");
+
+    const auto project = [&](Expression::Ptr e) { return make<Project>(Project::ProjectList{make<Alias>(e,"result")},leaf); };
+    const auto variable = make<LambdaVariable>("v", AnnotatedType(duckdb::LogicalType::DOUBLE), false, 5);
+    const auto array = make<AttributeReference>("array", duckdb::LogicalType::LIST(duckdb::LogicalType::DOUBLE));
+    const auto map = make<MapObjects>(variable, variable, array);
+    const auto eliminate = make<EliminateMapObjects>();
+    auto eliminated = cast<const Project>(eliminate->apply(project(map)));
+    check(cast<const Alias>(eliminated->project_list()[0])->child() == array,
+        "identity nonnullable lambda without custom collection is removed");
+    const auto nullable = make<LambdaVariable>("nullable", AnnotatedType(duckdb::LogicalType::DOUBLE), true, 7);
+    const auto retained = project(make<MapObjects>(nullable, nullable, array));
+    check(eliminate->apply(retained)->fast_equals(*retained), "nullable lambda is retained");
+    const auto custom = project(make<MapObjects>(variable, variable, array, AnnotatedType(array->data_type())));
+    check(eliminate->apply(custom)->fast_equals(*custom), "custom collection identity is retained");
+
+    const auto reassign = make<ReassignLambdaVariableID>();
+    const auto reassigned = cast<const Project>(reassign->apply(project(map)));
+    const auto rewritten_map = cast<const MapObjects>(cast<const Alias>(reassigned->project_list()[0])->child());
+    check(cast<const LambdaVariable>(rewritten_map->children()[0])->id() == -1 &&
+        cast<const LambdaVariable>(rewritten_map->lambda_function())->id() == -1,
+        "shared positive ID reuses the same first negative ID");
+    check(reassign->apply(reassigned)->fast_equals(*reassigned), "negative-only plans remain stable");
+    const auto reject_id = [&](int64_t left, int64_t right, const std::string &message) {
+        const auto x = make<LambdaVariable>("x", AnnotatedType(duckdb::LogicalType::BOOLEAN), false, left);
+        const auto y = make<LambdaVariable>("y", AnnotatedType(duckdb::LogicalType::BOOLEAN), false, right);
+        bool rejected = false;
+        try { reassign->apply(project(make<And>(x,y))); }
+        catch (const CatalystInternalError &e) { rejected = std::string(e.what()).find(message) != std::string::npos; }
+        check(rejected, "zero and mixed-sign lambda IDs fail by source contract");
+    };
+    reject_id(0,1,"never has 0"); reject_id(-2,4,"all positive or negative"); reject_id(2,-4,"all positive or negative");
+
+    const auto binder = ObjectSerializerPruning::BindNamedStruct::make(access, std::tuple<>{},
+        [](PlanningOwnerAccess &, const std::tuple<> &, const PlanningBorrow<const CreateNamedStruct> &s) {
+            NativeNamedStructBinding binding;
+            duckdb::child_list_t<duckdb::LogicalType> fields;
+            const auto names = s->name_exprs(), values = s->val_exprs();
+            for (size_t i=0; i<names.size(); ++i) {
+                const auto name = CurrentAccess::get().cast<const Literal>(names[i])->value().GetValue<std::string>();
+                binding.name_expressions.push_back(names[i]); binding.names.push_back(name);
+                binding.value_types.push_back(values[i]->data_type()); fields.emplace_back(name, values[i]->data_type());
+            }
+            binding.result_type = duckdb::LogicalType::STRUCT(std::move(fields));
+            return s->with_native_binding(std::move(binding));
+        });
+    const auto pruning = make<ObjectSerializerPruning>(binder);
+    const auto structure = binder(make<CreateNamedStruct>(Expression::Children{
+        make<Literal>(duckdb::Value("a")),a,make<Literal>(duckdb::Value("b")),a}));
+    const auto branch = make<If>(make<IsNull>(a),make<Literal>(duckdb::Value(structure->data_type()), structure->type_annotations()),structure);
+    const auto payload = make<Alias>(branch,"payload"), unused = make<Alias>(a,"unused");
+    const auto serialize = make<SerializeFromObject>(SerializeFromObject::Serializer{payload,unused},leaf);
+    const auto field = make<GetStructField>(payload->to_attribute(),1,std::optional<std::string>("b"));
+    const auto before = make<Project>(Project::ProjectList{make<Alias>(field,"b")},serialize);
+    const auto after = cast<const Project>(pruning->apply(before));
+    const auto pruned = cast<const SerializeFromObject>(after->child());
+    check(pruned && pruned->serializer().size() == 1, "unused root serializer removed");
+    const auto pruned_branch = cast<const If>(cast<const Alias>(pruned->serializer()[0])->child());
+    check(pruned_branch && duckdb::StructType::GetChildCount(pruned_branch->false_value()->data_type()) == 1 &&
+        pruned_branch->true_value()->data_type() == pruned_branch->false_value()->data_type(),
+        "nested named-struct pruning aligns NULL type after children");
+    const auto projected = cast<const GetStructField>(cast<const Alias>(after->project_list()[0])->child());
+    check(projected && projected->ordinal() == 0, "projection ordinal is remapped over pruned schema");
+    const auto conf = lemo::sql::internal::SQLConf::get();
+    conf->set_conf_string("spark.sql.optimizer.serializer.nestedSchemaPruning.enabled","false");
+    const auto disabled = cast<const SerializeFromObject>(cast<const Project>(pruning->apply(before))->child());
+    check(disabled->serializer().size() == 1 && disabled->serializer()[0]->data_type() == payload->data_type(),
+        "disabled nested pruning still prunes individual serializers");
+    conf->unset_conf("spark.sql.optimizer.serializer.nestedSchemaPruning.enabled");
+    std::vector<AnnotatedType> structs;
+    ObjectSerializerPruning::collect_struct_type(AnnotatedType(duckdb::LogicalType::MAP(structure->data_type(),
+        duckdb::LogicalType::LIST(structure->data_type()))),structs);
+    check(structs.size() == 2 && structs[0].native_type == structure->data_type() && structs[1].native_type == structure->data_type(),
+        "struct collection visits map key before array value");
+}
+
+// Fixed objects.scala combineFilterFunction: inner first, outer only on true.
+// DuckDB 2.0 invoke owns argument caching and CASE owns selected execution.
+void ordered_filter_native_contracts() {
+    namespace d = duckdb;
+    d::DuckDB database(nullptr);
+    d::Connection connection(database);
+    int64_t inner_calls=0, outer_calls=0, third_calls=0, input_calls=0;
+    bool fail_inner=false, fail_outer=false;
+    const auto register_function = [&](d::ScalarFunction function) {
+        function.SetVolatile(); function.SetFallible();
+        function.SetNullHandling(d::FunctionNullHandling::SPECIAL_HANDLING);
+        connection.context->RunFunctionInTransaction([&] {
+            d::CreateScalarFunctionInfo info(std::move(function)); info.SetSchema(d::Identifier("main")); info.internal=true;
+            auto &db=d::DatabaseInstance::GetDatabase(*connection.context);
+            auto transaction=d::CatalogTransaction::GetSystemTransaction(db);
+            d::Catalog::GetSystemCatalog(db).CreateFunction(transaction,info);
+        });
+    };
+    register_function(d::ScalarFunction("ordered_inner_probe",{d::LogicalType::BIGINT},d::LogicalType::BOOLEAN,
+        [&](d::DataChunk &args,d::ExpressionState &,d::Vector &out) {
+            out.SetVectorType(d::VectorType::FLAT_VECTOR);
+            for(d::idx_t i=0;i<args.size();++i) {
+                ++inner_calls;
+                if(fail_inner) throw std::runtime_error("ordered_inner_error");
+                auto value=args.data[0].GetValue(i);
+                auto tri=value.IsNull()?2:value.GetValue<int64_t>()/3;
+                out.SetValue(i,tri==2?d::Value(d::LogicalType::BOOLEAN):d::Value::BOOLEAN(tri==1));
+            }
+        }));
+    register_function(d::ScalarFunction("ordered_outer_probe",{d::LogicalType::BIGINT},d::LogicalType::BOOLEAN,
+        [&](d::DataChunk &args,d::ExpressionState &,d::Vector &out) {
+            out.SetVectorType(d::VectorType::FLAT_VECTOR);
+            for(d::idx_t i=0;i<args.size();++i) {
+                ++outer_calls;
+                if(fail_outer) throw std::runtime_error("ordered_outer_error");
+                auto value=args.data[0].GetValue(i);
+                if(value.IsNull() || value.GetValue<int64_t>()/3!=1) throw std::runtime_error("outer evaluated on rejected inner row");
+                auto tri=value.GetValue<int64_t>()%3;
+                out.SetValue(i,tri==2?d::Value(d::LogicalType::BOOLEAN):d::Value::BOOLEAN(tri==1));
+            }
+        }));
+    register_function(d::ScalarFunction("ordered_third_probe",{d::LogicalType::BIGINT},d::LogicalType::BOOLEAN,
+        [&](d::DataChunk &args,d::ExpressionState &,d::Vector &out) {
+            out.SetVectorType(d::VectorType::FLAT_VECTOR);
+            for(d::idx_t i=0;i<args.size();++i) {
+                ++third_calls;
+                check(args.data[0].GetValue(i)==d::Value::BIGINT(4),"nested composition receives original cached input only on both true");
+                out.SetValue(i,d::Value::BOOLEAN(true));
+            }
+        }));
+    register_function(d::ScalarFunction("ordered_input_probe",{},d::LogicalType::BIGINT,
+        [&](d::DataChunk &args,d::ExpressionState &,d::Vector &out) {
+            out.SetVectorType(d::VectorType::FLAT_VECTOR);
+            for(d::idx_t i=0;i<args.size();++i) out.SetValue(i,d::Value::BIGINT(input_calls++));
+        }));
+    auto inner=lemo::bind_native_callable(connection,"main","ordered_inner_probe",AnnotatedType(d::LogicalType::BIGINT));
+    auto outer=lemo::bind_native_callable(connection,"main","ordered_outer_probe",AnnotatedType(d::LogicalType::BIGINT));
+    auto third=lemo::bind_native_callable(connection,"main","ordered_third_probe",AnnotatedType(d::LogicalType::BIGINT));
+    const auto recipe=make<OrderedFilterCallable>(inner,outer);
+    const auto nested_recipe=make<OrderedFilterCallable>(recipe,third);
+    auto value=make<AttributeReference>("encoded",d::LogicalType::BIGINT,true,Metadata{},ExprId::new_expr_id(),
+        std::vector<std::string>{},std::optional<TypeAnnotationsPtr>{TypeAnnotationsPtr{}});
+    const auto application=make<ApplyFunctionExpression>(recipe,Expression::Children{value});
+    auto native=lemo::CatalystExpressionCompiler(connection,AttributeSeq({value})).compile(application);
+    check(inner_calls==0 && outer_calls==0,"binding/restoring definitions never evaluates predicates");
+    check(!recipe->result_nullable() && !recipe->deterministic() && recipe->throwable() && !application->foldable() &&
+        lemo::native_expression_properties(*native).volatile_expression && lemo::native_expression_properties(*native).can_throw,
+        "permanent and actual native metadata retain volatility and exceptions");
+    d::DataChunk rows; rows.Initialize(d::Allocator::DefaultAllocator(),{d::LogicalType::BIGINT});rows.SetChildCardinality(10);
+    for(d::idx_t i=0;i<9;++i) rows.data[0].SetValue(i,d::Value::BIGINT(i));
+    rows.data[0].SetValue(9,d::Value(d::LogicalType::BIGINT));
+    const auto execute = [&](const d::Expression &expression,const std::vector<int64_t> &expected) {
+        connection.context->RunFunctionInTransaction([&] {
+            d::ExpressionExecutor executor(*connection.context,expression);d::Vector output(d::LogicalType::BOOLEAN);
+            executor.ExecuteExpression(rows,output);
+            check(expected.size()==rows.size(),"fixture expected result width");
+            for(d::idx_t i=0;i<rows.size();++i) check(output.GetValue(i)==d::Value::BOOLEAN(expected[i]==4),
+                "three-valued leaf returns normalize to primitive filter Boolean");
+        });
+    };
+    execute(*native,{0,1,2,3,4,5,6,7,8,-1});
+    check(inner_calls==10 && outer_calls==3,"outer called once only for TRUE inner rows");
+    auto nested=lemo::CatalystExpressionCompiler(connection,AttributeSeq({value})).compile(
+        make<ApplyFunctionExpression>(nested_recipe,Expression::Children{value}));
+    inner_calls=outer_calls=third_calls=0;
+    execute(*nested,{0,1,2,3,4,5,6,7,8,-1});
+    check(inner_calls==10 && outer_calls==3 && third_calls==1,"nested scopes retain all three ordered gates");
+    auto snapshot=lemo::snapshot_native_expression(connection,*nested);
+    auto restored=lemo::restore_native_expression(connection,snapshot);
+    inner_calls=outer_calls=third_calls=0;
+    execute(*restored,{0,1,2,3,4,5,6,7,8,-1});
+    check(inner_calls==10 && outer_calls==3 && third_calls==1,"native snapshot restores lambda body and volatility");
+    d::SelectionVector selection(3);selection.set_index(0,4);selection.set_index(1,3);selection.set_index(2,4);
+    rows.data[0].Slice(selection,3);rows.SetChildCardinality(3);
+    inner_calls=outer_calls=0;execute(*native,{4,3,4});
+    check(inner_calls==3 && outer_calls==3,"dictionary selection and repeated rows retain counts and order");
+
+    auto input=lemo::bind_native_scalar_function(connection,"main","ordered_input_probe",{});
+    auto producer=make<ApplyFunctionExpression>(input,Expression::Children{});
+    auto once=lemo::CatalystExpressionCompiler(connection,AttributeSeq({})).compile(
+        make<ApplyFunctionExpression>(nested_recipe,Expression::Children{producer}));
+    rows.Reset();rows.SetChildCardinality(9);input_calls=inner_calls=outer_calls=third_calls=0;
+    execute(*once,{0,1,2,3,4,5,6,7,8});
+    check(input_calls==9 && inner_calls==9 && outer_calls==3 && third_calls==1,"volatile actual input evaluated once across all nested functions");
+
+    rows.Reset();rows.SetChildCardinality(1);rows.data[0].SetValue(0,d::Value::BIGINT(0));
+    fail_outer=true;inner_calls=outer_calls=0;execute(*native,{0});
+    rows.data[0].SetValue(0,d::Value(d::LogicalType::BIGINT));execute(*native,{-1});
+    check(outer_calls==0,"FALSE and NULL inner skip a throwing outer");
+    const auto expect_error = [&](const char *message) {
+        bool caught=false;
+        try { execute(*native,{4}); }
+        catch(const std::exception &error) { caught=std::string(error.what()).find(message)!=std::string::npos; }
+        check(caught,"native predicate exception reaches caller without replacement");
+    };
+    rows.data[0].SetValue(0,d::Value::BIGINT(4));fail_inner=true;inner_calls=outer_calls=0;
+    expect_error("ordered_inner_error");check(outer_calls==0,"inner error prevents outer");
+    fail_inner=false;expect_error("ordered_outer_error");
+}
+
 void optimize_rand_source_contracts() {
     auto access = CurrentAccess::get();
     const auto source_range = OptimizeRand::Qualification::make(access, std::tuple<>{},
@@ -254,7 +484,15 @@ void inherited_configuration_scope() {
                   "Optimizer publicly exposes its source SQLConfHelper contract");
     static_assert(std::is_same_v<decltype(std::declval<const Optimizer &>().conf()), sql::SQLConf::Ptr>);
     sql::SQLConf::set_runtime(std::make_shared<ConfigurationRuntime>());
+    auto source_helper=make<SimpleTestOptimizer>(PlanningBorrow<const CatalogManager>{});
+    check(source_helper->non_excludable_rules()==custom({})->non_excludable_rules(),
+        "SimpleTestOptimizer inherits the standard framework, not reduced test batches");
     auto optimizer=custom({});
+    const auto current=sql::SQLConf::get();
+    check(current->avoid_collapse_udf_with_expensive_expr(), "source UDF collapse cost guard defaults true");
+    current->set_conf_string("spark.sql.optimizer.avoidCollapseUDFWithExpensiveExpr", "false");
+    check(!current->avoid_collapse_udf_with_expensive_expr(), "source UDF collapse cost config reads false");
+    current->unset_conf("spark.sql.optimizer.avoidCollapseUDFWithExpensiveExpr");
     const auto fallback = optimizer->conf();
     auto outer = std::make_shared<sql::SQLConf>();
     auto inner = std::make_shared<sql::SQLConf>();
@@ -508,13 +746,13 @@ void explicit_native_assembly_exclusions() {
     refuses([&] { optimizer->decimal_optimizations_batch(); }, "DecimalAggregates");
     const std::vector<std::string> objects{"EliminateMapObjects", "CombineTypedFilters", "ObjectSerializerPruning", "ReassignLambdaVariableID"};
     configure(objects);
-    check(optimizer->object_expressions_optimization_batch().rules.empty(), "four Object exclusions permit empty group");
-    for (const auto &required : objects) {
-        auto excluded = objects;
-        excluded.erase(std::remove(excluded.begin(), excluded.end(), required), excluded.end());
-        configure(excluded);
-        refuses([&] { optimizer->object_expressions_optimization_batch(); }, required);
-    }
+    auto object_rules = optimizer->object_expressions_optimization_batch().rules;
+    check(object_rules.size() == objects.size(), "object batch constructs the complete source rules before central exclusion filtering");
+    for (size_t i = 0; i < objects.size(); ++i)
+        check(object_rules[i]->rule_name() == prefix + objects[i], "object rules retain source batch order");
+    conf->unset_conf(key);
+    check(optimizer->object_expressions_optimization_batch().rules.size() == 4,
+        "object rule algorithms assemble without a placeholder or native executor requirement");
     configure({"ReplaceExceptWithFilter"});
     refuses([&] { optimizer->replace_operators_batch(); }, "native set-operation backend");
     check(!optimizer->excluded_rules_for_assembly().count(prefix + "ReplaceExceptWithFilter"), "required lowering remains protected");
@@ -785,7 +1023,7 @@ int main() {
         using Conf = lemo::sql::internal::SQLConf;
         lemo::execution::PlanningHeapHost heap;
         heap.invoke([&](PlanningOwnerAccess &){
-        for (const auto scenario : {native_serialization_identity_contract, optimize_rand_source_contracts, inherited_configuration_scope, native_batch_assembly,
+        for (const auto scenario : {native_serialization_identity_contract, object_rule_source_contracts, ordered_filter_native_contracts, optimize_rand_source_contracts, inherited_configuration_scope, native_batch_assembly,
                  explicit_native_assembly_exclusions, assembly_exclusion_snapshot,
                  exclusion_and_flattening, real_rule_and_validation, iterations_and_once, cte_stats}) {
             Conf::with_existing_conf(std::make_shared<Conf>(),scenario);

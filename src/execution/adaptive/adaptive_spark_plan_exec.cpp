@@ -44,6 +44,25 @@
 #include "lemo/execution/adaptive/optimize_shuffle_with_local_read.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
 namespace lemo::execution::adaptive {
+void AdaptiveSparkPlanExec::reset_metrics() const {
+    for (const auto &metric : metrics()) metric.second->reset();
+    executed_plan()->reset_metrics();
+}
+SparkPlan::Ptr AdaptiveSparkPlanExec::apply_physical_rules(SparkPlan::Ptr plan, const PhysicalRules &rules,
+        catalyst::PlanChangeLogger<SparkPlan> *logger, const std::string &batch) {
+    if (!plan) throw std::invalid_argument("adaptive physical rules require a plan");
+    const auto initial = plan;
+    for (auto rule : rules) {
+        if (!rule) throw std::invalid_argument("null adaptive physical rule");
+        auto result = rule->apply(plan);
+        if (!result) throw std::logic_error("adaptive physical rule returned no plan");
+        if (logger) logger->log_rule(rule->rule_name(), plan, result);
+        plan = result;
+    }
+    if (logger) logger->log_batch(batch, initial, plan);
+    return plan;
+}
+
 namespace c = catalyst;
 PlanningBorrow<const AdaptiveSparkPlanExec> AdaptiveSparkPlanExec::with_input_plan(SparkPlan::Ptr input) const {
     if (!input) throw std::invalid_argument("adaptive copy requires an input plan");
@@ -120,7 +139,7 @@ CostEvaluator::Ptr AdaptiveSparkPlanExec::replanning_cost_evaluator() const {
         const auto conf = context()->session()->sql_conf();
         CostEvaluator::Ptr evaluator;
         if (auto name = conf->adaptive_custom_cost_evaluator_class())
-            evaluator = context()->session()->adaptive_cost_evaluator(*name);
+            evaluator = CostEvaluator::instantiate(*name, context()->session());
         else evaluator = c::NodeFactory<SimpleCostEvaluator>::make(access, conf->adaptive_force_optimize_skewed_join());
         if (!evaluator) throw std::logic_error("AQE Session returned no configured cost evaluator");
         assembly_fields_.get<2>() = access.member(evaluator);
@@ -855,6 +874,6 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::resume_after_shuffl
 }
 bool AdaptiveSparkPlanExec::same_parameters(const SparkPlan &other) const {
     const auto &adaptive = static_cast<const AdaptiveSparkPlanExec &>(other);
-    return is_subquery_ == adaptive.is_subquery_ && input_plan()->fast_equals(*adaptive.input_plan());
+    return input_plan()->fast_equals(*adaptive.input_plan());
 }
 } // namespace lemo::execution::adaptive

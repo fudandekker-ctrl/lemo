@@ -10,6 +10,7 @@
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/sort_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include <algorithm>
 #include <set>
 #include <functional>
 
@@ -47,8 +48,9 @@ e::PlanningBorrow<const NativeShuffledPlanningRDD> source_final_reader(e::Planni
 // Certify actual lowering-issued Hash cuts across the real RDD graph. Local
 // source subtrees without a Shuffle retain their existing backend qualification.
 size_t source_hash_graph(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr source,
-        const NativeRDDExecution &lowered,std::set<uint32_t> &producers,std::set<uint32_t> &exchanges) {
+        const NativeRDDExecution &lowered,std::set<uint32_t> &producers,std::set<uint32_t> &exchanges,bool exchange_reuse) {
     std::set<const NativeBatchPlanningRDD *> visited,active;
+    std::vector<e::SparkPlan::Ptr> canonical_cuts;
     const std::function<size_t(e::PlanningRDD::Ptr)> visit = [&](e::PlanningRDD::Ptr current) -> size_t {
         if (auto sql=access.cast<const e::SQLPlanningRDD>(current)) return visit(sql->sql_rdd());
         const auto native=access.cast<const NativeBatchPlanningRDD>(current);
@@ -63,6 +65,13 @@ size_t source_hash_graph(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr sour
                 exchange->child()->fast_equals(*reader->parent()->region()),
                 "source Hash DAG requires its original ordinary Hash child");
             const auto binding=lowered.result_plan.source_shuffle(access,reader,lowered.query);
+            if (exchange_reuse) {
+                const auto canonical=exchange->canonicalized();
+                require(std::none_of(canonical_cuts.begin(),canonical_cuts.end(),[&](const auto &prior) {
+                    return prior->fast_equals(*canonical);
+                }),"equivalent independent Hash cuts require a lowering-issued shared producer before source cache reuse");
+                canonical_cuts.push_back(canonical);
+            }
             require(producers.insert(binding.producer_stage).second && exchanges.insert(binding.exchange_id).second,
                 "source Hash DAG has an ambiguous lowered Shuffle domain");
             cuts=1+visit(reader->parent());
@@ -78,6 +87,23 @@ size_t source_hash_graph(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr sour
         active.erase(identity);visited.insert(identity);return cuts;
     };
     return visit(source);
+}
+void qualify_source_hash_graph(e::PlanningOwnerAccess &access,e::PlanningRDD::Ptr source,
+        const NativeRDDExecution &lowered,bool exchange_reuse,size_t minimum_cuts) {
+    require(bool(access.cast<const e::SQLPlanningRDD>(source)),
+        "source Hash DAG requires the actual SQLPlanningRDD");
+    std::set<uint32_t> producers,exchanges;
+    const auto cuts=source_hash_graph(access,source,lowered,producers,exchanges,exchange_reuse);
+    require(cuts>=minimum_cuts && lowered.query.stages.size()==cuts+1,
+        "source Hash DAG requires one EP producer per actual Hash cut");
+    for (const auto &stage:lowered.query.stages) {
+        require(!stage.table_output,"source Hash DAG does not execute table actions");
+        if (stage.id==lowered.query.result_stage)
+            require(stage.exchanges.empty(),"source Hash DAG Result cannot produce another Exchange");
+        else require(producers.count(stage.id) && stage.exchanges.size()==1 &&
+            exchanges.count(stage.exchanges[0].id) && stage.exchanges[0].kind==ExchangeKind::Hash,
+            "source Hash DAG has an unbound or non-Hash producer Stage");
+    }
 }
 // The original Task compiler consumes native columnar batches. These are real
 // capability/physical checks replacing JVM-local transitions/codegen, rather
@@ -173,12 +199,12 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_hash_r
         "source Hash entry requires its actual native lowering");
     if (!sql_conf()->adaptive_execution_enabled())
         return make_native_result_action_factory(access,lowered,source,local_self<NativeReadSession>(),std::move(request));
-    const auto outer = source_final_reader(access,source);
-    (void)lowered.result_plan.source_shuffle(access,outer,lowered.query);
-    if (outer->parent()->region()->exists([&](const auto &node) {
-            return bool(access.cast<const e::exchange::ShuffleExchangeLike>(node)); }))
-        return make_source_chained_hash_result_action(lowered,query,std::move(request));
-    return make_source_coalesced_result_action(lowered,query,std::move(request));
+    // Result Stage creation is independent of the terminal operator. Authenticate
+    // the already-qualified native graph rather than imposing the specialized
+    // grouped Final profile on Join and other existing native result consumers.
+    qualify_source_hash_graph(access,source,lowered,sql_conf()->exchange_reuse_enabled(),1);
+    return make_native_adaptive_result_action_factory(access,lowered,source,query,
+        make_native_row_adaptive_plan_services(access,query),{},make_native_coalesced_revision_driver_factory(),std::move(request));
 }
 std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_coalesced_result_action(
         const NativeRDDExecution &lowered, e::QueryExecution::Ptr query, PlanningRequestContext request) const {
@@ -220,8 +246,6 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_chaine
         "chained source entry requires its actual native lowering");
     if (!sql_conf()->adaptive_execution_enabled())
         return make_native_result_action_factory(access,lowered,source,local_self<NativeReadSession>(),std::move(request));
-    for (const auto &stage : lowered.query.stages)
-        require(!stage.table_output,"chained source entry does not execute table actions");
     const auto outer = source_final_reader(access,source);
     const auto exchange = access.cast<const e::exchange::ShuffleExchangeExec>(outer->region());
     require(exchange && exchange->shuffle_origin() == e::exchange::ShuffleOrigin::ENSURE_REQUIREMENTS &&
@@ -229,16 +253,7 @@ std::shared_ptr<const ResultActionFactory> NativeReadSession::make_source_chaine
     const auto partial = access.cast<const NativeAggregatePlanningRDD>(outer->parent());
     require(partial && partial->phase_binding()->phase() == c::AggregateMode::Partial,
         "chained source Final requires its actual Partial producer");
-    std::set<uint32_t> producers,exchanges;
-    const auto cuts=source_hash_graph(access,source,lowered,producers,exchanges);
-    require(cuts>=2 && lowered.query.stages.size()==cuts+1,"source Hash DAG requires one EP producer per actual Hash cut");
-    for (const auto &stage:lowered.query.stages) {
-        if (stage.id==lowered.query.result_stage)
-            require(stage.exchanges.empty(),"source Hash DAG Result cannot produce another Exchange");
-        else require(producers.count(stage.id) && stage.exchanges.size()==1 &&
-            exchanges.count(stage.exchanges[0].id) && stage.exchanges[0].kind==ExchangeKind::Hash,
-            "source Hash DAG has an unbound or non-Hash producer Stage");
-    }
+    qualify_source_hash_graph(access,source,lowered,sql_conf()->exchange_reuse_enabled(),2);
     return make_native_adaptive_result_action_factory(access,lowered,source,query,
         make_native_row_adaptive_plan_services(access,query),{},make_native_coalesced_revision_driver_factory(),std::move(request));
 }

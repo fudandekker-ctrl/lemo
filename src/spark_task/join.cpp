@@ -1,3 +1,4 @@
+#include "lemo/spark_task/completed_subquery.hpp"
 #include "lemo/spark_task/join.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
@@ -12,11 +13,14 @@
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
 #include <duckdb/planner/expression_iterator.hpp>
 #include <unordered_set>
+#include <algorithm>
 #include <duckdb/planner/operator/logical_projection.hpp>
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
 #include <duckdb/main/settings.hpp>
+#include <duckdb/planner/operator/logical_dependent_join.hpp>
+#include <duckdb/planner/expression/bound_conjunction_expression.hpp>
 namespace lemo {
 namespace {
 namespace d = duckdb;
@@ -30,7 +34,8 @@ d::JoinType native_join_type(const c::JoinType::Ptr &type) {
     if (c::CurrentAccess::get().cast<const c::FullOuter>(type)) return d::JoinType::OUTER;
     if (c::CurrentAccess::get().cast<const c::LeftSemi>(type)) return d::JoinType::SEMI;
     if (c::CurrentAccess::get().cast<const c::LeftAnti>(type)) return d::JoinType::ANTI;
-    if (c::CurrentAccess::get().cast<const c::ExistenceJoin>(type)) return d::JoinType::MARK;
+    if (c::CurrentAccess::get().cast<const c::ExistenceJoin>(type) ||
+        c::CurrentAccess::get().cast<const c::NullableMarkJoin>(type)) return d::JoinType::MARK;
     if (c::CurrentAccess::get().cast<const c::LeftSingle>(type)) return d::JoinType::SINGLE;
     throw std::invalid_argument("Native shuffled join has no qualified backend for this JoinType");
 }
@@ -48,6 +53,78 @@ d::unique_ptr<d::Expression> rebase(d::unique_ptr<d::Expression> expression, con
     });
     return expression;
 }
+}
+// Adapt the existing native Boolean-ANY mechanism, using bound operators
+// rather than a second SQL planner. The complete broadcast RHS is filtered in
+// the dependent domain; its single Boolean payload retains UNKNOWN. Native
+// FlattenDependentJoins owns domain creation, duplicate handling and SINGLE.
+static d::unique_ptr<d::LogicalOperator> native_dependent_join(
+        d::JoinType type, d::unique_ptr<d::LogicalOperator> left,
+        d::unique_ptr<d::LogicalOperator> right, d::unique_ptr<d::Expression> predicate,
+        const std::optional<NativeJoinIndexes> &indexes) {
+    require(indexes.has_value(),"native dependent Join requires its complete owning indexes");
+    const auto left_bindings=left->GetColumnBindings();
+    d::CorrelatedColumns correlations;
+    d::ExpressionIterator::VisitExpressionMutable<d::BoundColumnRefExpression>(predicate,
+        [&](auto &reference, auto &) {
+            if(std::find(left_bindings.begin(),left_bindings.end(),reference.Binding())==left_bindings.end())return;
+            require(reference.Depth()==0,"native local subquery received an already correlated input reference");
+            reference.DepthMutable()=1;
+            if(std::none_of(correlations.begin(),correlations.end(),[&](const auto &column) {
+                    return column.binding==reference.Binding(); }))
+                correlations.AddColumnToBack(d::CorrelatedColumnInfo(reference));
+        });
+    d::ColumnBinding payload;
+    if(type==d::JoinType::SINGLE) {
+        auto filter=d::make_uniq<d::LogicalFilter>(std::move(predicate));
+        filter->children.push_back(std::move(right));right=std::move(filter);
+    } else {
+        require(indexes.has_value(),"native Boolean ANY requires owning payload and mark indexes");
+        d::vector<d::unique_ptr<d::Expression>> values;values.push_back(std::move(predicate));
+        auto project=d::make_uniq<d::LogicalProjection>(indexes->payload,std::move(values));
+        project->children.push_back(std::move(right));right=std::move(project);
+        payload=d::ColumnBinding(indexes->payload,d::ProjectionIndex(0));
+    }
+    if(correlations.empty() && !right->HasVolatileExpressions()) {
+        auto join=d::make_uniq<d::LogicalComparisonJoin>(type);
+        auto truth=d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true));
+        if(type==d::JoinType::MARK) {
+            join->mark_index=indexes->mark;join->convert_mark_to_semi=false;
+            join->conditions.emplace_back(std::move(truth),
+                d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BOOLEAN,payload),d::ExpressionType::COMPARE_EQUAL);
+        } else join->conditions.emplace_back(std::move(truth),
+            d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true)),d::ExpressionType::COMPARE_EQUAL);
+        join->children.push_back(std::move(left));join->children.push_back(std::move(right));
+        return std::move(join);
+    }
+    auto join=d::make_uniq<d::LogicalDependentJoin>(type);
+    // Native deterministic ANY uses value-domain deduplication. Volatile
+    // bodies use the original no-deduplication mode and its private row key.
+    const auto can_deduplicate=[](const auto &self,const d::LogicalType &type)->bool {
+        if(type.InternalType()==d::PhysicalType::LIST)return false;
+        if(type.InternalType()==d::PhysicalType::STRUCT)
+            for(const auto &field:d::StructType::GetChildTypes(type))if(!self(self,field.second))return false;
+        return true;
+    };
+    join->perform_delim=!right->HasVolatileExpressions();
+    if(type==d::JoinType::SINGLE)
+        for(const auto &column:correlations)join->perform_delim &= can_deduplicate(can_deduplicate,column.type);
+    if(!join->perform_delim) {
+        correlations.AddColumn(d::CorrelatedColumnInfo(
+            d::ColumnBinding(indexes->row_identity,d::ProjectionIndex(0)),d::LogicalType::BIGINT,
+            d::Identifier("delim_index"),0));
+        correlations.SetDelimIndexToZero();
+    }
+    join->correlated_columns=std::move(correlations);
+    join->any_join=type==d::JoinType::MARK;
+    join->children.push_back(std::move(left));join->children.push_back(std::move(right));
+    if(type==d::JoinType::MARK) {
+        join->mark_index=indexes->mark;
+        join->condition=d::BoundComparisonExpression::Create(d::ExpressionType::COMPARE_EQUAL,
+            d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true)),
+            d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BOOLEAN,payload));
+    }
+    return std::move(join);
 }
 static duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_join_impl(
         d::Connection &connection, const j::BaseJoinExec &join,
@@ -103,7 +180,7 @@ static duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_join_impl(
         // Keep ON in the candidate-pair evaluation domain. The context-taking
         // CreateJoin overload extracts single-side filters without a volatility
         // guard; moving this predicate there changes side effects and errors.
-        auto predicate = rebase(compiler.compile(condition), bindings);
+        auto predicate = rebase(compiler.compile(completed_native_subqueries(condition)), bindings);
         // The native optimizer can later extract ON again. Its existing
         // expression barrier preserves observable evaluation domains without
         // disabling Task-local optimization or materializing intermediate data.
@@ -111,13 +188,22 @@ static duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_join_impl(
         conditions.emplace_back(std::move(predicate));
     }
     d::unique_ptr<d::LogicalOperator> result;
-    if (conditions.empty() && type == d::JoinType::INNER) result = d::make_uniq<d::LogicalCrossProduct>(std::move(left), std::move(right));
+    const bool dependent=(type==d::JoinType::MARK && !null_aware_anti) || type==d::JoinType::SINGLE;
+    if(dependent) {
+        d::unique_ptr<d::Expression> predicate;
+        if(conditions.empty())predicate=d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(true));
+        else predicate=d::JoinCondition::CreateExpression(std::move(conditions));
+        result=native_dependent_join(type,std::move(left),std::move(right),std::move(predicate),indexes);
+    } else if (conditions.empty() && type == d::JoinType::INNER)
+        result = d::make_uniq<d::LogicalCrossProduct>(std::move(left), std::move(right));
     else result = d::LogicalComparisonJoin::CreateJoin(type, d::JoinRefType::REGULAR,
         std::move(left), std::move(right), std::move(conditions));
     if (type == d::JoinType::MARK) {
-        auto &native_join = result->Cast<d::LogicalComparisonJoin>();
-        native_join.mark_index = indexes->mark;
-        native_join.convert_mark_to_semi = false;
+        if(!dependent) {
+            auto &native_join = result->Cast<d::LogicalComparisonJoin>();
+            native_join.mark_index = indexes->mark;
+            native_join.convert_mark_to_semi = false;
+        }
         result->ResolveOperatorTypes();
         const auto native_bindings = result->GetColumnBindings();
         const auto left_output = join.left()->output();
@@ -135,6 +221,9 @@ static duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_join_impl(
             auto not_mark = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_NOT, d::LogicalType::BOOLEAN);
             not_mark->GetChildrenMutable().push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BOOLEAN, native_bindings.at(left_output.size())));
             auto filtered = d::make_uniq<d::LogicalFilter>(std::move(not_mark)); filtered->children.push_back(std::move(result)); result = std::move(filtered);
+        } else if (c::CurrentAccess::get().cast<const c::NullableMarkJoin>(join.join_type())) {
+            projection.push_back(d::make_uniq<d::BoundColumnRefExpression>(d::LogicalType::BOOLEAN,
+                native_bindings.at(left_output.size())));
         } else projection.push_back(std::move(exists));
         auto projected = d::make_uniq<d::LogicalProjection>(indexes->projection, std::move(projection));
         projected->children.push_back(std::move(result)); result = std::move(projected);
@@ -177,20 +266,23 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_cartesian_product(
 }
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_broadcast_nested_loop_join(
         d::Connection &connection, const j::BroadcastNestedLoopJoinExec &join,
-        d::unique_ptr<d::LogicalOperator> left, d::unique_ptr<d::LogicalOperator> right) {
+        d::unique_ptr<d::LogicalOperator> left, d::unique_ptr<d::LogicalOperator> right,
+        std::optional<NativeJoinIndexes> indexes) {
     const auto &type = join.join_type();
     if (c::CurrentAccess::get().cast<const c::LeftSingle>(type) && join.build_side() == c::BuildLeft)
         throw std::invalid_argument("BroadcastNestedLoopJoin cannot build left for LeftSingle");
     const bool independent = c::CurrentAccess::get().cast<const c::InnerLike>(type) ||
         (c::CurrentAccess::get().cast<const c::RightOuter>(type) && join.build_side() == c::BuildLeft) ||
         (join.build_side() == c::BuildRight && (c::CurrentAccess::get().cast<const c::LeftOuter>(type) ||
-            c::CurrentAccess::get().cast<const c::LeftSemi>(type) || c::CurrentAccess::get().cast<const c::LeftAnti>(type)));
+            c::CurrentAccess::get().cast<const c::LeftSemi>(type) || c::CurrentAccess::get().cast<const c::LeftAnti>(type) ||
+            c::CurrentAccess::get().cast<const c::LeftSingle>(type) || c::CurrentAccess::get().cast<const c::ExistenceJoin>(type) ||
+            c::CurrentAccess::get().cast<const c::NullableMarkJoin>(type)));
     if (!independent) {
         if (join.build_side() == c::BuildRight && (c::CurrentAccess::get().cast<const c::LeftSingle>(type) || c::CurrentAccess::get().cast<const c::ExistenceJoin>(type)))
             throw std::invalid_argument("Native keyless MARK/SINGLE backend is not qualified");
         throw std::invalid_argument("BroadcastNestedLoopJoin requires global build-match coordination or an unsupported source mode");
     }
-    return compile_native_join_impl(connection, join, std::move(left), std::move(right), {}, false);
+    return compile_native_join_impl(connection, join, std::move(left), std::move(right), indexes, false);
 }
 duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_broadcast_hash_join(
         d::Connection &connection, const j::BroadcastHashJoinExec &join,

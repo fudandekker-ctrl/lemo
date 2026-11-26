@@ -1,5 +1,6 @@
 #pragma once
 #include "lemo/execution/planning_rdd.hpp"
+#include "lemo/execution/aggregating_accumulator.hpp"
 #include "lemo/execution/collected_subquery_result.hpp"
 #include <stdexcept>
 #include <any>
@@ -12,6 +13,7 @@ namespace exchange { class ShuffleExchangeExec; class BroadcastExchangeExec; }
 namespace joins { class CartesianProductExec; class BroadcastNestedLoopJoinExec; class SortMergeJoinExec; class ShuffledHashJoinExec; class BroadcastHashJoinExec; }
 namespace aggregate { class HashAggregateExec; class SortAggregateExec; }
 namespace window { class WindowExec; class WindowGroupLimitExec; }
+class CollectMetricsExec;
 class ExpandExec;
 class ProjectExec;
 class UnionExec;
@@ -97,6 +99,12 @@ public:
     }
     virtual BatchRDDPtr expand(PlanningBorrow<const ExpandExec>, BatchRDDPtr) const {
         throw std::logic_error("Expand requires its native partition-local RDD backend");
+    }
+    virtual AggregatingAccumulator::NativePtr aggregating_accumulator(PlanningBorrow<const CollectMetricsExec>) const {
+        throw std::logic_error("CollectMetrics requires its qualified DuckDB aggregate kernel");
+    }
+    virtual BatchRDDPtr collect_metrics(PlanningBorrow<const CollectMetricsExec>, BatchRDDPtr, AggregatingAccumulator::NativePtr) const {
+        throw std::logic_error("CollectMetrics requires its actual Task completion/RDD backend");
     }
     virtual BatchRDDPtr project(PlanningBorrow<const ProjectExec>, BatchRDDPtr parent) const = 0;
     // Existing native Task computation boundary. Scalar preserves one result

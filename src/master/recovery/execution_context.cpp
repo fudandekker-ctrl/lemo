@@ -134,33 +134,82 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_so
             (*secondary)->statistics.selected == binding.selected, "source secondary materialization binding differs");
     }
     require(decision.rule == AdaptiveRule::Coalesce || decision.rule == AdaptiveRule::Broadcast ||
-        decision.rule == AdaptiveRule::Skew || decision.rule == AdaptiveRule::NonEquiSplit,
+        decision.rule == AdaptiveRule::Skew || decision.rule == AdaptiveRule::NonEquiSplit ||
+        decision.rule == AdaptiveRule::SourceReplan,
         "source candidate has no supported revision kind");
+    const bool graph_replacement = decision.rule == AdaptiveRule::SourceReplan;
+    require(graph_replacement || !source_candidate.native_job,
+        "source read revision cannot replace native Job compilation");
     std::set<uint32_t> revised;
     for (auto id : decision.revised_stages) require(revised.insert(id).second, "duplicate source revised stage");
     require(!revised.empty() && revised.count(decision.consumer_stage), "source candidate omits its consumer stage");
     using Comparison = plan_comparison_detail::Comparison;
-    require(Comparison::same_header(base->plan(), decision.snapshot->plan()) &&
-        base->plan().stages.size() == decision.snapshot->plan().stages.size(), "source candidate changed the closed EP stage/header domain");
+    require(Comparison::same_header(base->plan(), decision.snapshot->plan()),
+        "source candidate changed the query/result header");
+    require(graph_replacement || base->plan().stages.size() == decision.snapshot->plan().stages.size(),
+        "source read revision changed the closed EP Stage domain");
+    std::set<uint32_t> retired;
+    for (auto id : source_candidate.retired_stages)
+        require(graph_replacement && retired.insert(id).second && !revised.count(id) && !source_ids.count(id),
+            "source retirement overlaps revised or selected Stage domain");
+    require(graph_replacement || retired.empty(), "source read revision cannot retire Stages");
     std::set<uint32_t> computations;
     for (auto id : source_candidate.changed_computations)
         require(revised.count(id) && computations.insert(id).second, "source computation domain differs from revised stages");
     std::set<uint32_t> found;
+    std::set<uint32_t> removed;
     for (const auto &old : base->plan().stages) {
+        require(!graph_replacement || !old.table_output, "source graph replacement cannot own table actions");
         const auto next = std::find_if(decision.snapshot->plan().stages.begin(), decision.snapshot->plan().stages.end(),
             [&](const auto &stage) { return stage.id == old.id; });
-        require(next != decision.snapshot->plan().stages.end(), "source candidate changed Stage identity");
+        if (next == decision.snapshot->plan().stages.end()) {
+            require(graph_replacement && retired.count(old.id), "source candidate omitted an undeclared Stage");
+            removed.insert(old.id);
+            continue;
+        }
+        require(!retired.count(old.id), "source retired Stage remains in candidate");
         if (!revised.count(old.id)) require(Comparison::same(old, *next), "source candidate changed an undeclared Stage");
         else {
+            require(!source_ids.count(old.id), "source candidate rewrites a selected materialization");
             found.insert(old.id);
             require(Comparison::sequence(old.exchanges, next->exchanges) && Comparison::optional(old.table_output, next->table_output),
                 "source candidate changed a producer layout or table action");
+            if (graph_replacement) for (const auto &exchange : old.exchanges)
+                require(stage_output_schema(old,exchange.port) == stage_output_schema(*next,exchange.port),
+                    "source graph changed the Schema of a retained cut");
             if (!computations.count(old.id)) require(Comparison::optional(old.native_fragment, next->native_fragment) &&
                 Comparison::sequence(old.native_variants, next->native_variants), "source candidate changed undeclared computation");
         }
     }
+    require(removed == retired, "source retirement names a foreign Stage");
+    if (graph_replacement) {
+        require(decision.task_groups.empty(), "source graph replacement is not a reducer grouping decision");
+        for (const auto &next : decision.snapshot->plan().stages) {
+            require(!next.table_output, "source graph replacement cannot introduce table actions");
+            for (const auto &exchange : next.exchanges)
+                require(exchange.kind == ExchangeKind::Hash, "source graph replacement requires ordinary Hash cuts");
+            const auto old = std::find_if(base->plan().stages.begin(),base->plan().stages.end(),
+                [&](const auto &stage) { return stage.id == next.id; });
+            if (old == base->plan().stages.end()) {
+                require(revised.count(next.id) && computations.count(next.id) && !retired_stage_ids_.count(next.id),
+                    "source graph has an unsigned or reused new Stage identity");
+                found.insert(next.id);
+            }
+        }
+        const auto result = decision.snapshot->plan().result_stage;
+        const auto find_result = [&](const ExecutionPlan &plan) -> const PlanStage & {
+            const auto stage = std::find_if(plan.stages.begin(),plan.stages.end(),
+                [&](const auto &value) { return value.id == result; });
+            require(stage != plan.stages.end(), "source graph lost its unique Result");
+            return *stage;
+        };
+        require(stage_output_schema(find_result(base->plan()),base->plan().result_port) ==
+            stage_output_schema(find_result(decision.snapshot->plan()),decision.snapshot->plan().result_port),
+            "source graph replacement changed Result Schema");
+    }
     require(found == revised, "source candidate declares an absent revised Stage");
-    AdaptivePlanRevision candidate{decision.snapshot, decision.revised_stages, decision.rule};
+    AdaptivePlanRevision candidate{decision.snapshot, decision.revised_stages, decision.rule,
+        source_candidate.retired_stages, std::move(source_candidate.native_job)};
     if (diagnostic) diagnostic->candidate = decision.rule;
     const bool admitted = !admit || admit(candidate);
     require(current_state_ == base && revisions_ == revision, "source candidate base changed during admission");
@@ -177,7 +226,9 @@ std::optional<AdaptivePlanState::PreparedRevision> AdaptivePlanState::prepare_so
     }
     if (diagnostic) diagnostic->outcome = "admitted";
     PreparedRevision prepared(this, std::move(candidate),
-        ValidatedAdaptivePlan(decision.snapshot, base, source_candidate.changed_computations), payload_size, revision);
+        ValidatedAdaptivePlan(decision.snapshot, base, source_candidate.changed_computations,
+            graph_replacement, source_candidate.retired_stages), payload_size, revision);
+    prepared.retired_stage_ids_.insert(retired.begin(),retired.end());
     for (auto &source : source_candidate.sources) {
         const auto stage = source->statistics.stage_id;
         const auto generation = source->generation;
@@ -204,6 +255,9 @@ void AdaptivePlanState::commit_revision(PreparedRevision prepared,
     previous_state_ = std::move(current_state_);
     current_state_ = std::move(prepared.proof_.snapshot_);
     computations_.swap(prepared.proof_.computations_);
+    graph_replacement_ = prepared.proof_.graph_replacement_;
+    retired_stages_.swap(prepared.proof_.retired_stages_);
+    retired_stage_ids_.swap(prepared.retired_stage_ids_);
     bytes_ += prepared.bytes_;
     ++revisions_;
 }

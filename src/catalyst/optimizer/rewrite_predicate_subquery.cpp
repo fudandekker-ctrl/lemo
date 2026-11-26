@@ -16,8 +16,11 @@
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/catalyst/optimizer/rewrite_predicate_subquery.hpp"
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/expressions/exists.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/conditional_expressions.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/planning/patterns.hpp"
 #include <unordered_set>
 namespace lemo::catalyst {
@@ -37,7 +40,15 @@ bool RewritePredicateSubquery::exprs_contains_aggregate_in_subquery(const Exprs 
 LogicalPlan::Ptr RewritePredicateSubquery::dedup_subquery(const Ptr &outer,const Ptr &sub,const std::optional<Exprs>&values,const std::optional<Expr>&condition){
  auto references=outer->output_set();if(values)references=references.united(AttributeSet::from_expressions(*values));const auto duplicates=references.intersect(sub->output_set());
  if(duplicates.empty())return sub;
- if(condition&&!(*condition)->references().intersect(duplicates).empty())throw std::invalid_argument("conflicting attributes in predicate subquery join condition");
+ if(condition) {
+  const auto conflicts=(*condition)->references().intersect(duplicates);
+  if(!conflicts.empty()) {
+   std::string attrs;
+   for(const auto &a:conflicts.to_seq()){if(!attrs.empty())attrs+=",";attrs+=a->simple_string();}
+   throw AnalysisException("_LEGACY_ERROR_TEMP_1212","",{{"conflictingAttrs",attrs},{"outerPlan",outer->tree_string()},{"subplan",sub->tree_string()}},
+    CurrentOrigin::get(),"Found conflicting attributes "+attrs+" in the condition joining outer plan:\n"+outer->tree_string()+"and subplan:\n"+sub->tree_string());
+  }
+ }
  AttributeMap<PlanningBorrow<const Alias>>::Entries entries;
  for(const auto&a:duplicates.iterator())entries.emplace_back(a,[&] { auto access = CurrentAccess::get(); return NodeFactory<Alias>::make(access, a,a->simple_string(25)); }());
  const AttributeMap<PlanningBorrow<const Alias>> aliases(std::move(entries));Names output;
@@ -46,7 +57,11 @@ LogicalPlan::Ptr RewritePredicateSubquery::dedup_subquery(const Ptr &outer,const
 }
 LogicalPlan::Ptr RewritePredicateSubquery::domain(const Ptr &outer,const Ptr &sub,const std::optional<Expr>&condition)const{
  if(options_value().legacy_exists_in_incorrect_count_handling)return sub;
- if(!condition)throw std::invalid_argument("predicate domain rewrite requires pulled join condition");
+ if(!condition) {
+  if(sub->exists([](const Ptr &p){return bool(CurrentAccess::get().cast<const DomainJoin>(p));}))
+   throw std::invalid_argument("predicate domain rewrite requires pulled join condition");
+  return sub;
+ }
  return DecorrelateInnerQuery::rewrite_domain_joins(outer,sub,PredicateHelper::split_conjunctive_predicates(*condition),options_value().domain);
 }
 LogicalPlan::Ptr RewritePredicateSubquery::build_join(const Ptr&outer,const Ptr&sub,JoinType::Ptr type,const std::optional<Expr>&condition,const std::shared_ptr<const HintInfo>&info)const{
@@ -60,9 +75,8 @@ Expression::Children RewritePredicateSubquery::in_conditions(const InSubquery &i
  for(size_t i=0;i<in.values().size();++i){
   const auto request=[&] { auto access = CurrentAccess::get(); return NodeFactory<EqualTo>::make(access, in.values()[i],output[i]); }();auto equality=options_value().domain.bind_comparison(request);
   if(!equality||!dynamic_cast<const EqualTo*>([&] { const auto planning_checked_borrow = equality; return planning_checked_borrow ? &*planning_checked_borrow : nullptr; }())||!equality->binding_matches_input()||!equality->left()->fast_equals(*request->left())||!equality->right()->fast_equals(*request->right()))throw std::invalid_argument("predicate equality binder changed comparison contract");
-  // ExistenceJoin is a non-null boolean. Without proof that comparison cannot
-  // produce UNKNOWN it cannot stand in for an IN value in arbitrary expressions.
-  if(value_context&&(in.values()[i]->nullable()||output[i]->nullable()||!equality->native_binding()->non_null_inputs_produce_non_null))throw std::invalid_argument("nullable IN value-context requires native three-valued mark semantics qualification");
+  // Comparison qualification is shared by filters and nullable value marks.
+  (void)value_context; // Value contexts use a distinct nullable native MARK below.
   result.push_back(equality);
  }
  return result;
@@ -76,13 +90,23 @@ RewritePredicateSubquery::Rewritten RewritePredicateSubquery::rewrite_existentia
   }
   const auto not_expr=CurrentAccess::get().cast<const Not>(node);const auto in=CurrentAccess::get().cast<const InSubquery>(not_expr?not_expr->child():node);
   if(!in)return {};
-  auto result=[&] { auto access = CurrentAccess::get(); return NodeFactory<AttributeReference>::make(access, "exists",duckdb::LogicalType::BOOLEAN,false); }();auto sub=dedup_subquery(current,in->query()->plan(),in->values().to_vector());
-  if(not_expr&&!sub->fast_equals(*in->query()->plan()))throw std::invalid_argument("nested NOT IN requires analyzed attribute-deduplicated inputs");
-  auto equalities=in_conditions(*in,not_expr?in->query()->plan():sub,true);
-  if(not_expr)for(auto&c:equalities)c=[&] { auto access = CurrentAccess::get(); return NodeFactory<Or>::make(access, c,[&] { auto access = CurrentAccess::get(); return NodeFactory<IsNull>::make(access, c); }()); }();
-  const auto condition=conjunction(append(equalities,in->query()->join_cond()));
-  current=[&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, current,domain(current,sub,condition),[&] { auto access = CurrentAccess::get(); return NodeFactory<ExistenceJoin>::make(access, result); }(),condition,hint(in->query()->hint())); }();introduced.push_back(result);
-  return not_expr?Expr([&] { auto access = CurrentAccess::get(); return NodeFactory<Not>::make(access, result); }()):Expr(result);
+  auto access=CurrentAccess::get();
+  auto result=NodeFactory<AttributeReference>::make(access,"in_mark",duckdb::LogicalType::BOOLEAN,true);
+  auto sub=dedup_subquery(current,in->query()->plan(),in->values().to_vector());
+  auto equalities=in_conditions(*in,sub,true);
+  const auto comparisons=conjunction(equalities);
+  const auto correlation=conjunction(in->query()->join_cond());
+  // Correlation selects the RHS domain; UNKNOWN here excludes a candidate.
+  // UNKNOWN from the IN comparison remains observable in the mark. Keep this
+  // separation in the traversable expression tree, not hidden in JoinType.
+  Expr condition=*comparisons;
+  if(correlation)condition=NodeFactory<If>::make(access,*correlation,condition,
+      NodeFactory<Literal>::make(access,duckdb::Value::BOOLEAN(false)));
+  const auto domain_condition=conjunction(append(equalities,in->query()->join_cond()));
+  current=NodeFactory<Join>::make(access,current,domain(current,sub,domain_condition),
+      NodeFactory<NullableMarkJoin>::make(access,result),condition,hint(in->query()->hint()));
+  introduced.push_back(result);
+  return not_expr?Expr(NodeFactory<Not>::make(access,result)):Expr(result);
  }));
  return {conjunction(rewritten),current,introduced};
 }
@@ -125,10 +149,16 @@ LogicalPlan::Ptr RewritePredicateSubquery::apply(const Ptr &plan)const{
    }return current;
   }
   if(const auto join=CurrentAccess::get().cast<const Join>(p);join&&join->condition()&&relevant(*join->condition())&&options_value().decorrelate_predicate_subqueries_in_join_condition){
-   Exprs left,right;bool both=false;
+   Exprs left,right,both;
    (*join->condition())->foreach([&](const Expr&e){bool use=false;if(const auto in=CurrentAccess::get().cast<const InSubquery>(e))use=in->query()->is_correlated()||options_value().optimize_uncorrelated_in_subqueries_in_join_condition;else if(const auto exists=CurrentAccess::get().cast<const Exists>(e))use=exists->is_correlated();if(!use)return;
-    const auto references=e->references();const bool l=!references.intersect(join->left()->output_set()).empty(),r=!references.intersect(join->right()->output_set()).empty();if(l&&r)both=true;else if(l)left.push_back(e);else if(r)right.push_back(e);});
-   if(both)throw std::invalid_argument("correlated predicate subquery references both join inputs");if(left.empty()&&right.empty())return {};
+    const auto references=e->references();const bool l=!references.intersect(join->left()->output_set()).empty(),r=!references.intersect(join->right()->output_set()).empty();if(l&&r)both.push_back(e);else if(l)left.push_back(e);else if(r)right.push_back(e);});
+   if(!both.empty()) {
+    std::string unsupported;
+    for(const auto &e:both){if(!unsupported.empty())unsupported+=", ";unsupported+=e->sql();}
+    throw AnalysisException("UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.UNSUPPORTED_CORRELATED_EXPRESSION_IN_JOIN_CONDITION","0A000",
+     {{"subqueryExpression",unsupported}},CurrentOrigin::get(),"Correlated subqueries in the join predicate cannot reference both join inputs:\n"+unsupported);
+   }
+   if(left.empty()&&right.empty())return {};
    Expr condition=*join->condition();Ptr new_left=join->left(),new_right=join->right();
    const auto rewrite=[&](const Exprs&expressions,Ptr&input){for(const auto&e:expressions){auto result=rewrite_existential({e},input);if(!result.expression)throw std::logic_error("join predicate lost expression");condition=condition->transform([&](const Expr&node)->std::optional<Expr>{if(node->fast_equals(*e))return *result.expression;return {};});input=result.plan;}};
    rewrite(left,new_left);rewrite(right,new_right);return project_original(join,[&] { auto access = CurrentAccess::get(); return NodeFactory<Join>::make(access, new_left,new_right,join->join_type(),condition,join->hint()); }());

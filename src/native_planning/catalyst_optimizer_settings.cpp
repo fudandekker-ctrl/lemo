@@ -24,6 +24,7 @@
 #include "lemo/native_planning/catalyst_string_predicate.hpp"
 #include "lemo/native_planning/catalyst_string_unary.hpp"
 #include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
 #include "lemo/native_planning/catalyst_least.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
 #include "lemo/native_planning/catalyst_local_relation.hpp"
@@ -130,7 +131,7 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
             return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).is_safe_numeric_widening(source, target);
         });
     native.simplify_casts.bind_cast = decltype(native.simplify_casts.bind_cast)::make(access, captures,
-        [](c::PlanningOwnerAccess &, const Captures &stored, c::PlanningBorrow<const c::Cast> request) {
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::Cast> &request) {
             return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_cast(request);
         });
     native.null_propagation.is_count = decltype(native.null_propagation.is_count)::make(access, captures,
@@ -235,15 +236,24 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
         [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::Length> &request) {
             return bind_native_string_unary(*std::get<0>(stored).get().get(), request);
         });
-    native.like_simplification.bind_comparison = native.unwrap_comparison;
+    native.like_simplification.bind_comparison = decltype(native.like_simplification.bind_comparison)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::BinaryComparison> &request) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_comparison(request);
+        });
     native.like_simplification.bind_multi = decltype(native.like_simplification.bind_multi)::make(access, captures,
         [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::MultiLikeBase> &request) {
             return bind_native_multi_like(*std::get<0>(stored).get().get(), request);
         });
     native.in_set_conversion_threshold = in_set_threshold;
     native.optimize_in.equality = native.collapse_project.equality;
-    native.optimize_in.in = native.unwrap_in;
-    native.optimize_in.in_set = native.unwrap_in_set;
+    native.optimize_in.in = decltype(native.optimize_in.in)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::In> &request) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_in(request);
+        });
+    native.optimize_in.in_set = decltype(native.optimize_in.in_set)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::InSet> &request) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_in_set(request);
+        });
     native.infer_filters.constraints.null_safe_equality = native.collapse_project.null_safe_equality;
     native.prune_filters.constraints = native.infer_filters.constraints;
     native.prune_filters.conjunction = native.predicate_comparisons;
@@ -271,6 +281,76 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
     native.finish_analysis.inline_tables = c::NodeFactory<NativeInlineTableEvaluator>::make(access, connection_lease);
     native.finish_analysis.collation_join = c::NodeFactory<NativeCollationJoinBackend>::make(access, connection_lease);
     result.subquery_collapse_project = native.collapse_project;
+    // Subquery rules use the same query-owned native bindings as ordinary
+    // expressions. Domain equality must retain NULL-safe equality and the
+    // exact operands; an unbound Catalyst comparison is not executable proof.
+    native.decorrelation.domain.bind_comparison = decltype(native.decorrelation.domain.bind_comparison)::make(access, captures,
+        [](c::PlanningOwnerAccess &owner, const Captures &stored, c::PlanningBorrow<const c::BinaryComparison> request) {
+            auto &connection=*std::get<0>(stored).get().get();
+            CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+            // Native ROW_NUMBER is int8; Spark's Limit/Offset descriptions are
+            // int4. This is the integral widening allowed by the rule service.
+            if(request->left()->data_type()==duckdb::LogicalType::BIGINT &&
+                    request->right()->data_type()==duckdb::LogicalType::INTEGER) {
+                auto right=compiler.bind_cast(c::NodeFactory<c::Cast>::make(owner,
+                    request->right(),duckdb::LogicalType::BIGINT));
+                request=c::CurrentAccess::get().cast<const c::BinaryComparison>(request->with_new_children({request->left(),right}));
+            }
+            return compiler.bind_comparison(request);
+        });
+    const auto subquery_flag=[&](const char *key,bool fallback) {
+        return internal::config::ConfigHelpers::to_boolean(
+            query_conf->get_conf_string(key,std::string(fallback?"true":"false")).value(),key);
+    };
+    native.decorrelation.domain.decorrelate_set_ops_enabled=subquery_flag("spark.sql.optimizer.decorrelateSetOps.enabled",true);
+    native.decorrelation.decorrelate_join_predicate_enabled=subquery_flag("spark.sql.optimizer.decorrelateJoinPredicate.enabled",true);
+    native.decorrelation.decorrelate_union_or_set_op_under_limit_enabled=subquery_flag("spark.sql.optimizer.decorrelateUnionOrSetOpUnderLimit.enabled",true);
+    native.pullup_correlated_predicates.decorrelate_inner_query_enabled=subquery_flag("spark.sql.optimizer.decorrelateInnerQuery.enabled",true);
+    native.pullup_correlated_predicates.legacy_scalar_subquery_count_bug_handling=subquery_flag("spark.sql.legacy.scalarSubqueryCountBugBehavior",false);
+    native.pullup_correlated_predicates.scalar_subquery_use_single_join=subquery_flag("spark.sql.optimizer.scalarSubqueryUseSingleJoin",true);
+    native.pullup_correlated_predicates.legacy_exists_in_incorrect_count_handling=subquery_flag("spark.sql.optimizer.decorrelateExistsSubqueryLegacyIncorrectCountHandling.enabled",false);
+    native.pullup_correlated_predicates.decorrelate_predicate_subqueries_in_join_condition=subquery_flag("spark.sql.optimizer.decorrelatePredicateSubqueriesInJoinPredicate.enabled",true);
+    result.prevent_constant_folding_for_count_bug=subquery_flag("spark.sql.optimizer.decorrelateSubqueryPreventConstantHoldingForCountBug.enabled",true);
+    native.optimize_one_row_relation_subquery=subquery_flag("spark.sql.optimizer.optimizeOneRowRelationSubquery",true);
+    native.always_inline_one_row_relation_subquery=subquery_flag("spark.sql.optimizer.optimizeOneRowRelationSubquery.alwaysInline",true);
+    native.pull_out_nested_data_outer_ref_expressions_enabled=subquery_flag("spark.sql.optimizer.pullOutNestedDataOuterRefExpressions.enabled",true);
+    native.predicate_subqueries.legacy_exists_in_incorrect_count_handling=native.pullup_correlated_predicates.legacy_exists_in_incorrect_count_handling;
+    native.predicate_subqueries.decorrelate_predicate_subqueries_in_join_condition=native.pullup_correlated_predicates.decorrelate_predicate_subqueries_in_join_condition;
+    native.predicate_subqueries.optimize_uncorrelated_in_subqueries_in_join_condition=subquery_flag("spark.sql.optimizer.optimizeUncorrelatedInSubqueriesInJoinCondition.enabled",true);
+    native.predicate_subqueries.wrap_exists_in_aggregate_function=subquery_flag("spark.sql.optimizer.wrapExistsInAggregateFunction",true);
+    native.scalar_subqueries.legacy_duplicate_between_input=subquery_flag("spark.sql.legacy.duplicateBetweenInput",false);
+    native.scalar_subqueries.legacy_incorrect_count_handling=subquery_flag("spark.sql.optimizer.decorrelateSubqueryLegacyIncorrectCountHandling.enabled",false);
+    native.predicate_subqueries.domain = native.decorrelation.domain;
+    native.scalar_subqueries.domain = native.decorrelation.domain;
+    native.predicate_subqueries.first = decltype(native.predicate_subqueries.first)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, c::Expression::Ptr child)
+                -> c::PlanningBorrow<const c::AggregateFunction> {
+            return bind_native_first(*std::get<0>(stored).get().get(), std::move(child), false);
+        });
+    native.decorrelation.eval_aggregate_on_zero_tuples = decltype(native.decorrelation.eval_aggregate_on_zero_tuples)::make(access,
+        std::tuple<c::ConstantEvaluator>{native.constant_evaluator},
+        [](c::PlanningOwnerAccess &, const std::tuple<c::ConstantEvaluator> &stored, const c::Aggregate &aggregate) {
+            return c::RewriteCorrelatedScalarSubquery::eval_aggregate_on_zero_tuples(aggregate, std::get<0>(stored));
+        });
+    native.decorrelation.row_number = decltype(native.decorrelation.row_number)::make(access, captures,
+        [](c::PlanningOwnerAccess &owner, const Captures &stored, c::Expression::Children partitions,
+                c::SortOrder::Ordering orders) -> c::PlanningBorrow<const c::WindowExpression> {
+            auto &connection=*std::get<0>(stored).get().get();
+            CatalystExpressionCompiler compiler(connection,c::AttributeSeq({}));
+            for(auto &order:orders)order=compiler.bind_order(order);
+            auto function=bind_native_ranking_window(connection,c::NodeFactory<c::RowNumber>::make(owner));
+            auto frame=c::NodeFactory<c::SpecifiedWindowFrame>::make(owner,c::RowFrame,
+                c::NodeFactory<c::UnboundedPreceding>::make(owner),c::NodeFactory<c::CurrentRow>::make(owner));
+            auto spec=c::NodeFactory<c::WindowSpecDefinition>::make(owner,partitions,orders,frame);
+            return c::NodeFactory<c::WindowExpression>::make(owner,function,spec);
+        });
+    using OffsetCaptures=std::tuple<decltype(native.eliminate_offsets.bind_add),c::EvalMode>;
+    native.decorrelation.add_offset_limit = decltype(native.decorrelation.add_offset_limit)::make(access,
+        OffsetCaptures{native.eliminate_offsets.bind_add,native.eliminate_offsets.arithmetic_mode},
+        [](c::PlanningOwnerAccess &owner, const OffsetCaptures &stored, c::Expression::Ptr offset,
+                c::Expression::Ptr limit) -> c::Expression::Ptr {
+            return std::get<0>(stored)(c::NodeFactory<c::Add>::make(owner,offset,limit,std::get<1>(stored)));
+        });
     // One query snapshot reaches every first reader of the LP stats cache.
     // Install it after native evaluators/projection evidence are complete.
     auto statistics = native.statistics;

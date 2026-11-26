@@ -1,3 +1,4 @@
+#include "lemo/native_planning/metrics.hpp"
 #include "lemo/spark_task/native_rdd_compute.hpp"
 #include "lemo/spark_task/native_rdd_services.hpp"
 #include "lemo/rdd/task_context.hpp"
@@ -177,6 +178,7 @@ std::shared_ptr<Iterator<duckdb::DataChunk>> NativeRDDSealedCompute::execute(Tas
     auto sample_lifetime=sample?std::make_shared<RangeSampleLifetime>(executor):std::shared_ptr<RangeSampleLifetime>{};
     DuckDBPlan native{[checked, files = std::move(files), collection_partition, range_partition, input_partition,recipe,sample_lifetime,sample](duckdb::Connection &worker) {
         auto root=restore_native_task(worker, checked->fragment(), files, {}, checked, collection_partition, range_partition, input_partition,recipe);
+        install_native_metrics(worker, root, checked->fragment());
         if(sample)sample_lifetime->initialize(*worker.context,*sample,*input_partition);
         return root;
     }};

@@ -92,6 +92,51 @@ class Contracts(unittest.TestCase):
                     package.acquire(env, cache, 'pg', True)
             self.assertEqual(list(outside.iterdir()), [])
 
+    def test_component_duckdb_imports_verified_legacy_cache_without_bootstrapping(self):
+        import component_package as package
+        from types import SimpleNamespace
+        env = SimpleNamespace(root=Path('/repo'), duckdb=Path('/workspace/duckdb'),
+                              args=SimpleNamespace(cache_from=[Path('/legacy-cache')]))
+        with patch('duckdb_package.source_compatible', return_value=False), \
+                patch('duckdb_package.identity', return_value={'toolchain': 'fixed'}), \
+                patch('duckdb_package.cached_source', return_value=Path('/legacy-cache/verified')) as cached:
+            self.assertEqual(package.duckdb_source(env, 'fixed'), Path('/legacy-cache/verified'))
+        cached.assert_called_once_with(env.root, Path('/legacy-cache'), {'toolchain': 'fixed'})
+        with patch('duckdb_package.source_compatible', return_value=False), \
+                patch('duckdb_package.identity', return_value={'toolchain': 'fixed'}), \
+                patch('duckdb_package.cached_source', side_effect=native_package.PackageError('corrupt cache')):
+            with self.assertRaisesRegex(native_package.PackageError, 'corrupt cache'):
+                package.duckdb_source(env, 'fixed')
+
+    def test_component_duckdb_repackages_sealed_install_without_copying_old_manifest(self):
+        import component_package as package
+        import hashlib
+        import io
+        import tarfile
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, target = root / 'old', root / 'new'
+            (source / 'source/src/include').mkdir(parents=True)
+            (source / 'source/src/include/duckdb.hpp').write_bytes(b'public header')
+            (source / 'libduckdb.so').write_bytes(b'fixed binary')
+            header = 'extension/core_functions/include/functions.hpp'
+            content = b'fixed native declaration'
+            with tarfile.open(source / 'v2.0.0-source.tar.gz', 'w:gz') as bundle:
+                member = tarfile.TarInfo('duckdb-2.0.0/' + header)
+                member.size = len(content)
+                bundle.addfile(member, io.BytesIO(content))
+            native_package.seal(source, {'old': 'layout'})
+            old_manifest = (source / 'package.json').read_bytes()
+            target.mkdir()
+            with patch.object(native_package, 'DUCKDB_SOURCE_HEADERS', {header: hashlib.sha256(content).hexdigest()}), \
+                    patch.object(native_package, 'DUCKDB_SOURCE_SHA256', build_cache.sha(source / 'v2.0.0-source.tar.gz')):
+                package.copy_component(None, source, target, 'duckdb')
+            self.assertFalse((target / 'package.json').exists())
+            native_package.seal(target, {'component': 'duckdb'})
+            self.assertTrue(native_package.verify(target, {'component': 'duckdb'}))
+            self.assertEqual((source / 'package.json').read_bytes(), old_manifest)
+            self.assertEqual((source / 'libduckdb.so').stat().st_mode & 0o222, 0)
+
     def test_component_identities_are_independent(self):
         import component_package as package
         import shutil
@@ -103,6 +148,11 @@ class Contracts(unittest.TestCase):
             with patch.object(package.duckdb_adapter, 'toolchain_identity', return_value={'compiler': 'fixed'}), \
                     patch.object(build_cache, 'identity', side_effect=lambda root, mode: {'recipe': build_cache.sha(root / 'scripts/grpc-build-recipe.json')}):
                 before = {n: package.identity(root, n, 'Debug') for n in ('duckdb', 'pg', 'grpc')}
+                (root / 'src').mkdir()
+                application = root / 'src/application.cpp'
+                application.write_text('int application() { return 1; }\n')
+                application.write_text('int application() { return 2; }\n')
+                self.assertEqual(before, {n: package.identity(root, n, 'Debug') for n in before})
                 for changed, path in [('duckdb', 'patches/duckdb/0001-request-cancellation.patch'),
                                       ('pg', 'scripts/bootstrap_pg.py'), ('grpc', 'scripts/grpc-build-recipe.json')]:
                     target = root / path
@@ -795,6 +845,34 @@ class Contracts(unittest.TestCase):
         receipt_headers = {path.removeprefix('source/') for path in adapter.outputs('libduckdb')
                            if path.startswith('source/') and path.endswith('.hpp')}
         self.assertLessEqual(receipt_headers, exports)
+
+    def test_pinned_generation_preserves_native_exports_and_package_checksums(self):
+        import bootstrap_duckdb
+        import bootstrap_duckdb_cancel as adapter
+        from repository_downloads import archive
+        root = Path(__file__).resolve().parents[1]
+        source_archive = archive(root, 'v2.0.0-source.tar.gz', bootstrap_duckdb.SOURCE_SHA256)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'source'
+            adapter.extract(source_archive, source, 'duckdb-2.0.0/')
+            adapter.apply_base_patches(root, source, 'duckdb')
+            relative = 'extension/core_functions/include/core_functions/scalar/generic_functions.hpp'
+            generated = (source / relative).read_text()
+            for name in ('LemoUnscaledValueFun', 'LemoDecimalSumResultFun'):
+                body = generated.split('struct ' + name + ' {', 1)[1].split('};', 1)[0]
+                self.assertIn('DUCKDB_API static ScalarFunction GetFunction();', body)
+            # JSON's static extension is compiled with hidden visibility. On
+            # Linux DUCKDB_API is empty; the extension API exports these two
+            # intrinsics through libduckdb without exposing the entire module.
+            json_header = (source / 'extension/json/include/json_functions.hpp').read_text()
+            for name in ('GetToJSONFunction', 'GetTransformFunction'):
+                self.assertIn('DUCKDB_EXTENSION_API static ScalarFunctionSet ' + name + '();', json_header)
+            ordinary = generated.split('struct StatsFun {', 1)[1].split('};', 1)[0]
+            self.assertNotIn('DUCKDB_API', ordinary)
+            for relative, expected in native_package.DUCKDB_SOURCE_HEADERS.items():
+                if isinstance(expected, dict):
+                    self.assertEqual(build_cache.sha(source / relative), expected['export'], relative)
+
 
     def test_core_builtin_headers_are_fixed_exports_and_sealed(self):
         import io

@@ -212,4 +212,21 @@ private:
     OptimizerSettings configuration() const { auto access = CurrentAccess::get(); return FieldRead<OptimizerSettingsStored>::read(access, fields_.get<1>()); }
     PlanningFields<cppgc::Member<const CatalogManager>, OptimizerSettingsStored> fields_;
 };
+// Optimizer.scala:582-587. The companion instance is query-owner scoped in
+// C++; inject the native catalog/services instead of constructing JVM test
+// catalogs and empty Scala registries. Inherit the complete standard batches.
+class SimpleTestOptimizer : public Optimizer {
+    struct GCArgs { BaseGCArgs base; };
+    friend struct NodeFactory<SimpleTestOptimizer>;
+    static GCArgs prepare(PlanningOwnerAccess &access, PlanningBorrow<const CatalogManager> catalog,
+            OptimizerSettings settings = {}) {
+        return {prepare_base(access, catalog, std::move(settings))};
+    }
+protected:
+    SimpleTestOptimizer(PlanningOwnerAccess &access, BaseGCArgs &&args) noexcept
+        : Optimizer(access, std::move(args)) {}
+public:
+    SimpleTestOptimizer(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : SimpleTestOptimizer(access, std::move(args.base)) {}
+};
 } // namespace lemo::catalyst

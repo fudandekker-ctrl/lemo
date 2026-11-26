@@ -988,7 +988,9 @@ Built compile_distinct_rewrite(const TableDefinition &fixed,unsigned variant,boo
         };
         auto wrong_filter=partial->phase_binding()->request();
         for(auto &call:wrong_filter.aggregate_expressions) {
-            if(!call->aggregate_function()->order_dependent())continue;
+            const auto function=cast<c::NativeAggregateFunction>(call->aggregate_function());
+            check(bool(function),"regular aggregate fixture requires its actual native definition");
+            if(!function->order_dependent())continue;
             const auto equal=cast<c::EqualTo>(*call->filter());
             check(bool(equal),"regular First FILTER must retain its native gid equality");
             const auto gid=cast<c::AttributeReference>(equal->left())?equal->left():equal->right();

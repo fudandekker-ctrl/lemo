@@ -31,7 +31,7 @@ CachedRDDBuilder::GCArgs CachedRDDBuilder::prepare(PlanningOwnerAccess &access,C
     if (!context) throw std::logic_error("cache statistics require the actual SparkContext");
     auto counters=c::qualify_native(CacheStatisticsCounters::create(*context));
     const bool columnar=plan->supports_columnar()&&serializer->supports_columnar_input(plan->output());
-    auto cached_name=name?"In-memory table "+*name:plan->to_string();
+    auto cached_name=name?"In-memory table "+*name:plan->simple_string();
     if (!name && cached_name.size()>1024) cached_name=cached_name.substr(0,1021)+"...";
     return {Fields({access.member(serializer),level->to_int(),level->replication(),access.member(plan),std::move(name),
         access.member(logical),access.member(session),access.member(runtime),columnar,std::move(cached_name),std::move(counters)})};
@@ -199,7 +199,7 @@ size_t InMemoryRelation::parameter_hash() const {
 }
 std::string InMemoryRelation::arg_string(size_t max) const {
     std::string result="[";const auto attributes=output();
-    for(size_t i=0;i<attributes.size()&&i<max;++i){if(i)result+=", ";result+=attributes[i]->to_string();}
+    for(size_t i=0;i<attributes.size()&&i<max;++i){if(i)result+=", ";result+=attributes[i]->simple_string(max);}
     if(attributes.size()>max)result+=", ...";return result+"], "+cache_builder()->storage_level()->to_string();
 }
 }

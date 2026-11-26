@@ -46,6 +46,8 @@ public:
     PlanningBorrow<const catalyst::Literal> literal() const{return catalyst::CurrentAccess::get().local(fields_.get<2>());}
     std::vector<Ptr> children() const{auto a=catalyst::CurrentAccess::get();return catalyst::FieldRead<std::vector<cppgc::Member<const CacheBatchFilter>>>::read(a,fields_.get<3>());}
     void Trace(cppgc::Visitor *v) const override{PlanningHeapObject::Trace(v);fields_.Trace(v);}
+private:
+    Fields fields_;
 };
 class TaskCacheStatistics;
 class TaskCacheScanMetrics;
@@ -140,7 +142,7 @@ public:
         storage::StorageLevel::Ptr,const sql::internal::SQLConf &) const = 0;
     virtual PlanningRDD::Ptr convert_columnar_batch_to_cached_batch(PlanningRDD::Ptr,const Attributes &,
         storage::StorageLevel::Ptr,const sql::internal::SQLConf &) const = 0;
-    virtual PlanningRDD::Ptr build_filter(PlanningRDD::Ptr,const std::vector<CacheBatchFilter::Ptr> &,const Attributes &) const = 0;
+    virtual PlanningRDD::Ptr build_filter(PlanningRDD::Ptr,const Expressions &,const Attributes &) const = 0;
     virtual PlanningRDD::Ptr convert_cached_batch_to_columnar_batch(PlanningRDD::Ptr,const Attributes &,
         const Attributes &,const sql::internal::SQLConf &,SparkPlan::Ptr scan) const = 0;
     virtual PlanningRDD::Ptr convert_cached_batch_to_internal_row(PlanningRDD::Ptr,const Attributes &,

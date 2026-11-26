@@ -18,6 +18,7 @@
 #include "lemo/catalyst/optimizer/push_predicate_through_non_join.hpp"
 #include "lemo/catalyst/plans/logical/python_logical_operators.hpp"
 #include "lemo/catalyst/plans/logical/object.hpp"
+#include "lemo/catalyst/plans/logical/event_time_watermark.hpp"
 #include "lemo/catalyst/plans/logical/pivot.hpp"
 #include "lemo/catalyst/plans/logical/script_transformation.hpp"
 #include "lemo/catalyst/expressions/subquery_expression.hpp"
@@ -44,7 +45,6 @@ bool PushPredicateThroughNonJoin::can_push_through_condition(const LogicalPlan &
     });
 }
 bool PushPredicateThroughNonJoin::can_push_through(const UnaryNode &plan) {
-    // EventTimeWatermark's separate branch belongs to streaming, not batch.
     return dynamic_cast<const AppendColumns *>(&plan) || dynamic_cast<const Distinct *>(&plan) ||
         dynamic_cast<const Generate *>(&plan) || dynamic_cast<const Pivot *>(&plan) ||
         dynamic_cast<const RepartitionByExpression *>(&plan) || dynamic_cast<const Repartition *>(&plan) ||
@@ -120,6 +120,17 @@ std::optional<LogicalPlan::Ptr> PushPredicateThroughNonJoin::apply_locally(const
             children.push_back([&] { auto access = CurrentAccess::get(); return NodeFactory<Filter>::make(access, replaced, grandchild); }());
         }
         return residual(stay_up, union_plan->with_new_children(std::move(children)));
+    }
+    if (const auto watermark = CurrentAccess::get().cast<const EventTimeWatermark>(child)) {
+        Expression::Children push_down, stay_up;
+        for (const auto &part : split_conjunctive_predicates(condition))
+            (part->deterministic() && !part->references().contains(*watermark->event_time())
+                ? push_down : stay_up).push_back(part);
+        if (push_down.empty()) return node;
+        auto access = CurrentAccess::get();
+        const auto next = watermark->with_new_children({NodeFactory<Filter>::make(access,
+            conjunction(push_down), watermark->child())});
+        return residual(stay_up, next);
     }
     if (const auto unary = CurrentAccess::get().cast<const UnaryNode>(child)) {
         if (can_push_through(*unary) && [&] { const auto planning_range_0 = unary->expressions(); return std::all_of(planning_range_0.begin(), planning_range_0.end(), [](const auto &e) { return e->deterministic(); }); }()) {

@@ -1,3 +1,4 @@
+#include "lemo/native_planning/metrics.hpp"
 #include "fragment_internal.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
@@ -136,6 +137,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         root = d::BinaryDeserializer::Deserialize<d::LogicalOperator>(stream, *connection.context, parameters);
         require(stream.GetPosition() == layout.plan.size(), "trailing native fragment payload");
         root->ResolveOperatorTypes(); validate_fragment(*root,0,{},true,fragment.state_window,fragment.range && fragment.range->sampled,fragment.expand);
+        validate_native_metrics_markers(*root, fragment.metrics);
         require(state_window_graph(*root)==fragment.state_window,"state Window capability mismatch");
         if(fragment.state_window) {
             require(fragment.state_codec && fragment.window && fragment.partitioning &&

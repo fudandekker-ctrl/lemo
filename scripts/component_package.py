@@ -103,7 +103,7 @@ def copy_component(environment, source, target, name):
         kit.relocate_pg(target / 'install', source / 'install', environment.command)
     else:
         for path in source.iterdir():
-            if path.is_file() and (path.suffix in ('.h', '.so', '.dylib', '.json') or path.name.endswith('.tar.gz')):
+            if path.name != 'package.json' and path.is_file() and (path.suffix in ('.h', '.so', '.dylib', '.json') or path.name.endswith('.tar.gz')):
                 shutil.copy2(path, target / path.name)
         shutil.copytree(source / 'source/src/include', target / 'source/src/include')
         kit.stage_duckdb_core_headers(source, target)
@@ -121,6 +121,21 @@ def pg_producer_matches(source, expected, root):
         return False
 
 
+def duckdb_source(environment, toolchain):
+    """Find a verified install; cache locations never dictate reuse policy."""
+    from duckdb_package import source_compatible, cached_source, identity as package_identity
+    candidates = [environment.duckdb, *(Path(p) / 'duckdb' for p in (environment.args.cache_from or []))]
+    for candidate in candidates:
+        if source_compatible(environment.root, candidate, toolchain):
+            return candidate
+    expected = package_identity(environment.root)
+    for cache in environment.args.cache_from or []:
+        candidate = cached_source(environment.root, cache, expected)
+        if candidate is not None:
+            return candidate
+    return None
+
+
 def producer(environment, name, expected):
     root, args = environment.root, environment.args
     roots = [root]  # Never consume another active checkout's writable install.
@@ -134,8 +149,7 @@ def producer(environment, name, expected):
     from test_environment import verify_duckdb
     if name == 'duckdb':
         from duckdb_package import source_compatible
-        candidates = [environment.duckdb, *(Path(p) / 'duckdb' for p in (args.cache_from or []))]
-        source = next((p for p in candidates if source_compatible(root, p, expected['inputs']['toolchain'])), None)
+        source = duckdb_source(environment, expected['inputs']['toolchain'])
         if source is None:
             source = environment.duckdb
             environment.bootstrap('bootstrap_duckdb.py', ['--cpp', '--request-cancellation',

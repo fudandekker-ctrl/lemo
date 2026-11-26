@@ -1,3 +1,5 @@
+#include <duckdb/planner/expression/bound_window_expression.hpp>
+#include <duckdb/main/client_context.hpp>
 #include "physical_builder.hpp"
 #include "lemo/native_planning/hash_contract.hpp"
 #include "lemo/plan/physical_nodes.hpp"

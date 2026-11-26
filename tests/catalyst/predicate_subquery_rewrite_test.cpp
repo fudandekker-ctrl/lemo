@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
+#include "lemo/catalyst/analysis/analysis_exception.hpp"
 #include "lemo/catalyst/optimizer/rewrite_predicate_subquery.hpp"
 #include "lemo/catalyst/optimizer/pullup_correlated_predicates.hpp"
 #include "lemo/catalyst/optimizer/rewrite_correlated_scalar_subquery.hpp"
@@ -78,13 +79,14 @@ void filters(Fixture&f){
 }
 void value_contexts(Fixture&f){
  auto x=attr("x"),a=attr("a");auto left=relation({x}),right=relation({a});auto in=f.in(x,right);auto outer=make<Project>(Names{make<Alias>(in,"member")},left);
- auto result=as<Project>(f.rewrite(outer));auto j=joins(result);check(j.size()==1&&dynamic_cast<const ExistenceJoin*>(j[0]->join_type().operator->()),"qualified IN projection uses ExistenceJoin");
- auto exists=as<Attribute>(as<Alias>(result->project_list()[0])->child());check(!exists->nullable(),"existence marker is non-null");
+ auto result=as<Project>(f.rewrite(outer));auto j=joins(result);check(j.size()==1&&dynamic_cast<const NullableMarkJoin*>(j[0]->join_type().operator->()),"IN projection uses nullable native mark");
+ auto exists=as<Attribute>(as<Alias>(result->project_list()[0])->child());check(exists->nullable(),"membership marker retains UNKNOWN");
  auto compound=make<Filter>(make<Or>(f.eq(x,lit(1)),make<Not>(in)),left);auto nested=f.rewrite(compound);
- check(dynamic_cast<const ExistenceJoin*>(joins(nested)[0]->join_type().operator->())&&bool(cast<const Or>(*joins(nested)[0]->condition())),"source nested NOT IN branch retained for qualified domain");
- auto nullable=f.in(attr("nullable",true),right);rejects([&]{f.rewrite(make<Project>(Names{make<Alias>(nullable,"unknown")},relation({as<Attribute>(nullable->values()[0])})));},"nullable value IN explicitly rejected instead of UNKNOWN to false");
+ check(dynamic_cast<const NullableMarkJoin*>(joins(nested)[0]->join_type().operator->())&&bool(cast<const EqualTo>(*joins(nested)[0]->condition())),"nested NOT IN retains nullable mark and outer negation");
+ auto nullable=f.in(attr("nullable",true),right);auto nullable_plan=f.rewrite(make<Project>(Names{make<Alias>(nullable,"unknown")},relation({as<Attribute>(nullable->values()[0])})));
+ check(bool(cast<const NullableMarkJoin>(joins(nullable_plan)[0]->join_type())),"nullable value IN keeps a qualified three-valued mark");
  auto shared=f.in(x,left);auto nested_shared=make<Filter>(make<Or>(f.eq(x,lit(1)),make<Not>(shared)),left);
- rejects([&]{f.rewrite(nested_shared);},"source nested NOT IN conflicting attribute path requires analyzed dedup");
+ auto shared_result=f.rewrite(nested_shared);check(joins(shared_result)[0]->duplicate_resolved(),"nested quantified self-reference retains deduplicated inputs");
  auto direct=f.rewrite(make<Filter>(shared,left));check(joins(direct)[0]->right()->output()[0]->expr_id()!=x->expr_id(),"direct IN self-join duplicates aliased before equality");
  check(f.rewrite(result)==result,"rewritten projection identity");
 }
@@ -95,7 +97,13 @@ void joins_and_aggregates(Fixture&f){
  auto disabled=f.options;disabled.decorrelate_predicate_subqueries_in_join_condition=false;check(make<RewritePredicateSubquery>(disabled)->apply(joined)==joined,"Join option leaves original plan");
  disabled=f.options;disabled.optimize_uncorrelated_in_subqueries_in_join_condition=false;check(make<RewritePredicateSubquery>(disabled)->apply(joined)==joined,"uncorrelated IN option respected");
  auto both=make<Exists>(sub,Expression::Children{x,r},ExprId::new_expr_id(),Expression::Children{f.eq(x,a)});
- rejects([&]{f.rewrite(make<Join>(left,right,make<Inner>(),both));},"predicate referencing both Join inputs rejected");
+ bool source_error=false;
+ try { f.rewrite(make<Join>(left,right,make<Inner>(),both)); }
+ catch(const AnalysisException &error) {
+  source_error=error.condition=="UNSUPPORTED_SUBQUERY_EXPRESSION_CATEGORY.UNSUPPORTED_CORRELATED_EXPRESSION_IN_JOIN_CONDITION" &&
+   error.sql_state=="0A000" && error.parameters.at("subqueryExpression")==both->sql();
+ }
+ check(source_error,"both-input correlation retains source category, SQLSTATE and actual expression parameter");
  auto exists=make<Exists>(sub,Expression::Children{x},ExprId::new_expr_id(),Expression::Children{f.eq(x,a)});
  auto aggregate=make<Aggregate>(Expression::Children{x},Names{make<Alias>(exists,"has")},left);auto wrapped=as<Aggregate>(f.rewrite(aggregate));
  check(bool(cast<const AggregateExpression>(as<Alias>(wrapped->aggregate_expressions()[0])->child())),"exists outside aggregate function wrapped in real native First");

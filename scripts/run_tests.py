@@ -281,6 +281,12 @@ def positive(value):
     return number
 
 
+class ExplicitBuildJobs(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        namespace.build_jobs_explicit = True
+
+
 def parser():
     jobs, build_jobs = default_jobs()
     result = argparse.ArgumentParser(description=__doc__)
@@ -303,7 +309,9 @@ def parser():
     result.add_argument('--tests', nargs='+', default=[], help='Exact names within the chosen suite')
     result.add_argument('--case', help='Focused pg_resident --case scenario; requires --tests pg_resident')
     result.add_argument('--jobs', type=positive, default=jobs, help='CTest resource slots (default %(default)s)')
-    result.add_argument('--build-jobs', type=positive, default=build_jobs, help='Build parallelism (default %(default)s)')
+    result.set_defaults(build_jobs_explicit=False)
+    result.add_argument('--build-jobs', type=positive, default=build_jobs, action=ExplicitBuildJobs,
+                        help='Build parallelism (local default %(default)s; built-in nightly uses site build_jobs)')
     result.add_argument('--build-keep-going', action='store_true', help='Continue independent main-project Ninja build edges after errors; failures still fail preparation')
     modes = result.add_mutually_exclusive_group()
     modes.add_argument('--list', action='store_true', help='Read-only source selection; no preparation or execution')
@@ -375,6 +383,11 @@ def console_ui_tool():
 class Runner:
     def __init__(self, root, args):
         self.root, self.args = Path(root).resolve(), args
+        built_in_remote = (args.tpcds_cspark_once or args.tpcds_trace or
+                           (args.nightly and not os.environ.get('LEMO_TPCDS_REMOTE_CONFIG')))
+        if built_in_remote and not getattr(args, 'build_jobs_explicit', False):
+            from nightly_remote import site_config, build_parallelism
+            args.build_jobs = build_parallelism(site_config())
         self.build = local_path(self.root, self.root / args.build_dir)
         self.output = None
         self.started = time.monotonic()
@@ -727,7 +740,8 @@ class Runner:
                      cspark_once=self.args.tpcds_cspark_once, spark_baseline=self.args.spark_baseline, trace_queries=self.args.tpcds_trace,
                      shuffle_memory_bytes=self.args.trace_shuffle_memory_bytes, shuffle_disk_bytes=self.args.trace_shuffle_disk_bytes, runtime_filter=self.args.trace_runtime_filter, exclusive=self.args.nightly_exclusive,
                      parquet_diagnostics=self.args.duckdb_parquet_diagnostics, parquet_experiment=self.args.trace_shuffle_parquet,
-                     trace_skip_oracle=self.args.trace_skip_oracle, native_checks=self.args.nightly_check_tests)
+                     trace_skip_oracle=self.args.trace_skip_oracle, native_checks=self.args.nightly_check_tests,
+                     build_keep_going=self.args.build_keep_going)
             return 0
         if 'console_ui' in selection['auxiliary']:
             self.report['console_ui_node']=console_ui_tool()

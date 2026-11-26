@@ -1,6 +1,7 @@
 // Spark 4.0.1 PushVariantIntoScan.scala complete metadata/rewrite algorithm.
 // Fixed 29434ea766b0fc3c3bf6eaadb43a8f931133649e. Apache 2.0.
 #include "lemo/execution/datasources/push_variant_into_scan.hpp"
+#include "lemo/catalyst/connector/read/scan.hpp"
 #include "lemo/catalyst/expressions/schema_pruning.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/plans/logical/subquery.hpp"
@@ -138,7 +139,7 @@ void VariantInRelation::collect_requested_fields(Expr expression) {
         if (auto fields = find_fields(cast->child())) { add_field(*fields, field(*cast)); return; }
     }
     if ((access.cast<const c::IsNull>(expression) || access.cast<const c::IsNotNull>(expression)) &&
-        StructPath::unapply(expression->children().at(0))) return;
+        StructPath::unapply(expression->children()[0])) return;
     if (const auto path = StructPath::unapply(expression)) {
         const auto root = mapping_.find(path->first);
         if (root != mapping_.end()) {
@@ -203,7 +204,7 @@ VariantInRelation::Expr VariantInRelation::rewrite_expr(Expr expression, const A
             if (const auto fields = find_fields(cast->child()))
                 return c::NodeFactory<c::GetStructField>::make(access, rewrite_attributes(cast->child()), static_cast<int32_t>(ordinal(*fields, field(*cast))));
         }
-        if ((access.cast<const c::IsNull>(node) || access.cast<const c::IsNotNull>(node)) && StructPath::unapply(node->children().at(0)))
+        if ((access.cast<const c::IsNull>(node) || access.cast<const c::IsNotNull>(node)) && StructPath::unapply(node->children()[0]))
             return rewrite_attributes(node);
         if (const auto fields = find_fields(node))
             return c::NodeFactory<c::GetStructField>::make(access, rewrite_attributes(node),

@@ -40,6 +40,11 @@ public:
         const std::function<void()> &install_outputs);
     void replace_unstarted_tasks(std::shared_ptr<const ExecutionPlanSnapshot> plan, const std::vector<uint32_t> &stages,
         const std::function<void()> &install_outputs);
+    // Source-selected next graph. Existing running/completed/attempted records
+    // retain exact definitions; only never-started suffix records may change.
+    // The caller also installs its Job/compilation witnesses in this callback.
+    void replace_unstarted_graph(const ValidatedAdaptivePlan &, const std::vector<uint32_t> &revised,
+        const std::function<void()> &install_outputs);
     // Event-loop entry points: submit ready work, then consume one delivered
     // batch. Neither waits nor polls the backend. The caller serializes them.
     bool finished() const;
@@ -80,5 +85,7 @@ private:
     AsyncLogFile history_;
     std::vector<uint32_t> order_;
     std::map<uint32_t, Stage> stages_;
+    std::set<uint32_t> retired_stage_ids_;
+    uint64_t graph_generation_ = 0;
 };
 } // namespace lemo

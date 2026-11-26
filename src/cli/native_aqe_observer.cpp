@@ -243,9 +243,30 @@ void authenticate_source(const ExecutionPlanSnapshot &definition, const Binding 
             require(found != stats.port_partitions.end() && found->second.rows == entry.second.rows &&
                 found->second.stored_bytes == entry.second.stored_bytes, "native AQE source summary differs");
         }
-        for (uint32_t bucket=0; bucket<binding.buckets; ++bucket)
+        // A completed zero-map Stage has no manifests or bucket summaries.
+        // Its frozen empty Task set, not a missing mapper or a zero row count,
+        // proves the empty Shuffle. The exact summary comparison above still
+        // rejects fabricated bucket statistics for this domain.
+        if (!stage->tasks.empty()) for (uint32_t bucket=0; bucket<binding.buckets; ++bucket)
             require(computed.count({binding.output_port, bucket}) == 1, "native AQE missing Shuffle bucket");
 
+}
+struct SelectedShuffleStatistics {
+    c::BigInt bytes, rows;
+    aq::NativeMaterializationMapStats map_stats;
+};
+// Called only after authenticate_source proves complete selected output. Spark
+// completes a zero-map Shuffle with null MapStats, distinct from nonempty maps
+// whose output sizes are all zero. Native runtime row/byte facts remain known.
+SelectedShuffleStatistics selected_shuffle_statistics(const Binding &binding, const Materialization &source) {
+    if (source.statistics.selected.empty()) return {0,0,aq::NativeMaterializationMapStats::null()};
+    std::vector<uint64_t> bytes;
+    c::BigInt total = 0, rows = 0;
+    for (uint32_t bucket=0; bucket<binding.buckets; ++bucket) {
+        const auto &part = source.statistics.port_partitions.at({binding.output_port,bucket});
+        bytes.push_back(part.stored_bytes); total += part.stored_bytes; rows += part.rows;
+    }
+    return {std::move(total),std::move(rows),aq::NativeMaterializationMapStats::create(binding.shuffle_id,std::move(bytes))};
 }
 class ObserverState final : public e::PlanningHeapObject {
     using StageMember = cppgc::Member<const aq::ShuffleQueryStageExec>;
@@ -305,6 +326,14 @@ public:
             require(!value.invalidated && value.source == current && value.generation == current->generation,
                 "native AQE stale materialization view");
             auto stats = stage(binding.exchange_id)->map_stats();
+            if (!stats) {
+                require(value.submission->num_mappers(binding.exchange) == 0 && current->statistics.selected.empty(),
+                    "native AQE nonempty Shuffle has no MapStats");
+                // The numeric native-policy adapter needs the declared bucket
+                // domain. This DTO does not publish synthetic source MapStats.
+                return AdaptiveShuffleStatistics{std::move(current),port,
+                    std::make_shared<const std::vector<uint64_t>>(binding.buckets,0)};
+            }
             require(stats && stats->shuffle_id() == binding.shuffle_id && stats->bytes_by_partition_id().size() == binding.buckets,
                 "native AQE invalid typed MapStats");
             return AdaptiveShuffleStatistics{std::move(current), port,
@@ -389,22 +418,16 @@ private:
         require(source->generation > old.generation, "native AQE stale or foreign generation snapshot");
         if (old.generation != 0) fresh(runtime, binding);
         auto &value = runtime.entries.at(binding.exchange_id);
-        std::vector<uint64_t> bytes;
-        c::BigInt total_bytes = 0, rows = 0;
-        for (uint32_t bucket = 0; bucket < binding.buckets; ++bucket) {
-            const auto &part = source->statistics.port_partitions.at({binding.output_port, bucket});
-            bytes.push_back(part.stored_bytes); total_bytes += part.stored_bytes; rows += part.rows;
-        }
-        auto stats = aq::NativeMaterializationMapStats::create(binding.shuffle_id, std::move(bytes));
+        auto stats = selected_shuffle_statistics(binding,*source);
         const auto &definitions = runtime.definition->plan().stages;
         const auto producer = std::find_if(definitions.begin(), definitions.end(), [&](const auto &s) { return s.id == binding.producer_stage; });
         require(producer != definitions.end(), "native Shuffle producer layout disappeared");
         std::vector<uint32_t> map_tasks;
         for (const auto &task : producer->tasks) map_tasks.push_back(task.id);
         auto map_sizes = NativeShuffleMapSizes::create(*source, map_tasks, binding.output_port, static_cast<int32_t>(binding.buckets));
-        value.submission->statistics(std::move(total_bytes), std::move(rows), std::move(map_sizes));
-        value.producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats)));
-        aq::ShuffleQueryStageCompletion::success(*stage(binding.exchange_id), stats);
+        value.submission->statistics(std::move(stats.bytes), std::move(stats.rows), std::move(map_sizes));
+        value.producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats.map_stats)));
+        aq::ShuffleQueryStageCompletion::success(*stage(binding.exchange_id), stats.map_stats);
         value.source = source; value.generation = source->generation;
     }
     mutable c::PlanningFields<cppgc::Member<const Factory>, StageStorage,
@@ -567,7 +590,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
         for (const auto &binding : bindings) {
             const auto &stages = definition->plan().stages;
             auto stage = std::find_if(stages.begin(), stages.end(), [&](const auto &s) { return s.id == binding.producer_stage; });
-            nd::require(stage != stages.end() && !stage->tasks.empty() && stage->tasks.size() <= size_t(INT32_MAX) && binding.buckets <= uint32_t(INT32_MAX),
+            nd::require(stage != stages.end() && stage->tasks.size() <= size_t(INT32_MAX) && binding.buckets <= uint32_t(INT32_MAX),
                 "source Shuffle layout exceeds original Stage/Int domain");
             auto exchange = std::find_if(stage->exchanges.begin(), stage->exchanges.end(), [&](const auto &x) { return x.id == binding.exchange_id; });
             nd::require(exchange != stage->exchanges.end() && exchange->kind == ExchangeKind::Hash &&
@@ -597,6 +620,51 @@ public:
         for (const auto &derived : derived_.get<0>()) if (access.local(derived.first) == exchange)
             for (const auto &value : values) if (value.exchange_id == derived.second) return value;
         throw std::invalid_argument("source registry has no exact lowered Exchange identity");
+    }
+    void validate_replan_base(const std::shared_ptr<const ExecutionPlanSnapshot> &base) const {
+        nd::require(!closed_ && claimed_ && !result_reads_ && base && base == fields_.get<9>().get(),
+            "source replan compilation requires its actual installed registry version");
+    }
+    std::vector<ReplanBinding> replan_bindings(const std::shared_ptr<const ExecutionPlanSnapshot> &base) const {
+        validate_replan_base(base);
+        auto access = e::CurrentAccess::get();
+        std::vector<ReplanBinding> result;
+        for (auto b : bindings()) {
+            const auto reader = fields_.get<8>().find(b.exchange_id);
+            nd::require(reader != fields_.get<8>().end(),"source registry version lacks actual reader provenance");
+            b.reader = access.cast<const NativeShuffledPlanningRDD>(access.local(reader->second));
+            nd::require(bool(b.reader),"source registry version has foreign native reader lineage");
+            validate_native_aqe_shuffle_reader(b.exchange,b.reader,b.shuffle_id,
+                b.reader->parent()->get_num_partitions(),int32_t(b.buckets));
+            ReplanBinding value{b,{},true};
+            for (const auto &alias : derived_.get<0>()) if (alias.second==b.exchange_id)
+                value.aliases.push_back(access.local(alias.first));
+            result.push_back(std::move(value));
+        }
+        return result;
+    }
+    NativeShuffleQueryStageBinding replan_input(e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage) const {
+        nd::require(!closed_ && claimed_ && !result_reads_ && stage && !stage->has_failed(),
+            "source replan requires a live actual Shuffle Stage");
+        auto access = e::CurrentAccess::get();
+        auto b = binding(stage->shuffle());
+        const auto runtime = fields_.get<4>().find(b.exchange_id);
+        const auto records = fields_.get<5>().find(b.exchange_id);
+        const auto reader = fields_.get<8>().find(b.exchange_id);
+        nd::require(runtime != fields_.get<4>().end() && records != fields_.get<5>().end() &&
+            reader != fields_.get<8>().end() && !fields_.get<6>().count(b.exchange_id) &&
+            !std::get<0>(runtime->second).get()->revoked() &&
+            stage->runtime() == std::get<0>(runtime->second).get() &&
+            stage->outcome() == access.local(std::get<1>(runtime->second)) &&
+            stage->read_source() == access.local(reader->second) &&
+            std::any_of(records->second.begin(),records->second.end(),[&](const auto &record) {
+                return access.local(record.first) == stage;
+            }),"source replan boundary is foreign, retired or revoked");
+        b.reader = access.cast<const NativeShuffledPlanningRDD>(access.local(reader->second));
+        nd::require(bool(b.reader),"source replan boundary has no actual native reader");
+        validate_native_aqe_shuffle_reader(b.exchange,b.reader,b.shuffle_id,
+            b.reader->parent()->get_num_partitions(),int32_t(b.buckets));
+        return b;
     }
     e::SparkPlan::Ptr with_source_child(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange,
             e::SparkPlan::Ptr child) const {
@@ -1047,7 +1115,13 @@ public:
             if (records == fields_.get<5>().end() || records->second.empty()) return {};
             const auto stage = e::CurrentAccess::get().local(records->second.front().first);
             if (!stage->is_materialized()) return {}; // Reading statistics never publishes.
-            auto stats = stage->map_stats(); nd::require(bool(stats), "source Stage has no actual MapStats");
+            auto stats = stage->map_stats();
+            if (!stats) {
+                nd::require(stage->runtime()->num_mappers(stage->shuffle()) == 0 && source->statistics.selected.empty(),
+                    "nonempty source Stage has no actual MapStats");
+                return AdaptiveShuffleStatistics{std::move(source),port,
+                    std::make_shared<const std::vector<uint64_t>>(b.buckets,0)};
+            }
             return AdaptiveShuffleStatistics{std::move(source),port,std::make_shared<const std::vector<uint64_t>>(stats->bytes_by_partition_id())};
         }
         return {};
@@ -1083,16 +1157,11 @@ private:
     mutable cppgc::Member<const aq::StageMaterializationSubmission> admitted_result_;
     void settle_source(const NativeShuffleQueryStageBinding &b,const std::shared_ptr<const Materialization> &source,
             const std::shared_ptr<nd::Submission> &submission,const aq::MaterializationProducerGuard &producer) const {
-        std::vector<uint64_t> bytes;c::BigInt total = 0,rows = 0;
-        for (uint32_t bucket = 0; bucket < b.buckets; ++bucket) {
-            const auto &part = source->statistics.port_partitions.at({b.output_port,bucket});
-            bytes.push_back(part.stored_bytes);total += part.stored_bytes;rows += part.rows;
-        }
-        auto stats = aq::NativeMaterializationMapStats::create(b.shuffle_id,std::move(bytes));
-        submission->statistics(std::move(total),std::move(rows),
+        auto stats = nd::selected_shuffle_statistics(b,*source);
+        submission->statistics(std::move(stats.bytes),std::move(stats.rows),
             NativeShuffleMapSizes::create(*source,fields_.get<3>().at(b.exchange_id),b.output_port,static_cast<int32_t>(b.buckets)));
         if (fields_.get<8>().count(b.exchange_id)) submission->select_reader_source(source,fields_.get<3>().at(b.exchange_id),b.output_port);
-        producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats)));
+        producer.success(aq::NativeMaterializationResult::from(c::qualify_native(stats.map_stats)));
     }
     mutable c::PlanningFields<std::set<uint32_t>> historical_{std::tuple<std::set<uint32_t>>{}};
     mutable c::PlanningFields<Derived> derived_{std::tuple<Derived>{}};
@@ -1133,6 +1202,17 @@ void NativeSourceShuffleStageRegistry::handoff_result_reads(aq::StageMaterializa
 }
 NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::binding_for(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
     return e::CurrentAccess::get().local(state_)->binding(exchange);
+}
+void NativeSourceShuffleStageRegistry::validate_replan_base(std::shared_ptr<const ExecutionPlanSnapshot> base) const {
+    e::CurrentAccess::get().local(state_)->validate_replan_base(base);
+}
+std::vector<NativeSourceShuffleStageRegistry::ReplanBinding> NativeSourceShuffleStageRegistry::replan_bindings(
+        std::shared_ptr<const ExecutionPlanSnapshot> base) const {
+    return e::CurrentAccess::get().local(state_)->replan_bindings(base);
+}
+NativeShuffleQueryStageBinding NativeSourceShuffleStageRegistry::replan_input(
+        e::PlanningBorrow<const aq::ShuffleQueryStageExec> stage) const {
+    return e::CurrentAccess::get().local(state_)->replan_input(stage);
 }
 e::SparkPlan::Ptr NativeSourceShuffleStageRegistry::with_source_child(
         e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange,e::SparkPlan::Ptr child) const {

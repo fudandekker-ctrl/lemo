@@ -16,6 +16,12 @@
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/optimizer/pull_out_grouping_expressions.hpp"
 #include <limits>
 #include <duckdb/planner/expression/expression_barrier.hpp>
 #include "lemo/duckdb/expression_definition.hpp"
@@ -34,8 +40,8 @@ using test::planning_node;
 using test::planning_cast;
 void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
 template<class F> void rejects(F f,const std::string &fragment) {
-    try { f(); } catch (const std::exception &error) { if(std::string(error.what()).find(fragment)!=std::string::npos)return;throw; }
-    throw std::runtime_error("expected ingress refusal");
+    try { f(); } catch (const std::exception &error) { if(std::string(error.what()).find(fragment)!=std::string::npos)return;throw std::runtime_error("expected refusal containing "+fragment+": "+error.what()); }
+    throw std::runtime_error("expected ingress refusal: "+fragment);
 }
 class SplitCounter final : public execution::PlanningHeapObject {
     using Fields=c::PlanningFields<size_t>;
@@ -52,6 +58,12 @@ private:
 };
 using SplitClosure=c::PlanningClosure<std::vector<physical::PhysicalSourcePartition>(physical::SourcePartitionDomain)>;
 using SplitCaptures=std::tuple<execution::PlanningBorrow<const SplitCounter>>;
+c::LogicalPlan::Ptr build_readable_query(d::Connection &connection,const NativeQuery &query) {
+    TableCatalog fixed;
+    for(const auto &relation:query.relational->relations)fixed.emplace(relation.table,relation.definition);
+    auto access=execution::CurrentAccess::get();
+    return build_catalyst_query(connection,query,make_native_fixed_read_builder(access,std::move(fixed)));
+}
 void prepared_fixed_projection_closure(d::Connection &connection) {
     const Schema schema{{7,"key",{TypeKind::BigInt},false},{31,"value",{TypeKind::Varchar},true}};
     TableDefinition fixed({"prepared-source-must-not-open.parquet"},schema);
@@ -121,13 +133,16 @@ void scan_filter_project(d::Connection &connection) {
     check(filter->output()[0]->expr_id()==alias->output()[0]->expr_id() && project->output()[0]->expr_id()!=project->output()[2]->expr_id() && project->output()[0]->expr_id()!=second->output()[0]->expr_id(),"filter preserves IDs, PG targets and adapter invocations get fresh alias identities");
     const auto expressions=project->project_list();auto selected=planning_cast<const c::Alias>(expressions[0]);check(selected && selected->child()->references().contains(*alias->output()[1]),"PG noncontiguous column ID selects actual second attribute without name rebinding");
     auto native=CatalystExpressionCompiler(connection,c::AttributeSeq(filter->output())).compile(selected->child());check(native->GetReturnType()==d::LogicalType::VARCHAR,"permanent reference is consumed by actual native compiler");
-    rejects([&] { scan->compute_stats(c::StatisticsOptions{}); },"SupportsRead/Scan");
+    rejects([&] { scan->compute_stats(c::StatisticsOptions{}); },"read provider unavailable");
     auto readable=planning_cast<const c::SupportsRead>(scan->table());
     check(bool(readable),"metadata implements the read contract without advertising an absent provider");
     rejects([&] { readable->new_scan_builder(scan->options()); },"read provider unavailable");
     auto malformed=query;auto changed=std::make_shared<BoundExpression>(*text);changed->column_id=999;test::query_outputs(malformed,{{"bad",changed}});rejects([&] { build_catalyst_query(connection,malformed); },"column");
     auto duplicates=query;test::query_outputs(duplicates,{{"duplicate",text},{"duplicate",key}});rejects([&] { build_catalyst_query(connection,duplicates); },"invalid/duplicate column");
-    auto nary=query;auto conjunction=std::make_shared<BoundExpression>(*query.native_blocks[0].filter);conjunction->kind=ExpressionKind::And;conjunction->name.clear();conjunction->children={query.native_blocks[0].filter,query.native_blocks[0].filter,query.native_blocks[0].filter};nary.native_blocks[0].filter=conjunction;rejects([&] { build_catalyst_query(connection,nary); },"boolean arity");
+    auto nary=query;auto conjunction=std::make_shared<BoundExpression>(*query.native_blocks[0].filter);conjunction->kind=ExpressionKind::And;conjunction->name.clear();conjunction->children={query.native_blocks[0].filter,query.native_blocks[0].filter,query.native_blocks[0].filter};nary.native_blocks[0].filter=conjunction;
+    check(build_catalyst_query(connection,nary)->resolved(),"native n-ary AND retains its complete input domain");
+    conjunction->children={query.native_blocks[0].filter};
+    rejects([&] { build_catalyst_query(connection,nary); },"conjunction arity");
     auto scalar_query=query;test::query_outputs(scalar_query,{{"product",arithmetic_expression(ExpressionKind::Multiply,key,integer_expression(2))}});rejects([&] { build_catalyst_query(connection,scalar_query); },"scalar family");
     auto ordered=query;ordered.native_blocks[0].order.push_back({key,false,false});
     const auto sort=planning_cast<const c::Sort>(build_catalyst_query(connection,ordered));
@@ -187,9 +202,13 @@ void terminal_clauses(d::Connection &connection) {
     rejects([&]{build_catalyst_query(connection,boundary);},"INTEGER bounds");
     for(bool ordered:{false,true}) {
         auto zero=query;if(!ordered)zero.native_blocks[0].order.clear();zero.native_blocks[0].limit=0;
-        rejects([&]{build_catalyst_query(connection,zero);},"positive LIMIT");
+        const auto zero_limit=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,zero));
+        const auto zero_count=zero_limit?planning_cast<const c::Literal>(zero_limit->limit_expr()):execution::PlanningBorrow<const c::Literal>{};
+        check(zero_count && zero_count->value().GetValue<int32_t>()==0,
+            "LIMIT zero preserves the actual zero-row bound with or without ORDER BY");
         auto unbounded=zero;unbounded.native_blocks[0].limit.reset();
-        rejects([&]{build_catalyst_query(connection,unbounded);},"positive LIMIT");
+        const auto offset_only=planning_cast<const c::Offset>(build_catalyst_query(connection,unbounded));
+        check(offset_only && offset_only->resolved(),"OFFSET without LIMIT retains its independent native plan");
     }
     auto order_only=query;order_only.native_blocks[0].has_slice=false;order_only.native_blocks[0].limit.reset();order_only.native_blocks[0].offset=0;
     const auto ordinary=planning_cast<const c::Sort>(build_catalyst_query(connection,order_only));
@@ -211,10 +230,14 @@ void terminal_clauses(d::Connection &connection) {
     auto aggregate=query;aggregate.native_blocks[0].aggregation=true;
     aggregate.native_blocks[0].aggregates={{"count_star",{TypeKind::BigInt},{},false,{}}};
     aggregate.native_blocks[0].order.clear();test::query_outputs(aggregate,{{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
-    rejects([&]{build_catalyst_query(connection,aggregate);},"one nonaggregate fixed input");
+    const auto aggregate_limit=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,aggregate));
+    check(aggregate_limit && aggregate_limit->exists([](const auto &node) { return bool(planning_cast<const c::Aggregate>(node)); }),
+        "bound terminal scope keeps LIMIT above the actual Aggregate");
     const TableCatalog tables{{"left",TableDefinition({},schema)},{"right",TableDefinition({},schema)}};
     auto joined=test::join_query_fixture(tables,"left","right");joined.native_blocks[0].has_slice=true;joined.native_blocks[0].limit=2;
-    rejects([&]{build_catalyst_query(connection,joined);},"one nonaggregate fixed input");
+    const auto joined_limit=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,joined));
+    check(joined_limit && joined_limit->exists([](const auto &node) { return bool(planning_cast<const c::Join>(node)); }),
+        "bound terminal scope keeps LIMIT above the complete Join graph");
 }
 void arithmetic_terminal_order(d::Connection &connection) {
     const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
@@ -229,7 +252,7 @@ void arithmetic_terminal_order(d::Connection &connection) {
             arithmetic->children[1]=literal;
         }
         query.native_blocks[0].order={{arithmetic,true,true},{value,false,false}};
-        auto plan=build_catalyst_query(connection,query);
+        auto plan=build_readable_query(connection,query);
         validate_native_analyzer_read_plan(connection,plan);
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
         const auto public_project=planning_cast<const c::Project>(plan);
@@ -242,15 +265,15 @@ void arithmetic_terminal_order(d::Connection &connection) {
             auto literal=std::make_shared<BoundExpression>(*invalid->children[1]);
             literal->integer=std::numeric_limits<int64_t>::max();invalid->children[1]=literal;
             auto bad=query;bad.native_blocks[0].order[0].expression=invalid;
-            rejects([&]{build_catalyst_query(connection,bad);},"");
+            rejects([&]{build_readable_query(connection,bad);},"");
         }
         auto bad=query;bad.native_blocks[0].order[0].expression=arithmetic_expression(ExpressionKind::Multiply,key,integer_expression(1));
-        rejects([&]{build_catalyst_query(connection,bad);},"direct projected attribute");
+        rejects([&]{build_readable_query(connection,bad);},"scalar family");
         bad=query;bad.native_blocks[0].order[0].expression=arithmetic_expression(kind,integer_expression(1),key);
-        rejects([&]{build_catalyst_query(connection,bad);},"BIGINT column");
+        rejects([&]{build_readable_query(connection,bad);},"BIGINT column");
         bad=query;bad.native_blocks[0].order[0].expression=arithmetic_expression(kind,
             arithmetic_expression(kind,key,integer_expression(1)),integer_expression(1));
-        rejects([&]{build_catalyst_query(connection,bad);},"direct projected attribute");
+        rejects([&]{build_readable_query(connection,bad);},"direct projected attribute");
     }
 }
 void arithmetic_project(d::Connection &connection) {
@@ -269,7 +292,7 @@ void arithmetic_project(d::Connection &connection) {
         auto &block=query.native_blocks[0];
         if(order_shape)block.order={{order_shape==1?Expression(computed):arithmetic_expression(kind,key,integer_expression(2)),true,true},{value,false,false}};
         if(limited){block.has_slice=true;block.limit=3;block.offset=1;}
-        const auto plan=build_catalyst_query(connection,query);
+        const auto plan=build_readable_query(connection,query);
         validate_native_analyzer_read_plan(connection,plan);
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
         auto node=plan;
@@ -311,12 +334,12 @@ void arithmetic_project(d::Connection &connection) {
             rejects([&]{validate_native_optimizer_read_plan(connection,invalid,c::OptimizerReadPhase::Before);},"expression family");
         }
         auto bad=query;test::query_outputs(bad,{{"bad",arithmetic_expression(ExpressionKind::Add,computed,integer_expression(1))}});
-        rejects([&]{build_catalyst_query(connection,bad);},"direct projected attribute");
+        rejects([&]{build_readable_query(connection,bad);},"direct projected attribute");
         bad=query;test::query_outputs(bad,{{"bad",arithmetic_expression(ExpressionKind::Subtract,integer_expression(1),key)}});
-        rejects([&]{build_catalyst_query(connection,bad);},"BIGINT column");
+        rejects([&]{build_readable_query(connection,bad);},"BIGINT column");
         bad=query;bad.native_blocks[0].filter=comparison_expression(">",
             arithmetic_expression(ExpressionKind::Multiply,key,integer_expression(2)),integer_expression(0));
-        rejects([&]{build_catalyst_query(connection,bad);},"scalar family");
+        rejects([&]{build_readable_query(connection,bad);},"scalar family");
     }
 }
 void arithmetic_filter(d::Connection &connection) {
@@ -337,7 +360,7 @@ void arithmetic_filter(d::Connection &connection) {
             0,0,{},op,0,reversed?std::vector<Expression>{threshold,offset}:std::vector<Expression>{offset,threshold}});
         query.native_blocks[0].filter=comparison;
         test::query_outputs(query,{{"computed",offset},{"v",value}});
-        const auto plan=build_catalyst_query(connection,query);
+        const auto plan=build_readable_query(connection,query);
         validate_native_analyzer_read_plan(connection,plan);
         validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
         const auto project=planning_cast<const c::Project>(plan);
@@ -351,7 +374,7 @@ void arithmetic_filter(d::Connection &connection) {
         if(std::string(op)==">" && !reversed && !int4) {
             for(const auto &other:std::vector<Expression>{value,arithmetic_expression(ExpressionKind::Subtract,value,integer_expression(1))}) {
                 auto columns=query;columns.native_blocks[0].filter=comparison_expression(">",offset,other);
-                const auto result=build_catalyst_query(connection,columns);
+                const auto result=build_readable_query(connection,columns);
                 validate_native_analyzer_read_plan(connection,result);
                 validate_native_optimizer_read_plan(connection,result,c::OptimizerReadPhase::Before);
             }
@@ -372,33 +395,34 @@ void arithmetic_filter(d::Connection &connection) {
         auto invalid=std::make_shared<BoundExpression>(*comparison);
         invalid->children[reversed?1:0]=arithmetic_expression(ExpressionKind::Add,offset,integer_expression(1));
         auto bad=query;bad.native_blocks[0].filter=invalid;
-        rejects([&]{build_catalyst_query(connection,bad);},"direct projected attribute");
+        rejects([&]{build_readable_query(connection,bad);},"direct projected attribute");
         if(int4) {
             auto outside=std::make_shared<BoundExpression>(*threshold);outside->integer=std::numeric_limits<int64_t>::max();
             invalid=std::make_shared<BoundExpression>(*comparison);invalid->children[reversed?0:1]=outside;
             bad=query;bad.native_blocks[0].filter=invalid;
-            rejects([&]{build_catalyst_query(connection,bad);},"");
+            rejects([&]{build_readable_query(connection,bad);},"");
         }
         for(bool disjunction:{false,true}) {
             auto combined=std::make_shared<BoundExpression>(BoundExpression{disjunction?ExpressionKind::Or:ExpressionKind::And,
                 {TypeKind::Boolean},true,0,0,{},{},0,{comparison,comparison_expression(">=",value,integer_expression(0))}});
             auto boolean=query;boolean.native_blocks[0].filter=combined;
-            const auto result=build_catalyst_query(connection,boolean);
+            const auto result=build_readable_query(connection,boolean);
             validate_native_analyzer_read_plan(connection,result);
             validate_native_optimizer_read_plan(connection,result,c::OptimizerReadPhase::Before);
         }
         auto null_condition=std::make_shared<BoundExpression>(*comparison);
         null_condition->children[reversed?0:1]=null_expression({int4?TypeKind::Integer:TypeKind::BigInt});
         auto unknown=query;unknown.native_blocks[0].filter=null_condition;
-        const auto null_plan=build_catalyst_query(connection,unknown);
+        const auto null_plan=build_readable_query(connection,unknown);
         validate_native_analyzer_read_plan(connection,null_plan);
         validate_native_optimizer_read_plan(connection,null_plan,c::OptimizerReadPhase::Before);
         // Raw arithmetic as a Boolean predicate and explicit IsNull(arithmetic)
         // remain outside ingress. Optimizer-inferred IsNotNull is separate.
         bad=query;bad.native_blocks[0].filter=offset;
-        rejects([&]{build_catalyst_query(connection,bad);},"");
-        bad=query;bad.native_blocks[0].filter=boolean_expression(ExpressionKind::IsNull,{offset});
-        rejects([&]{build_catalyst_query(connection,bad);},"scalar family");
+        rejects([&]{build_readable_query(connection,bad);},"");
+        bad=query;bad.native_blocks[0].filter=std::make_shared<BoundExpression>(BoundExpression{
+            ExpressionKind::IsNull,{TypeKind::Boolean},false,0,0,{},{},0,{offset}});
+        rejects([&]{build_readable_query(connection,bad);},"scalar family");
     }
 }
 void arithmetic_filter_scope(d::Connection &connection) {
@@ -468,7 +492,7 @@ void hidden_terminal_order(d::Connection &connection) {
         auto &block=query.native_blocks.front();
         block.filter=comparison_expression(">=",payload,integer_expression(0));
         block.order={{key,descending,nulls_first},{value,!descending,!nulls_first},{key,descending,nulls_first}};
-        const auto result=build_catalyst_query(connection,query);
+        const auto result=build_readable_query(connection,query);
         const auto final=planning_cast<const c::Project>(result);
         const auto sort=final?planning_cast<const c::Sort>(final->child()):execution::PlanningBorrow<const c::Sort>{};
         const auto expanded=sort?planning_cast<const c::Project>(sort->child()):execution::PlanningBorrow<const c::Project>{};
@@ -499,7 +523,7 @@ void hidden_terminal_order(d::Connection &connection) {
         validate_native_optimizer_read_plan(connection,result,c::OptimizerReadPhase::Before);
         for(uint64_t skip:{uint64_t{0},uint64_t{3}}) {
             auto limited=query;auto &slice=limited.native_blocks[0];slice.has_slice=true;slice.limit=2;slice.offset=skip;
-            const auto global=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,limited));
+            const auto global=planning_cast<const c::GlobalLimit>(build_readable_query(connection,limited));
             const auto local=global?planning_cast<const c::LocalLimit>(global->child()):execution::PlanningBorrow<const c::LocalLimit>{};
             const auto offset=local?planning_cast<const c::Offset>(local->child()):execution::PlanningBorrow<const c::Offset>{};
             const auto visible=local?planning_cast<const c::Project>(offset?offset->child():local->child()):execution::PlanningBorrow<const c::Project>{};
@@ -509,16 +533,23 @@ void hidden_terminal_order(d::Connection &connection) {
             check(planning_cast<const c::Literal>(global->limit_expr())->value().GetValue<int32_t>()==2,
                 "hidden LIMIT retains count instead of eagerly adding OFFSET");
             validate_native_optimizer_read_plan(connection,global,c::OptimizerReadPhase::Before);
-            slice.limit=0;rejects([&]{build_catalyst_query(connection,limited);},"positive LIMIT");
-            slice.limit.reset();rejects([&]{build_catalyst_query(connection,limited);},"positive LIMIT");
+            slice.limit=0;
+            const auto empty=planning_cast<const c::GlobalLimit>(build_readable_query(connection,limited));
+            const auto bound=empty?planning_cast<const c::Literal>(empty->limit_expr()):execution::PlanningBorrow<const c::Literal>{};
+            check(bound && bound->value().GetValue<int32_t>()==0,"hidden ORDER retains its zero LIMIT");
+            slice.limit.reset();const auto unbounded=build_readable_query(connection,limited);
+            check(unbounded->resolved() && unbounded->output().size()==result->output().size() &&
+                !unbounded->exists([](const auto &node) { return bool(planning_cast<const c::GlobalLimit>(node)) ||
+                    bool(planning_cast<const c::LocalLimit>(node)); }),
+                "hidden ORDER/optional OFFSET retains public columns without inventing an unbounded LIMIT");
             slice.limit=uint64_t(std::numeric_limits<int32_t>::max());slice.offset=1;
-            rejects([&]{build_catalyst_query(connection,limited);},"INTEGER bounds");
+            rejects([&]{build_readable_query(connection,limited);},"INTEGER bounds");
         }
         auto foreign=query;auto unknown=std::make_shared<BoundExpression>(*key);unknown->column_id=999;
         foreign.native_blocks[0].order={{unknown,false,false}};
-        rejects([&]{build_catalyst_query(connection,foreign);},"column");
+        rejects([&]{build_readable_query(connection,foreign);},"column");
         auto complex=query;complex.native_blocks[0].order={{arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),false,false}};
-        check(build_catalyst_query(connection,complex)->resolved(),"BIGINT offset ordering retains its bound expression");
+        check(build_readable_query(connection,complex)->resolved(),"BIGINT offset ordering retains its bound expression");
     }
 }
 void joins(d::Connection &connection) {
@@ -559,7 +590,7 @@ void aggregates(d::Connection &connection) {
     const auto count=test::aggregate_reference({TypeKind::BigInt},1,false);
     const auto star=test::aggregate_reference({TypeKind::BigInt},2,false);
     test::query_outputs(query,{{"values",count},{"rows",star},{"again",count}});
-    auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+    auto project=planning_cast<const c::Project>(build_readable_query(connection,query));
     auto aggregate=planning_cast<const c::Aggregate>(project->child());
     check(aggregate && aggregate->resolved() && aggregate->grouping_expressions().empty() &&
         aggregate->aggregate_expressions().size()==2 && aggregate->child()->node_name()=="Filter",
@@ -582,7 +613,7 @@ void aggregates(d::Connection &connection) {
         "repeated slots share the actual aggregate identity but public aliases remain distinct");
     auto grouped=query;grouped.native_blocks[0].groups={key};
     test::query_outputs(grouped,{{"group_key",key},{"rows",star}});
-    auto grouped_project=planning_cast<const c::Project>(build_catalyst_query(connection,grouped));
+    auto grouped_project=planning_cast<const c::Project>(build_readable_query(connection,grouped));
     auto grouped_aggregate=planning_cast<const c::Aggregate>(grouped_project->child());
     auto group=planning_cast<const c::AttributeReference>(grouped_aggregate->grouping_expressions()[0]);
     auto selected=planning_cast<const c::Alias>(grouped_project->project_list()[0]);
@@ -591,37 +622,133 @@ void aggregates(d::Connection &connection) {
         "group output keeps the actual source occurrence identity");
     auto grouped_star=grouped;grouped_star.native_blocks[0].aggregates.erase(grouped_star.native_blocks[0].aggregates.begin());
     test::query_outputs(grouped_star,{{"rows",count}});
-    check(build_catalyst_query(connection,grouped_star)->resolved(),"single actual group permits COUNTSTAR-only even if group is not public");
+    check(build_readable_query(connection,grouped_star)->resolved(),"single actual group permits COUNTSTAR-only even if group is not public");
     auto integer_group=query;integer_group.native_blocks[0].groups={value};
-    check(build_catalyst_query(connection,integer_group)->resolved(),"INTEGER grouping attribute is supported");
+    check(build_readable_query(connection,integer_group)->resolved(),"INTEGER grouping attribute is supported");
+    // Spark PullOutGroupingExpressions preserves complete expression identity,
+    // shares duplicate keys and keeps raw input columns outside aggregate scope.
+    auto nullable_key=std::make_shared<BoundExpression>(BoundExpression{
+        ExpressionKind::IsNull,{TypeKind::Boolean},false,0,0,{},{},0,{value}});
+    auto same_key=std::make_shared<BoundExpression>(*nullable_key);
+    auto negated=std::make_shared<BoundExpression>(BoundExpression{
+        ExpressionKind::Scalar,{TypeKind::Boolean},false,0,0,{},"not",0,{same_key}});
+    auto compound=query;compound.native_blocks[0].groups={nullable_key,same_key};
+    compound.native_blocks[0].having=same_key;
+    test::query_outputs(compound,{{"key",same_key},{"not_key",negated},{"rows",star}});
+    auto compound_project=planning_cast<const c::Project>(build_readable_query(connection,compound));
+    auto having=planning_cast<const c::Filter>(compound_project->child());
+    auto compound_aggregate=planning_cast<const c::Aggregate>(having->child());
+    auto exported_key=compound_aggregate->output()[0];
+    auto selected_key=planning_cast<const c::Alias>(compound_project->project_list()[0]);
+    auto selected_not=planning_cast<const c::Alias>(compound_project->project_list()[1]);
+    check(compound_aggregate->grouping_expressions().size()==2 &&
+        compound_aggregate->aggregate_expressions().size()==3 &&
+        planning_cast<const c::IsNull>(compound_aggregate->grouping_expressions()[0]) &&
+        selected_key->child()->fast_equals(*exported_key) && having->condition()->fast_equals(*exported_key) &&
+        planning_cast<const c::Not>(selected_not->child())->child()->fast_equals(*exported_key),
+        "compound keys share one aggregate output across projection, nested expressions and HAVING");
+    validate_native_analyzer_read_plan(connection,compound_project);
+    validate_native_optimizer_read_plan(connection,compound_project,c::OptimizerReadPhase::Before);
+    auto extracted=planning_cast<const c::Aggregate>(planning_node<c::PullOutGroupingExpressions>()->apply(compound_aggregate));
+    auto grouping_project=planning_cast<const c::Project>(extracted->child());
+    check(grouping_project && grouping_project->project_list().size()==compound_aggregate->child()->output().size()+1 &&
+        extracted->grouping_expressions()[0]->fast_equals(*extracted->grouping_expressions()[1]) &&
+        extracted->output()[0]->expr_id()==exported_key->expr_id(),
+        "source extraction owns one canonical pre-aggregate computation and retains public output identity");
+    auto escaped=compound;test::query_outputs(escaped,{{"raw",value},{"rows",star}});
+    rejects([&]{build_readable_query(connection,escaped);},"escapes its input scope");
+    auto constant_group=query;constant_group.native_blocks[0].groups={integer_expression(7)};
+    test::query_outputs(constant_group,{{"key",integer_expression(7)},{"rows",star}});
+    check(build_readable_query(connection,constant_group)->resolved(),"foldable group stays in the grouped domain");
+    auto cast_group=query;auto cast_key=cast_expression(value,{TypeKind::BigInt});
+    cast_group.native_blocks[0].groups={cast_key};
+    test::query_outputs(cast_group,{{"key",cast_expression(value,{TypeKind::BigInt})},{"rows",star}});
+    check(build_readable_query(connection,cast_group)->resolved(),"bound Cast grouping key reuses its actual output");
+    auto compound_sets=compound;compound_sets.native_blocks[0].having={};
+    compound_sets.native_blocks[0].groups={nullable_key};compound_sets.native_blocks[0].grouping_sets={{0},{}};
+    rejects([&]{build_readable_query(connection,compound_sets);},"GROUPING SETS");
     auto bad=query;test::query_outputs(bad,{{"bad",test::aggregate_reference({TypeKind::BigInt},3)}});
-    rejects([&]{build_catalyst_query(connection,bad);},"aggregate");
+    rejects([&]{build_readable_query(connection,bad);},"aggregate");
     bad=query;bad.native_blocks[0].aggregates[0].type={TypeKind::Integer};
     test::query_outputs(bad,{{"bad",test::aggregate_reference({TypeKind::Integer},1)}});
-    rejects([&]{build_catalyst_query(connection,bad);},"count return type");
+    rejects([&]{build_readable_query(connection,bad);},"count return type");
     bad=query;test::query_outputs(bad,{{"escaped",key},{"count",count}});
-    rejects([&]{build_catalyst_query(connection,bad);},"escapes its input scope");
+    rejects([&]{build_readable_query(connection,bad);},"escapes its input scope");
     bad=grouped;test::query_outputs(bad,{{"escaped",value},{"count",count}});
-    rejects([&]{build_catalyst_query(connection,bad);},"escapes its input scope");
+    rejects([&]{build_readable_query(connection,bad);},"escapes its input scope");
     bad=query;bad.native_blocks[0].aggregates[0].function="sum";
-    rejects([&]{build_catalyst_query(connection,bad);},"result type");
+    rejects([&]{build_readable_query(connection,bad);},"PG output");
+    auto sum_query=grouped;
+    sum_query.native_blocks[0].aggregates={{"sum",{TypeKind::Decimal,38,0},{value},false,{}}};
+    test::query_outputs(sum_query,{{"key",key},{"total",test::aggregate_reference({TypeKind::Decimal,38,0},1)}});
+    auto sum_project=planning_cast<const c::Project>(build_readable_query(connection,sum_query));
+    auto native_sum_project=planning_cast<const c::Project>(sum_project->child());
+    auto sum_aggregate=planning_cast<const c::Aggregate>(native_sum_project->child());
+    auto sum_alias=planning_cast<const c::Alias>(sum_aggregate->aggregate_expressions()[1]);
+    auto sum_call=planning_cast<const c::AggregateExpression>(sum_alias->child());
+    auto public_sum=planning_cast<const c::Alias>(sum_project->project_list()[1]);
+    auto export_cast=planning_cast<const c::Cast>(public_sum->child());
+    check(sum_call && sum_call->aggregate_function()->data_type()==d::LogicalType::HUGEINT &&
+        sum_call->aggregate_function()->children()[0]->data_type()==d::LogicalType::INTEGER &&
+        sum_aggregate->output()[1]->data_type()==d::LogicalType::HUGEINT &&
+        export_cast && export_cast->native_binding() && export_cast->child()->data_type()==d::LogicalType::HUGEINT &&
+        export_cast->data_type()==d::LogicalType::DECIMAL(38,0),
+        "SUM and its slot use DuckDB HUGEINT; only the public projection uses the existing NUMERIC bridge");
+    validate_native_analyzer_read_plan(connection,sum_project);
+    validate_native_optimizer_read_plan(connection,sum_project,c::OptimizerReadPhase::Before);
+    auto folded_cast=CatalystExpressionCompiler(connection,c::AttributeSeq(sum_aggregate->child()->output())).bind_cast(
+        planning_node<c::Cast>(sum_call,d::LogicalType::DECIMAL(38,0)));
+    auto folded=planning_node<c::Aggregate>(sum_aggregate->grouping_expressions(),c::Aggregate::AggregateList{
+        sum_aggregate->aggregate_expressions()[0],planning_node<c::Alias>(folded_cast,"total")},sum_aggregate->child());
+    validate_native_analyzer_read_plan(connection,folded);
+    validate_native_optimizer_read_plan(connection,folded,c::OptimizerReadPhase::Before);
+    auto unbound=planning_node<c::Aggregate>(sum_aggregate->grouping_expressions(),c::Aggregate::AggregateList{
+        sum_aggregate->aggregate_expressions()[0],planning_node<c::Alias>(
+            planning_node<c::Cast>(sum_call,d::LogicalType::DECIMAL(38,0)),"total")},sum_aggregate->child());
+    rejects([&] { validate_native_analyzer_read_plan(connection,unbound); },"analyzed native binding");
+    rejects([&] { validate_native_optimizer_read_plan(connection,unbound,c::OptimizerReadPhase::Before); },"analyzed native binding");
+    auto derived=sum_query;
+    NativeQueryBlock parent;
+    parent.inputs={{0,1,"s",derived.native_blocks[0].output_schema}};
+    parent.joins={{1,0,0,NativeJoinKind::Inner,{}}};parent.join_root=1;
+    parent.aggregation=true;
+    auto total=bind_column(1,"s",parent.inputs[0].schema,"total");
+    parent.aggregates={{"count",{TypeKind::BigInt},{total},false,{}}};
+    parent.projections={{"n",test::aggregate_reference({TypeKind::BigInt},1,false)}};
+    parent.output_schema={{1,"n",{TypeKind::BigInt},false}};
+    derived.native_blocks.push_back(parent);derived.native_root=2;
+    auto derived_project=planning_cast<const c::Project>(build_readable_query(connection,derived));
+    auto parent_aggregate=planning_cast<const c::Aggregate>(derived_project->child());
+    auto parent_call=function_at(parent_aggregate,0);
+    check(parent_call && parent_call->children()[0]->data_type()==d::LogicalType::HUGEINT &&
+        parent_aggregate->child()->output()[1]->data_type()==d::LogicalType::HUGEINT &&
+        !parent_aggregate->child()->exists([](const auto &node) {
+            bool cast=false;for(const auto &expression:node->expressions())
+                cast|=expression->exists([](const auto &child) { return bool(planning_cast<const c::Cast>(child)); });
+            return cast;
+        }),"derived SUM consumers inherit native HUGEINT without a premature public export cast");
+    for(const auto &type:std::vector<DataType>{{TypeKind::Decimal,37,0},{TypeKind::Decimal,38,1}}) {
+        auto wrong=sum_query;wrong.native_blocks[0].aggregates[0].type=type;
+        test::query_outputs(wrong,{{"bad",test::aggregate_reference(type,1)}});
+        rejects([&]{build_readable_query(connection,wrong);},"PG output");
+    }
     bad=query;bad.native_blocks[0].aggregates[0].function="business.count";
-    rejects([&]{build_catalyst_query(connection,bad);},"");
+    rejects([&]{build_readable_query(connection,bad);},"");
     bad=query;bad.native_blocks[0].aggregates[0].arguments={integer_expression(1)};
-    check(build_catalyst_query(connection,bad)->resolved(),"COUNT literal preserves its native argument/default contract");
+    check(build_readable_query(connection,bad)->resolved(),"COUNT literal preserves its native argument/default contract");
     bad=query;bad.native_blocks[0].aggregates[0].arguments={};
-    rejects([&]{build_catalyst_query(connection,bad);},"");
+    rejects([&]{build_readable_query(connection,bad);},"");
     bad=query;bad.native_blocks[0].aggregates[1].arguments={value};
-    rejects([&]{build_catalyst_query(connection,bad);},"");
+    rejects([&]{build_readable_query(connection,bad);},"");
     bad=query;bad.native_blocks[0].aggregates[0].distinct=true;
-    check(build_catalyst_query(connection,bad)->resolved(),"owned DISTINCT instruction reaches the Spark rewrite/strategy");
+    check(build_readable_query(connection,bad)->resolved(),"owned DISTINCT instruction reaches the Spark rewrite/strategy");
     bad=query;bad.native_blocks[0].aggregates[0].filter=block.filter;
-    check(build_catalyst_query(connection,bad)->resolved(),"aggregate FILTER retains its bound Boolean input scope");
+    check(build_readable_query(connection,bad)->resolved(),"aggregate FILTER retains its bound Boolean input scope");
     // Ingress preserves the real zero-reference expression. The default
     // optimizer/Session tests own its Project(empty) and row-domain lowering.
     auto star_only=query;star_only.native_blocks[0].aggregates={block.aggregates[1]};
     test::query_outputs(star_only,{{"rows",count}});
-    auto star_project=planning_cast<const c::Project>(build_catalyst_query(connection,star_only));
+    auto star_project=planning_cast<const c::Project>(build_readable_query(connection,star_only));
     auto star_aggregate=planning_cast<const c::Aggregate>(star_project->child());
     auto only_star=function_at(star_aggregate,0);
     check(star_aggregate && star_aggregate->resolved() && star_aggregate->grouping_expressions().empty() &&
@@ -629,7 +756,7 @@ void aggregates(d::Connection &connection) {
         only_star && native_count_role(*only_star)==NativeCountRole::Star && only_star->children().empty(),
         "pure global CountStar remains a real zero-reference Aggregate without synthetic input fields");
     auto unused_value=query;test::query_outputs(unused_value,{{"rows",star}});
-    auto unused_project=planning_cast<const c::Project>(build_catalyst_query(connection,unused_value));
+    auto unused_project=planning_cast<const c::Project>(build_readable_query(connection,unused_value));
     auto unused_aggregate=planning_cast<const c::Aggregate>(unused_project->child());
     check(unused_aggregate && unused_aggregate->aggregate_expressions().size()==2 &&
         unused_project->references().contains(*unused_aggregate->output()[1]) &&
@@ -637,29 +764,29 @@ void aggregates(d::Connection &connection) {
         native_count_role(*function_at(unused_aggregate,1))==NativeCountRole::Star,
         "unused value COUNT is not artificially referenced to inhibit default ColumnPruning");
     bad=query;bad.native_blocks[0].inputs.clear();bad.native_blocks[0].joins.clear();bad.native_blocks[0].join_root=0;
-    rejects([&]{build_catalyst_query(connection,bad);},"");
+    rejects([&]{build_readable_query(connection,bad);},"");
     bad=query;bad.native_blocks[0].groups={key,value};
-    check(build_catalyst_query(connection,bad)->resolved(),"Aggregate retains its complete grouping tuple");
+    check(build_readable_query(connection,bad)->resolved(),"Aggregate retains its complete grouping tuple");
     bad=query;test::query_outputs(bad,{{"constant",integer_expression(1)}});
-    rejects([&]{build_catalyst_query(connection,bad);},"referenced aggregate slot");
+    rejects([&]{build_readable_query(connection,bad);},"referenced aggregate slot");
     bad=query;bad.native_blocks[0].output_schema[0].name="wrong";
-    rejects([&]{build_catalyst_query(connection,bad);},"");
+    rejects([&]{build_readable_query(connection,bad);},"");
     bad=query;auto foreign=std::make_shared<BoundExpression>(*value);foreign->column_id=999;
     bad.native_blocks[0].aggregates[0].arguments={foreign};
-    rejects([&]{build_catalyst_query(connection,bad);},"column");
+    rejects([&]{build_readable_query(connection,bad);},"column");
     bad=query;auto wrong_slot=std::make_shared<BoundExpression>(*count);wrong_slot->relation_id=1;
     test::query_outputs(bad,{{"bad",wrong_slot}});
-    rejects([&]{build_catalyst_query(connection,bad);},"slot");
+    rejects([&]{build_readable_query(connection,bad);},"slot");
     bad=grouped;test::query_outputs(bad,{{"key_only",key}});
-    rejects([&]{build_catalyst_query(connection,bad);},"referenced aggregate slot");
+    rejects([&]{build_readable_query(connection,bad);},"referenced aggregate slot");
     TableCatalog tables{{"left",TableDefinition({},schema)},{"right",TableDefinition({},schema)}};
     auto joined=test::join_query_fixture(tables,"left","right");joined.native_blocks[0].aggregation=true;
     joined.native_blocks[0].aggregates={{"count",{TypeKind::BigInt},{test::query_column(joined,1,"v")},false,{}}};
     test::query_outputs(joined,{{"rows",count}});
-    check(build_catalyst_query(connection,joined)->resolved(),"bound Join output remains the actual Aggregate input scope");
+    check(build_readable_query(connection,joined)->resolved(),"bound Join output remains the actual Aggregate input scope");
     auto repeated=query;repeated.native_blocks[0].aggregates.push_back(block.aggregates[0]);
     test::query_outputs(repeated,{{"first",count},{"second",test::aggregate_reference({TypeKind::BigInt},3,false)}});
-    auto repeated_project=planning_cast<const c::Project>(build_catalyst_query(connection,repeated));
+    auto repeated_project=planning_cast<const c::Project>(build_readable_query(connection,repeated));
     auto repeated_aggregate=planning_cast<const c::Aggregate>(repeated_project->child());
     check(repeated_aggregate->output()[0]->expr_id()!=repeated_aggregate->output()[2]->expr_id(),
         "equal aggregate instructions remain distinct incoming occurrence slots");
@@ -1039,6 +1166,92 @@ void partitioned_ranking_window_ingress(d::Connection &connection) {
     reject([](auto &bad){bad.native_blocks[0].windows[1].order[0].descending=true;},"one common ORDER");
     check(splits->value()==0,"partitioned Window negative contracts called the fixed-input split provider");
 }
+void expression_subquery_ingress(d::Connection &connection) {
+    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    for(auto kind:{NativeQuerySubqueryKind::Scalar,NativeQuerySubqueryKind::Exists,
+            NativeQuerySubqueryKind::Any,NativeQuerySubqueryKind::All}) {
+        auto query=test::scan_query_fixture("subquery_source",TableDefinition({},schema));
+        query.native_query_version=20;
+        const auto key=test::query_column(query,1,"key");
+        auto outer=std::make_shared<BoundExpression>();outer->kind=ExpressionKind::Scalar;
+        outer->type=key->type;outer->nullable=true;outer->name="__cspark_native_outer_ref";
+        outer->integer=1;outer->children={key};
+        auto correlation=std::make_shared<BoundExpression>();correlation->kind=ExpressionKind::Compare;
+        correlation->name="=";correlation->type={TypeKind::Boolean};correlation->nullable=true;
+        correlation->children={key,outer};
+        auto root=query.native_blocks.front();query.native_blocks.front().parent=2;
+        query.native_blocks.front().filter=correlation;
+        query.native_blocks.push_back(std::move(root));query.native_root=2;
+        NativeQuerySubquery descriptor;descriptor.kind=kind;descriptor.query=1;
+        if(kind==NativeQuerySubqueryKind::Any || kind==NativeQuerySubqueryKind::All) {
+            auto output=std::make_shared<BoundExpression>();output->kind=ExpressionKind::Scalar;
+            output->type=key->type;output->nullable=true;output->name="__cspark_native_subquery_column";output->integer=1;
+            auto test=std::make_shared<BoundExpression>();test->kind=ExpressionKind::Compare;
+            test->type={TypeKind::Boolean};test->nullable=true;
+            test->name=kind==NativeQuerySubqueryKind::All?"<>":"=";test->children={key,output};
+            descriptor.test=test;
+        }
+        query.native_blocks.back().subqueries={descriptor};
+        auto marker=std::make_shared<BoundExpression>();marker->kind=ExpressionKind::Scalar;
+        marker->type=kind==NativeQuerySubqueryKind::Scalar?key->type:DataType{TypeKind::Boolean};
+        marker->nullable=kind!=NativeQuerySubqueryKind::Exists;marker->name="__cspark_native_subquery";marker->integer=1;
+        test::query_outputs(query,{{"result",marker}});
+        const auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+        auto expression=planning_cast<const c::Alias>(project->project_list()[0])->child();
+        if(kind==NativeQuerySubqueryKind::All)expression=planning_cast<const c::Not>(expression)->child();
+        c::PlanningBorrow<const c::SubqueryExpression<c::LogicalPlan>> sub;
+        if(const auto in=planning_cast<const c::InSubquery>(expression)) {
+            check(in->binding_matches_input() && in->values().size()==1,"quantified input keeps its native analyzed binding");
+            sub=in->query();
+        } else sub=planning_cast<const c::SubqueryExpression<c::LogicalPlan>>(expression);
+        check(sub && !sub->outer_attrs().empty(),"expression subquery records its lexical outer attributes");
+        bool matched=false;
+        sub->plan()->foreach([&](const c::LogicalPlan::Ptr &plan) {
+            for(const auto &value:plan->expressions())value->foreach([&](const c::Expression::Ptr &node) {
+                if(const auto ref=planning_cast<const c::OuterReference>(node))
+                    matched |= ref->expr_id()==project->child()->output()[0]->expr_id();
+            });
+        });
+        check(matched,"outer reference is the actual parent occurrence rather than a same-name inner field");
+        validate_native_optimizer_read_plan(connection,project,c::OptimizerReadPhase::Before);
+        validate_native_analyzer_read_plan(connection,project);
+        rejects([&]{validate_native_optimizer_read_plan(connection,project,c::OptimizerReadPhase::After);},
+            "unlowered correlated");
+    }
+}
+void nested_outer_scope_ingress(d::Connection &connection) {
+    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    auto query=test::scan_query_fixture("outer_source",TableDefinition({},schema));query.native_query_version=20;
+    const auto key=test::query_column(query,1,"key");
+    auto outer=std::make_shared<BoundExpression>();outer->kind=ExpressionKind::Scalar;outer->name="__cspark_native_outer_ref";
+    outer->type=key->type;outer->nullable=true;outer->integer=2;outer->children={key};
+    auto leaf=query.native_blocks.front();leaf.inputs.clear();leaf.joins.clear();leaf.join_root=0;leaf.parent=2;
+    leaf.projections={{"key",outer}};
+    auto derived=query.native_blocks.front();derived.parent=3;derived.inputs[0].source=0;derived.inputs[0].query=1;
+    derived.inputs[0].schema=leaf.output_schema;
+    auto root=query.native_blocks.front();root.subqueries={{NativeQuerySubqueryKind::Scalar,2,{}}};
+    auto marker=std::make_shared<BoundExpression>();marker->kind=ExpressionKind::Scalar;marker->name="__cspark_native_subquery";
+    marker->type=key->type;marker->nullable=true;marker->integer=1;
+    root.projections={{"result",marker}};root.output_schema[0].name="result";
+    query.native_blocks={leaf,derived,root};query.native_root=3;
+    auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+    auto scalar=planning_cast<const c::ScalarSubquery>(planning_cast<const c::Alias>(project->project_list()[0])->child());
+    check(scalar && scalar->outer_attrs().size()==1 && scalar->outer_attrs()[0]->references().contains(*project->child()->output()[0]),
+        "derived block retains the legal grandparent occurrence by lexical parent ID");
+    auto forbidden=std::make_shared<BoundExpression>(*outer);forbidden->integer=1;
+    query.native_blocks[0].projections[0].expression=forbidden;
+    rejects([&]{build_catalyst_query(connection,query);},"Catalyst ingress outer");
+    // Set branches have their own parent IDs; both retain the same legal
+    // grandparent, while allocating independent local plan identities.
+    leaf.parent=3;leaf.projections={{"key",outer}};
+    NativeQueryBlock united;united.kind=NativeQueryKind::UnionAll;united.left=1;united.right=2;
+    united.parent=4;united.output_schema=leaf.output_schema;
+    root.subqueries={{NativeQuerySubqueryKind::Scalar,3,{}}};
+    query.native_blocks={leaf,leaf,united,root};query.native_root=4;
+    project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+    scalar=planning_cast<const c::ScalarSubquery>(planning_cast<const c::Alias>(project->project_list()[0])->child());
+    check(scalar && !scalar->outer_attrs().empty(),"set branches retain legal lexical ancestors");
+}
 void source_free(d::Connection &connection) {
     TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
     test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
@@ -1047,6 +1260,20 @@ void source_free(d::Connection &connection) {
 }
 }
 int main() {
-    try { d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {prepared_fixed_projection_closure(connection);scan_filter_project(connection);terminal_clauses(connection);arithmetic_terminal_order(connection);arithmetic_project(connection);arithmetic_filter(connection);arithmetic_filter_scope(connection);arithmetic_sort_preparation(connection);hidden_terminal_order(connection);joins(connection);aggregates(connection);ranking_window_ingress(connection);partitioned_ranking_window_ingress(connection);source_free(connection); }); read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+    try { d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
+            const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
+                {"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
+                {"terminal_clauses",terminal_clauses},{"arithmetic_terminal_order",arithmetic_terminal_order},
+                {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
+                {"arithmetic_filter_scope",arithmetic_filter_scope},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
+                {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
+                {"ranking_window_ingress",ranking_window_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
+                 {"source_free",source_free}};
+            std::string failures;
+            for(const auto &test:cases)try { test.second(connection); }
+            catch(const std::exception &error) { failures+=std::string(test.first)+": "+error.what()+"\n"; }
+            if(!failures.empty())throw std::runtime_error(failures);
+        }); read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
     catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }

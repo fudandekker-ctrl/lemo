@@ -16,6 +16,22 @@ class NetworkCoordinator;
 struct DeliveredQueryResult;
 enum class QueryResultDelivery;
 class ResultActionFactory;
+class NativeSubqueryPreparationBuilder;
+// In-process construction proof, never a Worker protocol or a second Job
+// state authority. Only the native source adapter can bind it to a validated
+// ordinary SubqueryExec action and its actual result Stage.
+class NativeSubqueryPreparation final {
+    friend class NativeSubqueryPreparationBuilder;
+    NativeSubqueryPreparation(std::shared_ptr<const ExecutionPlanValidation> validation,
+            uint32_t result_stage) : validation_(std::move(validation)), result_stage_(result_stage) {}
+public:
+    bool matches(const std::shared_ptr<const ExecutionPlanValidation> &validation,uint32_t stage) const {
+        return validation && validation_==validation && result_stage_==stage;
+    }
+private:
+    const std::shared_ptr<const ExecutionPlanValidation> validation_;
+    const uint32_t result_stage_;
+};
 // Opaque per-controller attachment. Native planning owns its concrete identity
 // and Stage-id generator; master only carries it to the observer factory.
 class AdaptiveControllerContext {
@@ -61,6 +77,7 @@ struct CompiledQuery : ExecutionPlan {
     std::shared_ptr<ExecutionLifecycle> lifecycle;
     std::shared_ptr<const NativeJobCompilation> native_job;
     std::shared_ptr<const ResultActionFactory> result_action_factory;
+    std::shared_ptr<const NativeSubqueryPreparation> subquery_preparation;
     CompiledQuery(ExecutionPlan plan) : ExecutionPlan(std::move(plan)) {}
 
     QueryExecutionDefinition bind_execution(const std::string &query) && {

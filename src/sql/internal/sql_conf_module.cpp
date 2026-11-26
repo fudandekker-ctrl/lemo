@@ -73,6 +73,9 @@ SQLConfModule::SQLConfModule()
       optimizer_excluded_rules(declaration("spark.sql.optimizer.excludedRules", "Configures a list of rules to be disabled in the optimizer, in which the rules are specified by their rule names and separated by comma. It is not guaranteed that all the rules in this configuration will eventually be excluded, as some rules are necessary for correctness. The optimizer will log the rules that have indeed been excluded.", "2.4.0", false)->string_conf().create_optional()),
       optimizer_max_iterations(declaration("spark.sql.optimizer.maxIterations", "The max number of iterations the optimizer runs.", "2.0.0", true)->int_conf().create_with_default(100)),
       optimizer_in_set_conversion_threshold(declaration("spark.sql.optimizer.inSetConversionThreshold", "The threshold of set size for InSet conversion.", "2.0.0", true)->int_conf().create_with_default(10)),
+      avoid_collapse_udf_with_expensive_expr(declaration("spark.sql.optimizer.avoidCollapseUDFWithExpensiveExpr", "Whether to avoid collapsing projections that would duplicate expensive expressions in UDFs.", "4.0.0", false)->boolean_conf().create_with_default(true)),
+      serializer_nested_schema_pruning_enabled(declaration("spark.sql.optimizer.serializer.nestedSchemaPruning.enabled", "Prune nested fields from object serialization operator which are unnecessary in satisfying a query. This optimization allows object serializers to avoid executing unnecessary nested expressions.", "3.0.0", true)->boolean_conf().create_with_default(true)),
+      legacy_array_exists_follows_three_valued_logic(declaration("spark.sql.legacy.followThreeValuedLogicInArrayExists", "When true, the ArrayExists will follow the three-valued boolean logic.", "3.0.0", true)->boolean_conf().create_with_default(true)),
       legacy_null_in_empty_list_behavior(declaration("spark.sql.legacy.nullInEmptyListBehavior", "Restores the legacy NULL result for NULL IN an empty list; when unset defaults to the inverse of ANSI mode.", "3.5.0", true)->boolean_conf().create_optional()),
       plan_change_log_level(declaration("spark.sql.planChangeLog.level", "Configures the log level for logging the change from the original plan to the new plan after a rule or batch is applied. The value can be 'trace', 'debug', 'info', 'warn', or 'error'. The default log level is 'trace'.", "3.1.0", true)->string_conf().transform(root_upper).check_value([](const std::string &value) { return std::set<std::string>{"TRACE", "DEBUG", "INFO", "WARN", "ERROR"}.count(value) != 0; }, "Invalid value for 'spark.sql.planChangeLog.level'. Valid values are 'trace', 'debug', 'info', 'warn' and 'error'.").create_with_default("trace")),
       plan_change_log_rules(declaration("spark.sql.planChangeLog.rules", "Configures a list of rules for logging plan changes, in which the rules are specified by their rule names and separated by comma.", "3.1.0", true)->string_conf().create_optional()),
@@ -96,6 +99,7 @@ SQLConfModule::SQLConfModule()
       exchange_reuse_enabled(declaration("spark.sql.exchange.reuse", "When true, the planner will try to find out duplicated exchanges and re-use them.", "2.0.0", true)->boolean_conf().create_with_default(true)),
       subquery_reuse_enabled(declaration("spark.sql.execution.reuseSubquery", "When true, the planner will try to find out duplicated subqueries and re-use them.", "3.0.0", true)->boolean_conf().create_with_default(true)),
       adaptive_execution_enabled(declaration("spark.sql.adaptive.enabled", "When true, enable adaptive query execution, which re-optimizes the query plan in the middle of query execution, based on accurate runtime statistics.", "1.6.0", false)->boolean_conf().create_with_default(true)),
+      adaptive_force_apply(declaration("spark.sql.adaptive.forceApply", "Force adaptive query execution for all supported queries, including those without exchanges or subqueries.", "3.0.0", true)->boolean_conf().create_with_default(false)),
       adaptive_apply_final_stage_shuffle_optimizations(declaration("spark.sql.adaptive.applyFinalStageShuffleOptimizations", "Whether adaptive query execution applies shuffle coalescing and local shuffle read optimization for the final query stage.", "3.4.2", true)->boolean_conf().create_with_default(true)),
       adaptive_force_optimize_skewed_join(declaration("spark.sql.adaptive.forceOptimizeSkewedJoin", "When true, force enable OptimizeSkewedJoin even if it introduces extra shuffle.", "3.3.0", false)->boolean_conf().create_with_default(false)),
       auto_broadcast_join_threshold(declaration("spark.sql.autoBroadcastJoinThreshold", "Maximum table bytes eligible for broadcast during join planning; -1 disables broadcasting.", "1.1.0", false)->bytes_conf(lemo::network::util::ByteUnit::BYTE).create_with_default_string("10MB")),
@@ -125,6 +129,7 @@ SQLConfModule::SQLConfModule()
       parallel_partition_discovery_parallelism(declaration("spark.sql.sources.parallelPartitionDiscovery.parallelism", "Maximum source parallelism for recursive file listing.", "2.1.1", true)->int_conf().create_with_default(10000)),
       ignore_data_locality(declaration("spark.sql.sources.ignoreDataLocality", "Do not fetch file block locations during listing.", "3.0.0", true)->boolean_conf().create_with_default(false)),
       use_list_files_filesystem_list(declaration("spark.sql.sources.useListFilesFileSystemList", "Comma-separated filesystem schemes using listFiles for a single root.", "4.0.0", true)->string_conf().transform(root_lower).create_with_default("s3a")),
+      ignore_missing_files(declaration("spark.sql.files.ignoreMissingFiles", "Continue file-based reads when files are missing, retaining contents already read.", "2.3.0", false)->boolean_conf().create_with_default(false)),
       ignore_invalid_partition_paths(declaration("spark.sql.files.ignoreInvalidPartitionPaths", "Ignore invalid partition directories that do not match column=value.", "4.0.0", false)->boolean_conf().create_with_default(false)),
       validate_partition_columns(declaration("spark.sql.sources.validatePartitionColumns", "Validate partition constants against the supplied schema; otherwise invalid casts become NULL.", "3.0.0", true)->boolean_conf().create_with_default(true)),
       default_size_in_bytes(declaration("spark.sql.defaultSizeInBytes", "Conservative default table size used when query planning has no table size statistics.", "1.1.0", true)->bytes_conf(lemo::network::util::ByteUnit::BYTE).create_with_default(std::numeric_limits<int64_t>::max())),
@@ -230,6 +235,7 @@ double SQLConf::star_schema_ft_ratio() const { return get_conf(*SQLConfModule::g
 bool SQLConf::exchange_reuse_enabled() const { return get_conf(*SQLConfModule::get().exchange_reuse_enabled); }
 bool SQLConf::subquery_reuse_enabled() const { return get_conf(*SQLConfModule::get().subquery_reuse_enabled); }
 bool SQLConf::adaptive_execution_enabled() const { return get_conf(*SQLConfModule::get().adaptive_execution_enabled); }
+bool SQLConf::adaptive_force_apply() const { return get_conf(*SQLConfModule::get().adaptive_force_apply); }
 bool SQLConf::adaptive_apply_final_stage_shuffle_optimizations() const { return get_conf(*SQLConfModule::get().adaptive_apply_final_stage_shuffle_optimizations); }
 bool SQLConf::adaptive_force_optimize_skewed_join() const { return get_conf(*SQLConfModule::get().adaptive_force_optimize_skewed_join); }
 int64_t SQLConf::auto_broadcast_join_threshold() const { return get_conf(*SQLConfModule::get().auto_broadcast_join_threshold); }
@@ -259,6 +265,7 @@ int32_t SQLConf::parallel_partition_discovery_threshold() const { return get_con
 int32_t SQLConf::parallel_partition_discovery_parallelism() const { return get_conf(*SQLConfModule::get().parallel_partition_discovery_parallelism); }
 bool SQLConf::ignore_data_locality() const { return get_conf(*SQLConfModule::get().ignore_data_locality); }
 std::string SQLConf::use_list_files_filesystem_list() const { return get_conf(*SQLConfModule::get().use_list_files_filesystem_list); }
+bool SQLConf::ignore_missing_files() const { return get_conf(*SQLConfModule::get().ignore_missing_files); }
 bool SQLConf::ignore_invalid_partition_paths() const { return get_conf(*SQLConfModule::get().ignore_invalid_partition_paths); }
 bool SQLConf::validate_partition_columns() const { return get_conf(*SQLConfModule::get().validate_partition_columns); }
 int64_t SQLConf::default_size_in_bytes() const { return get_conf(*SQLConfModule::get().default_size_in_bytes); }
@@ -333,6 +340,9 @@ std::optional<int32_t> SQLConf::coalesce_partitions_min_partition_num() const { 
 int32_t SQLConf::analyzer_max_iterations() const { return get_conf(*SQLConfModule::get().analyzer_max_iterations); }
 int32_t SQLConf::optimizer_max_iterations() const { return get_conf(*SQLConfModule::get().optimizer_max_iterations); }
 int32_t SQLConf::optimizer_in_set_conversion_threshold() const { return get_conf(*SQLConfModule::get().optimizer_in_set_conversion_threshold); }
+bool SQLConf::avoid_collapse_udf_with_expensive_expr() const { return get_conf(*SQLConfModule::get().avoid_collapse_udf_with_expensive_expr); }
+bool SQLConf::serializer_nested_schema_pruning_enabled() const { return get_conf(*SQLConfModule::get().serializer_nested_schema_pruning_enabled); }
+bool SQLConf::legacy_array_exists_follows_three_valued_logic() const { return get_conf(*SQLConfModule::get().legacy_array_exists_follows_three_valued_logic); }
 bool SQLConf::legacy_null_in_empty_behavior() const {
     return get_conf(*SQLConfModule::get().legacy_null_in_empty_list_behavior).value_or(!ansi_enabled());
 }

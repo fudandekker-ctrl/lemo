@@ -38,6 +38,14 @@ bool same_columns(const p::Columns &a,const p::Columns &b);
 bool same_bindings(const std::vector<p::SlotBinding> &a,const std::vector<p::SlotBinding> &b);
 p::EncodedPhysicalFragment encode_selected_region(const p::FragmentRequest &, const Encoding &,
     p::PlanIdentity, p::SessionId);
+struct RequestedRead {
+    NativeRDDPath path;
+    e::PlanningObjectIdentity occurrence;
+    size_t region;
+    std::optional<uint32_t> port;
+};
+RequestedRead locate_read(const e::PlanningBorrow<const NativeBatchPlanningRDD> &root,
+        const std::vector<Region> &lineage, const NativeRDDPath &path);
 void require(bool value, const char *message);
 void unmaterialized(const std::shared_ptr<BatchRDD> &node);
 void one_to_one(const std::shared_ptr<BatchRDD> &child, const std::shared_ptr<BatchRDD> &parent);

@@ -10,7 +10,6 @@
     "conf": "/mnt/disk2/cspark-hdfs-three-node-20261106/hdfs/conf"
   },
   "dependencies": "/mnt/disk1/cspark-native-dependencies-20261103/3a494315f5b386d9a51f0e38",
-  "grpc_install": "/mnt/disk1/cspark-nightly-dependencies-hdfs-20261118/grpc",
   "hdfspp_archive_cache": "/mnt/disk1/cspark-hdfspp-source-archives-20261110",
   "grpc_archives": "/mnt/disk1/codex-tpcds-framework-overhead-20261103/src/.deps/grpc-downloads",
   "spark": "/mnt/disk1/codex-cspark-comparison-20261028/spark",
@@ -19,7 +18,7 @@
   "oracle_python": "/mnt/disk1/codex-tpcds-status-updates-20261029/python-deps",
   "oracle_module_sha256": "e7cda112749d860a36cb1524ff465cefecdb0acc5c4e2ff4510ecc1b6f6c061a",
   "images": {
-    "build": "sha256:84f3984d215744f38f2303c4d41d82c0ed278544eddfa81380e21f113af8ecf5",
+    "build": "sha256:f648b7bcdbac0e64e37f803c5fd29fd0397477172c036b536bffc04b8716c3e2",
     "cspark": "sha256:b727f9ea03ce4fe9af7266a1855250aa53a0e37ecebc6d5b6680301eeab44487",
     "spark": "sha256:b7813c9eb1a8d2668ef563a5b28ad7ff8746e0ca3f28123abe4e502f8ca133f2"
   },
@@ -50,7 +49,7 @@
     "executor_memory": "16g",
     "driver_memory": "6g"
   },
-  "build_memory": "16g",
+  "build_memory": "48g",
   "compiler_cache": true,
   "deadline_seconds": 144000,
   "auth_file": "~/.config/cspark/nightly-auth.json",
@@ -60,5 +59,9 @@
   "java_tzdb_sha256": "37f65482d939012ff32391166df1b42d2eb7cf6330fc55946c8cc8a2806785b1",
   "host_memory_reserve": "16g",
   "minimum_run_disk": "32g",
-  "resource_wait_seconds": 600
+  "resource_wait_seconds": 600,
+  "dependency_cache": "/mnt/disk1/cspark-native-packages-v1",
+  "cppgc_dependency_cache": "/mnt/disk1/cspark-cppgc-packages-v1",
+  "build_cpus": 16,
+  "build_jobs": 16
 }

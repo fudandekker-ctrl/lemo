@@ -24,6 +24,14 @@ public:
     int32_t read_from(const c::ConfigReader &) const override { throw std::runtime_error("unregistered entry was read"); }
     std::optional<std::string> default_value_string() const override { return "0"; }
 };
+void missing_file_policy() {
+    SQLConf conf;
+    check(!conf.ignore_missing_files(), "fixed Spark missing-file default is strict");
+    conf.set_conf_string("spark.sql.files.ignoreMissingFiles", "true");
+    check(conf.ignore_missing_files(), "missing-file listing reads registered session override");
+    conf.unset_conf("spark.sql.files.ignoreMissingFiles");
+    check(!conf.ignore_missing_files(), "unsetting missing-file policy restores strict default");
+}
 void native_attachment_provenance() {
     check(!SQLConf::is_native_safe({}), "null SQLConf qualified");
     auto safe = SQLConf::create_native_safe();
@@ -336,7 +344,7 @@ void deprecated_removed_and_concurrency() {
 }
 }
 int main() {
-    try { native_attachment_provenance(); native_warning_scope_contracts(); adaptive_query_policy(); cbo_query_policy(); registry_and_reads(); live_conversion_and_clone(); static_merge_and_lifecycle(); deprecated_removed_and_concurrency(); }
+    try { missing_file_policy(); native_attachment_provenance(); native_warning_scope_contracts(); adaptive_query_policy(); cbo_query_policy(); registry_and_reads(); live_conversion_and_clone(); static_merge_and_lifecycle(); deprecated_removed_and_concurrency(); }
     catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
     return 0;
 }

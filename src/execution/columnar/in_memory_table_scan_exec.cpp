@@ -42,7 +42,7 @@ c::Expression::Ptr InMemoryTableScanExec::update_attribute(c::Expression::Ptr ex
     for(size_t i=0;i<original.size();++i)entries.emplace_back(original[i],cached[i]);
     c::AttributeMap<c::AttributePtr> mapping(std::move(entries));
     return expression->transform_down([&](const c::Expression::Ptr &e)->std::optional<c::Expression::Ptr>{
-        auto access=c::CurrentAccess::get();if(auto a=access.cast<const c::Attribute>(e)){auto replacement=mapping.get(a);if(replacement)return *replacement;}
+        auto access=c::CurrentAccess::get();if(auto a=access.cast<const c::Attribute>(e)){auto replacement=mapping.get(*a);if(replacement)return *replacement;}
         return {};
     });
 }
@@ -85,8 +85,8 @@ std::string InMemoryTableScanExec::node_name() const {
     auto builder=relation()->cache_builder();return builder->table_name()?"Scan "+builder->cached_name():"InMemoryTableScan";
 }
 std::string InMemoryTableScanExec::arg_string(size_t max) const {
-    std::string result="[";auto attributes=output();for(size_t i=0;i<attributes.size()&&i<max;++i){if(i)result+=", ";result+=attributes[i]->to_string();}
-    result+="], predicates=[";auto filters=predicates();for(size_t i=0;i<filters.size()&&i<max;++i){if(i)result+=", ";result+=filters[i]->to_string();}
+    std::string result="[";auto attributes=output();for(size_t i=0;i<attributes.size()&&i<max;++i){if(i)result+=", ";result+=attributes[i]->simple_string(max);}
+    result+="], predicates=[";auto filters=predicates();for(size_t i=0;i<filters.size()&&i<max;++i){if(i)result+=", ";result+=filters[i]->simple_string(max);}
     result+=']';if(relation()->cache_builder()->supports_columnar_input()||supports_columnar())result+=" (columnarIn="+std::string(relation()->cache_builder()->supports_columnar_input()?"true":"false")+", columnarOut="+(supports_columnar()?"true":"false")+")";
     return result;
 }

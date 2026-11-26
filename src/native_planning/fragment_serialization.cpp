@@ -1,3 +1,4 @@
+#include "lemo/native_planning/metrics.hpp"
 #include "fragment_internal.hpp"
 #include <duckdb/main/client_context.hpp>
 #include <duckdb/main/connection.hpp>
@@ -38,6 +39,7 @@ NativeFragment serialize_fragment(d::Connection &connection, NativeLogicalPlan &
     NativeLogicalPlan sampled_canonical;
     if(range && range->sampled)sampled_canonical=native_sampled_range_plan(connection,*range,native_fragment_sources(*plan.root));
     NativeFragment result;
+    result.metrics = native_metrics_markers(*plan.root);
     result.engine_version = d::DuckDB::LibraryVersion();
     for (const auto &name : plan.names) result.names.push_back(name.GetIdentifierName());
     result.types.assign(plan.types.begin(), plan.types.end());

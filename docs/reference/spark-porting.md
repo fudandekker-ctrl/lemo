@@ -125,6 +125,8 @@ NameScope前置的 [LateralColumnAliasRegistry三类](catalyst-rules.md#lateral-
 <a id="rules"></a>
 ### 规则执行（rules）
 
+优化器按固定源码文件顺序迁移。唯一队列、四项覆盖状态和当前游标维护在[迁移看板](../development/spark-tracker/index.html#optimizer-source-migration)及其[数据](../development/spark-tracker/spark-work-tracker.json)的 `optimizer_source_migration`；源码覆盖、DuckDB 适配、默认启用、运行验证分开登记。待对账不表示尚未实现；必要适配/启用/验证缺口不自动改变下一源码单元。JSON/CSV 排除，Rand 保留资格门禁；本工作流不编译、不运行测试。
+
 **固定源码入口：** [Rule.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/rules/Rule.scala)、[RuleExecutor.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/rules/RuleExecutor.scala)、[RuleIdCollection.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/rules/RuleIdCollection.scala)。
 
 **关键类/合同：** Rule/Batch/Once/FixedPoint、终止与上限、输入/结果完整性、幂等和观测。
@@ -285,7 +287,7 @@ AnalysisContext的查询状态/scope与RuleExecutor动态入口已按[独立合�
 
 **对应测试入口：** [CoalesceShufflePartitionsSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/CoalesceShufflePartitionsSuite.scala)、[AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala)。
 
-**当前结构与必要适配：** [QueryStage/ExchangeStage抽象与LogicalQueryStage统计桥](spark-aqe.md)已在`execution/adaptive`及Catalyst正式节点域接入独立合同。含阶段LP的PP回链在普通入口仍拒绝；[核心重规划方法组](spark-aqe.md#adaptive-replanning-core-translation)已接同owner/frame精确对象的私有回链scope，默认controller/真实执行未安装；具体 Exchange/AdaptiveExecutionContext/LogicalQueryStageStrategy 已有分段实现，其生产接入及完整生命周期分别见原 owner；[阶段事件提交与批处理](spark-aqe.md#adaptive-stage-event-processing)已接核心方法，真实回调、完整事件循环与默认重规划安装仍未完成、未验证。[AQEOptimizer 与 DynamicJoinSelection](spark-aqe.md#aqe-optimizer-translation)已按固定源翻译并组装原规则批次，未编译测试、未接默认控制器。[Shuffle 分区合并链](spark-aqe.md#aqe-shuffle-coalescing-translation)已翻译原规则、属性和 coalesce 数值路径；[Local Shuffle Read](spark-aqe.md#local-shuffle-read-translation)已翻译原规则及实际计数适配，实际 RDD/默认安装未接、未编译测试。[Rebalance skew](spark-aqe.md#rebalance-skew-translation)已翻译原切分工具/规则及选中输出的派生数值读取，显式组合夹具已写，默认/RDD 未安装、未验证。[ReuseAdaptiveSubquery](spark-aqe.md#adaptive-subquery-reuse-translation)已翻译原规则并消费共享 Context 缓存，默认未安装、未验证。[DynamicPruningExpression](spark-aqe.md#dynamic-pruning-expression-marker)已接原表达式与 DuckDB child 委托，InSubqueryExec [原生完成结果接口](spark-aqe.md#collected-subquery-result-interface)已按确认方案接入；[InSubqueryExec 状态与显式 native provider](spark-aqe.md#in-subquery-exec-state)已翻译，生产收集/广播及默认安装未接、未验证。[DPP 中间子查询节点](spark-aqe.md#adaptive-broadcast-subquery-placeholder)已翻译 SubqueryAdaptiveBroadcastExec，完整 DPP 规则/结果依赖未迁入、未验证。[AdaptiveSparkPlanExec 阶段创建](spark-aqe.md#adaptive-stage-creation-translation)已有抽象源主体及当前 Exchange 节点分支，完整规则和 TableCache 尚缺、未安装验证。已有runtime候选位置为 [include/cspark/master/planning.hpp](../../include/lemo/master/planning.hpp)、[src/native_planning/adaptive.cpp](../../src/native_planning/adaptive.cpp)、[include/cspark/master/adaptive_plan_state.hpp](../../include/lemo/master/adaptive_plan_state.hpp)。保留generation/Attempt/选中输出权威；有界片段修订及新节点/统计测试均不等同完整AQE。
+**当前结构与必要适配：** [AQE 全类核对](spark-aqe.md#aqe-class-translation-audit)按固定源列全 26 文件/49 条声明，并区分规则/控制链翻译、native 宿主安装与运行验证。现已有优化规则、Stage/事件、TableCache 接口及 DPP 子查询链；本轮补 InsertAdaptiveSparkPlan、AdaptiveSparkPlanHelper、ShuffleRead 驱动指标和源 reset/equals/成本工厂语义。AQEUtils 的 CollectMetricsExec 透传及[指标包](spark-aqe.md#collect-metrics-translation-design)已写入，未编译/测试；通用 controller 安装、UI/结果收集宿主和 Local/Skew/Rebalance 读域仍缺，不能据此宣称完整 AQE。ordinary coalesced Hash DAG 的现有 opt-in 接线及失败恢复边界见原 owner；本轮新增代码和断言未编译、未运行。保留 generation/Attempt/选中输出唯一权威。
 
 <a id="scan-write-adapters"></a>
 ### 扫描与写入接缝（scan-write-adapters）
@@ -528,3 +530,5 @@ ResourceProfileManager的模式门禁、登记/等价查询、锁外limiting及S
 
 
 SessionState/Builder的固定依赖及永久结构已按[原query-context owner](catalyst-catalog.md#sessionstate--builder-装配的依赖核对)核对；直接依赖[SparkOptimizer/ExperimentalMethods](catalyst-rules.md#spark-optimizer)已建立执行层原结构及两个限定批次消费者，默认核心规则组仍拒绝。ExperimentalMethods.scala已补入原query-context索引并逐blob核对，未新增模块分组或进度台账。
+
+CollectMetrics 的物理翻译、原生状态资格与 Task103 完成回执见[指标包合同](spark-aqe.md#collect-metrics-translation-design)。本包实现/断言已写入，未编译或运行验证；保持原业务输出、Shuffle 和 Attempt 选择合同。

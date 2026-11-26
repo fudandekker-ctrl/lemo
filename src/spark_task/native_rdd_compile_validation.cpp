@@ -1,3 +1,4 @@
+#include "lemo/execution/collect_metrics_exec.hpp"
 #include "native_rdd_compile_internal.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
@@ -142,6 +143,14 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
         NativeSortBinding::Ptr sort_binding, NativeLimitBinding::Ptr limit_binding,
         const std::shared_ptr<const NativeRDDPlanningServices> &services, const std::shared_ptr<SparkContext> &context) {
     auto access = e::CurrentAccess::get();
+    if (const auto collector = access.cast<const e::CollectMetricsExec>(node)) {
+        require(parent && parent->services() == services && parent->context() == context && !sort_binding && !limit_binding &&
+            collector->child()->fast_equals(*parent->region()) && same_attributes(collector->child()->output(), parent->region()->output()),
+            "CollectMetrics requires its actual same-query one-to-one parent");
+        const auto layout = native_rdd_output_layout(parent);
+        layout->validate(*parent, native_rdd_task_output_schema(*parent));
+        return; // Kernel qualification is performed by the actual backend.
+    }
     if (const auto filter = access.cast<const e::FilterExec>(node); filter && parent)
         qualify_native_filter_nullability(*filter, *parent);
     if (parent && has_local_expand(*parent)) {

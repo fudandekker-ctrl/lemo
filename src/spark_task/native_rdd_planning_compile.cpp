@@ -1,5 +1,7 @@
+#include "lemo/execution/collect_metrics_exec.hpp"
 #include "native_rdd_compile_internal.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
+#include "lemo/spark_task/metrics.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include <duckdb/planner/operator/logical_filter.hpp>
 #include "lemo/spark_task/tail.hpp"
@@ -108,7 +110,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
         auto session=selection.root->planning_services()->open_compile_session();
         require(bool(session), "OneRowRelation compile session unavailable");
         auto &connection=session->connection();auto binder=d::Binder::CreateBinder(*connection.context);
-        NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
+        NativeTaskRegionOptions options;options.binder=binder.get();options.allocate_index=[&]{return binder->GenerateTableIndex();};
         NativeTaskInputBinding input{leaf,[](d::Connection &,const NativeTaskIndexAllocator &allocate) {
             // A zero-column projection retains the real DummyScan cardinality.
             // The existing row-domain lift supplies its private transport slot.
@@ -150,7 +152,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     const auto range=e::CurrentAccess::get().cast<const NativeRangePlanningRDD>(partition_input);
     auto leaf=selection.root->region();
     if(partition_input) {
-        while(leaf->children().size()==1 && (::lemo::is_native_projection(leaf) || e::CurrentAccess::get().cast<const e::FilterExec>(leaf) || e::CurrentAccess::get().cast<const e::LocalLimitExec>(leaf) || e::CurrentAccess::get().cast<const e::GlobalLimitExec>(leaf) || e::CurrentAccess::get().cast<const e::SortExec>(leaf)))leaf=leaf->children()[0];
+        while(leaf->children().size()==1 && (::lemo::is_native_projection(leaf) || e::CurrentAccess::get().cast<const e::CollectMetricsExec>(leaf) || e::CurrentAccess::get().cast<const e::FilterExec>(leaf) || e::CurrentAccess::get().cast<const e::LocalLimitExec>(leaf) || e::CurrentAccess::get().cast<const e::GlobalLimitExec>(leaf) || e::CurrentAccess::get().cast<const e::SortExec>(leaf)))leaf=leaf->children()[0];
         require(leaf->fast_equals(*partition_input->region()),"partition input lost its actual physical leaf");
     }
     const bool input_pipeline=partition_input && partition_input!=selection.root;
@@ -496,7 +498,7 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
             return compile_native_range(target,*node,slice->index(),{seed,parameters,output});
         }});
     }
-    NativeTaskRegionOptions options;options.allocate_index=[&]{return binder->GenerateTableIndex();};
+    NativeTaskRegionOptions options;options.binder=binder.get();options.allocate_index=[&]{return binder->GenerateTableIndex();};
     options.distinct_inputs = [&](const e::SparkPlan &node) {
         const auto found = std::find_if(allowed.begin(), allowed.end(), [&](const auto &entry) {
             return entry.boundary && &*entry.boundary == &node;
@@ -559,7 +561,15 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
     const auto broadcast_roles=broadcast?NativeBroadcastJoin{broadcast->sides().build_index+1,broadcast->sides().stream_index+1}:NativeBroadcastJoin{};
     const auto cartesian=dynamic_cast<const NativeCartesianPlanningRDD *>(&rdd);
     if(cartesian)require(selection.inputs.size()==2 && sources.size()==2,"Cartesian requires both authenticated map inputs");
-    auto fragment=candidate ? serialize_native_ordered_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
+    const auto semantic_join=e::CurrentAccess::get().cast<const e::joins::BaseJoinExec>(rdd.region());
+    const bool native_subquery=broadcast && semantic_join &&
+        (e::CurrentAccess::get().cast<const c::NullableMarkJoin>(semantic_join->join_type()) ||
+         e::CurrentAccess::get().cast<const c::ExistenceJoin>(semantic_join->join_type()) ||
+         e::CurrentAccess::get().cast<const c::LeftSingle>(semantic_join->join_type()) ||
+         (e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(rdd.region()) &&
+          e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(rdd.region())->is_null_aware_anti_join()));
+    auto fragment=native_subquery ? serialize_native_partitioned_subquery_fragment(connection,plan,
+        broadcast_roles.probe_port,{broadcast_roles.build_port}) : candidate ? serialize_native_ordered_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
         serialize_native_broadcast_fragment(connection,plan,broadcast_roles)) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
         lineage==NativeRegionLineage::HashShuffle ? serialize_native_hash_lineage_fragment(connection,plan) :
