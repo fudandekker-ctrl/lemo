@@ -6,9 +6,7 @@
 
 namespace lemo::native_aqe_detail { class Submission; }
 namespace lemo {
-struct NativeAQEShuffleReadRange {
-    int32_t first_map, end_map, first_reducer, end_reducer;
-};
+using NativeAQEShuffleReadRange = execution::ShuffleReadRange;
 // A complete authenticated selected mapper, restricted to the requested reducer
 // interval. Within this interval absent payloads are certified empty, not a
 // missing producer. Empty coordinates remain compact, never expanded per cell.

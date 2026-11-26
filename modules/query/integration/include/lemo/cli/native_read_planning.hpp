@@ -87,5 +87,5 @@ struct NativeReadQueryPreparation {
 };
 NativeReadQueryPreparation prepare_native_read_query(
     const NativeQuery &, uint32_t partitions, const NativePlanningOptions &,
-    bool aqe_enabled, bool coalesce_enabled);
+    bool aqe_enabled, bool coalesce_enabled, bool exchange_reuse_enabled);
 } // namespace lemo

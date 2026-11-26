@@ -978,3 +978,9 @@ Range map 在[完整 Region 收尾](../rdd-core.md#native-range-writer-finalizat
 本批只写入源码，未编译、未运行测试。format89 对应单键直接列 ROW_NUMBER 候选的原生排序恢复资格；最低 Task100 由叶子向 Region、共享计算基底及外层封套传播，旧 Worker 不得接收。原 format25/Task35 的候选证明保持原范围，提升外层 Task header 不能把旧片段升级为有序候选。
 
 编码与恢复两端对同一 native tree 重证：显式顶层 Order、真实子输出直接列、原宽度/列序/类型、纯候选 Filter/Window/Projection 图、单分组键 ROW_NUMBER、直接排序键以及临时排名列不导出；拒绝丢列、计算排序表达式、混入其它未认证能力或缺失 Order。format89 恰好保留一个经实际 native 树导出的来源分组键，表达候选身份与输出保列事实；PartialWindow 仍为候选局部域，不证明完整分组；完整组仍由真实 Hash Shuffle 和 Final RDD/输入资格证明。Region 沿现有能力取最大值规则传播，不以 Region 外壳替代候选及实际输入域校验。
+
+### Right/Full SMJ 与集合复制：format92–94 / Task104–105
+
+源码接入、未编译/未测试。format92/93分别认证原生RIGHT/FULL Join，均最低Task104；与原65/72/76/77共享实际双Hash域、完整配对键及双侧局部Sort证明，Right输出按右键排序，Full无输出Order。互改类型、键或Sort必须在native恢复拒绝。format94最低Task105，显式generators标志、唯一typed proxy和RowLocal，实际流式range及payload/参数由原生恢复独立重证；EP仅专用spark_replicate_rows角色编码为94，零业务列marker仅归Expand，不是通用Generator或UNNEST资格。完整机制和范围见[消费者owner](../catalyst-rules.md#optimizer-basic-sql-closure)。
+
+两类资格经Region、缓存定义、派发、文本/Protobuf、结果及sparse传播，旧Worker在准入时拒绝。保持未知格式拒绝；不接受表输出、Parquet字段映射或混合算子标志，不新增Stage类型、行编码或Protobuf字段。带指标时保留Task103外封套，最低Worker取max(103,实际计算协议)，内层104/105保持精确匹配；不能把新计算能力隐藏在103资格下。这里只新增源码及断言，无运行报告。

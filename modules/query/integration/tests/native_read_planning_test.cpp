@@ -367,6 +367,54 @@ void default_pipeline_composition() {
                     "default and optional-off IN/NOT IN/EXISTS retain validated artifacts and actual preparation");
             }
         }
+        conf->set_conf_string("spark.sql.autoBroadcastJoinThreshold", "-1");
+        for (auto kind : {NativeJoinKind::Right, NativeJoinKind::Full}) {
+            const TableDefinition join_source({"outer-join-must-not-open.parquet"},
+                {{1,"k",{TypeKind::BigInt},true}});
+            const TableCatalog inputs{{"outer_left",join_source},{"outer_right",join_source}};
+            auto join_query = test::join_query_fixture(inputs,"outer_left","outer_right",kind);
+            auto planned = application.compile(join_query,inputs,conf,configuration,
+                identity(),session_identity(),[]{},join_query.native_blocks[0].output_schema);
+            std::function<bool(const NativeTaskFragment &)> qualified;
+            qualified = [&](const NativeTaskFragment &fragment) {
+                if (fragment.format_version == (kind == NativeJoinKind::Right ? 92u : 93u))
+                    return native_task_protocol(fragment) == 104;
+                if (is_native_region(fragment))
+                    for (const auto &node : decode_native_region(fragment).nodes)
+                        if (qualified(node.fragment)) return true;
+                return false;
+            };
+            bool actual_consumer = false;
+            for (const auto &stage : planned.query.stages)
+                if (stage.native_fragment && qualified(*stage.native_fragment)) actual_consumer = true;
+            check(planned.query.validation && planned.query.result_action_factory && actual_consumer,
+                "default and optional-off Right/Full SMJ must pass formal RDD-to-EP validation");
+        }
+        for (auto kind : {NativeQueryKind::IntersectAll, NativeQueryKind::ExceptAll}) {
+            auto set = test::scan_query_fixture("default_source", fixed);
+            set.native_query_version = 20;
+            auto left = set.native_blocks[0], right = left;
+            right.filter = comparison_expression(">", test::query_column(set,1,"key"), integer_expression(1));
+            NativeQueryBlock operation; operation.kind = kind; operation.left = 1; operation.right = 2;
+            operation.output_schema = left.output_schema;
+            set.native_blocks = {left,right,operation}; set.native_root = 3;
+            auto planned = application.compile(set, {{"default_source",fixed}}, conf, configuration,
+                identity(),session_identity(),[]{},operation.output_schema);
+            std::function<bool(const NativeTaskFragment &)> has_replication;
+            has_replication = [&](const NativeTaskFragment &fragment) {
+                if (fragment.format_version == 94) return native_task_protocol(fragment) == 105;
+                if (is_native_region(fragment))
+                    for (const auto &node : decode_native_region(fragment).nodes)
+                        if (has_replication(node.fragment)) return true;
+                return false;
+            };
+            bool actual_consumer = false;
+            for (const auto &stage : planned.query.stages)
+                if (stage.native_fragment && has_replication(*stage.native_fragment)) actual_consumer = true;
+            check(planned.query.validation && planned.query.result_action_factory && actual_consumer &&
+                planned.public_schema.fields.size() == 1 && planned.query.stages.size() >= 2,
+                "default and optional-off ALL lower through source rules, aggregate stages and qualified ReplicateRows Task");
+        }
         for (int count : {0,1,2}) {
             ScalarPreparationFixture jobs(runtime,{count});
             if (count==2) {

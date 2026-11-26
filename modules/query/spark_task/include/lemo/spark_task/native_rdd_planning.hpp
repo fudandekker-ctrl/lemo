@@ -386,6 +386,8 @@ public:
     Ptr right_input() const;
     execution::PlanningBorrow<const NativeShuffledPlanningRDD> left() const;
     execution::PlanningBorrow<const NativeShuffledPlanningRDD> right() const;
+    static bool matches_hash_input_key(Ptr, execution::PlanningBorrow<const NativeShuffledPlanningRDD>,
+        size_t, catalyst::Expression::Ptr);
     std::shared_ptr<NativeJoinRDD> typed_core() const;
     Ptr boundary_rdd() const override;
     execution::PlanningBorrow<const NativeDataSourcePlanningRDD> source_rdd() const override;
@@ -473,6 +475,7 @@ NativeRDDCompiledRegion compile_native_coalesced_output(const NativeCoalescedPla
 execution::PlanningBorrow<const NativeCoalescedPlanningRDD> native_coalesced_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeUnionPlanningRDD> native_union_input(const NativeBatchPlanningRDD &);
 execution::PlanningBorrow<const NativeWindowPlanningRDD> native_window_input(const NativeBatchPlanningRDD &);
+// Complete-input cutoff for Expand and the set-only ReplicateRows consumer.
 execution::PlanningBorrow<const NativeNarrowPlanningRDD> native_expand_input(const NativeBatchPlanningRDD &);
 // Semantic lineage, distinct from the P/F-only compilation cutoff lookup.
 bool native_expand_in_local_lineage(const NativeBatchPlanningRDD &);

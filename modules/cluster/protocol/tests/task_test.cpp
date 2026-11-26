@@ -576,6 +576,39 @@ int main() {
             const auto identity = test::fixed_task_fragment(query,{{"region_input",definition}});
             require(identity.sources.size() == 1, "region protocol fixture lost identity source");
             range_external_roundtrip(task,identity);
+            const auto add_transport_metrics = [&](NativeTaskFragment fragment) {
+                auto merge = identity; merge.sources[0].schema = identity.output_schema;
+                MetricsAggregationDefinition definition;
+                definition.input_columns = uint32_t(identity.sources[0].schema.size());
+                definition.update = encode_native_task_fragment(identity);
+                definition.merge = definition.result = encode_native_task_fragment(merge);
+                definition.identity = metrics_aggregation_identity(definition);
+                fragment.metrics.push_back({{1,std::move(definition)}, {}});
+                return fragment;
+            };
+            const auto metric_roundtrip = [&](TaskSpec spec, uint32_t required) {
+                // Metadata transport only: do not execute this synthetic tap.
+                spec.native_fragment = add_transport_metrics(*spec.native_fragment);
+                require(required_task_protocol(spec) == required && !task_protocol_compatible(spec,required-1),
+                    "Task103 metadata wrapper hid the computation's newer capability");
+                const auto wire = encode_task_spec(spec);
+                require(encode_task_spec(decode_task_spec(wire)) == wire &&
+                    encode_task_spec(make_task_spec_snapshot(spec)) == wire &&
+                    encode_task_spec(protobuf::from_wire(protobuf::to_wire(spec))) == wire,
+                    "new computation capability lost metric metadata in Task codecs");
+                spec.computation_base = make_task_computation_base(*spec.native_fragment);spec.native_fragment.reset();
+                require(required_task_protocol(spec) == required && encode_task_spec(spec) == wire,
+                    "cached metric computation lowered the Worker qualification");
+                RemoteTask remote; remote.spec = spec; remote.files.resize(spec.inputs.size());
+                bool shared = false;
+                const auto replay = make_task_replay(remote, [&](const std::string &text,bool quoted) {
+                    shared = true; return std::make_shared<const std::string>(replay_bytes(text,quoted));
+                });
+                require(!shared && replay.flatten() == encode_remote_task(remote),
+                    "metric Task replay must retain the full canonical envelope for new capabilities");
+
+            };
+
             {
                 // Transport-only capability fixture. Native ordered-candidate
                 // graph proof is independently checked by the native codec.
@@ -666,21 +699,23 @@ int main() {
                 rejects([&] { make_native_tail(tail, 3, true); });
             }
 
-            {
+            for (bool replicate : {false,true}) {
+                const uint32_t required = replicate ? 105u : 93u;
                 // Metadata-only fixture. spark_native_expand independently
                 // proves the payload's generated row shape and builtin identities.
-                auto expand=identity;expand.format_version=82;
+                auto expand=identity;expand.format_version=replicate?94:82;expand.generators=replicate;
                 expand.partitioning={NativePartitionScope::RowLocal,{}};
                 const auto port=expand.sources[0].port;
                 auto selected=task;selected.native_fragment=expand;
                 TaskInput empty;empty.empty=true;selected.inputs={empty};selected.input_ports={{port,{0}}};
                 check_fragment_size(expand);
-                require(native_task_protocol(expand)==93 && required_task_protocol(selected)==93 &&
-                    !task_protocol_compatible(selected,92) && task_protocol_compatible(selected,93),
+                require(native_task_protocol(expand)==required && required_task_protocol(selected)==required &&
+                    !task_protocol_compatible(selected,required-1) && task_protocol_compatible(selected,required),
                     "Expand admitted a Worker without its native proof capability");
                 sparse_roundtrip(selected);result_port_roundtrip(selected);
+                if(replicate)metric_roundtrip(selected,required);
                 const auto region=make_native_region_base({{{1,expand,{{port,0,port,{}}}}},{{0,1}}},expand.sources)->fragment();
-                require(native_task_protocol(region)==93,"region hid Expand's required capability");
+                require(native_task_protocol(region)==required,"region hid Expand's required capability");
                 auto wrapped=selected;wrapped.native_fragment=region;result_port_roundtrip(wrapped);
                 for(bool cached:{false,true}) {
                     auto bound=selected;
@@ -692,7 +727,7 @@ int main() {
                         "Expand changed in Task/base/snapshot/Protobuf codecs");
                 }
                 auto downgraded=encode_task_spec(selected);
-                downgraded.replace(0,std::string("LEMO_TASK 93").size(),"LEMO_TASK 92");
+                downgraded.replace(0,std::string("LEMO_TASK "+std::to_string(required)).size(),"LEMO_TASK "+std::to_string(required-1));
                 rejects([&]{decode_task_spec(downgraded);});
                 auto mixed=expand;mixed.values=true;rejects([&]{validate_native_task_fragment(mixed);});
                 mixed=expand;mixed.sources.push_back(mixed.sources[0]);rejects([&]{validate_native_task_fragment(mixed);});
@@ -700,11 +735,11 @@ int main() {
                 rejects([&]{encode_task_spec(mapped);});
             }
             {
-                for(unsigned kind:{0u,1u,2u,3u}) {
+                for(unsigned kind:{0u,1u,2u,3u,4u,5u}) {
                     // Metadata transport only; the codec suite independently proves
                     // both sorted inputs and the actual Inner/LEFT/output Order graph.
-                    const uint32_t required=kind>=2?90:kind==1?88:86;
-                    auto ordered=identity;ordered.format_version=kind>=2?74+kind:kind==1?72:65;ordered.join_keys=true;
+                    const uint32_t required=kind>=4?104:kind>=2?90:kind==1?88:86;
+                    auto ordered=identity;ordered.format_version=kind>=4?88+kind:kind>=2?74+kind:kind==1?72:65;ordered.join_keys=true;
                     auto right=ordered.sources.front();right.port=ordered.sources.front().port+1;right.identity+="-right";
                     ordered.sources.push_back(right);
                     const auto l=ordered.sources[0].port,r=ordered.sources[1].port;
@@ -716,10 +751,11 @@ int main() {
                     require(native_task_protocol(ordered)==required && required_task_protocol(selected)==required &&
                         !task_protocol_compatible(selected,required-1) && task_protocol_compatible(selected,required),"ordered Join admitted Worker85");
                     sparse_roundtrip(selected);result_port_roundtrip(selected);
+                    if(kind>=4)metric_roundtrip(selected,required);
                     auto downgraded=encode_task_spec(selected);
                     const auto header=downgraded.find("LEMO_TASK "+std::to_string(required));
                     require(header!=std::string::npos,"ordered Join lost Task86 envelope");
-                    downgraded.replace(header,12,"LEMO_TASK "+std::to_string(required-1));
+                    downgraded.replace(header,std::string("LEMO_TASK "+std::to_string(required)).size(),"LEMO_TASK "+std::to_string(required-1));
                     rejects([&]{decode_task_spec(downgraded);});
 
                     auto mapped=selected;mapped.inputs.front().parquet_read_schema=ordered.sources.front().schema;

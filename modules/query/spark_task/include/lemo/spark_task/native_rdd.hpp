@@ -57,6 +57,7 @@ public:
     BatchRDDPtr empty_relation(execution::PlanningBorrow<const execution::EmptyRelationExec>) const override;
     BatchRDDPtr local_table_scan(execution::PlanningBorrow<const execution::LocalTableScanExec>) const override;
     BatchRDDPtr data_source(execution::PlanningBorrow<const execution::datasources::v2::BatchScanExec>) const override;
+    BatchRDDPtr replicate_rows(execution::PlanningBorrow<const execution::ReplicateRowsExec>, BatchRDDPtr) const override;
     BatchRDDPtr expand(execution::PlanningBorrow<const execution::ExpandExec>, BatchRDDPtr) const override;
     execution::AggregatingAccumulator::NativePtr aggregating_accumulator(execution::PlanningBorrow<const execution::CollectMetricsExec>) const override;
     BatchRDDPtr collect_metrics(execution::PlanningBorrow<const execution::CollectMetricsExec>, BatchRDDPtr, execution::AggregatingAccumulator::NativePtr) const override;

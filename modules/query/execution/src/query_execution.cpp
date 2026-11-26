@@ -1,3 +1,4 @@
+#include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/execution/expand_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
@@ -333,6 +334,10 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
             visit(collector->child());
             return; // The actual backend qualifies every native aggregate state.
         }
+        if (const auto replicate = plan_cast<const ReplicateRowsExec>(node)) {
+            visit(replicate->child());
+            return; // Typed narrow backend and Worker authenticate the restricted range graph.
+        }
         if (const auto expand = plan_cast<const ExpandExec>(node)) {
             if (expand->projections().empty() || expand->children().size() != 1)
                 throw UnsupportedQueryExecutionPath("native Expand requires its unary projection domain");
@@ -534,7 +539,9 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
 
         if (plan_cast<const EmptyRelationExec>(node) || plan_cast<const RDDScanExec>(node)) return;
         if (const auto join = plan_cast<const joins::SortMergeJoinExec>(node)) {
-            if (!join->is_skew_join() && (plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type()) || c::LeftSemiOrAnti::unapply(join->join_type()))) {
+            if (!join->is_skew_join() && (plan_cast<const c::Inner>(join->join_type()) || plan_cast<const c::LeftOuter>(join->join_type()) ||
+                    plan_cast<const c::RightOuter>(join->join_type()) || plan_cast<const c::FullOuter>(join->join_type()) ||
+                    c::LeftSemiOrAnti::unapply(join->join_type()))) {
                 visit(join->left()); visit(join->right()); return;
             }
         }

@@ -104,6 +104,19 @@ protected:
     virtual bool defer_result_stage(SparkPlan::Ptr, SparkPlan::Ptr) const { return false; }
     virtual bool defer_shuffle_stage(SparkPlan::Ptr, SparkPlan::Ptr) const { return false; }
     virtual bool defer_reoptimized_plan(SparkPlan::Ptr) const { return false; }
+    enum class StageReuseSelection { Reuse, Create, Defer };
+    virtual StageReuseSelection select_stage_reuse(PlanningBorrow<const ExchangeQueryStageExec>,
+        PlanningBorrow<const exchange::Exchange>) const { return StageReuseSelection::Reuse; }
+    // Native cache selection can require graph admission without another cost
+    // comparison. It preserves the current LP and uses the original PP receipt.
+    void defer_stage_reuse_plan(SparkPlan::Ptr plan) const {
+        if (!plan || pending_reoptimized_plan() || !current_logical_plan())
+            throw std::logic_error("source Stage reuse requires one current logical/physical proposal");
+        auto access = catalyst::CurrentAccess::get();
+        pending_replan_.get<0>() = access.member(plan);
+        pending_replan_.get<1>() = access.member(current_logical_plan());
+        pending_reuse_preserves_stages_ = true;
+    }
     // Async native admission splits source createQueryStages into owner turns.
     // Its completion queue must not start another replan during that split.
     virtual bool awaiting_plan_admission() const { return bool(pending_reoptimized_plan()); }
@@ -125,6 +138,7 @@ protected:
     }
     void discard_reoptimized_plan() const {
         pending_replan_.get<0>() = nullptr; pending_replan_.get<1>() = nullptr;
+        pending_reuse_preserves_stages_ = false;
     }
     virtual SparkPlan::Ptr prepared_shuffle_stage(SparkPlan::Ptr) const { return {}; }
     virtual bool can_restore_admitted_read(PlanningBorrow<const AQEShuffleReadExec>) const { return false; }
@@ -234,6 +248,7 @@ private:
     // Identity witness for physical back-links in the installed EP. Recovery
     // may reset the optimizer logical plan without replacing that EP.
     mutable cppgc::Member<const catalyst::LogicalPlan> installed_replan_logical_;
+    mutable bool pending_reuse_preserves_stages_ = false;
     mutable bool action_turn_active_ = false;
     mutable bool is_final_plan_ = false;
     mutable bool final_plan_update_done_ = false;

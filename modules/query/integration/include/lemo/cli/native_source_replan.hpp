@@ -4,6 +4,7 @@
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/execution/shuffle_partition_spec.hpp"
 #include "lemo/master/native_job.hpp"
+#include "lemo/plan/shuffle_read_layout.hpp"
 #include <map>
 
 namespace lemo::execution::adaptive { class AdaptiveExecutionContext; }
@@ -31,7 +32,8 @@ private:
 
 // Compiled suffix after authentic prefix import and source-selected ordinary
 // reducer-spec replay. It has a typed definition and matching native Job graph,
-// but NO action/revision interface: live registry/source receipts remain pending.
+// but NO action/revision interface: the existing production driver consumes
+// this product through prepared registry installation and source receipts.
 // This is an external owner object: binding witnesses use explicit Roots and
 // must never enter a managed field, qualified RDD core or native Job artifact.
 class NativeSourceReplanPrefix final {
@@ -99,6 +101,8 @@ public:
         std::vector<NativeRDDPath> paths;
         std::vector<NativeResultPlanBinding::ReadInput> native_reads;
         bool cache_hit = false;
+        uint32_t mappers = 0;
+        std::vector<ShuffleReadRectangle> read_ranges;
     };
     static std::unique_ptr<NativeSourceReplanCompilation> compile(
         execution::PlanningOwnerAccess &, execution::QueryExecutionSession::Ptr,

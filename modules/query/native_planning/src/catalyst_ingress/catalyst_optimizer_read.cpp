@@ -1,3 +1,4 @@
+#include "lemo/catalyst/expressions/replicate_rows.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 /*
  * Licensed to the Apache Software Foundation (ASF) under one or more
@@ -526,6 +527,24 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
             }
             return; // Declared output attributes are not references to seed columns.
         }
+        if (const auto generate = c::CurrentAccess::get().cast<const c::Generate>(node)) {
+            const auto replicate = c::CurrentAccess::get().cast<const c::ReplicateRows>(generate->generator());
+            require(phase == c::OptimizerReadPhase::After && replicate && !generate->outer() && !generate->qualifier() &&
+                !generate->generator_output().empty(), "native read qualifies only set ReplicateRows Generate");
+            visit(generate->child());
+            const auto visible = generate->child()->output();
+            CatalystExpressionCompiler compiler(connection, c::AttributeSeq(visible));
+            for (const auto &argument : replicate->children()) {
+                require(bool(c::CurrentAccess::get().cast<const c::AttributeReference>(argument)),
+                    "set ReplicateRows requires captured bound columns");
+                check_expression(argument, visible, compiler, connection);
+            }
+            const auto type = replicate->children()[0]->data_type();
+            require(type == duckdb::LogicalType::BIGINT || type == duckdb::LogicalType::HUGEINT,
+                "set ReplicateRows requires a BIGINT count or native SUM");
+            require(generate->resolved(), "set ReplicateRows must retain its resolved payload layout");
+            return;
+        }
         if (const auto candidate=c::CurrentAccess::get().cast<const c::WindowGroupLimit>(node)) {
             check_window_group_limit(*candidate,connection);
             visit(candidate->child());return;
@@ -548,8 +567,6 @@ void validate_native_optimizer_read_plan(duckdb::Connection &connection, const L
         if (intersect || except) {
             if (phase == c::OptimizerReadPhase::After)
                 unsupported("native read DISTINCT set operation must be lowered by the original Replace Operators batch");
-            if ((intersect && intersect->is_all()) || (except && except->is_all()))
-                unsupported("native read ALL set operations require their aggregate/replication execution domain");
             for (const auto &child:node->children()) visit(child);
             require(node->resolved() && !node->is_streaming(),
                 "native read DISTINCT set operation requires aligned, separate bound input occurrences");

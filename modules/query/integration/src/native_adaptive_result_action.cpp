@@ -265,6 +265,7 @@ struct State {
         // Result Future must survive until the execution owner supplies value.
     }
     void close_revisions(std::exception_ptr failure) {
+        if (controller) e::CurrentAccess::get().borrow(controller)->close_stage_reuse_selection();
         if (revisions && !revisions_closed) { revisions_closed = true; revisions->close(failure); }
     }
     void abort(std::exception_ptr failure) {

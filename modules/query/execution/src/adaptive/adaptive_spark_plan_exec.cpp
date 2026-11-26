@@ -28,6 +28,7 @@
 #include "lemo/execution/adaptive/aqe_utils.hpp"
 #include "lemo/execution/spark_planner.hpp"
 #include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/reuse/reuse_exchange_and_subquery.hpp"
 #include "lemo/execution/bucketing/coalesce_buckets_in_join.hpp"
 #include "lemo/execution/bucketing/disable_unnecessary_bucketed_scan.hpp"
 #include "lemo/execution/remove_redundant_projects.hpp"
@@ -293,6 +294,9 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::advance_final_plan_
 }
 AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::continue_final_plan_update(
         const CreateStageResult &result) const {
+    // Cache selection may suspend a creation traversal before any of its new
+    // Stages is submitted. The native receipt must adopt the complete graph.
+    if (pending_reoptimized_plan()) return {};
     if (!result.all_child_stages_materialized) return {materialize_new_stages(result), {}};
     auto stage = c::CurrentAccess::get().cast<const ResultQueryStageExec>(executed_plan());
     if (!stage || result.new_plan != stage || !stage->is_materialized())
@@ -366,15 +370,20 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_query_sta
 }
 AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_non_result_query_stages(SparkPlan::Ptr plan) const {
     if (!plan) throw std::invalid_argument("AQE stage creation requires a physical plan");
+    if (pending_reoptimized_plan()) return {plan,false,{}};
     auto access = c::CurrentAccess::get();
     if (auto exchange_plan = access.cast<const exchange::Exchange>(plan)) {
         // The quick cache lookup deliberately precedes child traversal.
         const auto existing = context()->find_stage(exchange_plan->canonicalized());
         if (existing && context()->session()->sql_conf()->exchange_reuse_enabled()) {
-            auto stage = reuse_query_stage(existing, exchange_plan);
-            const bool ready = stage->is_materialized();
-            return {stage, ready, ready ? std::vector<PlanningBorrow<const QueryStageExec>>{} :
-                std::vector<PlanningBorrow<const QueryStageExec>>{stage}};
+            const auto selection = select_stage_reuse(existing,exchange_plan);
+            if (selection == StageReuseSelection::Defer) return {plan,false,{}};
+            if (selection == StageReuseSelection::Reuse) {
+                auto stage = reuse_query_stage(existing, exchange_plan);
+                const bool ready = stage->is_materialized();
+                return {stage, ready, ready ? std::vector<PlanningBorrow<const QueryStageExec>>{} :
+                    std::vector<PlanningBorrow<const QueryStageExec>>{stage}};
+            }
         }
         auto result = create_non_result_query_stages(exchange_plan->child());
         const auto new_plan = exchange_with_child(exchange_plan,result.new_plan);
@@ -383,7 +392,11 @@ AdaptiveSparkPlanExec::CreateStageResult AdaptiveSparkPlanExec::create_non_resul
             if (!stage) return {new_plan,false,{}};
             if (context()->session()->sql_conf()->exchange_reuse_enabled()) {
                 const auto cached = context()->cache_stage(stage->plan()->canonicalized(), stage);
-                if (cached != stage) stage = reuse_query_stage(cached, exchange_plan);
+                if (cached != stage) {
+                    const auto selection = select_stage_reuse(cached,exchange_plan);
+                    if (selection == StageReuseSelection::Defer) return {new_plan,false,{}};
+                    if (selection == StageReuseSelection::Reuse) stage = reuse_query_stage(cached,exchange_plan);
+                }
             }
             const bool ready = stage->is_materialized();
             return {stage, ready, ready ? std::vector<PlanningBorrow<const QueryStageExec>>{} :
@@ -594,8 +607,8 @@ AdaptiveSparkPlanExec::LogicalPtr AdaptiveSparkPlanExec::replace_with_query_stag
                 shuffle && access.cast<const exchange::ReusedExchangeExec>(shuffle->plan())) {
             occurrence = current->collect_first<SparkPlan::Ptr>([&](const auto &node) -> std::optional<SparkPlan::Ptr> {
                 auto project = access.cast<const ProjectExec>(node);
-                if (!project || project->child() != stage ||
-                        !access.cast<const c::RepartitionByExpression>(project->logical_link())) return {};
+                if (!project || project->child() != stage || !project->logical_link() ||
+                        !project->get_tag_value(reuse::ReuseExchangeAndSubquery::NATIVE_SHUFFLE_OCCURRENCE).value_or(false)) return {};
                 const auto input = stage->output();
                 const auto expressions = project->project_list();
                 if (input.size() != expressions.size()) return {};
@@ -736,7 +749,9 @@ AdaptiveSparkPlanExec::ActionProgress AdaptiveSparkPlanExec::resume_reoptimized_
             clean_up_temp_tags(candidate);
             fields_.get<4>() = pending_replan_.get<0>(); fields_.get<5>() = pending_replan_.get<1>();
             installed_replan_logical_ = pending_replan_.get<1>();
-            fields_.get<6>().clear();
+            // Cost-selected LPs already incorporated those source Stages.
+            // Cache-only PP changes keep the LP and its pending replacements.
+            if (!pending_reuse_preserves_stages_) fields_.get<6>().clear();
         }
         discard_reoptimized_plan();
         auto result = continue_final_plan_update(create_query_stages(action_handler(),executed_plan(),false));

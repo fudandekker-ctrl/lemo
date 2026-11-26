@@ -1216,6 +1216,12 @@ void expand_row_witness_contract() {
     auto business_spec=spec;
     business_spec.result_type=duckdb::LogicalType::STRUCT({{"a",duckdb::LogicalType::BIGINT},{"b",duckdb::LogicalType::INTEGER}});
     (void)p::GeneratorNode(business,business_spec); // Existing nullable/multi-column business output remains legal.
+    auto replicate_spec=business_spec;replicate_spec.function="spark_replicate_rows";
+    const p::GeneratorNode replicated(business,replicate_spec);replicated.validate({});
+    auto invalid_replication=spec;invalid_replication.function="spark_replicate_rows";
+    rejects([&]{p::GeneratorNode rejected(description,invalid_replication);},
+        "ReplicateRows must not acquire Expand's zero-business row witness");
+
     for (unsigned mutation=0;mutation<14;++mutation) {
         auto bad=description;auto changed=spec;
         auto &output=bad.outputs.front().columns;

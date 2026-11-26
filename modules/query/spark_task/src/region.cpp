@@ -1,3 +1,4 @@
+#include "lemo/spark_task/replicate_rows.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/python/eval_python_exec.hpp"
 #include "lemo/spark_task/join.hpp"
@@ -161,8 +162,9 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
         const auto limit=c::CurrentAccess::get().cast<const e::BaseLimitExec>(node);
         const auto aggregate=c::CurrentAccess::get().cast<const e::aggregate::SortAggregateExec>(node);
         const auto expand=c::CurrentAccess::get().cast<const e::ExpandExec>(node);
+        const auto replicate=c::CurrentAccess::get().cast<const e::ReplicateRowsExec>(node);
         const auto hash=c::CurrentAccess::get().cast<const e::aggregate::HashAggregateExec>(node);
-        if(!project && !filter && !sort && !aggregate && !hash && !expand && !limit)throw std::invalid_argument("Unsupported physical node " + node->node_name() + " in closed native Task region; explicit input binding or implementation required");
+        if(!project && !filter && !sort && !aggregate && !hash && !expand && !replicate && !limit)throw std::invalid_argument("Unsupported physical node " + node->node_name() + " in closed native Task region; explicit input binding or implementation required");
         if(!e::exchange::ValidateRequirements::validate_node(*node))throw std::invalid_argument("Native Task region has unmet physical distribution or ordering requirements at " + node->node_name());
         require(node->children().size()==1,"Native unary region node must have one child");
         auto native=compile(node->children()[0]);
@@ -170,6 +172,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
             native = compile_native_scalar_eval(connection, eval, std::move(native), allocate);
         else if(project)native=compile_native_project(connection,*project,std::move(native),allocate());
         else if(filter)native=compile_native_filter(connection,*filter,std::move(native));
+        else if(replicate){const auto parameters=allocate();const auto range=allocate();const auto projection=allocate();native=compile_native_replicate_rows(connection,*replicate,std::move(native),parameters,range,projection);}
         else if(expand){const auto unnest=allocate();const auto projection=allocate();native=compile_native_expand(connection,*expand,std::move(native),unnest,projection);}
         else if(sort)native=compile_native_sort(connection,*sort,std::move(native));
         else if(limit)native=compile_native_limit(*limit,std::move(native));

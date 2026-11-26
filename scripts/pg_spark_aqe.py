@@ -1,6 +1,7 @@
 """Spark source AQE through actual PG Portals, registered Workers and SQL oracle."""
 from collections import Counter
 import json
+import re
 import struct
 import time
 
@@ -9,9 +10,11 @@ from rpc_fixture import observe_queries
 from test_pg_custom_scan import packet
 
 
-def check_ordered_region(client, db, scan, endpoint):
-    sql = ('SELECT l.amount,count(*) FROM business.orders l JOIN business.orders r '
-           'ON l.user_id=r.user_id WHERE r.amount IS NOT NULL GROUP BY l.amount')
+def check_ordered_region(client, db, scan, endpoint, root, shared):
+    aggregates = 'count(*),count(r.amount)' if shared else 'count(*)'
+    sql = (f'SELECT l.amount,{aggregates} FROM business.orders l JOIN business.orders r '
+           'ON l.user_id=r.user_id ' + ('' if shared else 'WHERE r.amount IS NOT NULL ') +
+           'GROUP BY l.amount')
     reference = [[None if value is None else str(value) for value in row]
                  for row in db.execute(sql.replace('business.orders', scan)).fetchall()]
     assert reference, sql
@@ -33,6 +36,24 @@ def check_ordered_region(client, db, scan, endpoint):
     assert any(stage.startswith('format 26 ') and
                '\nrequired_task_protocol 86\n' in stage
                for stage in plan.split(' native_fragment\n')[1:]), plan
+    if shared:
+        joins = [stage for stage in plan.split(' native_fragment\n')[1:]
+                 if '\nrequired_task_protocol 86\n' in stage]
+        assert len(joins) == 1, plan
+        inputs = re.findall(r'^input_summary port (\d+) kind 2 exchange (\d+) producer_stage_id (\d+)',
+                            joins[0], re.MULTILINE)
+        assert len(inputs) == 2 and len({port for port, _, _ in inputs}) == 2, plan
+        assert len({(exchange, producer) for _, exchange, producer in inputs}) == 1, plan
+        deadline = time.monotonic() + 5
+        admissions = []
+        while not admissions and time.monotonic() < deadline:
+            for line in (root / 'coordinator.log').read_text().splitlines():
+                if '"event":"source_shared_hash_aqe_admitted"' in line:
+                    admissions.append(json.loads(line))
+            if not admissions:
+                time.sleep(.02)
+        assert len(admissions) == 1 and admissions[0]['stages'] == len(task_counts(plan)), admissions
+        print('PASS PG shared Hash Shuffle: two input ports, one producer ' + str(inputs), flush=True)
     client.socket.sendall(packet(b'S'))
     _, errors, _, _ = client.read_until(b'Z')
     assert not errors, errors
@@ -44,8 +65,8 @@ def run_spark_aqe(*, client, query, db, source_files, root, literal, endpoint, c
     enabled = case == 'spark-aqe'
     scan = 'read_parquet([' + ','.join(literal(path) for path in source_files) + '])'
     query('SET lemo.query_partitions=3')
-    if case == 'spark-ordered-region':
-        return check_ordered_region(client, db, scan, endpoint)
+    if case in ('spark-ordered-region', 'spark-shared-shuffle'):
+        return check_ordered_region(client, db, scan, endpoint, root, case == 'spark-shared-shuffle')
     evidence = []
 
     def expected(sql):

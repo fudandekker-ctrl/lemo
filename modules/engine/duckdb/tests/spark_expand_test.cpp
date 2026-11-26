@@ -1,3 +1,5 @@
+#include "lemo/spark_task/replicate_rows.hpp"
+#include <duckdb/planner/operator/logical_get.hpp>
 #include "lemo/native_planning/fragment.hpp"
 #include "lemo/native_planning/task.hpp"
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -101,6 +103,67 @@ auto input(d::Connection &con,const std::string &sql){
     con.context->RunFunctionInTransaction([&]{d::Planner planner(*con.context);planner.CreatePlan(std::move(statements.at(0)));result=std::move(planner.plan);});return result;
 }
 auto execute(d::Connection &con,d::unique_ptr<d::LogicalOperator> plan){plan->ResolveOperatorTypes();auto result=con.Query(d::make_uniq<d::LogicalPlanStatement>(std::move(plan)));result->Complete();if(result->HasError())result->ThrowError();return result;}
+void replicate_rows_contract() {
+    for (bool wide : {false, true}) {
+        d::DuckDB database(nullptr); d::Connection sender(database);
+        auto count = planning_node<c::AttributeReference>("n", wide ? d::LogicalType::HUGEINT : d::LogicalType::BIGINT);
+        auto value = attribute("v");
+        auto leaf = planning_node<Input>(e::SparkPlan::Attributes{count, value}, planning_node<c::UnknownPartitioning>(2));
+        auto replicate = planning_node<e::ReplicateRowsExec>(e::SparkPlan::Expressions{count, value},
+            e::SparkPlan::Attributes{value}, leaf);
+        lemo::NativeFragmentSource source{1,"set-replicate-input",{"n","v"},
+            {count->data_type(),d::LogicalType::INTEGER}};
+        lemo::register_native_fragment_source(sender, source);
+        const auto build = [&] {
+            uint64_t next = 20000;
+            lemo::NativeTaskRegionOptions options; options.allocate_index = [&] { return d::TableIndex(next++); };
+            lemo::NativeTaskInputBinding binding{leaf, [](d::Connection &connection, const lemo::NativeTaskIndexAllocator &) {
+                return input(connection, "SELECT * FROM " + lemo::native_source_function(1) + "()");
+            }};
+            lemo::NativeLogicalPlan plan;
+            plan.root = lemo::compile_native_task_region(sender, replicate, {binding}, options);
+            plan.types = plan.root->types; plan.names.emplace_back("v"); return plan;
+        };
+        auto plan = build();
+        const auto fragment = lemo::serialize_native_replicate_rows_fragment(sender, plan);
+        const auto task_source = lemo::NativeTaskSource{1,source.identity,lemo::native_intermediate_schema(source.types)};
+        const auto task = lemo::native_task_fragment(fragment, {task_source}, lemo::native_intermediate_schema(plan.types));
+        check(task.format_version == 94 && lemo::native_task_protocol(task) == 105 && task.generators &&
+            task.partitioning.scope == lemo::NativePartitionScope::RowLocal,
+            "ReplicateRows lost its exact streaming Worker qualification");
+        const auto type = wide ? "HUGEINT" : "BIGINT";
+        const auto rows = std::string("SELECT * FROM (VALUES (3::") + type +
+            ",10::INTEGER),(2,NULL),(0,30),(-1,40),(1,10))t(n,v)";
+        d::DuckDB database2(nullptr); d::Connection receiver(database2);
+        lemo::register_native_fragment_source(receiver, source);
+        auto result = execute(receiver, lemo::restore_native_fragment(receiver, fragment, {{source,rows}}));
+        check(result->RowCount() == 6, "ReplicateRows changed positive/zero/negative multiplier cardinality");
+        size_t nulls = 0;
+        for (size_t i = 0; i < result->RowCount(); ++i) {
+            const auto value = result->Collection().GetValue(0,i);
+            if (value.IsNull()) ++nulls; else check(value.GetValue<int>() == 10, "ReplicateRows changed its captured payload");
+        }
+        check(nulls == 2, "ReplicateRows lost NULL payload duplicates");
+        auto empty = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
+            {{source,std::string("SELECT NULL::") + type + " n,NULL::INTEGER v WHERE false"}}));
+        check(empty->RowCount() == 0, "ReplicateRows manufactured rows for empty input");
+        auto batched = execute(receiver, lemo::restore_native_fragment(receiver, fragment,
+            {{source,std::string("SELECT 5000::") + type + " n,NULL::INTEGER v"}}));
+        check(batched->RowCount() == 5000, "ReplicateRows lost native multi-batch output");
+        if (wide) rejects([&] {
+            execute(receiver, lemo::restore_native_fragment(receiver, fragment,
+                {{source,"SELECT 9223372036854775808::HUGEINT n,10::INTEGER v"}}));
+        }, "out of range");
+        auto changed = build();
+        auto &seed = *changed.root->children[0]->children[0]->children[0];
+        seed.expressions[2] = d::make_uniq<d::BoundConstantExpression>(d::Value::BIGINT(2));
+        rejects([&] { lemo::serialize_native_replicate_rows_fragment(sender,changed); }, "endpoint differs");
+        auto downgraded = task; downgraded.format_version = 82;
+        rejects([&] { lemo::validate_native_task_fragment(downgraded); }, "one source");
+        downgraded = task; downgraded.format_version = 95;
+        rejects([&] { lemo::validate_native_task_fragment(downgraded); }, "native fragment");
+    }
+}
 void expand_codec_contract(const e::SparkPlan::Ptr &leaf, const e::SparkPlan::Ptr &expand) {
     d::DuckDB database(nullptr);d::Connection sender(database);
     lemo::NativeFragmentSource source;
@@ -324,4 +387,4 @@ void run(){
 
 }
 }
-int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();});std::cout<<"Native Expand and BasicOperators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}
+int main(){try{lemo::test::initialize_planner_conf();lemo::test::physical::owner_run([]{run();replicate_rows_contract();});std::cout<<"Native Expand and BasicOperators passed\n";return 0;}catch(const std::exception &error){std::cerr<<error.what()<<'\n';return 1;}}

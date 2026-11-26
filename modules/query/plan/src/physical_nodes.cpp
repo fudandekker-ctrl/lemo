@@ -548,7 +548,7 @@ void validate_parameters(const GeneratorSpec &spec, const NodeDescription &node,
         require(spec.seed == SeedMode::PerSeedRow && node.inputs.size() == 1 &&
             node.inputs.front().domain == ConsumptionDomain::PerPartition, "partitioned Generator seed domain");
     else check_complete_domain(node);
-    if (spec.function == "spark_expand") {
+    if (spec.function == "spark_expand" || spec.function == "spark_replicate_rows") {
         require(spec.partitioned_seed && !spec.ordinality && node.outputs.size() == 1 &&
             !node.outputs[0].columns.empty() && spec.result_type.id() == duckdb::LogicalTypeId::STRUCT &&
             duckdb::StructType::GetChildCount(spec.result_type) == node.outputs[0].columns.size(),
@@ -556,7 +556,7 @@ void validate_parameters(const GeneratorSpec &spec, const NodeDescription &node,
         const auto &columns = node.outputs[0].columns;
         const bool row_witness = columns.size() == 1 && columns.front().role == ValueRole::RowWitness;
         if (row_witness)
-            require(columns.front().type == duckdb::LogicalType::BIGINT && !columns.front().nullable &&
+            require(spec.function == "spark_expand" && columns.front().type == duckdb::LogicalType::BIGINT && !columns.front().nullable &&
                 duckdb::StructType::GetChildType(spec.result_type, 0) == duckdb::LogicalType::BIGINT,
                 "Expand row witness requires one non-null BIGINT generated field");
         for (size_t i = 0; i < columns.size(); ++i) {

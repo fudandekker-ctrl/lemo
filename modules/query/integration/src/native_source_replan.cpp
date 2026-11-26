@@ -1,4 +1,5 @@
 #include "lemo/cli/native_source_replan.hpp"
+#include "lemo/cli/native_adaptive_spark_plan.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 #include "lemo/catalyst/plans/physical/partitioning.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
@@ -95,12 +96,29 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     std::set<const e::SparkPlan *> visiting;
     const auto boundary = [&](e::SparkPlan::Ptr node,e::PlanningBorrow<const a::ShuffleQueryStageExec> stage,
             const e::PartitionSpecs &specs,bool cache_hit) -> e::SparkPlan::Ptr {
-        const auto binding = registry->replan_input(stage);
+        const auto binding = registry->replan_input(stage,cache_hit ? source_context : a::AdaptiveExecutionContext::Ptr{});
         require(binding.reader->context() == backend->spark_context(),"source replan input belongs to another Context");
-        const auto normalized=project_source_output(access,binding.exchange,node->output());
+        const auto actual = binding.exchange->output(), visible = stage->output();
+        e::SparkPlan::Ptr retained = stage;
+        if (actual.size() != visible.size() || !std::equal(actual.begin(), actual.end(), visible.begin(),
+                [](const auto &left, const auto &right) { return left->fast_equals(*right); }))
+            retained = stage->new_reuse_instance(stage->id(), actual);
+        // The Exchange in the lowering witness is a physical description.
+        // Executing it would allocate a second dependency and reader. A Stage
+        // carries the exact issued read source even in an occurrence view.
+        const auto normalized=project_source_output(access,retained,node->output());
         inputs.push_back({access.identity_key(node),access.identity_key(normalized),access.identity_key(stage),access.identity_key(binding.reader),{},
             stage->id(),binding.shuffle_id,binding.producer_stage,binding.exchange_id,binding.output_port,binding.buckets,
             0,0,0,e::NativePartitionSpecs::create(specs).get(),{},{},cache_hit});
+        auto &input=inputs.back();
+        const auto maps=stage->runtime()->num_mappers(stage->shuffle());
+        require(maps>=0,"source replan input has a negative mapper domain");
+        input.mappers=uint32_t(maps);
+        for (const auto &spec:input.partition_specs) {
+            const auto range=e::shuffle_partition_range(*spec,maps,int32_t(input.buckets));
+            input.read_ranges.push_back({uint32_t(range.first_map),uint32_t(range.end_map),
+                uint32_t(range.first_reducer),uint32_t(range.end_reducer)});
+        }
         input_nodes.emplace(&*node,inputs.size()-1);
         boundaries.push_back({access.export_root(e::SparkPlan::Ptr(stage)),access.export_root(e::PlanningRDD::Ptr(binding.reader)),
             access.export_root(normalized),{}});
@@ -137,7 +155,7 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
                     if (cached) {
                         const auto stage=access.cast<const a::ShuffleQueryStageExec>(cached);
                         if (!stage) throw e::UnsupportedQueryExecutionPath("source replan cache hit has no ordinary native Hash Stage");
-                        const auto binding=registry->replan_input(stage);
+                        const auto binding=registry->replan_input(stage,source_context);
                         result=boundary(node,stage,binding.reader->partition_specs(),true);
                     }
                 }
@@ -161,7 +179,8 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
         }
         visiting.erase(&*node);memo.emplace(&*node,result);return result;
     };
-    auto task_plan=normalize(candidate);
+    const auto execution_plan=normalize(candidate);
+    auto task_plan=native_adaptive_task_plan(access,execution_plan);
     std::vector<NativeRDDPath> read_paths;
     NativeRDDPath path;
     const std::function<void(e::SparkPlan::Ptr)> collect_paths = [&](e::SparkPlan::Ptr node) {
@@ -179,7 +198,8 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     // Recheck normalized native capability; the source PP and exact specs stay
     // rooted separately for subsequent graph assembly and source receipts.
     e::validate_native_batch_preparation_output(task_plan,*options);
-    if (!e::exchange::ValidateRequirements::validate(*task_plan))
+    if (!e::exchange::ValidateRequirements::validate(*task_plan) ||
+            !e::exchange::ValidateRequirements::validate(*execution_plan))
         throw e::UnsupportedQueryExecutionPath("selected source read layout needs native input-domain lowering");
     const auto normalized_output=task_plan->output();
     const auto expected_output=candidate->output();
@@ -187,7 +207,8 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     for (size_t i=0;i<expected_output.size();++i)
         require(normalized_output[i]->fast_equals(*expected_output[i]),"source Task normalization changed output identity");
     task_plan->bind_rdd_backend(backend);
-    auto rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,task_plan->execute(),*conf);
+    execution_plan->bind_rdd_backend(backend);
+    auto rdd=c::NodeFactory<e::SQLPlanningRDD>::make(access,execution_plan->execute(),*conf);
     auto lowered=lower_native_rdd_execution(rdd,identity,session_id,storage_schema,access.dispatcher(),nullptr,read_paths);
     require(bool(lowered.query.native_job),"source candidate lost its actual Job compilation");
     const auto output=candidate->output();
@@ -216,7 +237,22 @@ std::unique_ptr<NativeSourceReplanCompilation> NativeSourceReplanCompilation::co
     std::vector<Exchange> exchanges;
     std::set<const e::SparkPlan *> witnessed;
     const std::function<void(e::SparkPlan::Ptr)> collect_exchanges = [&](e::SparkPlan::Ptr node) {
-        if (input_nodes.count(&*node)) return; // Includes an entire cached producer subtree.
+        if (const auto found=input_nodes.find(&*node);found!=input_nodes.end()) {
+            // The source creation path still visits this actual occurrence
+            // after adoption. Authenticate its alias even though compilation
+            // imported the existing cut without traversing its producer.
+            if (access.cast<const e::exchange::ShuffleExchangeLike>(node) && witnessed.insert(&*node).second) {
+                const auto index=found->second;
+                const auto reader=access.cast<const NativeShuffledPlanningRDD>(access.borrow(boundaries[index].reader));
+                const auto binding=lowered.result_plan.source_shuffle(access,reader,lowered.query);
+                const auto original=node->output(), actual=binding.exchange->output();
+                if (original.size()!=actual.size() || !std::equal(original.begin(),original.end(),actual.begin(),
+                        [](const auto &left,const auto &right) { return left->fast_equals(*right); }))
+                    throw e::UnsupportedQueryExecutionPath("cached source occurrence requires a positional Project outside its Exchange");
+                exchanges.push_back({access.export_root(node),access.export_root(e::PlanningRDD::Ptr(reader))});
+            }
+            return; // The cached producer subtree remains clipped.
+        }
         // Qualified native reuse shares the actual Exchange below occurrence
         // Projects. Cut witnesses belong to producer identities, so traverse
         // each node once. collect_paths above must still visit every consumer
@@ -286,14 +322,16 @@ void NativeSourceReplanCompilation::validate_current_inputs(e::PlanningOwnerAcce
     }
     for (size_t i=0;i<inputs_.size();++i) {
         const auto stage=access.cast<const a::ShuffleQueryStageExec>(access.borrow(boundaries_[i].stage));
-        const auto binding=registry->replan_input(stage);
         const auto &input=inputs_[i];
+        const auto binding=registry->replan_input(stage,input.cache_hit && source_context_ ?
+            access.borrow(source_context_) : a::AdaptiveExecutionContext::Ptr{});
         require(access.matches_identity(input.stage,stage) && access.matches_identity(input.reader,binding.reader) &&
             access.matches_identity(input.normalized_node,access.borrow(boundaries_[i].normalized)) &&
             access.matches_identity(input.normalized_rdd,access.borrow(boundaries_[i].normalized_reader)) &&
             e::PlanningRDD::Ptr(binding.reader)==access.borrow(boundaries_[i].reader) && binding.shuffle_id==input.shuffle_id &&
             binding.producer_stage==input.producer_stage && binding.exchange_id==input.exchange_id &&
-            binding.output_port==input.output_port && binding.buckets==input.buckets,
+            binding.output_port==input.output_port && binding.buckets==input.buckets &&
+            stage->runtime()->num_mappers(stage->shuffle())==int32_t(input.mappers),
             "source replan input changed during compilation");
     }
 }

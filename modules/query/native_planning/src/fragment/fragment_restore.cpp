@@ -161,7 +161,7 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         require(fragment.window_frames==window_frames_graph(*root),"native window frames graph capability mismatch");
         require(fragment.window_values==window_values_graph(*root),"native window values graph capability mismatch");
         require(fragment.generators==generators_graph(*root),"native generator graph capability mismatch");
-        require(bool(fragment.range_input) || bool(subquery_map) || fragment.seeded_generator || !fragment.generators || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native generators require complete Single domain");
+        require(bool(fragment.range_input) || bool(subquery_map) || fragment.seeded_generator || fragment.replicate_rows || !fragment.generators || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native generators require complete Single domain");
         require(fragment.subqueries==subqueries_graph(*root),"native subquery graph capability mismatch");
         require(bool(subquery_map) || !fragment.subqueries || (fragment.partitioning && fragment.partitioning->scope==NativePartitionScope::Single && fragment.partitioning->keys.empty() && !fragment.topn),"native subqueries require complete Single domain");
         const auto *collection_input = fragment.collection_partitions ?
@@ -206,7 +206,8 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         auto actual_partition=fragment.topn?topn_partition(*root,fragment.topn->role,fragment.topn_codec_candidate):partition_contract(*root,fragment.join_keys,false,fragment.composite_join_keys,fragment.composite_window_keys,fragment.composite_distinct_keys,fragment.composite_set_keys,fragment.composite_aggregate_lineage);
         require(!fragment.ordered_left_join || fragment.ordered_join,"ordered LEFT requires explicit ordered Join capability");
         require(!fragment.ordered_existence_join || fragment.ordered_join,"ordered existence requires ordered Join capability");
-        if(fragment.ordered_join) actual_partition=ordered_join_contract(*root,fragment.ordered_left_join,fragment.ordered_existence_join);
+        require(!fragment.ordered_outer_join || fragment.ordered_join,"ordered outer requires SMJ capability");
+        if(fragment.ordered_join) actual_partition=ordered_join_contract(*root,fragment.ordered_left_join,fragment.ordered_existence_join,fragment.ordered_outer_join);
         if(fragment.partitioning && actual_partition.scope==NativePartitionScope::PartialAggregate &&
             (fragment.partitioning->scope==NativePartitionScope::HashAggregate || fragment.partitioning->scope==NativePartitionScope::Single)) {
             const auto complete=complete_export_contract(*root);
@@ -263,6 +264,15 @@ d::unique_ptr<d::LogicalOperator> restore_native_fragment(d::Connection &connect
         if(fragment.range_input) {
             (void)range_input_scan(*root,*fragment.range_input,fragment.input_pipeline,fragment.input_limits,fragment.input_topk,fragment.input_sort);
             actual_partition=NativePartitionContract{NativePartitionScope::RowLocal,{}};
+        }
+        if (fragment.replicate_rows) {
+            require(fragment.generators && !fragment.expand && !fragment.state_codec && !fragment.state_window &&
+                !fragment.composition && !fragment.window && !fragment.values && !fragment.subqueries &&
+                !fragment.any_join && !fragment.set_operations && !fragment.join_keys && !fragment.topn &&
+                !fragment.range && !fragment.offset && !fragment.rank && !fragment.local_pipeline &&
+                !fragment.seeded_generator && !fragment.range_input && !fragment.collection_partitions &&
+                fragment.output_lineage.empty(), "ReplicateRows mixed capabilities");
+            actual_partition = replicate_rows_contract(*root);
         }
         if (fragment.expand) {
             require(!fragment.state_codec && !fragment.state_window && !fragment.composition && !fragment.window &&

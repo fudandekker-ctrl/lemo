@@ -1,3 +1,4 @@
+#include "lemo/execution/replicate_rows_exec.hpp"
 #include "lemo/execution/collect_metrics_exec.hpp"
 #include "native_rdd_compile_internal.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
@@ -156,10 +157,22 @@ void NativeNarrowPlanningRDD::validate_input(e::SparkPlan::Ptr node, Ptr parent,
     if (parent && has_local_expand(*parent)) {
         require(node && (::lemo::is_native_projection(node) || access.cast<const e::FilterExec>(node) ||
             (access.cast<const e::BaseLimitExec>(node) && limit_binding) ||
-            (access.cast<const e::SortExec>(node) && sort_binding) || access.cast<const e::ExpandExec>(node)),
+            (access.cast<const e::SortExec>(node) && sort_binding) || access.cast<const e::ExpandExec>(node) || access.cast<const e::ReplicateRowsExec>(node)),
             "Expand requires an actual row-local consumer or certified Limit/Sort cutoff");
         for (const auto &expression : node->expressions())
             require(expression && expression->deterministic(), "Expand requires deterministic row-local consumers");
+    }
+    if (const auto replicate = access.cast<const e::ReplicateRowsExec>(node)) {
+        require(parent && parent->services() == services && parent->context() == context &&
+            !sort_binding && !limit_binding && node->children().size() == 1 &&
+            node->children()[0]->fast_equals(*parent->region()) &&
+            same_attributes(node->children()[0]->output(), parent->region()->output()),
+            "ReplicateRows requires its actual complete same-query parent output");
+        const auto layout = native_rdd_output_layout(parent);
+        layout->validate(*parent, native_rdd_task_output_schema(*parent));
+        require(replicate->output_ordering().empty() && access.cast<const c::UnknownPartitioning>(replicate->output_partitioning()),
+            "ReplicateRows cannot claim source ordering or distribution");
+        return;
     }
     if (const auto expand = access.cast<const e::ExpandExec>(node)) {
         require(parent && parent->services() == services && parent->context() == context &&

@@ -6,6 +6,10 @@
 
 本页按迁移快照 `9dcc3a67` 说明接口及生产拥有边。`native_read_planning` 与 `native_aqe_rdd_execution` 是限定读入口和 AQE 网络交接的复现入口；历史局部构建/运行不能认证当前整图、全部 Catalyst/Spark 夹具、heap/失败合同、正式 PG 或完整 AQE。本文没有重新运行这些测试，LogicalQueryStage 回链保护保留。
 
+## PG SQL 的普通 Hash Shuffle 共享
+
+Spark 规划路径显式设置 `--query-exchange-reuse-enabled on` 后，普通非 skew 的 SortMerge Inner Join 可以共享两侧局部 Sort 下规范化等价的 requirements Hash Exchange。固定扫描身份来自同一个查询的已校验文件或快照和相同 split 策略，两侧仍保留独立的输出属性和输入端口。Join 键必须沿原位直接列回到实际 Hash 读取位置；来自同一生产者的两侧行在 Join 输出上获得各自的值身份。要求输入属性和类型逐项核对，允许物理 Filter 证明的非空收紧。当 AQE 也开启时，PG 入口只对三段及以上、所有 Shuffle 生产 Stage 为普通单 Hash 输出、至少两个真实输入端口读取同一 Exchange 的图选择 source AQE，并沿现有 lowerer witness 复核。两端口可位于同一个 Stage，因此这项准入不等于已验证 PG 侧两条独立分支换图后的故障恢复。
+
 ## PG 单 Hash source AQE 入口
 
 `--planning-engine spark` 将 master 的 AQE 总开关与 coalesce 开关分别冻结到本次 SQLConf，并设置 `NativeReadPlanningConfiguration::source_single_hash_aqe`。application 在实际 RDD lowering 完成后，只对已有 read-policy 认证的终端 grouped Final/ENSURE_REQUIREMENTS Hash、两个 Stage 和唯一末端读域，装配 `make_source_coalesced_result_action`。沿用翻译版 AdaptiveSparkPlan、运行统计、CoalesceShufflePartitions 和既有 Worker 准入/安装，不使用 native coalesce 规则代替 source 控制器决策。不适用的查询在控制器构造前保留普通 Result action；构造或安装期间的合同错误不吞掉重试其他策略。原显式 `source_coalesced_aqe` 的资格拒绝语义不变，串联 Hash 不在此生产准入范围。
@@ -1491,7 +1495,35 @@ Worker 准入后，原 Coordinator 调用 source observer 的 validate_source_re
 
 固定依据实读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` ASPE.scala:362–381 的成本选择/PP-LP 采用、585–616 的两次源缓存选择和 QueryStageExec.scala:209–220 的实际复用；AdaptiveQueryExecSuite.scala:520–536 的 Exchange reuse 断言。本项目原 compiler/prefix/read replay、registry 原 runtime/alias/版本安装、原 NativeJob 和 Coordinator 的 prepare/admit/commit/finish 已静态对账；未核读完整上游重规划/取消 suite。保持 source 创建与缓存选择权威，额外预备元数据和复核是 C++ Worker 准入边界适配，不宣称上游有本项目的 version-install API。
 
-源码已以 `194c2f4d0` 及合并 `c91137895` 发布远端 main；未编译、未运行测试或独立 review，无本批报告。原聚焦 PG/网络报告只对应旧 SHA，不能外推为这次路径替换通过。旧 CollectMetrics 拒绝断言仍待集中维护；source 创建点第二次 cache_stage 与优化后 Stage 选择的完整协调、mapper/split 与特殊属性输入域仍未闭合。本批是共用准备链和回执的代码接线，不宣称完整 AQE 验收完成；需后续集中验证原代表性查询、多个/共享输入、零域、缓存开启/关闭、Worker 拒绝、安装异常、失效/取消及 GC 生命周期。
+源码已以 `194c2f4d0` 及合并 `c91137895` 发布远端 main；未编译、未运行测试或独立 review，无本批报告。原聚焦 PG/网络报告只对应旧 SHA，不能外推为这次路径替换通过。旧 CollectMetrics 拒绝断言仍待集中维护；后续源缓存选择准入代码见下节，尚未验收；mapper/split 与特殊属性输入域仍未闭合。本批是共用准备链和回执的代码接线，不宣称完整 AQE 验收完成；需后续集中验证原代表性查询、多个/共享输入、零域、缓存开启/关闭、Worker 拒绝、安装异常、失效/取消及 GC 生命周期。
+
+### 源缓存选择与 native 图准入
+
+普通 Hash source 的两次缓存选择继续由固定 ASPE 创建流程拥有：原 Exchange 的 quick lookup 在遍历 child 前，`cache_stage(stage.plan.canonicalized, stage)` 在实际 `new_query_stage` 后。两处共用 `select_stage_reuse`；通用 execution 默认仍直接复用，native 对同一个已认证 cut 也直接复用。若缓存选中了另一实际 cut，native 在任何本轮新 Stage materialize/submit 前暂停遍历，把当前完整 PP 中该 cut 的所有 occurrence 替换为选中 producer；位置 Alias 保每个分支的 ExprId/类型/nullability/metadata。这个替换按真实指针复制祖先，不能用会丢弃结构相等替换的通用 TreeNode transform；CollectMetrics 祖先沿原 native view 保同一观测。每个 source occurrence 复制选中 Exchange 并保原消费位置的逻辑链接/tags，不改共享缓存 producer；位置 Project 与并发 main `4c80eda18` 的 NATIVE_SHUFFLE_OCCURRENCE/全列 Alias 合同对齐，原 ASPE 能将复用后的实际分支关联到原逻辑 occurrence；compiler 在截断该 producer 子树时仍收集这个原 Exchange 的 alias 见证，随原 prefix/registry 认证。不同输出 ExprId 的位置 Project 留在 Exchange 外；裸 cached occurrence 的输出身份若不同，编译明确拒绝，不能把它登记成无效 native alias。
+
+该候选保当前 LP，通过原 pending_replan、SourceReplan compiler/prefix、prepared registry、Coordinator 原图/Job 安装和 source 回执采用，不触发另一次成本选择，不创建第二安装器。 cache-only 提案保留当前 LP 尚未消费的 Stage 替换记录；成本重规划仍按原规则在采用已改写 LP 后清空记录。暂停时不记录/提交这轮未完成的 Stage 创建结果；兄弟分支不继续创建，原队列等待同一准入屏障。源 Stage ID 已消耗即不归还，native 身份预算仍由原查询 owner 单调签发。已经签发的 runtime 和原物化/Attempt 不撤销；未被采用的创建对象由原 registry close 沿原 cell 关闭/撤销。
+
+缓存可能持有已创建但尚未提交的实际 Stage。registry 的 `replan_input(stage, source_cache)` 仅为这种边界接受原 context 中按 `stage.plan.canonicalized` 找到的同一 Stage；它仍逐项核实际 signed Exchange、runtime、outcome、reader、非失败和非撤销状态。普通输入继续要求真实 source submission 记录；compiler 持实际 context/cache probe 的 Roots，并在 Worker 准入后及安装回执处重核缓存选择、reuse 开关与原边界身份，不把 canonical 等价当作 native cut 身份，也不把 pending Stage 写成已物化。
+
+已安装回执采用候选后，重新沿原 source Stage 创建/缓存命中/提交流程继续。拒绝只记该原 cut 与该实际缓存 Stage 的组合；恢复原已安装 PP，允许为该 occurrence 创建原 producer，缓存条目与查询级 reuse 配置不改，避免相同选择无穷申请或 source PP 偷换到另一个 native cut。没有 graph-admission backend、重规划关闭或首个真实物化围栏尚未出现时，同样保原 producer；这是现有 C++ 已安装 EP 与物化围栏适配，区别于 JVM 可以直接按缓存 Stage 的 Future 调度。后续 cache 选中别的实际对象仍能重新提案。失效恢复清除待决选择及旧拒绝；成功/失败/取消的原 action close 释放新提案与拒绝 Roots，原 registry/observer 保运行时收尾权威。
+
+本包经用户明确确认扩大现有准入状态转换后实现，初始源码提交 `2f28e9556`，合并并发模块拆分 `5c2e81f8c`；occurrence alias/LP 记录交接随同完成。实读固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` ASPE.scala:585–642 的两次缓存选择、QueryStageExec.scala:200–220 的真实 Shuffle 与复用 outcome，以及 AdaptiveQueryExecSuite.scala:520–536 的 reuse 断言；项目实读原 action receipt/close、registry runtime/record/close、compiler 输入复核与 TreeNode transform 的 equal-copy 行为，并读取 reuse_exchange_and_subquery_test.cpp 的实际 fixture。未核读完整上游失败/取消 suite。未新增或执行测试、未编译或独立 review，无本包运行报告；仍需集中覆盖不同 cut 的第一次/第二次命中、未提交缓存 Stage、共享分支、同 cut 直接复用、首次无物化围栏、关闭优化、Worker 拒绝、缓存变化、失效/取消与 GC。mapper/split、特殊属性输入域及旧 CollectMetrics 断言不在本次新增支持范围。
+
+### Mapper／split 输入域：下一完整工作包
+
+当前取证基线 `240cb85a9`。`NativeAQEShuffleReadGeneration::select` / `read_range` 已把四种 source PartitionSpec 映射为半开 mapper×reducer 矩形；`PlanInput::shuffle` 已携带 Task-ID 排序 mapper 范围及 reducer 范围，原 Worker Shuffle 路径可以承接这些坐标。这个事实不证明 source candidate 已可采用：`PhysicalShuffleReadGroup` / `shuffle_read_analysis.hpp` 仍只证明完整 mapper 域下的连续 reducer 分组，`replay_source_shuffle_read_boundaries` 只合并既有 reducer Task。typed validation 的 MapRange 目前限定 probe 能力，普通 Shuffle 覆盖要求每个 reducer 的完整 mapper 域，且拒绝重复输入；不能只移除 source replay 的 mapper/split 拒绝分支。
+
+拟议完整包扩展原输入合同及其证明，沿原模块实现，不新增 Worker 数据协议、Stage 类型、执行引擎或运行时输出权威。source compiler 保存四种 specs 的实际二维域、原 mapper Task-ID 排序及真实 read occurrence；原 plan 层区分独立 row/probe 覆盖与 Join 的联合配对覆盖，签发 typed 结果；master replay 从原计算模板生成对应 Task 输入/分区身份，并同步后续完整 mapper 域与 immutable Job definition；entry prefix/registry 保存原 specs 和来源围栏，source 回执/恢复消费同一已认证版本。mapper 序号绝不能当作 Task ID；改变后缀 Task 个数须继续保原 Result/source Job、冻结域、输入输出 schema 与现有取消/安装失败合同。
+
+覆盖证明须区分两类语义。local／单侧 split 的矩形并集必须覆盖原输入不重不漏；普通 coalesced reducers 继续用原紧凑边界路径。skew Join 不能要求两侧 specs 相等，也不能把重复 partner 判成多读错误：按 source 顺序将左右 specs 配对，证明每个 reducer 的左右 mapper 配对空间恰好覆盖，并按 join type 限制可拆的一侧，避免 outer/semi/anti 重复产生未匹配结果。物理属性与本地计算能力仍由原 source ValidateRequirements／native fragment contract 判定；不能用放宽验证把本地不支持的计算签发为可执行。零 mapper、真实全零、被统计省略的空域分别证明；未知统计不等于空数据，不逐 cell 展开大矩阵。
+
+固定上游已实读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ShuffledRowRDD.scala:175–226 四种 reader 坐标、OptimizeShuffleWithLocalRead.scala 的 PartialMapper 生成与 OptimizeSkewedJoin.scala:100–190 的按 join type 分侧拆分和笛卡尔配对；AdaptiveQueryExecSuite.scala:258–282 的 local read 分区计数及 817–845 的 SMJ/SHJ join-type suite 入口。尚未核读完整用例和 MapOutputTracker preferred-location 合同，不能据输入矩形已有源码宣称 locality 或端到端 skew 已迁移。需要集中验非连续 Task ID、共享输入独立布局、不同侧分片数、配对重复/遗漏、零域、关闭规则、Worker 拒绝、输入失效和取消/GC。
+
+用户已确认按固定 Spark 实现推进；不再将普通源码机制翻译／必要适配列为待确认阻塞。当前已写入共用 `execution::shuffle_partition_range`，严格按 ShuffledRowRDD 四种规格生成半开 mapper×reducer 区间；原 NativeAQE reader 与 candidate compiler 共用这一转换，不再各自解释规格。compiler 为每个真实输入记录原 mapper 基数及数值矩形，在既有输入围栏复核基数不变；坐标仍是排序域序号，不转成或冒充 Task ID。
+
+`plan/shuffle_read_layout.hpp` 提供值类型覆盖证明：独立读取用矩形边界扫描证明覆盖不重不漏，Join 配对按 source 顺序检查两侧 reducer 域一致，再证明 mapper 配对空间覆盖，并显式限制可拆侧；空 partner 不能用空笛卡尔积掩盖 outer 未匹配行重复。存储只随规格数增长，不展开 mapper×reducer 块矩阵。普通 reducer replay 已消费独立覆盖证明，省略桶只能加入原实际 MapStats／零 mapper 证明的 padding。Join 配对函数尚未接到 native Task 签发，不据函数存在宣称 skew Join 可执行。
+
+当前模块完成的是规格转换、输入域捕获/围栏与覆盖证明原语；完整 mapper/split Task 重放、真实 Join 类型到允许拆分侧的签发、后续 mapper 域重绑及 registry 恢复接线仍未完成，旧 mapper/split 执行资格拒绝保留。source LP/PP、Worker 数据协议和原调度／输出权威未改变。用户要求本模块收尾推送 main 后停下，后续接线不在本次停止前启动。未新增或执行测试、未编译或独立 review，无本模块运行报告；未验证任何新的运行支持范围。
 
 ### 共享 producer 的见证与消费位置
 

@@ -5,7 +5,7 @@
   "sync": "讨论中由用户提出检查，不设定时任务",
   "branch_check": "0778c15e1b7745e56d826b7f3af23c720f4dc1ec",
   "branch_check_scope": "读取六工作线及验收聊天的最新可见轮次，核对发布祖先关系及相关文档；非全仓实现审计，未触发工作线、构建或测试。",
-  "updated": "2026-11-26",
+  "updated": "2026-11-27",
   "risks": [
     {
       "id": "R1",
@@ -1503,16 +1503,18 @@
       "owner": "优化器",
       "owner_line": "优化器",
       "status": "方案成型",
-      "goal": "对照固定Spark源清单核实规则框架、批次、关系改写、统计/CBO和真实规划消费者；保留既有成果，形成可执行剩余工作。",
-      "next": "沿固定源清单、当前调用链及可复用报告逐项核实并回填原任务；确认实现或证据缺口后登记关联工作，不自行运行产品测试。",
+      "goal": "以已绑定LP为输入，对照固定Spark源清单核实规则框架、批次、关系改写、统计/CBO和真实规划消费者；保留既有成果，形成LP→EP第一层的可执行剩余工作。PG解析、名称绑定、Star/视图展开及PG→LP构造不纳入本任务。",
+      "next": "按roadmap的LP→EP第一层边界，先核必要降低产物的实际native及PP/RDD消费者，选首个确认源码缺口；再补该包必要依赖并核默认/关闭组合。14类角色接口不等于表达式算法完成；不自动重做43文件规则队列，不运行编译或测试。",
       "acceptance": "按适用源清单回填已实现/已接入/已验证/明确受限/待核实，区分规则资格、默认启用和关闭路径；确认缺口关联具体规则/规则组Feature或框架/统计/补证Task，不预设都需重做，不凭缺报告创建Bug。",
-      "note": "新增核实任务；目标与原则已确定，具体做法由执行者形成。本次未新增源码核实、实现或产品验证结论，已有任务状态及证据保留。",
+      "note": "2026-11-27于同步远端main 02aa18cbb后静态核查：真实QueryExecution::optimized_plan消费Optimizer；43文件源码队列已到末项，运行验证均未由本轮执行。已在原roadmap明确LP→EP六层调用入口及第一层四类工作边界：必要降低产物闭包、依赖表达式/native实现、统计/CBO交接、默认批次与配置组合。未重新独立审计43份全部算法、全部算子或恢复域；仅清单交付，无新增产品代码/验证，不升级父任务或既有切片状态。",
       "published": false,
       "delivery": "",
       "accepted": false,
       "documents": [
         "docs/design/planning/spark-framework.md#optimizer-migration-goal",
-        "docs/reference/optimizer-framework.md"
+        "docs/reference/optimizer-framework.md",
+        "docs/development/roadmap.md#bound-lp-to-ep-work-order",
+        "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
       ],
       "depends_on": [],
       "related_task_ids": [
@@ -3565,9 +3567,9 @@
       "status": "方案成型",
       "published": true,
       "accepted": false,
-      "delivery": "生产SourceReplan已以194c2f4d0及合并c91137895改用共用compiler/prefix/read replay/prepared registry，并在原Worker准入及安装回执处复核输入。本批共享producer的cut见证改为按实际节点唯一收集，保留逐分支read路径；修正module owner及tracker旧接线描述。未编译/测试/review，无本批报告。",
-      "next": "继续source创建点第二次缓存选择与优化后Stage选择协调，mapper/split及特殊属性输入域；集中维护旧CollectMetrics拒绝断言并验代表性PG/网络、共享输入、零域、关闭优化、拒绝/安装异常/失效/取消/GC。当前仍不编译/测试。",
-      "note": "固定Stage/父域是旧读区间安装限制，不是目标架构；已启动和已物化域冻结，未启动后缀按原Coordinator/DAG/OutputTracker/NativeJob权威安装。当前生产driver消费共用候选编译、prefix合并、普通reducer规格重放及sealed prepared registry；source输入由实际Session/context/Stage/runtime/reader认证，原物化和Attempt权威不变。真实Job依赖与EP Task依赖分别保留，零Task仍纳入source父闭包，EP historical_stages只按Task可达性。外部Roots持source/candidate/alias与指标目标，Task/Job wire不持规划图；指标视图共享原观测，原完成账本不替换。共享Hash producer按实际节点唯一收集cut见证，消费路径仍逐occurrence记录；native qualified reuse使用共享Exchange加Project/Alias，一般ReusedExchange叶子仍拒绝。源缓存前置命中/未命中已复核，创建点第二次缓存选择与优化后Stage协调尚未闭合；mapper/split及特殊输入域仍未支持。生产接线完成与运行验收分开，未宣称完整AQE闭合或默认切换；仍不编译/测试。",
+      "delivery": "生产SourceReplan以194c2f4d0/c91137895接共用compiler/prefix/read replay/prepared registry，39eb62fa4保共享cut唯一见证与各消费路径。源码2f28e9556/并发合并5c2e81f8c的源两次缓存选择增加Reuse/Create/Defer；不同cut在Stage提交前提案完整PP，沿原pending_replan/Coordinator安装回执；未提交缓存Stage须实际cache与registry runtime/outcome/reader认证；截断缓存producer仍签发source occurrence alias，保每个位置逻辑链接和原LP待替换Stage记录；拒绝保原producer，失效/close清理。未编译/测试/review，无本批报告。 本次已写四种source specs共用区间转换、compiler原mapper基数/矩形捕获及围栏、plan独立/Join配对覆盖证明；普通reducer replay消费独立证明。Join配对尚未接Task签发，mapper/split完整重放尚未支持；未编译/测试/review。",
+      "next": "用户已确认固定Spark输入域翻译；按用户最新要求，当前区间/覆盖证明模块收尾push main后停下。后续恢复时接完整mapper/split Task重放、实际Join类型/左右角色资格签发、下游mapper域重绑和registry/source恢复，再集中验收。不能以原语存在替代执行支持。",
+      "note": "固定Stage/父域是旧读区间安装限制，不是目标架构；已启动和已物化域冻结，未启动后缀按原Coordinator/DAG/OutputTracker/NativeJob权威安装。当前生产driver消费共用候选编译、prefix合并、普通reducer规格重放及sealed prepared registry；source输入由实际Session/context/Stage/runtime/reader认证，原物化和Attempt权威不变。真实Job依赖与EP Task依赖分别保留，零Task仍纳入source父闭包，EP historical_stages只按Task可达性。外部Roots持source/candidate/alias与指标目标，Task/Job wire不持规划图；指标视图共享原观测，原完成账本不替换。共享Hash producer按实际节点唯一收集cut见证，消费路径仍逐occurrence记录；native qualified reuse使用共享Exchange加Project/Alias，一般ReusedExchange叶子仍拒绝。源缓存前置命中/未命中已复核，两次缓存选择均接不同cut的完整PP准入；原LP保留，实际指针复制及位置Alias保输出/观测身份。没有graph-admission、关闭优化或尚无首个真实物化围栏时拒绝可选跨cut替换，保原producer且不改source cache；mapper/split及特殊输入域仍未支持。生产接线完成与运行验收分开，未宣称完整AQE闭合或默认切换；仍不编译/测试。",
       "documents": [
         "docs/reference/spark-aqe.md#native-source-replan-graph"
       ],
@@ -8110,7 +8112,7 @@
         "status": "待讨论",
         "next": "已有底座与明确主链缺口分别保留，按本节点固定源合同形成最小完整方案；不重新讨论跨语言是否必做。",
         "acceptance": "固定Spark源职责逐项翻译；冲突按DuckDB承接并记录差异；约定执行范围和剩余范围明确，有匹配制品及验收证据。",
-        "note": "复核结论：已有底座，算子主链未接；固定源职责：源generator逐输入行生成多行并保持requiredChildOutput，outer/terminate/非确定性初始化均有语义。；实际已有：Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。；确认缺口：新BasicOperators/native region没有通用GenerateExec lowering；Expand的UNNEST只覆盖自己的list展开，不能当成通用generator。旧链generator受固定integer_series_get资格限制。；待核：分别核通用generator的outer/terminate/关联输入和现native table函数；保留旧链已支持series，不据无类名抹除。；依据：modules/query/catalyst/src/optimizer/replace_operators.cpp:50、modules/query/native_planning/src/physical.cpp:1030、modules/query/native_planning/src/fragment.cpp:304、modules/query/spark_task/src/region.cpp:132、modules/query/execution/src/spark_strategies.cpp:194；本轮静态复核，未修改实现或运行测试。",
+        "note": "复核结论：已有底座，算子主链未接；固定源职责：源generator逐输入行生成多行并保持requiredChildOutput，outer/terminate/非确定性初始化均有语义。；实际已有：Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。；确认缺口：新BasicOperators/native region没有通用GenerateExec lowering；Expand的UNNEST只覆盖自己的list展开，不能当成通用generator。旧链generator受固定integer_series_get资格限制。；待核：分别核通用generator的outer/terminate/关联输入和现native table函数；保留旧链已支持series，不据无类名抹除。；依据：modules/query/catalyst/src/optimizer/replace_operators.cpp:50、modules/query/native_planning/src/physical.cpp:1030、modules/query/native_planning/src/fragment.cpp:304、modules/query/spark_task/src/region.cpp:132、modules/query/execution/src/spark_strategies.cpp:194；本轮静态复核，未修改实现或运行测试。 ALL集合专用ReplicateRowsExec/窄RDD/原生流式range及格式94/Task105消费者源码已接；未编译/未运行，通用Generate与outer/terminate仍未纳入，见docs/reference/catalyst-rules.md#optimizer-basic-sql-closure。",
         "published": false,
         "delivery": "未建立本具体节点的目标分支交付依据；不以此判断等价实现不存在。",
         "accepted": false,
@@ -8131,7 +8133,7 @@
           "modules/query/spark_task/src/region.cpp",
           "modules/query/execution/src/spark_strategies.cpp"
         ],
-        "completed_scope": "Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。",
+        "completed_scope": "Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。 ALL集合专用ReplicateRowsExec/窄RDD/原生流式range及格式94/Task105消费者源码已接；未编译/未运行，通用Generate与outer/terminate仍未纳入，见docs/reference/catalyst-rules.md#optimizer-basic-sql-closure。",
         "goal": "承接 GenerateExec 在固定 Spark 源码中的职责，按 Epic 原则完成翻译或 DuckDB 等价适配并接入真实消费者；保留已有完成范围，补齐剩余能力及匹配验收。",
         "pre_audit_note": "主体：侧聊记录缺项或需等价承接，待逐项源核查；执行：待核实；验证：未确认。 尚未逐项核实的范围不算未实现，也不将限定通过推成整个算子通过。",
         "confirmed_gaps": [
@@ -8223,7 +8225,7 @@
           },
           "previous_status": "待讨论",
           "method": "静态源码/调用方/既有报告核查；未编译、未运行测试",
-          "status_basis": "已有底座，算子主链未接：Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。 尚缺：新BasicOperators/native region没有通用GenerateExec lowering；Expand的UNNEST只覆盖自己的list展开，不能当成通用generator。旧链generator受固定integer_series_get资格限制。",
+          "status_basis": "已有底座，算子主链未接：Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。 尚缺：新BasicOperators/native region没有通用GenerateExec lowering；Expand的UNNEST只覆盖自己的list展开，不能当成通用generator。旧链generator受固定integer_series_get资格限制。 ALL集合专用ReplicateRowsExec/窄RDD/原生流式range及格式94/Task105消费者源码已接；未编译/未运行，通用Generate与outer/terminate仍未纳入，见docs/reference/catalyst-rules.md#optimizer-basic-sql-closure。",
           "name_search": {
             "src": [],
             "include": [],
@@ -8235,7 +8237,7 @@
         "basic_implementation": {
           "classification": "已有底座，算子主链未接",
           "at": "2026-11-25T18:44:55+08:00",
-          "basis": "Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。 新BasicOperators/native region没有通用GenerateExec lowering；Expand的UNNEST只覆盖自己的list展开，不能当成通用generator。旧链generator受固定integer_series_get资格限制。",
+          "basis": "Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。 新BasicOperators/native region没有通用GenerateExec lowering；Expand的UNNEST只覆盖自己的list展开，不能当成通用generator。旧链generator受固定integer_series_get资格限制。 ALL集合专用ReplicateRowsExec/窄RDD/原生流式range及格式94/Task105消费者源码已接；未编译/未运行，通用Generate与outer/terminate仍未纳入，见docs/reference/catalyst-rules.md#optimizer-basic-sql-closure。",
           "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
         },
         "status_revision": {
@@ -8247,7 +8249,7 @@
         "basic_followup": {
           "kind": "已有底座，算子主链未接",
           "source_contract": "源generator逐输入行生成多行并保持requiredChildOutput，outer/terminate/非确定性初始化均有语义。",
-          "existing": "Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。",
+          "existing": "Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。 ALL集合专用ReplicateRowsExec/窄RDD/原生流式range及格式94/Task105消费者源码已接；未编译/未运行，通用Generate与outer/terminate仍未纳入，见docs/reference/catalyst-rules.md#optimizer-basic-sql-closure。",
           "confirmed_gap": "新BasicOperators/native region没有通用GenerateExec lowering；Expand的UNNEST只覆盖自己的list展开，不能当成通用generator。旧链generator受固定integer_series_get资格限制。",
           "evidence": [
             {
@@ -30786,9 +30788,9 @@
         "status": "方案成型",
         "published": true,
         "accepted": false,
-        "delivery": "生产SourceReplan已以194c2f4d0及合并c91137895改用共用compiler/prefix/read replay/prepared registry，并在原Worker准入及安装回执处复核输入。本批共享producer的cut见证改为按实际节点唯一收集，保留逐分支read路径；修正module owner及tracker旧接线描述。未编译/测试/review，无本批报告。",
-        "next": "继续source创建点第二次缓存选择与优化后Stage选择协调，mapper/split及特殊属性输入域；集中维护旧CollectMetrics拒绝断言并验代表性PG/网络、共享输入、零域、关闭优化、拒绝/安装异常/失效/取消/GC。当前仍不编译/测试。",
-        "note": "固定Stage/父域是旧读区间安装限制，不是目标架构；已启动和已物化域冻结，未启动后缀按原Coordinator/DAG/OutputTracker/NativeJob权威安装。当前生产driver消费共用候选编译、prefix合并、普通reducer规格重放及sealed prepared registry；source输入由实际Session/context/Stage/runtime/reader认证，原物化和Attempt权威不变。真实Job依赖与EP Task依赖分别保留，零Task仍纳入source父闭包，EP historical_stages只按Task可达性。外部Roots持source/candidate/alias与指标目标，Task/Job wire不持规划图；指标视图共享原观测，原完成账本不替换。共享Hash producer按实际节点唯一收集cut见证，消费路径仍逐occurrence记录；native qualified reuse使用共享Exchange加Project/Alias，一般ReusedExchange叶子仍拒绝。源缓存前置命中/未命中已复核，创建点第二次缓存选择与优化后Stage协调尚未闭合；mapper/split及特殊输入域仍未支持。生产接线完成与运行验收分开，未宣称完整AQE闭合或默认切换；仍不编译/测试。",
+        "delivery": "生产SourceReplan以194c2f4d0/c91137895接共用compiler/prefix/read replay/prepared registry，39eb62fa4保共享cut唯一见证与各消费路径。源码2f28e9556/并发合并5c2e81f8c的源两次缓存选择增加Reuse/Create/Defer；不同cut在Stage提交前提案完整PP，沿原pending_replan/Coordinator安装回执；未提交缓存Stage须实际cache与registry runtime/outcome/reader认证；截断缓存producer仍签发source occurrence alias，保每个位置逻辑链接和原LP待替换Stage记录；拒绝保原producer，失效/close清理。未编译/测试/review，无本批报告。 本次已写四种source specs共用区间转换、compiler原mapper基数/矩形捕获及围栏、plan独立/Join配对覆盖证明；普通reducer replay消费独立证明。Join配对尚未接Task签发，mapper/split完整重放尚未支持；未编译/测试/review。",
+        "next": "用户已确认固定Spark输入域翻译；按用户最新要求，当前区间/覆盖证明模块收尾push main后停下。后续恢复时接完整mapper/split Task重放、实际Join类型/左右角色资格签发、下游mapper域重绑和registry/source恢复，再集中验收。不能以原语存在替代执行支持。",
+        "note": "固定Stage/父域是旧读区间安装限制，不是目标架构；已启动和已物化域冻结，未启动后缀按原Coordinator/DAG/OutputTracker/NativeJob权威安装。当前生产driver消费共用候选编译、prefix合并、普通reducer规格重放及sealed prepared registry；source输入由实际Session/context/Stage/runtime/reader认证，原物化和Attempt权威不变。真实Job依赖与EP Task依赖分别保留，零Task仍纳入source父闭包，EP historical_stages只按Task可达性。外部Roots持source/candidate/alias与指标目标，Task/Job wire不持规划图；指标视图共享原观测，原完成账本不替换。共享Hash producer按实际节点唯一收集cut见证，消费路径仍逐occurrence记录；native qualified reuse使用共享Exchange加Project/Alias，一般ReusedExchange叶子仍拒绝。源缓存前置命中/未命中已复核，两次缓存选择均接不同cut的完整PP准入；原LP保留，实际指针复制及位置Alias保输出/观测身份。没有graph-admission、关闭优化或尚无首个真实物化围栏时拒绝可选跨cut替换，保原producer且不改source cache；mapper/split及特殊输入域仍未支持。生产接线完成与运行验收分开，未宣称完整AQE闭合或默认切换；仍不编译/测试。",
         "documents": [
           "docs/reference/spark-aqe.md#native-source-replan-graph"
         ],
@@ -31327,7 +31329,7 @@
         },
         {
           "name": "GenerateExec",
-          "translation": "Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。",
+          "translation": "Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。 ALL集合专用ReplicateRowsExec/窄RDD/原生流式range及格式94/Task105消费者源码已接；未编译/未运行，通用Generate与outer/terminate仍未纳入，见docs/reference/catalyst-rules.md#optimizer-basic-sql-closure。",
           "execution": "modules/query/catalyst/src/optimizer/replace_operators.cpp:50；modules/query/native_planning/src/physical.cpp:1030；modules/query/native_planning/src/fragment.cpp:304；modules/query/spark_task/src/region.cpp:132；modules/query/execution/src/spark_strategies.cpp:194",
           "verification": "未对齐完整节点专项报告，不是未实现结论",
           "remaining": "新BasicOperators/native region没有通用GenerateExec lowering；Expand的UNNEST只覆盖自己的list展开，不能当成通用generator。旧链generator受固定integer_series_get资格限制。 待核：分别核通用generator的outer/terminate/关联输入和现native table函数；保留旧链已支持series，不据无类名抹除。",
@@ -31347,7 +31349,7 @@
           "basic_implementation": {
             "classification": "已有底座，算子主链未接",
             "at": "2026-11-25T18:44:55+08:00",
-            "basis": "Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。 新BasicOperators/native region没有通用GenerateExec lowering；Expand的UNNEST只覆盖自己的list展开，不能当成通用generator。旧链generator受固定integer_series_get资格限制。",
+            "basis": "Catalyst Generate/ReplicateRows与分析/集合重写已存在；旧兼容链native integer series/ordinality有实际GeneratorNode/Task执行。 新BasicOperators/native region没有通用GenerateExec lowering；Expand的UNNEST只覆盖自己的list展开，不能当成通用generator。旧链generator受固定integer_series_get资格限制。 ALL集合专用ReplicateRowsExec/窄RDD/原生流式range及格式94/Task105消费者源码已接；未编译/未运行，通用Generate与outer/terminate仍未纳入，见docs/reference/catalyst-rules.md#optimizer-basic-sql-closure。",
             "scope": "仅限已描述的实际承接子域，不认证完整源节点；已有底座不等于该节点主链已接。"
           },
           "followup_kind": "已有底座，算子主链未接"
@@ -42123,7 +42125,7 @@
       ],
       "rand": "既有资格门禁不变",
       "validation": "编译与测试限制仍有效；只静态核查，不执行documentation runner；解除须由用户明确授权",
-      "next": "B01–B04限定域源码接续及静态复审已完成；运行验证仍待用户明确解除编译/测试禁令，不自动扩展相邻能力；DOUBLE除法门禁保持",
+      "next": "本轮Join/集合消费者必要源码接入及独立静态复审收尾；后续运行验收按用户要求暂停，DOUBLE/Rand及JSON/CSV边界不变",
       "review": {
         "status": "独立静态复审v2完成，无剩余可操作文档finding",
         "scope": "本次Optimizer状态修订/必要接口分类/B01–B04关键接缝；未重新独立审计43全文、Analyzer历史节或全仓",
@@ -42168,6 +42170,24 @@
         "runtime_validation": "禁止编译和所有测试/文档runner；批次/入口/准备Job fixture断言均未运行，不证明Coordinator/Worker真实执行",
         "review": "固定完整源码快照独立静态复审及v2增量复核完成；两处fixture前提缺陷已修正，无剩余可操作finding；未扩为运行或全仓验收",
         "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
+      },
+      "consumer_followup": {
+        "scope": "用户选择继续普通Join/集合消费者；本轮仅写代码与静态复审，禁止编译/全部测试/runner预览",
+        "existing": "Right/Full SHJ、BHJ/BNLJ限定完整build、Union及DISTINCT集合降低已有；不重复实现",
+        "confirmed_gaps": [
+          "原Right/Full SMJ执行/QE/RDD及显式片段缺口本轮补入，尚无运行验证",
+          "原ALL准入/物理/窄RDD/Task复制缺口本轮补入，类型/通用Generate边界保留"
+        ],
+        "proposed": "已确认边界：先Right/Full SMJ，再集合ALL专用ReplicateRows消费者；不扩通用generator或类型族",
+        "approval": "用户明确同意两项公共描述/必要片段资格扩展，先Join后ALL；不编译、不测试",
+        "runtime_validation": "前轮构建主动中断，零测试；当前不运行编译、测试或任何runner",
+        "owner": "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure",
+        "implementation": "Right/Full SMJ的执行/QE/RDD/原生类型、双Sort及右序/Full无序；ALL复用源规则并增加限定ReplicateRowsExec/OneToOne/native streaming range及原生树证明；正式RDD→EP的Right/Full准入、ReplicateRows body/cutoff/鲜明值身份/GeneratorNode专用角色及master精确格式94编码一并接齐",
+        "default_enablement": "保持固定JoinSelection/Replace Operators顺序分支；Before接受已认证ALL键，After仅绑定属性的ReplicateRows Generate；普通Generate仍拒绝",
+        "duckdb_qualification": "2.0.0原生RIGHT/OUTER和streaming range/projected_input；SMJ格式92/93最低Task104，复制格式94最低Task105；唯一typed完整输入/RowLocal/精确参数及列绑定/checked count转换，原生SUM类型不重定义",
+        "remaining": "非等值BNLJ Full全局build匹配协调、通用Generator和更宽集合类型族未纳入；运行未验证",
+        "review": "隔离完整源码快照的独立静态复审覆盖消费者、协议、断言及owner；旧文档、Task104降级断言长度、RemoteTask空输入引用夹具问题已修，结论不替代编译或运行验证；main集成复审另发现正式EP旧SMJ/生成body消费者缺项，已补齐并增加未运行正式compile断言，两位独立agent在隔离完整集成快照复核后无剩余可操作finding；未编译/未测试",
+        "assertion_sources": "codec、真实Hash RDD、正式compile默认/可选关闭ALL消费者、协议/Region/base/Protobuf/指标封套及PG独立oracle断言均未运行"
       }
     }
   }

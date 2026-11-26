@@ -59,6 +59,13 @@ ReadLayout ordinary_boundaries(const NativeSourceReplanCompilation::Input &input
     }
     prove_empty(previous_end,input.buckets);
     layout.boundaries.push_back(input.buckets);
+    // The shared source-layout proof also checks ordinary reducer reads. Add
+    // only the omitted cells already justified by this exact MapStats/zero-map
+    // witness; unknown or nonempty cells are never padding.
+    auto ranges=input.read_ranges;
+    for (auto reducer:layout.padding) ranges.push_back({0,input.mappers,reducer,reducer+1});
+    require(complete_shuffle_read_layout(input.mappers,input.buckets,ranges),
+        "source read replay has overlapping or incomplete mapper/reducer coverage");
     return layout;
 }
 } // namespace
