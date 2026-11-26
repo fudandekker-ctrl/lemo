@@ -32,6 +32,9 @@
 #include "lemo/catalyst/expressions/window_expressions.hpp"
 #include "lemo/catalyst/plans/logical/local_relation.hpp"
 #include "lemo/catalyst/expressions/pipe_operators.hpp"
+#include "lemo/catalyst/analysis/get_column_by_ordinal.hpp"
+#include "lemo/catalyst/analysis/get_view_column_by_name_and_ordinal.hpp"
+#include "lemo/catalyst/errors/query_compilation_errors.hpp"
 #include <unordered_map>
 namespace lemo::catalyst {
 namespace {
@@ -61,7 +64,7 @@ std::optional<Expression::Ptr> ColumnResolutionHelper::resolve_literal_function(
     return {};
 }
 Expression::Ptr ColumnResolutionHelper::resolve_expression(const Expression::Ptr &expression, const ByName &by_name,
-        const std::function<LogicalPlan::Attributes()> &, bool throws, bool include_last_resort) const {
+        const std::function<LogicalPlan::Attributes()> &get_candidates, bool throws, bool include_last_resort) const {
     if (!expression) throw std::invalid_argument("null column expression");
     std::function<Expression::Ptr(const Expression::Ptr &, bool)> inner;
     inner = [&](const Expression::Ptr &e, bool top) -> Expression::Ptr {
@@ -69,7 +72,22 @@ Expression::Ptr ColumnResolutionHelper::resolve_expression(const Expression::Ptr
             if (e->resolved()) return e;
             if (const auto lambda = CurrentAccess::get().cast<const LambdaFunction>(e); lambda && !lambda->bound()) return e;
             Expression::Ptr resolved;
-            if (const auto attr = CurrentAccess::get().cast<const UnresolvedAttribute>(e)) {
+            if (const auto ordinal = CurrentAccess::get().cast<const GetColumnByOrdinal>(e)) {
+                const auto candidates = get_candidates();
+                if (ordinal->ordinal() < 0 || static_cast<size_t>(ordinal->ordinal()) >= candidates.size())
+                    throw QueryCompilationErrors::ordinal_out_of_bounds_error(ordinal->ordinal(), candidates);
+                resolved = candidates[ordinal->ordinal()];
+            } else if (const auto view = CurrentAccess::get().cast<const GetViewColumnByNameAndOrdinal>(e)) {
+                LogicalPlan::Attributes matched;
+                for (const auto &candidate : get_candidates())
+                    if (column_resolution_settings().name_comparator(candidate->name(), view->col_name())) matched.push_back(candidate);
+                if (view->expected_num_candidates() < 0 || matched.size() != static_cast<size_t>(view->expected_num_candidates()))
+                    throw QueryCompilationErrors::incompatible_view_schema_change_error(view->view_name(), view->col_name(),
+                        view->expected_num_candidates(), matched, view->view_ddl());
+                // Source indexed access fails for malformed marker ordinals too.
+                // at() keeps that non-analysis failure distinct from schema drift.
+                resolved = matched.at(static_cast<size_t>(view->ordinal()));
+            } else if (const auto attr = CurrentAccess::get().cast<const UnresolvedAttribute>(e)) {
                 auto named = name_resolution_as_analysis([&] { return by_name(attr->name_parts()); });
                 if (!named) named = resolve_literal_function(attr->name_parts());
                 resolved = named ? *named : e;
@@ -98,16 +116,6 @@ Expression::Ptr ColumnResolutionHelper::resolve_expression(const Expression::Ptr
         return expression;
     }
 }
-Expression::Ptr ColumnResolutionHelper::try_resolve_data_frame_columns(const Expression::Ptr &e,
-        const std::vector<LogicalPlan::Ptr> &) const {
-    if (!e) throw std::invalid_argument("null DataFrame column expression");
-    if (const auto attr = CurrentAccess::get().cast<const UnresolvedAttribute>(e);
-        attr && attr->get_tag_value(LogicalPlan::plan_id_tag))
-        throw UnsupportedAnalysisPath("ColumnResolutionHelper DataFrame column by plan ID");
-    if (e->tree_pattern_bits().contains_pattern(TreePattern::UNRESOLVED_DF_STAR))
-        throw UnsupportedAnalysisPath("ColumnResolutionHelper DataFrame star by plan ID");
-    return e->map_children([&](const Expression::Ptr &child) { return try_resolve_data_frame_columns(child, {}); });
-}
 Expression::Ptr ColumnResolutionHelper::resolve_expression_by_plan_output(const Expression::Ptr &e,
         const LogicalPlan::Ptr &plan, bool throws, bool include_last_resort) const {
     if (!plan) throw std::invalid_argument("null column output plan");
@@ -128,10 +136,18 @@ Expression::Ptr ColumnResolutionHelper::resolve_expression_by_plan_children(cons
     }, true, include_last_resort);
 }
 std::optional<Expression::Ptr> ColumnResolutionHelper::try_resolve_column_by_plan_children(
-        const PlanningBorrow<const UnresolvedAttribute> &u, const LogicalPlan::Ptr &plan, bool) const {
+        const PlanningBorrow<const UnresolvedAttribute> &u, const LogicalPlan::Ptr &plan, bool include_last_resort) const {
     if (!u || !plan) throw std::invalid_argument("null DataFrame column dependencies");
     if (!u->get_tag_value(LogicalPlan::plan_id_tag)) throw std::invalid_argument("UnresolvedAttribute should have a Plan Id tag");
-    throw UnsupportedAnalysisPath("ColumnResolutionHelper DataFrame column by children plan ID");
+    const auto resolved = resolve_data_frame_column(u, plan->children().to_vector());
+    if (!resolved) return {};
+    return resolve_expression(*resolved, [&](const auto &parts) -> std::optional<Expression::Ptr> {
+        const auto result = plan->resolve_children(parts, column_resolution_settings().name_comparator);
+        return result ? std::optional<Expression::Ptr>{result} : std::nullopt;
+    }, [&] {
+        if (plan->children().size() != 1) throw std::logic_error("ordinal candidates require exactly one plan child");
+        return plan->children()[0]->output();
+    }, true, include_last_resort);
 }
 Expression::Ptr ColumnResolutionHelper::resolve_expr_in_assignment(const Expression::Ptr &e, const LogicalPlan::Ptr &plan) const {
     auto resolved = resolve_expression_by_plan_children(e, plan);

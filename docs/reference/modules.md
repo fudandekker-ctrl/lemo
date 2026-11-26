@@ -1063,3 +1063,5 @@ SQL routine 元数据包沿原 `lemo_catalyst_plans`：`catalog/function_resourc
 
 
 ViewResolution 与 Analyzer retained-config/ANSI companion 归 `lemo_catalyst_analysis`，同一 `analysis/view_resolution.cpp` 实现源 View.effectiveSQLConf 静态接口。View vtable/描述仍在 plans，不因 static companion 定义引入 plans→analysis 链接。CatalogTable 的 View 上下文/引用 JSON 读取复用 plans 的现有 yyjson metadata adapter。SQLConf 窄 friend 只允许原 Analyzer/View 所有者按源写入捕获 raw settings，仍复用原 ExistingScope；ResolveRelations 的两个 traced callback 保同一 Analyzer/heap authority。来源、保护门禁和未完成 native 配置资格见[ViewResolution owner](catalyst-catalog.md#view-resolution)。
+
+ColumnResolutionHelper 的 DataFrame plan ID 递归实现与零基/视图 ordinal、DataFrame star 三个永久 leaf 沿原 `lemo_catalyst_analysis`；现有 plans/expressions 的 output/metadata/AttributeSet 供其消费，不新增反向依赖或状态表，见[定向列 owner](catalyst-rules.md#column-resolution-directed)。

@@ -263,4 +263,31 @@ AnalysisException QueryCompilationErrors::hybrid_analyzer_logical_plan_compariso
         {{"fixedPointOutput", fixed_point->tree_string()}, {"singlePassOutput", single_pass->tree_string()}},
         Origin{}, "Outputs of fixed-point and single-pass analyzers do not match.");
 }
+AnalysisException QueryCompilationErrors::ordinal_out_of_bounds_error(int32_t ordinal, const LogicalPlan::Attributes &attributes) {
+    std::string names;
+    for (const auto &attr : attributes) {
+        if (!names.empty()) names += ", ";
+        names += to_sql_id(attr->name());
+    }
+    return {"COLUMN_ORDINAL_OUT_OF_BOUNDS", "22003", {{"ordinal", std::to_string(ordinal)},
+        {"attributesLength", std::to_string(attributes.size())}, {"attributes", names}},
+        CurrentOrigin::get(), "Column ordinal out of bounds"};
+}
+AnalysisException QueryCompilationErrors::incompatible_view_schema_change_error(const std::string &view, const std::string &column,
+        int32_t expected, const LogicalPlan::Attributes &actual, const std::optional<std::string> &ddl) {
+    std::string names = "[";
+    for (size_t i = 0; i < actual.size(); ++i) { if (i) names += ','; names += actual[i]->name(); }
+    names += ']';
+    return {"INCOMPATIBLE_VIEW_SCHEMA_CHANGE", "51024", {{"viewName", view}, {"colName", column},
+        {"expectedNum", std::to_string(expected)}, {"actualCols", names}, {"suggestion", ddl.value_or("CREATE OR REPLACE TEMPORARY VIEW")}},
+        CurrentOrigin::get(), "Incompatible view schema change"};
+}
+AnalysisException QueryCompilationErrors::cannot_resolve_data_frame_column(const Expression &expression) {
+    return {"CANNOT_RESOLVE_DATAFRAME_COLUMN", "42704", {{"name", "\"" + to_pretty_sql(expression.self()) + "\""}},
+        expression.origin(), "Cannot resolve dataframe column"};
+}
+AnalysisException QueryCompilationErrors::ambiguous_column_references(const Expression &expression) {
+    return {"AMBIGUOUS_COLUMN_REFERENCE", "42702", {{"name", "\"" + to_pretty_sql(expression.self()) + "\""}},
+        expression.origin(), "Ambiguous dataframe column reference"};
+}
 } // namespace lemo::catalyst

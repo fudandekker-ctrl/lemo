@@ -1261,7 +1261,7 @@ OptimizeUpdateFields 保留源匹配顺序：先对全部 WithField 的重复名
 | Alias、BinaryArithmetic、ConditionalExpression、Cast、UnresolvedAlias | 递归对应child/左右/全部children，不读取resolved/dataType或执行native绑定 |
 | UnresolvedAttribute | 源IdentifierMap大小写不敏感地检查**第一段**名字，拒绝current_date/current_timestamp/current_user/user/session_user/grouping__id/_metadata，并拒绝任何已存在PLAN_ID_TAG（值为0仍存在）。沿已有IdentifierMap，非ASCII folding明确拒绝；空nameParts从源head失败适配为out_of_range |
 | Predicate、Literal、AttributeReference、CreateNamedStruct | Predicate若同时是SubqueryExpression则拒绝，否则检查全部children（InSubquery通过其ListQuery子节点拒绝）；Literal/AttributeReference直接接受；NamedStruct检查全部children。其余表达式默认false |
-| 尚缺节点/分派 | UnresolvedSubqueryColumnAliases已有[fixed-point描述与规则](#subquery-outputs)，但single-pass Resolver/Guard分派尚未接入，Guard继续拒绝；UnresolvedStar/Base 永久节点与 NameScope helper 已按[Star 消费包](#resolve-references-star)接续，Guard 分派仍待接；GetViewColumnByNameAndOrdinal 尚未移植；[View永久描述](../../include/lemo/catalyst/plans/logical/view.hpp)已有，但single-pass Resolver/Guard分派尚未接入并继续拒绝；UpCast已有[永久描述与fixed-point规则](#resolve-up-cast)，single-pass Resolver/Guard分派尚未接入并继续拒绝；Unresolved/ResolvedInlineTable正式节点、fixed-point分析与原生求值已有，single-pass Guard分派尚未接入，继续拒绝；UnresolvedFunction已有永久描述但Guard函数分派尚未接入。没有以node_name字符串、占位节点或native callable冒充源case，未知类型仍false |
+| 尚缺节点/分派 | UnresolvedSubqueryColumnAliases已有[fixed-point描述与规则](#subquery-outputs)，但single-pass Resolver/Guard分派尚未接入，Guard继续拒绝；UnresolvedStar/Base 永久节点与 NameScope helper 已按[Star 消费包](#resolve-references-star)接续，Guard 分派仍待接；GetViewColumnByNameAndOrdinal 永久节点与 fixed-point 消费已按[定向列 owner](#column-resolution-directed)写入，single-pass 分派仍未接；[View永久描述](../../include/lemo/catalyst/plans/logical/view.hpp)已有，但single-pass Resolver/Guard分派尚未接入并继续拒绝；UpCast已有[永久描述与fixed-point规则](#resolve-up-cast)，single-pass Resolver/Guard分派尚未接入并继续拒绝；Unresolved/ResolvedInlineTable正式节点、fixed-point分析与原生求值已有，single-pass Guard分派尚未接入，继续拒绝；UnresolvedFunction已有永久描述但Guard函数分派尚未接入。没有以node_name字符串、占位节点或native callable冒充源case，未知类型仍false |
 
 **Guard为原形状门禁，不等于当前Resolver能力认证。** 例如UnresolvedRelation可通过Guard，但真实RelationResolution native lookup仍明确拒绝；Cast/算术/复杂表达式可符合源形状，实际ExpressionResolver的native类型准备仍未完成。Hybrid已消费该形状门禁，默认Analyzer/生产入口尚未装配；不能把Guard返回true推导为SQL可接受，Hybrid只回退源ExplicitlyUnsupportedResolverFeature，不能吞掉真实绑定错误或任意未实现异常。
 
@@ -1521,7 +1521,7 @@ Analyzer新增protected `simple_sanity_check_batch`及`early_batches`，五个�
 <a id="column-resolution-helper"></a>
 ## ColumnResolutionHelper：fixed-point 共享属性解析合同
 
-[ColumnResolutionHelper](../../include/lemo/catalyst/analysis/column_resolution_helper.hpp)及[实现](../../src/catalyst/analysis/column_resolution_helper.cpp)对应固定 Spark 4.0.1 `ColumnResolutionHelper.scala`。本批实际核读1–405、410–529、536–615的共享职责和调用；DataFrame按plan ID递归搜索的617–742尚未完整移植，不声称整个helper完成。保留源公开的plan output/children解析、带plan ID children lookup、assignment及variable lookup接口，以及missing attrs、outer ref、aggregate、LCA、last resort等protected接缝。SQLConf以ColumnResolutionSettings/comparator快照适配，不引入另一个作用域或单机Binder。
+[ColumnResolutionHelper](../../include/lemo/catalyst/analysis/column_resolution_helper.hpp)及[实现](../../src/catalyst/analysis/column_resolution_helper.cpp)对应固定 Spark 4.0.1 `ColumnResolutionHelper.scala`。共享解析和 DataFrame 定向递归方法均已按固定源阅读并写入；DataFrame 实现单列在 [同模块实现](../../src/catalyst/analysis/column_resolution_helper_dataframe.cpp)。literal function/native 绑定、非空变量与配置资格仍未闭合，不声称整个 helper 已验收。保留源公开的plan output/children解析、带plan ID children lookup、assignment及variable lookup接口，以及missing attrs、outer ref、aggregate、LCA、last resort等protected接缝。SQLConf以ColumnResolutionSettings/comparator快照适配，不引入另一个作用域或单机Binder。
 
 普通解析沿已有 LogicalPlan.resolve/resolve_children 和 AttributeSeq。表达式按源top-down：已resolved直接返回；未bound的LambdaFunction整子树跳过；UnresolvedAttribute先列查找、再literal function资格；嵌套field返回Alias时只保留顶层Alias，内部表达式去掉别名。UnresolvedExtractValue先解析child，再交已有ExtractValue描述工厂；不在C++取数据或计算值。复制tags并沿CurrentOrigin处理。基础表达式层NameResolutionError在analysis边界转换为保留condition/SQLSTATE/parameters/cause的AnalysisException，避免基础库反向依赖analysis。throws=false只捕获AnalysisException并返回整个原表达式，其他错误与Unsupported不被吞掉；children入口按源始终strict。
 
@@ -1529,20 +1529,35 @@ resolve_exprs_and_add_missing_attrs按源50–99实现：已完整引用不重�
 
 outer ref只沿源 outerPlan.resolveChildren 和 SubExprUtils.wrap_outer_reference；普通outer查找的AnalysisException按源抑制，其他故障透传。UnresolvedHaving对Aggregate input/output的outer查找已随[两阶段LCA](#resolve-lateral-column-alias-reference)接通；[TempResolvedColumn](#resolve-aggregate-functions)及hasTried重试/清理已接通。last resort保持outer→variables顺序：实际session/local变量manager为空（或EXECUTE IMMEDIATE排除local）时可证明无变量候选，保留未解析表达式；变量manager非空时明确拒绝未移植的VariableReference/名字规范化和资格路径，不能把已有变量当不存在。变量候选按源从最多三段的最长前缀开始，逐步剥离nested fields；view对每个候选执行原样引用名单检查，未记录的候选不参与查找，已记录的嵌套变量必须进入当前明确拒绝路径，不复制变量状态。
 
-未移植的literal functions（CURRENT_DATE/CURRENT_TIMESTAMP/CURRENT_USER/USER/SESSION_USER/grouping__id）在列未命中后明确拒绝native绑定，列优先级保留。未匹配的非ASCII名字到达literal-function查找时也明确拒绝，避免以ASCII case fold伪称完整源匹配。带PLAN_ID_TAG的UnresolvedAttribute（含0）及DataFrame star明确拒绝，不能退化为普通名称解析。LCA开启时按[两阶段LCA合同](#resolve-lateral-column-alias-reference)标记前序alias并保护未解析占位；关闭时保留输入。Aggregate的TempResolvedColumn路径按[聚合候选解析](#resolve-aggregate-functions)标记、重试和清理。GetColumnByOrdinal/GetViewColumnByNameAndOrdinal、VariableReference等描述尚未定义，不推导对应分支已支持。
+未移植的literal functions（CURRENT_DATE/CURRENT_TIMESTAMP/CURRENT_USER/USER/SESSION_USER/grouping__id）在列未命中后明确拒绝native绑定，列优先级保留。未匹配的非ASCII名字到达literal-function查找时也明确拒绝，避免以ASCII case fold伪称完整源匹配。带 PLAN_ID_TAG 的 UnresolvedAttribute（含0）与 DataFrame star 已按[定向列与视图映射](#column-resolution-directed)接续，非法计划引用仍先报错，不能无条件退化为普通名称解析。LCA开启时按[两阶段LCA合同](#resolve-lateral-column-alias-reference)标记前序alias并保护未解析占位；关闭时保留输入。Aggregate的TempResolvedColumn路径按[聚合候选解析](#resolve-aggregate-functions)标记、重试和清理。GetColumnByOrdinal/GetViewColumnByNameAndOrdinal 已按同节接续；VariableReference 等非空变量描述/绑定仍未开放。
 
 该helper已由[ResolveReferences组件](#resolve-references)消费，完整默认Resolution批次仍未装配，不能由直接属性解析通过推导完整Analyzer或默认SQL可用。已读Analyzer.scala:1453–1535,1554–1635,1745–1779以核对专用规则、冲突等待、Project/LCA/last-resort和Filter补列顺序；其余DML/对象分支已随下节主规则核读，但当前未移植。完整ResolveReferences默认开启的CollationRulesRunner必须有真实native provider，不能静默关闭或注入no-op。固定tar未定位独立ColumnResolutionHelperSuite；已核读AnalysisSuite:125–149的关系/属性案例和1342–1354的nested HAVING案例，后者依赖尚未迁移的完整规则，只作后续验收依据，未运行JVM。
 
-[本地合同测试](../../tests/catalyst/column_resolution_helper_test.cpp)验证普通output/children解析、strict/probe与非分析故障传播、嵌套Alias/native注解、assignment、unbound lambda、Connect拒绝、literal函数/列优先、Project补列及tags、Distinct/alias屏障、Aggregate grouping限制、真实Explode描述的Generate输入恢复、outer引用及变量拒绝、未知LCA保持未解析。全为计划/表达式描述操作，不执行数据，不验证PG、完整相关子查询、native collation或完整ResolveReferences。
+[本地合同测试](../../tests/catalyst/column_resolution_helper_test.cpp)验证普通output/children解析、strict/probe与非分析故障传播、嵌套Alias/native注解、assignment、unbound lambda、旧 Connect 拒绝、literal函数/列优先、Project补列及tags、Distinct/alias屏障、Aggregate grouping限制、真实Explode描述的Generate输入恢复、outer引用及变量拒绝、未知LCA保持未解析。全为计划/表达式描述操作，不执行数据，不验证PG、完整相关子查询、native collation或完整ResolveReferences。当前源码继续只写不测；该测试第127行的旧 UnsupportedAnalysisPath 断言已不适用，现在非法 plan ID 应为 CANNOT_RESOLVE_DATAFRAME_COLUMN/AnalysisException，按用户要求本包没有修改或执行测试。
 
 | 待办 / 所属模块 | 影响与完成条件 |
 |---|---|
 | ResolveReferences与CollationRulesRunner / analysis、DuckDB语义适配 | helper和ResolveReferences基础分派已有下节组件；完整Resolution批次及DML等专用分支仍缺，Sort已有下节组件，Aggregate引用解析已有下节组件；默认开启collation需真实native规则 |
 | LCA/TempResolvedColumn/变量表达式 / expressions、analysis | [LCA两阶段](#resolve-lateral-column-alias-reference)已有源机制；TempResolvedColumn已有[候选解析](#resolve-aggregate-functions)，非空变量路径仍拒绝，按各自源节点与资格继续迁移，不以single-pass注册表替代fixed-point机制 |
-| Connect定向列及特殊列描述 / expressions、analysis | plan ID列/star、GetColumnByOrdinal、View列ordinal等未支持；按源匹配深度、metadata列标记、歧义/找不到区分及strict断言补齐 |
+| Connect定向列及特殊列描述 / expressions、analysis | 永久节点与完整定向算法已按[本节](#column-resolution-directed)写入；保源深度/metadata/过滤与错误差别，生产 producer、native 输入资格及真实组合尚未验收 |
 | literal function及非ASCII匹配 / analysis、原生语义适配 | 在列查找失败后明确拒绝这些名字；按DuckDB目录/当前时间会话事实建立长期表达式及native绑定，不在C++计算 |
 | UnresolvedHaving、PipeOperator及完整缺列上下文 / plans、analysis | UnresolvedHaving描述/outer查找和LCA屏障已有；Having→Filter/聚合解析仍待迁移；PipeOperator描述及缺列递归屏障已有，PipeExpression资格和其余typed域仍待接通，节点未resolved不能当普通Filter执行 |
 
+
+<a id="column-resolution-directed"></a>
+## ColumnResolutionHelper：定向列、星号与视图输出映射
+
+本包补写固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 ColumnResolutionHelper 中完整 DataFrame 递归方法组、GetColumnByOrdinal/GetViewColumnByNameAndOrdinal 两个 top-down case，以及 unresolved.scala 的三个永久 leaf。解析继续由原 helper/LogicalPlan/AttributeSeq 承担，递归结果是帧内 Borrow/optional，不保存第二个 plan ID 注册表、候选缓存或状态权威。
+
+GetColumnByOrdinal 是零基 ordinal（与 SQL ORDER/GROUP 的一基 UnresolvedOrdinal 不同），保原 native 类型描述；只按真实候选数组取列，不插隐式 cast 或分配新 ExprId。范围错误为 COLUMN_ORDINAL_OUT_OF_BOUNDS/22003，携带 ordinal、attributesLength、attributes。GetViewColumnByNameAndOrdinal 按当前原 comparator 过滤同名输出，先严格核对 expectedNumCandidates，再取同名候选中的 ordinal，保重复列顺序；不允许“取第一个同名列”掩盖 schema drift。数量变化报 INCOMPATIBLE_VIEW_SCHEMA_CHANGE/51024，保 viewName/colName/expectedNum/actualCols 与永久 DDL 或临时重建建议。畸形 marker 的索引错误仍是非 AnalysisException，不被 probe 模式吞成普通未命中。两类节点是 Unevaluable/NonSQLExpression，复制保全部字段；View marker 的 stringArgs 隐藏修复 DDL，结构相等/Hash/JSON 仍保该字段。类型只沿现有 QualifiedNative 存储，无数据求值。
+
+定向列在常规 resolve_expression 之前运行，因此 plan ID 不存在时即使 throws=false 也报 CANNOT_RESOLVE_DATAFRAME_COLUMN/42704。无 tag 保普通名称解析；有 tag（包括0）才递归。命中计划停止向下：普通列调用 plan.resolve，metadata tag 存在时只接受单段并走原 metadata getter。源 AnalysisException 及其 native NameResolutionError 对应值仅在此命中解析处抑制；其他故障原样传播。递归列搜索把 Union 当叶子。每层返回可选 (NamedExpression, depth) 与独立 matched；完整计算兄弟结果后按深度稳定排序，唯一 depth=0 可以压过更深候选，两个 depth=0 或多个更深候选报 AMBIGUOUS_COLUMN_REFERENCE/42702，不用最近深度或相同 ExprId 自行去重。
+
+每一层都以引用集合检查候选是否仍在该层 outputSet（metadata 访问加 metadataOutput），自连接右支已被 Project 隐藏的旧身份不能混入外层。候选被过滤仍保 matched=true，后续按源允许缺列普通解析；找不到 plan ID 才是非法 DataFrame 引用。DataFrame star 单独递归为既有 ResolvedStar，不继承 Star/NamedExpression，不能直接当普通 '*' 展开。它不采用列的 Union 屏障和 depth=0 优先，多个 surviving 分支总报歧义；每层用 output+metadata 检查全部表达式引用，空输出保合法 ResolvedStar(empty)。既有 ResolveReferences 继续在下一 fixed-point 迭代消费 ResolvedStar，不新增解析批次。
+
+新增错误沿原 QueryCompilationErrors 工厂，condition/SQLSTATE/参数及原表达式 origin 对齐固定资源；诊断沿既有 to_pretty_sql/to_sql_id。所有长期节点用 PlanningFields/Member Trace、prepare/noexcept consume 及原 native qualification；递归只持当前 owner frame 内借用，不持 Catalog/Connection/执行结果。实现仍在 analysis target，基础表达式库不反向链接 analysis。
+
+**证据与保留范围：** 实读固定 ColumnResolutionHelper 的整组 resolveDataFrameColumn/ByPlanId/Recursively、resolveDataFrameStar/ByPlanId/Recursively 与 tryResolveColumnByPlanChildren，以及 unresolved.scala:916–923/1029–1048、QueryCompilationErrors 对应四工厂和固定 error-conditions.json。现有 column_resolution_helper_test.cpp:100–130 的 strict/probe、tags、native failure 与旧 plan ID 拒绝断言、固定 SQLViewSuite:885–896 的 schema 改变诊断及 DataFrameSelfJoinSuite 的 alias/歧义场景仅作源码阅读依据，均未执行；经典 Dataset 自连接测试不等于 Connect plan ID 路径验证；尝试读取固定 SparkConnectPlannerSuite 的缺失 Git blob 时上游网络失败，未据此文件作实现或覆盖声明。PG 不新增 DataFrame API 或 View 目录 producer；single-pass Resolver/Guard 与 native 输入资格仍保原域，View captured comparator/provider 匹配仍归[原 owner](catalyst-catalog.md#view-resolution)。当前只写代码，没有编译、测试、测试修改或独立 review，不宣称正式 SQL/Connect/View 可执行。
 
 <a id="resolve-references"></a>
 ## ResolveReferences：属性分派与专用边界

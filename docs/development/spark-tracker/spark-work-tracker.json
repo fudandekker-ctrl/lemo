@@ -2835,6 +2835,35 @@
       "depends_on": [],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-COLUMN-RESOLUTION-DIRECTED",
+      "title": "翻译ColumnResolutionHelper定向解析与视图列映射",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-COLUMN-RESOLUTION-DIRECTED",
+      "source": "固定Spark4.0.1 ColumnResolutionHelper完整DataFrame递归方法组、unresolved三个leaf和四个源错误工厂。",
+      "goal": "保plan ID深度/歧义/逐层引用过滤与view重复列ordinal，不新增候选状态权威。",
+      "acceptance": "原helper真实消费、strict/probe及matched/filtered区别；生产输入资格和captured配置组合另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/review。",
+      "next": "继续Analyzer依赖整包；native入口及View captured服务资格保原门禁，旧plan ID拒绝测试留待授权。",
+      "note": "当前column_resolution_helper_test.cpp的UnsupportedAnalysisPath旧断言已不适用；按用户要求未修改或执行测试。",
+      "documents": [
+        "docs/reference/catalyst-rules.md#column-resolution-directed"
+      ],
+      "related_task_ids": [],
+      "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [

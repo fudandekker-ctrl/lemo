@@ -23,6 +23,11 @@ namespace lemo::catalyst {
 class GroupingID;
 class QueryCompilationErrors {
 public:
+    static AnalysisException ordinal_out_of_bounds_error(int32_t, const LogicalPlan::Attributes &);
+    static AnalysisException incompatible_view_schema_change_error(const std::string &, const std::string &, int32_t,
+        const LogicalPlan::Attributes &, const std::optional<std::string> &);
+    static AnalysisException cannot_resolve_data_frame_column(const Expression &);
+    static AnalysisException ambiguous_column_references(const Expression &);
     static AnalysisException cannot_assign_event_time_column();
     static AnalysisException up_cast_failure_error(const std::string &, const Expression &, const duckdb::LogicalType &, const std::vector<std::string> &);
     static AnalysisException table_valued_arguments_not_yet_implemented_for_sql_functions(const std::string &action,const std::string &name) {

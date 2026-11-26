@@ -22,6 +22,8 @@
 #include "lemo/catalyst/analysis/unresolved_attribute.hpp"
 namespace lemo::catalyst {
 class VariableReference;
+class UnresolvedDataFrameStar;
+class ResolvedStar;
 struct ColumnResolutionSettings {
     PlanningClosure<bool(const std::string &, const std::string &)> name_comparator;
     bool lateral_column_alias_implicit_enabled = true;
@@ -96,6 +98,18 @@ private:
     Expression::Ptr resolve_expression(const Expression::Ptr &, const ByName &,
         const std::function<LogicalPlan::Attributes()> &, bool throws, bool include_last_resort) const;
     Expression::Ptr try_resolve_data_frame_columns(const Expression::Ptr &, const std::vector<LogicalPlan::Ptr> &) const;
+    using DataFrameCandidate = std::pair<NamedExpressionPtr, int32_t>;
+    using DataFrameResult = std::pair<std::optional<DataFrameCandidate>, bool>;
+    std::optional<NamedExpressionPtr> resolve_data_frame_column(const PlanningBorrow<const UnresolvedAttribute> &,
+        const std::vector<LogicalPlan::Ptr> &) const;
+    DataFrameResult resolve_data_frame_column_by_plan_id(const PlanningBorrow<const UnresolvedAttribute> &,
+        int64_t, bool metadata, const std::vector<LogicalPlan::Ptr> &, int32_t depth) const;
+    DataFrameResult resolve_data_frame_column_recursively(const PlanningBorrow<const UnresolvedAttribute> &,
+        int64_t, bool metadata, const LogicalPlan::Ptr &, int32_t depth) const;
+    PlanningBorrow<const ResolvedStar> resolve_data_frame_star_by_plan_id(const PlanningBorrow<const UnresolvedDataFrameStar> &,
+        int64_t, const std::vector<LogicalPlan::Ptr> &) const;
+    PlanningBorrow<const ResolvedStar> resolve_data_frame_star_recursively(const PlanningBorrow<const UnresolvedDataFrameStar> &,
+        int64_t, const LogicalPlan::Ptr &) const;
     std::optional<Expression::Ptr> resolve_literal_function(const std::vector<std::string> &) const;
     PlanningFields<cppgc::Member<const CatalogManager>, ColumnResolutionSettingsStored> fields_;
 };
