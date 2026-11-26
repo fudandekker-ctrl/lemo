@@ -679,6 +679,72 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         auto predicate = compile_bound(filter->function_for_eval(), local);
         result = bind_native_list_filter(connection_, std::move(argument), std::move(predicate),
             parameter_count, std::move(local.native_captures));
+    } else if (auto zip = access.cast<const c::ZipWith>(expression)) {
+        if (!zip->check_argument_data_types().is_success())
+            throw std::invalid_argument("ZipWith requires two LIST/ARRAY arguments");
+        const auto lambda = access.cast<const c::LambdaFunction>(zip->function());
+        if (!lambda || lambda->arguments().size() != 2)
+            throw std::invalid_argument("ZipWith requires a binary lambda");
+        std::vector<execution::PlanningBorrow<const c::NamedLambdaVariable>> parameters;
+        (void)zip->bind([&](const c::Expression::Ptr &function, const c::HigherOrderFunction::ArgumentTypes &expected) {
+            if (function != zip->function() || expected.size() != 2)
+                throw std::invalid_argument("ZipWith lambda differs from its bound input contract");
+            for (size_t i = 0; i < expected.size(); ++i) {
+                const auto variable = access.cast<const c::NamedLambdaVariable>(lambda->arguments()[i]);
+                if (!variable || !variable->nullable() ||
+                    !variable->data_type().EqualsIncludingCollation(expected[i].first.native_type) ||
+                    !c::same_type_annotations(variable->type_annotations(), expected[i].first.annotations))
+                    throw std::invalid_argument("ZipWith lambda parameter must retain its nullable padded element type");
+                for (const auto &previous : parameters) if (previous->expr_id() == variable->expr_id())
+                    throw std::invalid_argument("ZipWith lambda parameters share an identity");
+                parameters.push_back(variable);
+            }
+            return lambda;
+        });
+        auto left = compile_child(zip->left());
+        const auto left_type = left->GetReturnType();
+        CompilationScope left_scope;
+        left_scope.parent = &scope; left_scope.slots = {left_type};
+        auto right = compile_bound(zip->right(), left_scope);
+        const auto right_type = right->GetReturnType();
+        CompilationScope right_scope;
+        right_scope.parent = &left_scope; right_scope.slots = {right_type, left_type};
+        // Slot 1 is an already-computed left array, not a second evaluation.
+        right_scope.native_captures.push_back(d::make_uniq<d::BoundReferenceExpression>(left_type, 0));
+        d::vector<d::unique_ptr<d::Expression>> inputs;
+        inputs.push_back(d::make_uniq<d::BoundReferenceExpression>(left_type, 1));
+        inputs.push_back(d::make_uniq<d::BoundReferenceExpression>(right_type, 0));
+        inputs.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::BOOLEAN(false)));
+        auto zipped = bind_native_scalar(connection_, "main", "list_zip", std::move(inputs));
+        const auto entry_type = d::ListType::GetChildType(zipped->GetReturnType());
+        if (!d::StructType::IsStruct(entry_type) || d::StructType::GetChildCount(entry_type) != 2)
+            throw std::invalid_argument("ZipWith native zip lost its two positional elements");
+        CompilationScope local;
+        local.parent = &right_scope; local.slots = {entry_type};
+        for (size_t i = 0; i < parameters.size(); ++i) {
+            if (!d::StructType::GetChildType(entry_type, i).EqualsIncludingCollation(parameters[i]->data_type()))
+                throw std::invalid_argument("ZipWith native zip changed an input element type");
+            d::vector<d::unique_ptr<d::Expression>> fields;
+            fields.push_back(d::make_uniq<d::BoundReferenceExpression>(entry_type, 0));
+            fields.push_back(d::make_uniq<d::BoundConstantExpression>(d::Value::INTEGER(int32_t(i + 1))));
+            local.parameters.push_back({parameters[i], bind_native_scalar(connection_, "main", "struct_extract_at", std::move(fields))});
+        }
+        auto body = compile_bound(zip->function_for_eval(), local);
+        auto transformed = bind_native_list_transform(connection_, std::move(zipped), std::move(body), 1,
+            std::move(local.native_captures));
+        const auto null_guard = [&](const d::LogicalType &type, d::unique_ptr<d::Expression> value) {
+            auto is_null = d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_IS_NULL, d::LogicalType::BOOLEAN);
+            is_null->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(type, 0));
+            return d::make_uniq<d::BoundCaseExpression>(std::move(is_null),
+                d::make_uniq<d::BoundConstantExpression>(d::Value(zip->data_type())), std::move(value));
+        };
+        auto right_invocation = bind_native_lambda_invoke(connection_, std::move(right),
+            null_guard(right_type, std::move(transformed)), std::move(right_scope.native_captures));
+        // Spark evaluates right only after a non-NULL left, and evaluates the
+        // body only after both containers are non-NULL. list_zip itself treats
+        // a NULL array as empty, so it must stay inside both native CASE guards.
+        result = bind_native_lambda_invoke(connection_, std::move(left),
+            null_guard(left_type, std::move(right_invocation)), std::move(left_scope.native_captures));
     } else if (auto aggregate = access.cast<const c::ArrayAggregate>(expression)) {
         if (!aggregate->check_input_data_types().is_success())
             throw std::invalid_argument("ArrayAggregate requires compatible argument and accumulator types");

@@ -34,6 +34,7 @@ native_read_higher_order(const catalyst::Expression::Ptr &expression) {
         !access.cast<const catalyst::ArrayExists>(expression) &&
         !access.cast<const catalyst::ArrayForAll>(expression) &&
         !access.cast<const catalyst::ArrayAggregate>(expression) &&
+        !access.cast<const catalyst::ZipWith>(expression) &&
         !access.cast<const catalyst::MapFilter>(expression) &&
         !access.cast<const catalyst::TransformValues>(expression)) return {};
     return access.cast<const catalyst::HigherOrderFunction>(expression);
