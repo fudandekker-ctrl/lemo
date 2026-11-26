@@ -162,7 +162,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 已绑定 Aggregate 输入/输出作用域包已写入：沿原 child output 接 Join/Filter 子树、有序普通分组元组及聚合后 HAVING 槽位，两个 read check 共用真实 COUNT 资格；详见[唯一 owner](../reference/catalyst-catalog.md#bound-count-input-output-scope)。未扩前端解析或类型/函数家族，本包未编译/测试/review。
+2026-11-26 `a5d422be7` 已发布 main：已绑定 Aggregate 输入/输出作用域包已写入：沿原 child output 接 Join/Filter 子树、有序普通分组元组及聚合后 HAVING 槽位，两个 read check 共用真实 COUNT 资格；详见[唯一 owner](../reference/catalyst-catalog.md#bound-count-input-output-scope)。未扩前端解析或类型/函数家族，本包未编译/测试/review。
 
 2026-11-26 `032955593` 已发布 main：UnaryMinusResolver 与 ConditionalExpressionResolver 的完整源流程及父分派已写入，见[原 owner](../reference/catalyst-rules.md#single-pass-specialized-type-resolvers)。保专用有序列表、ANSI 快照和原 TypeCoercionResolver 两遍/时区流程；真实 provider/native binder 仍待装配，本包未编译/测试/review。
 
