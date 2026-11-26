@@ -13,6 +13,8 @@
 #include "lemo/catalyst/expressions/collection_operations.hpp"
 #include "lemo/catalyst/expressions/least.hpp"
 #include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/string_expressions.hpp"
+#include "lemo/catalyst/expressions/higher_order_functions.hpp"
 #include "lemo/catalyst/expressions/bound_attribute.hpp"
 #include <duckdb/planner/expression_binder.hpp>
 #include <duckdb/planner/expression/bound_constant_expression.hpp>
@@ -107,6 +109,8 @@ namespace {
 d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, const c::Expression::Ptr &expression) {
     if (const auto *alias = dynamic_cast<const c::Alias *>(&*expression)) return coercion_binding_probe(connection, alias->child());
     if (const auto *positive = dynamic_cast<const c::UnaryPositive *>(&*expression)) return coercion_binding_probe(connection, positive->child());
+    if (const auto *base64 = dynamic_cast<const c::Base64 *>(&*expression))
+        return coercion_binding_probe(connection, base64->replacement());
     if (const auto *attempt = dynamic_cast<const c::TryArithmeticExpression *>(&*expression))
         return coercion_binding_probe(connection, attempt->replacement());
     if (const auto *attempt = dynamic_cast<const c::TryEval *>(&*expression)) {
@@ -120,6 +124,15 @@ d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, c
     const auto type = expression->data_type();
     if (const auto *literal = dynamic_cast<const c::Literal *>(&*expression)) {
         return d::make_uniq<d::BoundConstantExpression>(literal->value());
+    }
+    if (dynamic_cast<const c::Base64Encode *>(&*expression) || dynamic_cast<const c::FindInSet *>(&*expression) ||
+        dynamic_cast<const c::ArrayAggregate *>(&*expression)) {
+        if(!expression->resolved())throw c::UnsupportedAnalysisPath("native scalar binding probe requires a resolved intrinsic");
+        // Their compiler paths always return native invoke functions over
+        // value slots, even for literal/NULL inputs. GetExpressionReturnType
+        // therefore sees a computed type, not STRING/INTEGER_LITERAL. Do not
+        // compile or evaluate user arguments/lambda bodies just to merge types.
+        return d::make_uniq<d::BoundReferenceExpression>(type,0);
     }
     if (!type.IsIntegral() && type.id() != d::LogicalTypeId::VARCHAR) return d::make_uniq<d::BoundReferenceExpression>(type, 0);
     if (dynamic_cast<const c::AttributeReference *>(&*expression) || dynamic_cast<const c::BoundReference *>(&*expression) ||

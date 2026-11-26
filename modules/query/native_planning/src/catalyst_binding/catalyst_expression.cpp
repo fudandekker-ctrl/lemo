@@ -900,7 +900,11 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             base64->child()->data_type().HasExtensionInfo() || base64->child()->type_annotations())
             throw std::invalid_argument("Base64 native execution requires prepared BLOB input");
         d::vector<d::unique_ptr<d::Expression>> arguments;
-        arguments.push_back(compile_child(base64->child()));
+        auto input=compile_child(base64->child());
+        // Bind against a value slot, as for other fixed native intrinsics.
+        // Catalog NULL folding must not turn this computed VARCHAR into a
+        // STRING_LITERAL binding merely because the original input is NULL.
+        arguments.push_back(d::make_uniq<d::BoundReferenceExpression>(d::LogicalType::BLOB,0));
         auto encoded=bind_native_scalar(connection_,"main","to_base64",std::move(arguments));
         if(encoded->GetReturnType()!=d::LogicalType::VARCHAR)
             throw std::logic_error("Base64 native encoding changed its VARCHAR result");
@@ -931,6 +935,7 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
                 d::make_uniq<d::BoundConstantExpression>(d::Value(d::LogicalType::VARCHAR)),std::move(nonempty));
             result=bind_native_lambda_invoke(connection_,std::move(encoded),std::move(body));
         }
+        result=bind_native_lambda_invoke(connection_,std::move(input),std::move(result));
     } else if (auto find = access.cast<const c::FindInSet>(expression)) {
         if(!find->resolved())throw std::invalid_argument("FindInSet requires prepared string inputs");
         for(const auto &child:find->children()) {
