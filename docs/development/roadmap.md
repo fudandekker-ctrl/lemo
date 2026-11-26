@@ -162,7 +162,7 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 
 ### 近期独立工作包与滚动推进
 
-2026-11-26 已绑定 VALUES 输入包源码已写入：真实入口传受控 native owner，递归 occurrence/字段隔离、PG 声明类型与空字段作用域、原 inline evaluator→LocalRelation 集合生命周期接线；见[唯一 owner](../reference/planning-kernel.md#bound-values-input)。沿已有 LocalTableScan/RDD/Task，不扩 PG 解析/推断、Task 协议或生成器；未编译/测试/review。
+2026-11-26 `508b6b268` 已发布 main：已绑定 VALUES 输入包源码已写入：真实入口传受控 native owner，递归 occurrence/字段隔离、PG 声明类型与空字段作用域、原 inline evaluator→LocalRelation 集合生命周期接线；见[唯一 owner](../reference/planning-kernel.md#bound-values-input)。沿已有 LocalTableScan/RDD/Task，不扩 PG 解析/推断、Task 协议或生成器；未编译/测试/review。
 
 2026-11-26 `9c11bb909` 已发布 main：普通 Hash DAG Stage 完整包源码已写入：真实分支/shared-cut 身份、原遍历顺序的兄弟准入回执、native 反序 gate 的保守前缀交接，以及按实际 EP 父域/根前沿认证的历史与 Result 恢复；见[唯一 owner](../reference/spark-aqe.md#native-hash-dag-stage-handoff)。保持原创建/调度/输出权威，联合 Join 读域优化仍可整体拒绝；T29 待集中验收，未编译/测试/review。
 

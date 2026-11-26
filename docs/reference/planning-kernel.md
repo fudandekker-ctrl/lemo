@@ -428,7 +428,7 @@ FROM 派生输入只读取 child 的实际 output，按 input.schema 的位置�
 <a id="bound-values-input"></a>
 ### PG 已绑定 VALUES 到原生 LocalRelation（源码已写入，未运行）
 
-2026-11-26 沿原 [catalyst_query](../../src/native_planning/catalyst_query.cpp) 接入 NativeQueryInputKind::Values。真实入口 NativeReadPlanningApplication.compile 传入既有 NativePlanningConnection 受控连接，而非只传裸 Connection 引用；Builder 将同一 NativeInlineTableEvaluator 传入每次 FROM/集合递归。原裸引用重载继续支持不持物化数据的结构适配，遇 VALUES 明确要求实际 native owner，不创造借用连接或 custom-deleter owner。类型/身份验证、原 Analyzer/Optimizer Before/After 检查、QueryExecution 及实际 Task lowering 均保留。
+2026-11-26 `508b6b268` 已发布 main。沿原 [catalyst_query](../../src/native_planning/catalyst_query.cpp) 接入 NativeQueryInputKind::Values。真实入口 NativeReadPlanningApplication.compile 传入既有 NativePlanningConnection 受控连接，而非只传裸 Connection 引用；Builder 将同一 NativeInlineTableEvaluator 传入每次 FROM/集合递归。原裸引用重载继续支持不持物化数据的结构适配，遇 VALUES 明确要求实际 native owner，不创造借用连接或 custom-deleter owner。类型/身份验证、原 Analyzer/Optimizer Before/After 检查、QueryExecution 及实际 Task lowering 均保留。
 
 每个 VALUES input occurrence 分配独立 AttributeReference/ExprId，按原 input.schema 字段顺序/类型/NULL 声明构造输出，经原 SubqueryAlias 进入当前 block 的 occurrence+field-ID 映射；共享 query block 重复出现时按原 LocalRelation.new_instance() 复用同一 immutable data、重新分配字段身份。模板仅在本次构造栈中按同一 input 描述地址共享，不跨查询、不过期重用 native source；不新增运行时缓存。行单元在空 visible scope 中沿既有 scalar 绑定，不能捕获前一个输入、聚合/Window 或外层字段。PG 已选择最终列类型；需要对齐时安装原 native-bound Cast，不调用 findCommonTypes/common_type，也不重新解析 VALUES SQL、列名或别名。要求 resolved/foldable/deterministic 及实际 native evaluable 事实，额外 Cast 计入原展开预算。未知数值分析提示、生成器/相关表达式及未资格标量留原拒绝域，本包不补全类型策略或旧全局 binder。
 
