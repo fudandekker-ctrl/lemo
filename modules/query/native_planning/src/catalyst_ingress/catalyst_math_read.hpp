@@ -34,6 +34,8 @@ inline bool validate_native_read_math(const catalyst::Expression::Ptr &expressio
         (void)restore_native_bin(connection, *access.cast<const c::Bin>(expression));
     } else if (kind == typeid(c::Hex)) {
         (void)restore_native_hex(connection, *access.cast<const c::Hex>(expression));
+    } else if (kind == typeid(c::Round) || kind == typeid(c::BRound)) {
+        (void)restore_native_round(connection, *access.cast<const c::RoundBase>(expression));
     } else if (kind == typeid(c::Least)) {
         (void)restore_native_least(connection, *access.cast<const c::Least>(expression));
     } else if (kind != typeid(c::UnaryPositive)) {

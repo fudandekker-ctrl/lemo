@@ -26,6 +26,7 @@
 #include "lemo/native_planning/catalyst_analyzer_settings.hpp"
 #include "lemo/native_planning/catalyst_optimizer_settings.hpp"
 #include "lemo/native_planning/catalyst_optimizer_read.hpp"
+#include "lemo/native_planning/catalyst_math.hpp"
 #include "lemo/native_planning/catalyst_set_operations.hpp"
 #include "lemo/execution/spark_optimizer.hpp"
 #include "lemo/execution/adaptive/adaptive_rules_holder.hpp"
@@ -219,16 +220,55 @@ public:
     PrepareWindowKeys(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : Rule(access, std::move(args.name)) {}
     Ptr apply(const Ptr &plan) const override { return lower_native_window_keys(plan); }
 };
-class ReadOptimizer final : public e::SparkOptimizer {
-    friend struct c::NodeFactory<ReadOptimizer>;
-    struct GCArgs { GCBase base; };
-    static GCArgs prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const c::CatalogManager> catalog,
-            e::PlanningBorrow<const c::SessionCatalog> session_catalog,
-            e::PlanningBorrow<const sql::ExperimentalMethods> experimental, c::OptimizerSettings settings) {
-        return {prepare_optimizer(access, catalog, session_catalog, experimental, std::move(settings))};
+constexpr const char *round_scale_rule_name = "lemo.native.PrepareRoundScales";
+class PrepareRoundScales final : public c::Rule<c::LogicalPlan> {
+    friend struct c::NodeFactory<PrepareRoundScales>;
+    using Fields = c::PlanningFields<c::QualifiedNative<NativeReadConnectionAttachment>>;
+    struct GCArgs { std::string name; Fields fields; };
+    static GCArgs prepare(e::PlanningOwnerAccess &, NativeReadConnectionAttachment connection) {
+        return {round_scale_rule_name, Fields(std::make_tuple(c::qualify_native(std::move(connection))))};
     }
 public:
-    ReadOptimizer(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : SparkOptimizer(access, std::move(args.base)) {}
+    PrepareRoundScales(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : Rule(access, std::move(args.name)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { Rule::Trace(visitor); fields_.Trace(visitor); }
+    Ptr apply(const Ptr &plan) const override {
+        if (!plan) throw std::invalid_argument("native Round scale preparation requires its bound LP");
+        auto access = c::CurrentAccess::get();
+        auto &connection = *fields_.get<0>().get().get();
+        // Top-down expression traversal freezes an outer scale before visiting
+        // nested Round nodes inside that already-evaluated control expression.
+        return plan->transform_all_expressions_with_subqueries(
+            [&](const c::Expression::Ptr &expression) -> std::optional<c::Expression::Ptr> {
+                const auto round = access.cast<const c::RoundBase>(expression);
+                if (!round) return {};
+                const auto prepared = freeze_native_round_scale(connection, round);
+                return prepared == round ? std::nullopt : std::optional<c::Expression::Ptr>{prepared};
+            });
+    }
+private:
+    const Fields fields_;
+};
+class ReadOptimizer final : public e::SparkOptimizer {
+    friend struct c::NodeFactory<ReadOptimizer>;
+    using Fields = c::PlanningFields<c::QualifiedNative<NativeReadConnectionAttachment>>;
+    struct GCArgs { GCBase base; Fields fields; };
+    static GCArgs prepare(e::PlanningOwnerAccess &access, e::PlanningBorrow<const c::CatalogManager> catalog,
+            e::PlanningBorrow<const c::SessionCatalog> session_catalog,
+            e::PlanningBorrow<const sql::ExperimentalMethods> experimental, c::OptimizerSettings settings,
+            NativeReadConnectionAttachment connection) {
+        return {prepare_optimizer(access, catalog, session_catalog, experimental, std::move(settings)),
+            Fields(std::make_tuple(c::qualify_native(std::move(connection))))};
+    }
+public:
+    ReadOptimizer(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : SparkOptimizer(access, std::move(args.base)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *visitor) const override { SparkOptimizer::Trace(visitor); fields_.Trace(visitor); }
+    std::vector<Batch> pre_optimization_batches() const override {
+        auto access = c::CurrentAccess::get();
+        return {{"Native Round scales", once,
+            {c::NodeFactory<PrepareRoundScales>::make(access, fields_.get<0>().get())}}};
+    }
     std::vector<Batch> default_batches() const override {
         auto result = SparkOptimizer::default_batches();
         auto access = c::CurrentAccess::get();
@@ -240,8 +280,11 @@ public:
     std::vector<std::string> non_excludable_rules() const override {
         auto result = SparkOptimizer::non_excludable_rules();
         result.push_back(window_key_rule_name);
+        result.push_back(round_scale_rule_name);
         return result;
     }
+private:
+    const Fields fields_;
 };
 }
 NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &access, NativeReadConnectionAttachment connection,
@@ -259,7 +302,7 @@ NativeReadSession::GCArgs NativeReadSession::prepare(e::PlanningOwnerAccess &acc
     auto analyzer = c::NodeFactory<ReadAnalyzer>::make(access, catalog,
         analyzer_settings(connection, catalog, hints, conf), options);
     auto optimizer = c::NodeFactory<ReadOptimizer>::make(access, catalog, catalog->v1_session_catalog(), experimental,
-        make_native_read_optimizer_settings(access, connection, catalog, hints, conf));
+        make_native_read_optimizer_settings(access, connection, catalog, hints, conf), connection);
     auto planner_backend = make_native_read_planner_backend(access, connection, hints);
     auto planner = c::NodeFactory<e::SparkPlanner>::make(access, options.planner, planner_backend, experimental);
     auto stored_options = options.store(access);
