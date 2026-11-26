@@ -369,7 +369,10 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
     if (intermediate) {
         if (sink->exchanges.size() != 1 || sink->exchanges[0].kind != ExchangeKind::Hash || !sink->native_fragment) return {};
         const auto scope=sink->native_fragment->partitioning.scope;
-        if (scope!=NativePartitionScope::PartialAggregate && scope!=NativePartitionScope::RowLocal) return {};
+        if (scope!=NativePartitionScope::PartialAggregate && scope!=NativePartitionScope::RowLocal && scope!=NativePartitionScope::HashAggregate) return {};
+        if (scope==NativePartitionScope::HashAggregate && (!sink->native_variants.empty() ||
+                sink->native_fragment->partitioning.keys.empty() ||
+                (sink->native_fragment->format_version!=2 && sink->native_fragment->format_version!=3))) return {};
         if (scope==NativePartitionScope::RowLocal) {
             if (!sink->native_variants.empty()) return {};
             const auto ordinary=[](const NativeTaskFragment &fragment) {
@@ -384,6 +387,8 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
     const auto &read = sink->shuffle_reads.front();
     if (read.revision || read.inputs.size() != 1 || read.tasks.size() != sink->tasks.size() ||
             read.tasks.size() != read.buckets || read.boundaries.size() != read.tasks.size()+1) return {};
+    if (intermediate && sink->native_fragment->partitioning.scope==NativePartitionScope::HashAggregate)
+        for (const auto &key:sink->native_fragment->partitioning.keys) if (key.port!=read.inputs[0].port) return {};
     for (size_t i = 0; i < read.boundaries.size(); ++i) if (read.boundaries[i] != i) return {};
     require(boundaries.size() >= 2 && boundaries.front() == 0 && boundaries.back() == read.buckets,
         "source coalescing must cover the complete original reducer domain");
