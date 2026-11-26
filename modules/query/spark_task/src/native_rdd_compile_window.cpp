@@ -112,11 +112,8 @@ void metadata(const e::window::WindowExec &node) {
         const auto nth=e::CurrentAccess::get().cast<const c::NthValue>(expression->window_function());
         const auto aggregate=e::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
         const auto native=aggregate?e::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>{};
-        const bool prefix=frame && frame->frame_type()==c::RowFrame &&
-            e::CurrentAccess::get().cast<const c::UnboundedPreceding>(frame->lower()) &&
-            e::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()) && !node.order_spec().empty();
         require(frame && native_basic_window_frame_supported(*frame,!node.order_spec().empty()) &&
-            ((rank && rank->binding_matches_input() && prefix) ||
+            ((rank && rank->binding_matches_input() && !node.order_spec().empty() && rank->accepts_frame(*frame)) ||
              (nth && nth->binding_matches_input() && !node.order_spec().empty()) ||
              (aggregate && native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
                 !aggregate->is_distinct() && !aggregate->filter())),

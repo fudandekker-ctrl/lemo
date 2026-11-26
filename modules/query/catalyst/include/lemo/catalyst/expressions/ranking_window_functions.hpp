@@ -19,7 +19,7 @@
 #include "lemo/catalyst/expressions/window_functions.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 namespace lemo::catalyst {
-enum class RankingWindowKind { RowNumber, Rank, DenseRank };
+enum class RankingWindowKind { RowNumber, Rank, DenseRank, PercentRank, CumeDist };
 // Immutable native function metadata. Ranking state belongs to DuckDB's
 // window executor, and is never exposed as mergeable aggregate state.
 class NativeRankingWindowDefinition : public execution::PlanningHeapObject {
@@ -41,6 +41,7 @@ public:
     Definition definition() const { auto access = execution::CurrentAccess::get(); return access.local(definition_.get<0>()); }
     void Trace(cppgc::Visitor *v) const override { AggregateFunction::Trace(v); definition_.Trace(v); }
     bool binding_matches_input() const;
+    bool accepts_frame(const SpecifiedWindowFrame &) const;
     bool resolved() const override { return binding_matches_input() && children_resolved(); }
     duckdb::LogicalType data_type() const override;
     bool nullable() const override { return false; }
@@ -142,5 +143,64 @@ protected:
     Ptr copy_with_children(Children) const override;
 private:
     const Fields fields_;
+};
+// The logical partition-size identity follows Spark's SizeBased mixin. The
+// native window executor owns its actual count and never exports merge state.
+class PercentRank final : public RankingWindowFunction, public RankLike, public SizeBasedWindowFunction {
+    using Fields = PlanningFields<std::vector<cppgc::Member<const Expression>>>;
+    struct GCArgs { PreparedOrigin origin; PreparedDefinition definition; PreparedPartitionSize size; Fields fields; };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<PercentRank>;
+    static Prepared prepare(PlanningOwnerAccess &, Children = {}, Definition = {}, AttributePtr = {});
+public:
+    PercentRank(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : RankingWindowFunction(access, std::move(args.origin), std::move(args.definition)),
+          SizeBasedWindowFunction(std::move(args.size)), fields_(std::move(args.fields)) {}
+    void Trace(cppgc::Visitor *v) const override {
+        RankingWindowFunction::Trace(v); RankLike::Trace(v); SizeBasedWindowFunction::Trace(v); fields_.Trace(v);
+    }
+    RankingWindowKind kind() const override { return RankingWindowKind::PercentRank; }
+    PlanningChildrenView<const Expression> children() const override { return member_view(fields_.get<0>()); }
+    PlanningBorrow<const RankLike> with_order(const Children &) const override;
+    std::string node_name() const override { return "PercentRank"; }
+protected:
+    Ptr copy_with_children(Children) const override;
+private:
+    const Fields fields_;
+};
+class CumeDist final : public LeafLike<RowNumberLike>, public SizeBasedWindowFunction {
+    struct GCArgs {
+        PreparedOrigin origin;
+        LeafLike<RowNumberLike>::PreparedChildren children;
+        PreparedDefinition definition;
+        PreparedPartitionSize size;
+    };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<CumeDist>;
+    static Prepared prepare(PlanningOwnerAccess &access, Definition definition = {}, AttributePtr size = {}) {
+        auto origin = capture_origin();
+        auto children = LeafLike<RowNumberLike>::prepare_children(access, Children{});
+        return {{std::move(origin), std::move(children), prepare_definition(access, std::move(definition)),
+            prepare_partition_size(access, size ? size : default_partition_size())}};
+    }
+public:
+    CumeDist(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : LeafLike(access, std::move(args.children), std::move(args.origin), std::move(args.definition)),
+          SizeBasedWindowFunction(std::move(args.size)) {}
+    void Trace(cppgc::Visitor *v) const override {
+        LeafLike<RowNumberLike>::Trace(v); SizeBasedWindowFunction::Trace(v);
+    }
+    RankingWindowKind kind() const override { return RankingWindowKind::CumeDist; }
+    std::string node_name() const override { return "CumeDist"; }
+    PlanningBorrow<const WindowFrame> frame() const override {
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<SpecifiedWindowFrame>::make(access, RangeFrame,
+            NodeFactory<UnboundedPreceding>::make(access), NodeFactory<CurrentRow>::make(access));
+    }
+protected:
+    Ptr copy_with_children(Children children) const override {
+        if (!children.empty()) throw std::invalid_argument("CumeDist expects zero children");
+        auto access = execution::CurrentAccess::get(); return NodeFactory<CumeDist>::make(access, definition(), n());
+    }
 };
 } // namespace lemo::catalyst

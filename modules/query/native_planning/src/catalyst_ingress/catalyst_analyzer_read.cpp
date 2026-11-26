@@ -571,6 +571,8 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         const auto function=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
         if(!function || !function->binding_matches_input() || orders.empty())
             unsupported("native read Window requires an actual bound native ranking definition");
+        if(candidate)require(!c::CurrentAccess::get().cast<const c::SizeBasedWindowFunction>(function),
+            "WindowGroupLimit cannot truncate a partition-size ranking function");
         if(candidate)matching_candidate |= function->kind()==c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->kind() &&
             function->definition()->equals(*c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->definition());
         for(const auto &argument:function->children()) check_expression(argument,input,compiler,connection);
@@ -583,10 +585,8 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         const auto frame=expression->window_spec()->frame_specification();
         const bool unspecified=bool(c::CurrentAccess::get().cast<const c::UnspecifiedFrame>(frame));
         const auto specified=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(frame);
-        if(!unspecified && (!specified || !(specified->frame_type()==c::RowFrame) ||
-                !c::CurrentAccess::get().cast<const c::UnboundedPreceding>(specified->lower()) ||
-                !c::CurrentAccess::get().cast<const c::CurrentRow>(specified->upper())))
-            throw std::invalid_argument("native Window ranking requires its default or required ROWS frame");
+        if(!unspecified && (!specified || !function->accepts_frame(*specified)))
+            throw std::invalid_argument("native Window ranking requires its default or actual required prefix frame");
         if(c::CurrentAccess::get().cast<const c::RankLike>(function) && !function->children().empty()) {
             require(function->children().size()==orders.size(),"native Window internal rank ORDER width differs");
             for(size_t i=0;i<orders.size();++i)

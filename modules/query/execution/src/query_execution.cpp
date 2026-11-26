@@ -394,8 +394,7 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
                 if(!expression || !expression->resolved() || !frame || !supported ||
                     spec->partition_spec().size()!=window_node->partition_spec().size() ||
                     spec->order_spec().size()!=window_node->order_spec().size() ||
-                    !((function && function->binding_matches_input() && frame->frame_type()==c::RowFrame && prefix &&
-                        plan_cast<const c::UnboundedPreceding>(frame->lower())) ||
+                    !((function && function->binding_matches_input() && !window_node->order_spec().empty() && function->accepts_frame(*frame)) ||
                       (nth && nth->binding_matches_input() && !window_node->order_spec().empty()) ||
                       (native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
                         !aggregate->is_distinct() && !aggregate->filter())))

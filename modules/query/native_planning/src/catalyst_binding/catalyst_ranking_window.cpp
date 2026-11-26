@@ -18,6 +18,8 @@ const char *name(c::RankingWindowKind kind) {
     case c::RankingWindowKind::RowNumber: return "row_number";
     case c::RankingWindowKind::Rank: return "rank";
     case c::RankingWindowKind::DenseRank: return "dense_rank";
+    case c::RankingWindowKind::PercentRank: return "percent_rank";
+    case c::RankingWindowKind::CumeDist: return "cume_dist";
     }
     throw std::invalid_argument("invalid native ranking function kind");
 }
@@ -26,6 +28,8 @@ d::WindowFunction builtin(c::RankingWindowKind kind) {
     case c::RankingWindowKind::RowNumber: return d::RowNumberFun::GetFunction();
     case c::RankingWindowKind::Rank: return d::RankFun::GetFunction();
     case c::RankingWindowKind::DenseRank: return d::DenseRankFun::GetFunction();
+    case c::RankingWindowKind::PercentRank: return d::PercentRankFun::GetFunction();
+    case c::RankingWindowKind::CumeDist: return d::CumeDistFun::GetFunction();
     }
     throw std::invalid_argument("invalid native ranking function kind");
 }
@@ -60,7 +64,8 @@ d::unique_ptr<d::BoundWindowExpression> bind_template(d::Connection &connection,
         if (!result) throw std::logic_error("native ranking binding returned no expression");
         validate(*result,kind);
         result->WindowStartMutable() = d::WindowBoundary::UNBOUNDED_PRECEDING;
-        result->WindowEndMutable() = d::WindowBoundary::CURRENT_ROW_ROWS;
+        result->WindowEndMutable() = kind==c::RankingWindowKind::CumeDist?
+            d::WindowBoundary::CURRENT_ROW_RANGE:d::WindowBoundary::CURRENT_ROW_ROWS;
     });
     return result;
 }
@@ -120,6 +125,10 @@ execution::PlanningBorrow<const c::RankingWindowFunction> bind_native_ranking_wi
         if (dynamic_cast<const c::RowNumber *>(function.operator->())) return c::NodeFactory<c::RowNumber>::make(access, definition);
         if (dynamic_cast<const c::Rank *>(function.operator->())) return c::NodeFactory<c::Rank>::make(access, c::Expression::Children(function->children().begin(), function->children().end()),definition);
         if (dynamic_cast<const c::DenseRank *>(function.operator->())) return c::NodeFactory<c::DenseRank>::make(access, c::Expression::Children(function->children().begin(), function->children().end()),definition);
+        if (const auto percent=dynamic_cast<const c::PercentRank *>(function.operator->()))
+            return c::NodeFactory<c::PercentRank>::make(access, c::Expression::Children(function->children().begin(), function->children().end()),definition,percent->n());
+        if (const auto cume=dynamic_cast<const c::CumeDist *>(function.operator->()))
+            return c::NodeFactory<c::CumeDist>::make(access,definition,cume->n());
         throw std::invalid_argument("unsupported concrete ranking function");
     });
     result->copy_tags_from(*function);
@@ -134,10 +143,8 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_ranking_window_expression
     if (!definition) throw std::invalid_argument("ranking window requires the native definition provider");
     const auto spec = expression.window_spec();
     const auto *frame = dynamic_cast<const c::SpecifiedWindowFrame *>(spec->frame_specification().operator->());
-    if (!spec->resolved() || spec->order_spec().empty() || !frame || !(frame->frame_type()==c::RowFrame) ||
-        !dynamic_cast<const c::UnboundedPreceding *>(frame->lower().operator->()) ||
-        !dynamic_cast<const c::CurrentRow *>(frame->upper().operator->()))
-        throw std::invalid_argument("ranking window requires analyzed ORDER and ROWS UNBOUNDED PRECEDING/CURRENT ROW frame");
+    if (!spec->resolved() || spec->order_spec().empty() || !frame || !function->accepts_frame(*frame))
+        throw std::invalid_argument("ranking window requires analyzed ORDER and its actual required prefix frame");
     if (dynamic_cast<const c::RankLike *>(function.operator->())) {
         if (function->children().size()!=spec->order_spec().size()) throw std::invalid_argument("ranking internal ORDER scope mismatch");
         for (size_t i=0;i<function->children().size();++i)

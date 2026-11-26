@@ -567,6 +567,8 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         if(native)for(auto argument:native->children())check_expression(argument,input,compiler,connection);
         if(nth)for(auto argument:nth->children())check_expression(argument,input,compiler,connection);
         if(candidate) {
+            require(!function || !c::CurrentAccess::get().cast<const c::SizeBasedWindowFunction>(function),
+                "WindowGroupLimit cannot truncate a partition-size ranking function");
             const auto frame=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
             require(frame && frame->frame_type()==c::RowFrame &&
                 c::CurrentAccess::get().cast<const c::UnboundedPreceding>(frame->lower()) &&

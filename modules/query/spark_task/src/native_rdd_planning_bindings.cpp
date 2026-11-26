@@ -1397,11 +1397,8 @@ void metadata(const e::window::WindowExec &node) {
         const auto nth=e::CurrentAccess::get().cast<const c::NthValue>(expression->window_function());
         const auto aggregate=e::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
         const auto native=aggregate?e::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>{};
-        const bool prefix=frame && frame->frame_type()==c::RowFrame &&
-            e::CurrentAccess::get().cast<const c::UnboundedPreceding>(frame->lower()) &&
-            e::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()) && !node.order_spec().empty();
         require(frame && native_basic_window_frame_supported(*frame,!node.order_spec().empty()) &&
-            ((rank && rank->binding_matches_input() && prefix) ||
+            ((rank && rank->binding_matches_input() && !node.order_spec().empty() && rank->accepts_frame(*frame)) ||
              (nth && nth->binding_matches_input() && !node.order_spec().empty()) ||
              (aggregate && native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
                 !aggregate->is_distinct() && !aggregate->filter())),
@@ -1463,6 +1460,12 @@ NativeHashShuffleBinding::Ptr window_parent_scope(const e::window::WindowExec &n
             "native Window parent has inconsistent actual partition indices");
     if(const auto candidate=dynamic_cast<const NativeWindowGroupLimitPlanningRDD *>(&parent)) {
         candidate->validate();
+        for(const auto &named:node.window_expressions()) {
+            const auto alias=access.cast<const c::Alias>(named);
+            const auto expression=alias?access.cast<const c::WindowExpression>(alias->child()):nullptr;
+            require(expression && !access.cast<const c::SizeBasedWindowFunction>(expression->window_function()),
+                "WindowGroupLimit cannot truncate a partition-size ranking function");
+        }
         const auto alias=c::CurrentAccess::get().cast<const c::Alias>(node.window_expressions().at(0));
         const auto expression=alias?c::CurrentAccess::get().cast<const c::WindowExpression>(alias->child()):c::PlanningBorrow<const c::WindowExpression>{};
         const auto frame=expression?c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification()):c::PlanningBorrow<const c::SpecifiedWindowFrame>{};

@@ -29,6 +29,11 @@ void check_order(const Expression::Children &order) {
 bool RankingWindowFunction::binding_matches_input() const {
     return definition() && definition()->kind() == kind();
 }
+bool RankingWindowFunction::accepts_frame(const SpecifiedWindowFrame &frame) const {
+    auto access = execution::CurrentAccess::get();
+    return frame.frame_type() == (kind() == RankingWindowKind::CumeDist ? RangeFrame : RowFrame) &&
+        access.cast<const UnboundedPreceding>(frame.lower()) && access.cast<const CurrentRow>(frame.upper());
+}
 duckdb::LogicalType RankingWindowFunction::data_type() const {
     if (!binding_matches_input()) throw std::logic_error("Ranking window function requires native binding");
     return definition()->result_type();
@@ -47,6 +52,8 @@ std::string RankingWindowFunction::pretty_name() const {
     case RankingWindowKind::RowNumber: return "row_number";
     case RankingWindowKind::Rank: return "rank";
     case RankingWindowKind::DenseRank: return "dense_rank";
+    case RankingWindowKind::PercentRank: return "percent_rank";
+    case RankingWindowKind::CumeDist: return "cume_dist";
     }
     throw std::logic_error("unknown ranking window function");
 }
@@ -93,4 +100,20 @@ DenseRank::Prepared DenseRank::prepare(PlanningOwnerAccess &access, Children ord
 }
 PlanningBorrow<const RankLike> DenseRank::with_order(const Children &order) const { auto access = execution::CurrentAccess::get(); return NodeFactory<DenseRank>::make(access, order, definition()); }
 Expression::Ptr DenseRank::copy_with_children(Children order) const { auto access = execution::CurrentAccess::get(); return NodeFactory<DenseRank>::make(access, std::move(order), definition()); }
+PercentRank::Prepared PercentRank::prepare(PlanningOwnerAccess &access, Children order, Definition definition, AttributePtr size) {
+    auto origin = capture_origin();
+    auto native = prepare_definition(access, std::move(definition));
+    auto partition_size = prepare_partition_size(access, size ? size : default_partition_size());
+    check_order(order);
+    std::vector<cppgc::Member<const Expression>> stored;
+    stored.reserve(order.size());
+    for (const auto &child : order) stored.push_back(access.member(child));
+    return {{std::move(origin), std::move(native), std::move(partition_size), Fields(std::make_tuple(std::move(stored)))}};
+}
+PlanningBorrow<const RankLike> PercentRank::with_order(const Children &order) const {
+    auto access = execution::CurrentAccess::get(); return NodeFactory<PercentRank>::make(access, order, definition(), n());
+}
+Expression::Ptr PercentRank::copy_with_children(Children order) const {
+    auto access = execution::CurrentAccess::get(); return NodeFactory<PercentRank>::make(access, std::move(order), definition(), n());
+}
 } // namespace lemo::catalyst
