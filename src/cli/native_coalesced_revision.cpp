@@ -1,6 +1,7 @@
 #include "lemo/cli/native_adaptive_result_action.hpp"
 #include "lemo/cli/native_aqe_shuffle_read.hpp"
 #include "lemo/execution/adaptive/aqe_shuffle_read_exec.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
 #include <algorithm>
 #include <map>
 
@@ -116,6 +117,16 @@ public:
         require(consumer != groups.end(),"source Result consumer is absent");
         if (consumer->shuffle_reads.size() != 1 || consumer->shuffle_reads[0].inputs.size() != 1 ||
                 consumer->shuffle_reads[0].inputs[0].exchange != binding.exchange_id) return reject();
+        if (intermediate && consumer->native_fragment && consumer->native_fragment->partitioning.scope==NativePartitionScope::RowLocal) {
+            auto exchange=access.cast<const e::exchange::ShuffleExchangeLike>(before);
+            auto node=exchange->child();
+            while (access.cast<const e::ProjectExec>(node) || access.cast<const e::FilterExec>(node)) {
+                for (const auto &expression:node->expressions()) if (!expression || !expression->deterministic()) return reject();
+                if (node->children().size()!=1) return reject();
+                node=node->children()[0];
+            }
+            if (!access.cast<const a::ShuffleQueryStageExec>(node)) return reject();
+        }
         auto decision = coalesce_shuffle_reads_to_boundaries(base,stage,*source->second,boundaries,initial_);
         if (!decision) return reject();
         planned_read->read_core()->assert_current();

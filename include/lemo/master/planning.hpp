@@ -109,8 +109,9 @@ std::optional<AdaptiveResultPlan> coalesce_shuffle_reads(const ExecutionPlan &, 
 // for unsupported/non-reducing domains; invalid boundaries/evidence throw.
 // Original query identity is explicit after an earlier installed revision;
 // omitted original means base is the original definition.
-// One intermediate Partial/Hash consumer also repairs its terminal full-map
-// input references in the same revision. Never selects boundaries or installs a plan.
+// An ordinary row-local Hash consumer repairs its next full-map input domain;
+// Partial/Hash remains bounded to a direct terminal consumer. Each revision
+// preserves downstream computation/Task count. Never selects boundaries or installs.
 std::optional<AdaptiveResultPlan> coalesce_shuffle_reads_to_boundaries(
     std::shared_ptr<const ExecutionPlanSnapshot>, uint32_t stage,
     const Materialization &, const std::vector<uint32_t> &boundaries,

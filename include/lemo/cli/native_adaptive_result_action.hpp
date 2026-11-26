@@ -39,7 +39,8 @@ using NativeAdaptiveRevisionDriverFactory = std::function<std::unique_ptr<Native
     execution::PlanningOwnerAccess &, NativeAdaptiveSparkPlanExec::NativePtr,
     std::shared_ptr<const ExecutionPlanSnapshot>)>;
 
-// One intermediate Partial and a subsequent terminal Hash decision, admitted independently.
+// Serial ordinary row-local Hash consumers, a direct-terminal Partial and the
+// terminal decision are admitted independently, in source order.
 // Source rules choose specs;
 // lowering preserves computations/Exchanges, repairs mapper references and delegates installation
 // to existing TaskBase admission. Unsupported families keep the original plan.

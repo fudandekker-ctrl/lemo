@@ -144,7 +144,7 @@ e::SparkPlan::Ptr NativeAdaptiveSparkPlanExec::prepared_shuffle_stage(e::SparkPl
     }
     auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(plan);
     if (!exchange) return {};
-    // Replay already installed intervals on recovery, without selecting a new
+    // Replay installed intervals or the submitted conservative domain, without a new
     // revision or changing the native Task domain of an attempted Stage.
     if (!registry()->has_admitted_shuffle(exchange)) return {};
     auto optimized = AdaptiveSparkPlanExec::optimize_query_stage(exchange->child(),false);

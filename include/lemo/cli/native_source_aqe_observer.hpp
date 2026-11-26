@@ -37,6 +37,8 @@ public:
     void install_shuffle_revision(std::shared_ptr<const ExecutionPlanSnapshot> base,
         std::shared_ptr<const ExecutionPlanSnapshot> proposed, execution::SparkPlan::Ptr exchange) const;
     bool admits_intermediate_read(execution::PlanningBorrow<const execution::adaptive::AQEShuffleReadExec>) const;
+    // Installed intervals or an already submitted conservative source domain
+    // must survive recovery without reopening optional admission.
     bool has_admitted_shuffle(execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>) const;
     execution::SparkPlan::Ptr restore_admitted_shuffle(
         execution::PlanningBorrow<const execution::exchange::ShuffleExchangeLike>, execution::SparkPlan::Ptr child) const;

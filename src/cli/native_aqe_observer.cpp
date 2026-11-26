@@ -549,7 +549,7 @@ struct NativeSourceShuffleStageRegistry::State final : e::PlanningHeapObject {
     }
 public:
     State(e::PlanningOwnerAccess &access, GCArgs &&args) noexcept : PlanningHeapObject(access), fields_(std::move(args)) {}
-    void Trace(cppgc::Visitor *v) const override { PlanningHeapObject::Trace(v); fields_.Trace(v); derived_.Trace(v); historical_.Trace(v); v->Trace(admitted_result_); }
+    void Trace(cppgc::Visitor *v) const override { PlanningHeapObject::Trace(v); fields_.Trace(v); derived_.Trace(v); historical_.Trace(v); coalesced_stages_.Trace(v); v->Trace(admitted_result_); }
     std::vector<NativeShuffleQueryStageBinding> bindings() const { return e::CurrentAccess::get().local(fields_.get<0>())->bindings(); }
     NativeShuffleQueryStageBinding binding(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
         const auto values = bindings();
@@ -691,11 +691,11 @@ public:
             std::shared_ptr<const ExecutionPlanSnapshot> proposed,e::SparkPlan::Ptr plan) const {
         auto access = e::CurrentAccess::get();
         auto exchange = access.cast<const e::exchange::ShuffleExchangeLike>(plan);
-        nd::require(!closed_ && !result_reads_ && !coalesced_stage_ && exchange &&
+        nd::require(!closed_ && !result_reads_ && exchange &&
             base == fields_.get<9>().get() && proposed && proposed->query() == base->query(),
             "intermediate admission requires its exact installed base and Exchange");
         const auto b = binding(exchange);
-        nd::require(!fields_.get<4>().count(b.exchange_id) && !fields_.get<5>().count(b.exchange_id),
+        nd::require(!coalesced_stages_.get<0>().count(b.producer_stage) && !fields_.get<4>().count(b.exchange_id) && !fields_.get<5>().count(b.exchange_id),
             "intermediate Shuffle must not be submitted before its receipt");
         const auto &stages = proposed->plan().stages;
         auto stage = std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == b.producer_stage; });
@@ -707,17 +707,23 @@ public:
         const auto &old = fields_.get<3>().at(b.exchange_id);
         nd::require(maps.size() < old.size() && std::includes(old.begin(),old.end(),maps.begin(),maps.end()),
             "installed intermediate mapper domain is not an original subset");
+        const auto input=stage->shuffle_reads[0].inputs[0].exchange;
+        nd::require(std::none_of(coalesced_stages_.get<0>().begin(),coalesced_stages_.get<0>().end(),[&](const auto &entry) { return entry.second==input; }),
+            "installed intermediate read cannot share a distributed input domain");
         fields_.get<3>().at(b.exchange_id) = std::move(maps);
         fields_.get<9>() = c::qualify_native(std::move(proposed));
-        coalesced_stage_ = b.producer_stage;
+        coalesced_stages_.get<0>().emplace(b.producer_stage,input);
     }
     bool admits_intermediate_read(e::PlanningBorrow<const aq::AQEShuffleReadExec> read) const {
-        if (!coalesced_stage_ || !read || closed_) return false;
+        if (coalesced_stages_.get<0>().empty() || !read || closed_) return false;
         auto access = e::CurrentAccess::get();
         auto stage = access.cast<const aq::ShuffleQueryStageExec>(read->child());
         if (!stage) return false;
         const auto &stages = fields_.get<9>().get()->plan().stages;
-        auto middle = std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == *coalesced_stage_; });
+        const auto input=binding(stage->shuffle()).exchange_id;
+        auto admitted=std::find_if(coalesced_stages_.get<0>().begin(),coalesced_stages_.get<0>().end(),[&](const auto &entry) { return entry.second==input; });
+        if (admitted==coalesced_stages_.get<0>().end()) return false;
+        auto middle = std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == admitted->first; });
         if (middle == stages.end()) return false;
         const auto &group = middle->shuffle_reads.front();
         if (binding(stage->shuffle()).exchange_id != group.inputs.front().exchange ||
@@ -730,14 +736,19 @@ public:
         return true;
     }
     bool has_admitted_shuffle(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange) const {
-        return coalesced_stage_ && binding(exchange).producer_stage == *coalesced_stage_;
+        const auto b=binding(exchange);
+        // A submitted source cell also witnesses the conservative original EP.
+        // Retries cannot reopen optional admission for an attempted consumer.
+        return coalesced_stages_.get<0>().count(b.producer_stage) || fields_.get<5>().count(b.exchange_id);
     }
     e::SparkPlan::Ptr restore_admitted_shuffle(e::PlanningBorrow<const e::exchange::ShuffleExchangeLike> exchange,
             e::SparkPlan::Ptr child) const {
-        if (!coalesced_stage_ || binding(exchange).producer_stage != *coalesced_stage_) return {};
+        const auto consumer=binding(exchange).producer_stage;
+        if (!coalesced_stages_.get<0>().count(consumer))
+            return fields_.get<5>().count(binding(exchange).exchange_id) ? e::SparkPlan::Ptr(exchange) : e::SparkPlan::Ptr{};
         auto access = e::CurrentAccess::get();
         const auto &stages = fields_.get<9>().get()->plan().stages;
-        const auto &middle = *std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == *coalesced_stage_; });
+        const auto &middle = *std::find_if(stages.begin(),stages.end(),[&](const auto &value) { return value.id == consumer; });
         const auto &group = middle.shuffle_reads.front();
         e::PartitionSpecs specs;
         for (size_t i=1;i<group.boundaries.size();++i)
@@ -783,7 +794,7 @@ public:
         const std::function<void(e::SparkPlan::Ptr,size_t)> visit = [&](e::SparkPlan::Ptr node,size_t level) {
             if (const auto read = access.cast<const aq::AQEShuffleReadExec>(node)) {
                 nd::require(!chained || (level == 0 && access.local(admitted_result_) == record) ||
-                    (chained && level == 1 && admits_intermediate_read(read)),
+                    (chained && level > 0 && admits_intermediate_read(read)),
                     "chained coalesced Result read lacks its installed terminal receipt");
                 const auto stage = access.cast<const aq::ShuffleQueryStageExec>(read->child());
                 nd::require(bool(stage),"native Result read has no actual Shuffle Stage");
@@ -996,7 +1007,7 @@ private:
     mutable c::PlanningFields<std::set<uint32_t>> historical_{std::tuple<std::set<uint32_t>>{}};
     mutable c::PlanningFields<Derived> derived_{std::tuple<Derived>{}};
     mutable c::PlanningFields<cppgc::Member<const nd::Factory>, std::string, std::string, Maps, Runtimes, Registrations, std::set<uint32_t>, RetiredStages, Readers, Snapshot> fields_;
-    mutable std::optional<uint32_t> coalesced_stage_;
+    mutable c::PlanningFields<std::map<uint32_t,uint32_t>> coalesced_stages_{std::tuple<std::map<uint32_t,uint32_t>>{}}; // Consumer -> signed input Exchange.
     mutable bool claimed_ = false, closed_ = false, result_reads_ = false;
 };
 NativeSourceShuffleStageRegistry::GCArgs NativeSourceShuffleStageRegistry::prepare(e::PlanningOwnerAccess &access,
