@@ -64,11 +64,22 @@ void ArtifactLifecycle::publish_locked(const std::string &key,const Record &reco
             (blocks[i].buffer || blocks[i].segmented) ? std::optional<uint64_t>(blocks[i].bytes) : std::nullopt,log_context,blocks[i].sha256,blocks[i].segments,blocks[i].buffer});
         file.path = fs::path("/objects") / object;
     }
+    for (size_t i = 0; i < result.metrics.size(); ++i) {
+        auto &metric = result.metrics[i];
+        if (metric.path.empty()) continue;
+        const auto object = key + "-metric-" + std::to_string(i);
+        artifacts.push_back({object, metric.path, 0, metric.bytes, log_context, metric.sha256, {}, {}});
+        metric.path = fs::path("/objects") / object;
+    }
     if(!artifacts.empty())transport_.publish_segments(artifacts);
     record->output_blocks_ = std::move(blocks);
     record->result_ = std::move(result);
 }
-bool ArtifactLifecycle::revoke_locked(const std::string &key) {return transport_.erase_artifacts(key+"-port-");}
+bool ArtifactLifecycle::revoke_locked(const std::string &key) {
+    const auto outputs = transport_.erase_artifacts(key + "-port-");
+    const auto metrics = transport_.erase_artifacts(key + "-metric-");
+    return outputs && metrics;
+}
 bool ArtifactLifecycle::remove_locked(const std::string &key,Record &record,bool whole_task,CleanupClaim &cleanup,const LogContext &context) {
     if(record && record->metadata_readers_)return false;
     if (!record) return true;

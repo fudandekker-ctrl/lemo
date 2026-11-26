@@ -1,11 +1,11 @@
 // Apache Spark 4.0.1 unresolved.scala:306-325, fixed
 // 29434ea766b0fc3c3bf6eaadb43a8f931133649e; Apache 2.0.
 #pragma once
-#include "lemo/catalyst/expressions/unevaluable.hpp"
+#include "lemo/catalyst/expressions/expression.hpp"
 #include "lemo/catalyst/function_identifier.hpp"
 namespace lemo::catalyst {
-class UnresolvedGenerator final : public FoldableUnevaluableExpression<Generator> {
-    using Base = FoldableUnevaluableExpression<Generator>;
+class UnresolvedGenerator final : public Generator {
+    using Base = Generator;
     using Fields = PlanningFields<std::string, std::optional<std::string>, std::optional<std::string>,
         std::vector<cppgc::Member<const Expression>>>;
     struct GCArgs { PreparedOrigin origin; Fields fields; };

@@ -287,7 +287,7 @@ AnalysisContext的查询状态/scope与RuleExecutor动态入口已按[独立合�
 
 **对应测试入口：** [CoalesceShufflePartitionsSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/CoalesceShufflePartitionsSuite.scala)、[AdaptiveQueryExecSuite.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/adaptive/AdaptiveQueryExecSuite.scala)。
 
-**当前结构与必要适配：** [AQE 全类核对](spark-aqe.md#aqe-class-translation-audit)按固定源列全 26 文件/49 条声明，并区分规则/控制链翻译、native 宿主安装与运行验证。现已有优化规则、Stage/事件、TableCache 接口及 DPP 子查询链；本轮补 InsertAdaptiveSparkPlan、AdaptiveSparkPlanHelper、ShuffleRead 驱动指标和源 reset/equals/成本工厂语义。AQEUtils 的 CollectMetricsExec 分支依赖未翻译指标包，按用户决定单独设计；通用 controller 安装、UI/结果收集宿主和 Local/Skew/Rebalance 读域仍缺，不能据此宣称完整 AQE。ordinary coalesced Hash DAG 的现有 opt-in 接线及失败恢复边界见原 owner；本轮新增代码和断言未编译、未运行。保留 generation/Attempt/选中输出唯一权威。
+**当前结构与必要适配：** [AQE 全类核对](spark-aqe.md#aqe-class-translation-audit)按固定源列全 26 文件/49 条声明，并区分规则/控制链翻译、native 宿主安装与运行验证。现已有优化规则、Stage/事件、TableCache 接口及 DPP 子查询链；本轮补 InsertAdaptiveSparkPlan、AdaptiveSparkPlanHelper、ShuffleRead 驱动指标和源 reset/equals/成本工厂语义。AQEUtils 的 CollectMetricsExec 透传及[指标包](spark-aqe.md#collect-metrics-translation-design)已写入，未编译/测试；通用 controller 安装、UI/结果收集宿主和 Local/Skew/Rebalance 读域仍缺，不能据此宣称完整 AQE。ordinary coalesced Hash DAG 的现有 opt-in 接线及失败恢复边界见原 owner；本轮新增代码和断言未编译、未运行。保留 generation/Attempt/选中输出唯一权威。
 
 <a id="scan-write-adapters"></a>
 ### 扫描与写入接缝（scan-write-adapters）
@@ -530,3 +530,5 @@ ResourceProfileManager的模式门禁、登记/等价查询、锁外limiting及S
 
 
 SessionState/Builder的固定依赖及永久结构已按[原query-context owner](catalyst-catalog.md#sessionstate--builder-装配的依赖核对)核对；直接依赖[SparkOptimizer/ExperimentalMethods](catalyst-rules.md#spark-optimizer)已建立执行层原结构及两个限定批次消费者，默认核心规则组仍拒绝。ExperimentalMethods.scala已补入原query-context索引并逐blob核对，未新增模块分组或进度台账。
+
+CollectMetrics 的物理翻译、原生状态资格与 Task103 完成回执见[指标包合同](spark-aqe.md#collect-metrics-translation-design)。本包实现/断言已写入，未编译或运行验证；保持原业务输出、Shuffle 和 Attempt 选择合同。

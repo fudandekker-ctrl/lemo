@@ -18,6 +18,7 @@ namespace lemo {
 class LocalProperties;
 class StageOutputTracker;
 struct Materialization;
+class ValidatedAdaptivePlan;
 
 // Observes the original native action, not QueryService cursor/archive or table
 // transaction publication. A receipt may coexist with a listener/action error:
@@ -59,6 +60,11 @@ struct NativeJobCompilation {
     // after terminal notification. No observer is stored in qualified RDD cores.
     std::function<std::unique_ptr<NativeResultActionObserver>(
         std::shared_ptr<const ExecutionPlanSnapshot>)> make_result_observer;
+    // Prepare local, already-authenticated metric files on the result pool;
+    // returned commit performs no engine work under the completion fence.
+    using MetricsPreparation = std::function<std::function<bool()>(const TaskSpec &, const ResultManifest &, bool)>;
+    std::function<MetricsPreparation()> make_metrics_completion;
+
 };
 
 // Metadata delivered after the existing publication fence has committed.
@@ -83,6 +89,12 @@ public:
     ~NativeJobExecution();
     NativeJobExecution(const NativeJobExecution &) = delete;
     NativeJobExecution &operator=(const NativeJobExecution &) = delete;
+    // Serialized with the original DAG installation. Only uninstantiated source
+    // Stages can change; existing objects retain their input domain and parents.
+    // Graph replacements carry fresh, validated Stage metadata. Read-only
+    // revisions retain it. Listener/action ownership always stays with this Job.
+    void replace_unstarted_plan(const ValidatedAdaptivePlan &,
+        std::shared_ptr<const NativeJobCompilation> = {});
     void before_begin(std::shared_ptr<const ExecutionPlanSnapshot>, uint32_t stage,
         uint64_t next_round, const std::vector<uint32_t> &missing);
     void stage_completed(uint32_t stage, uint64_t round);
@@ -91,6 +103,7 @@ public:
     void published(const FileFingerprint &, bool remote) noexcept;
     // Call only after TaskSchedulerQuery::detach has fenced graph access.
     void close(std::exception_ptr error) noexcept;
+    std::function<bool()> prepare_task_metrics(const TaskSpec &, const ResultManifest &) const;
     std::shared_ptr<const scheduler::ActiveJob> job() const;
     std::exception_ptr action_failure() const;
 private:

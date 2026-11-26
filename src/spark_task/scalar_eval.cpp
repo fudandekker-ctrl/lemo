@@ -54,7 +54,7 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_scalar_eval(duckdb::C
         e::PlanningBorrow<const e::python::EvalPythonExec> eval_view, duckdb::unique_ptr<duckdb::LogicalOperator> input,
         const std::function<duckdb::TableIndex()> &allocate) {
     namespace d = duckdb;
-    if (!input || !allocate) throw std::invalid_argument("native scalar Eval requires actual input and index allocator");
+    if (!eval_view || !input || !allocate) throw std::invalid_argument("native scalar Eval requires actual input and index allocator");
     // Validate the complete field and definition contract before lowering.
     (void)native_project_view(eval_view);
     const auto &eval = *eval_view;

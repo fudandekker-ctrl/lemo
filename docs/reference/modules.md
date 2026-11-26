@@ -4,7 +4,7 @@
 
 模块 include 检查同时覆盖 `.cpp/.c/.hpp/.h/.inc`，识别双引号和 `<lemo/...>` 项目头文件；外部系统头文件不按项目目录推断所有者；frontend 与 Shuffle 无引擎依赖闭包也沿私有相对 include 继续核对。CLI 原生区域解码/重组另有归属约束。该检查与 CMake 传递依赖限制共同约束代码归属，不证明运行时正确性。
 
-V1 文件写入源码归 `lemo_spark_execution`：`V1Writes`、`InsertIntoHadoopFsRelationCommand`、`WriteFiles`、`FileFormatWriter`、`FileFormatDataWriter` 与 `WriteJobDescription`；通用 `connector::WriterCommitMessage` 观察接口归 Catalyst。原生 recipe、候选引用不引入 execution → protocol 依赖，具体 Worker/提交适配尚未安装，见[写入 owner](spark-plan.md#v1-file-writes)。
+V1 文件写入源码归 `lemo_spark_execution`：`V1Writes`、`InsertIntoHadoopFsRelationCommand`、`WriteFiles`、`FileFormatWriter`、`FileFormatDataWriter` 与 `WriteJobDescription`；通用 `connector::WriterCommitMessage` 观察接口归 Catalyst。V1 原生 recipe、候选引用本身不依赖协议；execution → protocol 的新增依赖来自独立指标完成 adapter，具体 V1 Worker/提交适配尚未安装，见[写入 owner](spark-plan.md#v1-file-writes)。
 
 V2 扫描报告的 connector descriptors/traits 归 Catalyst，`TransformExpression` 与纯 `BoundFunction` 默认实现归 `lemo_catalyst_expressions`，resolved LP 转换及 `V2ScanPartitioningAndOrdering` 归 `lemo_spark_execution`；不新增 expressions → plans/analyzer 依赖，见[报告属性 owner](spark-plan.md#v2-scan-reported-properties)。
 
@@ -43,6 +43,8 @@ VariantGet AST/VariantPathParser 归 `lemo_catalyst_expressions`；VariantMetada
 InjectRuntimeFilter 与 RuntimeFilterBackend 规划绑定角色归 `lemo_catalyst_optimizer`；SparkOptimizer 的批次和 Session 注入归 execution，实际 hash/Bloom 状态与内核归 DuckDB 原生边界，见[运行时过滤 owner](optimizer-framework.md#runtime-filter-injection)。
 
 ScalarSubqueryReference 纯临时表达式归 expressions，MergeScalarSubqueries/聚合实现分类角色归 `lemo_catalyst_optimizer`；CTE 复用 plans，struct 绑定复用既有 native 服务，Session 注入及批次归 execution，无 optimizer → execution 反链，见[标量合并 owner](optimizer-framework.md#scalar-subquery-merging)。
+
+CollectMetricsExec、AggregatingAccumulator 的源生命周期和完成 adapter 归 `lemo_spark_execution`；Task103/metric receipt 的纯结构归 `lemo_protocol`（execution 新增此依赖），编译资格归 `lemo_spark_task`，DuckDB 状态和 runtime tap 归 `lemo_duckdb_planning`。后者依赖 `lemo_rdd` 的实际 TaskContext；关闭的 immutable batch owner 实现在 `lemo_duckdb_types`，RDD 仅持有 common 声明，不反向依赖 DuckDB。master 只调用 entry 注入的完成准备函数，不链接 execution 聚合实现，见[指标 owner](spark-aqe.md#collect-metrics-translation-design)。
 
 ## 查询执行源码导航
 
@@ -1093,3 +1095,7 @@ DISTINCT/read grouping-only 资格归原 catalyst_aggregate.hpp/.cpp 并由 Anal
 无状态 SortAggregate 阶段/ordering-only 输入证明仍归原 spark_task/native_rdd_planning_bindings.cpp，CLI 只扩经过绑定的 Complete 空状态元组准入。替换与排序仍由原 execution 规则/SortAggregate 和原 native core→output Sort 承担，未新增模块/协议/状态权威，见[排序阶段 owner](spark-plan.md#native-key-only-sort-aggregate)。
 
 `execution/adaptive/insert_adaptive_spark_plan.hpp/.cpp` 与 `adaptive_spark_plan_helper.hpp/.cpp` 归 `lemo_spark_execution`。前者保留 Spark 的配置、命令、子查询准备和不支持回退分支，通过受管构造工厂消费既有 Session/context；后者只扩展显式 AQE 遍历，不改变普通 TreeNode 的叶子语义。两者不反向依赖 entry/master，不安装生产 controller 或改变物化输出权威。`AQEShuffleReadExec` 的驱动指标使用既有 SQLMetrics/实际 Session SparkContext；`SQLConf` 的 internal `adaptive_force_apply` 仍归原配置模块。源码覆盖和保留依赖见 [AQE 全类核对](spark-aqe.md#aqe-class-translation-audit)。
+
+`master/recovery/execution_context.cpp` 的 source-replan 候选证明及 `master/query/dag_scheduler.cpp`、`output_tracker.cpp`、`stage_outputs.cpp`、`materialization.cpp` 的未启动后缀安装内核仍归 `lemo_master`。退休域/graph 标记是 Master 内版本证据，不是新 Worker wire；DAG 持轮次/就绪，原 OutputTracker/Shuffle 持选中输出及注册，无第二状态权威。候选编译已有 provisional 模块，NativeJob/Coordinator 已有同版本安装交接；真实前缀合并已有编译期模块；读取域重放、registry 版本及 source 回执尚待同包接线，见[原 owner](spark-aqe.md#native-source-replan-graph)，不据内核接口存在宣称生产启用。
+
+`cli/native_source_replan.hpp/.cpp` 与 `native_source_replan_graph.cpp` 归 `lemo_entry`，通过原 registry 认证实际 QueryStage 输入，以位置 Alias 保输出身份，复用原 SQLPlanningRDD/native lowerer 构造临时候选定义。原 PP/Session/reader 仅由外部编译对象的显式 Root 持有；native Stage 元数据/Task/RDD core 不获得受管图。输入 read specs、normalized 节点及真实 RDD occurrence 身份单列；前缀合并器已裁临时 producer 上游，保冻结域/恢复祖先并分配新后缀 EP/Exchange/Job ID，输出验证过的 baseline 与 Job metadata。仍须 source 读取域重放、live 接线和 registry/安装回执；无新 Worker wire 或默认接线，见[唯一 owner](spark-aqe.md#native-source-replan-graph)。

@@ -44,7 +44,7 @@ def site_config(path=None):
     for key in ('spark_baseline_allow_build_image_difference', 'spark_baseline_allow_cpu_affinity_difference'):
         if type(site.get(key, False)) is not bool:
             raise ValueError(key + ' must be boolean')
-    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_git_bundle','downloads_dir') if k in site]):
+    for key in ('dataset','dependencies','grpc_archives','spark','java','oracle_python','remote_parent','pg_archive','java_tzdb', *[k for k in ('grpc_install','extensions','duckdb_root','hdfspp_root','hdfspp_archive_cache','hdfs_writer_git_bundle','downloads_dir','dependency_cache','cppgc_dependency_cache') if k in site]):
         value = site[key]
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+',value) or '..' in Path(value).parts:
             raise ValueError('unsafe site path: '+key)
@@ -71,11 +71,23 @@ def site_config(path=None):
         raise ValueError('ports must be distinct unprivileged ports')
     if type(site.get('compiler_cache', False)) is not bool:
         raise ValueError('compiler_cache must be a boolean')
+    for key in ('build_cpus', 'build_jobs'):
+        if key in site and (type(site[key]) is not int or site[key] < 1):
+            raise ValueError(key + ' must be a positive integer')
+    if memory_bytes(site['build_memory']) <= 0:
+        raise ValueError('build_memory must be positive')
     resources = site['resources']
     for cpus in [resources['control_cpus'],resources['spark_worker_cpus'],*resources['worker_cpus']]:
         if not cpu_list(cpus):
             raise ValueError('CPU lists required')
     return site
+
+
+def build_parallelism(site, override=None):
+    jobs = site.get('build_jobs', 4) if override is None else override
+    if type(jobs) is not int or jobs < 1:
+        raise ValueError('build_jobs must be a positive integer')
+    return jobs
 
 
 def compiler_cache_settings(site):
@@ -420,7 +432,7 @@ class Deployment:
         return all(v.get('removed') for v in outcomes)
 
     def build_step(self, build, command, mode):
-        log = self.directory / ((mode + '-prepare.log') if mode in ('environment', 'build') else ('build-list.log' if mode == '--list' else 'build-prepare.log'))
+        log = self.directory / ((mode + '-prepare.log') if mode in ('environment', 'build') else ('dependency-preflight.log' if mode == '--preflight-only' else 'build-list.log' if mode == '--list' else 'build-prepare.log'))
         report_directory = 'runs/dev-prepare/nightly-' + uuid.uuid4().hex
         try:
             result = self.docker('exec', '-w', '/work/source', build, *command, mode,
@@ -448,6 +460,7 @@ class Deployment:
             except Exception as collection_error:
                 raise RuntimeError(str(error) + '\nDiagnostic collection failed: ' + str(collection_error)) from error
         log.write_text(result)
+        return report_directory
 
     def collect_compiler_cache(self, build):
         settings = compiler_cache_settings(self.site)
@@ -505,9 +518,13 @@ class Deployment:
         ]).splitlines())
         # Check all configured inputs in the container even if a host bind source
         # is absent. Docker would otherwise stop at the first missing mount.
+        dependency_cache = self.site.get('dependency_cache', self.site['remote_parent'] + '/cspark-native-packages-v1')
+        cppgc_cache = self.site.get('cppgc_dependency_cache', self.site['remote_parent'] + '/cspark-cppgc-packages-v1')
         duckdb_cache = self.site['remote_parent'] + '/cspark-duckdb-packages-v1'
-        self.remote.run(['mkdir', '-p', duckdb_cache])
-        mounts = [(self.site['downloads_dir'], '/downloads', True), (duckdb_cache, '/duckdb-cache', False), (base,'/work',False), (base,'/snapshot',True),
+        self.remote.run(['mkdir', '-p', dependency_cache, cppgc_cache, duckdb_cache])
+        mounts = [(self.site['downloads_dir'], '/downloads', True),
+                  (dependency_cache, '/native-cache', False), (cppgc_cache, '/cppgc-cache', False),
+                  (duckdb_cache, '/duckdb-cache', True), (base,'/work',False), (base,'/snapshot',True),
                   (workspace+'/source','/work/source',False), (workspace,'/build-cache',False),
                   (self.site['pg_archive'],'/pg-source.tar.bz2',True), (self.site['spark'],'/spark',True)]
         cache_settings = compiler_cache_settings(self.site)
@@ -518,7 +535,8 @@ class Deployment:
         if self.site.get('hdfs_writer_git_bundle'):
             mounts.append((self.site['hdfs_writer_git_bundle'], '/hdfs-native.bundle', True))
         r=self.site['resources']
-        build=self.launch('build',self.site['images']['build'],['sleep','infinity'],r['control_cpus'],
+        build=self.launch('build',self.site['images']['build'],['sleep','infinity'],
+                          self.site.get('_build_cpu_affinity', r['control_cpus']),
                           self.site['build_memory'],mounts+java_mounts(self.site),
                           env={**(cache_settings['environment'] if cache_settings else {}),
                                'CSPARK_DOWNLOADS_DIR': '/downloads'}, network='host')
@@ -527,42 +545,32 @@ class Deployment:
                     'git init -q && git fetch -q /work/source.bundle HEAD && git reset --mixed -q FETCH_HEAD',timeout=300)
         command=['python3','scripts/prepare_dev.py',
                  '--downloads-dir','/downloads',
-                 '--pg-source-archive','/pg-source.tar.bz2','--dependency-reuse','off',
+                 '--pg-source-archive','/pg-source.tar.bz2','--dependency-reuse','auto',
+                 '--dependency-cache','/native-cache','--cppgc-dependency-cache','/cppgc-cache',
+                 '--cache-from','/duckdb-cache',
                  '--cache-from','/grpc-cache','--cache-from','/deps',
                  '--build-type','Release',
                  '--jobs','1','--build-jobs',str(build_jobs),'--prepare-timeout','14400']
+        if config.get('build_keep_going'):
+            command += ['--build-keep-going']
         source = self.site.get('object_source', {})
         environment = source.get('environment', {})
         backend = environment.get('CSPARK_HDFS_READ_BACKEND', '')
         hdfs_read = any(uri.startswith('hdfs://') for uri in
                         (source.get('prefix', ''), environment.get('CSPARK_RESULT_ROOT', '')))
-        options = {
-            'duckdb': '/duckdb-install' if self.site.get('duckdb_root') else None,
-            'grpc': '/grpc-install' if self.site.get('grpc_prefix') or self.site.get('grpc_install') else None,
-            'hdfspp': '/hdfspp-install' if self.site.get('hdfspp_root') else None,
-            'archives': '/hdfspp-archives' if self.site.get('hdfspp_archive_cache') else None,
-            'with_hdfspp': bool(self.site.get('hdfspp_root') or self.site.get('hdfs_dataset')
-                                or backend == 'libhdfspp' or (not backend and hdfs_read)),
-            'diagnostics': bool(config.get('duckdb_parquet_diagnostics')),
-            'duckdb_cache': '/duckdb-cache',
-        }
-        if getattr(self, 'progress', None):
-            self.progress.update('检查构建依赖及固定归档；尚未启动编译')
-        dependency_plan = json.loads(self.docker(
-            'exec', '-w', '/work/source', build, 'python3', '-B',
-            'scripts/nightly_build_dependencies.py', json.dumps(options), timeout=300))
-        dependency_plan['mounts'] = {target: {'host_path': path, 'mounted': path in available}
-                                     for path, target, _ in configured}
-        write(self.directory/'build-dependencies.json', dependency_plan)
-        for name, status in dependency_plan['dependencies'].items():
-            print(f'Nightly build dependency {name}: {status}', flush=True)
-        if dependency_plan['errors']:
-            raise ValueError('Nightly build dependencies failed preflight:\n'
-                             + '\n'.join(dependency_plan['errors'])
-                             + '\nReport: ' + str(self.directory/'build-dependencies.json'))
-        if getattr(self, 'progress', None):
-            self.progress.update('依赖已核验，开始显式构建与打包；不执行 SQL')
-        command += dependency_plan['arguments']
+        # Site configuration supplies locations and requested features only.
+        # prepare_dev/run_tests owns all reuse, provenance and build decisions.
+        for configured_path, option, mounted_path in (
+                (self.site.get('duckdb_root'), '--duckdb-root', '/duckdb-install'),
+                (self.site.get('grpc_prefix') or self.site.get('grpc_install'), '--grpc-prefix', '/grpc-install'),
+                (self.site.get('hdfspp_root'), '--hdfspp-root', '/hdfspp-install'),
+                (self.site.get('hdfspp_archive_cache'), '--hdfspp-archive-cache', '/hdfspp-archives')):
+            if configured_path:
+                command += [option, mounted_path]
+        if self.site.get('hdfspp_root') or self.site.get('hdfs_dataset') or backend == 'libhdfspp' or (not backend and hdfs_read):
+            command += ['--with-hdfspp']
+        if config.get('duckdb_parquet_diagnostics'):
+            command += ['--duckdb-parquet-diagnostics']
         if cache_settings:
             command += ['--compiler-cache', 'ccache']
             self.compiler_cache_version = self.docker('exec', build, 'ccache', '--version').strip()
@@ -572,6 +580,15 @@ class Deployment:
             command += ['--with-hdfs-writer']
         if self.site.get('hdfs_writer_git_bundle'):
             command += ['--hdfs-writer-git-bundle','/hdfs-native.bundle']
+
+        if getattr(self, 'progress', None):
+            self.progress.update('统一编译入口预检依赖及缓存；尚未启动编译')
+        preflight_directory = self.build_step(build, command, '--preflight-only')
+        preflight_report = json.loads(self.docker('exec', build, 'cat',
+                                                 '/work/source/' + preflight_directory + '/report.json'))
+        write(self.directory/'build-dependencies.json', preflight_report['dependency_preflight'])
+        if getattr(self, 'progress', None):
+            self.progress.update('统一编译入口准备依赖并增量构建；不执行 SQL')
 
         compiler_output=self.docker('exec',build,'/java/bin/java','-cp','/spark/jars/*','scala.tools.nsc.Main',
                                     '-usejavacp','-d','/work/classes','/work/source/scripts/nightly/FullRunner.scala',timeout=300)
@@ -816,7 +833,7 @@ class ResourceLease:
         self.control=control
         self.workers=workers
         self.request={'run_id':run_id,'host':site['host'],'remote_parent':site['remote_parent'],
-                      'exclusive':exclusive,'cpu_count':control if prepare else control+execution,
+                      'exclusive':exclusive,'cpu_count':site.get('build_cpus', control) if prepare else control+execution,
                       'memory':memory,'disk':memory_bytes(site.get('minimum_run_disk','32g')),
                       'host_reserve':memory_bytes(site.get('host_memory_reserve','16g')),
                       'port_names':list(site['ports']), 'wait_seconds':site.get('resource_wait_seconds',600),
@@ -844,8 +861,10 @@ class ResourceLease:
             site['ports']=allocation['ports']
             cpus=allocation['cpus']
             fmt=lambda values: ','.join(map(str,values))
-            site['resources']['control_cpus']=fmt(cpus[:self.control])
-            if not self.request['build_key']:
+            if self.request['build_key']:
+                site['_build_cpu_affinity']=fmt(cpus)
+            else:
+                site['resources']['control_cpus']=fmt(cpus[:self.control])
                 remaining=cpus[self.control:]
                 offset=0
                 groups=[]
@@ -894,7 +913,7 @@ def prepared_input(root, path=None):
     return directory, state
 
 
-def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,build_jobs=4,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None,trace_skip_oracle=False,native_checks=None):
+def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,build_jobs=None,site_path=None,prepared=None,cspark_once=False,spark_baseline=None,trace_queries=None,shuffle_memory_bytes=None,shuffle_disk_bytes=None,runtime_filter=None,exclusive=False,parquet_diagnostics=False,parquet_experiment=None,trace_skip_oracle=False,native_checks=None,build_keep_going=False):
     root=Path(root).resolve()
     if trace_skip_oracle and not trace_queries:
         raise ValueError('--trace-skip-oracle requires --tpcds-trace')
@@ -908,6 +927,7 @@ def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,
     if cspark_once and not spark_baseline:
         raise ValueError('cspark 单轮报告需要 --spark-baseline 指向已有完整 nightly 的 Spark 结果；不会重跑 Spark')
     site=site_config(site_path)
+    build_jobs=build_parallelism(site, build_jobs)
     if downloads_dir is not None:
         value = str(downloads_dir)
         if not re.fullmatch(r'/[A-Za-z0-9_./-]+', value) or '..' in Path(value).parts:
@@ -958,6 +978,7 @@ def workflow(root=ROOT,*,downloads_dir=None,check_only=False,prepare_only=False,
             source_sha=snapshot(root,directory)
             config=make_config(root,site,directory,run_id,source_sha,facts)
             config['duckdb_parquet_diagnostics']=parquet_diagnostics
+            config['build_keep_going']=bool(prepare_only and build_keep_going)
             if native_checks: config['native_checks'] = list(native_checks)
             if parquet_experiment is not None:config['parquet_experiment']=parquet_experiment
             config['nightly']['resources']['allocation']=site['_allocation']

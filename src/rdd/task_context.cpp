@@ -270,3 +270,29 @@ void TaskContextImpl::end_resource_creation() {
     interrupt_if_required();
 }
 } // namespace lemo
+
+namespace lemo {
+void TaskContext::record_native_metric(NativeTaskMetricContribution value) {
+    if (value.accumulator < 0 || value.definition.size() != 64 ||
+        value.definition.find_first_not_of("0123456789abcdef") != std::string::npos || is_completed())
+        throw std::logic_error("invalid or late native metric candidate");
+    std::lock_guard<std::mutex> lock(native_metrics_mutex_);
+    if (native_metrics_sealed_) throw std::logic_error("native metric candidates are already sealed");
+    if (native_metrics_.size() == 64) throw std::logic_error("native metric candidate limit");
+    native_metrics_.push_back(std::move(value));
+}
+std::vector<NativeTaskMetricContribution> TaskContext::seal_native_metric_candidates() {
+    std::lock_guard<std::mutex> lock(native_metrics_mutex_);
+    if (native_metrics_sealed_) throw std::logic_error("native metrics already sealed");
+    auto result = native_metrics_; native_metrics_sealed_ = true; return result;
+}
+std::vector<NativeTaskMetricContribution> TaskContext::native_metric_candidates() const {
+    std::lock_guard<std::mutex> lock(native_metrics_mutex_); return native_metrics_;
+}
+std::vector<NativeTaskMetricContribution> TaskContext::completed_native_metrics() const {
+    if (!is_completed() || is_failed() || is_interrupted())
+        throw std::logic_error("native metrics require successful Task completion");
+    std::lock_guard<std::mutex> lock(native_metrics_mutex_);
+    return native_metrics_;
+}
+} // namespace lemo

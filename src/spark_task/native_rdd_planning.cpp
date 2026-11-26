@@ -8,6 +8,7 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd_planning.hpp"
+#include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/spark_task/native_rdd_core.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
@@ -25,6 +26,15 @@
 #include <limits>
 
 namespace lemo {
+// Native RDD snapshots clone ordinary PP nodes, but an observation retains the
+// actual source node that owns its registered accumulator. A deep TreeNode
+// clone would silently create a second lazy collector under a Project/Join.
+execution::SparkPlan::Ptr clone_native_region(execution::SparkPlan::Ptr node) {
+    if (execution::CurrentAccess::get().cast<const execution::CollectMetricsExec>(node)) return node;
+    execution::SparkPlan::Children children;
+    for (auto child : node->children()) children.push_back(clone_native_region(child));
+    return node->make_copy(std::move(children));
+}
 namespace {
 bool same_attributes(const execution::SparkPlan::Attributes &, const execution::SparkPlan::Attributes &);
 namespace e = execution;
@@ -34,6 +44,9 @@ std::vector<e::SparkPlan::Ptr> find_input_boundaries(const e::SparkPlan::Ptr &ro
     require(bool(root), "native RDD requires a detached physical region");
     std::vector<e::SparkPlan::Ptr> result;
     const auto visit = [&](const auto &self, const e::SparkPlan::Ptr &node) -> void {
+        if (const auto collector = execution::CurrentAccess::get().cast<const e::CollectMetricsExec>(node)) {
+            self(self, collector->child()); return;
+        }
         if (execution::CurrentAccess::get().cast<const e::RDDScanExec>(node) || execution::CurrentAccess::get().cast<const e::EmptyRelationExec>(node) || execution::CurrentAccess::get().cast<const e::LocalTableScanExec>(node) || execution::CurrentAccess::get().cast<const e::RangeExec>(node)) {
             require(node->children().empty(), "native LocalTableScan must remain a leaf");return;
         }
@@ -100,7 +113,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
         const auto partition_input=find_native_partition_input(*inputs[i]);
         if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
             require(bool(::lemo::is_native_projection(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
-                bool(access.cast<const execution::ExpandExec>(region)) ||
+                bool(access.cast<const execution::ExpandExec>(region)) || bool(access.cast<const execution::CollectMetricsExec>(region)) ||
                 bool(access.cast<const execution::LocalLimitExec>(region)) || bool(access.cast<const execution::GlobalLimitExec>(region)) ||
                 (access.cast<const execution::SortExec>(region) &&
                  (!access.cast<const execution::SortExec>(region)->global() ||
@@ -117,7 +130,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
                 "partition input requires a qualified narrow, collection or Exchange consumer");
         if (find_native_one_row_input(*inputs[i]))
             require(bool(::lemo::is_native_projection(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
-                bool(access.cast<const execution::ExpandExec>(region)) ||
+                bool(access.cast<const execution::ExpandExec>(region)) || bool(access.cast<const execution::CollectMetricsExec>(region)) ||
                 bool(access.cast<const execution::BaseLimitExec>(region)) || bool(access.cast<const execution::SortExec>(region)) ||
                 bool(access.cast<const execution::CollectLimitExec>(region)) || bool(access.cast<const execution::CollectTailExec>(region)) ||
                 bool(access.cast<const execution::TakeOrderedAndProjectExec>(region)) || bool(access.cast<const execution::UnionExec>(region)) ||
@@ -206,7 +219,7 @@ std::shared_ptr<const NativeLocalRelationData> qualified_local_data(execution::P
 NativeRangePlanningRDD::GCArgs NativeRangePlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const execution::RangeExec> node, NativePlanningServicesAttachment services) {
     require(bool(node), "native Range requires its actual physical node");
-    auto region = access.cast<const execution::RangeExec>(node->clone());
+    auto region = access.cast<const execution::RangeExec>(clone_native_region(node));
     require(region && !region->range()->is_streaming(), "native Range requires a batch leaf");
     require(region->is_empty_range() || (region->num_slices()>0 && region->num_slices()<=10000),
         "native Range requires a positive numSlices within partition capacity");
@@ -235,7 +248,7 @@ NativeOneRowPlanningRDD::GCArgs NativeOneRowPlanningRDD::prepare(execution::Plan
     require(bool(access.cast<const execution::RDDScanExec>(node)) && node->output().empty() && node->children().empty(),
         "OneRowRelation requires its actual zero-column singleton scan");
     auto core=std::shared_ptr<NativeOneRowRDD>(new NativeOneRowRDD(services.context(),services.get()));
-    return prepare_base(access,node->clone(),{},NativeRDDCoreAttachment(std::move(core)));
+    return prepare_base(access,clone_native_region(node),{},NativeRDDCoreAttachment(std::move(core)));
 }
 NativeBatchPlanningRDD::Ptr find_native_partition_input(const NativeBatchPlanningRDD &root) {
     auto current=root.self();auto access=e::CurrentAccess::get();
@@ -243,6 +256,7 @@ NativeBatchPlanningRDD::Ptr find_native_partition_input(const NativeBatchPlannin
     while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current)) {
         if(!::lemo::is_native_projection(narrow->region()) &&
             !access.cast<const execution::FilterExec>(narrow->region()) &&
+            !access.cast<const execution::CollectMetricsExec>(narrow->region()) &&
             !access.cast<const execution::LocalLimitExec>(narrow->region()) &&
             !(access.cast<const execution::SortExec>(narrow->region()) &&
               (!access.cast<const execution::SortExec>(narrow->region())->global() ||
@@ -260,6 +274,7 @@ execution::PlanningBorrow<const NativeOneRowPlanningRDD> find_native_one_row_inp
     while(const auto narrow=access.cast<const NativeNarrowPlanningRDD>(current)) {
         if(!::lemo::is_native_projection(narrow->region()) &&
            !access.cast<const execution::FilterExec>(narrow->region()) &&
+            !access.cast<const execution::CollectMetricsExec>(narrow->region()) &&
            !access.cast<const execution::BaseLimitExec>(narrow->region()) &&
            !access.cast<const execution::SortExec>(narrow->region()))return {};
         current=narrow->parent();
@@ -295,14 +310,14 @@ NativeEmptyPlanningRDD::GCArgs NativeEmptyPlanningRDD::prepare(execution::Planni
     auto core=std::shared_ptr<NativeEmptyRDD>(new NativeEmptyRDD(services.context(),services.get(),
         bool(collect) || bool(access.cast<const execution::TakeOrderedAndProjectExec>(node)) ||
         bool(access.cast<const execution::CollectTailExec>(node))));
-    auto base=prepare_base(access,node->clone(),{},NativeRDDCoreAttachment(std::move(core)));
+    auto base=prepare_base(access,clone_native_region(node),{},NativeRDDCoreAttachment(std::move(core)));
     std::get<3>(base).clear();
     return base;
 }
 NativeLocalTablePlanningRDD::GCArgs NativeLocalTablePlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::PlanningBorrow<const execution::LocalTableScanExec> node, NativePlanningServicesAttachment services) {
     require(bool(node), "native LocalTableScan requires its actual physical node");
-    auto region = access.cast<const execution::LocalTableScanExec>(node->clone());
+    auto region = access.cast<const execution::LocalTableScanExec>(clone_native_region(node));
     auto data = qualified_local_data(region);
     auto core = std::shared_ptr<NativeLocalTableRDD>(new NativeLocalTableRDD(services.context(), services.get(),
         std::move(data), region->leaf_node_default_parallelism().value_or(0)));
@@ -340,10 +355,11 @@ NativeNarrowPlanningRDD::GCArgs NativeNarrowPlanningRDD::prepare(execution::Plan
         NativeSortBinding::Ptr sort_binding, NativeLimitBinding::Ptr limit_binding) {
     validate_input(node, parent, sort_binding, limit_binding, services.get(), services.context());
     require(node && parent, "native narrow RDD requires its real node and parent");
-    auto region = node->clone();
+    auto region = clone_native_region(node);
     require(region->children().size() == 1 && (::lemo::is_native_projection(region) ||
         access.cast<const execution::FilterExec>(region) || access.cast<const execution::SortExec>(region) ||
-        access.cast<const execution::BaseLimitExec>(region) || access.cast<const execution::ExpandExec>(region)), "native narrow RDD requires its actual supported unary region");
+        access.cast<const execution::BaseLimitExec>(region) || access.cast<const execution::ExpandExec>(region) ||
+        access.cast<const execution::CollectMetricsExec>(region)), "native narrow RDD requires its actual supported unary region");
     require(services.get() == parent->services(), "native narrow parent belongs to different Task services");
     auto sort = access.cast<const execution::SortExec>(region);
     require(bool(sort) == bool(sort_binding), "native Sort RDD requires its actual immutable ordering certificate");
@@ -370,7 +386,7 @@ NativeAggregatePhaseBinding::Ptr NativeAggregatePlanningRDD::phase_binding() con
 NativeAggregatePlanningRDD::GCArgs NativeAggregatePlanningRDD::prepare(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr node,
         Ptr parent, NativePlanningServicesAttachment services, NativeAggregatePhaseBinding::Ptr binding) {
     require(node && parent && binding && services.get() == parent->services(), "native phase RDD requires its actual same-query binding");
-    auto region = node->clone();
+    auto region = clone_native_region(node);
     auto hash = access.cast<const execution::aggregate::HashAggregateExec>(region);
     auto sort = access.cast<const execution::aggregate::SortAggregateExec>(region);
     require(hash || sort, "native aggregate RDD requires its actual same-query phase owner");
@@ -390,7 +406,7 @@ NativeCollectLimitBinding::Ptr NativeCollectLimitPlanningRDD::phase_binding() co
 NativeCollectLimitPlanningRDD::GCArgs NativeCollectLimitPlanningRDD::prepare(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr node,
         Ptr parent, NativePlanningServicesAttachment services, NativeCollectLimitBinding::Ptr binding) {
     require(node && parent && binding && services.get() == parent->services(), "native phase RDD requires its actual same-query binding");
-    auto region = node->clone();
+    auto region = clone_native_region(node);
     auto actual = access.cast<const execution::CollectLimitExec>(region);
     require(bool(actual), "native phase RDD has a different physical owner");
     binding->validate(*actual, *parent);
@@ -413,7 +429,7 @@ NativeTakeOrderedBinding::Ptr NativeTakeOrderedPlanningRDD::phase_binding() cons
 NativeTakeOrderedPlanningRDD::GCArgs NativeTakeOrderedPlanningRDD::prepare(execution::PlanningOwnerAccess &access, execution::SparkPlan::Ptr node,
         Ptr parent, NativePlanningServicesAttachment services, NativeTakeOrderedBinding::Ptr binding) {
     require(node && parent && binding && services.get() == parent->services(), "native phase RDD requires its actual same-query binding");
-    auto region = node->clone();
+    auto region = clone_native_region(node);
     auto actual = access.cast<const execution::TakeOrderedAndProjectExec>(region);
     require(bool(actual), "native phase RDD has a different physical owner");
     binding->validate(*actual, *parent);
@@ -452,7 +468,7 @@ void validate_window_core(execution::PlanningBorrow<const execution::window::Win
 NativeWindowPlanningRDD::GCArgs NativeWindowPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::SparkPlan::Ptr node, Ptr parent, NativePlanningServicesAttachment services, NativeWindowBinding::Ptr binding) {
     require(node && parent, "native Window requires its actual physical node and parent");
-    auto region = access.cast<const execution::window::WindowExec>(node->clone());
+    auto region = access.cast<const execution::window::WindowExec>(clone_native_region(node));
     auto stored_binding = access.member(binding);
     auto core = std::shared_ptr<NativeWindowRDD>(new NativeWindowRDD(parent->native_core(), services.get()));
     validate_window_core(region, parent, binding, core);
@@ -500,7 +516,7 @@ NativeDataSourcePlanningRDD::GCArgs NativeDataSourcePlanningRDD::prepare(executi
         native_parts.push_back(std::make_shared<NativeSourceRDDPartition>(int32_t(native_parts.size()),
             std::move(artifact), fixed->preferred_locations()));
     }
-    auto region = access.cast<const execution::datasources::v2::BatchScanExec>(scan->clone());
+    auto region = access.cast<const execution::datasources::v2::BatchScanExec>(clone_native_region(scan));
     require(region && region->output().size() == input->definition().schema.size(),
         "native fixed source RDD requires an explicit full positional read layout");
     std::vector<uint32_t> mapping(region->output().size());
@@ -590,7 +606,7 @@ NativeShuffledPlanningRDD::GCArgs NativeShuffledPlanningRDD::prepare(execution::
         execution::SparkPlan::Ptr node, Ptr parent, std::shared_ptr<NativeBatchShuffleDependency> dependency,
         NativePlanningServicesAttachment services, NativeHashShuffleBinding::Ptr hash, InternalOrigin origin, NativeRangeShuffleBinding::Ptr range) {
     require(node && parent, "native Gather requires its actual physical node and parent");
-    auto region = node->clone();
+    auto region = clone_native_region(node);
     execution::PlanningBorrow<const execution::CollectLimitExec> collect;
     execution::PlanningBorrow<const execution::TakeOrderedAndProjectExec> topk;
     execution::PlanningBorrow<const execution::CollectTailExec> tail;
@@ -786,7 +802,7 @@ NativeBroadcastJoinPlanningRDD::GCArgs NativeBroadcastJoinPlanningRDD::prepare(e
         stream->context()==build->context() && declaration.parent()==build->native_core() &&
         declaration.schema()==native_rdd_task_output_schema(*build),"native broadcast mixes query/build ownership or schema");
     qualify_broadcast_parent(stream);qualify_broadcast_parent(build,true);
-    auto region=node->clone();
+    auto region=clone_native_region(node);
     require(access.cast<const e::joins::BroadcastHashJoinExec>(region) || access.cast<const e::joins::BroadcastNestedLoopJoinExec>(region),
         "native broadcast requires its selected Hash/NestedLoop physical Join");
     auto core=std::shared_ptr<NativeBroadcastJoinRDD>(new NativeBroadcastJoinRDD(stream->native_core(),declaration,services.get()));
@@ -891,7 +907,7 @@ execution::PlanningBorrow<const NativeShuffledPlanningRDD> join_shuffle(NativeBa
 NativeJoinPlanningRDD::GCArgs NativeJoinPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::SparkPlan::Ptr node, Ptr left, Ptr right, NativePlanningServicesAttachment services) {
     require(node && left && right, "native Join RDD requires actual parents");
-    auto region=node->clone();
+    auto region=clone_native_region(node);
     auto l=join_shuffle(left), r=join_shuffle(right);
     const auto hash=access.cast<const e::joins::ShuffledHashJoinExec>(region);
     const auto merge=access.cast<const e::joins::SortMergeJoinExec>(region);
@@ -931,7 +947,7 @@ execution::PlanningBorrow<const NativeDataSourcePlanningRDD> NativeJoinPlanningR
 NativeCoalescedPlanningRDD::GCArgs NativeCoalescedPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::SparkPlan::Ptr node, Ptr parent, NativePlanningServicesAttachment services, NativePartitionGroups groups) {
     require(node && parent, "native Coalesce requires its actual physical node and parent");
-    auto region = access.cast<const execution::CoalesceExec>(node->clone());
+    auto region = access.cast<const execution::CoalesceExec>(clone_native_region(node));
     require(bool(region), "native Coalesce requires its actual CoalesceExec owner");
     qualify_coalesce_input(*region, parent, services.get(), services.context());
     auto core = std::shared_ptr<NativeCoalescedRDD>(new NativeCoalescedRDD(parent->native_core(), services.get(), std::move(groups)));
@@ -956,7 +972,7 @@ std::vector<NativeRDDTaskInput> NativeCoalescedPlanningRDD::task_inputs() const 
 NativeUnionPlanningRDD::GCArgs NativeUnionPlanningRDD::prepare(execution::PlanningOwnerAccess &access,
         execution::SparkPlan::Ptr node, std::vector<Ptr> parents, NativePlanningServicesAttachment services) {
     require(bool(node), "native Union requires its actual physical node");
-    auto region = access.cast<const execution::UnionExec>(node->clone());
+    auto region = access.cast<const execution::UnionExec>(clone_native_region(node));
     require(bool(region), "native Union requires its actual UnionExec owner");
     qualify_union_inputs(*region, parents, services.get(), services.context());
     std::vector<std::shared_ptr<NativeBatchRDD>> native;
@@ -1004,7 +1020,7 @@ NativeCartesianMapPlanningRDD::GCArgs NativeCartesianMapPlanningRDD::prepare(exe
     require(bool(parent), "Cartesian map requires its actual source computation");
     auto core = std::shared_ptr<NativeCartesianMapRDD>(new NativeCartesianMapRDD(parent->native_core(),
         std::move(dependency), native_rdd_task_output_schema(*parent)));
-    return prepare_base(access, parent->region()->clone(), {parent}, NativeRDDCoreAttachment(std::move(core)));
+    return prepare_base(access, clone_native_region(parent->region()), {parent}, NativeRDDCoreAttachment(std::move(core)));
 }
 NativeBatchPlanningRDD::Ptr NativeCartesianMapPlanningRDD::parent() const { return actual_parent(*this); }
 std::shared_ptr<NativeCartesianMapRDD> NativeCartesianMapPlanningRDD::typed_core() const {
@@ -1023,7 +1039,7 @@ NativeCartesianPlanningRDD::GCArgs NativeCartesianPlanningRDD::prepare(execution
         same_attributes(cartesian->right()->output(),right->region()->output()),
         "Cartesian requires its two actual same-query map preparations");
     auto core = std::shared_ptr<NativeCartesianRDD>(new NativeCartesianRDD(left->native_core(), right->native_core()));
-    return prepare_base(access, node->clone(), {left,right}, NativeRDDCoreAttachment(std::move(core)));
+    return prepare_base(access, clone_native_region(node), {left,right}, NativeRDDCoreAttachment(std::move(core)));
 }
 execution::PlanningBorrow<const NativeCartesianMapPlanningRDD> NativeCartesianPlanningRDD::input(size_t side) const {
     require(side < 2, "Cartesian input side is out of bounds");
@@ -1041,7 +1057,7 @@ NativeWindowGroupLimitPlanningRDD::GCArgs NativeWindowGroupLimitPlanningRDD::pre
     require(node && parent && parent->context()==services.context() && parent->services()==services.get(),
         "WindowGroupLimit requires actual same-query planning services");
     auto core=std::shared_ptr<NativeWindowGroupLimitRDD>(new NativeWindowGroupLimitRDD(parent->native_core(),services.get()));
-    auto base=prepare_base(access,node->clone(),{parent},NativeRDDCoreAttachment(std::move(core)));
+    auto base=prepare_base(access,clone_native_region(node),{parent},NativeRDDCoreAttachment(std::move(core)));
     // Validation is repeated by lowering; no runtime state is kept in this view.
     const auto candidate=access.cast<const execution::window::WindowGroupLimitExec>(node);
     require(bool(candidate),"WindowGroupLimit requires its actual permanent node");

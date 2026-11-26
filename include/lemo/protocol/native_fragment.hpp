@@ -1,4 +1,5 @@
 #pragma once
+#include "lemo/protocol/metrics.hpp"
 #include "lemo/common/schema.hpp"
 #include "lemo/common/native_engine_identity.hpp"
 #include "lemo/common/wire_size.hpp"
@@ -162,6 +163,7 @@ struct NativeTaskFragment {
     std::optional<NativeRankContract> rank;
     uint32_t collection_partitions = 0; // Format68: Spark parallel collection domain.
     std::optional<NativeRangeInputContract> range_input; // Format69: Spark Range RDD definition.
+    std::vector<NativeMetricsMarker> metrics;
 };
 // Exact owned-value equality; this does not establish protocol validity.
 inline bool same_native_task_fragment(const NativeTaskFragment &a, const NativeTaskFragment &b) {
@@ -172,7 +174,7 @@ inline bool same_native_task_fragment(const NativeTaskFragment &a, const NativeT
     // Equality of owned values is not a second validation/serialization pass.
     return a.format_version == b.format_version && a.collection_partitions == b.collection_partitions && a.range_input == b.range_input && a.engine_version == b.engine_version &&
         a.build_id == b.build_id && a.payload == b.payload && sources_equal &&
-        a.output_schema == b.output_schema && a.partitioning == b.partitioning &&
+        a.output_schema == b.output_schema && a.metrics == b.metrics && a.partitioning == b.partitioning &&
         a.state_codec == b.state_codec && a.topn == b.topn && a.composition == b.composition &&
         a.window == b.window && a.window_frames == b.window_frames && a.any_join == b.any_join &&
         a.set_operations == b.set_operations && a.window_values == b.window_values &&

@@ -1,5 +1,6 @@
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/execution/expand_exec.hpp"
+#include "lemo/execution/collect_metrics_exec.hpp"
 #include "lemo/execution/joins/native_broadcast_join.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
@@ -311,6 +312,10 @@ void require_native_rdd_plan(const SparkPlan::Ptr &root) {
     std::function<void(const SparkPlan::Ptr &)> visit;
     visit = [&](const SparkPlan::Ptr &node) {
         if (!node) throw UnsupportedQueryExecutionPath("null native RDD physical node");
+        if (const auto collector = plan_cast<const CollectMetricsExec>(node)) {
+            visit(collector->child());
+            return; // The actual backend qualifies every native aggregate state.
+        }
         if (const auto expand = plan_cast<const ExpandExec>(node)) {
             if (expand->projections().empty() || expand->children().size() != 1)
                 throw UnsupportedQueryExecutionPath("native Expand requires its unary projection domain");

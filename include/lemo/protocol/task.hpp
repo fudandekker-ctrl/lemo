@@ -12,7 +12,7 @@
 
 namespace lemo {
 
-inline constexpr uint32_t current_task_protocol = 102;
+inline constexpr uint32_t current_task_protocol = 103;
 
 struct TaskIdentity {
     std::string query_id;
@@ -139,10 +139,19 @@ struct OutputFile {
 
 void validate_parquet_parts(const std::vector<uint64_t> &parts, uint64_t bytes);
 
+struct TaskMetricStateFile {
+    int64_t accumulator = 0;
+    std::string definition;
+    bool zero = true;
+    std::filesystem::path path;
+    uint64_t bytes = 0;
+    std::string sha256;
+};
 struct ResultManifest {
     TaskIdentity identity;
     std::vector<OutputFile> outputs;
     bool table_output = false;
+    std::vector<TaskMetricStateFile> metrics;
 };
 inline bool is_table_output(const TaskSpec &task) {
     return task.table_output.has_value();

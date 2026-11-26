@@ -15,9 +15,10 @@ from test_environment import default_jobs
 
 
 def main(argv=None):
+    jobs, build_jobs = default_jobs()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--downloads-dir', type=Path, help='Read fixed materials here; default: project downloads/')
-    parser.add_argument('--build-jobs', type=positive, default=default_jobs()[1])
+    parser.add_argument('--build-jobs', type=positive, default=build_jobs)
     parser.add_argument('--build-keep-going', action='store_true', help='Continue independent main-project Ninja build edges after errors; failures still fail preparation')
     parser.add_argument('--duckdb-parquet-diagnostics', action='store_true')
     parser.add_argument('--build-type', choices=['Debug', 'Release', 'RelWithDebInfo'], default='Debug')
@@ -42,7 +43,7 @@ def main(argv=None):
     modes.add_argument('--prepare-materials-only', action='store_true')
     modes.add_argument('--export-cppgc-package-only', action='store_true')
     parser.add_argument('--phase', choices=['all', 'environment', 'build'], default='all')
-    parser.add_argument('--jobs', type=positive, default=default_jobs()[0])
+    parser.add_argument('--jobs', type=positive, default=jobs)
     parser.add_argument('--report-dir', type=Path, help='Exact report directory for the requested phase/composition')
     parser.add_argument('--prepare-timeout', type=positive, default=900)
     for name in ('duckdb-root', 'pg-deps', 'grpc-prefix', 'pg-source-archive'):

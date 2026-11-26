@@ -2,6 +2,7 @@
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
+#include "lemo/spark_task/metrics.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/execution/python/eval_python_exec.hpp"
 #include "lemo/execution/expand_exec.hpp"
@@ -369,7 +370,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_limit(
     NativeBatchShuffleDependency::Options roles; roles.serializer = std::shared_ptr<serializer::Serializer>{};
     roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
     auto dependency = NativeBatchShuffleDependency::create(parent->native_core(), std::make_shared<rdd::ConstantPartitioner>(), roles);
-    auto origin = access.cast<const e::CollectLimitExec>(node->clone());
+    auto origin = access.cast<const e::CollectLimitExec>(clone_native_region(node));
     auto shuffled = c::NodeFactory<NativeShuffledPlanningRDD>::make(access, node, parent, std::move(dependency), services_attachment(),
         NativeHashShuffleBinding::Ptr{}, origin);
     return phase(NativeCollectLimitScope::Final, shuffled);
@@ -392,7 +393,7 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::take_ordered(
     NativeBatchShuffleDependency::Options roles; roles.serializer = std::shared_ptr<serializer::Serializer>{};
     roles.shuffle_writer_processor = std::shared_ptr<shuffle::ShuffleWriteProcessor>{};
     auto dependency = NativeBatchShuffleDependency::create(parent->native_core(), std::make_shared<rdd::ConstantPartitioner>(), roles);
-    auto origin = access.cast<const e::TakeOrderedAndProjectExec>(node->clone());
+    auto origin = access.cast<const e::TakeOrderedAndProjectExec>(clone_native_region(node));
     auto shuffled = c::NodeFactory<NativeShuffledPlanningRDD>::make(access, node, parent, std::move(dependency), services_attachment(),
         NativeHashShuffleBinding::Ptr{}, origin);
     return phase(NativeTakeOrderedScope::Final, shuffled);
@@ -466,3 +467,19 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::window_group_l
     result->validate();return result;
 }
 }
+
+namespace lemo {
+execution::AggregatingAccumulator::NativePtr NativeSparkPlanRDDBackend::aggregating_accumulator(
+        execution::PlanningBorrow<const execution::CollectMetricsExec> node) const {
+    if (!node) throw std::invalid_argument("metrics backend requires its actual source node");
+    auto session = services()->open_compile_session();
+    auto definition = compile_metrics_aggregation(session->connection(), node->metric_expressions(), node->child()->output());
+    return execution::AggregatingAccumulator::create_native(make_metrics_aggregate_kernel(std::move(definition), services_attachment()));
+}
+NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::collect_metrics(
+        execution::PlanningBorrow<const execution::CollectMetricsExec> node, BatchRDDPtr input,
+        execution::AggregatingAccumulator::NativePtr collector) const {
+    if (!node || collector != node->accumulator()) throw std::invalid_argument("metrics RDD requires its original registered accumulator");
+    return narrow(node, input);
+}
+} // namespace lemo

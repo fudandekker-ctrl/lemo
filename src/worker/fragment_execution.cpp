@@ -1,3 +1,4 @@
+#include "lemo/native_planning/metrics.hpp"
 #include "lemo/common/environment.hpp"
 #include "lemo/common/floating_point.hpp"
 #include <duckdb/common/types/timestamp.hpp>
@@ -671,6 +672,7 @@ std::vector<OutputFile> execute_fragment(const TaskSpec &spec, const std::vector
             return NativeTaskOutputSink{[&,output](duckdb::DataChunk &batch){append(output,batch);}};
         };
         auto root = restore_native_task(connection,computation?computation->fragment():fragment,inputs,outputs,computation,spec.collection_partition,spec.range_partition,spec.input_partition);
+        install_native_metrics(connection, root, computation?computation->fragment():fragment);
         if(sample_spec)range_sample=std::make_unique<NativeRangeSampleState>(*connection.context,*sample_spec,*spec.input_partition);
         if(runtime_inputs && !runtime_inputs->scan_keys.empty())prepare_native_scan_filters(connection);
         if(fragment.offset || fragment.rank)bind_native_task_partition(*root,spec.identity.task_id);

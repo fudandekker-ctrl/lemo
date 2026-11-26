@@ -5,6 +5,8 @@
 #include "lemo/execution/joins/shuffled_hash_join_exec.hpp"
 #include "lemo/spark_task/region.hpp"
 #include <duckdb/planner/subquery/flatten_dependent_join.hpp>
+#include "lemo/spark_task/metrics.hpp"
+#include "lemo/native_planning/metrics.hpp"
 #include "lemo/execution/window/window_group_limit_exec.hpp"
 #include "lemo/spark_task/native_window_rdd.hpp"
 #include "lemo/spark_task/unary.hpp"
@@ -85,6 +87,15 @@ duckdb::unique_ptr<duckdb::LogicalOperator> compile_native_task_region(d::Connec
             require(bool(native),"Native Task input provider returned no subtree");register_input(*native,reserved);
             used_inputs.insert((node ? &*node : nullptr));validate_layout(*node,*native);return native;
         }
+        if (const auto collector = c::CurrentAccess::get().cast<const e::CollectMetricsExec>(node)) {
+            auto child = compile(collector->child());
+            auto definition = compile_metrics_aggregation(connection, collector->metric_expressions(), collector->child()->output());
+            require(definition.identity == collector->accumulator()->definition_identity(), "metric binding environment changed before Task compilation");
+            auto native = d::make_uniq<LogicalMetricsFilter>(TaskMetricsBinding{collector->accumulator_id(), std::move(definition)}, std::move(child));
+            validate_layout(*node, *native); return native;
+        }
+        if (const auto limit = c::CurrentAccess::get().cast<const e::BaseLimitExec>(node); limit && limit->limit() >= 0)
+            require_native_metrics_full_input(limit->child());
         if (const auto broadcast=c::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(node)) {
             require(e::exchange::ValidateRequirements::validate_node(*node),"Native broadcast hash join has unmet physical requirements");
             auto left=compile(broadcast->left());auto right=compile(broadcast->right());

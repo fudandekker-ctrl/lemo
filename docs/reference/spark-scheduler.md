@@ -582,3 +582,5 @@ Inner/LeftOuter/LeftSemi/LeftAnti BuildRight BHJ 的广播准备独立于最终 
 build 输出失效时，原 DAG 组织补算，collection Job 按新轮次重新登记；已有 source ResultStage 的 first_job_id 及静态 provenance 保留，不分配另一份 Attempt/ready 状态。失败或取消沿原 post-detach close 清理尚未结束的 collection Job，通知失败后释放引用；最终 Result Job 的 terminal publication 和 action observer 边界保持。与 Spark Driver 收集业务行的必要差异是 collection 只确认 Worker 的完整选中输出，实际数据沿已有 Broadcast 输入合同交给消费 Task。
 
 新增广播网络夹具中的 metadata 子场景定义完整域、提前收尾拒绝、失效后再准备及取消清理，尚未运行。未编译/测试，未声称实际多 Job 生命周期、宽域恢复、广播超时或跨主机性能通过；不改变前述既有 Result Job 的历史证据范围。
+
+CollectMetrics 的物理翻译、原生状态资格与 Task103 完成回执见[指标包合同](spark-aqe.md#collect-metrics-translation-design)。本包实现/断言已写入，未编译或运行验证；保持原业务输出、Shuffle 和 Attempt 选择合同。
