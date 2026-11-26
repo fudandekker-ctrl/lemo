@@ -473,15 +473,6 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         });
     } else if (auto math = access.cast<const c::LeafMathExpression>(expression)) {
         result = restore_native_leaf_math(connection_, *math);
-    } else if (auto math = access.cast<const c::BinaryMathExpression>(expression)) {
-        result = restore_native_binary_math(connection_, *math);
-        std::vector<d::unique_ptr<d::Expression>> arguments;
-        for (const auto &child : math->children()) arguments.push_back(compile_child(child));
-        d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result, [&](auto &reference, auto &node) {
-            if (reference.Index() >= arguments.size() || !reference.GetReturnType().EqualsIncludingCollation(arguments[reference.Index()]->GetReturnType()))
-                throw std::logic_error("Native binary math argument layout differs");
-            node = arguments[reference.Index()]->Copy();
-        });
     } else if (auto string_unary = access.cast<const c::Length>(expression)) {
         result=restore_native_string_unary(connection_,*string_unary);const auto argument=compile_child(string_unary->child());
         d::ExpressionIterator::VisitExpressionMutable<d::BoundReferenceExpression>(result,[&](auto &reference,auto &node){
@@ -513,7 +504,7 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             node=argument->Copy();
         });
     } else if (access.cast<const c::Like>(expression) || access.cast<const c::StringPredicate>(expression) ||
-            access.cast<const c::MapFromArrays>(expression)) {
+            access.cast<const c::MapFromArrays>(expression) || access.cast<const c::BinaryMathExpression>(expression)) {
         // Spark BinaryExpression evaluates right only for non-NULL left rows.
         // Native scalar functions otherwise evaluate both children for a mixed
         // batch, so put the real operands in nested native invocation scopes.
@@ -521,6 +512,8 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
             result = restore_native_like(connection_, *like);
         else if (const auto predicate = access.cast<const c::StringPredicate>(expression))
             result = restore_native_string_predicate(connection_, *predicate);
+        else if (const auto math = access.cast<const c::BinaryMathExpression>(expression))
+            result = restore_native_binary_math(connection_, *math);
         else {
             const auto arrays = access.cast<const c::MapFromArrays>(expression);
             if (!arrays->binding_matches_input()) throw std::invalid_argument("MapFromArrays input requires rebinding");

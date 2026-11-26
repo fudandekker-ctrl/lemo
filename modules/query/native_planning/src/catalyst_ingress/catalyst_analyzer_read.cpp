@@ -9,6 +9,7 @@
 #include "lemo/catalyst/expressions/in_set.hpp"
 #include "lemo/sql/internal/sql_conf.hpp"
 #include "catalyst_string_read.hpp"
+#include "catalyst_math_read.hpp"
 #include "catalyst_lambda_read.hpp"
 #include "lemo/catalyst/expressions/datetime_expressions.hpp"
 #include "lemo/catalyst/expressions/bitwise_expressions.hpp"
@@ -369,6 +370,12 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         // Field names are bound planning metadata; ordinals and native types
         // select values. Validate actual children below, but compile aggregate
         // results/subqueries only after their existing relational lowering.
+        if (!contains_planning_subquery(expression) &&
+                (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
+            compile_in_scope(expression);
+    } else if (native_read_detail::validate_native_read_math(expression, connection)) {
+        // Aggregate results, subqueries and Lambda variables acquire their
+        // actual native slots in the existing consumers after lowering.
         if (!contains_planning_subquery(expression) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
             compile_in_scope(expression);
