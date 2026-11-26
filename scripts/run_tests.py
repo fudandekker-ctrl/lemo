@@ -211,7 +211,7 @@ def selected_targets(root, commands, names):
 
 
 def source_fingerprint(root):
-    names = ['CMakeLists.txt', 'cmake', 'src', 'include', 'tests', 'scripts', 'services', 'tools', 'patches', 'proto']
+    names = ['CMakeLists.txt', 'cmake', 'modules', 'src', 'include', 'tests', 'scripts', 'services', 'tools', 'patches', 'proto']
     return fingerprint(root, [name for name in names if (root / name).exists()])
 
 

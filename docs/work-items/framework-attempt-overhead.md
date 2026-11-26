@@ -23,7 +23,7 @@ encode_remote_task/decode_remote_task。旧 encode_remote_task 在 encode_task_s
 
 ## 实现及边界
 
-src/protocol/remote_task.cpp 增加私有 validate_remote_envelope，复用原有远端引用、
+modules/distributed/protocol/src/remote_task.cpp 增加私有 validate_remote_envelope，复用原有远端引用、
 artifact key、fallback、broadcast、publication、registration、native write 条件。
 编码先由 encode_task_spec 验证并取得字符串，再检查和编码外层；解码先由
 decode_task_spec 验证内部任务，再检查外层，删除以完整重新编码代替外层检查的路径。

@@ -892,7 +892,7 @@ def prepared_input(root, path=None):
         raise ValueError('制品尚未准备完成；请核对准备报告，完成 --nightly --prepare-only 后再运行；执行阶段不会自动编译')
     manifest = read(directory/'source-manifest.json')
     # Require exact build inputs; report-only changes do not require recompilation.
-    prefixes = ('src/', 'include/', 'cmake/', 'proto/', 'patches/')
+    prefixes = ('src/', 'include/', 'cmake/', 'modules/', 'proto/', 'patches/')
     expected = {k:v for k,v in manifest.items() if k.startswith(prefixes) or k=='CMakeLists.txt'}
     actual_names = {str(p.relative_to(root)) for name in prefixes for p in (root/name).rglob('*') if p.is_file()}
     actual_names.add('CMakeLists.txt')

@@ -26,7 +26,7 @@ LocalPlan v40 在既有 window 节点追加 `window_offsets` 参数向量，输�
 
 master 复用已有按分区键 Hash/无键 Gather 的完整窗口域，无新调度或并行规划路径。持久图保存全部参数；AQE 严格比较器逐项比较方向、值、偏移、默认值，不能在恢复或决策中忽略新状态。三类 offset 保存图场景覆盖选中输出复用、Worker 重启且输出丢失后的 lineage 重算、保留原重试预算；不回到 PG 重编译。
 
-主要代码：`include/lemo/protocol/local_plan.hpp`、`src/protocol/local_plan{,_codec}.cpp`、两段 PG adapter、`src/worker/local_plan.cpp`、`include/lemo/master/plan_comparison.hpp`。未改变模块所有权。
+主要代码：`modules/distributed/protocol/include/lemo/protocol/local_plan.hpp`、`modules/distributed/protocol/src/local_plan{,_codec}.cpp`、两段 PG adapter、`modules/distributed/worker/src/local_plan.cpp`、`modules/distributed/master/include/lemo/master/plan_comparison.hpp`。未改变模块所有权。
 
 ## 开发与最终验证
 

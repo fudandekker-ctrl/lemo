@@ -1,6 +1,6 @@
 #pragma once
 #include "native_query_fixture.hpp"
-#include "../src/native_planning/query_internal.hpp"
+#include "../modules/query/native_planning/src/query_internal.hpp"
 #include "lemo/native_planning/optimizer.hpp"
 #include <duckdb/main/config.hpp>
 #include <duckdb/parser/statement/select_statement.hpp>

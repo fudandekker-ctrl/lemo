@@ -1,0 +1,1461 @@
+#include "lemo/duckdb/types.hpp"
+#include "lemo/native_planning/catalyst_query.hpp"
+#include "lemo/native_planning/catalyst_expression.hpp"
+#include "lemo/catalyst/expressions/arithmetic.hpp"
+#include "lemo/catalyst/expressions/datetime_expressions.hpp"
+#include "lemo/native_planning/catalyst_arithmetic.hpp"
+#include "lemo/execution/native_preparations.hpp"
+#include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/range_exec.hpp"
+#include "lemo/execution/sort_exec.hpp"
+#include "lemo/execution/limit.hpp"
+#include "lemo/catalyst/plans/logical/range.hpp"
+#include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_optimizer_read.hpp"
+#include "lemo/native_planning/catalyst_analyzer_read.hpp"
+#include "lemo/native_planning/catalyst_ranking_window.hpp"
+#include "lemo/native_planning/fixed_scan.hpp"
+#include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
+#include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include "lemo/catalyst/expressions/scalar_subquery.hpp"
+#include "lemo/catalyst/expressions/exists.hpp"
+#include "lemo/catalyst/expressions/in_subquery.hpp"
+#include "lemo/catalyst/expressions/null_expressions.hpp"
+#include "lemo/catalyst/expressions/boolean_expressions.hpp"
+#include "lemo/catalyst/optimizer/pull_out_grouping_expressions.hpp"
+#include <limits>
+#include <duckdb/planner/expression/expression_barrier.hpp>
+#include "lemo/duckdb/expression_definition.hpp"
+#include <algorithm>
+#include <atomic>
+#include "../../../../tests/native_query_fixture.hpp"
+#include "../../../../tests/planning_fixture.hpp"
+#include <duckdb.hpp>
+#include <iostream>
+namespace {
+using namespace lemo;
+namespace c=lemo::catalyst;
+namespace d=duckdb;
+using Access=execution::PlanningOwnerAccess;
+using test::planning_node;
+using test::planning_cast;
+void check(bool value,const char *message) { if (!value) throw std::runtime_error(message); }
+template<class F> void rejects(F f,const std::string &fragment) {
+    try { f(); } catch (const std::exception &error) { if(std::string(error.what()).find(fragment)!=std::string::npos)return;throw std::runtime_error("expected refusal containing "+fragment+": "+error.what()); }
+    throw std::runtime_error("expected ingress refusal: "+fragment);
+}
+class SplitCounter final : public execution::PlanningHeapObject {
+    using Fields=c::PlanningFields<size_t>;
+    struct GCArgs { Fields fields; };
+    friend struct lemo::catalyst::NodeFactory<SplitCounter>;
+    static GCArgs prepare(Access &) { return {Fields(std::make_tuple(size_t{0}))}; }
+public:
+    SplitCounter(Access &access,GCArgs &&args) noexcept : PlanningHeapObject(access),fields_(std::move(args.fields)) {}
+    void increment() const { ++fields_.get<0>(); }
+    size_t value() const { return fields_.get<0>(); }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+private:
+    mutable Fields fields_;
+};
+using SplitClosure=c::PlanningClosure<std::vector<physical::PhysicalSourcePartition>(physical::SourcePartitionDomain)>;
+using SplitCaptures=std::tuple<execution::PlanningBorrow<const SplitCounter>>;
+c::LogicalPlan::Ptr build_readable_query(d::Connection &connection,const NativeQuery &query) {
+    TableCatalog fixed;
+    for(const auto &relation:query.relational->relations)fixed.emplace(relation.table,relation.definition);
+    auto access=execution::CurrentAccess::get();
+    return build_catalyst_query(connection,query,make_native_fixed_read_builder(access,std::move(fixed)));
+}
+c::LogicalPlan::Ptr admitted_scalar_query(d::Connection &connection,const NativeQuery &query) {
+    auto plan=build_readable_query(connection,query);
+    validate_native_analyzer_read_plan(connection,plan);
+    validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+    return plan;
+}
+void prepared_fixed_projection_closure(d::Connection &connection) {
+    const Schema schema{{7,"key",{TypeKind::BigInt},false},{31,"value",{TypeKind::Varchar},true}};
+    TableDefinition fixed({"prepared-source-must-not-open.parquet"},schema);
+    fixed.snapshot=SourceSnapshot{"prepared-fixed",4,"hdfs://fixed/metadata-4.json",23};
+    auto query=test::scan_query_fixture("prepared_source",fixed);
+    auto key=test::query_column(query,1,"key"),value=test::query_column(query,1,"value");
+    test::query_outputs(query,{{"renamed",value},{"key_again",key},{"duplicate_occurrence",value}});
+    auto access=execution::CurrentAccess::get();
+    auto splits=planning_node<SplitCounter>();
+    auto split=SplitClosure::make(access,std::make_tuple(splits),
+        [](Access &,const SplitCaptures &captures,physical::SourcePartitionDomain domain) {
+            std::get<0>(captures)->increment();return physical::fixed_source_domain_partitions(domain);
+        });
+    auto provider=make_native_fixed_read_builder(access,TableCatalog{{"prepared_source",fixed}},split);
+    c::Origin origin;origin.line=314;origin.object_name=std::u16string(2048,u'F');
+    c::LogicalPlan::Ptr logical;
+    c::CurrentOrigin::with_origin(origin,[&]{logical=build_catalyst_query(connection,query,provider);});
+    auto project=planning_cast<const c::Project>(logical);
+    auto alias=project?planning_cast<const c::SubqueryAlias>(project->child()):execution::PlanningBorrow<const c::SubqueryAlias>{};
+    auto relation=alias?planning_cast<const c::DataSourceV2Relation>(alias->child()):execution::PlanningBorrow<const c::DataSourceV2Relation>{};
+    check(project && alias && relation && splits->value()==0,"actual fixed-source parser produces the permanent prepared source-to-Project closure without reading/splitting");
+    const auto fields=relation->output(),qualified=alias->output(),output=project->output();
+    check(fields.size()==2 && fields[0]->name()=="key" && !fields[0]->nullable() && fields[1]->nullable() &&
+        qualified[0]->expr_id()==fields[0]->expr_id() && qualified[0]->qualifier()==std::vector<std::string>({alias->alias()}),
+        "prepared fixed source retains typed/nullability fields and actual SubqueryAlias qualifier identity");
+    check(project->origin().line==314 && alias->origin().line==314 && relation->origin().line==314 &&
+        fields[0]->origin().object_name==origin.object_name && project->project_list()[0]->origin().line==314,
+        "all actual source/AttributeReference/Alias/Project constructors capture the parser Origin");
+    auto first=planning_cast<const c::Alias>(project->project_list()[0]);
+    auto repeated=planning_cast<const c::Alias>(project->project_list()[2]);
+    check(first && repeated && first->expr_id()!=repeated->expr_id() && first->child()->semantic_equals(*repeated->child()) &&
+        first->to_attribute()->expr_id()==first->expr_id() && output[0]->nullable() && !output[1]->nullable() &&
+        c::same_type_annotations(output[0]->type_annotations(),fields[1]->type_annotations()),
+        "separate parser projection occurrences keep fresh Alias identities and native annotations");
+    auto native=CatalystExpressionCompiler(connection,c::AttributeSeq(qualified)).compile(first->child());
+    check(native->GetReturnType()==d::LogicalType::VARCHAR,"actual native reference compiler consumes the prepared Alias child");
+    const c::TreeNodeTag<int> tag{"prepared_fixed_projection"};project->set_tag_value(tag,9);
+    auto cloned=planning_cast<const c::Project>(project->clone());
+    check(cloned && cloned->get_tag_value(tag)==9 && cloned->origin().line==314 && cloned->child()!=project->child() &&
+        cloned->project_list().size()==project->project_list().size() &&
+        std::equal(cloned->project_list().begin(),cloned->project_list().end(),project->project_list().begin()) && cloned->output()[0]->expr_id()==output[0]->expr_id(),
+        "actual closure clone retains project occurrence IDs/tags while deep-copying ordinary children");
+    check(project->canonicalized()==project->canonicalized() && project->canonicalized()->is_canonicalized_plan() &&
+        !project->is_canonicalized_plan(),"actual fixed projection closure retains canonical publication semantics");
+    auto malformed=query;malformed.native_blocks[0].output_schema[0].name="inconsistent";
+    // The production signature validator checks the name before Catalyst nodes
+    // are built; its diagnostic prints both equal types for this name mismatch.
+    rejects([&]{build_catalyst_query(connection,malformed,provider);},
+        "native query values: native projection signature column=1 expression=VARCHAR output=VARCHAR");
+    auto recovered=planning_cast<const c::Project>(build_catalyst_query(connection,query,provider));
+    check(recovered && recovered->output().size()==3 && recovered->output()[0]->expr_id()!=output[0]->expr_id() && splits->value()==0,
+        "native ingress signature failure leaves subsequent real source-to-Project construction usable");
+}
+void scan_filter_project(d::Connection &connection) {
+    Schema schema{{7,"k",{TypeKind::BigInt},false},{31,"v",{TypeKind::Varchar},true}};
+    TableDefinition table({"must_not_be_opened.parquet"},schema);
+    auto query=test::scan_query_fixture("physical_table",table);
+    auto key=test::query_column(query,1,"k"),text=test::query_column(query,1,"v");
+    query.native_blocks[0].filter=comparison_expression(">",key,integer_expression(2));
+    test::query_outputs(query,{{"value_out",text},{"key_out",key},{"again",text}});
+    auto first=build_catalyst_query(connection,query),second=build_catalyst_query(connection,query);
+    auto project=planning_cast<const c::Project>(first);check(project && project->resolved(),"permanent Project is resolved without whole-query analysis");
+    auto filter=planning_cast<const c::Filter>(project->child());check(bool(filter),"permanent Filter remains a real tree node");
+    auto alias=planning_cast<const c::SubqueryAlias>(filter->child());check(bool(alias),"permanent relation alias");
+    auto scan=planning_cast<const c::DataSourceV2Relation>(alias->child());check(bool(scan),"permanent DataSourceV2Relation, not temporary LP Scan");
+    auto metadata=planning_cast<const NativeQueryTable>(scan->table());check(metadata && metadata->relation().table=="physical_table" && metadata->relation().definition.files.empty() && metadata->capabilities().empty(),"fixed metadata retained and no reader capability fabricated");
+    check(filter->output()[0]->expr_id()==alias->output()[0]->expr_id() && project->output()[0]->expr_id()!=project->output()[2]->expr_id() && project->output()[0]->expr_id()!=second->output()[0]->expr_id(),"filter preserves IDs, PG targets and adapter invocations get fresh alias identities");
+    const auto expressions=project->project_list();auto selected=planning_cast<const c::Alias>(expressions[0]);check(selected && selected->child()->references().contains(*alias->output()[1]),"PG noncontiguous column ID selects actual second attribute without name rebinding");
+    auto native=CatalystExpressionCompiler(connection,c::AttributeSeq(filter->output())).compile(selected->child());check(native->GetReturnType()==d::LogicalType::VARCHAR,"permanent reference is consumed by actual native compiler");
+    rejects([&] { scan->compute_stats(c::StatisticsOptions{}); },"read provider unavailable");
+    auto readable=planning_cast<const c::SupportsRead>(scan->table());
+    check(bool(readable),"metadata implements the read contract without advertising an absent provider");
+    rejects([&] { readable->new_scan_builder(scan->options()); },"read provider unavailable");
+    auto malformed=query;auto changed=std::make_shared<BoundExpression>(*text);changed->column_id=999;test::query_outputs(malformed,{{"bad",changed}});rejects([&] { build_catalyst_query(connection,malformed); },"column");
+    auto duplicates=query;test::query_outputs(duplicates,{{"duplicate",text},{"duplicate",key}});rejects([&] { build_catalyst_query(connection,duplicates); },"invalid/duplicate column");
+    auto nary=query;auto conjunction=std::make_shared<BoundExpression>(*query.native_blocks[0].filter);conjunction->kind=ExpressionKind::And;conjunction->name.clear();conjunction->children={query.native_blocks[0].filter,query.native_blocks[0].filter,query.native_blocks[0].filter};nary.native_blocks[0].filter=conjunction;
+    check(build_catalyst_query(connection,nary)->resolved(),"native n-ary AND retains its complete input domain");
+    conjunction->children={query.native_blocks[0].filter};
+    rejects([&] { build_catalyst_query(connection,nary); },"conjunction arity");
+    auto scalar_query=query;test::query_outputs(scalar_query,{{"product",arithmetic_expression(ExpressionKind::Multiply,key,integer_expression(2))}});check(build_catalyst_query(connection,scalar_query)->resolved(),"native multiplication preserves bound projection scope");
+    auto ordered=query;ordered.native_blocks[0].order.push_back({key,false,false});
+    const auto sort=planning_cast<const c::Sort>(build_catalyst_query(connection,ordered));
+    check(sort && sort->global() && sort->resolved() && planning_cast<const c::Project>(sort->child()),
+        "scan/filter/project accepts ordinary global ORDER BY without LIMIT");
+}
+void terminal_clauses(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
+    auto query=test::scan_query_fixture("terminal_source",TableDefinition({},schema));
+    const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+    // Two direct projections of one source value have distinct public ExprIds.
+    // The second source value deliberately has a misleading output label.
+    test::query_outputs(query,{{"k",value},{"chosen",key},{"again",key}});
+    auto &block=query.native_blocks[0];block.has_slice=true;block.limit=5;block.offset=3;
+    for(bool descending:{false,true})for(bool nulls_first:{false,true}) {
+        block.order={{key,descending,nulls_first},{value,!descending,!nulls_first}};
+        const auto plan=build_catalyst_query(connection,query);
+        const auto global=planning_cast<const c::GlobalLimit>(plan);
+        const auto local=global?planning_cast<const c::LocalLimit>(global->child()):execution::PlanningBorrow<const c::LocalLimit>{};
+        const auto offset=local?planning_cast<const c::Offset>(local->child()):execution::PlanningBorrow<const c::Offset>{};
+        const auto sort=offset?planning_cast<const c::Sort>(offset->child()):execution::PlanningBorrow<const c::Sort>{};
+        const auto project=sort?planning_cast<const c::Project>(sort->child()):execution::PlanningBorrow<const c::Project>{};
+        check(global && local && offset && sort && project && plan->resolved() && sort->global(),
+            "PG terminal LP is GlobalLimit(LocalLimit(Offset(Sort(Project))))");
+        const auto count=planning_cast<const c::Literal>(global->limit_expr());
+        const auto local_count=planning_cast<const c::Literal>(local->limit_expr());
+        const auto skip=planning_cast<const c::Literal>(offset->offset_expr());
+        check(count && local_count && skip && count->data_type()==d::LogicalType::INTEGER &&
+            count->value().GetValue<int32_t>()==5 && local_count->value().GetValue<int32_t>()==5 &&
+            skip->value().GetValue<int32_t>()==3,"PG counts remain count/skip, not an eagerly inflated upper");
+        const auto output=project->output();
+        const auto first=planning_cast<const c::AttributeReference>(sort->order()[0]->child());
+        const auto second=planning_cast<const c::AttributeReference>(sort->order()[1]->child());
+        check(first && second && first->expr_id()==output[1]->expr_id() && second->expr_id()==output[0]->expr_id() &&
+            first->expr_id()!=output[2]->expr_id(),"ORDER keys use actual direct projection identity, never matching labels");
+        check(sort->order()[0]->direction().is_ascending()==!descending &&
+            sort->order()[0]->null_ordering().is_nulls_first()==nulls_first &&
+            sort->order()[1]->direction().is_ascending()==descending &&
+            sort->order()[1]->null_ordering().is_nulls_first()==!nulls_first,
+            "PG explicit per-key direction and NULL ordering survive independently");
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq(output));
+        for(const auto &order:sort->order()) {
+            check(order->native_binding() && order->binding_matches_input(),"PG Sort keys are qualified at real output");
+            (void)compiler.compile_order(*order);
+        }
+    }
+    auto plain=query;plain.native_blocks[0].order.clear();plain.native_blocks[0].offset=0;
+    const auto plain_global=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,plain));
+    const auto plain_local=planning_cast<const c::LocalLimit>(plain_global->child());
+    check(plain_local && planning_cast<const c::Project>(plain_local->child()),
+        "unsorted positive LIMIT uses the same original Limit.apply with no invented Sort/Offset");
+    auto boundary=plain;boundary.native_blocks[0].limit=uint64_t(std::numeric_limits<int32_t>::max());
+    check(bool(build_catalyst_query(connection,boundary)),"INTEGER maximum stays available to original strategy fallback");
+    boundary.native_blocks[0].offset=1;
+    rejects([&]{build_catalyst_query(connection,boundary);},"LIMIT plus OFFSET exceeds INTEGER bounds");
+    boundary.native_blocks[0].offset=0;boundary.native_blocks[0].limit=uint64_t(std::numeric_limits<int32_t>::max())+1;
+    rejects([&]{build_catalyst_query(connection,boundary);},"INTEGER bounds");
+    for(bool ordered:{false,true}) {
+        auto zero=query;if(!ordered)zero.native_blocks[0].order.clear();zero.native_blocks[0].limit=0;
+        const auto zero_limit=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,zero));
+        const auto zero_count=zero_limit?planning_cast<const c::Literal>(zero_limit->limit_expr()):execution::PlanningBorrow<const c::Literal>{};
+        check(zero_count && zero_count->value().GetValue<int32_t>()==0,
+            "LIMIT zero preserves the actual zero-row bound with or without ORDER BY");
+        auto unbounded=zero;unbounded.native_blocks[0].limit.reset();
+        const auto offset_only=planning_cast<const c::Offset>(build_catalyst_query(connection,unbounded));
+        check(offset_only && offset_only->resolved(),"OFFSET without LIMIT retains its independent native plan");
+    }
+    auto order_only=query;order_only.native_blocks[0].has_slice=false;order_only.native_blocks[0].limit.reset();order_only.native_blocks[0].offset=0;
+    const auto ordinary=planning_cast<const c::Sort>(build_catalyst_query(connection,order_only));
+    const auto ordinary_project=ordinary?planning_cast<const c::Project>(ordinary->child()):execution::PlanningBorrow<const c::Project>{};
+    check(ordinary && ordinary_project && ordinary->global() && ordinary->resolved() && ordinary->order().size()==2,
+        "ordinary ORDER BY is global Sort(Project) without an invented Limit or Offset");
+    const auto ordinary_key=planning_cast<const c::AttributeReference>(ordinary->order()[0]->child());
+    check(ordinary_key && ordinary_key->expr_id()==ordinary_project->output()[1]->expr_id() &&
+        ordinary->order()[0]->native_binding() && ordinary->order()[0]->binding_matches_input(),
+        "ordinary ORDER BY retains the actual projected key identity and native binding");
+    auto hidden=query;test::query_outputs(hidden,{{"payload",value}});hidden.native_blocks[0].order={{key,false,false}};
+    check(bool(build_catalyst_query(connection,hidden)),"positive LIMIT accepts a direct hidden sort key");
+    auto complex=query;complex.native_blocks[0].order={{arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),false,false}};
+    check(build_catalyst_query(connection,complex)->resolved(),"BIGINT offset ordering retains its bound expression");
+    auto wrong=query;auto unknown=std::make_shared<BoundExpression>(*key);unknown->column_id=999;wrong.native_blocks[0].order={{unknown,false,false}};
+    rejects([&]{build_catalyst_query(connection,wrong);},"column");
+    auto ties=query;ties.native_query_version=23;ties.native_blocks[0].with_ties=true;
+    rejects([&]{build_catalyst_query(connection,ties);},"relational shape");
+    auto aggregate=query;aggregate.native_blocks[0].aggregation=true;
+    aggregate.native_blocks[0].aggregates={{"count_star",{TypeKind::BigInt},{},false,{}}};
+    aggregate.native_blocks[0].order.clear();test::query_outputs(aggregate,{{"rows",test::aggregate_reference({TypeKind::BigInt},1,false)}});
+    const auto aggregate_limit=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,aggregate));
+    check(aggregate_limit && aggregate_limit->exists([](const auto &node) { return bool(planning_cast<const c::Aggregate>(node)); }),
+        "bound terminal scope keeps LIMIT above the actual Aggregate");
+    const TableCatalog tables{{"left",TableDefinition({},schema)},{"right",TableDefinition({},schema)}};
+    auto joined=test::join_query_fixture(tables,"left","right");joined.native_blocks[0].has_slice=true;joined.native_blocks[0].limit=2;
+    const auto joined_limit=planning_cast<const c::GlobalLimit>(build_catalyst_query(connection,joined));
+    check(joined_limit && joined_limit->exists([](const auto &node) { return bool(planning_cast<const c::Join>(node)); }),
+        "bound terminal scope keeps LIMIT above the complete Join graph");
+}
+void arithmetic_terminal_order(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
+    for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract})for(bool hidden:{false,true})for(bool int4:{false,true}) {
+        auto query=test::scan_query_fixture("arithmetic_sort",TableDefinition({},schema));
+        const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+        test::query_outputs(query,{{"result",hidden?value:key}});
+        auto arithmetic=std::make_shared<BoundExpression>(*arithmetic_expression(kind,key,integer_expression(-1)));
+        if(int4) {
+            // Match PG's int8 +/- int4 operator descriptor without inserting a generic Cast.
+            auto literal=std::make_shared<BoundExpression>(*arithmetic->children[1]);literal->type={TypeKind::Integer};
+            arithmetic->children[1]=literal;
+        }
+        query.native_blocks[0].order={{arithmetic,true,true},{value,false,false}};
+        auto plan=build_readable_query(connection,query);
+        validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+        const auto public_project=planning_cast<const c::Project>(plan);
+        const auto sort=public_project?planning_cast<const c::Sort>(public_project->child()):planning_cast<const c::Sort>(plan);
+        check(sort && c::is_bound_bigint_column_offset(*sort->order()[0]->child()) &&
+            sort->order()[0]->direction().is_ascending()==false && sort->order()[0]->null_ordering().is_nulls_first() &&
+            plan->output().size()==1,"logical sort retains checked expression and public schema");
+        if(int4) {
+            auto invalid=std::make_shared<BoundExpression>(*arithmetic);
+            auto literal=std::make_shared<BoundExpression>(*invalid->children[1]);
+            literal->integer=std::numeric_limits<int64_t>::max();invalid->children[1]=literal;
+            auto bad=query;bad.native_blocks[0].order[0].expression=invalid;
+            rejects([&]{build_readable_query(connection,bad);},"");
+        }
+        auto bad=query;bad.native_blocks[0].order[0].expression=arithmetic_expression(ExpressionKind::Multiply,key,integer_expression(1));
+        check(admitted_scalar_query(connection,bad)->resolved(),"qualified arithmetic is independent of scalar position and offset shape");
+        bad=query;bad.native_blocks[0].order[0].expression=arithmetic_expression(kind,integer_expression(1),key);
+        check(admitted_scalar_query(connection,bad)->resolved(),"qualified arithmetic is independent of scalar position and offset shape");
+        bad=query;bad.native_blocks[0].order[0].expression=arithmetic_expression(kind,
+            arithmetic_expression(kind,key,integer_expression(1)),integer_expression(1));
+        check(admitted_scalar_query(connection,bad)->resolved(),"qualified arithmetic is independent of scalar position and offset shape");
+    }
+}
+void arithmetic_project(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},false}};
+    for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract})for(bool int4:{false,true})
+            for(int order_shape:{0,1,2})for(bool limited:{false,true}) {
+        auto query=test::scan_query_fixture("computed_projection",TableDefinition({},schema));
+        const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+        auto computed=std::make_shared<BoundExpression>(*arithmetic_expression(kind,key,integer_expression(-1)));
+        if(int4) {
+            auto literal=std::make_shared<BoundExpression>(*computed->children[1]);literal->type={TypeKind::Integer};
+            computed->children[1]=literal;
+        }
+        // Misleading names and repeated values must not replace expression identity.
+        test::query_outputs(query,{{"v",computed},{"k",value},{"again",computed}});
+        auto &block=query.native_blocks[0];
+        if(order_shape)block.order={{order_shape==1?Expression(computed):arithmetic_expression(kind,key,integer_expression(2)),true,true},{value,false,false}};
+        if(limited){block.has_slice=true;block.limit=3;block.offset=1;}
+        const auto plan=build_readable_query(connection,query);
+        validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+        auto node=plan;
+        while(!planning_cast<const c::Sort>(node) && node->children().size()==1)node=node->children()[0];
+        const auto sort=planning_cast<const c::Sort>(node);
+        if(order_shape) {
+            check(sort && sort->resolved(),"computed Project must feed a bound global Sort");
+            const auto input=planning_cast<const c::Project>(sort->child());
+            check(input && input->output().size()==size_t(order_shape==1?3:4),
+                "projected arithmetic binds its real slot; a different hidden expression retains its source");
+            if(order_shape==1) {
+                const auto attribute=planning_cast<const c::AttributeReference>(sort->order()[0]->child());
+                check(attribute && attribute->expr_id()==input->output()[0]->expr_id() &&
+                    attribute->expr_id()!=input->output()[2]->expr_id(),
+                    "ORDER BY computed alias uses the first actual computed output identity");
+            } else check(c::is_bound_bigint_column_offset(*sort->order()[0]->child()),
+                "different constants must not match the visible computed alias");
+        }
+        const auto output=plan->output();
+        check(output.size()==3 && output[0]->name()=="v" && output[1]->name()=="k" &&
+            output[0]->expr_id()!=output[2]->expr_id() && output[0]->nullable() &&
+            output[0]->data_type()==d::LogicalType::BIGINT,"computed Project preserves public aliases/types/NULLs");
+        if(!order_shape && !limited && !int4) {
+            const auto project=planning_cast<const c::Project>(plan);
+            const auto alias=planning_cast<const c::Alias>(project->project_list()[0]);
+            CatalystExpressionCompiler compiler(connection,c::AttributeSeq(project->child()->output()));
+            auto condition=compiler.bind_comparison(planning_node<c::GreaterThan>(alias->child(),
+                planning_node<c::Literal>(d::Value::BIGINT(0))));
+            auto filter=planning_node<c::Filter>(condition,project->child());
+            validate_native_analyzer_read_plan(connection,filter);
+            validate_native_optimizer_read_plan(connection,filter,c::OptimizerReadPhase::Before);
+            const auto original=planning_cast<const c::BinaryArithmetic>(alias->child());
+            auto unbound=planning_node<c::Add>(original->left(),original->right());
+            auto non_boolean=planning_node<c::Filter>(alias->child(),project->child());
+            rejects([&]{validate_native_analyzer_read_plan(connection,non_boolean);},"BOOLEAN");
+            rejects([&]{validate_native_optimizer_read_plan(connection,non_boolean,c::OptimizerReadPhase::Before);},"BOOLEAN");
+            auto invalid=planning_node<c::Project>(c::Project::ProjectList{planning_node<c::Alias>(unbound,"bad")},project->child());
+            rejects([&]{validate_native_analyzer_read_plan(connection,invalid);},"native definition provider");
+            rejects([&]{validate_native_optimizer_read_plan(connection,invalid,c::OptimizerReadPhase::Before);},"native definition provider");
+        }
+        auto bad=query;test::query_outputs(bad,{{"bad",arithmetic_expression(ExpressionKind::Add,computed,integer_expression(1))}});
+        check(admitted_scalar_query(connection,bad)->resolved(),"qualified arithmetic is independent of scalar position and offset shape");
+        bad=query;test::query_outputs(bad,{{"bad",arithmetic_expression(ExpressionKind::Subtract,integer_expression(1),key)}});
+        check(admitted_scalar_query(connection,bad)->resolved(),"qualified arithmetic is independent of scalar position and offset shape");
+        bad=query;bad.native_blocks[0].filter=comparison_expression(">",
+            arithmetic_expression(ExpressionKind::Multiply,key,integer_expression(2)),integer_expression(0));
+        check(admitted_scalar_query(connection,bad)->resolved(),"qualified arithmetic is independent of scalar position and offset shape");
+    }
+}
+void arithmetic_filter(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},false}};
+    for(auto kind:{ExpressionKind::Add,ExpressionKind::Subtract})for(const char *op:{"=","<","<=",">",">="})
+            for(bool reversed:{false,true})for(bool int4:{false,true}) {
+        auto query=test::scan_query_fixture("arithmetic_filter",TableDefinition({},schema));
+        const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+        auto offset=std::make_shared<BoundExpression>(*arithmetic_expression(kind,key,integer_expression(1)));
+        if(int4) {
+            auto literal=std::make_shared<BoundExpression>(*offset->children[1]);literal->type={TypeKind::Integer};
+            offset->children[1]=literal;
+        }
+        auto threshold=std::make_shared<BoundExpression>(*integer_expression(10));
+        if(int4)threshold->type={TypeKind::Integer};
+        // Preserve PG's mixed int8/int4 descriptor instead of the test DSL's casts.
+        auto comparison=std::make_shared<BoundExpression>(BoundExpression{ExpressionKind::Compare,{TypeKind::Boolean},true,
+            0,0,{},op,0,reversed?std::vector<Expression>{threshold,offset}:std::vector<Expression>{offset,threshold}});
+        query.native_blocks[0].filter=comparison;
+        test::query_outputs(query,{{"computed",offset},{"v",value}});
+        const auto plan=build_readable_query(connection,query);
+        validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+        const auto project=planning_cast<const c::Project>(plan);
+        const auto filter=planning_cast<const c::Filter>(project->child());
+        const auto condition=planning_cast<const c::BinaryComparison>(filter->condition());
+        check(bool(condition),"WHERE must retain its actual binary comparison");
+        const auto actual=reversed?condition->right():condition->left();
+        check(condition->binding_matches_input() && c::is_bound_bigint_column_offset(*actual) &&
+            condition->left()->data_type()==d::LogicalType::BIGINT && condition->right()->data_type()==d::LogicalType::BIGINT &&
+            actual->throwable(),"WHERE preserves actual checked arithmetic and its qualified BIGINT comparison");
+        if(std::string(op)==">" && !reversed && !int4) {
+            for(const auto &other:std::vector<Expression>{value,arithmetic_expression(ExpressionKind::Subtract,value,integer_expression(1))}) {
+                auto columns=query;columns.native_blocks[0].filter=comparison_expression(">",offset,other);
+                const auto result=build_readable_query(connection,columns);
+                validate_native_analyzer_read_plan(connection,result);
+                validate_native_optimizer_read_plan(connection,result,c::OptimizerReadPhase::Before);
+            }
+        }
+        CatalystExpressionCompiler protected_compiler(connection,c::AttributeSeq(filter->child()->output()),true);
+        const auto protected_condition=protected_compiler.compile(condition);
+        check(d::ExpressionBarrier::Contains(*protected_condition),
+            "WHERE checked arithmetic must retain its native error barrier before local optimization");
+        if(std::string(op)==">" && !reversed && !int4) {
+            const auto snapshot=snapshot_native_expression(connection,*protected_condition);
+            const auto restored=restore_native_expression(connection,snapshot);
+            check(d::ExpressionBarrier::Contains(*restored) && restored->GetReturnType()==d::LogicalType::BOOLEAN,
+                "native expression serialization must preserve checked WHERE barriers and result type");
+            CatalystExpressionCompiler ordinary(connection,c::AttributeSeq(filter->child()->output()));
+            check(d::ExpressionBarrier::Contains(*ordinary.compile(condition)),
+                "value-position comparisons also retain checked operands against native constant movement");
+        }
+        auto invalid=std::make_shared<BoundExpression>(*comparison);
+        invalid->children[reversed?1:0]=arithmetic_expression(ExpressionKind::Add,offset,integer_expression(1));
+        auto bad=query;bad.native_blocks[0].filter=invalid;
+        check(admitted_scalar_query(connection,bad)->resolved(),"qualified arithmetic is independent of scalar position and offset shape");
+        if(int4) {
+            auto outside=std::make_shared<BoundExpression>(*threshold);outside->integer=std::numeric_limits<int64_t>::max();
+            invalid=std::make_shared<BoundExpression>(*comparison);invalid->children[reversed?0:1]=outside;
+            bad=query;bad.native_blocks[0].filter=invalid;
+            rejects([&]{build_readable_query(connection,bad);},"");
+        }
+        for(bool disjunction:{false,true}) {
+            auto combined=std::make_shared<BoundExpression>(BoundExpression{disjunction?ExpressionKind::Or:ExpressionKind::And,
+                {TypeKind::Boolean},true,0,0,{},{},0,{comparison,comparison_expression(">=",value,integer_expression(0))}});
+            auto boolean=query;boolean.native_blocks[0].filter=combined;
+            const auto result=build_readable_query(connection,boolean);
+            validate_native_analyzer_read_plan(connection,result);
+            validate_native_optimizer_read_plan(connection,result,c::OptimizerReadPhase::Before);
+        }
+        auto null_condition=std::make_shared<BoundExpression>(*comparison);
+        null_condition->children[reversed?0:1]=null_expression({int4?TypeKind::Integer:TypeKind::BigInt});
+        auto unknown=query;unknown.native_blocks[0].filter=null_condition;
+        const auto null_plan=build_readable_query(connection,unknown);
+        validate_native_analyzer_read_plan(connection,null_plan);
+        validate_native_optimizer_read_plan(connection,null_plan,c::OptimizerReadPhase::Before);
+        // Raw arithmetic is not a Boolean predicate. IS NULL uses the same
+        // bound arithmetic definition and preserves its error domain.
+        bad=query;bad.native_blocks[0].filter=offset;
+        rejects([&]{build_readable_query(connection,bad);},"");
+        bad=query;bad.native_blocks[0].filter=std::make_shared<BoundExpression>(BoundExpression{
+            ExpressionKind::IsNull,{TypeKind::Boolean},false,0,0,{},{},0,{offset}});
+        check(admitted_scalar_query(connection,bad)->resolved(),"qualified arithmetic is independent of scalar position and offset shape");
+    }
+}
+void typed_scalar_closure(d::Connection &connection) {
+    const Schema schema{{1,"i",{TypeKind::Integer},true},{2,"j",{TypeKind::Integer},false},
+        {3,"d",{TypeKind::Decimal,4,1},true},{4,"e",{TypeKind::Decimal,4,1},true},
+        {5,"day",{TypeKind::Date},true},{6,"f",{TypeKind::Double},true}};
+    auto query=test::scan_query_fixture("typed_scalars",TableDefinition({},schema));
+    const auto i=test::query_column(query,1,"i"),j=test::query_column(query,1,"j"),
+        dcol=test::query_column(query,1,"d"),ecol=test::query_column(query,1,"e"),
+        day=test::query_column(query,1,"day"),floating=test::query_column(query,1,"f");
+    const auto binary=[](ExpressionKind kind,DataType type,Expression left,Expression right) -> Expression {
+        return std::make_shared<BoundExpression>(BoundExpression{kind,type,true,0,0,{},{},0,{left,right}});
+    };
+    const auto constant=[](ExpressionKind kind,DataType type,const char *text) -> Expression {
+        return std::make_shared<BoundExpression>(BoundExpression{kind,type,false,0,0,{},text,0,{}});
+    };
+    for (const auto kind : {ExpressionKind::Add,ExpressionKind::Subtract,ExpressionKind::Multiply}) {
+        const auto expression=binary(kind,{TypeKind::Integer},i,j);
+        const auto nested=binary(kind,{TypeKind::Integer},expression,j);
+        auto input=query;test::query_outputs(input,{{"value",nested}});
+        input.native_blocks[0].filter=comparison_expression(">",nested,integer_expression(0));
+        const auto plan=planning_cast<const c::Project>(admitted_scalar_query(connection,input));
+        const auto filter=planning_cast<const c::Filter>(plan->child());
+        const auto alias=planning_cast<const c::Alias>(plan->project_list()[0]);
+        const auto arithmetic=planning_cast<const c::BinaryArithmetic>(alias->child());
+        check(arithmetic && arithmetic->binding_matches_input() && arithmetic->data_type()==d::LogicalType::INTEGER,
+            "nested arithmetic retains native INTEGER signatures instead of forced BIGINT offsets");
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq(filter->child()->output()),true);
+        check(d::ExpressionBarrier::Contains(*compiler.compile(filter->condition())),
+            "general checked arithmetic remains protected in the WHERE candidate domain");
+        auto ordered=input;ordered.native_blocks[0].filter={};
+        test::query_outputs(ordered,{{"visible",j}});
+        ordered.native_blocks[0].order={{nested,false,false},{nested,true,true}};
+        auto result=planning_cast<const c::Project>(admitted_scalar_query(connection,ordered));
+        auto sort=planning_cast<const c::Sort>(result->child());
+        auto evaluated=sort?planning_cast<const c::Project>(sort->child()):execution::PlanningBorrow<const c::Project>{};
+        check(evaluated && evaluated->project_list().size()==2 &&
+            sort->order()[0]->child()->fast_equals(*sort->order()[1]->child()) && result->output().size()==1,
+            "repeated hidden computed ordering evaluates one key slot and restores the public schema");
+    }
+    for (const auto kind : {ExpressionKind::Add,ExpressionKind::Subtract,ExpressionKind::Multiply}) {
+        const DataType result=kind==ExpressionKind::Multiply?DataType{TypeKind::Decimal,8,2}:DataType{TypeKind::Decimal,5,1};
+        auto input=query;test::query_outputs(input,{{"decimal",binary(kind,result,dcol,ecol)},
+            {"floating",binary(kind,{TypeKind::Double},floating,floating)}});
+        check(admitted_scalar_query(connection,input)->resolved(),"native Decimal precision and DOUBLE arithmetic compose");
+    }
+    auto int_day=std::make_shared<BoundExpression>(*integer_expression(1));int_day->type={TypeKind::Integer};
+    for (auto kind : {ExpressionKind::Add,ExpressionKind::Subtract}) {
+        auto input=query;test::query_outputs(input,{{"day",binary(kind,{TypeKind::Date},day,int_day)}});
+        check(admitted_scalar_query(connection,input)->resolved(),"DATE arithmetic uses the existing prepared day role");
+    }
+    auto literals=query;test::query_outputs(literals,{
+        {"decimal",constant(ExpressionKind::DecimalLiteral,{TypeKind::Decimal,2,1},"1.2")},
+        {"floating",constant(ExpressionKind::DoubleLiteral,{TypeKind::Double},"1.25")},
+        {"date",constant(ExpressionKind::DateLiteral,{TypeKind::Date},"2024-02-29")},
+        {"timestamp",cast_expression(constant(ExpressionKind::TextLiteral,{TypeKind::Varchar},"2024-02-29 12:34:56"),{TypeKind::Timestamp})}});
+    check(admitted_scalar_query(connection,literals)->resolved(),"typed literals and temporal Cast keep native types");
+    auto invalid=literals;test::query_outputs(invalid,{{"wrong",constant(ExpressionKind::DateLiteral,{TypeKind::Integer},"1")}});
+    rejects([&]{build_readable_query(connection,invalid);},"literal domain");
+    invalid=literals;test::query_outputs(invalid,{{"overflow",constant(ExpressionKind::DecimalLiteral,{TypeKind::Decimal,2,1},"123.4")}});
+    rejects([&]{build_readable_query(connection,invalid);},"");
+    auto integral=query;test::query_outputs(integral,{{"quotient",binary(ExpressionKind::Divide,{TypeKind::Integer},i,j)}});
+    check(admitted_scalar_query(connection,integral)->resolved(),"bounded integral division retains its checked output Cast");
+    auto unqualified=query;test::query_outputs(unqualified,{{"quotient",binary(ExpressionKind::Divide,{TypeKind::Double},floating,floating)}});
+    rejects([&]{build_readable_query(connection,unqualified);},"ieee_floating_point_ops=false");
+    d::DuckDB qualified_database(nullptr);d::Connection qualified(qualified_database);
+    auto config=qualified.Query("SET ieee_floating_point_ops=false");if(config->HasError())config->ThrowError();
+    check(admitted_scalar_query(qualified,unqualified)->resolved(),"DOUBLE division requires its actual native setting");
+}
+void arithmetic_filter_scope(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},false}};
+    const TableCatalog tables{{"left",TableDefinition({},schema)},{"right",TableDefinition({},schema)}};
+    auto query=test::join_query_fixture(tables,"left","right");
+    const auto key=test::query_column(query,1,"k");
+    query.native_blocks[0].filter=comparison_expression(">",arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),integer_expression(0));
+    check(admitted_scalar_query(connection,query)->resolved(),"bound Join fields remain visible to arithmetic WHERE");
+    auto aggregate=test::scan_query_fixture("aggregate_input",TableDefinition({},schema));
+    auto &block=aggregate.native_blocks[0];block.aggregation=true;
+    block.aggregates={{"count_star",{TypeKind::BigInt},{},false,{}}};
+    block.filter=comparison_expression(">",arithmetic_expression(ExpressionKind::Add,test::query_column(aggregate,1,"k"),integer_expression(1)),integer_expression(0));
+    test::query_outputs(aggregate,{{"rows",test::aggregate_reference({TypeKind::BigInt},1)}});
+    check(admitted_scalar_query(connection,aggregate)->resolved(),"aggregate input WHERE retains bound arithmetic");
+}
+void arithmetic_sort_preparation(d::Connection &connection) {
+    namespace e=lemo::execution;
+    auto range=planning_node<c::Range>(0,10,1,4);
+    auto scan=planning_node<e::RangeExec>(range);scan->set_logical_link(range);
+    const auto attribute=scan->output()[0];
+    auto filtered=planning_node<e::FilterExec>(planning_node<c::IsNotNull>(attribute),scan);
+    auto expression=bind_native_binary_arithmetic(connection,planning_node<c::Add>(attribute,planning_node<c::Literal>(d::Value::BIGINT(1))));
+    auto order=planning_node<c::SortOrder>(expression,c::SortDirection::descending(),c::NullOrdering::nulls_last());
+    e::NativeBatchPreparationOptions options;
+    options.remove_redundant_projects=false;options.remove_redundant_sorts=false;
+    options.ordering_aware_limit_offset=false;options.replace_hash_with_sort_aggregate=false;
+    options.remove_redundant_window_group_limits=false;options.optimize_out_repartition=false;
+    for(bool global:{false,true}) {
+        auto sort=planning_node<e::SortExec>(c::SortOrder::Ordering{order},global,filtered,9);
+        auto prepared=e::prepare_native_batch_plan(sort,options);
+        auto public_project=planning_cast<const e::ProjectExec>(prepared);
+        auto sorted=public_project?planning_cast<const e::SortExec>(public_project->child()):e::PlanningBorrow<const e::SortExec>{};
+        auto input=sorted?sorted->child():e::SparkPlan::Ptr{};
+        if(global) {
+            auto exchange=planning_cast<const e::exchange::ShuffleExchangeExec>(input);
+            check(bool(exchange),"global expression Sort still requires a Range Exchange");input=exchange->child();
+        }
+        auto keys=planning_cast<const e::ProjectExec>(input);
+        auto alias=keys?planning_cast<const c::Alias>(keys->project_list().back()):e::PlanningBorrow<const c::Alias>{};
+        check(public_project && sorted && keys && alias && keys->child()==filtered &&
+            alias->child()->fast_equals(*expression) && keys->output().size()==2 &&
+            prepared->output()==sort->output() && sorted->test_spill_frequency()==9 &&
+            sorted->sort_order()[0]->child()->fast_equals(*alias->to_attribute()),
+            "mandatory key slots follow Filter, retain checked arithmetic and restore public output");
+        auto again=e::prepare_native_batch_plan(prepared,options);
+        check(again->fast_equals(*prepared),"sort key preparation is idempotent");
+    }
+    auto topk=planning_node<e::TakeOrderedAndProjectExec>(7,c::SortOrder::Ordering{order},
+        e::TakeOrderedAndProjectExec::NamedList{attribute},filtered,2);
+    auto prepared=planning_cast<const e::TakeOrderedAndProjectExec>(e::prepare_native_batch_plan(topk,options));
+    auto keys=prepared?planning_cast<const e::ProjectExec>(prepared->child()):e::PlanningBorrow<const e::ProjectExec>{};
+    check(keys && keys->child()==filtered && keys->output().size()==2 && prepared->output()==topk->output() &&
+        prepared->limit()==7 && prepared->offset()==2 &&
+        bool(planning_cast<const c::AttributeReference>(prepared->sort_order()[0]->child())),
+        "TopK keeps internal keys in candidates and its original final projection/offset");
+}
+void hidden_terminal_order(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true},{53,"payload",{TypeKind::BigInt},false}};
+    for(int shape:{0,1,2,3})for(bool descending:{false,true})for(bool nulls_first:{false,true}) {
+        auto query=test::scan_query_fixture("hidden_source",TableDefinition({},schema));
+        const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v"),payload=test::query_column(query,1,"payload");
+        if(shape==0)test::query_outputs(query,{{"result",value}});
+        if(shape==1)test::query_outputs(query,{{"result",payload}});
+        if(shape==2)test::query_outputs(query,{{"k",payload},{"again",payload}});
+        if(shape==3)test::query_outputs(query,{{"result",key}});
+        auto &block=query.native_blocks.front();
+        block.filter=comparison_expression(">=",payload,integer_expression(0));
+        block.order={{key,descending,nulls_first},{value,!descending,!nulls_first},{key,descending,nulls_first}};
+        const auto result=build_readable_query(connection,query);
+        const auto final=planning_cast<const c::Project>(result);
+        const auto sort=final?planning_cast<const c::Sort>(final->child()):execution::PlanningBorrow<const c::Sort>{};
+        const auto expanded=sort?planning_cast<const c::Project>(sort->child()):execution::PlanningBorrow<const c::Project>{};
+        check(final && sort && expanded && sort->global() && result->resolved() && sort->order().size()==3,
+            "hidden ORDER BY uses Project(Sort(expanded Project)) without Limit or Offset");
+        const auto output=final->output(),input=expanded->output();
+        const size_t visible=shape==2?2:1,missing=shape==1 || shape==2?2:1;
+        check(output.size()==visible && input.size()==visible+missing,
+            "only distinct missing identities are appended, repeated keys do not duplicate columns");
+        for(size_t i=0;i<visible;++i)check(output[i]->fast_equals(*input[i]) &&
+            planning_cast<const c::AttributeReference>(final->project_list()[i]),
+            "final projection restores exact public ExprId, name, type and nullability");
+        if(shape==2)check(output[0]->name()=="k" && output[0]->expr_id()!=output[1]->expr_id(),
+            "misleading labels and repeated public values preserve independent output identities");
+        const auto source=expanded->child()->output();
+        CatalystExpressionCompiler compiler(connection,c::AttributeSeq(input));
+        for(size_t i=0;i<sort->order().size();++i) {
+            const auto reference=planning_cast<const c::AttributeReference>(sort->order()[i]->child());
+            const auto expected=i==1?(shape==0?input[0]:source[1]):(shape==3?input[0]:source[0]);
+            check(reference && reference->expr_id()==expected->expr_id() &&
+                sort->order()[i]->native_binding() && sort->order()[i]->binding_matches_input(),
+                "mixed hidden/visible keys bind to actual expanded slots, never output labels");
+            check(sort->order()[i]->direction().is_ascending()==(i==1?descending:!descending) &&
+                sort->order()[i]->null_ordering().is_nulls_first()==(i==1?!nulls_first:nulls_first),
+                "each hidden and visible key retains independent direction and NULL order");
+            (void)compiler.compile_order(*sort->order()[i]);
+        }
+        validate_native_optimizer_read_plan(connection,result,c::OptimizerReadPhase::Before);
+        for(uint64_t skip:{uint64_t{0},uint64_t{3}}) {
+            auto limited=query;auto &slice=limited.native_blocks[0];slice.has_slice=true;slice.limit=2;slice.offset=skip;
+            const auto global=planning_cast<const c::GlobalLimit>(build_readable_query(connection,limited));
+            const auto local=global?planning_cast<const c::LocalLimit>(global->child()):execution::PlanningBorrow<const c::LocalLimit>{};
+            const auto offset=local?planning_cast<const c::Offset>(local->child()):execution::PlanningBorrow<const c::Offset>{};
+            const auto visible=local?planning_cast<const c::Project>(offset?offset->child():local->child()):execution::PlanningBorrow<const c::Project>{};
+            check(global && local && bool(offset)==bool(skip) && visible &&
+                planning_cast<const c::Sort>(visible->child()) && visible->output().size()==output.size(),
+                "hidden LIMIT/OFFSET retains original Limit.apply above Project(Sort), with unchanged public width");
+            check(planning_cast<const c::Literal>(global->limit_expr())->value().GetValue<int32_t>()==2,
+                "hidden LIMIT retains count instead of eagerly adding OFFSET");
+            validate_native_optimizer_read_plan(connection,global,c::OptimizerReadPhase::Before);
+            slice.limit=0;
+            const auto empty=planning_cast<const c::GlobalLimit>(build_readable_query(connection,limited));
+            const auto bound=empty?planning_cast<const c::Literal>(empty->limit_expr()):execution::PlanningBorrow<const c::Literal>{};
+            check(bound && bound->value().GetValue<int32_t>()==0,"hidden ORDER retains its zero LIMIT");
+            slice.limit.reset();const auto unbounded=build_readable_query(connection,limited);
+            check(unbounded->resolved() && unbounded->output().size()==result->output().size() &&
+                !unbounded->exists([](const auto &node) { return bool(planning_cast<const c::GlobalLimit>(node)) ||
+                    bool(planning_cast<const c::LocalLimit>(node)); }),
+                "hidden ORDER/optional OFFSET retains public columns without inventing an unbounded LIMIT");
+            slice.limit=uint64_t(std::numeric_limits<int32_t>::max());slice.offset=1;
+            rejects([&]{build_readable_query(connection,limited);},"INTEGER bounds");
+        }
+        auto foreign=query;auto unknown=std::make_shared<BoundExpression>(*key);unknown->column_id=999;
+        foreign.native_blocks[0].order={{unknown,false,false}};
+        rejects([&]{build_readable_query(connection,foreign);},"column");
+        auto complex=query;complex.native_blocks[0].order={{arithmetic_expression(ExpressionKind::Add,key,integer_expression(1)),false,false}};
+        check(build_readable_query(connection,complex)->resolved(),"BIGINT offset ordering retains its bound expression");
+    }
+}
+void joins(d::Connection &connection) {
+    const Schema schema{{17,"k",{TypeKind::BigInt},false},{29,"v",{TypeKind::BigInt},false}};
+    TableDefinition table({},schema);TableCatalog tables{{"left",table},{"right",table}};
+    for(auto kind:{NativeJoinKind::Inner,NativeJoinKind::Left,NativeJoinKind::Right,NativeJoinKind::Full}) {
+        auto query=test::join_query_fixture(tables,"left","right",kind);
+        // BoundRelation/source IDs are global descriptors; join leaves and
+        // BoundExpression.relation_id address query-local input occurrences.
+        query.relational->relations[0].id=41;query.relational->relations[1].id=99;query.native_blocks[0].inputs[0].source=41;query.native_blocks[0].inputs[1].source=99;
+        auto lhs=std::make_shared<BoundExpression>(*test::query_column(query,1,"k"));lhs->nullable=(kind==NativeJoinKind::Right || kind==NativeJoinKind::Full);
+        auto rhs=std::make_shared<BoundExpression>(*test::query_column(query,2,"k"));rhs->nullable=(kind==NativeJoinKind::Left || kind==NativeJoinKind::Full);
+        query.native_blocks[0].joins.back().condition=comparison_expression("=",lhs,rhs);
+        test::query_outputs(query,{{"lhs",lhs},{"rhs",rhs}});
+        auto plan=planning_cast<const c::Project>(build_catalyst_query(connection,query));auto join=planning_cast<const c::Join>(plan->child());
+        check(join && join->resolved() && join->duplicate_resolved(),"actual permanent Join with distinct source occurrence IDs");
+        check(plan->output()[0]->nullable()==(kind==NativeJoinKind::Right || kind==NativeJoinKind::Full) && plan->output()[1]->nullable()==(kind==NativeJoinKind::Left || kind==NativeJoinKind::Full),"outer join extension comes from permanent Join outputs, not prejoin PG nullable field");
+        check(join->left()->output()[0]->expr_id()!=join->right()->output()[0]->expr_id(),"equal schemas never merge input identities");
+    }
+    auto self=test::join_query_fixture(tables,"left","right");self.relational->relations.pop_back();self.native_blocks[0].inputs[1].source=1;
+    test::query_outputs(self,{{"left_key",test::query_column(self,1,"k")},{"right_key",test::query_column(self,2,"k")}});
+    auto project=planning_cast<const c::Project>(build_catalyst_query(connection,self));auto join=planning_cast<const c::Join>(project->child());
+    auto lhs_alias=planning_cast<const c::SubqueryAlias>(join->left()),rhs_alias=planning_cast<const c::SubqueryAlias>(join->right());
+    auto lhs_scan=planning_cast<const c::DataSourceV2Relation>(lhs_alias->child()),rhs_scan=planning_cast<const c::DataSourceV2Relation>(rhs_alias->child());
+    auto lhs_table=planning_cast<const NativeQueryTable>(lhs_scan->table()),rhs_table=planning_cast<const NativeQueryTable>(rhs_scan->table());
+    check(lhs_table->relation().id==rhs_table->relation().id && lhs_alias->output()[0]->expr_id()!=rhs_alias->output()[0]->expr_id(),"same global source used twice still has distinct local occurrence identities");
+}
+// PG exports canonical instructions only after its actual OID/namespace admission.
+// These fixtures exercise the owned instruction adapter, not that PG admission.
+void aggregates(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::Integer},true}};
+    auto query=test::scan_query_fixture("aggregate_source",TableDefinition({},schema));
+    auto &block=query.native_blocks[0];block.aggregation=true;
+    const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+    block.filter=comparison_expression(">",key,integer_expression(-10));
+    block.aggregates={{"count",{TypeKind::BigInt},{value},false,{}},
+                      {"count_star",{TypeKind::BigInt},{},false,{}}};
+    const auto count=test::aggregate_reference({TypeKind::BigInt},1,false);
+    const auto star=test::aggregate_reference({TypeKind::BigInt},2,false);
+    test::query_outputs(query,{{"values",count},{"rows",star},{"again",count}});
+    auto project=planning_cast<const c::Project>(build_readable_query(connection,query));
+    auto aggregate=planning_cast<const c::Aggregate>(project->child());
+    check(aggregate && aggregate->resolved() && aggregate->grouping_expressions().empty() &&
+        aggregate->aggregate_expressions().size()==2 && aggregate->child()->node_name()=="Filter",
+        "global ingress retains real Aggregate/Filter and both occurrence slots");
+    const auto function_at=[](execution::PlanningBorrow<const c::Aggregate> node,size_t slot) {
+        auto alias=planning_cast<const c::Alias>(node->aggregate_expressions()[slot]);
+        auto expression=planning_cast<const c::AggregateExpression>(alias->child());
+        check(bool(expression),"aggregate slot is an actual AggregateExpression");
+        return planning_cast<const c::NativeAggregateFunction>(expression->aggregate_function());
+    };
+    const auto native_count=function_at(aggregate,0),native_star=function_at(aggregate,1);
+    check(native_count && native_star && native_count_role(*native_count)==NativeCountRole::Arguments &&
+        native_count_role(*native_star)==NativeCountRole::Star && native_count->children().size()==1 &&
+        native_star->children().empty() && !native_count->nullable() && !native_star->nullable(),
+        "Count and CountStar are qualified fixed native implementations with distinct NULL policy");
+    auto first=planning_cast<const c::Alias>(project->project_list()[0]);
+    auto again=planning_cast<const c::Alias>(project->project_list()[2]);
+    check(first->child()->fast_equals(*again->child()) && first->expr_id()!=again->expr_id() &&
+        project->output()[0]->name()=="values" && project->output()[2]->name()=="again",
+        "repeated slots share the actual aggregate identity but public aliases remain distinct");
+    auto grouped=query;grouped.native_blocks[0].groups={key};
+    test::query_outputs(grouped,{{"group_key",key},{"rows",star}});
+    auto grouped_project=planning_cast<const c::Project>(build_readable_query(connection,grouped));
+    auto grouped_aggregate=planning_cast<const c::Aggregate>(grouped_project->child());
+    auto group=planning_cast<const c::AttributeReference>(grouped_aggregate->grouping_expressions()[0]);
+    auto selected=planning_cast<const c::Alias>(grouped_project->project_list()[0]);
+    check(group && selected->child()->references().contains(*group) &&
+        group->expr_id()==grouped_aggregate->child()->output()[0]->expr_id(),
+        "group output keeps the actual source occurrence identity");
+    auto grouped_star=grouped;grouped_star.native_blocks[0].aggregates.erase(grouped_star.native_blocks[0].aggregates.begin());
+    test::query_outputs(grouped_star,{{"rows",count}});
+    check(build_readable_query(connection,grouped_star)->resolved(),"single actual group permits COUNTSTAR-only even if group is not public");
+    auto integer_group=query;integer_group.native_blocks[0].groups={value};
+    check(build_readable_query(connection,integer_group)->resolved(),"INTEGER grouping attribute is supported");
+    // Spark PullOutGroupingExpressions preserves complete expression identity,
+    // shares duplicate keys and keeps raw input columns outside aggregate scope.
+    auto nullable_key=std::make_shared<BoundExpression>(BoundExpression{
+        ExpressionKind::IsNull,{TypeKind::Boolean},false,0,0,{},{},0,{value}});
+    auto same_key=std::make_shared<BoundExpression>(*nullable_key);
+    auto negated=std::make_shared<BoundExpression>(BoundExpression{
+        ExpressionKind::Scalar,{TypeKind::Boolean},false,0,0,{},"not",0,{same_key}});
+    auto compound=query;compound.native_blocks[0].groups={nullable_key,same_key};
+    compound.native_blocks[0].having=same_key;
+    test::query_outputs(compound,{{"key",same_key},{"not_key",negated},{"rows",star}});
+    auto compound_project=planning_cast<const c::Project>(build_readable_query(connection,compound));
+    auto having=planning_cast<const c::Filter>(compound_project->child());
+    auto compound_aggregate=planning_cast<const c::Aggregate>(having->child());
+    auto exported_key=compound_aggregate->output()[0];
+    auto selected_key=planning_cast<const c::Alias>(compound_project->project_list()[0]);
+    auto selected_not=planning_cast<const c::Alias>(compound_project->project_list()[1]);
+    check(compound_aggregate->grouping_expressions().size()==2 &&
+        compound_aggregate->aggregate_expressions().size()==3 &&
+        planning_cast<const c::IsNull>(compound_aggregate->grouping_expressions()[0]) &&
+        selected_key->child()->fast_equals(*exported_key) && having->condition()->fast_equals(*exported_key) &&
+        planning_cast<const c::Not>(selected_not->child())->child()->fast_equals(*exported_key),
+        "compound keys share one aggregate output across projection, nested expressions and HAVING");
+    validate_native_analyzer_read_plan(connection,compound_project);
+    validate_native_optimizer_read_plan(connection,compound_project,c::OptimizerReadPhase::Before);
+    auto extracted=planning_cast<const c::Aggregate>(planning_node<c::PullOutGroupingExpressions>()->apply(compound_aggregate));
+    auto grouping_project=planning_cast<const c::Project>(extracted->child());
+    check(grouping_project && grouping_project->project_list().size()==compound_aggregate->child()->output().size()+1 &&
+        extracted->grouping_expressions()[0]->fast_equals(*extracted->grouping_expressions()[1]) &&
+        extracted->output()[0]->expr_id()==exported_key->expr_id(),
+        "source extraction owns one canonical pre-aggregate computation and retains public output identity");
+    auto escaped=compound;test::query_outputs(escaped,{{"raw",value},{"rows",star}});
+    rejects([&]{build_readable_query(connection,escaped);},"escapes its input scope");
+    auto constant_group=query;constant_group.native_blocks[0].groups={integer_expression(7)};
+    test::query_outputs(constant_group,{{"key",integer_expression(7)},{"rows",star}});
+    check(build_readable_query(connection,constant_group)->resolved(),"foldable group stays in the grouped domain");
+    auto cast_group=query;auto cast_key=cast_expression(value,{TypeKind::BigInt});
+    cast_group.native_blocks[0].groups={cast_key};
+    test::query_outputs(cast_group,{{"key",cast_expression(value,{TypeKind::BigInt})},{"rows",star}});
+    check(build_readable_query(connection,cast_group)->resolved(),"bound Cast grouping key reuses its actual output");
+    auto compound_sets=compound;compound_sets.native_blocks[0].having={};
+    compound_sets.native_blocks[0].groups={nullable_key};compound_sets.native_blocks[0].grouping_sets={{0},{}};
+    rejects([&]{build_readable_query(connection,compound_sets);},"GROUPING SETS");
+    auto bad=query;test::query_outputs(bad,{{"bad",test::aggregate_reference({TypeKind::BigInt},3)}});
+    rejects([&]{build_readable_query(connection,bad);},"aggregate");
+    bad=query;bad.native_blocks[0].aggregates[0].type={TypeKind::Integer};
+    test::query_outputs(bad,{{"bad",test::aggregate_reference({TypeKind::Integer},1)}});
+    rejects([&]{build_readable_query(connection,bad);},"count return type");
+    bad=query;test::query_outputs(bad,{{"escaped",key},{"count",count}});
+    rejects([&]{build_readable_query(connection,bad);},"escapes its input scope");
+    bad=grouped;test::query_outputs(bad,{{"escaped",value},{"count",count}});
+    rejects([&]{build_readable_query(connection,bad);},"escapes its input scope");
+    bad=query;bad.native_blocks[0].aggregates[0].function="sum";
+    rejects([&]{build_readable_query(connection,bad);},"PG output");
+    auto sum_query=grouped;
+    sum_query.native_blocks[0].aggregates={{"sum",{TypeKind::Decimal,38,0},{value},false,{}}};
+    test::query_outputs(sum_query,{{"key",key},{"total",test::aggregate_reference({TypeKind::Decimal,38,0},1)}});
+    auto sum_project=planning_cast<const c::Project>(build_readable_query(connection,sum_query));
+    auto native_sum_project=planning_cast<const c::Project>(sum_project->child());
+    auto sum_aggregate=planning_cast<const c::Aggregate>(native_sum_project->child());
+    auto sum_alias=planning_cast<const c::Alias>(sum_aggregate->aggregate_expressions()[1]);
+    auto sum_call=planning_cast<const c::AggregateExpression>(sum_alias->child());
+    auto public_sum=planning_cast<const c::Alias>(sum_project->project_list()[1]);
+    auto export_cast=planning_cast<const c::Cast>(public_sum->child());
+    check(sum_call && sum_call->aggregate_function()->data_type()==d::LogicalType::HUGEINT &&
+        sum_call->aggregate_function()->children()[0]->data_type()==d::LogicalType::INTEGER &&
+        sum_aggregate->output()[1]->data_type()==d::LogicalType::HUGEINT &&
+        export_cast && export_cast->native_binding() && export_cast->child()->data_type()==d::LogicalType::HUGEINT &&
+        export_cast->data_type()==d::LogicalType::DECIMAL(38,0),
+        "SUM and its slot use DuckDB HUGEINT; only the public projection uses the existing NUMERIC bridge");
+    validate_native_analyzer_read_plan(connection,sum_project);
+    validate_native_optimizer_read_plan(connection,sum_project,c::OptimizerReadPhase::Before);
+    auto folded_cast=CatalystExpressionCompiler(connection,c::AttributeSeq(sum_aggregate->child()->output())).bind_cast(
+        planning_node<c::Cast>(sum_call,d::LogicalType::DECIMAL(38,0)));
+    auto folded=planning_node<c::Aggregate>(sum_aggregate->grouping_expressions(),c::Aggregate::AggregateList{
+        sum_aggregate->aggregate_expressions()[0],planning_node<c::Alias>(folded_cast,"total")},sum_aggregate->child());
+    validate_native_analyzer_read_plan(connection,folded);
+    validate_native_optimizer_read_plan(connection,folded,c::OptimizerReadPhase::Before);
+    auto unbound=planning_node<c::Aggregate>(sum_aggregate->grouping_expressions(),c::Aggregate::AggregateList{
+        sum_aggregate->aggregate_expressions()[0],planning_node<c::Alias>(
+            planning_node<c::Cast>(sum_call,d::LogicalType::DECIMAL(38,0)),"total")},sum_aggregate->child());
+    rejects([&] { validate_native_analyzer_read_plan(connection,unbound); },"analyzed native binding");
+    rejects([&] { validate_native_optimizer_read_plan(connection,unbound,c::OptimizerReadPhase::Before); },"analyzed native binding");
+    auto derived=sum_query;
+    NativeQueryBlock parent;
+    parent.inputs={{0,1,"s",derived.native_blocks[0].output_schema}};
+    parent.joins={{1,0,0,NativeJoinKind::Inner,{}}};parent.join_root=1;
+    parent.aggregation=true;
+    auto total=bind_column(1,"s",parent.inputs[0].schema,"total");
+    parent.aggregates={{"count",{TypeKind::BigInt},{total},false,{}}};
+    parent.projections={{"n",test::aggregate_reference({TypeKind::BigInt},1,false)}};
+    parent.output_schema={{1,"n",{TypeKind::BigInt},false}};
+    derived.native_blocks.push_back(parent);derived.native_root=2;
+    auto derived_project=planning_cast<const c::Project>(build_readable_query(connection,derived));
+    auto parent_aggregate=planning_cast<const c::Aggregate>(derived_project->child());
+    auto parent_call=function_at(parent_aggregate,0);
+    check(parent_call && parent_call->children()[0]->data_type()==d::LogicalType::HUGEINT &&
+        parent_aggregate->child()->output()[1]->data_type()==d::LogicalType::HUGEINT &&
+        !parent_aggregate->child()->exists([](const auto &node) {
+            bool cast=false;for(const auto &expression:node->expressions())
+                cast|=expression->exists([](const auto &child) { return bool(planning_cast<const c::Cast>(child)); });
+            return cast;
+        }),"derived SUM consumers inherit native HUGEINT without a premature public export cast");
+    for(const auto &type:std::vector<DataType>{{TypeKind::Decimal,37,0},{TypeKind::Decimal,38,1}}) {
+        auto wrong=sum_query;wrong.native_blocks[0].aggregates[0].type=type;
+        test::query_outputs(wrong,{{"bad",test::aggregate_reference(type,1)}});
+        rejects([&]{build_readable_query(connection,wrong);},"PG output");
+    }
+    bad=query;bad.native_blocks[0].aggregates[0].function="business.count";
+    rejects([&]{build_readable_query(connection,bad);},"");
+    bad=query;bad.native_blocks[0].aggregates[0].arguments={integer_expression(1)};
+    check(build_readable_query(connection,bad)->resolved(),"COUNT literal preserves its native argument/default contract");
+    bad=query;bad.native_blocks[0].aggregates[0].arguments={};
+    rejects([&]{build_readable_query(connection,bad);},"");
+    bad=query;bad.native_blocks[0].aggregates[1].arguments={value};
+    rejects([&]{build_readable_query(connection,bad);},"");
+    bad=query;bad.native_blocks[0].aggregates[0].distinct=true;
+    check(build_readable_query(connection,bad)->resolved(),"owned DISTINCT instruction reaches the Spark rewrite/strategy");
+    bad=query;bad.native_blocks[0].aggregates[0].filter=block.filter;
+    check(build_readable_query(connection,bad)->resolved(),"aggregate FILTER retains its bound Boolean input scope");
+    // Ingress preserves the real zero-reference expression. The default
+    // optimizer/Session tests own its Project(empty) and row-domain lowering.
+    auto star_only=query;star_only.native_blocks[0].aggregates={block.aggregates[1]};
+    test::query_outputs(star_only,{{"rows",count}});
+    auto star_project=planning_cast<const c::Project>(build_readable_query(connection,star_only));
+    auto star_aggregate=planning_cast<const c::Aggregate>(star_project->child());
+    auto only_star=function_at(star_aggregate,0);
+    check(star_aggregate && star_aggregate->resolved() && star_aggregate->grouping_expressions().empty() &&
+        star_aggregate->aggregate_expressions().size()==1 && star_aggregate->references().empty() &&
+        only_star && native_count_role(*only_star)==NativeCountRole::Star && only_star->children().empty(),
+        "pure global CountStar remains a real zero-reference Aggregate without synthetic input fields");
+    auto unused_value=query;test::query_outputs(unused_value,{{"rows",star}});
+    auto unused_project=planning_cast<const c::Project>(build_readable_query(connection,unused_value));
+    auto unused_aggregate=planning_cast<const c::Aggregate>(unused_project->child());
+    check(unused_aggregate && unused_aggregate->aggregate_expressions().size()==2 &&
+        unused_project->references().contains(*unused_aggregate->output()[1]) &&
+        !unused_project->references().contains(*unused_aggregate->output()[0]) &&
+        native_count_role(*function_at(unused_aggregate,1))==NativeCountRole::Star,
+        "unused value COUNT is not artificially referenced to inhibit default ColumnPruning");
+    bad=query;bad.native_blocks[0].inputs.clear();bad.native_blocks[0].joins.clear();bad.native_blocks[0].join_root=0;
+    rejects([&]{build_readable_query(connection,bad);},"");
+    bad=query;bad.native_blocks[0].groups={key,value};
+    check(build_readable_query(connection,bad)->resolved(),"Aggregate retains its complete grouping tuple");
+    bad=query;test::query_outputs(bad,{{"constant",integer_expression(1)}});
+    rejects([&]{build_readable_query(connection,bad);},"referenced aggregate slot");
+    bad=query;bad.native_blocks[0].output_schema[0].name="wrong";
+    rejects([&]{build_readable_query(connection,bad);},"");
+    bad=query;auto foreign=std::make_shared<BoundExpression>(*value);foreign->column_id=999;
+    bad.native_blocks[0].aggregates[0].arguments={foreign};
+    rejects([&]{build_readable_query(connection,bad);},"column");
+    bad=query;auto wrong_slot=std::make_shared<BoundExpression>(*count);wrong_slot->relation_id=1;
+    test::query_outputs(bad,{{"bad",wrong_slot}});
+    rejects([&]{build_readable_query(connection,bad);},"slot");
+    bad=grouped;test::query_outputs(bad,{{"key_only",key}});
+    rejects([&]{build_readable_query(connection,bad);},"referenced aggregate slot");
+    TableCatalog tables{{"left",TableDefinition({},schema)},{"right",TableDefinition({},schema)}};
+    auto joined=test::join_query_fixture(tables,"left","right");joined.native_blocks[0].aggregation=true;
+    joined.native_blocks[0].aggregates={{"count",{TypeKind::BigInt},{test::query_column(joined,1,"v")},false,{}}};
+    test::query_outputs(joined,{{"rows",count}});
+    check(build_readable_query(connection,joined)->resolved(),"bound Join output remains the actual Aggregate input scope");
+    auto repeated=query;repeated.native_blocks[0].aggregates.push_back(block.aggregates[0]);
+    test::query_outputs(repeated,{{"first",count},{"second",test::aggregate_reference({TypeKind::BigInt},3,false)}});
+    auto repeated_project=planning_cast<const c::Project>(build_readable_query(connection,repeated));
+    auto repeated_aggregate=planning_cast<const c::Aggregate>(repeated_project->child());
+    check(repeated_aggregate->output()[0]->expr_id()!=repeated_aggregate->output()[2]->expr_id(),
+        "equal aggregate instructions remain distinct incoming occurrence slots");
+}
+// Deliberately metadata-only scan fixtures: no reader, file discovery or Task.
+class ReadTrace final : public execution::PlanningHeapObject {
+    using Relations=std::vector<c::QualifiedNative<BoundRelation>>;
+    using Options=std::vector<std::vector<std::pair<std::string,std::string>>>;
+    using Fields=c::PlanningFields<Relations,Options,size_t>;
+    struct GCArgs { Fields fields; };
+    friend struct lemo::catalyst::NodeFactory<ReadTrace>;
+    static GCArgs prepare(Access &) { return {Fields(std::make_tuple(Relations{},Options{},size_t{0}))}; }
+public:
+    ReadTrace(Access &access,GCArgs &&args) noexcept : PlanningHeapObject(access),fields_(std::move(args.fields)) {}
+    ~ReadTrace() noexcept override { ++destroyed_; }
+    static size_t destroyed() { return destroyed_.load(); }
+    void record(BoundRelation relation,const c::CaseInsensitiveStringMap &options) const {
+        fields_.get<0>().push_back(c::qualify_native(std::move(relation)));
+        const auto &map=options.as_case_sensitive_map();
+        fields_.get<1>().emplace_back(map.begin(),map.end());
+    }
+    size_t requests() const { return fields_.get<0>().size(); }
+    size_t scans_built() const { return fields_.get<2>(); }
+    void scan_built() const { ++fields_.get<2>(); }
+    const BoundRelation &relation(size_t index) const { return fields_.get<0>().at(index).get(); }
+    bool same_options(size_t index,const c::CaseInsensitiveStringMap &options) const {
+        const auto &map=options.as_case_sensitive_map();
+        return fields_.get<1>().at(index)==std::vector<std::pair<std::string,std::string>>(map.begin(),map.end());
+    }
+    void Trace(cppgc::Visitor *visitor) const override { fields_.Trace(visitor); }
+private:
+    mutable Fields fields_;
+    inline static std::atomic<size_t> destroyed_{0};
+};
+class FixedReadScan final : public c::Scan {
+    using Fields=c::PlanningFields<c::QualifiedNative<BoundRelation>>;
+    struct GCArgs { Fields fields; };
+    friend struct lemo::catalyst::NodeFactory<FixedReadScan>;
+    static GCArgs prepare(Access &,BoundRelation relation) {
+        return {Fields(std::make_tuple(c::qualify_native(std::move(relation))))};
+    }
+public:
+    FixedReadScan(Access &access,GCArgs &&args) noexcept : Scan(access),fields_(std::move(args.fields)) {}
+    c::PlanSchema read_schema() const override { return planning_node<NativeQueryTable>(relation())->schema(); }
+    const BoundRelation &relation() const { return fields_.get<0>().get(); }
+    void Trace(cppgc::Visitor *visitor) const override { Scan::Trace(visitor);fields_.Trace(visitor); }
+private:
+    Fields fields_;
+};
+class FixedReadBuilder final : public c::ScanBuilder {
+    using Fields=c::PlanningFields<c::QualifiedNative<BoundRelation>,cppgc::Member<const ReadTrace>>;
+    struct GCArgs { Fields fields; };
+    friend struct lemo::catalyst::NodeFactory<FixedReadBuilder>;
+    static GCArgs prepare(Access &access,BoundRelation relation,execution::PlanningBorrow<const ReadTrace> trace) {
+        auto stored_trace=access.member(trace);
+        return {Fields(std::make_tuple(c::qualify_native(std::move(relation)),stored_trace))};
+    }
+public:
+    FixedReadBuilder(Access &access,GCArgs &&args) noexcept : ScanBuilder(access),fields_(std::move(args.fields)) {}
+    c::Scan::Ptr build() const override {
+        trace()->scan_built();
+        return planning_node<FixedReadScan>(fields_.get<0>().get());
+    }
+    execution::PlanningBorrow<const ReadTrace> trace() const {
+        auto access=execution::CurrentAccess::get();return access.local(fields_.get<1>());
+    }
+    void Trace(cppgc::Visitor *visitor) const override { ScanBuilder::Trace(visitor);fields_.Trace(visitor); }
+private:
+    Fields fields_;
+};
+void read_provider(execution::PlanningHeapHost &host,d::Connection &connection) {
+    const Schema schema{{17,"k",{TypeKind::BigInt},false},{29,"v",{TypeKind::BigInt},false}};
+    TableDefinition definition({"not_opened.parquet"},schema);
+    definition.snapshot=SourceSnapshot{"stable-table",17,"hdfs://fixed/metadata.json",42};
+    TableCatalog tables{{"left",definition},{"right",definition}};
+    auto query=test::join_query_fixture(tables,"left","right");
+    query.relational->relations.pop_back();query.native_blocks[0].inputs[1].source=1;
+    test::query_outputs(query,{{"left_key",test::query_column(query,1,"k")},{"right_key",test::query_column(query,2,"k")}});
+    const c::CaseInsensitiveStringMap options({{"BATCH","true"},{"opaque-token","unchanged"}});
+    const auto destroyed_before=ReadTrace::destroyed();
+    execution::PlanningRoot<const c::Project> project_root;
+    execution::PlanningRoot<const FixedReadBuilder> first,second,repeated;
+    execution::PlanningRoot<const FixedReadScan> scan;
+    host.invoke([&](Access &access) {
+        auto trace=planning_node<ReadTrace>();
+        auto provider=NativeQueryTable::ReadBuilder::make(access,std::make_tuple(trace),
+            [](Access &,const std::tuple<execution::PlanningBorrow<const ReadTrace>> &captures,
+               const BoundRelation &relation,const c::CaseInsensitiveStringMap &options)->execution::PlanningBorrow<const c::ScanBuilder> {
+                auto state=std::get<0>(captures);state->record(relation,options);
+                return planning_node<FixedReadBuilder>(relation,state);
+            });
+        auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query,provider));
+        check(trace->requests()==0 && trace->scans_built()==0,"ingress never calls the read provider or builds scans");
+        project_root=access.export_root(project);
+    });
+    host.collect();
+    check(ReadTrace::destroyed()==destroyed_before,"permanent relation owns its query read collaborator after ingress returns");
+    host.invoke([&](Access &access) {
+        auto project=access.borrow(project_root);
+        auto join=planning_cast<const c::Join>(project->child());
+        const auto table_of=[](const c::LogicalPlan::Ptr &node) {
+            auto alias=planning_cast<const c::SubqueryAlias>(node);
+            auto relation=planning_cast<const c::DataSourceV2Relation>(alias->child());
+            return planning_cast<const NativeQueryTable>(relation->table());
+        };
+        auto left=table_of(join->left()),right=table_of(join->right());
+        check(left && right && left!=right && left->relation().id==right->relation().id,
+            "self join occurrences own distinct Tables with one fixed source identity");
+        check(left->capabilities()==std::set<c::TableCapability>{c::TableCapability::BATCH_READ} &&
+            right->capabilities()==left->capabilities(),"only a real read provider advertises batch reads");
+        const auto left_id=join->left()->output()[0]->expr_id(),right_id=join->right()->output()[0]->expr_id();
+        query.relational->relations[0].table="changed_after_ingress";
+        query.relational->relations[0].definition.snapshot->snapshot_id=99;
+        auto first_builder=planning_cast<const FixedReadBuilder>(left->new_scan_builder(options));
+        auto second_builder=planning_cast<const FixedReadBuilder>(right->new_scan_builder(options));
+        auto repeated_builder=planning_cast<const FixedReadBuilder>(left->new_scan_builder(options));
+        check(first_builder && second_builder && repeated_builder && first_builder!=second_builder && first_builder!=repeated_builder,
+            "each occurrence and each construction request obtains a fresh builder");
+        auto kept=first_builder->trace();check(kept->requests()==3 && kept->scans_built()==0,
+            "provider construction does not execute ScanBuilder.build or source IO");
+        for(size_t i=0;i<kept->requests();++i) {
+            const auto &fixed=kept->relation(i);
+            check(fixed.table=="left" && fixed.id==1 && fixed.definition.schema==schema && fixed.definition.files.empty(),
+                "provider sees the owned metadata-only relation without an added file list");
+            check(fixed.definition.snapshot && fixed.definition.snapshot->table_id=="stable-table" &&
+                fixed.definition.snapshot->catalog_revision==17 && fixed.definition.snapshot->snapshot_id==42 &&
+                fixed.definition.snapshot->metadata_uri=="hdfs://fixed/metadata.json","provider keeps the original fixed snapshot rather than latest");
+            check(kept->same_options(i,options),"provider receives identical opaque options with original spelling");
+        }
+        check(join->left()->output()[0]->expr_id()==left_id && join->right()->output()[0]->expr_id()==right_id && left_id!=right_id,
+            "read preparation cannot reassign occurrence field identities");
+        auto null_provider=NativeQueryTable::ReadBuilder::make(access,std::tuple<>{},
+            [](Access &,const std::tuple<> &,const BoundRelation &,const c::CaseInsensitiveStringMap &)->execution::PlanningBorrow<const c::ScanBuilder> { return {}; });
+        auto throwing_provider=NativeQueryTable::ReadBuilder::make(access,std::tuple<>{},
+            [](Access &,const std::tuple<> &,const BoundRelation &,const c::CaseInsensitiveStringMap &)->execution::PlanningBorrow<const c::ScanBuilder> { throw std::runtime_error("provider actual failure"); });
+        rejects([&] { planning_node<NativeQueryTable>(left->relation(),null_provider)->new_scan_builder(options); },"returned null ScanBuilder");
+        rejects([&] { planning_node<NativeQueryTable>(left->relation(),throwing_provider)->new_scan_builder(options); },"provider actual failure");
+        first=access.export_root(first_builder);second=access.export_root(second_builder);repeated=access.export_root(repeated_builder);
+    });
+    project_root.reset();host.collect();
+    check(ReadTrace::destroyed()==destroyed_before,"returned builders own their required lifetime after the Table is gone");
+    host.invoke([&](Access &access) {
+        auto result=planning_cast<const FixedReadScan>(access.borrow(first)->build());
+        check(result && result->relation().definition.snapshot->snapshot_id==42 && result->read_schema().fields.size()==schema.size(),
+            "scan built after source Table destruction owns its fixed metadata");
+        scan=access.export_root(result);
+    });
+    first.reset();second.reset();repeated.reset();host.collect();
+    check(ReadTrace::destroyed()==destroyed_before+1,"read collaborator state is released when its Table and builders are gone");
+    host.invoke([&](Access &access) { check(access.borrow(scan)->read_schema().fields.size()==schema.size(),"published Scan metadata outlives provider and builder"); });
+    scan.reset();host.collect();
+}
+Expression window_slot(uint32_t slot) {
+    BoundExpression value{ExpressionKind::Scalar,{TypeKind::BigInt},true};
+    value.name="__cspark_native_window";value.integer=slot;
+    return std::make_shared<const BoundExpression>(std::move(value));
+}
+void ranking_window_ingress(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true}};
+    const TableDefinition fixed({"must_not_open_window.parquet"},schema);
+    auto query=test::scan_query_fixture("window_source",fixed);
+    auto access=execution::CurrentAccess::get();
+    auto splits=planning_node<SplitCounter>();
+    auto split=SplitClosure::make(access,std::make_tuple(splits),
+        [](Access &,const SplitCaptures &captures,physical::SourcePartitionDomain)->std::vector<physical::PhysicalSourcePartition> {
+            std::get<0>(captures)->increment();throw std::runtime_error("Window ingress proof must not plan source partitions");
+        });
+    const auto provider=make_native_fixed_read_builder(access,TableCatalog{{"window_source",fixed}},split);
+    const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+    auto &block=query.native_blocks[0];
+    block.filter=comparison_expression(">",value,integer_expression(0));
+    for(const auto &name:{"row_number","rank","dense_rank"}) {
+        NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};
+        call.order={{key,false,false},{value,true,true}};block.windows.push_back(call);
+    }
+    // PG keeps public labels separately and supplies unique internal target
+    // names. Repeated references must share the common slot but each public
+    // Alias gets a distinct ExprId; hidden ORDER fields stay below Project.
+    test::query_outputs(query,{{"__pg_col_1",window_slot(2)},{"__pg_col_2",window_slot(1)},
+        {"__pg_col_3",window_slot(2)},{"__pg_col_4",window_slot(3)}});
+    for(const auto unit:{NativeWindowFrameUnit::Rows,NativeWindowFrameUnit::Range})
+        for(bool descending:{false,true})for(bool nulls_first:{false,true}) {
+            auto input=query;
+            for(auto &call:input.native_blocks[0].windows) {
+                call.frame_unit=unit;call.order[0].descending=descending;call.order[0].nulls_first=nulls_first;
+            }
+            const auto plan=build_catalyst_query(connection,input,provider);
+            const auto project=planning_cast<const c::Project>(plan);
+            const auto window=project?planning_cast<const c::Window>(project->child()):execution::PlanningBorrow<const c::Window>{};
+            check(window && project->output().size()==4 && window->output().size()==5 &&
+                window->child()->output().size()==2 && window->window_expressions().size()==3 &&
+                planning_cast<const c::Filter>(window->child()) && plan->resolved(),
+                "Window adapter must retain complete actual common child and separate final Project");
+            const auto a=planning_cast<const c::Alias>(project->project_list()[0]);
+            const auto b=planning_cast<const c::Alias>(project->project_list()[2]);
+            const auto ar=planning_cast<const c::AttributeReference>(a->child());
+            const auto br=planning_cast<const c::AttributeReference>(b->child());
+            check(ar && br && ar->expr_id()==br->expr_id() &&
+                ar->expr_id()==window->window_expressions()[1]->expr_id() && a->expr_id()!=b->expr_id(),
+                "1-based repeated Window slot identity or public Alias identity changed");
+            check(window->order_spec()[0]->direction().is_ascending()==!descending &&
+                window->order_spec()[0]->null_ordering().is_nulls_first()==nulls_first,
+                "Window adapter changed resolved ORDER direction or NULL policy");
+            for(const auto &named:window->window_expressions()) {
+                const auto alias=planning_cast<const c::Alias>(named);
+                const auto expression=planning_cast<const c::WindowExpression>(alias->child());
+                const auto frame=planning_cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
+                const auto function=planning_cast<const c::RankingWindowFunction>(expression->window_function());
+                check(frame && frame->frame_type()==c::RowFrame &&
+                    planning_cast<const c::UnboundedPreceding>(frame->lower()) &&
+                    planning_cast<const c::CurrentRow>(frame->upper()) &&
+                    function && function->binding_matches_input() && function->data_type()==d::LogicalType::BIGINT,
+                    "Window adapter did not build the complete canonical native ranking expression");
+                const auto compiled=compile_native_ranking_window_expression(connection,*expression,c::AttributeSeq(window->child()->output()));
+                check(compiled->GetReturnType()==d::LogicalType::BIGINT,"Window adapter bypassed the private native definition");
+            }
+            // This is the production application's pre-Session proof, not a
+            // probe Analyzer or a promise of later frame/order resolution.
+            check(!plan->analyzed() && !window->analyzed(),"typed ingress incorrectly marked its LP analyzed");
+            validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+            check(!plan->analyzed() && !window->analyzed(),"Before proof incorrectly marked its LP analyzed");
+        }
+    const auto reject_query=[&](const auto &change) {
+        auto bad=query;change(bad);rejects([&]{build_catalyst_query(connection,bad,provider);},"");
+    };
+    // Mixed global/partitioned calls still require separate Window scopes.
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].partitions={test::query_column(bad,1,"k")};});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].order.clear();});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].order[0].descending=true;});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].order[0].nulls_first=true;});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].order[0].expression=integer_expression(1);});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].arguments={test::query_column(bad,1,"k")};});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].filter=comparison_expression("=",integer_expression(1),integer_expression(1));});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].function="percent_rank";bad.native_blocks[0].windows[0].type={TypeKind::Double};});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].type={TypeKind::Integer};});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].frame_unit=NativeWindowFrameUnit::Groups;});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].end=NativeWindowBoundary::UnboundedFollowing;});
+    reject_query([](auto &bad){bad.native_blocks[0].windows[0].exclusion=NativeWindowExclusion::Ties;});
+    reject_query([](auto &bad){auto &call=bad.native_blocks[0].windows[0];call.end=NativeWindowBoundary::Following;call.end_offset=1;});
+    reject_query([](auto &bad){auto &call=bad.native_blocks[0].windows[0];call.end=NativeWindowBoundary::Following;call.end_expression=integer_expression(1);});
+    reject_query([](auto &bad){test::query_outputs(bad,{{"bad",window_slot(4)}});});
+    reject_query([](auto &bad){test::query_outputs(bad,{{"bad",window_slot(0)}});});
+    for(unsigned field=0;field<4;++field)reject_query([&](auto &bad){
+        auto slot=std::make_shared<BoundExpression>(*window_slot(1));
+        if(field==0)slot->relation_id=1;
+        else if(field==1)slot->column_id=7;
+        else if(field==2)slot->qualifier="forged";
+        else slot->children={integer_expression(1)};
+        test::query_outputs(bad,{{"bad",slot}});
+    });
+    reject_query([](auto &bad){auto slot=std::make_shared<BoundExpression>(*window_slot(1));slot->type={TypeKind::Integer};test::query_outputs(bad,{{"bad",slot}});});
+    reject_query([](auto &bad){bad.native_blocks[0].filter=comparison_expression(">",window_slot(1),integer_expression(0));});
+    reject_query([](auto &bad){bad.native_blocks[0].has_slice=true;bad.native_blocks[0].limit=2;});
+    reject_query([](auto &bad){bad.native_blocks[0].order={{test::query_column(bad,1,"k"),false,false}};});
+    reject_query([](auto &bad){bad.native_blocks[0].aggregation=true;});
+    // The real Before proof must still reject an invalid typed Window even
+    // when a caller bypasses the DTO adapter. Do not weaken it for ingress.
+    const auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query,provider));
+    const auto window=planning_cast<const c::Window>(project->child());
+    const auto original_orders = window->order_spec();
+    const auto original_alias=planning_cast<const c::Alias>(window->window_expressions()[0]);
+    const auto original=planning_cast<const c::WindowExpression>(original_alias->child());
+    auto wrong_spec=planning_node<c::WindowSpecDefinition>(c::Expression::Children{},original_orders,
+        planning_node<c::UnspecifiedFrame>());
+    c::Window::WindowExpressions wrong_outputs{planning_node<c::Alias>(
+        planning_node<c::WindowExpression>(original->window_function(),wrong_spec),"wrong_frame")};
+    auto wrong=planning_node<c::Window>(wrong_outputs,c::Expression::Children{},original_orders,window->child());
+    rejects([&]{validate_native_optimizer_read_plan(connection,wrong,c::OptimizerReadPhase::Before);},"ROWS");
+    c::Window::WindowExpressions unbound_outputs{planning_node<c::Alias>(
+        planning_node<c::WindowExpression>(planning_node<c::RowNumber>(),original->window_spec()),"unbound")};
+    auto unbound=planning_node<c::Window>(unbound_outputs,c::Expression::Children{},original_orders,window->child());
+    rejects([&]{validate_native_optimizer_read_plan(connection,unbound,c::OptimizerReadPhase::Before);},"");
+    auto missing_order=bind_native_ranking_window(connection,planning_node<c::Rank>());
+    c::Window::WindowExpressions inconsistent_outputs{planning_node<c::Alias>(
+        planning_node<c::WindowExpression>(missing_order,original->window_spec()),"missing_internal_order")};
+    auto inconsistent=planning_node<c::Window>(inconsistent_outputs,c::Expression::Children{},original_orders,window->child());
+    rejects([&]{validate_native_optimizer_read_plan(connection,inconsistent,c::OptimizerReadPhase::Before);},"ORDER");
+    auto unknown=query;unknown.native_blocks[0].windows.clear();
+    rejects([&]{build_catalyst_query(connection,unknown,provider);},"");
+    check(splits->value()==0,"Window ingress/Before proof planned fixed source partitions");
+}
+void partitioned_ranking_window_ingress(d::Connection &connection) {
+    const Schema schema{{7,"k",{TypeKind::BigInt},true},{31,"v",{TypeKind::BigInt},true},
+        {53,"payload",{TypeKind::BigInt},true}};
+    const TableDefinition fixed({"must_not_open_partitioned_window.parquet"},schema);
+    auto query=test::scan_query_fixture("partitioned_window_source",fixed);
+    const auto key=test::query_column(query,1,"k"),value=test::query_column(query,1,"v");
+    const auto payload=test::query_column(query,1,"payload");
+    query.native_blocks[0].filter=comparison_expression(">",payload,integer_expression(0));
+    for(const auto &name:{"row_number","rank","dense_rank"}) {
+        NativeQueryWindow call;call.function=name;call.type={TypeKind::BigInt};
+        call.partitions={key,value};call.order={{payload,false,false}};
+        query.native_blocks[0].windows.push_back(std::move(call));
+    }
+    test::query_outputs(query,{{"__pg_col_1",payload},{"__pg_col_2",window_slot(2)},
+        {"__pg_col_3",window_slot(1)},{"__pg_col_4",window_slot(2)},{"__pg_col_5",window_slot(3)}});
+    auto access=execution::CurrentAccess::get();
+    auto splits=planning_node<SplitCounter>();
+    auto split=SplitClosure::make(access,std::make_tuple(splits),
+        [](Access &,const SplitCaptures &captures,physical::SourcePartitionDomain)->std::vector<physical::PhysicalSourcePartition> {
+            std::get<0>(captures)->increment();throw std::runtime_error("partitioned Window ingress proof must not discover fixed source partitions");
+        });
+    const auto provider=make_native_fixed_read_builder(access,TableCatalog{{"partitioned_window_source",fixed}},split);
+    for(const auto &ordinals:std::vector<std::vector<size_t>>{{0},{1,0},{0,0,1}})
+        for(const auto unit:{NativeWindowFrameUnit::Rows,NativeWindowFrameUnit::Range})
+            for(bool descending:{false,true})for(bool nulls_first:{false,true}) {
+                auto input=query;const std::vector<Expression> columns{key,value,payload};
+                for(auto &call:input.native_blocks[0].windows) {
+                    call.partitions.clear();for(auto ordinal:ordinals)call.partitions.push_back(columns[ordinal]);
+                    call.frame_unit=unit;call.order[0].descending=descending;call.order[0].nulls_first=nulls_first;
+                }
+                // Source occurrence/column ID, not this display qualifier,
+                // identifies the same input field in another owned descriptor.
+                auto decorated=std::make_shared<BoundExpression>(*input.native_blocks[0].windows[1].partitions[0]);
+                decorated->qualifier="display_only";input.native_blocks[0].windows[1].partitions[0]=decorated;
+                const auto plan=build_catalyst_query(connection,input,provider);
+                const auto project=planning_cast<const c::Project>(plan);
+                const auto window=project?planning_cast<const c::Window>(project->child()):execution::PlanningBorrow<const c::Window>{};
+                check(window && planning_cast<const c::Filter>(window->child()) &&
+                    window->child()->output().size()==3 && window->output().size()==6 && project->output().size()==5,
+                    "partitioned Window adapter must retain hidden partition/order fields and complete common output");
+                const auto actual=window->child()->output();
+                check(window->partition_spec().size()==ordinals.size(),"partitioned Window lost tuple positions or repetitions");
+                for(size_t i=0;i<ordinals.size();++i)
+                    check(window->partition_spec()[i]->fast_equals(*actual[ordinals[i]]),
+                        "partitioned Window key did not bind its actual child ordinal");
+                for(const auto &named:window->window_expressions()) {
+                    const auto alias=planning_cast<const c::Alias>(named);
+                    const auto expression=planning_cast<const c::WindowExpression>(alias->child());
+                    const auto &parts=expression->window_spec()->partition_spec();
+                    check(parts.size()==window->partition_spec().size(),"ranking function lost its complete common partition tuple");
+                    for(size_t i=0;i<parts.size();++i)check(parts[i]->fast_equals(*window->partition_spec()[i]),
+                        "ranking expression partition tuple differs from actual Window");
+                    const auto compiled=compile_native_ranking_window_expression(connection,*expression,c::AttributeSeq(actual));
+                    check(compiled->Partitions().size()==ordinals.size() && compiled->GetReturnType()==d::LogicalType::BIGINT,
+                        "partitioned ranking adapter did not use its existing private native definition/tuple compiler");
+                }
+                const auto a=planning_cast<const c::Alias>(project->project_list()[1]);
+                const auto b=planning_cast<const c::Alias>(project->project_list()[3]);
+                const auto ar=planning_cast<const c::AttributeReference>(a->child());
+                const auto br=planning_cast<const c::AttributeReference>(b->child());
+                check(ar && br && ar->expr_id()==br->expr_id() && a->expr_id()!=b->expr_id() &&
+                    ar->expr_id()==window->window_expressions()[1]->expr_id(),
+                    "partitioned Window repeated slot or final public Alias identity changed");
+                check(window->order_spec()[0]->child()->fast_equals(*actual[2]) &&
+                    window->order_spec()[0]->direction().is_ascending()==!descending &&
+                    window->order_spec()[0]->null_ordering().is_nulls_first()==nulls_first,
+                    "partitioned Window changed actual ORDER identity/direction/NULL policy");
+                validate_native_analyzer_read_plan(connection,plan);
+        validate_native_optimizer_read_plan(connection,plan,c::OptimizerReadPhase::Before);
+                check(plan->resolved() && !plan->analyzed() && !window->analyzed() && splits->value()==0,
+                    "partitioned Window typed ingress/Before proof executed source policy or impersonated Analyzer authority");
+            }
+    const auto reject=[&](const auto &change,const std::string &expected) {
+        auto bad=query;change(bad);rejects([&]{build_catalyst_query(connection,bad,provider);},expected);
+    };
+    // One actual Window owns a single complete tuple; independent specs must
+    // not be grouped by names, a set of keys, or merely a compatible hash.
+    reject([](auto &bad){bad.native_blocks[0].windows[1].partitions.clear();},"one common PARTITION BY");
+    reject([](auto &bad){std::reverse(bad.native_blocks[0].windows[1].partitions.begin(),bad.native_blocks[0].windows[1].partitions.end());},"one common PARTITION BY");
+    reject([](auto &bad){bad.native_blocks[0].windows[1].partitions.push_back(test::query_column(bad,1,"k"));},"one common PARTITION BY");
+    // Direct-key admission is an adapter contract; these valid DTO expression
+    // families must not turn this increment into a computed-key materializer.
+    reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=integer_expression(1);},"PARTITION BY requires an actual direct input attribute");
+    reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=comparison_expression("=",integer_expression(1),integer_expression(1));},"PARTITION BY requires an actual direct input attribute");
+    // Owned DTO validation independently authenticates input occurrence, field
+    // signature and legal Window-reference scope before Builder runs.
+    reject([](auto &bad){auto key=std::make_shared<BoundExpression>(*bad.native_blocks[0].windows[0].partitions[0]);key->relation_id=2;bad.native_blocks[0].windows[0].partitions[0]=key;},"native composition column scope");
+    reject([](auto &bad){auto key=std::make_shared<BoundExpression>(*bad.native_blocks[0].windows[0].partitions[0]);key->column_id=999;bad.native_blocks[0].windows[0].partitions[0]=key;},"native composition column signature");
+    reject([](auto &bad){auto key=std::make_shared<BoundExpression>(*bad.native_blocks[0].windows[0].partitions[0]);key->name="payload";bad.native_blocks[0].windows[0].partitions[0]=key;},"native composition column signature");
+    reject([](auto &bad){bad.native_blocks[0].windows[0].partitions[0]=window_slot(1);},"native window reference scope/signature");
+    // Existing global restrictions remain independent of partition support.
+    reject([](auto &bad){bad.native_blocks[0].windows[0].end=NativeWindowBoundary::UnboundedFollowing;},"canonical unbounded-preceding/current-row frame");
+    reject([](auto &bad){bad.native_blocks[0].windows[0].arguments={test::query_column(bad,1,"k")};},"native window argument count");
+    reject([](auto &bad){bad.native_blocks[0].has_slice=true;bad.native_blocks[0].limit=2;},"one fixed nonaggregate input without terminal clauses");
+    reject([](auto &bad){bad.native_blocks[0].windows[1].order[0].descending=true;},"one common ORDER");
+    check(splits->value()==0,"partitioned Window negative contracts called the fixed-input split provider");
+}
+void expression_subquery_ingress(d::Connection &connection) {
+    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    for(auto kind:{NativeQuerySubqueryKind::Scalar,NativeQuerySubqueryKind::Exists,
+            NativeQuerySubqueryKind::Any,NativeQuerySubqueryKind::All}) {
+        auto query=test::scan_query_fixture("subquery_source",TableDefinition({},schema));
+        query.native_query_version=20;
+        const auto key=test::query_column(query,1,"key");
+        auto outer=std::make_shared<BoundExpression>();outer->kind=ExpressionKind::Scalar;
+        outer->type=key->type;outer->nullable=true;outer->name="__cspark_native_outer_ref";
+        outer->integer=1;outer->children={key};
+        auto correlation=std::make_shared<BoundExpression>();correlation->kind=ExpressionKind::Compare;
+        correlation->name="=";correlation->type={TypeKind::Boolean};correlation->nullable=true;
+        correlation->children={key,outer};
+        auto root=query.native_blocks.front();query.native_blocks.front().parent=2;
+        query.native_blocks.front().filter=correlation;
+        query.native_blocks.push_back(std::move(root));query.native_root=2;
+        NativeQuerySubquery descriptor;descriptor.kind=kind;descriptor.query=1;
+        if(kind==NativeQuerySubqueryKind::Any || kind==NativeQuerySubqueryKind::All) {
+            auto output=std::make_shared<BoundExpression>();output->kind=ExpressionKind::Scalar;
+            output->type=key->type;output->nullable=true;output->name="__cspark_native_subquery_column";output->integer=1;
+            auto test=std::make_shared<BoundExpression>();test->kind=ExpressionKind::Compare;
+            test->type={TypeKind::Boolean};test->nullable=true;
+            test->name=kind==NativeQuerySubqueryKind::All?"<>":"=";test->children={key,output};
+            descriptor.test=test;
+        }
+        query.native_blocks.back().subqueries={descriptor};
+        auto marker=std::make_shared<BoundExpression>();marker->kind=ExpressionKind::Scalar;
+        marker->type=kind==NativeQuerySubqueryKind::Scalar?key->type:DataType{TypeKind::Boolean};
+        marker->nullable=kind!=NativeQuerySubqueryKind::Exists;marker->name="__cspark_native_subquery";marker->integer=1;
+        test::query_outputs(query,{{"result",marker}});
+        const auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+        auto expression=planning_cast<const c::Alias>(project->project_list()[0])->child();
+        if(kind==NativeQuerySubqueryKind::All)expression=planning_cast<const c::Not>(expression)->child();
+        c::PlanningBorrow<const c::SubqueryExpression<c::LogicalPlan>> sub;
+        if(const auto in=planning_cast<const c::InSubquery>(expression)) {
+            check(in->binding_matches_input() && in->values().size()==1,"quantified input keeps its native analyzed binding");
+            sub=in->query();
+        } else sub=planning_cast<const c::SubqueryExpression<c::LogicalPlan>>(expression);
+        check(sub && !sub->outer_attrs().empty(),"expression subquery records its lexical outer attributes");
+        bool matched=false;
+        sub->plan()->foreach([&](const c::LogicalPlan::Ptr &plan) {
+            for(const auto &value:plan->expressions())value->foreach([&](const c::Expression::Ptr &node) {
+                if(const auto ref=planning_cast<const c::OuterReference>(node))
+                    matched |= ref->expr_id()==project->child()->output()[0]->expr_id();
+            });
+        });
+        check(matched,"outer reference is the actual parent occurrence rather than a same-name inner field");
+        validate_native_optimizer_read_plan(connection,project,c::OptimizerReadPhase::Before);
+        validate_native_analyzer_read_plan(connection,project);
+        rejects([&]{validate_native_optimizer_read_plan(connection,project,c::OptimizerReadPhase::After);},
+            "unlowered correlated");
+    }
+}
+void nested_outer_scope_ingress(d::Connection &connection) {
+    const Schema schema{{1,"key",{TypeKind::BigInt},true}};
+    auto query=test::scan_query_fixture("outer_source",TableDefinition({},schema));query.native_query_version=20;
+    const auto key=test::query_column(query,1,"key");
+    auto outer=std::make_shared<BoundExpression>();outer->kind=ExpressionKind::Scalar;outer->name="__cspark_native_outer_ref";
+    outer->type=key->type;outer->nullable=true;outer->integer=2;outer->children={key};
+    auto leaf=query.native_blocks.front();leaf.inputs.clear();leaf.joins.clear();leaf.join_root=0;leaf.parent=2;
+    leaf.projections={{"key",outer}};
+    auto derived=query.native_blocks.front();derived.parent=3;derived.inputs[0].source=0;derived.inputs[0].query=1;
+    derived.inputs[0].schema=leaf.output_schema;
+    auto root=query.native_blocks.front();root.subqueries={{NativeQuerySubqueryKind::Scalar,2,{}}};
+    auto marker=std::make_shared<BoundExpression>();marker->kind=ExpressionKind::Scalar;marker->name="__cspark_native_subquery";
+    marker->type=key->type;marker->nullable=true;marker->integer=1;
+    root.projections={{"result",marker}};root.output_schema[0].name="result";
+    query.native_blocks={leaf,derived,root};query.native_root=3;
+    auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+    auto scalar=planning_cast<const c::ScalarSubquery>(planning_cast<const c::Alias>(project->project_list()[0])->child());
+    check(scalar && scalar->outer_attrs().size()==1 && scalar->outer_attrs()[0]->references().contains(*project->child()->output()[0]),
+        "derived block retains the legal grandparent occurrence by lexical parent ID");
+    auto forbidden=std::make_shared<BoundExpression>(*outer);forbidden->integer=1;
+    query.native_blocks[0].projections[0].expression=forbidden;
+    rejects([&]{build_catalyst_query(connection,query);},"Catalyst ingress outer");
+    // Set branches have their own parent IDs; both retain the same legal
+    // grandparent, while allocating independent local plan identities.
+    leaf.parent=3;leaf.projections={{"key",outer}};
+    NativeQueryBlock united;united.kind=NativeQueryKind::UnionAll;united.left=1;united.right=2;
+    united.parent=4;united.output_schema=leaf.output_schema;
+    root.subqueries={{NativeQuerySubqueryKind::Scalar,3,{}}};
+    query.native_blocks={leaf,leaf,united,root};query.native_root=4;
+    project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+    scalar=planning_cast<const c::ScalarSubquery>(planning_cast<const c::Alias>(project->project_list()[0])->child());
+    check(scalar && !scalar->outer_attrs().empty(),"set branches retain legal lexical ancestors");
+}
+// Numeric Aggref has no typmod in PG; (38,0) is its owned placeholder.
+// DuckDB sum.cpp BindDecimalSum preserves input scale, integer SUM is HUGEINT.
+void duckdb_aggregate_output_types(d::Connection &connection) {
+    const auto verify = [&](const std::string &name, DataType input_type, DataType public_type, d::LogicalType native_type) {
+        auto query=test::scan_query_fixture("numeric_aggregate",TableDefinition({},{{1,"v",input_type,true}}));
+        auto &block=query.native_blocks[0];block.aggregation=true;
+        block.aggregates={{name,{TypeKind::Decimal,38,0},{test::query_column(query,1,"v")},false,{}}};
+        const auto slot=test::aggregate_reference({TypeKind::Decimal,38,0},1);
+        test::query_outputs(query,{{"total",cast_expression(slot,public_type)}});
+        const auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+        auto aggregate_input=project->child();
+        while (auto inner=planning_cast<const c::Project>(aggregate_input)) aggregate_input=inner->child();
+        const auto aggregate=planning_cast<const c::Aggregate>(aggregate_input);
+        const auto alias=planning_cast<const c::Alias>(aggregate->aggregate_expressions()[0]);
+        const auto expression=planning_cast<const c::AggregateExpression>(alias->child());
+        const auto function=planning_cast<const c::NativeAggregateFunction>(expression->aggregate_function());
+        check(function && function->data_type()==native_type && aggregate->output()[0]->data_type()==native_type,
+            "aggregate state/output retain the DuckDB bound result, before public conversion");
+        const auto output=planning_cast<const c::Alias>(project->project_list()[0]);
+        check(output && output->data_type()==decode_duckdb_type(public_type) && output->child()->resolved(),
+            "PG public aggregate output has an explicit qualified conversion");
+        auto forged=query;
+        test::query_outputs(forged,{{"forged",test::aggregate_reference({TypeKind::BigInt},1)}});
+        rejects([&]{build_catalyst_query(connection,forged);},"aggregate reference scope/signature");
+        if (native_type.id()==d::LogicalTypeId::DECIMAL) {
+            const auto boundary=planning_cast<const c::Cast>(output->child());
+            check(boundary && boundary->child()->data_type()==native_type,
+                "Decimal aggregate reaches its final boundary without rounding through the PG placeholder");
+            test::query_outputs(query,{{"unqualified",slot}});
+            rejects([&]{build_catalyst_query(connection,query);},"output");
+        }
+    };
+    verify("sum",{TypeKind::Decimal,7,2},{TypeKind::Decimal,38,2},d::LogicalType::DECIMAL(38,2));
+    for (const auto &name:{"min","max"})
+        verify(name,{TypeKind::Decimal,7,2},{TypeKind::Decimal,38,2},d::LogicalType::DECIMAL(7,2));
+    verify("sum",{TypeKind::BigInt},{TypeKind::Decimal,38,0},d::LogicalType::HUGEINT);
+}
+// Preserve heterogeneous operands exactly as the PG producer does. The older
+// comparison_expression fixture already inserts casts and cannot expose this
+// adapter boundary regression.
+void duckdb_comparison_coercion(d::Connection &connection) {
+    const auto raw = [](std::string op,Expression left,Expression right,bool distinct=false) -> Expression {
+        auto value=std::make_shared<BoundExpression>();
+        value->kind=distinct?ExpressionKind::Scalar:ExpressionKind::Compare;
+        value->name=distinct?"distinct_from":std::move(op);
+        value->type={TypeKind::Boolean};value->nullable=!distinct;
+        value->children={std::move(left),std::move(right)};
+        return value;
+    };
+    const auto build = [&](Expression expression) {
+        TableDefinition table({"must_not_be_opened.parquet"},Schema{{1,"k",{TypeKind::BigInt},true}});
+        auto query=test::scan_query_fixture("unused",table);
+        query.relational->relations.clear();auto &block=query.native_blocks[0];
+        block.inputs.clear();block.joins.clear();block.join_root=0;
+        test::query_outputs(query,{{"result",std::move(expression)}});
+        const auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));
+        return planning_cast<const c::Alias>(project->project_list()[0])->child();
+    };
+    const auto verify = [&](Expression left,Expression right,const std::string &op,const std::string &sql,bool distinct=false) {
+        auto expression=build(raw(op,std::move(left),std::move(right),distinct));
+        expression->foreach([&](const c::Expression::Ptr &node) {
+            if(auto comparison=planning_cast<const c::BinaryComparison>(node))
+                check(comparison->left()->data_type().EqualsIncludingCollation(comparison->right()->data_type()) &&
+                    comparison->binding_matches_input(),"DuckDB comparison domain must be explicit and qualified in the LP");
+        });
+        auto expected=connection.Query("SELECT "+sql);
+        check(!expected->HasError(),"independent DuckDB comparison reference must bind");
+        auto actual=CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(expression);
+        const auto chunk=expected->Fetch();
+        check(chunk && chunk->size()==1,"DuckDB comparison oracle returns one row");
+        const auto value=chunk->GetValue(0,0);
+        check(actual.type()==value.type() && actual.IsNull()==value.IsNull() &&
+            (actual.IsNull() || actual.GetValue<bool>()==value.GetValue<bool>()),
+            "adapter comparison must agree with actual DuckDB SQL including NULL");
+    };
+    const auto text_value = [](const std::string &value) -> Expression {
+        auto node=std::make_shared<BoundExpression>();node->kind=ExpressionKind::TextLiteral;
+        node->type={TypeKind::Varchar};node->name=value;node->nullable=false;return node;
+    };
+    verify(cast_expression(text_value("7.25"),{TypeKind::Decimal,12,2}),
+        cast_expression(text_value("7.2501"),{TypeKind::Decimal,14,4}),"<",
+        "'7.25'::DECIMAL(12,2) < '7.2501'::DECIMAL(14,4)");
+    verify(cast_expression(text_value("2020-01-01"),{TypeKind::Date}),
+        cast_expression(text_value("2020-01-01 12:00:00"),{TypeKind::Timestamp}),"<",
+        "'2020-01-01'::DATE < '2020-01-01 12:00:00'::TIMESTAMP");
+    verify(cast_expression(integer_expression(7),{TypeKind::Integer}),integer_expression(7),"=","7::INTEGER = 7::BIGINT");
+    verify(integer_expression(-7),cast_expression(integer_expression(8),{TypeKind::Integer}),"<","(-7)::BIGINT < 8::INTEGER");
+    verify(cast_expression(integer_expression(7),{TypeKind::UBigInt}),integer_expression(-1),">","7::UBIGINT > (-1)::BIGINT");
+    verify(null_expression({TypeKind::Decimal,12,2}),null_expression({TypeKind::Decimal,14,4}),"=",
+        "NULL::DECIMAL(12,2) = NULL::DECIMAL(14,4)");
+    verify(null_expression({TypeKind::Date}),null_expression({TypeKind::Timestamp}),"<=",
+        "NULL::DATE <= NULL::TIMESTAMP");
+    verify(null_expression({TypeKind::Float}),null_expression({TypeKind::Double}),"",
+        "NULL::FLOAT IS DISTINCT FROM NULL::DOUBLE",true);
+    auto text=std::make_shared<BoundExpression>();text->kind=ExpressionKind::TextLiteral;
+    text->type={TypeKind::Varchar};text->name="2";text->nullable=false;
+    verify(text,integer_expression(2),"=","'2'::VARCHAR = 2::BIGINT");
+    auto refusal=connection.Query("SELECT NULL::DATE < 2::BIGINT");
+    check(refusal->HasError(),"reference unsupported ordering must remain unsupported");
+    rejects([&]{build(raw("<",null_expression({TypeKind::Date}),integer_expression(2)));},"Cannot");
+    // A failed native bind must leave the query-local construction usable.
+    verify(integer_expression(1),cast_expression(integer_expression(2),{TypeKind::Integer}),"<>","1::BIGINT <> 2::INTEGER");
+}
+void source_free(d::Connection &connection) {
+    TableDefinition table({},Schema{{1,"dummy",{TypeKind::BigInt},true}});auto query=test::scan_query_fixture("unused",table);query.relational->relations.clear();auto &block=query.native_blocks[0];block.inputs.clear();block.joins.clear();block.join_root=0;
+    test::query_outputs(query,{{"constant",integer_expression(42)},{"missing",null_expression({TypeKind::BigInt})}});
+    auto project=planning_cast<const c::Project>(build_catalyst_query(connection,query));check(project && project->child()->node_name()=="OneRowRelation" && !project->output()[0]->nullable() && project->output()[1]->nullable(),"source-free query uses permanent OneRowRelation and typed literals");
+    auto alias=planning_cast<const c::Alias>(project->project_list()[0]);auto native=CatalystExpressionCompiler(connection,c::AttributeSeq({})).compile(alias->child());check(native->GetReturnType()==d::LogicalType::BIGINT,"source-free literal consumed by native compiler");
+}
+}
+int main(int argc,char **argv) {
+    try { const bool types_only=argc==2 && std::string(argv[1])=="--type-coercion";
+        if(argc!=1 && !types_only)throw std::invalid_argument("expected --type-coercion or no arguments");
+        d::DuckDB database(nullptr);d::Connection connection(database); execution::PlanningHeapHost host; host.invoke([&](Access &) {
+            duckdb_aggregate_output_types(connection);duckdb_comparison_coercion(connection);
+            if(types_only)return;
+            const std::vector<std::pair<const char *,void(*)(d::Connection &)>> cases{
+                {"prepared_fixed_projection_closure",prepared_fixed_projection_closure},{"scan_filter_project",scan_filter_project},
+                {"terminal_clauses",terminal_clauses},{"arithmetic_terminal_order",arithmetic_terminal_order},
+                {"arithmetic_project",arithmetic_project},{"arithmetic_filter",arithmetic_filter},
+                {"arithmetic_filter_scope",arithmetic_filter_scope},{"typed_scalar_closure",typed_scalar_closure},{"arithmetic_sort_preparation",arithmetic_sort_preparation},
+                {"hidden_terminal_order",hidden_terminal_order},{"joins",joins},{"aggregates",aggregates},
+                {"ranking_window_ingress",ranking_window_ingress},{"partitioned_ranking_window_ingress",partitioned_ranking_window_ingress},
+                {"expression_subquery_ingress",expression_subquery_ingress},{"nested_outer_scope_ingress",nested_outer_scope_ingress},
+                 {"source_free",source_free}};
+            std::string failures;
+            for(const auto &test:cases)try { test.second(connection); }
+            catch(const std::exception &error) { failures+=std::string(test.first)+": "+error.what()+"\n"; }
+            if(!failures.empty())throw std::runtime_error(failures);
+        }); if(!types_only)read_provider(host,connection); host.close();std::cout<<"Permanent Catalyst query ingress passed\n";return 0; }
+    catch(const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+}

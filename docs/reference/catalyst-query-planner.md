@@ -6,7 +6,7 @@
 
 唯一底稿为 Spark 4.0.1 提交 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，实际核读 QueryPlanner.scala 全文、固定 pom.xml 的 Scala 2.13.16 默认版本及该版本 [Iterator.map/flatMap](https://github.com/scala/scala/blob/v2.13.16/src/library/scala/collection/Iterator.scala) 的基础消费实现、SparkPlanner.scala 的策略顺序/collectPlaceholders/prunePlans 及 PlannerSuite 的部分聚合策略调用。固定归档的 sql/catalyst 和 sql/core 测试中未找到独立 QueryPlannerSuite 或直接 GenericStrategy/QueryPlanner 泛型测试；本页的 C++ 单元场景从实际机制逐项推导，不冒称迁移了不存在的专用上游 suite。PlannerSuite/JoinSuite 的完整算子策略与执行场景仍待具体 SparkPlanner/Strategies 接入后迁移。
 
-[query_planner.hpp](../../include/lemo/catalyst/planning/query_planner.hpp)为永久模板，归 cspark_catalyst_plans。GenericStrategy 的 PhysicalPlan 仍约束为 TreeNode<PhysicalPlan> 家族，公开 apply(LogicalPlan) → 严格候选序列，保留 protected plan_later 抽象；不适用时返回空序列。QueryPlanner 公开 strategies/plan，保留 collect_placeholders/prune_plans 两个抽象覆盖点，接收正式 LogicalPlan，不调用 DuckDB 全局 Planner 或旧物理图策略。
+[query_planner.hpp](../../modules/query/catalyst/include/lemo/catalyst/planning/query_planner.hpp)为永久模板，归 cspark_catalyst_plans。GenericStrategy 的 PhysicalPlan 仍约束为 TreeNode<PhysicalPlan> 家族，公开 apply(LogicalPlan) → 严格候选序列，保留 protected plan_later 抽象；不适用时返回空序列。QueryPlanner 公开 strategies/plan，保留 collect_placeholders/prune_plans 两个抽象覆盖点，接收正式 LogicalPlan，不调用 DuckDB 全局 Planner 或旧物理图策略。
 
 [SparkPlan/PlanLater 与 SparkPlanner 公共路径](spark-plan.md#sparkstrategyplanlater-与-sparkplanner-公共路径)已消费这些模板，完成真实占位收集/替换及逻辑链接；[Aggregation 批处理策略](spark-plan.md#aggregation-strategy)已有提取/编排交接，[JoinSelection](spark-plan.md#join-selection)已接入源选型消费者；SparkPlanner已实现七项已迁策略的固定相对顺序、原扩展优先级及pruneFilterProject，已通过本批装配及相邻合同的集中检查（具名报告归上述策略owner）；V2普通批Scan策略已在原位置接入；生产会话、AQE/其它来源策略和完整默认链仍未接入。泛型参数与测试策略不替代这些生产策略；不得把候选框架接通当成完整物理规划器完成。
 
@@ -22,20 +22,20 @@ prune_plans 在占位展开迭代器上工作，框架不发明成本排序或�
 
 ## Iterator 与 C++ 生命周期
 
-[iterator.hpp](../../include/lemo/catalyst/util/iterator.hpp)提供该源码所需的单次消费 Iterator 适配：可用性和取值回调分开，from_values.has_next 不取值，map.has_next 仅转交底层检查而在 next 执行映射，flat_map 保留当前 inner 与原消费状态；显式 Producer 适配器才使用单项缓冲。复制对象共享游标，不是重新从头消费。它不是 Scala 集合标准库的完整移植，也不替代树改写使用的[可重放 LazySequence](catalyst-trees.md)。两者不可互换来改变 QueryPlanner 的候选行为。
+[iterator.hpp](../../modules/query/catalyst/include/lemo/catalyst/util/iterator.hpp)提供该源码所需的单次消费 Iterator 适配：可用性和取值回调分开，from_values.has_next 不取值，map.has_next 仅转交底层检查而在 next 执行映射，flat_map 保留当前 inner 与原消费状态；显式 Producer 适配器才使用单项缓冲。复制对象共享游标，不是重新从头消费。它不是 Scala 集合标准库的完整移植，也不替代树改写使用的[可重放 LazySequence](catalyst-trees.md)。两者不可互换来改变 QueryPlanner 的候选行为。
 
 源 Scala 闭包由 GC 保持 planner 活跃。C++ QueryPlanner 使用 shared ownership，必须先由 shared_ptr 管理再调用 plan；返回惰性游标持有该 owner，避免局部栈 planner 返回借用 this 的悬空流。耗尽或提前丢弃游标都会释放 producer/owner，不必枚举未请求的候选。物理树本身不因该机制持有 planner，也没有新增 Worker/Attempt 状态或线程。该 Iterator 与源一样是单次串行消费接口，不宣称线程安全。
 
 ## 验证与剩余工作
 
-[catalyst_query_planner](../../tests/catalyst/query_planner_test.cpp)使用正式 LP 和 TreeNode 物理夹具，覆盖：策略/候选次序与延迟、hasNext 首项保留、map/占位构造及异常延迟至 next、不匹配空策略、裁剪/裁剪为空、策略与子计划失败、根/子占位替换、结构相等但身份不同的占位、重复占位、固定源码的非笛卡尔 child cursor 行为、虚拟递归 plan 覆盖，以及 owner 在游标耗尽/提前丢弃时释放。Iterator 的单次消费、拷贝共享和捕获释放另有直接断言。
+[catalyst_query_planner](../../modules/query/catalyst/tests/query_planner_test.cpp)使用正式 LP 和 TreeNode 物理夹具，覆盖：策略/候选次序与延迟、hasNext 首项保留、map/占位构造及异常延迟至 next、不匹配空策略、裁剪/裁剪为空、策略与子计划失败、根/子占位替换、结构相等但身份不同的占位、重复占位、固定源码的非笛卡尔 child cursor 行为、虚拟递归 plan 覆盖，以及 owner 在游标耗尽/提前丢弃时释放。Iterator 的单次消费、拷贝共享和捕获释放另有直接断言。
 
 测试物理夹具仅位于 tests，不是生产第二套 PP；未运行 Spark JVM suites、完整 PlannerSuite/JoinSuite、算子策略、实际 Native Task、Shuffle、PG 或恢复路径。下一步仍需按固定源码接通 SparkPlanner 的会话/默认策略与各具体 SparkStrategies，以及已定义的属性/EnsureRequirements 消费，接入完整 DuckDB Task backend，最后按既定验收切换生产入口。
 
 <a id="planning-patterns"></a>
 ## 正式规划模式：确定性前缀与左深 Join
 
-[patterns.hpp](../../include/lemo/catalyst/planning/patterns.hpp) 与 [patterns.cpp](../../src/catalyst/planning/patterns.cpp) 同属 cspark_catalyst_plans，直接消费正式 Project/Filter/Join/JoinHint/InnerLike。实际从同一固定归档核读 patterns.scala 的 NodeWithOnlyDeterministicProjectAndFilter、ExtractFiltersAndInnerJoins 全文及 JoinOptimizationSuite 的 extract filters and joins 场景；[OperationHelper/PhysicalOperation/ScanOperation](#operationhelperphysicaloperation-与-scanoperation)已接入；[PhysicalAggregation](#physicalaggregation)已有正式实现及限定策略消费者，完整生产接线见其当前边界；ExtractEquiJoinKeys 的当前合同与原生适配见下节。不能据本节称 patterns.scala 整文件已移植。
+[patterns.hpp](../../modules/query/catalyst/include/lemo/catalyst/planning/patterns.hpp) 与 [patterns.cpp](../../modules/query/catalyst/src/planning/patterns.cpp) 同属 cspark_catalyst_plans，直接消费正式 Project/Filter/Join/JoinHint/InnerLike。实际从同一固定归档核读 patterns.scala 的 NodeWithOnlyDeterministicProjectAndFilter、ExtractFiltersAndInnerJoins 全文及 JoinOptimizationSuite 的 extract filters and joins 场景；[OperationHelper/PhysicalOperation/ScanOperation](#operationhelperphysicaloperation-与-scanoperation)已接入；[PhysicalAggregation](#physicalaggregation)已有正式实现及限定策略消费者，完整生产接线见其当前边界；ExtractEquiJoinKeys 的当前合同与原生适配见下节。不能据本节称 patterns.scala 整文件已移植。
 
 NodeWithOnlyDeterministicProjectAndFilter.unapply 返回从根开始、只跳过确定性 Project/Filter 后遇到的第一个节点。空 Project 的 forall 为真，Project 列按序短路判断；Filter 判断 condition。它不要求 throwable 为假，也不删除或重写原树。迭代循环对应源 tailrec，不穿过 SubqueryAlias、ResolvedHint、Join 或非确定性节点，属性读取错误直接传播。
 
@@ -43,28 +43,28 @@ ExtractFiltersAndInnerJoins.flatten_join 返回有序的 (原 LP 引用, InnerLi
 
 unapply 的两个匹配分支严格区分：Filter 分支要求直接的 InnerLike Join；Join 分支按源代码接受所有无 Hint 的 Join，因此非 InnerLike 根返回以默认 Inner 标记的单个不透明原节点，而非展开外连接或直接返回无匹配。任何一侧 HintInfo 的 optional 已定义，即使 strategy 为空，也不同于 JoinHint.NONE。嵌套有 Hint/外连接/Project/连续 Filter 的边界作为原节点保留，不越界收集。返回的 Result 不包含候选选择、Join 重排、成本或 Gather 决策。
 
-[planning_patterns_test.cpp](../../tests/catalyst/planning_patterns_test.cpp) 通过 catalyst_planning_patterns 注册，迁移 JoinOptimizationSuite 的提取场景：普通、条件、上/下 Filter、左深与右侧子树、四种 Inner/Cross 组合；补充 HintInfo 存在但无策略、Outer/Semi/Anti/LeftSingle 不透明输入、重复条件顺序、非确定性条件、空 Project、短路及错误传播。确定性前缀测试按已核读源机制推导；未在固定 SQL 测试目录找到直接引用该 extractor 的专用测试，不冒称其上游 suite 已逐项迁移。没有运行 JoinOptimizationSuite 的 ReorderJoin/JoinReorderDP/EliminateCartesianProduct 规则或 JVM 测试；这些消费者与正式 SparkPlanner 接入仍未完成。
+[planning_patterns_test.cpp](../../modules/query/catalyst/tests/planning_patterns_test.cpp) 通过 catalyst_planning_patterns 注册，迁移 JoinOptimizationSuite 的提取场景：普通、条件、上/下 Filter、左深与右侧子树、四种 Inner/Cross 组合；补充 HintInfo 存在但无策略、Outer/Semi/Anti/LeftSingle 不透明输入、重复条件顺序、非确定性条件、空 Project、短路及错误传播。确定性前缀测试按已核读源机制推导；未在固定 SQL 测试目录找到直接引用该 extractor 的专用测试，不冒称其上游 suite 已逐项迁移。没有运行 JoinOptimizationSuite 的 ReorderJoin/JoinReorderDP/EliminateCartesianProduct 规则或 JVM 测试；这些消费者与正式 SparkPlanner 接入仍未完成。
 
 
 ## ExtractEquiJoinKeys：等值键与剩余谓词
 
-固定 patterns.scala 的 ExtractEquiJoinKeys、predicates.scala 的 PredicateHelper.canEvaluate/Equality 及 literals.scala 的 Literal.default 已核读；[patterns.hpp](../../include/lemo/catalyst/planning/patterns.hpp)和[实现](../../src/catalyst/planning/patterns.cpp)移植键提取与两次谓词遍历，归 cspark_catalyst_plans。Equality 提取器归原 [binary_comparison.hpp](../../include/lemo/catalyst/expressions/binary_comparison.hpp)及其表达式库实现，只匹配 EqualTo/EqualNullSafe，不包含任意 BinaryComparison；PredicateHelper.canEvaluate 在 [boolean_expressions.hpp](../../include/lemo/catalyst/expressions/boolean_expressions.hpp)按 references.subsetOf(plan.outputSet) 判断，常量可在任一侧求值。C++ 用依赖模板参数表达 LogicalPlan 角色，避免表达式库反向 include/link 计划库；不另加 determinism/type/cost 策略。
+固定 patterns.scala 的 ExtractEquiJoinKeys、predicates.scala 的 PredicateHelper.canEvaluate/Equality 及 literals.scala 的 Literal.default 已核读；[patterns.hpp](../../modules/query/catalyst/include/lemo/catalyst/planning/patterns.hpp)和[实现](../../modules/query/catalyst/src/planning/patterns.cpp)移植键提取与两次谓词遍历，归 cspark_catalyst_plans。Equality 提取器归原 [binary_comparison.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/binary_comparison.hpp)及其表达式库实现，只匹配 EqualTo/EqualNullSafe，不包含任意 BinaryComparison；PredicateHelper.canEvaluate 在 [boolean_expressions.hpp](../../modules/query/catalyst/include/lemo/catalyst/expressions/boolean_expressions.hpp)按 references.subsetOf(plan.outputSet) 判断，常量可在任一侧求值。C++ 用依赖模板参数表达 LogicalPlan 角色，避免表达式库反向 include/link 计划库；不另加 determinism/type/cost 策略。
 
 提取器保持源条件顺序和原对象引用：先 splitConjunctivePredicates；EqualTo 任一侧 references 为空就不作为 join key，其余按可求值作用域确定正常/反向键；EqualNullSafe 不套用这个空引用排除，符合作用域时生成 Coalesce(left, defaultLeft)/Coalesce(right, defaultRight) 与 IsNull(left)/IsNull(right) 两对键，顺序固定。第二次独立遍历原谓词，将能覆盖 join key 的 Equality 与剩余谓词分别按原序 reduceOption(And)。返回的 conditionOnJoinKeys 是原等值谓词，otherCondition 不含这些原等值谓词，均不以新键表达式替代；重复谓词/键不去重。没有键返回 None，保留 JoinType、左右原 LP 与 JoinHint，不选择 Join 算法、引入 Exchange 或退回单 task。
 
 source Literal.default 使用 Spark 的类型和值规则；本项目的类型/值由 DuckDB 拥有，因此键提取显式接收 DefaultLiteralFactory(keyExpression) 作为这一窄边界的适配，返回原生 Literal，并携带原 native type/递归 annotations。工厂必须像源 Literal.default 一样按类型稳定地选择默认值，不能按左右侧或 key 内容选择不同值；该语义证明属于后续生产提供者的交付。提取器不复制 Spark 的标量/集合/结构体默认值生成表。只有已匹配的 EqualNullSafe 才调用工厂，按定向后的左、右顺序调用；缺失工厂、空对象、类型/collation/annotations 不一致，或可有非 NULL 值的类型收到 NULL 默认值时明确报错，工厂异常传播，不吞成“无键”或 Gather。源 NullType 的 NULL 默认描述仍允许；默认值与真实值的碰撞由额外 IsNull key 保持区分，不能省略这一键。[JoinSelection源策略](spark-plan.md#join-selection)已有真实提取器消费者；生产默认 Literal 服务、全类型证明及策略默认生产接线尚未闭合，不能据接口注入宣称完整 NULL-safe Join 已支持。
 
-固定 InnerJoinSuite 的 extractJoinParts/NULL-safe 主题及 OuterJoinSuite、SingleJoinSuite 的提取消费入口已核读；没有找到本次检索范围内专门的 ExtractEquiJoinKeys 独立 suite，结构/错误反例直接按固定实现推导。[catalyst_equi_join_keys](../../tests/catalyst/equi_join_keys_test.cpp)覆盖正反方向、常量与跨作用域排除、重复键、剩余条件原序、NULL-safe 双键/默认调用顺序与空引用差异、工厂错误、NullType 描述、各 JoinType/Hint 保留、不同键类型不自行制造 Single 以及 Equality 形状。
+固定 InnerJoinSuite 的 extractJoinParts/NULL-safe 主题及 OuterJoinSuite、SingleJoinSuite 的提取消费入口已核读；没有找到本次检索范围内专门的 ExtractEquiJoinKeys 独立 suite，结构/错误反例直接按固定实现推导。[catalyst_equi_join_keys](../../modules/query/catalyst/tests/equi_join_keys_test.cpp)覆盖正反方向、常量与跨作用域排除、重复键、剩余条件原序、NULL-safe 双键/默认调用顺序与空引用差异、工厂错误、NullType 描述、各 JoinType/Hint 保留、不同键类型不自行制造 Single 以及 Equality 形状。
 
-[catalyst_equi_join_native](../../tests/duckdb/equi_join_native_test.cpp)把真实提取器产生的 Coalesce/IsNull 键经永久表达式编译器交 DuckDB 执行，使用固定 native Literal 工厂夹具；50 对 INTEGER/VARCHAR/DOUBLE 输入与 DuckDB SQL IS NOT DISTINCT FROM 对照，包含 NULL、0/空串默认值碰撞、正负零、NaN 和 Infinity。它只验证这些类型域的原生键表达式语义，不执行分布式 Join/Shuffle、默认值服务、PG SQL 或上游 JVM suites，不扩大为全类型/全方言/真实 Join 行结果证明。
+[catalyst_equi_join_native](../../modules/engine/duckdb/tests/equi_join_native_test.cpp)把真实提取器产生的 Coalesce/IsNull 键经永久表达式编译器交 DuckDB 执行，使用固定 native Literal 工厂夹具；50 对 INTEGER/VARCHAR/DOUBLE 输入与 DuckDB SQL IS NOT DISTINCT FROM 对照，包含 NULL、0/空串默认值碰撞、正负零、NaN 和 Infinity。它只验证这些类型域的原生键表达式语义，不执行分布式 Join/Shuffle、默认值服务、PG SQL 或上游 JVM suites，不扩大为全类型/全方言/真实 Join 行结果证明。
 
-规划图迁移分支已适配原equi_join_native注册夹具：真实Join/表达式经NodeFactory，DefaultLiteralFactory显式捕获资格化native sentinel，实际NULL-safe双键仍交同一DuckDB compiler。原4处check与全部字符串预期保持，50对INTEGER/VARCHAR/DOUBLE含NULL/default碰撞、NaN/零/Infinity的独立SQL对照不变；未新增类型或分布式Join能力。复现入口见[原注册夹具](../../tests/duckdb/equi_join_native_test.cpp)；未执行新增独立审查，所述局部场景不构成完整生产链、数据布局或跨机恢复的验收。
+规划图迁移分支已适配原equi_join_native注册夹具：真实Join/表达式经NodeFactory，DefaultLiteralFactory显式捕获资格化native sentinel，实际NULL-safe双键仍交同一DuckDB compiler。原4处check与全部字符串预期保持，50对INTEGER/VARCHAR/DOUBLE含NULL/default碰撞、NaN/零/Infinity的独立SQL对照不变；未新增类型或分布式Join能力。复现入口见[原注册夹具](../../modules/engine/duckdb/tests/equi_join_native_test.cpp)；未执行新增独立审查，所述局部场景不构成完整生产链、数据布局或跨机恢复的验收。
 
 
 
 ## JoinSelectionHelper 与构建侧选择
 
-固定 optimizer/joins.scala 的 BuildSide、JoinSelectionHelper 全文、JoinSelectionHelperSuite 全文，以及 SQLConf 的广播阈值、SHJ 因子、preferSortMergeJoin、shuffle 分区数和 NULL-aware anti 开关已核读；对应 [join_selection_helper.hpp](../../include/lemo/catalyst/optimizer/join_selection_helper.hpp)及 [实现](../../src/catalyst/optimizer/join_selection_helper.cpp)，归既有 cspark_catalyst_optimizer，单向依赖永久 plans。BuildLeft/BuildRight 以封闭 C++ 值类型表达无载荷 case object，不新建运行状态。
+固定 optimizer/joins.scala 的 BuildSide、JoinSelectionHelper 全文、JoinSelectionHelperSuite 全文，以及 SQLConf 的广播阈值、SHJ 因子、preferSortMergeJoin、shuffle 分区数和 NULL-aware anti 开关已核读；对应 [join_selection_helper.hpp](../../modules/query/catalyst/include/lemo/catalyst/optimizer/join_selection_helper.hpp)及 [实现](../../modules/query/catalyst/src/optimizer/join_selection_helper.cpp)，归既有 cspark_catalyst_optimizer，单向依赖永久 plans。BuildLeft/BuildRight 以封闭 C++ 值类型表达无载荷 case object，不新建运行状态。
 
 helper 按源职责保留：getBroadcastBuildSide 和 getShuffleHashJoinBuildSide 分别计算左右候选，再以 JoinType 的合法构建侧约束选边；两侧均可选才比较 stats.sizeInBytes，较小者优先，相等选右。Hint-only 不测自动大小，自动路径不把普通 BROADCAST/SHUFFLE_HASH 当内部强制 hint；PREFER_SHUFFLE_HASH、NO_BROADCAST_HASH、NO_BROADCAST_AND_REPLICATION、SHUFFLE_MERGE、复制嵌套循环等身份与源组合逻辑分别保留。FullOuter 不可广播 hash 构建，但可双侧 shuffled hash；Cross 属于 InnerLike 的构建规则，却不因此属于 canPruneLeft/Right 的 Inner 分支。嵌套循环特殊选边保留“不广播复制左侧或 LeftSingle 优先选右，其次右侧排除选左”的源优先级，不能把冲突 hint 另立成统一仲裁策略。
 
@@ -72,14 +72,14 @@ JoinSelectionOptions 是显式查询配置快照：默认 10 MiB 自动广播阈
 
 hashJoinSupported 的原 UnsafeRowUtils.isBinaryStable 由显式 HashKeySupport(key) 后端事实替代，须证明所用 DuckDB hash、等值和 collation 的一致性；未证明时不复制 Spark 的 UnsafeRow 字节稳定限制，也不假定所有 DuckDB 类型可哈希。没有提供能力工厂而实际需要检查键时明确抛错，提供者异常传播；空键 forall 仍为真。原 warning/debug 日志尚未接线。canPlanAsBroadcastHashJoin 保留原先提取等值键、计算 hash support/noShufflePlannedBefore、再检查 hinted/automatic broadcast 的分支；它是原 helper 的粗粒度谓词，并非最终物理 hash 合法性校验，不能把 hashSupport=false 改写成一律 false 来“修正”源码，也不能仅因它返回 true 就跳过实际 JoinSelection/后端合法性检查。
 
-相应 [ExtractSingleColumnNullAwareAntiJoin](../../include/lemo/catalyst/planning/patterns.hpp)及 [模式实现](../../src/catalyst/planning/patterns.cpp)已按 patterns.scala 全文核读接入：只匹配 LeftAnti 的 Or(EqualTo(l,r), IsNull(EqualTo(...))) 固定形状，开启独立优化开关且两等值表达式 semanticEquals 后才按引用作用域定向，返回单列左右键；不新增 OR 对调、多列或未绑定事实假设。它只需 PredicateHelper 的已用方法，未引入 plans 到 optimizer 的反向库依赖。canPlanAsBroadcastHashJoin 在普通等值提取不匹配时消费该单列模式。实际 NULL-aware anti join 运行与 build-side NULL 行处理仍未实现。
+相应 [ExtractSingleColumnNullAwareAntiJoin](../../modules/query/catalyst/include/lemo/catalyst/planning/patterns.hpp)及 [模式实现](../../modules/query/catalyst/src/planning/patterns.cpp)已按 patterns.scala 全文核读接入：只匹配 LeftAnti 的 Or(EqualTo(l,r), IsNull(EqualTo(...))) 固定形状，开启独立优化开关且两等值表达式 semanticEquals 后才按引用作用域定向，返回单列左右键；不新增 OR 对调、多列或未绑定事实假设。它只需 PredicateHelper 的已用方法，未引入 plans 到 optimizer 的反向库依赖。canPlanAsBroadcastHashJoin 在普通等值提取不匹配时消费该单列模式。实际 NULL-aware anti join 运行与 build-side NULL 行处理仍未实现。
 
-[catalyst_join_selection_helper](../../tests/catalyst/join_selection_helper_test.cpp)移植源 suite 的 Hint-only/自动广播/较小侧主题，追加完整 JoinType 构建与裁剪矩阵、排除 hint 和 LeftSingle 优先级、静态/运行阈值、大小/因子边界、Long 环绕与超 64 位 BigInt、统计错误与 Hint-only 短路、测试强制开关、等值/NULL-aware 模式消费及缺失能力错误。NULL-aware 的语义相等使用显式原生绑定事实夹具，不把未绑定 EqualTo 当已获确定性证明；后端支持回调也是受控事实夹具，不证明具体 DuckDB 类型全集。没有创建 Join 物理节点、插入 Exchange/Gather、派发 Task 或执行真实 Join；[JoinSelection 选型消费者](spark-plan.md#join-selection)已接入；默认 Literal/哈希及排序能力提供者、SQLConf/默认策略接线与上游 JVM suite 仍待完成，实际 Task 的局部范围见相应 owner。
+[catalyst_join_selection_helper](../../modules/query/catalyst/tests/join_selection_helper_test.cpp)移植源 suite 的 Hint-only/自动广播/较小侧主题，追加完整 JoinType 构建与裁剪矩阵、排除 hint 和 LeftSingle 优先级、静态/运行阈值、大小/因子边界、Long 环绕与超 64 位 BigInt、统计错误与 Hint-only 短路、测试强制开关、等值/NULL-aware 模式消费及缺失能力错误。NULL-aware 的语义相等使用显式原生绑定事实夹具，不把未绑定 EqualTo 当已获确定性证明；后端支持回调也是受控事实夹具，不证明具体 DuckDB 类型全集。没有创建 Join 物理节点、插入 Exchange/Gather、派发 Task 或执行真实 Join；[JoinSelection 选型消费者](spark-plan.md#join-selection)已接入；默认 Literal/哈希及排序能力提供者、SQLConf/默认策略接线与上游 JVM suite 仍待完成，实际 Task 的局部范围见相应 owner。
 
 
 ## OperationHelper、PhysicalOperation 与 ScanOperation
 
-[operation_patterns.hpp](../../include/lemo/catalyst/planning/operation_patterns.hpp)及[实现](../../src/catalyst/planning/operation_patterns.cpp)保留固定 Spark 4.0.1 patterns.scala 的 OperationHelper/PhysicalOperation/ScanOperation 完整收集与分割机制。已核读这三个定义、AliasHelper.replaceAlias 与完整 PhysicalOperationSuite；Scan 场景按实际源码分支推导，不把它写成执行过上游独立 Scan suite。
+[operation_patterns.hpp](../../modules/query/catalyst/include/lemo/catalyst/planning/operation_patterns.hpp)及[实现](../../modules/query/catalyst/src/planning/operation_patterns.cpp)保留固定 Spark 4.0.1 patterns.scala 的 OperationHelper/PhysicalOperation/ScanOperation 完整收集与分割机制。已核读这三个定义、AliasHelper.replaceAlias 与完整 PhysicalOperationSuite；Scan 场景按实际源码分支推导，不把它写成执行过上游独立 Scan suite。
 
 这组三个定义归现有 cspark_catalyst_optimizer，因为直接使用真实 [CollapseProject.canCollapseExpressions](catalyst-rules.md#collapseproject)；其余独立 patterns.hpp/.cpp 保留在 cspark_catalyst_plans，不引入 plans→optimizer 的反向依赖。Scala object 调用适配为携带查询级 CollapseProjectOptions 快照的 C++ 实例；原生事实沿该快照提供，没有另设内联策略或第二个 LP。PredicateHelper 已继承 AliasHelper，C++ OperationHelper 只继承前者，保持单一 helper 基类。
 
@@ -89,17 +89,17 @@ collectProjectsAndFilters 从孩子向上收集，保留 optional fields、底�
 
 PhysicalOperation 要求当前 Filter 与已有最上层 Filter 可组合（两者 deterministic，或尚无 Filter）；收集多个 Filter 后仍校验全部 deterministic，然后按底部到顶部拆分 AND，保留重复。ScanOperation 只放宽“多个 Filter 是否可组合”这第二层限制，不放宽 Project/重复计算门禁：底层 Filter deterministic 时只下推最大连续确定性前缀；底层非确定性时只选最底一条。选中的条件拆 AND，留上的其余条件保持完整及原顺序，后续确定性条件也不能越过此前非确定性边界。
 
-Filter 别名替换消费新增的 [AliasHelper.replace_alias](../../include/lemo/catalyst/expressions/alias_helper.hpp)：transformUp 将 Attribute 换成定义 Alias，再统一 trimAliases；替代定义不再递归展开，避免 ExprId 自引用循环。它区别于 Project 的保名替换，保留原 helper 对 struct metadata Alias 的完整子树保护。
+Filter 别名替换消费新增的 [AliasHelper.replace_alias](../../modules/query/catalyst/include/lemo/catalyst/expressions/alias_helper.hpp)：transformUp 将 Attribute 换成定义 Alias，再统一 trimAliases；替代定义不再递归展开，避免 ExprId 自引用循环。它区别于 Project 的保名替换，保留原 helper 对 struct metadata Alias 的完整子树保护。
 
-[operation_patterns_test.cpp](../../tests/duckdb/operation_patterns_test.cpp)覆盖 PhysicalOperationSuite 的七种组合、当前节点精确屏障、确定/非确定 Filter 链、Scan 留上完整 AND/下推拆分顺序、别名重建/输出身份、Hint、昂贵引用与 alwaysInline、非 Project/Filter 边界；确定性原生两段与提取后 Filter→Project 在 Boolean/NULL 输入上逐值对照。非确定性夹具只提供属性事实；没有运行 Spark rand 自连接回归、真实扫描下推或完整 Task，返回描述不代表数据源消费/列裁剪和生产 SparkStrategies 已接通。
+[operation_patterns_test.cpp](../../modules/engine/duckdb/tests/operation_patterns_test.cpp)覆盖 PhysicalOperationSuite 的七种组合、当前节点精确屏障、确定/非确定 Filter 链、Scan 留上完整 AND/下推拆分顺序、别名重建/输出身份、Hint、昂贵引用与 alwaysInline、非 Project/Filter 边界；确定性原生两段与提取后 Filter→Project 在 Boolean/NULL 输入上逐值对照。非确定性夹具只提供属性事实；没有运行 Spark rand 自连接回归、真实扫描下推或完整 Task，返回描述不代表数据源消费/列裁剪和生产 SparkStrategies 已接通。
 
 <a id="physicalaggregation"></a>
-原operation_patterns注册夹具已迁移NodeFactory及owner frame：PhysicalOperation/ScanOperation、非确定性表达式和逻辑节点均为真实受管对象；原24处check与全部字符串预期保持，包含精确barrier身份、内联配置及Boolean/NULL两段原生对照。未改产品抽取机制。覆盖入口为 [operation_patterns](../../tests/duckdb/operation_patterns_test.cpp)，保留 barrier 身份、内联及 Boolean/NULL 场景；未执行新增独立审查，不证明完整扫描或默认策略族。
+原operation_patterns注册夹具已迁移NodeFactory及owner frame：PhysicalOperation/ScanOperation、非确定性表达式和逻辑节点均为真实受管对象；原24处check与全部字符串预期保持，包含精确barrier身份、内联配置及Boolean/NULL两段原生对照。未改产品抽取机制。覆盖入口为 [operation_patterns](../../modules/engine/duckdb/tests/operation_patterns_test.cpp)，保留 barrier 身份、内联及 Boolean/NULL 场景；未执行新增独立审查，不证明完整扫描或默认策略族。
 
 ## PhysicalAggregation
 
-[patterns.hpp](../../include/lemo/catalyst/planning/patterns.hpp) 中的 PhysicalAggregation 属于 cspark_catalyst_plans，实际核读固定 Spark 4.0.1 `planning/patterns.scala::PhysicalAggregation` 全文和 `util/PhysicalAggregationSuite.scala` 全文。它只匹配正式 Aggregate；沿 resultExpressions 收集 AggregateExpression，通过 [EquivalentExpressions](catalyst-expressions.md#equivalent-expressions) 归并确定性的语义重复项，保留首次代表；非确定聚合出现次数及各自结果身份保留。DISTINCT/FILTER/mode 等仍由 AggregateExpression 的规范化身份区分。
+[patterns.hpp](../../modules/query/catalyst/include/lemo/catalyst/planning/patterns.hpp) 中的 PhysicalAggregation 属于 cspark_catalyst_plans，实际核读固定 Spark 4.0.1 `planning/patterns.scala::PhysicalAggregation` 全文和 `util/PhysicalAggregationSuite.scala` 全文。它只匹配正式 Aggregate；沿 resultExpressions 收集 AggregateExpression，通过 [EquivalentExpressions](catalyst-expressions.md#equivalent-expressions) 归并确定性的语义重复项，保留首次代表；非确定聚合出现次数及各自结果身份保留。DISTINCT/FILTER/mode 等仍由 AggregateExpression 的规范化身份区分。
 
 分组已命名表达式原样保留，其余按表达式描述建立 Alias；源 `toMap` 使用结构键、重复键最后值胜出，输出分组序列仍保留所有项。结果按 transformDown 重写：聚合变为代表的 resultAttribute，非 foldable 分组表达式通过 semanticEquals 找到对应输出属性。foldable 表达式及常量参数不能因为分组中有常量而被属性替换。原输入树不变，保留输出 Alias 的 ExprId、输入 child 和输出顺序。
 
-[catalyst_physical_aggregation](../../tests/catalyst/physical_aggregation_test.cpp) 对照 SPARK-35014 的 foldable 参数约束（使用现有 Boolean 节点，未实现 Round/Count 内核），并验证重复/非确定聚合、DISTINCT/FILTER、复杂分组命名、外观不同的语义相同属性、重复结构分组最后值、空全局分组及非 Aggregate 拒绝。聚合函数 fixture 只描述元信息，不执行聚合。该单独suite的元信息fixture不代表计算验证；提取器已由真实[Aggregation策略](spark-plan.md#aggregation-strategy)及[AggUtils批处理分阶段编排](spark-plan.md#agg-utils-batch)消费，限定原生聚合族与阶段交接已有独立验证。完整默认策略安装、其余聚合域与完整Task生产backend/lowering仍待闭合。
+[catalyst_physical_aggregation](../../modules/query/catalyst/tests/physical_aggregation_test.cpp) 对照 SPARK-35014 的 foldable 参数约束（使用现有 Boolean 节点，未实现 Round/Count 内核），并验证重复/非确定聚合、DISTINCT/FILTER、复杂分组命名、外观不同的语义相同属性、重复结构分组最后值、空全局分组及非 Aggregate 拒绝。聚合函数 fixture 只描述元信息，不执行聚合。该单独suite的元信息fixture不代表计算验证；提取器已由真实[Aggregation策略](spark-plan.md#aggregation-strategy)及[AggUtils批处理分阶段编排](spark-plan.md#agg-utils-batch)消费，限定原生聚合族与阶段交接已有独立验证。完整默认策略安装、其余聚合域与完整Task生产backend/lowering仍待闭合。

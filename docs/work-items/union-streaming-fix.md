@@ -17,7 +17,7 @@
 
 ## 当前修复
 
-`src/executor/native_plan.cpp` 对含逻辑 Union（包含扫描绑定生成的 Union）的原生查询，临时在本连接 ClientConfig 中将 `preserve_insertion_order` 设为 false，选择普通流式路径；原值或无局部覆盖的状态以 RAII 精确恢复。设置仅在该查询期间有效，不执行全局 SET、不改变其他连接、Worker 资源或实例配置。
+`modules/engine/executor/src/native_plan.cpp` 对含逻辑 Union（包含扫描绑定生成的 Union）的原生查询，临时在本连接 ClientConfig 中将 `preserve_insertion_order` 设为 false，选择普通流式路径；原值或无局部覆盖的状态以 RAII 精确恢复。设置仅在该查询期间有效，不执行全局 SET、不改变其他连接、Worker 资源或实例配置。
 
 RDD/分区计算承诺袋语义，没有隐式输入行序要求；显式 ORDER BY 仍由计划保证。全部端口和保存图不变，无额外 Stage、SQL 重生成或全量结果缓存。前轮 `contains_union → allow_stream_result=false` 的完整物化规避已撤销。
 

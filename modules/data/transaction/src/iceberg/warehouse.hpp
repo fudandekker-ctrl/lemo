@@ -1,0 +1,59 @@
+#pragma once
+#include "../../../storage/src/hdfs_native_backend.hpp"
+#include <chrono>
+#include <filesystem>
+#include <memory>
+#include <array>
+#include <mutex>
+#include <map>
+#include <vector>
+namespace lemo::metadata {
+// Table locations are URIs; the service database and staging remain local.
+// Shared byte transport is rebuilt under the service's C++23 toolchain.
+struct WarehouseIdentity { uint64_t bytes; std::string token; };
+class Warehouse {
+public:
+    Warehouse(const std::filesystem::path &service_root, bool existing_catalog);
+    std::shared_ptr<Warehouse> independent_reader(bool maintenance_cache = false) const;
+    const std::string &location() const { return location_; }
+    bool remote() const { return bool(hdfs_) || bool(native_hdfs_); }
+    void check(const std::string &) const;
+    bool exists(const std::string &) const;
+    std::filesystem::path stage(const std::string &) const;
+    std::filesystem::path read(const std::string &, uint64_t limit = 8 * 1024 * 1024) const;
+    WarehouseIdentity inspect(const std::string &) const;
+    std::string identity(const std::string &) const;
+    bool closed(const std::string &) const;
+    uint64_t size(const std::string &) const;
+    std::string range(const std::string &, uint64_t, uint64_t) const;
+    FileFingerprint fingerprint(const std::string &, uint64_t bytes) const;
+    void publish(const std::string &, const std::filesystem::path &) const;
+    void remove(const std::string &) const;
+    std::string gc_namespace() const;
+    void require_gc_namespace(std::string_view identity) const;
+    void remove_committed_inode(const std::string &uri, std::string_view identity) const;
+    void cleanup_lease_probe() const;
+    bool remove_closed_upload_inode(const std::string &uri, const std::string &inode);
+private:
+    Warehouse() = default;
+    std::filesystem::path root_;
+    void recover_upload_lease(const std::string &alias);
+    int run_lease_client(std::vector<std::string> args) const;
+    std::string lease_client_, lease_rpc_;
+    std::chrono::steady_clock::time_point next_lease_recovery_{};
+    std::map<std::string, std::chrono::steady_clock::time_point> lease_retry_;
+    std::map<std::string, std::pair<uint64_t, std::chrono::steady_clock::time_point>> lease_waiters_;
+    uint64_t lease_ticket_ = 0;
+    bool hdfs_closed(const std::string &uri) const;
+    std::string location_;
+    std::string cache_directory_ = "warehouse-cache";
+    std::shared_ptr<std::array<std::mutex,64>> cache_locks_ = std::make_shared<std::array<std::mutex,64>>();
+    std::shared_ptr<std::mutex> gc_namespace_mutex_ = std::make_shared<std::mutex>();
+    std::unique_ptr<WebHdfsReader> hdfs_;
+    std::unique_ptr<HdfsNativeBackend> native_hdfs_;
+    std::string rpc_endpoint_, authority_, user_, hadoop_conf_;
+    FileFingerprint remote_fingerprint(const std::string &uri, uint64_t bytes) const;
+    void remove_remote(const std::string &uri) const;
+    std::pair<uint64_t, std::string> status(const std::string &) const;
+};
+}

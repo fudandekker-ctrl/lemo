@@ -5,7 +5,7 @@
 #include "lemo/master/registry.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/transport/server.hpp"
-#include "../src/protocol/worker_wire.hpp"
+#include "../modules/distributed/protocol/src/worker_wire.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include <condition_variable>

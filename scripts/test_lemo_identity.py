@@ -88,7 +88,7 @@ class Identity(unittest.TestCase):
     def test_generated_spelling_table_is_current(self):
         from parameter_names import header
         root = Path(__file__).resolve().parents[1]
-        self.assertEqual((root/'include/lemo/common/parameter_names.h').read_text(), header())
+        self.assertEqual((root/'modules/foundation/common/include/lemo/common/parameter_names.h').read_text(), header())
 
     def test_environment_compatibility_and_conflict(self):
         arguments = ('master', '127.0.0.1:0', 'unused', '--shared-table', 't=unused')

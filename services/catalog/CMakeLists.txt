@@ -4,6 +4,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # Separate process/toolchain boundary: the C++17 execution targets do not link Iceberg.
 include(../../cmake/MetadataToolchain.cmake)
 include(../../cmake/DevelopmentLinking.cmake)
+include(../../cmake/ModuleHeaders.cmake)
 set(LEMO_METADATA_PREFIX "${LEMO_METADATA_PREFIX}" CACHE PATH "Verified C++23 dependency package")
 if(NOT LEMO_METADATA_PREFIX)
   message(FATAL_ERROR "Prepare metadata dependencies through scripts/run_tests.py --environment-only")
@@ -22,28 +23,28 @@ add_library(iceberg_bundle_static ALIAS iceberg::iceberg_bundle_static)
 set(LEMO_GRPC_PREFIX "${LEMO_METADATA_PREFIX}" CACHE PATH "C++23 gRPC package" FORCE)
 find_package(SQLite3 REQUIRED)
 find_package(CURL REQUIRED)
-add_library(lemo_catalog_management ../../src/catalog/catalog_manager.cpp)
+add_library(lemo_catalog_management ../../modules/data/metadata/src/catalog_manager.cpp)
 target_link_libraries(lemo_catalog_management PUBLIC SQLite::SQLite3)
 target_compile_options(lemo_catalog_management PRIVATE -Wall -Wextra -Wpedantic)
-add_library(lemo_iceberg_store ../../src/catalog/iceberg/sqlite_store.cpp)
-target_include_directories(lemo_iceberg_store PUBLIC ../../src/catalog/iceberg PRIVATE ../../include)
+add_library(lemo_iceberg_store ../../modules/data/metadata/src/iceberg/sqlite_store.cpp)
+target_include_directories(lemo_iceberg_store PUBLIC ../../modules/data/metadata/src/iceberg PRIVATE ../../include)
 target_link_libraries(lemo_iceberg_store PUBLIC iceberg_sql_catalog_static SQLite::SQLite3)
 target_compile_options(lemo_iceberg_store PRIVATE -Wall -Wextra -Wpedantic)
 enable_testing()
-add_executable(iceberg_store_test ../../tests/catalog/iceberg_store_test.cpp)
+add_executable(iceberg_store_test ../../modules/data/metadata/tests/iceberg_store_test.cpp)
 target_link_libraries(iceberg_store_test PRIVATE lemo_iceberg_store)
 add_test(NAME iceberg_store COMMAND iceberg_store_test)
 # Rebuild these shared foundations with this toolchain. C++ standard library
 # objects/exceptions never cross the C++17/C++23 process boundary.
 include(../../cmake/Grpc.cmake)
 add_library(metadata_foundations
-  ../../src/common/query_trace.cpp
-  ../../src/common/async_log.cpp
-  ../../src/common/schema.cpp
-  ../../src/catalog/metadata_client.cpp ../../src/catalog/metadata_rpc_client.cpp ../../src/catalog/metadata_wire.cpp
-  ../../src/storage/fingerprint.cpp ../../src/storage/immutable_file.cpp
-  ../../src/storage/hdfs.cpp ../../src/storage/hdfs_native_backend.cpp ../../src/storage/hdfs_writer.cpp
-  ../../src/transport/endpoint.cpp ../../src/transport/client.cpp ../../src/transport/server.cpp ../../src/transport/rpc_pool.cpp ../../src/transport/rpc_trace.cpp ../../src/transport/value_wire.cpp)
+  ../../modules/foundation/common/src/query_trace.cpp
+  ../../modules/foundation/common/src/async_log.cpp
+  ../../modules/foundation/common/src/schema.cpp
+  ../../modules/data/metadata/src/metadata_client.cpp ../../modules/data/metadata/src/metadata_rpc_client.cpp ../../modules/data/metadata/src/metadata_wire.cpp
+  ../../modules/data/storage/src/fingerprint.cpp ../../modules/data/storage/src/immutable_file.cpp
+  ../../modules/data/storage/src/hdfs.cpp ../../modules/data/storage/src/hdfs_native_backend.cpp ../../modules/data/storage/src/hdfs_writer.cpp
+  ../../modules/foundation/transport/src/endpoint.cpp ../../modules/foundation/transport/src/client.cpp ../../modules/foundation/transport/src/server.cpp ../../modules/foundation/transport/src/rpc_pool.cpp ../../modules/foundation/transport/src/rpc_trace.cpp ../../modules/foundation/transport/src/value_wire.cpp)
 target_include_directories(metadata_foundations PUBLIC ../../include)
 find_package(Threads REQUIRED)
 target_link_libraries(metadata_foundations PUBLIC lemo_grpc_wire Threads::Threads CURL::libcurl)
@@ -68,10 +69,10 @@ if(LEMO_HDFSPP_ROOT OR LEMO_HDFS_WRITER_ROOT)
     target_link_libraries(metadata_foundations PRIVATE "-framework Security" "-framework SystemConfiguration" "-framework CoreFoundation" iconv)
   endif()
 endif()
-add_library(lemo_internal_catalog ../../src/catalog/iceberg/provider.cpp ../../src/catalog/external_catalog.cpp)
+add_library(lemo_internal_catalog ../../modules/data/metadata/src/iceberg/provider.cpp ../../modules/data/metadata/src/external_catalog.cpp)
 target_link_libraries(lemo_internal_catalog PUBLIC lemo_catalog_management lemo_iceberg_store iceberg_bundle_static metadata_foundations)
-add_library(lemo_iceberg_service ../../src/transaction/iceberg/service.cpp ../../src/transaction/iceberg/warehouse.cpp ../../src/transaction/iceberg/validated_files.cpp)
-target_include_directories(lemo_iceberg_service PUBLIC ../../src/transaction/iceberg ../../src/catalog/iceberg ../../include)
+add_library(lemo_iceberg_service ../../modules/data/transaction/src/iceberg/service.cpp ../../modules/data/transaction/src/iceberg/warehouse.cpp ../../modules/data/transaction/src/iceberg/validated_files.cpp)
+target_include_directories(lemo_iceberg_service PUBLIC ../../modules/data/transaction/src/iceberg ../../modules/data/metadata/src/iceberg ../../include)
 target_link_libraries(lemo_iceberg_service PUBLIC lemo_internal_catalog iceberg_bundle_static metadata_foundations Threads::Threads)
 set(LEMO_HUDI_BRIDGE "${CMAKE_CURRENT_SOURCE_DIR}/../../.deps/hudi/run" CACHE FILEPATH "Isolated Hudi bridge launcher")
 target_compile_definitions(lemo_iceberg_service PRIVATE LEMO_HUDI_BRIDGE="${LEMO_HUDI_BRIDGE}")
@@ -80,9 +81,9 @@ add_custom_command(TARGET lemo-metadata POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E create_symlink "$<TARGET_FILE_NAME:lemo-metadata>" "$<TARGET_FILE_DIR:lemo-metadata>/cspark-metadata")
 add_custom_target(cspark-metadata DEPENDS lemo-metadata)
 target_link_libraries(lemo-metadata PRIVATE lemo_iceberg_service)
-add_executable(metadata_fault_worker ../../tests/catalog/metadata_fault_worker.cpp)
+add_executable(metadata_fault_worker ../../modules/data/metadata/tests/metadata_fault_worker.cpp)
 target_link_libraries(metadata_fault_worker PRIVATE lemo_iceberg_service)
-add_executable(metadata_runtime_test ../../tests/catalog/metadata_runtime_test.cpp)
+add_executable(metadata_runtime_test ../../modules/data/metadata/tests/metadata_runtime_test.cpp)
 target_link_libraries(metadata_runtime_test PRIVATE lemo_iceberg_service)
 add_test(NAME metadata_runtime COMMAND metadata_runtime_test $<TARGET_FILE:lemo-metadata>)
 

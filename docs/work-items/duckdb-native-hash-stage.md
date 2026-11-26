@@ -54,7 +54,7 @@ Spark 固定 4.0.1，登记 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`：
 
 DuckDB 固定 2.0.0，源码包 SHA-256
 `7e89053255046bfb26afbd7f524a2fb84df7dbef496aa911ea35e4a1182fdc00`：
-本次读 `src/common/vector_operations/vector_hash.cpp` 的 NULL_HASH、常量/字典/普通向量
+本次读 `modules/foundation/common/src/vector_operations/vector_hash.cpp` 的 NULL_HASH、常量/字典/普通向量
 Hash 路径，`src/planner/operator/logical_get.cpp` 的列索引/投影映射；
 JoinCondition、LogicalJoin、局部 Join 选择及上游 NULL/表达式测试沿用前置源码审计。
 路由沿现有 VectorOperations::Hash % buckets，真实 Join 比较仍由 DuckDB 完成，

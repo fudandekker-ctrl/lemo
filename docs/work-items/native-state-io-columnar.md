@@ -14,7 +14,7 @@
 - `extension/core_functions/aggregate/algebraic/avg.cpp::AvgState`：均值原生状态为 count/value 的 STRUCT，状态组合继续由引擎实现。
 - `src/function/aggregate_state_serialization.cpp::SerializeField`：引擎将状态批量导出为原生标量、STRUCT 或 LIST 向量；这是引擎自身的状态执行责任，不需要再套 cspark 逐值信封。
 - `src/include/duckdb/function/aggregate_function.hpp::BoundAggregateFunction::GetStateType` 和 `aggregate_state_layout.hpp`：状态导出布局由已绑定原生函数提供。
-- `src/common/types/vector.cpp::Reinterpret`：共享向量缓冲区，并保留 dictionary 表示。
+- `modules/foundation/common/src/types/vector.cpp::Reinterpret`：共享向量缓冲区，并保留 dictionary 表示。
 - `test/sql/aggregate/aggregate_state_export/count_export_state.test`：导出、合并、NULL 与状态身份的场景。
 - `test/sql/copy/parquet/writer/parquet_empty_struct.test`：Parquet 明确拒绝顶层及嵌套空 STRUCT，不能以通用 serde 回退掩盖存储能力不足。
 
@@ -33,6 +33,6 @@
 <a id="task41-verification"></a>
 ### Task41 协议验证
 
-2026-11-13 按源码基线 `94fe02f4` 静态核对。[协议版本选择](../../src/protocol/task.cpp)在来源或输出 Schema 含内部存储类型时应用 Task41 门禁，区域同时取内部片段的最高要求。[task_protocol 测试源码](../../tests/protocol/task_test.cpp)覆盖嵌套 STRUCT 的文本和 Protobuf 往返、版本 40 不兼容与版本 41 兼容、伪装成 Task40 的文本拒绝、公共 Schema 拒绝内部 STRUCT，以及字段名与子类型数量不匹配时拒绝编码。
+2026-11-13 按源码基线 `94fe02f4` 静态核对。[协议版本选择](../../modules/distributed/protocol/src/task.cpp)在来源或输出 Schema 含内部存储类型时应用 Task41 门禁，区域同时取内部片段的最高要求。[task_protocol 测试源码](../../modules/distributed/protocol/tests/task_test.cpp)覆盖嵌套 STRUCT 的文本和 Protobuf 往返、版本 40 不兼容与版本 41 兼容、伪装成 Task40 的文本拒绝、公共 Schema 拒绝内部 STRUCT，以及字段名与子类型数量不匹配时拒绝编码。
 
 历史 runner 报告 `runs/test-runner/20261103T093009Z-6f6df460/report.json` 记录了 `task_protocol` 通过。尚未确认该报告的制品包含上述 Task41 断言，当前源码基线的 Task41 运行结果待核实。

@@ -39,7 +39,7 @@
 
 输入/输出数量、端口 Schema、输出分布、消费关系及是否形成任务边界，由执行计划决定。调度器只执行这些工作定义，不能重新解释 SQL 操作或自行发明多输出策略。
 
-每个 Shuffle 输出 sink 必须应用其绑定后的输出表达式，不能把优化器裁剪、合并或重排后的子节点批次直接当作端口 Schema。字段重复或重排由 DuckDB 原生 `PhysicalProjection` 产生；只有表达式逐列引用整个输入且顺序一致时才省略投影。各端口独立保留该映射，随后沿既有原生批次和输出验收路径写出，不新增 Stage、行编码或数据中转。实现依据为固定 DuckDB 2.0.0 的 `src/execution/physical_plan/plan_projection.cpp`，采用同样的恒等投影判定；本地管线测试覆盖两种字段顺序、重复列及共享生产者的两个不同输出端口，上游测试未运行。
+每个 Shuffle 输出 sink 必须应用其绑定后的输出表达式，不能把优化器裁剪、合并或重排后的子节点批次直接当作端口 Schema。字段重复或重排由 DuckDB 原生 `PhysicalProjection` 产生；只有表达式逐列引用整个输入且顺序一致时才省略投影。各端口独立保留该映射，随后沿既有原生批次和输出验收路径写出，不新增 Stage、行编码或数据中转。实现依据为固定 DuckDB 2.0.0 的 `modules/query/execution/src/physical_plan/plan_projection.cpp`，采用同样的恒等投影判定；本地管线测试覆盖两种字段顺序、重复列及共享生产者的两个不同输出端口，上游测试未运行。
 
 每次物理执行以明确端口报告候选输出。计划指定的必需输出完整发布和验收后，master 才能选用该 Attempt；不得把同一 Task 不同 Attempt 的输出混在一起。表发布由相应适配承接，内部表以自有事务回执为准、外部事务表以原生提交结果为准，不把 Task 成功等同于表写入成功。分布式状态及资源占用不进入 Worker 本地算子定义。
 
@@ -56,9 +56,9 @@
 
 固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 [BroadcastNestedLoopJoinExec.scala](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/main/scala/org/apache/spark/sql/execution/joins/BroadcastNestedLoopJoinExec.scala) `defaultJoin`（279–328）把匹配/未匹配 stream 输出与未匹配 broadcast 输出 Union；后者从每分区匹配位集经 repartition(1)/OR 合并产生。匹配身份是广播数组位置，完整 ON 为 TRUE 才标记；重复值不能因此合并成一条 build 行。`getMatchedBroadcastRowsBitSetRDD`（341–360）与[OuterJoinSuite](https://github.com/apache/spark/blob/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/core/src/test/scala/org/apache/spark/sql/execution/joins/OuterJoinSuite.scala) 的 FullOuter/重复/残余 ON/空输入是后续实现依据，上游 suite 未运行。
 
-仓库已经有等价的原生关系分解：[physical_session_rewrite.cpp](../../src/native_planning/physical_session_rewrite.cpp) 的 `partitioned_full_join/full_join_predicate_can_partition` 为右 build 生成 `row_number() OVER ()`，复用同一编号生产者，分别构造业务 LEFT Join 与只投影 build 身份的匹配支路，再 DISTINCT、ANTI Join 和 UNION ALL。入口在 `NativePlanningSession::Impl` 的原生物理构造路径；[现有结构与行袋断言](../../tests/native_planning/pipeline_joins_scenarios.hpp) 核单一 GlobalRank build、两个嵌套循环节点和身份支路，[绑定重映射断言](../../tests/native_planning/full_join_binding_contracts.hpp) 覆盖重叠、交换和链式命名空间。此处只实读断言，未重跑，不把另一规划路径的能力等同于 Spark RDD 接入完成。
+仓库已经有等价的原生关系分解：[physical_session_rewrite.cpp](../../modules/query/native_planning/src/physical_session_rewrite.cpp) 的 `partitioned_full_join/full_join_predicate_can_partition` 为右 build 生成 `row_number() OVER ()`，复用同一编号生产者，分别构造业务 LEFT Join 与只投影 build 身份的匹配支路，再 DISTINCT、ANTI Join 和 UNION ALL。入口在 `NativePlanningSession::Impl` 的原生物理构造路径；[现有结构与行袋断言](../../modules/query/native_planning/tests/pipeline_joins_scenarios.hpp) 核单一 GlobalRank build、两个嵌套循环节点和身份支路，[绑定重映射断言](../../modules/query/native_planning/tests/full_join_binding_contracts.hpp) 覆盖重叠、交换和链式命名空间。此处只实读断言，未重跑，不把另一规划路径的能力等同于 Spark RDD 接入完成。
 
-恢复也已有基础：[DAGScheduler::output_lost](../../src/master/query/dag_scheduler.cpp) 对多消费者生产者撤销受影响下游轮次及选中结果，`OutputTracker` 保持唯一选中输出；[control_test](../../tests/master/control_test.cpp) 有已完成共享消费者失效后的重算断言。当前 `NativeBroadcastJoinRDD` 仅暴露 stream 分片、单 OneToOne 依赖及独立 build 声明；它没有编号、全局匹配或未匹配 build 的真实相位视图。缺口主要是提取复用现有构造器、推广左右侧绑定，以及建立真实 RDD/EP 相位与编译证明，而非再造 Master 匹配账本。
+恢复也已有基础：[DAGScheduler::output_lost](../../modules/distributed/master/src/query/dag_scheduler.cpp) 对多消费者生产者撤销受影响下游轮次及选中结果，`OutputTracker` 保持唯一选中输出；[control_test](../../modules/distributed/master/tests/control_test.cpp) 有已完成共享消费者失效后的重算断言。当前 `NativeBroadcastJoinRDD` 仅暴露 stream 分片、单 OneToOne 依赖及独立 build 声明；它没有编号、全局匹配或未匹配 build 的真实相位视图。缺口主要是提取复用现有构造器、推广左右侧绑定，以及建立真实 RDD/EP 相位与编译证明，而非再造 Master 匹配账本。
 
 ### 拟采用的完整行为边界
 

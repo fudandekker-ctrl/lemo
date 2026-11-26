@@ -5,7 +5,7 @@
 配置只控制master编译阶段，Worker仍按原合同做Task内局部优化；不新增wire设置。
 纯值NativeOptimizerOptions只保存显式项，空表保留固定DuckDB默认；owned/raw共同应用同一个helper，并输出实际生效及强制关闭项。
 
-固定DuckDB2.0.0 `src/optimizer/optimizer.cpp::RunOptimizer`及对应FILTER_PUSHDOWN、JOIN_ORDER、UNUSED_COLUMNS、BUILD_SIDE_PROBE_SIDE、TOP_N阶段/枚举已实际审阅。
+固定DuckDB2.0.0 `modules/query/optimizer/src/optimizer.cpp::RunOptimizer`及对应FILTER_PUSHDOWN、JOIN_ORDER、UNUSED_COLUMNS、BUILD_SIDE_PROBE_SIDE、TOP_N阶段/枚举已实际审阅。
 五项准确对应固定内核阶段，不把旧projection collapse、单独谓词重排等名字假映为同一DuckDB开关。
 为保既有实际图证明，窗口相关两项仍强制关闭；显式BroadcastRight最后强制关闭JoinOrder/BuildSideProbeSide，用户on不能覆盖right身份保护。
 开启一个阶段只保证未禁用，不保证每条查询必然发生改写。

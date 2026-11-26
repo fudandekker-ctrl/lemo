@@ -98,7 +98,7 @@ def run_lifecycle(*, binary, root, endpoint, run, start, install, sockets,
     # A separately loaded test probe verifies copyObject and node text
     # roundtrips, then deliberately attempts forbidden Executor dispatch.
     probe_dir=root/'portal-probe';probe_dir.mkdir()
-    shutil.copy2(ROOT/'tests/frontend/pg_portal_probe.c',probe_dir/'lemo_portal_probe.c')
+    shutil.copy2(ROOT/'modules/frontend/postgres/tests/pg_portal_probe.c',probe_dir/'lemo_portal_probe.c')
     (probe_dir/'Makefile').write_text('MODULES = lemo_portal_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
     run(['make','-C',probe_dir,'PG_CONFIG='+str(install/'bin/pg_config')])
     query('CREATE FUNCTION pg_catalog.lemo_portal_probe(text,boolean) RETURNS boolean AS '+literal(probe_dir/'lemo_portal_probe')+",'lemo_portal_probe' LANGUAGE C STRICT")

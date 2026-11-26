@@ -1,19 +1,10 @@
 # Shared targets for full production and foundation-only test builds.
-lemo_module(lemo_configuration src/configuration/time_unit.cpp src/configuration/internal_config.cpp src/configuration/java_number_parsing.cpp src/configuration/byte_unit.cpp src/configuration/java_utils.cpp src/configuration/config_builder.cpp src/configuration/spark_conf.cpp src/configuration/config_provider.cpp src/configuration/config_reader.cpp src/configuration/config_entry.cpp)
-target_link_libraries(lemo_configuration PUBLIC Threads::Threads)
-lemo_module(lemo_rdd src/rdd/static_metrics_sources.cpp src/rdd/metrics_config.cpp src/rdd/metrics_system.cpp src/rdd/async_event_queue.cpp src/rdd/thread_context.cpp src/rdd/inheritable_local_properties.cpp src/rdd/native_spark_context.cpp src/rdd/native_shuffle_host.cpp src/rdd/native_daemon_thread.cpp src/rdd/live_listener_bus.cpp src/rdd/live_listener_bus_metrics.cpp src/rdd/metric_registry.cpp src/rdd/timer.cpp src/rdd/histogram.cpp src/rdd/weighted_snapshot.cpp src/rdd/exponentially_decaying_reservoir.cpp src/rdd/metrics.cpp src/rdd/resource_profile_manager.cpp src/rdd/default_resource_profile.cpp src/rdd/utils.cpp src/rdd/resource_utils.cpp src/rdd/resource_requests.cpp src/rdd/resource_profile.cpp src/rdd/spark_env.cpp src/rdd/spark_context.cpp src/rdd/operation_scope.cpp src/rdd/task_metrics.cpp src/rdd/accumulator.cpp src/rdd/rdd_info.cpp src/rdd/storage_level.cpp src/rdd/shuffle_write_processor.cpp src/rdd/partition.cpp src/rdd/partitioner.cpp src/rdd/rdd.cpp src/rdd/task_context.cpp)
-target_link_libraries(lemo_rdd PUBLIC lemo_configuration)
-lemo_module(lemo_sql_configuration src/sql/internal/sql_api_conf.cpp src/sql/internal/sql_conf_module.cpp src/sql/internal/sql_conf.cpp src/sql/internal/sql_conf_scope.cpp src/sql/internal/read_only_sql_conf.cpp)
-target_link_libraries(lemo_sql_configuration PUBLIC lemo_configuration lemo_rdd)
-lemo_module(lemo_planning_owner src/execution/planning_owner_executor.cpp)
-target_link_libraries(lemo_planning_owner PUBLIC Threads::Threads)
-lemo_module(lemo_planning_heap src/execution/planning_heap.cpp)
-target_link_libraries(lemo_planning_heap PUBLIC lemo_planning_owner cspark_cppgc)
-lemo_module(lemo_catalyst src/catalyst/identifiers.cpp src/catalyst/trees/origin.cpp src/catalyst/trees/tree_node.cpp src/catalyst/rules/rule_id.cpp
-  src/catalyst/rules/query_execution_metering.cpp src/catalyst/rules/rule_executor_settings.cpp src/catalyst/query_planning_tracker.cpp
-  src/catalyst/analysis/planning_failure.cpp)
-target_link_libraries(lemo_catalyst PUBLIC Threads::Threads lemo_planning_heap)
-target_link_libraries(lemo_catalyst PUBLIC lemo_sql_configuration)
+include(modules/foundation/configuration.cmake)
+include(modules/distributed/model/rdd.cmake)
+include(modules/query/sql_configuration/CMakeTargets.cmake)
+include(modules/foundation/planning_memory/owner.cmake)
+include(modules/foundation/planning_memory/heap.cmake)
+include(modules/query/catalyst/core.cmake)
 
 # Keep the same engine-free dependency contract in both configurations.
 set(lemo_foundation_targets lemo_configuration lemo_rdd lemo_sql_configuration

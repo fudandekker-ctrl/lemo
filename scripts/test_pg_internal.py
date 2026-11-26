@@ -250,7 +250,7 @@ def main():
             assert head() == before_explain
             probe = root / 'portal-probe'
             probe.mkdir()
-            shutil.copy2(ROOT / 'tests/frontend/pg_portal_probe.c', probe / 'lemo_portal_probe.c')
+            shutil.copy2(ROOT / 'modules/frontend/postgres/tests/pg_portal_probe.c', probe / 'lemo_portal_probe.c')
             (probe / 'Makefile').write_text('MODULES = lemo_portal_probe\nPGXS := $(shell $(PG_CONFIG) --pgxs)\ninclude $(PGXS)\n')
             run(['make', '-C', probe, 'PG_CONFIG=' + str(deps / 'install/bin/pg_config')])
             quote = lambda value: "'" + str(value).replace("'", "''") + "'"

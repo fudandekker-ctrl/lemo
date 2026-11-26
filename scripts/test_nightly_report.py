@@ -723,6 +723,19 @@ class NightlyReport(unittest.TestCase):
                 prepared_input(root, package)
             write(package/'release-manifest.json', {'files': {'scripts/start_role.py': digest(launcher)}})
             self.assertEqual(prepared_input(root, package)[0], package)
+            module = root/'modules/distributed/worker/client.cmake'
+            module.parent.mkdir(parents=True)
+            module.write_text('add_library(worker_client INTERFACE)\n')
+            manifest = {'CMakeLists.txt': digest(root/'CMakeLists.txt'),
+                        str(module.relative_to(root)): digest(module)}
+            write(package/'source-manifest.json', manifest)
+            self.assertEqual(prepared_input(root, package)[0], package)
+            module.write_text('add_library(worker_client STATIC client.cpp)\n')
+            with self.assertRaisesRegex(ValueError, '制品源码与当前构建输入不一致'):
+                prepared_input(root, package)
+            module.unlink()
+            with self.assertRaisesRegex(ValueError, '制品源码与当前构建输入不一致'):
+                prepared_input(root, package)
 
     def test_container_logs_include_stderr_without_merging_other_commands(self):
         from unittest.mock import Mock
