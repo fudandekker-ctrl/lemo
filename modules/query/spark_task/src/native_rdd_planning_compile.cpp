@@ -575,7 +575,12 @@ NativeRDDCompiledRegion compile_native_rdd_region_impl(const NativeRDDRegionSele
          e::CurrentAccess::get().cast<const c::LeftSingle>(semantic_join->join_type()) ||
          (e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(rdd.region()) &&
           e::CurrentAccess::get().cast<const e::joins::BroadcastHashJoinExec>(rdd.region())->is_null_aware_anti_join()));
-    auto fragment=native_subquery ? serialize_native_partitioned_subquery_fragment(connection,plan,
+    const auto aggregate = e::CurrentAccess::get().cast<const NativeAggregatePlanningRDD>(rdd.self());
+    const bool partial_groups = aggregate && (aggregate->phase_binding()->phase() == c::AggregateMode::Partial ||
+         aggregate->phase_binding()->phase() == c::AggregateMode::PartialMerge) &&
+        aggregate->phase_binding()->request().aggregate_expressions.empty();
+    auto fragment=partial_groups ? serialize_native_partial_groups_fragment(connection,plan) :
+        native_subquery ? serialize_native_partitioned_subquery_fragment(connection,plan,
         broadcast_roles.probe_port,{broadcast_roles.build_port}) : candidate ? serialize_native_ordered_window_group_limit_fragment(connection,plan) : cartesian ? serialize_native_partitioned_nested_loop_fragment(connection,plan,NativeBroadcastJoin{2,1}) : e::CurrentAccess::get().cast<const e::ReplicateRowsExec>(rdd.region()) ? serialize_native_replicate_rows_fragment(connection,plan) : e::CurrentAccess::get().cast<const e::ExpandExec>(rdd.region()) ? serialize_native_expand_fragment(connection,plan) : ordered_join ? serialize_native_ordered_join_fragment(connection,plan,ordered_left_join,ordered_existence_join,ordered_outer_join) : broadcast && broadcast->is_nested_loop() ? serialize_native_partitioned_nested_loop_fragment(connection,plan,broadcast_roles) : broadcast ? (composite_join ? serialize_native_composite_join_fragment(connection,plan,broadcast_roles) :
         serialize_native_broadcast_fragment(connection,plan,broadcast_roles)) :
         lineage==NativeRegionLineage::LocalSort ? serialize_native_local_sort_lineage_fragment(connection,plan) :
@@ -673,7 +678,11 @@ NativeRDDCompiledRegion compile_native_aggregate_core_impl(const NativeAggregate
     const auto proof=retain_native_row_domains(plan.root,*binder);layout->validate_native(rdd,*plan.root,proof);
     plan.root->ResolveOperatorTypes();plan.types=plan.root->types;
     for(const auto &field:layout->storage_schema())plan.names.emplace_back(field.name);
-    auto fragment=serialize_native_fragment(connection,plan);
+    const bool partial_groups = (phase->phase() == c::AggregateMode::Partial ||
+        phase->phase() == c::AggregateMode::PartialMerge) &&
+        phase->request().aggregate_expressions.empty();
+    auto fragment=partial_groups ? serialize_native_partial_groups_fragment(connection,plan) :
+        serialize_native_fragment(connection,plan);
     if(lineage==NativeRegionLineage::FinalAggregate) {
         require(bool(final_hash_input(rdd)),"native aggregate core lineage requires its actual complete Hash input");
         attach_native_aggregate_lineage(fragment,plan);
