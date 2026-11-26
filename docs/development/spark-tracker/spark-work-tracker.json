@@ -5,7 +5,7 @@
   "sync": "讨论中由用户提出检查，不设定时任务",
   "branch_check": "0778c15e1b7745e56d826b7f3af23c720f4dc1ec",
   "branch_check_scope": "读取六工作线及验收聊天的最新可见轮次，核对发布祖先关系及相关文档；非全仓实现审计，未触发工作线、构建或测试。",
-  "updated": "2026-11-26",
+  "updated": "2026-11-27",
   "risks": [
     {
       "id": "R1",
@@ -1503,16 +1503,18 @@
       "owner": "优化器",
       "owner_line": "优化器",
       "status": "方案成型",
-      "goal": "对照固定Spark源清单核实规则框架、批次、关系改写、统计/CBO和真实规划消费者；保留既有成果，形成可执行剩余工作。",
-      "next": "沿固定源清单、当前调用链及可复用报告逐项核实并回填原任务；确认实现或证据缺口后登记关联工作，不自行运行产品测试。",
+      "goal": "以已绑定LP为输入，对照固定Spark源清单核实规则框架、批次、关系改写、统计/CBO和真实规划消费者；保留既有成果，形成LP→EP第一层的可执行剩余工作。PG解析、名称绑定、Star/视图展开及PG→LP构造不纳入本任务。",
+      "next": "按roadmap的LP→EP第一层边界，先核必要降低产物的实际native及PP/RDD消费者，选首个确认源码缺口；再补该包必要依赖并核默认/关闭组合。14类角色接口不等于表达式算法完成；不自动重做43文件规则队列，不运行编译或测试。",
       "acceptance": "按适用源清单回填已实现/已接入/已验证/明确受限/待核实，区分规则资格、默认启用和关闭路径；确认缺口关联具体规则/规则组Feature或框架/统计/补证Task，不预设都需重做，不凭缺报告创建Bug。",
-      "note": "新增核实任务；目标与原则已确定，具体做法由执行者形成。本次未新增源码核实、实现或产品验证结论，已有任务状态及证据保留。",
+      "note": "2026-11-27于同步远端main 02aa18cbb后静态核查：真实QueryExecution::optimized_plan消费Optimizer；43文件源码队列已到末项，运行验证均未由本轮执行。已在原roadmap明确LP→EP六层调用入口及第一层四类工作边界：必要降低产物闭包、依赖表达式/native实现、统计/CBO交接、默认批次与配置组合。未重新独立审计43份全部算法、全部算子或恢复域；仅清单交付，无新增产品代码/验证，不升级父任务或既有切片状态。",
       "published": false,
       "delivery": "",
       "accepted": false,
       "documents": [
         "docs/design/planning/spark-framework.md#optimizer-migration-goal",
-        "docs/reference/optimizer-framework.md"
+        "docs/reference/optimizer-framework.md",
+        "docs/development/roadmap.md#bound-lp-to-ep-work-order",
+        "docs/reference/catalyst-rules.md#optimizer-basic-sql-closure"
       ],
       "depends_on": [],
       "related_task_ids": [
