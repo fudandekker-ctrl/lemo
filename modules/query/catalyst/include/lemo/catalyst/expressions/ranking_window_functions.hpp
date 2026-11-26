@@ -18,8 +18,10 @@
 #pragma once
 #include "lemo/catalyst/expressions/window_functions.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
+#include "lemo/catalyst/expressions/literal.hpp"
+#include <optional>
 namespace lemo::catalyst {
-enum class RankingWindowKind { RowNumber, Rank, DenseRank, PercentRank, CumeDist };
+enum class RankingWindowKind { RowNumber, Rank, DenseRank, PercentRank, CumeDist, NTile };
 // Immutable native function metadata. Ranking state belongs to DuckDB's
 // window executor, and is never exposed as mergeable aggregate state.
 class NativeRankingWindowDefinition : public execution::PlanningHeapObject {
@@ -33,6 +35,7 @@ public:
     virtual bool throwable() const = 0;
     virtual bool equals(const NativeRankingWindowDefinition &) const = 0;
     virtual size_t hash_code() const = 0;
+    virtual std::optional<int32_t> bucket_count() const { return {}; }
 };
 class RankingWindowFunction : public AggregateFunction {
 public:
@@ -201,6 +204,42 @@ protected:
     Ptr copy_with_children(Children children) const override {
         if (!children.empty()) throw std::invalid_argument("CumeDist expects zero children");
         auto access = execution::CurrentAccess::get(); return NodeFactory<CumeDist>::make(access, definition(), n());
+    }
+};
+class NTile final : public UnaryLike<RowNumberLike>, public SizeBasedWindowFunction {
+    struct GCArgs {
+        PreparedOrigin origin;
+        UnaryLike<RowNumberLike>::PreparedChildren children;
+        PreparedDefinition definition;
+        PreparedPartitionSize size;
+    };
+    struct Prepared { GCArgs args; };
+    friend struct NodeFactory<NTile>;
+    static Prepared prepare(PlanningOwnerAccess &access, Ptr buckets, Definition definition = {}, AttributePtr size = {}) {
+        auto origin = capture_origin();
+        auto children = UnaryLike<RowNumberLike>::prepare_children(access, Children{std::move(buckets)});
+        return {{std::move(origin), std::move(children), prepare_definition(access, std::move(definition)),
+            prepare_partition_size(access, size ? size : default_partition_size())}};
+    }
+    static Prepared prepare(PlanningOwnerAccess &access) {
+        return prepare(access,NodeFactory<Literal>::make(access,duckdb::Value::INTEGER(1)));
+    }
+public:
+    NTile(PlanningOwnerAccess &access, GCArgs &&args) noexcept
+        : UnaryLike(access, std::move(args.children), std::move(args.origin), std::move(args.definition)),
+          SizeBasedWindowFunction(std::move(args.size)) {}
+    void Trace(cppgc::Visitor *v) const override {
+        UnaryLike<RowNumberLike>::Trace(v); SizeBasedWindowFunction::Trace(v);
+    }
+    Ptr buckets() const { return child(); }
+    RankingWindowKind kind() const override { return RankingWindowKind::NTile; }
+    std::string node_name() const override { return "NTile"; }
+    TypeCheckResult check_input_data_types() const override;
+protected:
+    Ptr copy_with_children(Children children) const override {
+        if(children.size()!=1)throw std::invalid_argument("NTile expects one bucket control");
+        auto access = execution::CurrentAccess::get();
+        return NodeFactory<NTile>::make(access, children.at(0), definition(), n());
     }
 };
 } // namespace lemo::catalyst

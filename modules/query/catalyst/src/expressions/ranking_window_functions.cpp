@@ -27,7 +27,11 @@ void check_order(const Expression::Children &order) {
 }
 }
 bool RankingWindowFunction::binding_matches_input() const {
-    return definition() && definition()->kind() == kind();
+    if(!definition() || definition()->kind()!=kind())return false;
+    if(kind()!=RankingWindowKind::NTile)return true;
+    if(!children_resolved() || children().size()!=1)return false;
+    const auto count=IntegerLiteral::unapply(*children()[0]);
+    return count && *count>0 && definition()->bucket_count()==count;
 }
 bool RankingWindowFunction::accepts_frame(const SpecifiedWindowFrame &frame) const {
     auto access = execution::CurrentAccess::get();
@@ -54,13 +58,14 @@ std::string RankingWindowFunction::pretty_name() const {
     case RankingWindowKind::DenseRank: return "dense_rank";
     case RankingWindowKind::PercentRank: return "percent_rank";
     case RankingWindowKind::CumeDist: return "cume_dist";
+    case RankingWindowKind::NTile: return "ntile";
     }
     throw std::logic_error("unknown ranking window function");
 }
 std::string RankingWindowFunction::sql() const {
     auto name = pretty_name();
     std::transform(name.begin(),name.end(),name.begin(),[](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-    return name + "()";
+    return name + (kind()==RankingWindowKind::NTile?"("+children()[0]->sql()+")":"()");
 }
 std::string RankingWindowFunction::arg_string(size_t fields) const {
     std::string result;
@@ -115,5 +120,15 @@ PlanningBorrow<const RankLike> PercentRank::with_order(const Children &order) co
 }
 Expression::Ptr PercentRank::copy_with_children(Children order) const {
     auto access = execution::CurrentAccess::get(); return NodeFactory<PercentRank>::make(access, std::move(order), definition(), n());
+}
+TypeCheckResult NTile::check_input_data_types() const {
+    if(!buckets()->foldable())return {TypeCheckResult::Kind::DataTypeMismatch,"NON_FOLDABLE_INPUT",{{"inputName","buckets"},{"inputExpr",buckets()->sql()}}};
+    if(buckets()->data_type()!=duckdb::LogicalType::INTEGER)
+        return {TypeCheckResult::Kind::DataTypeMismatch,"UNEXPECTED_INPUT_TYPE",{{"paramIndex","first"},{"requiredType","INTEGER"},{"inputType",buckets()->data_type().ToString()}}};
+    if(const auto literal=execution::CurrentAccess::get().cast<const Literal>(buckets())) {
+        const auto count=IntegerLiteral::unapply(*literal);
+        if(!count || *count<=0)return {TypeCheckResult::Kind::DataTypeMismatch,"VALUE_OUT_OF_RANGE",{{"exprName","buckets"},{"valueRange","(0, 2147483647]"},{"currentValue",literal->sql()}}};
+    }
+    return {}; // Native binding freezes a nonliteral foldable control first.
 }
 } // namespace lemo::catalyst
