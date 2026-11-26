@@ -48,9 +48,20 @@ public:
         get_expression_and_query(ParserInterface &,bool is_table_func) const;
     std::shared_ptr<const CatalogFunction> to_catalog_function() const override;
     execution::PlanningBorrow<const ExpressionInfo> to_expression_info() const override;
+    std::shared_ptr<const CatalogFunction> to_catalog_function(const RoutineTypeRenderer &) const override;
+    execution::PlanningBorrow<const ExpressionInfo> to_expression_info(const RoutineTypeRenderer &) const override;
+    static SQLFunction from_catalog_function(const CatalogFunction &, ParserInterface &);
+    static Expression::Ptr parse_default(const std::string &, ParserInterface &);
+    static std::optional<ReturnType> parse_return_type_text(const std::string &, bool, ParserInterface &);
+    static bool is_sql_function(const std::string &);
+    static std::map<std::string,std::string> catalog_and_namespace_to_props(const std::string &, const std::vector<std::string> &);
+    static std::map<std::string,std::string> referred_temp_names_to_props(const std::vector<std::vector<std::string>> &,
+        const std::vector<std::string> &, const std::vector<std::vector<std::string>> &);
     bool operator==(const SQLFunction &) const;
     size_t hash_code() const;
 private:
+    std::map<std::string,std::string> sql_function_to_props(const RoutineTypeRenderer &) const;
+    std::map<std::string,std::string> function_metadata_to_props() const;
     const FunctionIdentifier name_;
     const std::optional<PlanSchema> input_param_;
     const ReturnType return_type_;

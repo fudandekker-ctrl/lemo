@@ -2744,6 +2744,37 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-SQL-FUNCTION-CATALOG",
+      "title": "翻译SQL函数目录元数据与完整companion",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-SQL-FUNCTION-CATALOG",
+      "source": "固定 Spark4.0.1 SQLFunction/UserDefinedFunction全文件、functionResources全文件、CatalogFunction三字段类。",
+      "goal": "保属性覆盖顺序、UTF16分块/重组及目录损坏错误；类型/前端适配不驻留声明。",
+      "acceptance": "完整元数据流程源码写入；生产adapter/loader及真实目录往返另验收。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/review。",
+      "next": "按源推进 SessionCatalog永久装载/注册及native parser/DDL provider，不改变计算与元信息authority。",
+      "note": "有renderer重载执行真实编码，无参数路径仍明确拒绝未配置adapter；未执行目录/SQL。",
+      "documents": [
+        "docs/reference/catalyst-catalog.md#sql-function-catalog"
+      ],
+      "related_task_ids": [],
+      "depends_on": [
+        "CORE-RESOLVE-FUNCTIONS-TVF"
+      ],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [

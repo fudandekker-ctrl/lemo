@@ -1054,3 +1054,6 @@ TVF 未解析叶子/一元节点（`analysis/unresolved_table_valued_function.hp
 
 
 `analysis/unresolved_generator.hpp` 为 expressions 依赖内的纯永久表达式描述；`analysis/unresolved_star.hpp` 的实现 `plans/logical/unresolved_star.cpp` 消费 LogicalPlan/schema，因此归 `lemo_catalyst_plans`。`plans/logical/resolved_function_plans.hpp/.cpp` 同归 plans；`sql/internal/connector/v1_function.hpp` 为复用 ExpressionInfo/UnboundFunction 的无运行依赖 metadata wrapper，供 plans 和 analysis 直接使用，不链接 sql/core 执行库。ResolveFunctions 与 CatalogV2Util.load_function/SessionCatalog.lookup_function/persistent table 路由归 analysis；新增 TVF 配置沿原 lemo_sql_configuration。所有者与未实现 loader 边界见[整组规则 owner](catalyst-rules.md#resolve-functions-tvf-routing)。
+
+
+SQL routine 元数据包沿原 `lemo_catalyst_plans`：`catalog/function_resources.cpp`、`function_properties.cpp`、`user_defined_function.cpp` 与原 `sql_function.cpp` 成组登记；声明 header 在 catalog，PG ParserInterface 在 catalyst/parser，RoutineTypeRenderer 为调用期 native DDL 角色。JSON 读取只新增固定 DuckDB yyjson 源 header 的 PRIVATE include，链接继续沿原 expressions→DuckDB 公共依赖，不增加分析/角色库反向链接。CatalogFunction/资源均 owned native 值；parser 结果只在当前 owner 帧返回，不把 parser/renderer 留在声明或 PlanningSQLFunctionValue。流程与未安装 provider 边界见[目录 owner](catalyst-catalog.md#sql-function-catalog)。

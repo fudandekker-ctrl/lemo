@@ -483,3 +483,21 @@ SessionCatalog 保现有 scalar 两个引用，并增加 session/builtin table r
 缺少 session 或 builtin table registry 仍明确报能力未配置；没有构造默认空 builtin、假条目或静默旧全局链。当前 native SessionCatalog 工厂未填充这两个 provider，源 TableFunctionRegistry 伴生对象中的 builtin/函数集合与 generator/named-argument 工厂亦未由本批迁移。它们保持现有注册/原生绑定待办；不以三类核心注册表存在宣称整个 FunctionRegistry.scala 或 TVF SQL 已可运行。ResolveFunctions 的 TVF/命令/Generator/多态分支及 TABLE Lateral 规则已按[整组源码包](catalyst-rules.md#resolve-functions-tvf-routing)接续；持久表函数加载核心和 UDTF Task 仍未实现。
 
 来源实读[固定 FunctionRegistry.scala](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/analysis/FunctionRegistry.scala):184–300、1042–1163，以及固定 SessionCatalog.scala:1838–1926 的 metadata/resolve/view helper；C++ 复用现有共同基座，原两项 throw-only table 入口已由真实流程替换。测试源码实读 LookupFunctionsSuite:32–109 的未定义函数与 registry metadata/持久 exists 调用次数区分；检索 SessionCatalogSuite 未见本次 table helper 的直接案例，不把无匹配当成上游没有覆盖。没有运行上游或本项目测试。本批按用户要求未编译、测试、新增 tests 或独立 review；GC/clone 隔离、实际会话注入、视图回放、完整TVF与PG/多Worker证据均未取得。
+
+
+<a id="sql-function-catalog"></a>
+## SQL 函数目录元数据与 companion
+
+固定 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `catalog/interface.scala:123–128`、`functionResources.scala`、`UserDefinedFunction.scala`、`SQLFunction.scala` 已按完整元数据流程接续。CatalogFunction 现为含 FunctionIdentifier/className/resources 的具体不可变目录值，isUserDefinedFunction 保源 SQLFunction 精确 class 标记；不引入第二个 metastore 或 SQL 执行器。
+
+FunctionResourceType 保 jar/file/archive 三类及大小写解析，未知类型保原错误 condition/参数。FunctionResourceLoader 为原 typed 资源装载角色，Dummy per-owner 实例明确拒绝，不发起 Jar/文件/归档 I/O。资源 URI 使用 owned UTF-16（普通 URI 以 UTF-8 边界转换）：SQL 属性 JSON 按源每 **3997 个 UTF-16 code unit** 分块，前缀为三位递增十进制 index，索引达到 1000 时保 ROUTINE_PROPERTY_TOO_LARGE；chunk 可在代理对中间断开，重组后才转换回 UTF-8，不按 UTF-8 字节截断，也不逐块解码损失字符。
+
+SQLFunction 两个属性集合及 companion 已写入：源声明字段→sqlFunction.* 属性、声明属性之后 caller properties 覆盖；ExpressionInfo 路径在最后覆盖前另外合并 owner/createTime，source=sql_udf。CatalogFunction 路径只用原 sqlFunctionToProps+properties，不自行加入 metadata。目录重组只收 FileResource，保 index 稳定排序/连接，再解析属性；根据 scalar/table 分支解析返回类型、参数 schema、body/comment/boolean，并过滤 sqlFunction.*。任意本次解析异常包装 CORRUPTED_CATALOG_FUNCTION 并沿既有 PlanningFailure 捕获 cause。按固定源 fromCatalogFunction **不恢复 owner/createTime 字段**，使用构造默认 None/当前时间；不擅自更改该行为。空 scalar RETURN 与 TABLE 无 schema 保 None；目录返回类型缺失则进入损坏元数据错误。isSQLFunction 是 sqlFunction. 精确相等。catalog/namespace 和三类 referred temp names 保源键名及 JSON 数组结构。
+
+getExpressionAndQuery 先分别调用既有前端能力，再仅在 scalar 下折叠两种源形状：query=Project(单个表达式,OneRowRelation)，或 expression=ScalarSubquery(同形状 Project)。table、多个输出、有 FROM、同时有 expression/query 均保原结果，不泛化成其他子查询。parseDefault 只委派前端。UserDefinedFunction 的三类类型解析 helper 后调用 native routine type/schema 校验，对应原 CharVarcharUtils 边界，不在规划层新增类型解释器。
+
+**必要 native 适配：** ParserInterface 是调用期 PG 适配角色，返回当前 owner 的永久 expression/plan 及 DuckDB AnnotatedType/PlanSchema；类型/DDL 格式由调用期 RoutineTypeRenderer 提供。SQLFunction 不持有 parser、renderer、connection 或闭包，也不通过全局 callback 查询它们。新增显式 renderer 的 to_catalog_function/to_expression_info 重载执行完整源编码；既有无参数方法为兼容保留，并继续明确拒绝尚未安装 native renderer，不虚构 DataType.sql/字段 DDL。具体 PG parser/类型 formatter/CHAR-VARCHAR 策略仍待既有边界安装，未据声明接口放行 SQL。JSON 对象读取复用已固定 DuckDB 的 yyjson，编码使用已有字符串 escaping；键顺序按 C++ map 确定，不承诺与 JVM HashMap 的字节顺序相同。当前只接受真实 string map，不串行化规划对象或行/值。
+
+源码实读：[固定 SQLFunction.scala](https://raw.githubusercontent.com/apache/spark/29434ea766b0fc3c3bf6eaadb43a8f931133649e/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/catalog/SQLFunction.scala)全文、UserDefinedFunction.scala 全文、functionResources.scala 全文、interface.scala 对应三字段类，以及 UserDefinedFunctionErrors.routinePropertyTooLarge/QueryCompilationErrors.resourceTypeNotSupportedError。测试源码读取固定 `execution/SQLFunctionSuite.scala:31–82` 的 scalar/body-subquery/table/default 入口，以及当前 wrappers test 的 metadata/无 adapter 拒绝断言；这些不是本包的运行证据。**没有执行编译、测试、新增测试或独立 review**。非字符串 catalog JSON 的 Jackson coercion、异常输入 Unicode/JSON 诊断等策略兼容未核完整；不把这些外围覆盖视为新权威。
+
+剩余主干仍为 SessionCatalog 的 qualification/cache/external load/register/同步和实际目录接入、SQL 函数展开/绑定及 native Task/PG 多 Worker；本包只是其完整元数据依赖，不称持久函数装载已实现或目录往返已验证。SQL wrapper 与清理归[原 owner](catalyst-rules.md#eliminate-sql-function-node)，不增加一次执行阶段或改变 Attempt/输出恢复状态。

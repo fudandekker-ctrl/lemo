@@ -157,6 +157,9 @@ if(NOT EXISTS "${LEMO_BOOST_ROOT}/include/boost/multiprecision/cpp_int.hpp" OR
   message(FATAL_ERROR "Prepare pinned Boost headers through scripts/prepare_dev.py or scripts/run_tests.py")
 endif()
 lemo_module(lemo_catalyst_plans
+  src/catalyst/catalog/function_resources.cpp
+  src/catalyst/catalog/function_properties.cpp
+  src/catalyst/catalog/user_defined_function.cpp
   src/catalyst/plans/logical/function_table_subquery_argument_expression.cpp
   src/catalyst/plans/logical/python_udtf_analyze_result.cpp
   src/catalyst/plans/logical/unresolved_polymorphic_python_udtf.cpp
@@ -176,6 +179,8 @@ lemo_module(lemo_catalyst_plans
   src/catalyst/plans/logical/query_plan_constraints.cpp
   src/catalyst/plans/logical/statistics.cpp src/catalyst/plans/logical/stats_estimation/project_estimation.cpp src/catalyst/plans/logical/stats_estimation/aggregate_estimation.cpp src/catalyst/plans/logical/stats_estimation/filter_estimation.cpp src/catalyst/plans/logical/stats_estimation/join_estimation.cpp src/catalyst/plans/logical/stats_estimation/union_estimation.cpp src/catalyst/plans/logical/stats_estimation/column_stats_map.cpp src/catalyst/plans/logical/stats_estimation/value_interval.cpp src/catalyst/plans/logical/stats_estimation/estimation_utils_histogram.cpp src/catalyst/plans/logical/distinct_key_helpers.cpp src/catalyst/plans/logical/hints.cpp)
 target_link_libraries(lemo_catalyst_plans PUBLIC lemo_catalyst_expressions)
+target_include_directories(lemo_catalyst_plans SYSTEM PRIVATE
+  "${DUCKDB_ROOT}/source/third_party/yyjson/include")
 target_link_libraries(lemo_catalyst_duckdb PUBLIC lemo_catalyst_plans)
 target_include_directories(lemo_catalyst_plans SYSTEM PUBLIC "${LEMO_BOOST_ROOT}/include")
 target_compile_definitions(lemo_catalyst_plans PUBLIC BOOST_MP_STANDALONE)

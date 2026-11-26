@@ -2482,7 +2482,7 @@ C++规则借用所属query Optimizer，生命周期不得超过owner；这是Sca
 
 | 所属模块 / 待办 | 影响与完成条件 |
 |---|---|
-| catalog / SQLFunction 方法与 companion | 完整字段已有；函数体解析、CatalogFunction 持久化、ExpressionInfo 属性编码显式抛 unsupported。按固定源补齐全部 companion/编码与 PG adapter 后，用真实目录往返和函数体绑定验证，不以简化描述替代 |
+| catalog / SQLFunction 方法与 companion | 完整字段、函数体两种简化及 companion/目录编码已按[元数据源码包](catalyst-catalog.md#sql-function-catalog)写入；PG ParserInterface/类型 DDL renderer 具体 provider 未安装。显式带 renderer 的编码路径已有，无参数入口仍拒绝缺 adapter；实际目录往返/绑定尚未验证 |
 | analysis / SQL 函数解析与权限 | ResolveSQLFunctions、参数默认值/重载、正式 TABLE 参数节点和 PG ACL 尚未接通；合法输入须原生绑定、未支持路径须明确拒绝后才可声明 SQL UDF 入口可用 |
 | optimizer / FinishAnalysis | 本清理规则已有；[完整17步收尾及显式子查询递归](#finish-analysis-pipeline)已组装，默认 Optimizer 继续拒绝未完成编排，不安装缩减链 |
 | execution / 验证边界 | 本批无 SQL UDF SQL 入口、Task、并发跨线程上下文传播或恢复运行证据；计算仍由 DuckDB 承担 |
