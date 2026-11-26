@@ -1,4 +1,5 @@
 #include "lemo/execution/replicate_rows_exec.hpp"
+#include "lemo/execution/joins/full_outer_stage_exec.hpp"
 #include "lemo/execution/joins/broadcast_nested_loop_join_exec.hpp"
 #include "lemo/execution/joins/sort_merge_join_exec.hpp"
 #include "lemo/execution/rdd_scan_exec.hpp"
@@ -469,24 +470,65 @@ NativeSparkPlanRDDBackend::BatchRDDPtr NativeSparkPlanRDDBackend::cartesian_prod
     const auto left = access.cast<const NativeBatchPlanningRDD>(l), right = access.cast<const NativeBatchPlanningRDD>(r);
     require(node && left && right && left->context() == context() && right->context() == context() &&
         left->services() == services() && right->services() == services(),
-        "Cartesian requires same-query fixed-source inputs");
+        "Cartesian requires its actual same-query native inputs");
     if (left->get_num_partitions()==0 || right->get_num_partitions()==0)
         return c::NodeFactory<NativeEmptyPlanningRDD>::make(access,node,services_attachment(),left,right);
-    const auto qualify = [&](NativeBatchPlanningRDD::Ptr parent) {
-        require(parent->get_num_partitions() > 0 && !parent->region()->output().empty(),
-            "Cartesian requires a positive source partition domain and business columns");
+    const auto qualify = [&](const auto &self, NativeBatchPlanningRDD::Ptr parent) -> void {
         auto current = parent;
         while (const auto narrow = access.cast<const NativeNarrowPlanningRDD>(current)) {
-            const auto expressions = current->region()->expressions();
-            require((access.cast<const e::ProjectExec>(current->region()) || access.cast<const e::FilterExec>(current->region())) &&
-                std::all_of(expressions.begin(), expressions.end(),
-                    [](const auto &expression) { return expression->deterministic(); }),
-                "Cartesian inputs support deterministic Project/Filter only");
+            require(narrow->native_core()->get_storage_level()->equals(*storage::StorageLevel::none()) &&
+                !narrow->native_core()->is_checkpointed_and_materialized(),
+                "Cartesian does not support cached/checkpointed input lineage");
+            if (access.cast<const e::joins::FullOuterStageExec>(narrow->region())) {
+                NativeNarrowPlanningRDD::validate_input(narrow->region(), narrow->parent(), {}, {},
+                    narrow->services(), narrow->context());
+                break;
+            }
+            const auto sort = access.cast<const e::SortExec>(narrow->region());
+            const auto limit = access.cast<const e::BaseLimitExec>(narrow->region());
+            if (sort || limit) {
+                NativeNarrowPlanningRDD::validate_input(narrow->region(), narrow->parent(),
+                    narrow->sort_binding(), narrow->limit_binding(), narrow->services(), narrow->context());
+                if (sort) {
+                    require(bool(narrow->sort_binding()), "Cartesian Sort input lost its native binding");
+                    narrow->sort_binding()->validate(*sort, narrow->parent()->region()->output(),
+                        native_rdd_task_output_schema(*narrow->parent()));
+                } else {
+                    require(bool(narrow->limit_binding()), "Cartesian Limit input lost its phase binding");
+                    narrow->limit_binding()->validate(*limit, *narrow->parent());
+                }
+            } else {
+                require(::lemo::is_native_projection(current->region()) || access.cast<const e::FilterExec>(current->region()),
+                    "Cartesian input requires P/F or an authenticated computed producer");
+                const auto expressions = current->region()->expressions();
+                require(std::all_of(expressions.begin(), expressions.end(),
+                    [](const auto &expression) { return expression && expression->deterministic(); }),
+                    "Cartesian inputs require deterministic Project/Filter");
+            }
+            // Qualify the lineage, but materialize parent itself. In particular,
+            // a Sort/Limit is never replayed over a newly discovered source.
             current = narrow->parent();
         }
-        require(bool(access.cast<const NativeDataSourcePlanningRDD>(current)), "Cartesian requires fixed-source inputs");
+        const auto coalesced = access.cast<const NativeCoalescedPlanningRDD>(current);
+        if (coalesced) {
+            coalesced->validate();
+            self(self, coalesced->parent());
+        }
+        const auto full = access.cast<const NativeNarrowPlanningRDD>(current);
+        require((full && access.cast<const e::joins::FullOuterStageExec>(full->region())) ||
+            access.cast<const NativeDataSourcePlanningRDD>(current) || access.cast<const NativeRangePlanningRDD>(current) ||
+            access.cast<const NativeLocalTablePlanningRDD>(current) || access.cast<const NativeOneRowPlanningRDD>(current) ||
+            access.cast<const NativeEmptyPlanningRDD>(current) || access.cast<const NativeUnionPlanningRDD>(current) ||
+            access.cast<const NativeAggregatePlanningRDD>(current) || access.cast<const NativeWindowPlanningRDD>(current) ||
+            access.cast<const NativeJoinPlanningRDD>(current) || access.cast<const NativeBroadcastJoinPlanningRDD>(current) ||
+            access.cast<const NativeShuffledPlanningRDD>(current) || access.cast<const NativeCollectLimitPlanningRDD>(current) ||
+            access.cast<const NativeTakeOrderedPlanningRDD>(current) || access.cast<const NativeCartesianPlanningRDD>(current) || coalesced,
+            "Cartesian requires a qualified actual native producer");
+        require(current->native_core()->get_storage_level()->equals(*storage::StorageLevel::none()) &&
+            !current->native_core()->is_checkpointed_and_materialized(),
+            "Cartesian does not support cached/checkpointed producers");
     };
-    qualify(left); qualify(right);
+    qualify(qualify, left); qualify(qualify, right);
     require(uint64_t(left->get_num_partitions()) * uint64_t(right->get_num_partitions()) <= max_execution_partitions,
         "Cartesian partition product exceeds execution capacity");
     const auto prepare = [&](NativeBatchPlanningRDD::Ptr parent) {

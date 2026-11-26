@@ -111,11 +111,20 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
     const auto dependencies = prepared_core.get().get()->dependencies();
     if (dependencies->size() != inputs.size())
         throw std::invalid_argument("native planning inputs differ from the original RDD dependencies");
+    // A Cartesian map is an identity facade for an already qualified actual
+    // computation, not another physical consumer of its recipe leaf.
+    const auto cartesian_map = std::dynamic_pointer_cast<NativeCartesianMapRDD>(prepared_core.get().get());
+    if (cartesian_map) {
+        require(inputs.size() == 1 && inputs[0] && cartesian_map->parent() == inputs[0]->native_core() &&
+            region->fast_equals(*inputs[0]->region()) && same_attributes(region->output(), inputs[0]->region()->output()) &&
+            cartesian_map->input_schema() == native_rdd_task_output_schema(*inputs[0]),
+            "Cartesian map facade changed its actual producer or complete output layout");
+    }
     for (size_t i = 0; i < inputs.size(); ++i) {
         execution::PlanningRDD::Ptr input = inputs[i];
         if (!input) throw std::invalid_argument("native planning RDD has a null actual input");
         const auto partition_input=find_native_partition_input(*inputs[i]);
-        if(partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
+        if(!cartesian_map && partition_input && (access.cast<const NativeRangePlanningRDD>(partition_input) || partition_input->get_num_partitions()>0))
             require(bool(::lemo::is_native_projection(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
                 bool(access.cast<const execution::ExpandExec>(region)) || bool(access.cast<const execution::ReplicateRowsExec>(region)) || bool(access.cast<const execution::joins::FullOuterStageExec>(region)) || bool(access.cast<const execution::CollectMetricsExec>(region)) ||
                 bool(access.cast<const execution::aggregate::HashAggregateExec>(region)) ||
@@ -137,7 +146,7 @@ NativeBatchPlanningRDD::BaseGCArgs NativeBatchPlanningRDD::prepare_base(executio
                   access.cast<const catalyst::RangePartitioning>(region->output_partitioning())) &&
                  !access.cast<const NativeCollectLimitPlanningRDD>(inputs[i])),
                 "partition input requires a qualified narrow, collection or Exchange consumer");
-        if (find_native_one_row_input(*inputs[i]))
+        if (!cartesian_map && find_native_one_row_input(*inputs[i]))
             require(bool(::lemo::is_native_projection(region)) || bool(access.cast<const execution::FilterExec>(region)) ||
                 bool(access.cast<const execution::ExpandExec>(region)) || bool(access.cast<const execution::ReplicateRowsExec>(region)) || bool(access.cast<const execution::joins::FullOuterStageExec>(region)) || bool(access.cast<const execution::CollectMetricsExec>(region)) ||
                 bool(access.cast<const execution::aggregate::HashAggregateExec>(region)) ||
