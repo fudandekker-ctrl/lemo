@@ -1375,7 +1375,7 @@ SparkOptimizer 的 PartitionPruning batch 按源固定顺序注册两条真实�
 固定来源：实际核读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` ShuffleExchangeExec.scala:213–227 的零 inputRDD 分区→Future.successful(null)，QueryStageExec.scala:224–234 的完成后 Option(stats)，以及 ShufflePartitionsUtilSuite.scala:268–283 的非空 maps 全零桶规格；并核本项目 query_stage_test 的 typed-null 完成断言、shuffle_partitions_util_test 的 None/全零/零长统计区别。采纳源完成/None 语义，native sparse summary 和数字 DTO 是既有边界适配。未核读上游全部用例，未运行 JVM suite。本包未新增测试、未编译/测试/review，无运行报告；零 map 单 Hash、混合空/非空分支、相关优化关闭、取消及 Result 读取生命周期仍须集中验收，T29 不关闭。
 
 <a id="native-source-replan-graph"></a>
-## Source 候选图重新降低与安装（Hash 图已完成聚焦网络验证）
+## Source 候选图重新降低与安装（共用生产编译接线待验收，原 Hash 路径有聚焦证据）
 
 2026-11-26 当前端到端任务已授权实施、构建与聚焦验证。下述 Hash 图网络夹具及 PG 三种开关配置的通过证据对应合并前 `e0ca21d7c`（r5 内容）；相关回归的实际失败另列，不声明整仓或完整 AQE 验收通过，T15/T29 保持开放。随后整合 main `d54d9713d` 时保留双侧 NativeJob/registry 接口和同一 owner，并补齐退休域、指标完成 adapter 及 compilation 原子发布的交接。按用户明确要求不继续编译验证，集成 runner `runs/test-runner/aqe-main-integration-r2-20261126/report.json` 为 interrupted、无测试结果；当前合并交付只完成差异及静态审查，不能将原通过报告外推为合并制品已验收。固定 Stage/父域是旧读区间修订的限制，下一不可变版本可以重新降低未启动后缀，不能修改已派发 Task、重新执行上游来冒充物化复用，或增加输出选择权威。
 
@@ -1491,7 +1491,7 @@ Worker 准入后，原 Coordinator 调用 source observer 的 validate_source_re
 
 固定依据实读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` ASPE.scala:362–381 的成本选择/PP-LP 采用、585–616 的两次源缓存选择和 QueryStageExec.scala:209–220 的实际复用；AdaptiveQueryExecSuite.scala:520–536 的 Exchange reuse 断言。本项目原 compiler/prefix/read replay、registry 原 runtime/alias/版本安装、原 NativeJob 和 Coordinator 的 prepare/admit/commit/finish 已静态对账；未核读完整上游重规划/取消 suite。保持 source 创建与缓存选择权威，额外预备元数据和复核是 C++ Worker 准入边界适配，不宣称上游有本项目的 version-install API。
 
-源码已写入，待发布；未编译、未运行测试或独立 review，无本批报告。原聚焦 PG/网络报告只对应旧 SHA，不能外推为这次路径替换通过。旧 CollectMetrics 拒绝断言仍待集中维护；source 创建点第二次 cache_stage 与优化后 Stage 选择的完整协调、mapper/split 与特殊属性输入域仍未闭合。本批是共用准备链和回执的代码接线，不宣称完整 AQE 验收完成；需后续集中验证原代表性查询、多个/共享输入、零域、缓存开启/关闭、Worker 拒绝、安装异常、失效/取消及 GC 生命周期。
+源码已以 `194c2f4d0` 及合并 `c91137895` 发布远端 main；未编译、未运行测试或独立 review，无本批报告。原聚焦 PG/网络报告只对应旧 SHA，不能外推为这次路径替换通过。旧 CollectMetrics 拒绝断言仍待集中维护；source 创建点第二次 cache_stage 与优化后 Stage 选择的完整协调、mapper/split 与特殊属性输入域仍未闭合。本批是共用准备链和回执的代码接线，不宣称完整 AQE 验收完成；需后续集中验证原代表性查询、多个/共享输入、零域、缓存开启/关闭、Worker 拒绝、安装异常、失效/取消及 GC 生命周期。
 
 ### 主干编译组件的独立交付记录
 
