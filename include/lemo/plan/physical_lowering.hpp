@@ -132,6 +132,17 @@ struct PhysicalStageLoweringOptions {
     bool adaptive_coalesce = true;
     std::optional<bool> describe_exchange_reuse;
 };
+// Compiler-only provenance of an external input after region fusion. The
+// original computation partition/port and final Task port are different domains.
+// Never encoded in Tasks or used as output/Attempt selection authority.
+struct ComputationInputOrigin {
+    uint32_t computation = 0, partition = 0, port = 0;
+};
+struct PhysicalTaskInputTrace {
+    ComputationInputOrigin origin;
+    uint32_t stage = 0, task = 0, port = 0;
+    std::optional<uint32_t> read_group;
+};
 struct LoweringResult {
     PlanIdentity identity;
     SessionId session;
@@ -145,6 +156,7 @@ struct LoweringResult {
     std::vector<PhysicalStageTrace> traces;
     std::map<OutputRef,OutputRef> reused_exchanges;
     std::set<NodeId> pruned_nodes;
+    std::vector<PhysicalTaskInputTrace> input_origins;
 };
 // Implemented in master/planning. Factory borrows the native session only for
 // this call; returned plans/fragments own their bytes and contain no callbacks.

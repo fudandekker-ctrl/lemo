@@ -68,6 +68,8 @@ public:
         uint32_t producer_stage, exchange_id, output_port, buckets;
         uint32_t lowered_producer_stage, lowered_exchange_id, lowered_output_port;
         execution::PartitionSpecs partition_specs;
+        std::vector<NativeRDDPath> paths;
+        std::vector<NativeResultPlanBinding::ReadInput> native_reads;
     };
     static std::unique_ptr<NativeSourceReplanCompilation> compile(
         execution::PlanningOwnerAccess &, execution::QueryExecutionSession::Ptr,
