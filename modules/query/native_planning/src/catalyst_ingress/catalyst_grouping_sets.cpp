@@ -167,7 +167,19 @@ c::LogicalPlan::Ptr lower_native_grouping_sets(d::Connection &connection, const 
     auto access = c::CurrentAccess::get();
     std::unordered_map<const c::LogicalPlan *, GroupingContext> contexts;
     auto lowered = plan->transform_up([&](const LP &node) -> std::optional<LP> {
-        auto working = node;
+        auto working = node->transform_expressions_up([&](const Expr &expression) -> std::optional<Expr> {
+            const auto query = access.cast<const c::SubqueryExpression<c::LogicalPlan>>(expression);
+            if (!query) return {};
+            // QueryPlan's ordinary tree traversal does not enter embedded
+            // plans. Each subquery needs its own grouping context and public
+            // root projection: its private gid must never become a result
+            // column or capture the enclosing aggregate's gid.
+            const auto prepared = lower_native_grouping_sets(connection, query->plan());
+            if (prepared == query->plan()) return {};
+            const auto result = query->with_new_plan(prepared);
+            result->copy_tags_from(*query);
+            return result;
+        });
         const auto children = node->children();
         const bool carries = children.size() == 1 && contexts.count(&*children[0]) &&
             (access.cast<const c::Project>(node) || access.cast<const c::Filter>(node) || access.cast<const c::SubqueryAlias>(node) ||
