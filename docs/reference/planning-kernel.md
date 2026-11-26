@@ -358,7 +358,19 @@ ReadBuilder新增测试覆盖同源多occurrence、fresh builder、原query变�
 
 本入口保留现有NativeQuery内部Schema唯一名校验；直接构造重名内部字段的描述仍在ingress拒绝。该限制不等于PG公开结果重名被拒绝：[原PG适配](../../src/frontend/pg/plan_adapter.c)的native_field/native_target_fields按输出位置产生唯一__pg_col_N内部名，公开标签由原PG结果描述交接，不参与内部ExprId绑定。既有[PG COUNT验收](catalyst-catalog.md#pg-count-到原两阶段聚合的交接)包含三个相同duplicate公开标签并核RowDescription；本次未修改前端、wire或Schema校验。永久Catalyst属性仍各自保留实际ExprId/ordinal，不能以公开标签相同合并身份。
 
-三元及更多BoolExpr.args当前明确拒绝（现有PG owned描述与validator允许多元，adapter仅接二元）；影响是该入口尚不能接多条件合取/析取的此种描述，归ingress标量适配待办。完成时按固定Spark的二元节点组成机制转换并验证求值顺序、NULL与深度，不新建n元临时算子，也不扩大本批实现。
+<a id="bound-predicate-adaptation"></a>
+### PG 已绑定布尔条件树的适配（源码已写入，未运行）
+
+实际输入仍是 PG 已绑定的 owned 表示。只读核对原 `plan_adapter.c`：BoolExpr 的 AND/OR 已保留全部 args，NOT 已映射为固定 Scalar("not")；BooleanTest 已映射 IsNull/IsNotNull 或固定 distinct_from/Not 组合。原 DTO validator 允许多元连接，沿既有 scalar contract 核固定操作名和 arity，不是待解析函数调用。本包不修改 PG、DTO/wire、名称查找或权限流程。
+
+[Builder::scalar_value](../../src/native_planning/catalyst_query.cpp)对至少两个已绑定 BOOLEAN 参数按原顺序逐个适配，再复用既有 `PredicateHelper::build_balanced_predicate` 组成永久二元 And/Or；不扁平化跨不同操作的子树，不去重/排序叶子，不在 adapter 求值或化简。相邻成对构造避免为宽 BoolExpr 生成线性深度链；额外 n-2 个永久连接节点计入已有共享100000 entry预算，原 DTO 深度/每节点宽度检查保留。NOT 仅接受一个实际 BOOLEAN child；`<>` 为 Not(原生已绑定 EqualTo)，distinct_from 为 Not(原生已绑定 EqualNullSafe)，后两者新增的 Not 也计预算。BooleanTest 的双重 Not 保留给原优化器处理，不提前改写原表达式的求值结构。
+
+WHERE、Join ON、HAVING 与投影共用原 scalar 入口及各自 visible 输出；比较孩子必须符合原 native 同型绑定资格，布尔孩子必须确为 BOOLEAN。NOT/多元连接继续传递调用方已有 predicate_offsets 资格，不把固定来源 WHERE 的受控算术政策扩到 Join/HAVING/其它标量族。原子节点和子查询/生成器/类型等未资格叶子仍明确拒绝。Analyzer 承接实际 Not 与 EqualNullSafe，并逐层核作用域、resolved、输入类型和当前原生比较事实；Optimizer Before/After、Task compiler 原本已有这些永久类，不增加绕过它们的执行通道。
+
+固定依据实际核读 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 predicates.scala::PredicateHelper.buildBalancedPredicate、And/Or/Not 的 Boolean/NULL 合同，以及 AstBuilder 的 NEQ→Not(EqualTo)、NSEQ→EqualNullSafe 映射（仅作已有绑定表示到节点的参照，不迁入 parser）。读取 PredicateSuite 的 3VL Not、AND/OR/EqualTo/EqualNullSafe 主题、本项目已有 BooleanSimplification 的原生三值/否定夹具及 LikeSimplification 的平衡重建叶序夹具源码；没有运行它们。计算仍由 CatalystExpressionCompiler 构造 DuckDB BoundConjunction/BoundOperator/BoundComparison，并交原 Task 执行；另读当前固定 DuckDB 2.0.0 execute_conjunction/execute_operator 的 And/Or/Not 向量路径。翻译保持叶子顺序，不承诺 DuckDB optimizer/filter/vector 执行与 Scala interpreted eval 或 PG 的异常/短路次数一致，不引入 C++ 求值内核。
+
+**未验收：** 未编译、测试或独立 review；真实 PG/多 Worker 的多元条件、NULL、BooleanTest、否定、宽/嵌套树、错误作用域及开关组合未运行。本轮未新增或修改测试；`tests/native_planning/catalyst_query_test.cpp` 的旧三元 conjunction 必须拒绝断言已不代表新源码，留后续获授权的大批次调整，不将其存在当通过依据。原有限定二元条件报告不扩为本包证据。
+
 
 <a id="native-pg-ranking-window"></a>
 ### PG global ranking Window 到永久 LP

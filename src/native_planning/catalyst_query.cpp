@@ -22,7 +22,7 @@ namespace c=catalyst;
 namespace d=duckdb;
 namespace {
 void require(bool value,const char *message) { if (!value) throw std::invalid_argument(message); }
-class Builder {
+class Builder : private c::PredicateHelper {
 public:
     Builder(d::Connection &connection, NativeQueryTable::ReadBuilder read_builder,size_t &expanded_entries)
         : connection_(connection), read_builder_(std::move(read_builder)),expanded_entries_(expanded_entries) {}
@@ -527,8 +527,38 @@ private:
         if (value->kind==ExpressionKind::BooleanLiteral) { require(value->children.empty() && (value->integer==0 || value->integer==1) && decode_duckdb_type(value->type)==d::LogicalType::BOOLEAN,"Catalyst ingress BOOLEAN literal contract");return c::NodeFactory<c::Literal>::make(access, d::Value::BOOLEAN(value->integer!=0)); }
         if (value->kind==ExpressionKind::TextLiteral) { require(value->children.empty() && decode_duckdb_type(value->type)==d::LogicalType::VARCHAR,"Catalyst ingress text literal contract");return c::NodeFactory<c::Literal>::make(access, d::Value(value->name)); }
         if (value->kind==ExpressionKind::And || value->kind==ExpressionKind::Or) {
-            require(value->children.size()==2,"Catalyst ingress boolean arity");auto left=scalar(value->children[0],visible,predicate_offsets),right=scalar(value->children[1],visible,predicate_offsets);require(left->data_type()==d::LogicalType::BOOLEAN && right->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress boolean operands");
-            if (value->kind==ExpressionKind::And) return c::NodeFactory<c::And>::make(access, left,right);return c::NodeFactory<c::Or>::make(access, left,right);
+            require(value->children.size()>=2,"Catalyst ingress boolean arity");
+            // The bound PG representation is n-ary; permanent Spark nodes
+            // remain binary. Charge the additional nodes, keep leaf order,
+            // and reuse the source helper rather than building a deep spine.
+            consume_entries(value->children.size()-2);
+            c::Expression::Children operands;
+            operands.reserve(value->children.size());
+            for (const auto &child:value->children) {
+                auto operand=scalar(child,visible,predicate_offsets);
+                require(operand->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress boolean operands");
+                operands.push_back(std::move(operand));
+            }
+            return build_balanced_predicate(std::move(operands),
+                [&](const c::Expression::Ptr &left,const c::Expression::Ptr &right)->c::Expression::Ptr {
+                    if (value->kind==ExpressionKind::And) return c::NodeFactory<c::And>::make(access,left,right);
+                    return c::NodeFactory<c::Or>::make(access,left,right);
+                });
+        }
+        if (value->kind==ExpressionKind::Scalar && value->name=="not") {
+            require(value->children.size()==1,"Catalyst ingress NOT arity");
+            auto child=scalar(value->children[0],visible,predicate_offsets);
+            require(child->data_type()==d::LogicalType::BOOLEAN,"Catalyst ingress NOT operand");
+            return c::NodeFactory<c::Not>::make(access,child);
+        }
+        if (value->kind==ExpressionKind::Scalar && value->name=="distinct_from") {
+            require(value->children.size()==2,"Catalyst ingress DISTINCT FROM arity");
+            consume_entries(1); // One bound description becomes Not(EqualNullSafe).
+            auto left=scalar(value->children[0],visible,predicate_offsets);
+            auto right=scalar(value->children[1],visible,predicate_offsets);
+            auto equality=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_equality(
+                c::NodeFactory<c::EqualNullSafe>::make(access,left,right));
+            return c::NodeFactory<c::Not>::make(access,equality);
         }
         if (value->kind==ExpressionKind::IsNull || value->kind==ExpressionKind::IsNotNull) { require(value->children.size()==1,"Catalyst ingress null predicate arity");auto child=scalar(value->children[0],visible);if(value->kind==ExpressionKind::IsNull)return c::NodeFactory<c::IsNull>::make(access, child);return c::NodeFactory<c::IsNotNull>::make(access, child); }
         if (value->kind==ExpressionKind::Compare) {
@@ -557,13 +587,16 @@ private:
                     "Catalyst ingress arithmetic predicate requires BIGINT operands");
             }
             execution::PlanningBorrow<const c::BinaryComparison> result;
-            if(value->name=="=") result=c::NodeFactory<c::EqualTo>::make(access, left,right);
+            if(value->name=="=" || value->name=="<>") result=c::NodeFactory<c::EqualTo>::make(access, left,right);
             else if(value->name=="<") result=c::NodeFactory<c::LessThan>::make(access, left,right);
             else if(value->name=="<=") result=c::NodeFactory<c::LessThanOrEqual>::make(access, left,right);
             else if(value->name==">") result=c::NodeFactory<c::GreaterThan>::make(access, left,right);
             else if(value->name==">=") result=c::NodeFactory<c::GreaterThanOrEqual>::make(access, left,right);
             else throw std::invalid_argument("Catalyst ingress comparison operator is not yet supported");
-            return CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_comparison(result);
+            if (value->name=="<>") consume_entries(1);
+            auto bound=CatalystExpressionCompiler(connection_,c::AttributeSeq(visible)).bind_comparison(result);
+            if (value->name=="<>") return c::NodeFactory<c::Not>::make(access,bound);
+            return bound;
         }
         throw std::invalid_argument("Catalyst ingress scalar family is not yet supported");
     }

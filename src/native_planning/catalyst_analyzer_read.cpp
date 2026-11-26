@@ -176,7 +176,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
     if (exact<c::AttributeReference>(*expression)) {
         check_attribute(static_cast<const c::AttributeReference &>(*expression), visible);
     } else if ((mixed_distinct_scope && exact<c::Coalesce>(*expression)) || exact<c::Alias>(*expression) || exact<c::Literal>(*expression) || exact<c::And>(*expression) ||
-        exact<c::Or>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
+        exact<c::Or>(*expression) || exact<c::Not>(*expression) || exact<c::IsNull>(*expression) || exact<c::IsNotNull>(*expression)) {
         // These are the real permanent classes emitted by the PG/native adapter.
     } else if (exact<c::Cast>(*expression)) {
         const auto cast = c::CurrentAccess::get().cast<const c::Cast>(expression);
@@ -203,7 +203,7 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         require(order->binding_matches_input() && rebound->native_binding() &&
             *rebound->native_binding()==*order->native_binding(),
             "native read Sort ordering binding differs from its actual backend");
-    } else if (exact<c::EqualTo>(*expression) || exact<c::LessThan>(*expression) ||
+    } else if (exact<c::EqualTo>(*expression) || exact<c::EqualNullSafe>(*expression) || exact<c::LessThan>(*expression) ||
         exact<c::LessThanOrEqual>(*expression) || exact<c::GreaterThan>(*expression) ||
         exact<c::GreaterThanOrEqual>(*expression)) {
         const auto comparison = c::CurrentAccess::get().cast<const c::BinaryComparison>(expression);

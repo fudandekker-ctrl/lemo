@@ -3166,6 +3166,37 @@
       ],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-BOUND-PREDICATE-ADAPTATION",
+      "title": "统一PG已绑定布尔条件树到永久谓词的适配",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-BOUND-PREDICATE-ADAPTATION",
+      "source": "固定Spark4.0.1 PredicateHelper.buildBalancedPredicate与And/Or/Not、AstBuilder比较节点映射及PredicateSuite三值主题；现有PG owned布尔表示和native比较/Task消费者。",
+      "goal": "不重做前端绑定，将PG多元条件、固定NOT及不等/NULL-safe否定统一接永久二元谓词，保作用域/类型/叶序与翻译预算。",
+      "acceptance": "Builder与Analyzer实际接线；真实PG、Worker、NULL/布尔测试、否定、宽/嵌套表达式与错误/开关边界另行验收。",
+      "status": "待验收",
+      "published": false,
+      "accepted": false,
+      "delivery": "源码已写入，待提交/发布；未编译/测试/独立review。",
+      "next": "发布完整源码包；后续授权批次更新旧n-ary拒绝断言并验收实际绑定后消费者。",
+      "note": "共用原scalar可见域；NOT和连接仅传调用方已有算术资格，比较真实native绑定。新增二元节点计原100000预算，不造n元类/解析器/前端规则/执行协议；叶子资格保持。没有修改或执行测试，不把既有二元报告扩为本包通过。",
+      "documents": [
+        "docs/reference/planning-kernel.md#bound-predicate-adaptation"
+      ],
+      "related_task_ids": [
+        "CORE-BOUND-QUERY-BLOCK-INGRESS"
+      ],
+      "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [
@@ -30012,6 +30043,37 @@
           "CORE-BOUND-QUERY-BLOCK-INGRESS",
           "CORE-NATIVE-KEY-ONLY-DISTINCT"
         ],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-BOUND-PREDICATE-ADAPTATION",
+        "title": "统一PG已绑定布尔条件树到永久谓词的适配",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-BOUND-PREDICATE-ADAPTATION",
+        "source": "固定Spark4.0.1 PredicateHelper.buildBalancedPredicate与And/Or/Not、AstBuilder比较节点映射及PredicateSuite三值主题；现有PG owned布尔表示和native比较/Task消费者。",
+        "goal": "不重做前端绑定，将PG多元条件、固定NOT及不等/NULL-safe否定统一接永久二元谓词，保作用域/类型/叶序与翻译预算。",
+        "acceptance": "Builder与Analyzer实际接线；真实PG、Worker、NULL/布尔测试、否定、宽/嵌套表达式与错误/开关边界另行验收。",
+        "status": "待验收",
+        "published": false,
+        "accepted": false,
+        "delivery": "源码已写入，待提交/发布；未编译/测试/独立review。",
+        "next": "发布完整源码包；后续授权批次更新旧n-ary拒绝断言并验收实际绑定后消费者。",
+        "note": "共用原scalar可见域；NOT和连接仅传调用方已有算术资格，比较真实native绑定。新增二元节点计原100000预算，不造n元类/解析器/前端规则/执行协议；叶子资格保持。没有修改或执行测试，不把既有二元报告扩为本包通过。",
+        "documents": [
+          "docs/reference/planning-kernel.md#bound-predicate-adaptation"
+        ],
+        "related_task_ids": [
+          "CORE-BOUND-QUERY-BLOCK-INGRESS"
+        ],
+        "depends_on": [],
         "reports": [],
         "updated": "2026-11-26"
       }
