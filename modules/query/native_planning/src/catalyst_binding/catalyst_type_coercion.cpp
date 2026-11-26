@@ -19,6 +19,7 @@
 #include <duckdb/planner/expression/bound_comparison_expression.hpp>
 #include <duckdb/planner/expression/bound_cast_expression.hpp>
 #include <duckdb/planner/expression/bound_reference_expression.hpp>
+#include <duckdb/planner/expression/bound_operator_expression.hpp>
 #include "lemo/catalyst/analysis/check_analysis.hpp"
 #include <duckdb/function/cast/cast_function_set.hpp>
 #include <duckdb/function/function_binder.hpp>
@@ -106,6 +107,16 @@ namespace {
 d::unique_ptr<d::Expression> coercion_binding_probe(d::Connection &connection, const c::Expression::Ptr &expression) {
     if (const auto *alias = dynamic_cast<const c::Alias *>(&*expression)) return coercion_binding_probe(connection, alias->child());
     if (const auto *positive = dynamic_cast<const c::UnaryPositive *>(&*expression)) return coercion_binding_probe(connection, positive->child());
+    if (const auto *attempt = dynamic_cast<const c::TryArithmeticExpression *>(&*expression))
+        return coercion_binding_probe(connection, attempt->replacement());
+    if (const auto *attempt = dynamic_cast<const c::TryEval *>(&*expression)) {
+        // TRY is a computed value, even when its child is a literal. Preserve
+        // that binding class rather than exposing an INTEGER/STRING_LITERAL
+        // to the conditional overload/type merge through an identity unwrap.
+        auto native=d::make_uniq<d::BoundOperatorExpression>(d::ExpressionType::OPERATOR_TRY,attempt->data_type());
+        native->GetChildrenMutable().push_back(d::make_uniq<d::BoundReferenceExpression>(attempt->data_type(),0));
+        return native;
+    }
     const auto type = expression->data_type();
     if (const auto *literal = dynamic_cast<const c::Literal *>(&*expression)) {
         return d::make_uniq<d::BoundConstantExpression>(literal->value());

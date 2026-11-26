@@ -879,6 +879,9 @@ d::unique_ptr<d::Expression> CatalystExpressionCompiler::compile_bound(const c::
         d::vector<d::unique_ptr<d::Expression>> map_arguments;
         map_arguments.push_back(std::move(filtered));
         result = bind_native_scalar(connection_, "main", "map_from_entries", std::move(map_arguments));
+    } else if (auto attempt = access.cast<const c::TryArithmeticExpression>(expression)) {
+        if(!attempt->resolved())throw std::invalid_argument("TRY arithmetic wrapper requires a bound replacement");
+        result=compile_child(attempt->replacement());
     } else if (auto attempt = access.cast<const c::TryEval>(expression)) {
         if(!attempt->resolved())throw std::invalid_argument("TryEval requires a resolved child");
         auto child=compile_child(attempt->child());

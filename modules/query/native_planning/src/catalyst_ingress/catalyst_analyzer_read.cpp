@@ -267,8 +267,9 @@ void check_expression(const Expr &expression, const Attributes &visible, const C
         (void)restore_native_binary_arithmetic(connection,*arithmetic);
     } else if (const auto arithmetic=c::CurrentAccess::get().cast<const c::UnaryArithmeticExpression>(expression)) {
         (void)restore_native_unary_arithmetic(connection,*arithmetic);
-    } else if (exact<c::TryEval>(*expression)) {
-        require(expression->resolved(),"native read TryEval requires a resolved child");
+    } else if (exact<c::TryEval>(*expression) || exact<c::TryAdd>(*expression) ||
+            exact<c::TrySubtract>(*expression) || exact<c::TryMultiply>(*expression)) {
+        require(expression->resolved(),"native read TRY requires a resolved replacement or child");
         if(!contains_planning_subquery(expression) &&
                 (!aggregate_scope || !c::AggregateExpression::contains_aggregate(*expression)))
             compile_in_scope(expression);

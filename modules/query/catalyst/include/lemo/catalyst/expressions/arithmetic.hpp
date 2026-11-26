@@ -357,6 +357,81 @@ protected:
     }
     Ptr compute_canonicalized() const override;
 };
+// TryEval.scala's three arithmetic wrappers share a replacement child, while
+// their original left/right parameters remain available for SQL and copying.
+// Native binding belongs to the replacement, not these display parameters.
+class TryArithmeticExpression : public InheritAnalysisRules {
+public:
+    Ptr left() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<0>()); }
+    Ptr right() const { auto access=execution::CurrentAccess::get();return access.local(fields_.get<1>()); }
+    Children parameters() const override { return {left(),right()}; }
+    std::string code_arguments() const override { return left()->as_code()+","+right()->as_code()+","+replacement()->as_code(); }
+    JsonFields json_fields() const override { return {{"left",left()->to_json()},{"right",right()->to_json()},{"replacement",replacement()->to_json()}}; }
+    void Trace(cppgc::Visitor *v) const override { InheritAnalysisRules::Trace(v);fields_.Trace(v); }
+protected:
+    using Fields=PlanningFields<cppgc::Member<const Expression>,cppgc::Member<const Expression>>;
+    struct PreparedBase { PreparedOrigin origin; PreparedChildren children; Fields fields; };
+    static PreparedBase prepare_base(PlanningOwnerAccess &,BinaryArithmeticKind,Ptr left,Ptr right,Ptr replacement);
+    TryArithmeticExpression(PlanningOwnerAccess &access,PreparedBase &&args) noexcept
+        : InheritAnalysisRules(access,std::move(args.origin),std::move(args.children)),fields_(std::move(args.fields)) {}
+    bool same_parameters(const Expression &other) const override {
+        const auto &value=static_cast<const TryArithmeticExpression &>(other);
+        return left()->fast_equals(*value.left()) && right()->fast_equals(*value.right());
+    }
+    size_t parameter_hash() const override { return left()->hash_code()^(right()->hash_code()<<1); }
+    virtual Ptr rebuild(Ptr replacement) const=0;
+    Ptr copy_with_children(Children children) const final {
+        if(children.size()!=1)throw std::invalid_argument("TRY arithmetic wrapper replacement arity");
+        return rebuild(children[0]);
+    }
+private:
+    const Fields fields_;
+};
+class TryAdd final : public TryArithmeticExpression {
+    struct GCArgs { PreparedBase base; };
+    friend struct NodeFactory<TryAdd>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Ptr left,Ptr right,Ptr replacement={}) {
+        return {prepare_base(access,BinaryArithmeticKind::Add,std::move(left),std::move(right),std::move(replacement))};
+    }
+public:
+    TryAdd(PlanningOwnerAccess &access,GCArgs &&args) noexcept : TryArithmeticExpression(access,std::move(args.base)) {}
+    std::string node_name() const override { return "TryAdd"; }
+    std::string pretty_name() const override { return "try_add"; }
+protected:
+    Ptr rebuild(Ptr replacement) const override {
+        auto access=execution::CurrentAccess::get();return NodeFactory<TryAdd>::make(access,left(),right(),std::move(replacement));
+    }
+};
+class TrySubtract final : public TryArithmeticExpression {
+    struct GCArgs { PreparedBase base; };
+    friend struct NodeFactory<TrySubtract>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Ptr left,Ptr right,Ptr replacement={}) {
+        return {prepare_base(access,BinaryArithmeticKind::Subtract,std::move(left),std::move(right),std::move(replacement))};
+    }
+public:
+    TrySubtract(PlanningOwnerAccess &access,GCArgs &&args) noexcept : TryArithmeticExpression(access,std::move(args.base)) {}
+    std::string node_name() const override { return "TrySubtract"; }
+    std::string pretty_name() const override { return "try_subtract"; }
+protected:
+    Ptr rebuild(Ptr replacement) const override {
+        auto access=execution::CurrentAccess::get();return NodeFactory<TrySubtract>::make(access,left(),right(),std::move(replacement));
+    }
+};
+class TryMultiply final : public TryArithmeticExpression {
+    struct GCArgs { PreparedBase base; };
+    friend struct NodeFactory<TryMultiply>;
+    static GCArgs prepare(PlanningOwnerAccess &access,Ptr left,Ptr right,Ptr replacement={}) {
+        return {prepare_base(access,BinaryArithmeticKind::Multiply,std::move(left),std::move(right),std::move(replacement))};
+    }
+public:
+    TryMultiply(PlanningOwnerAccess &access,GCArgs &&args) noexcept : TryArithmeticExpression(access,std::move(args.base)) {}
+    std::string node_name() const override { return "TryMultiply"; }
+    std::string pretty_name() const override { return "try_multiply"; }
+protected:
+    Ptr rebuild(Ptr replacement) const override {
+        auto access=execution::CurrentAccess::get();return NodeFactory<TryMultiply>::make(access,left(),right(),std::move(replacement));
+    }
+};
 // Actual bound ANSI BIGINT attribute +/- BIGINT literal shape. No algebraic rewrite.
 bool is_bound_bigint_column_offset(const Expression &);
 } // namespace lemo::catalyst

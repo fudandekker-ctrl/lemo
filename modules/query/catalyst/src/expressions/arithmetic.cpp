@@ -19,6 +19,28 @@
 #include "lemo/catalyst/expressions/literal.hpp"
 #include "lemo/catalyst/expressions/named_expression.hpp"
 namespace lemo::catalyst {
+TryArithmeticExpression::PreparedBase TryArithmeticExpression::prepare_base(PlanningOwnerAccess &access,
+        BinaryArithmeticKind kind,Ptr left,Ptr right,Ptr replacement) {
+    if(!left || !right)throw std::invalid_argument("TRY arithmetic wrapper requires two parameters");
+    auto origin=capture_origin();
+    if(!replacement) {
+        const bool numeric=left->data_type().IsNumeric() && right->data_type().IsNumeric();
+        const auto mode=numeric?EvalMode::Try:EvalMode::Ansi;
+        switch(kind) {
+        case BinaryArithmeticKind::Add: replacement=NodeFactory<Add>::make(access,left,right,mode);break;
+        case BinaryArithmeticKind::Subtract: replacement=NodeFactory<Subtract>::make(access,left,right,mode);break;
+        case BinaryArithmeticKind::Multiply: replacement=NodeFactory<Multiply>::make(access,left,right,mode);break;
+        default: throw std::logic_error("unsupported TRY arithmetic wrapper kind");
+        }
+        // The fixed source catches the complete ANSI expression for date or
+        // interval inputs. Its actual lowering remains subject to the normal
+        // native type/binding qualification; this is not a second evaluator.
+        if(!numeric)replacement=NodeFactory<TryEval>::make(access,std::move(replacement));
+    }
+    Fields fields(std::make_tuple(access.member(left),access.member(right)));
+    auto children=UnaryLike<RuntimeReplaceable>::prepare_children(access,Children{std::move(replacement)});
+    return {std::move(origin),std::move(children),std::move(fields)};
+}
 bool UnaryArithmeticExpression::binding_matches_input() const {
     return function() && child()->resolved() && function()->kind() == kind() && function()->fail_on_error() == fail_on_error() &&
         function()->input_types() == std::vector<AnnotatedType>{{child()->data_type(), child()->type_annotations()}};
