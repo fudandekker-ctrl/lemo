@@ -3350,9 +3350,9 @@
       "goal": "Prune分区映射/compute共用实际依赖快照，避免子类第二份强引用越过原lineage截断；保原Partition和TaskContext。",
       "acceptance": "源码按原依赖/检查点权威交接；Prune子类父图释放、并发切换和实际重采样需集中运行验收。",
       "status": "待验收",
-      "published": false,
+      "published": true,
       "accepted": false,
-      "delivery": "源码已写入，待提交发布；未编译/测试/独立review。",
+      "delivery": "8c7c31fb2 已推送远端main；仅源码交付，未编译/测试/独立review。",
       "next": "集中验收选中/空分区、foreign split、保留/释放快照及checkpoint后父释放；不扩大native cached/checkpointed输入资格。",
       "note": "只删除重复dependency状态；构造过滤、getParents、稠密子索引及原父split不变。同一快照随真实iterator的aliasing shared_ptr保活，不改变对象/中断、不加listener；原checkpoint状态/失败与native Job拒绝域不变；未改测试。",
       "documents": [
@@ -30398,9 +30398,9 @@
         "goal": "Prune分区映射/compute共用实际依赖快照，避免子类第二份强引用越过原lineage截断；保原Partition和TaskContext。",
         "acceptance": "源码按原依赖/检查点权威交接；Prune子类父图释放、并发切换和实际重采样需集中运行验收。",
         "status": "待验收",
-        "published": false,
+        "published": true,
         "accepted": false,
-        "delivery": "源码已写入，待提交发布；未编译/测试/独立review。",
+        "delivery": "8c7c31fb2 已推送远端main；仅源码交付，未编译/测试/独立review。",
         "next": "集中验收选中/空分区、foreign split、保留/释放快照及checkpoint后父释放；不扩大native cached/checkpointed输入资格。",
         "note": "只删除重复dependency状态；构造过滤、getParents、稠密子索引及原父split不变。同一快照随真实iterator的aliasing shared_ptr保活，不改变对象/中断、不加listener；原checkpoint状态/失败与native Job拒绝域不变；未改测试。",
         "documents": [
