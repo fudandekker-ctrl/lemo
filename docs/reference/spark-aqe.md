@@ -1441,7 +1441,7 @@ NativeSourceReplanPrefix.registry_bindings 只在原规划 owner 借用这些见
 
 本步尚无生产 driver 调用。源创建点第二次 cache_stage 可能选择不同 Stage，仍须在完整 source 采用协议中协调，不能靠此预探测跳过源创建/复用职责；缓存复核还须由 live driver 在 Worker 准入后、提交前消费。未新增或执行测试、未编译、未独立 review，无运行报告，完整包保持开放。
 
-**registry 同版本元数据安装（2026-11-26 源码已写入，未验收）。** install_source_revision 接受私有构造的 NativeSourceReplanPrefix 和调用方在原 Coordinator 安装回执后传入的 exact snapshot。先核原 registry/base、所选定义/Result 身份、普通 read replay 与匹配 NativeJob validation；保留 cut 必须仍为原 canonical Exchange/reader/shuffle/EP/port/buckets，新 cut 不能重用当前或历史 map 中的 ID。snapshot 参数是回执的元数据见证，本入口不自行证明 Worker 准入、DAG 安装或 source 已采用，也不替代原状态权威。Factory/maps/readers/derived alias/parents 与 required 闭包全部检查和分配完成后才在同一 owner 更新；原 State、原 query/output digest、runtime/outcome、registration、失效集、历史 publication 与 observer completion ledger 均不替换。
+**registry 同版本元数据安装（2026-11-26 `d1d865803`，合并 `b8475ddcd` 已发布 main，未验收）。** install_source_revision 接受私有构造的 NativeSourceReplanPrefix 和调用方在原 Coordinator 安装回执后传入的 exact snapshot。先核原 registry/base、所选定义/Result 身份、普通 read replay 与匹配 NativeJob validation；保留 cut 必须仍为原 canonical Exchange/reader/shuffle/EP/port/buckets，新 cut 不能重用当前或历史 map 中的 ID。snapshot 参数是回执的元数据见证，本入口不自行证明 Worker 准入、DAG 安装或 source 已采用，也不替代原状态权威。Factory/maps/readers/derived alias/parents 与 required 闭包全部检查和分配完成后才在同一 owner 更新；原 State、原 query/output digest、runtime/outcome、registration、失效集、历史 publication 与 observer completion ledger 均不替换。
 
 新版本依赖证据来自实际 NativeJob 的 parents，逐一核 source Shuffle 角色、Result/端口、EP Task edge、闭合性与全图无环，再从 Result 求 required 闭包并核编译见证。零 Task EP 缺少 Task input 时仍保 source Job 的真实父关系；图遍历使用显式容器，不递归展开深链。Result handoff 从“访问所有当前绑定”改为与该版本 required 集逐项相等，并核真实根前沿；不再参与结果的运行/冻结域仍由原 owner 持有，不被冒认为必需输入。初始旧路径仍沿原全部绑定与固定图合同；source Factory 接受普通单桶 Hash，legacy 可选 coalesce Factory 仍保原多桶资格。
 
