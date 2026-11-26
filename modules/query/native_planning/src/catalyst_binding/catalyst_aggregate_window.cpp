@@ -17,6 +17,7 @@
 // C++ adaptation of Apache Spark 4.0.1, commit 29434ea766b0fc3c3bf6eaadb43a8f931133649e.
 #include "lemo/native_planning/catalyst_aggregate_window.hpp"
 #include "lemo/native_planning/catalyst_aggregate.hpp"
+#include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 #include <duckdb/function/aggregate_function.hpp>
 #include <duckdb/function/window_function.hpp>
@@ -44,7 +45,7 @@ c::PlanningBorrow<const c::NativeAggregateFunction> qualify_native_basic_window_
     if(aggregate.mode()!=c::AggregateMode::Complete || aggregate.is_distinct() || aggregate.filter() ||
         !function || !function->binding_matches_input())throw std::invalid_argument("native Window requires a complete bound ordinary aggregate");
     const auto name=function->definition()->name();
-    if(name!="count" && name!="count_star" && name!="sum" && name!="avg" && name!="min" && name!="max")
+    if(name!="count" && name!="count_star" && name!="sum" && name!="avg" && name!="min" && name!="max" && name!="first" && name!="any_value")
         throw std::invalid_argument("native Window aggregate is outside the basic read profile");
     if((name=="count_star" && !function->children().empty()) || (name!="count_star" && function->children().size()!=1))
         throw std::invalid_argument("native Window aggregate requires its canonical argument tuple");
@@ -55,6 +56,8 @@ d::unique_ptr<d::BoundWindowExpression> compile_native_basic_window_expression(d
     auto access=c::CurrentAccess::get();
     if(access.cast<const c::RankingWindowFunction>(expression.window_function()))
         return compile_native_ranking_window_expression(connection,expression,input);
+    if(access.cast<const c::NthValue>(expression.window_function()))
+        return compile_native_nth_value_window_expression(connection,expression,input);
     const auto aggregate=access.cast<const c::AggregateExpression>(expression.window_function());
     if(!aggregate)throw std::invalid_argument("native Window requires bound ranking or ordinary aggregate");
     const auto function=qualify_native_basic_window_aggregate(*aggregate);

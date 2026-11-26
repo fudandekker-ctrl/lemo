@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_value_window.hpp"
 #include <duckdb/main/connection.hpp>
 #include "lemo/native_planning/planning_native_snapshot.hpp"
 /*
@@ -181,7 +182,16 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(
             return expression;
         }
         if (const auto window=access.cast<const c::WindowExpression>(expression)) {
-            check_ranking(connection, access.cast<const c::RankingWindowFunction>(window->window_function()));
+            const auto function=window->window_function();
+            if(const auto aggregate=access.cast<const c::AggregateExpression>(function)) {
+                const auto native=access.cast<const c::NativeAggregateFunction>(aggregate->aggregate_function());
+                if(!native)throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires a bound native Window aggregate");
+                (void)native_aggregate_definition_identity(connection,*native);
+            } else if(const auto nth=access.cast<const c::NthValue>(function)) {
+                (void)restore_native_nth_value(connection,*nth);
+            } else {
+                check_ranking(connection, access.cast<const c::RankingWindowFunction>(function));
+            }
             return expression;
         }
         // CollationTypeCoercion.scala's `case other` keeps these precise

@@ -1,4 +1,6 @@
 #include "lemo/spark_task/completed_subquery.hpp"
+#include "lemo/catalyst/expressions/nth_value.hpp"
+#include "lemo/spark_task/completed_subquery.hpp"
 #include "lemo/spark_task/scalar_eval.hpp"
 #include "lemo/spark_task/metrics.hpp"
 #include "lemo/execution/expand_exec.hpp"
@@ -1392,6 +1394,7 @@ void metadata(const e::window::WindowExec &node) {
                 "native Window expression ORDER differs from its actual operator");
         const auto frame=e::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
         const auto rank=e::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
+        const auto nth=e::CurrentAccess::get().cast<const c::NthValue>(expression->window_function());
         const auto aggregate=e::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
         const auto native=aggregate?e::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):e::PlanningBorrow<const c::NativeAggregateFunction>{};
         const bool whole=frame && frame->frame_type()==c::RowFrame && e::CurrentAccess::get().cast<const c::UnboundedFollowing>(frame->upper());
@@ -1399,9 +1402,10 @@ void metadata(const e::window::WindowExec &node) {
             e::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()) && !node.order_spec().empty();
         require(frame && e::CurrentAccess::get().cast<const c::UnboundedPreceding>(frame->lower()) &&
             ((rank && rank->binding_matches_input() && prefix && frame->frame_type()==c::RowFrame) ||
+             (nth && nth->binding_matches_input() && !node.order_spec().empty() && (whole || prefix)) ||
              (aggregate && native && native->binding_matches_input() && aggregate->mode()==c::AggregateMode::Complete &&
                 !aggregate->is_distinct() && !aggregate->filter() && (whole || prefix))),
-            "native Window requires a bound ranking or basic aggregate and its complete actual frame");
+            "native Window requires a bound ranking, value or ordinary aggregate and its complete actual frame");
         require(std::find(ids.begin(),ids.end(),alias->expr_id())==ids.end(),
             "native Window result identity shadows an actual input/result");
         ids.push_back(alias->expr_id());
@@ -1608,7 +1612,8 @@ void NativeWindowBinding::revalidate_prepared(d::Connection &connection, const e
     for (const auto &named : node.window_expressions()) {
         const auto alias = access.cast<const c::Alias>(named);
         const auto expression = access.cast<const c::WindowExpression>(alias->child());
-        (void)compile_native_basic_window_expression(connection, *expression, input);
+        const auto ready=access.cast<const c::WindowExpression>(completed_native_subqueries(expression));
+        (void)compile_native_basic_window_expression(connection, *ready, input);
     }
 }
 } // namespace lemo

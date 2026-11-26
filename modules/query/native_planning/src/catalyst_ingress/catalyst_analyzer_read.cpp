@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/native_planning/catalyst_map.hpp"
 #include "lemo/catalyst/expressions/element_at.hpp"
 #include "lemo/catalyst/expressions/constraint_expressions.hpp"
@@ -528,6 +529,25 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         require(orders.size()==node.order_spec().size(),"native Window expression ORDER differs from its actual node");
         for(size_t i=0;i<orders.size();++i)
             require(orders[i]->fast_equals(*node.order_spec()[i]),"native Window expression ORDER differs from its actual node");
+        if(const auto nth=c::CurrentAccess::get().cast<const c::NthValue>(expression->window_function())) {
+            require(nth->binding_matches_input() && !orders.empty(),
+                "native Window NthValue requires its bound offset, input and actual ORDER");
+            (void)restore_native_nth_value(connection,*nth);
+            for(const auto &argument:nth->children())check_expression(argument,input,compiler,connection);
+            const auto frame=expression->window_spec()->frame_specification();
+            const bool unspecified=bool(c::CurrentAccess::get().cast<const c::UnspecifiedFrame>(frame));
+            const auto specified=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(frame);
+            const bool rows=specified && specified->frame_type()==c::RowFrame;
+            const bool prefix=specified && (rows || specified->frame_type()==c::RangeFrame) &&
+                c::CurrentAccess::get().cast<const c::CurrentRow>(specified->upper());
+            const bool whole=rows && c::CurrentAccess::get().cast<const c::UnboundedFollowing>(specified->upper());
+            require(unspecified || (specified && c::CurrentAccess::get().cast<const c::UnboundedPreceding>(specified->lower()) &&
+                (whole || prefix)),"native Window NthValue requires default, whole ROWS or ordered ROWS/RANGE prefix frame");
+            if(candidate)require(prefix && rows,"WindowGroupLimit can feed only expanding ROWS-prefix functions");
+            require(named->data_type().EqualsIncludingCollation(nth->data_type()) && named->nullable(),
+                "native Window NthValue output differs from its bound input");
+            continue;
+        }
         if(const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function())) {
             const auto native=qualify_native_basic_window_aggregate(*aggregate);
             for(const auto &argument:native->children())check_expression(argument,input,compiler,connection);

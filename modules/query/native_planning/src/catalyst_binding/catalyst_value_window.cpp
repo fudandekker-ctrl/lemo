@@ -105,25 +105,43 @@ execution::PlanningBorrow<const c::NthValue> bind_native_nth_value(d::Connection
     if (!nth || !nth->children_resolved()) throw std::invalid_argument("native NthValue requires resolved input");
     const auto check = nth->check_input_data_types();
     if (!check.is_success()) throw std::invalid_argument("native NthValue: " + check.message);
-    const auto offset=c::IntegerLiteral::unapply(*nth->offset());if(!offset)throw std::invalid_argument("native NthValue non-literal offset not supported");
+    auto offset_expression = nth->offset();
+    auto offset = c::IntegerLiteral::unapply(*offset_expression);
+    if (!offset) {
+        const auto value = CatalystExpressionCompiler(connection,c::AttributeSeq({})).evaluate_constant(offset_expression);
+        if (value.type()!=d::LogicalType::INTEGER || value.IsNull() || value.GetValue<int32_t>()<=0)
+            throw std::invalid_argument("native NthValue: VALUE_OUT_OF_RANGE offset requires a non-NULL positive INTEGER");
+        offset = value.GetValue<int32_t>();
+        offset_expression = c::CurrentOrigin::with_origin(offset_expression->origin(), [&] {
+            return c::NodeFactory<c::Literal>::make(access,value,offset_expression->type_annotations());
+        });
+    }
     auto native=bind_template(connection,nth->input()->data_type(),*offset,nth->ignore_nulls());
     auto definition=c::NodeFactory<Definition>::make(access, nth->input()->data_type(),*offset,nth->ignore_nulls(),snapshot_native_expression(connection,*native));
-    auto result=c::CurrentOrigin::with_origin(nth->origin(),[&]{return c::NodeFactory<c::NthValue>::make(access, nth->input(),nth->offset(),nth->ignore_nulls(),std::move(definition));});
+    auto result=c::CurrentOrigin::with_origin(nth->origin(),[&]{return c::NodeFactory<c::NthValue>::make(access, nth->input(),offset_expression,nth->ignore_nulls(),std::move(definition));});
     result->copy_tags_from(*nth);return result;
 }
 execution::PlanningBorrow<const c::OptimizeWindowFunctionsBackend> make_native_window_functions_backend(
     c::PlanningOwnerAccess &access, NativePlanningConnection connection) {
     return c::NodeFactory<Backend>::make(access, std::move(connection));
 }
+d::unique_ptr<d::BoundWindowExpression> restore_native_nth_value(d::Connection &connection,const c::NthValue &nth) {
+    if(!nth.binding_matches_input())throw std::invalid_argument("NthValue window requires native binding");
+    const auto *definition=dynamic_cast<const Definition*>(nth.definition().operator->());
+    if(!definition)throw std::invalid_argument("NthValue requires provider-owned native definition");
+    return definition->restore(connection);
+}
 d::unique_ptr<d::BoundWindowExpression> compile_native_nth_value_window_expression(d::Connection&connection,const c::WindowExpression&expression,const c::AttributeSeq&input){
     const auto *nth=dynamic_cast<const c::NthValue*>(expression.window_function().operator->());if(!nth||!nth->binding_matches_input())throw std::invalid_argument("NthValue window requires native binding");
-    const auto *definition=dynamic_cast<const Definition*>(nth->definition().operator->());if(!definition)throw std::invalid_argument("NthValue requires provider-owned native definition");
     const auto spec=expression.window_spec();const auto *frame=dynamic_cast<const c::SpecifiedWindowFrame*>(spec->frame_specification().operator->());
-    if(!spec->resolved()||spec->order_spec().empty()||!frame||!(frame->frame_type()==c::RowFrame)||!dynamic_cast<const c::UnboundedPreceding*>(frame->lower().operator->())||
-        (!dynamic_cast<const c::CurrentRow*>(frame->upper().operator->())&&!dynamic_cast<const c::UnboundedFollowing*>(frame->upper().operator->())))
-        throw std::invalid_argument("native NthValue requires analyzed ORDER and qualified ROWS frame");
-    auto result=definition->restore(connection);result->GetChildrenMutable()[0]=CatalystExpressionCompiler(connection,input).compile(nth->input());
-    result->WindowEndMutable()=dynamic_cast<const c::CurrentRow*>(frame->upper().operator->())?d::WindowBoundary::CURRENT_ROW_ROWS:d::WindowBoundary::UNBOUNDED_FOLLOWING;
+    const bool rows=frame && frame->frame_type()==c::RowFrame;
+    const bool prefix=frame && (rows || frame->frame_type()==c::RangeFrame) && dynamic_cast<const c::CurrentRow*>(frame->upper().operator->());
+    const bool whole=rows && dynamic_cast<const c::UnboundedFollowing*>(frame->upper().operator->());
+    if(!spec->resolved()||spec->order_spec().empty()||!frame||!dynamic_cast<const c::UnboundedPreceding*>(frame->lower().operator->())||(!prefix&&!whole))
+        throw std::invalid_argument("native NthValue requires analyzed ORDER and whole ROWS or ordered ROWS/RANGE prefix frame");
+    auto result=restore_native_nth_value(connection,*nth);result->GetChildrenMutable()[0]=CatalystExpressionCompiler(connection,input).compile(nth->input());
+    result->WindowEndMutable()=whole?d::WindowBoundary::UNBOUNDED_FOLLOWING:
+        rows?d::WindowBoundary::CURRENT_ROW_ROWS:d::WindowBoundary::CURRENT_ROW_RANGE;
     CatalystExpressionCompiler compiler(connection,input);
     for(const auto &partition:spec->partition_spec()){auto key=prepare_native_grouping_key(connection,compiler.compile(partition));result->PartitionsMutable().push_back(std::move(key.key));}
     for(const auto &order:spec->order_spec())result->OrderByMutable().push_back(compiler.compile_order(*order));return result;

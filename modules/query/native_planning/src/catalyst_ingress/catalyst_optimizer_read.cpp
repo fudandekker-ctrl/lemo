@@ -1,3 +1,4 @@
+#include "lemo/native_planning/catalyst_value_window.hpp"
 #include "lemo/native_planning/catalyst_map.hpp"
 #include "lemo/catalyst/expressions/element_at.hpp"
 #include "lemo/catalyst/expressions/constraint_expressions.hpp"
@@ -552,14 +553,17 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         for(size_t i=0;i<orders.size();++i)
             require(orders[i]->fast_equals(*node.order_spec()[i]),"native Window expression ORDER differs from its actual node");
         const auto function=c::CurrentAccess::get().cast<const c::RankingWindowFunction>(expression->window_function());
+        const auto nth=c::CurrentAccess::get().cast<const c::NthValue>(expression->window_function());
         const auto aggregate=c::CurrentAccess::get().cast<const c::AggregateExpression>(expression->window_function());
         const auto native=aggregate?c::CurrentAccess::get().cast<const c::NativeAggregateFunction>(aggregate->aggregate_function()):c::PlanningBorrow<const c::NativeAggregateFunction>{};
-        if((!function || !function->binding_matches_input()) && (!native || !native->binding_matches_input()))
+        if((!function || !function->binding_matches_input()) && (!native || !native->binding_matches_input()) &&
+                (!nth || !nth->binding_matches_input()))
             unsupported("native read Window requires an actual bound native function definition");
         if(candidate && function)matching_candidate |= function->kind()==c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->kind() &&
             function->definition()->equals(*c::CurrentAccess::get().cast<const c::RankingWindowFunction>(candidate->rank_like_function())->definition());
         if(function)for(auto argument:function->children())check_expression(argument,input,compiler,connection);
         if(native)for(auto argument:native->children())check_expression(argument,input,compiler,connection);
+        if(nth)for(auto argument:nth->children())check_expression(argument,input,compiler,connection);
         if(candidate) {
             const auto frame=c::CurrentAccess::get().cast<const c::SpecifiedWindowFrame>(expression->window_spec()->frame_specification());
             require(frame && frame->frame_type()==c::RowFrame && c::CurrentAccess::get().cast<const c::CurrentRow>(frame->upper()),
@@ -567,7 +571,29 @@ void check_window(const c::Window &node, const LP &, duckdb::Connection &connect
         }
         // The original native owner validates the private builtin definition,
         // environment, required frame, internal rank ORDER and every slot.
-        const auto bound=compile_native_basic_window_expression(connection,*expression,c::AttributeSeq(input));
+        auto checked=expression;
+        auto visible=input;
+        if(contains_planning_subquery(expression)) {
+            auto access=c::CurrentAccess::get();
+            // Read proves the original argument plans above. Validate the same
+            // private function/frame with typed slots until PlanSubqueries and
+            // SparkPlan::wait_for_subqueries supply their completed values.
+            const c::Expression::Ptr value_function=nth?c::Expression::Ptr(nth):c::Expression::Ptr(native);
+            require(bool(value_function),"native Window subquery operand requires its bound value/aggregate owner");
+            const auto original=value_function->children();
+            c::Expression::Children arguments(original.begin(),original.end());
+            const auto count=nth?size_t(1):arguments.size();
+            for(size_t i=0;i<count;++i) {
+                const auto &argument=arguments[i];
+                auto probe=c::NodeFactory<c::AttributeReference>::make(access,
+                    "__native_window_argument",argument->data_type(),argument->nullable())->with_type_annotations(argument->type_annotations());
+                visible.push_back(probe);arguments[i]=probe;
+            }
+            auto function=value_function->with_new_children(std::move(arguments));
+            if(aggregate)function=aggregate->with_new_children({function});
+            checked=c::NodeFactory<c::WindowExpression>::make(access,function,expression->window_spec());
+        }
+        const auto bound=compile_native_basic_window_expression(connection,*checked,c::AttributeSeq(visible));
         require(bound->GetReturnType().EqualsIncludingCollation(named->data_type()) && named->resolved() &&
             named->nullable()==expression->window_function()->nullable(),"native Window output differs from its actual native definition");
     }

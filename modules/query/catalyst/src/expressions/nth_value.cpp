@@ -36,7 +36,7 @@ TypeCheckResult NthValue::check_input_data_types() const {
     if (check.is_failure()) return check;
     if (!offset()->foldable()) return {TypeCheckResult::Kind::DataTypeMismatch,"NON_FOLDABLE_INPUT",{{"inputName","offset"},{"inputExpr",offset()->sql()}}};
     const auto value=IntegerLiteral::unapply(*offset());
-    if (!value) return {TypeCheckResult::Kind::Failure,"native NthValue non-literal offset qualification is not connected",{}};
+    if (!value) return {}; // The native binder evaluates/fixes this foldable control before resolution.
     if (*value<=0) return {TypeCheckResult::Kind::DataTypeMismatch,"VALUE_OUT_OF_RANGE",{{"exprName","offset"},{"valueRange","(0, 9223372036854775807]"},{"currentValue",std::to_string(*value)}}};
     return {};
 }
