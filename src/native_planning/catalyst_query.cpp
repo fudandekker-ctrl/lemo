@@ -24,16 +24,35 @@ namespace {
 void require(bool value,const char *message) { if (!value) throw std::invalid_argument(message); }
 class Builder {
 public:
-    Builder(d::Connection &connection, NativeQueryTable::ReadBuilder read_builder)
-        : connection_(connection), read_builder_(std::move(read_builder)) {}
+    Builder(d::Connection &connection, NativeQueryTable::ReadBuilder read_builder,size_t &expanded_entries)
+        : connection_(connection), read_builder_(std::move(read_builder)),expanded_entries_(expanded_entries) {}
     c::LogicalPlan::Ptr build(const NativeQuery &query) {
-        auto access = execution::CurrentAccess::get();
         validate_native_query(query);
         require(!query.native_analysis_only,"Catalyst ingress rejects analysis-only metadata templates");
-        require(query.native_blocks.size()==1 && query.native_root==1,"Catalyst ingress query blocks are not yet supported");
-        const auto &block=query.native_blocks[0];
-        require(block.kind==NativeQueryKind::Select && !block.distinct && block.distinct_on.empty() && block.subqueries.empty() && !block.project_set && !block.with_ties && !block.materialized && block.parent==0,
+        return build_block(query,query.native_root);
+    }
+private:
+    void consume_entries(size_t count) {
+        require(count<=100000-expanded_entries_,"Catalyst ingress expanded query entry budget");
+        expanded_entries_+=count;
+    }
+    c::LogicalPlan::Ptr build_block(const NativeQuery &query,uint32_t id) {
+        auto access = execution::CurrentAccess::get();
+        require(id && id<=query.native_blocks.size(),"Catalyst ingress query block ID is missing");
+        // Shared descriptors expand per occurrence, allocating independent IDs.
+        // Account for schema/LP entries and scalar visits together so a compact
+        // input DAG cannot expand unboundedly before the next admission check.
+        const auto &block=query.native_blocks[id-1];
+        size_t local_entries=1+block.output_schema.size()*3+block.joins.size();
+        for (const auto &input:block.inputs) local_entries+=input.schema.size()+1;
+        consume_entries(local_entries);
+        require(!block.materialized,"Catalyst ingress materialized query block requires its shared execution owner");
+        require(block.distinct_on.empty() && block.subqueries.empty() && !block.project_set && !block.with_ties,
             "Catalyst ingress relational shape is not yet supported");
+        if (block.kind!=NativeQueryKind::Select) return build_set(query,block);
+        // parent records lexical ownership, not permission to capture fields.
+        // This builder only resolves this block's explicit bound input IDs;
+        // outer/subquery markers retain their explicit unsupported path.
         require(block.aggregation || (block.groups.empty() && block.aggregates.empty()),
             "Catalyst ingress aggregate descriptors require an Aggregate scope");
         if (!block.windows.empty()) {
@@ -59,14 +78,29 @@ public:
         uint32_t occurrence=0;
         for (const auto &input:block.inputs) {
             ++occurrence;
-            require(input.kind==NativeQueryInputKind::Existing && input.query==0 && !input.generator && input.rows.empty(),"Catalyst ingress non-fixed input is not yet supported");
-            const auto found=definitions.find(input.source);require(found!=definitions.end(),"Catalyst ingress fixed source ID is missing");
-            const auto &relation=*found->second;require(input.schema==relation.definition.schema,"Catalyst ingress input schema disagrees with fixed source");
-            auto table=c::NodeFactory<NativeQueryTable>::make(access, relation, read_builder_);
-            auto scan=c::DataSourceV2Relation::create(access, table);
-            c::LogicalPlan::Ptr plan=c::NodeFactory<c::SubqueryAlias>::make(access, input.alias,scan);
-            const auto output=plan->output();require(output.size()==input.schema.size(),"Catalyst ingress scan output size");
-            for (size_t i=0;i<output.size();++i) require(attributes_.emplace(std::make_pair(occurrence,input.schema[i].id),output[i]).second,"Catalyst ingress duplicate source occurrence");
+            require(input.kind==NativeQueryInputKind::Existing && !input.generator && input.rows.empty(),
+                "Catalyst ingress Values/generator input requires its own lowering");
+            c::LogicalPlan::Ptr child;
+            if (input.query) {
+                require(!input.source && input.query<id,"Catalyst ingress derived input must precede its owner");
+                // No name lookup or parent-scope reuse: the child allocates its
+                // own scan/output/aggregate identities, including repeated refs.
+                Builder nested(connection_,read_builder_,expanded_entries_);
+                child=nested.build_block(query,input.query);
+            } else {
+                const auto found=definitions.find(input.source);require(found!=definitions.end(),"Catalyst ingress fixed source ID is missing");
+                const auto &relation=*found->second;require(input.schema==relation.definition.schema,"Catalyst ingress input schema disagrees with fixed source");
+                auto table=c::NodeFactory<NativeQueryTable>::make(access, relation, read_builder_);
+                child=c::DataSourceV2Relation::create(access, table);
+            }
+            c::LogicalPlan::Ptr plan=c::NodeFactory<c::SubqueryAlias>::make(access, input.alias,child);
+            const auto output=plan->output();require(output.size()==input.schema.size(),"Catalyst ingress input output size");
+            for (size_t i=0;i<output.size();++i) {
+                require(output[i]->data_type().EqualsIncludingCollation(decode_duckdb_type(input.schema[i].type)),
+                    "Catalyst ingress derived input type disagrees with its bound schema");
+                require(attributes_.emplace(std::make_pair(occurrence,input.schema[i].id),output[i]).second,
+                    "Catalyst ingress duplicate source occurrence");
+            }
             require(inputs.emplace(occurrence,std::move(plan)).second,"Catalyst ingress duplicate input occurrence");
         }
         c::LogicalPlan::Ptr root;
@@ -120,9 +154,70 @@ public:
         if (block.aggregation) require(!used_aggregate_slots_.empty(),
             "Catalyst ingress Aggregate requires a referenced COUNT slot in output or HAVING");
         auto project=c::NodeFactory<c::Project>::make(access, std::move(projections),root);
-        return terminal(block,std::move(project));
+        return check_block_output(block,terminal(block,std::move(project)));
     }
-private:
+    c::LogicalPlan::Ptr check_block_output(const NativeQueryBlock &block,const c::LogicalPlan::Ptr &plan) const {
+        require(bool(plan),"Catalyst ingress query block produced no LP");
+        const auto output=plan->output();
+        require(output.size()==block.output_schema.size(),"Catalyst ingress query block output arity");
+        for (size_t i=0;i<output.size();++i)
+            require(output[i]->data_type().EqualsIncludingCollation(decode_duckdb_type(block.output_schema[i].type)) &&
+                output[i]->name()==block.output_schema[i].name,
+                "Catalyst ingress query block output disagrees with its PG declaration");
+        return plan;
+    }
+    c::LogicalPlan::Ptr align_set_branch(const NativeQueryBlock &block,c::LogicalPlan::Ptr child) {
+        auto access=execution::CurrentAccess::get();
+        const auto output=child->output();
+        require(output.size()==block.output_schema.size(),"Catalyst ingress set branch width");
+        c::Project::ProjectList projected;
+        for (size_t i=0;i<output.size();++i) {
+            c::Expression::Ptr value=output[i];
+            const auto target=decode_duckdb_type(block.output_schema[i].type);
+            // PG has selected the common type. This is an explicit native Cast
+            // at that bound position, never a new C++ type promotion policy.
+            if (!value->data_type().EqualsIncludingCollation(target))
+                value=CatalystExpressionCompiler(connection_,c::AttributeSeq(output)).bind_cast(
+                    c::NodeFactory<c::Cast>::make(access,value,target));
+            projected.push_back(c::NodeFactory<c::Alias>::make(access,value,block.output_schema[i].name));
+        }
+        return c::NodeFactory<c::Project>::make(access,std::move(projected),std::move(child));
+    }
+    c::LogicalPlan::Ptr build_set(const NativeQuery &query,const NativeQueryBlock &block) {
+        auto access=execution::CurrentAccess::get();
+        Builder left_builder(connection_,read_builder_,expanded_entries_),right_builder(connection_,read_builder_,expanded_entries_);
+        auto left=align_set_branch(block,left_builder.build_block(query,block.left));
+        auto right=align_set_branch(block,right_builder.build_block(query,block.right));
+        c::LogicalPlan::Ptr result;
+        // Fixed Spark set-operation mapping. ALL is carried by the real nodes;
+        // unsupported execution remains a downstream qualification failure.
+        switch (block.kind) {
+        case NativeQueryKind::UnionAll: case NativeQueryKind::UnionDistinct:
+            result=c::NodeFactory<c::Union>::make(access,left,right);
+            if (block.kind==NativeQueryKind::UnionDistinct)
+                result=c::NodeFactory<c::Distinct>::make(access,result);
+            break;
+        case NativeQueryKind::IntersectAll: case NativeQueryKind::IntersectDistinct:
+            result=c::NodeFactory<c::Intersect>::make(access,left,right,block.kind==NativeQueryKind::IntersectAll);
+            break;
+        case NativeQueryKind::ExceptAll: case NativeQueryKind::ExceptDistinct:
+            result=c::NodeFactory<c::Except>::make(access,left,right,block.kind==NativeQueryKind::ExceptAll);
+            break;
+        case NativeQueryKind::Select: throw std::logic_error("SELECT reached set block builder");
+        }
+        require(bool(result),"Catalyst ingress unknown set block kind");
+        const auto output=result->output();
+        c::Project::ProjectList projected;
+        for (size_t i=0;i<output.size();++i) {
+            // The set's output is input occurrence 1 in the bound terminal
+            // expressions. Export by declared field ID and position only.
+            require(attributes_.emplace(std::make_pair(1u,block.output_schema[i].id),output[i]).second,
+                "Catalyst ingress duplicate set output field identity");
+            projected.push_back(c::NodeFactory<c::Alias>::make(access,output[i],block.output_schema[i].name));
+        }
+        auto project=c::NodeFactory<c::Project>::make(access,std::move(projected),result);
+        return check_block_output(block,terminal(block,std::move(project)));
+    }
     c::Expression::Ptr column_offset(const Expression &descriptor,const c::LogicalPlan::Attributes &input,
             c::AttributePtr replacement={}) {
         auto access=execution::CurrentAccess::get();
@@ -148,11 +243,13 @@ private:
     }
     c::LogicalPlan::Ptr terminal(const NativeQueryBlock &block,execution::PlanningBorrow<const c::Project> project) {
         auto access = execution::CurrentAccess::get();
-        if(block.order.empty() && !block.has_slice)return project;
-        require(block.inputs.size()==1 && !block.aggregation &&
+        c::LogicalPlan::Ptr result=project;
+        if (block.distinct) result=c::NodeFactory<c::Distinct>::make(access,result);
+        if(block.order.empty() && !block.has_slice)return result;
+        require(block.kind!=NativeQueryKind::Select || (block.inputs.size()==1 && !block.aggregation &&
             (block.joins.empty() || (block.joins.size()==1 && block.join_root==1 &&
-             block.joins[0].source==1 && !block.joins[0].condition)),
-            "Catalyst ingress terminal clauses require one nonaggregate fixed input");
+             block.joins[0].source==1 && !block.joins[0].condition))),
+            "Catalyst ingress SELECT terminal clauses require one nonaggregate bound input");
         if(block.has_slice) {
             require(block.limit && *block.limit>0,
                 "Catalyst ingress terminal clauses require a positive LIMIT");
@@ -160,7 +257,6 @@ private:
             require(*block.limit<=maximum && block.offset<=maximum-*block.limit,
                 "Catalyst ingress terminal LIMIT plus OFFSET exceeds INTEGER bounds");
         }
-        c::LogicalPlan::Ptr result=project;
         if(!block.order.empty()) {
             const auto input=project->child()->output();const auto output=project->output();
             c::SortOrder::Ordering order;
@@ -199,6 +295,8 @@ private:
                     key.descending?c::SortDirection::descending():c::SortDirection::ascending(),
                     key.nulls_first?c::NullOrdering::nulls_first():c::NullOrdering::nulls_last()));
             }
+            require(!block.distinct || !missing,
+                "Catalyst ingress DISTINCT ordering must reference its selected bound expressions");
             auto sort=c::NodeFactory<c::Sort>::make(access, std::move(order),true,result);
             result=missing?c::ResolveReferencesInSort::apply_bound(sort):c::LogicalPlan::Ptr(sort);
             const auto final_project=access.cast<const c::Project>(result);
@@ -384,6 +482,7 @@ private:
         return result;
     }
     c::Expression::Ptr scalar_value(const Expression &value,const c::LogicalPlan::Attributes &visible,bool predicate_offsets) {
+        consume_entries(1);
         auto access = execution::CurrentAccess::get();
         require(bool(value),"Catalyst ingress missing expression");
         if (value->kind==ExpressionKind::Scalar && value->name=="__cspark_native_window") {
@@ -470,6 +569,7 @@ private:
     }
     d::Connection &connection_;
     const NativeQueryTable::ReadBuilder read_builder_;
+    size_t &expanded_entries_; // Stack-local translation budget; never stored in the planning graph.
     std::map<std::pair<uint32_t,uint32_t>,c::AttributePtr> attributes_;
     c::LogicalPlan::Attributes aggregate_slots_;
     c::AttributePtr grouping_slot_;
@@ -507,7 +607,8 @@ std::vector<c::Column::Ptr> NativeQueryTable::columns() const {
 c::PlanSchema NativeQueryTable::schema() const { return c::CatalogV2Util::v2_columns_to_struct_type(columns()); }
 c::LogicalPlan::Ptr build_catalyst_query(d::Connection &connection, const NativeQuery &query,
         NativeQueryTable::ReadBuilder read_builder) {
-    return Builder(connection, std::move(read_builder)).build(query);
+    size_t expanded_entries=0;
+    return Builder(connection, std::move(read_builder),expanded_entries).build(query);
 }
 c::LogicalPlan::Ptr lower_native_count_grouping_sets(const c::LogicalPlan::Ptr &plan) {
     require(bool(plan), "null native grouping sets plan");

@@ -1075,3 +1075,5 @@ LimitExpressionResolver、Resolver 的 inline/列别名/Limit 分派及配套 Gu
 TimezoneAwareExpressionResolver、TypeCoercionResolver、[UnaryMinusResolver/ConditionalExpressionResolver](catalyst-rules.md#single-pass-specialized-type-resolvers)及 ExpressionTypeSettings 沿原 `lemo_catalyst_analysis`，只组织源 children/两遍 transformation/timezone 流程。native 工厂继续由原 CatalystExpressionCompiler/连接环境提供 Cast 与 struct 绑定，actual Cast 与内核留既有 owner，见[类型/时区流程](catalyst-rules.md#single-pass-expression-type-flow)。
 
 已绑定 PG 查询的 Aggregate 输入/输出接续仍由原 native_planning/catalyst_query.cpp 拥有；ordinary COUNT 元组资格归 catalyst_aggregate.hpp/.cpp，并由原 Analyzer/Optimizer read check 消费，不新增模块依赖或 frontend resolver 前置。阶段和 native RDD/Task 状态布局仍归原 owner，见[绑定后作用域](catalyst-catalog.md#bound-count-input-output-scope)。
+
+已绑定多查询块/FROM/set 的递归结构适配及 occurrence 字段隔离仍归原 `native_planning/catalyst_query.hpp/.cpp` / ingress 库，复用永久 LP 与既有 native Cast 服务；不引入 PG/frontend 解析依赖或新的运行时共享/cache 权威。结构可构造与 read check/Planner/backend 可执行分开记录，见[绑定块 owner](planning-kernel.md#bound-query-block-ingress)。

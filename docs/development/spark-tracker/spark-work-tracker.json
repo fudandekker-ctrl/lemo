@@ -3041,6 +3041,35 @@
       "depends_on": [],
       "reports": [],
       "updated": "2026-11-26"
+    },
+    {
+      "id": "CORE-BOUND-QUERY-BLOCK-INGRESS",
+      "title": "适配PG已绑定多查询块及位置集合结构",
+      "risk": "R3",
+      "package": "P6",
+      "epic": "EPIC-OPTIMIZER",
+      "component": "优化器",
+      "type": "Feature",
+      "owner": "Spark 主干迁移",
+      "owner_line": "Spark 主干迁移",
+      "record_type": "具体任务",
+      "source_id": "CORE-BOUND-QUERY-BLOCK-INGRESS",
+      "source": "固定Spark4.0.1 Project/Union/Intersect/Except/Distinct/SubqueryAlias输出合同，AstBuilder仅作节点映射参照；PG native scope/set与既有DTO消费者。",
+      "goal": "按绑定query边与occurrence/fieldID构建独立LP作用域，PG给定集合目标类型由原native Cast准备，不补前端解析。",
+      "acceptance": "递归结构、身份及声明输出合同接入；read check/Planner/backend资格及真实运行另验收，不将集合节点存在当完整执行。",
+      "status": "方案成型",
+      "published": false,
+      "accepted": false,
+      "delivery": "本地源码写入；未编译/测试/独立review。",
+      "next": "继续绑定后必要降低/重绑及QueryExecution→Optimizer/Planner/执行准备真实消费者，补集合等模块资格而非名称解析。",
+      "note": "物化CTE/相关子查询有明确拒绝；Distinct/Intersect/Except未接完整read/backend；共享翻译entry预算，不共享运行状态；未更新或运行测试。",
+      "documents": [
+        "docs/reference/planning-kernel.md#bound-query-block-ingress"
+      ],
+      "related_task_ids": [],
+      "depends_on": [],
+      "reports": [],
+      "updated": "2026-11-26"
     }
   ],
   "states": [
@@ -29759,6 +29788,35 @@
         "documents": [
           "docs/reference/catalyst-catalog.md#bound-count-input-output-scope",
           "docs/design/planning/spark-framework.md#bound-pg-migration-scope"
+        ],
+        "related_task_ids": [],
+        "depends_on": [],
+        "reports": [],
+        "updated": "2026-11-26"
+      },
+      {
+        "id": "CORE-BOUND-QUERY-BLOCK-INGRESS",
+        "title": "适配PG已绑定多查询块及位置集合结构",
+        "risk": "R3",
+        "package": "P6",
+        "epic": "EPIC-OPTIMIZER",
+        "component": "优化器",
+        "type": "Feature",
+        "owner": "Spark 主干迁移",
+        "owner_line": "Spark 主干迁移",
+        "record_type": "具体任务",
+        "source_id": "CORE-BOUND-QUERY-BLOCK-INGRESS",
+        "source": "固定Spark4.0.1 Project/Union/Intersect/Except/Distinct/SubqueryAlias输出合同，AstBuilder仅作节点映射参照；PG native scope/set与既有DTO消费者。",
+        "goal": "按绑定query边与occurrence/fieldID构建独立LP作用域，PG给定集合目标类型由原native Cast准备，不补前端解析。",
+        "acceptance": "递归结构、身份及声明输出合同接入；read check/Planner/backend资格及真实运行另验收，不将集合节点存在当完整执行。",
+        "status": "方案成型",
+        "published": false,
+        "accepted": false,
+        "delivery": "本地源码写入；未编译/测试/独立review。",
+        "next": "继续绑定后必要降低/重绑及QueryExecution→Optimizer/Planner/执行准备真实消费者，补集合等模块资格而非名称解析。",
+        "note": "物化CTE/相关子查询有明确拒绝；Distinct/Intersect/Except未接完整read/backend；共享翻译entry预算，不共享运行状态；未更新或运行测试。",
+        "documents": [
+          "docs/reference/planning-kernel.md#bound-query-block-ingress"
         ],
         "related_task_ids": [],
         "depends_on": [],

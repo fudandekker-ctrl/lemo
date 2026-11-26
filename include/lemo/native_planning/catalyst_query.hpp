@@ -53,11 +53,12 @@ public:
 // PG has already resolved relation/column IDs. This builds the permanent
 // Catalyst tree directly; it never invokes a whole-query DuckDB planner,
 // reads sources, or selects physical tasks.
-// Current coverage: one SELECT, fixed inputs, all four ordinary join kinds,
-// filter/project, ordinary COUNT over admitted input subtrees with direct
-// integer grouping tuples and bound HAVING result slots, plus the scalar
-// families documented by owner.
-// Remaining shapes fail explicitly; production entry is not switched here.
+// Recursively adapts bound SELECT/FROM blocks and positional set operations.
+// Every input occurrence gets its own field/aggregate/window identity scope.
+// PG supplies set target types; native Cast owns their actual preparation.
+// Materialized/correlated inputs require their own execution/lowering owners.
+// Structural adaptation does not imply downstream Planner/backend qualification;
+// remaining shapes fail explicitly and the production default is not switched.
 catalyst::LogicalPlan::Ptr build_catalyst_query(duckdb::Connection &, const NativeQuery &, NativeQueryTable::ReadBuilder = {});
 // Native-semantics adaptation for GROUPING SETS ((key), ()) or single-key
 // ROLLUP/CUBE COUNT. Raw domains are bounded before any Cube expansion.
