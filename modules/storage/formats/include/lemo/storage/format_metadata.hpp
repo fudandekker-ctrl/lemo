@@ -1,0 +1,40 @@
+#pragma once
+#include "lemo/common/statistics.hpp"
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace lemo {
+struct ParquetRowGroup {
+    uint64_t row_start = 0;
+    uint64_t rows = 0;
+    uint64_t compressed_bytes = 0;
+};
+// Owned format facts, independent of query scopes, snapshots and execution plans.
+struct ParquetSourceMetadata {
+    std::vector<std::filesystem::path> files;
+    std::vector<std::string> object_uris;
+    bool empty_source = false;
+    Schema schema;
+    std::optional<TableStatistics> statistics;
+    std::map<std::string, TableStatistics> file_statistics;
+    std::map<std::string, std::vector<ParquetRowGroup>> file_row_groups;
+};
+// Call-local view: collection updates the caller's original metadata in place.
+// Never retained by a provider or runtime object.
+struct ParquetMetadataView {
+    const std::vector<std::filesystem::path> &files;
+    const std::vector<std::string> &object_uris;
+    bool empty_source;
+    const Schema &schema;
+    std::optional<TableStatistics> &statistics;
+    std::map<std::string, TableStatistics> &file_statistics;
+    std::map<std::string, std::vector<ParquetRowGroup>> &file_row_groups;
+};
+inline ParquetMetadataView parquet_metadata_view(ParquetSourceMetadata &source) {
+    return {source.files, source.object_uris, source.empty_source, source.schema,
+        source.statistics, source.file_statistics, source.file_row_groups};
+}
+} // namespace lemo

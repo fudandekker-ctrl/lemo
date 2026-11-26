@@ -1,6 +1,6 @@
 # Shared targets for full production and foundation-only test builds.
 include(modules/foundation/configuration.cmake)
-include(modules/distributed/model/rdd.cmake)
+include(modules/query/runtime/model/rdd.cmake)
 include(modules/query/sql_configuration/CMakeTargets.cmake)
 include(modules/foundation/planning_memory/owner.cmake)
 include(modules/foundation/planning_memory/heap.cmake)

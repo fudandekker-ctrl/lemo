@@ -67,9 +67,9 @@ NativeQuery 和 Catalog 值是接入/交接描述，不作为另一套 DuckDB LP
 
 普通标量在边界保留同名逻辑类型。特殊内部值按 `LogicalType → native_boundary_storage_type → encode_duckdb_storage_type → DataType` 生成存储 Schema；HUGEINT/UHUGEINT 使用 UUID 16 字节载体，受限 STRUCT 递归映射，合格 AggregateState 使用已证明的原生标量/结构布局。此映射是可逆 I/O 适配，不向计算计划引入 UUID 业务运算，也不新增公共类型支持。
 
-2026-11-25 对 `edb8d5a90` 的静态核查：真实 RDD 边界由 [NativeRDDOutputLayout](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp) 生成；[Task 协议](../../modules/distributed/protocol/src/task.cpp)编码字段 ID、名称、kind/参数、内部结构及 nullable；[state.cpp](../../modules/query/native_planning/src/fragment/state.cpp)保存并校验原始类型、边界版本与构建身份。特殊值缺少已验证文件元数据或类型不符时拒绝解码。普通标量编码要求完整类型精确往返，不能静默丢弃 collation/alias。
+2026-11-25 对 `edb8d5a90` 的静态核查：真实 RDD 边界由 [NativeRDDOutputLayout](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp) 生成；[Task 协议](../../modules/cluster/protocol/src/task.cpp)编码字段 ID、名称、kind/参数、内部结构及 nullable；[state.cpp](../../modules/query/native_planning/src/fragment/state.cpp)保存并校验原始类型、边界版本与构建身份。特殊值缺少已验证文件元数据或类型不符时拒绝解码。普通标量编码要求完整类型精确往返，不能静默丢弃 collation/alias。
 
-[Worker 普通输出与原生路由](../../modules/distributed/worker/src/fragment_execution.cpp)对特殊值采用存储适配后 Hash；分布式路由不要求与单机 Hash Join 的内部桶号相同，但所有参与同一分布合同的生产者必须对等价值一致分桶。[Hash 合同复用](../../modules/query/plan/src/physical_properties.cpp)比较引擎版本、算法、桶映射、完整键类型及比较语义。[Range Writer](../../modules/distributed/worker/src/duckdb_shuffle_writer.cpp)先按原始输入路由，再转换存储载体，不能按 UUID 业务顺序替代宽整数数值顺序。上述是已读路径，不代表所有模式和恢复组合已运行验证；剩余证据见[类型交接待办](#type-boundary-followups)。
+[Worker 普通输出与原生路由](../../modules/cluster/worker/src/fragment_execution.cpp)对特殊值采用存储适配后 Hash；分布式路由不要求与单机 Hash Join 的内部桶号相同，但所有参与同一分布合同的生产者必须对等价值一致分桶。[Hash 合同复用](../../modules/query/plan/src/physical_properties.cpp)比较引擎版本、算法、桶映射、完整键类型及比较语义。[Range Writer](../../modules/cluster/worker/src/duckdb_shuffle_writer.cpp)先按原始输入路由，再转换存储载体，不能按 UUID 业务顺序替代宽整数数值顺序。上述是已读路径，不代表所有模式和恢复组合已运行验证；剩余证据见[类型交接待办](#type-boundary-followups)。
 
 ### 与 Spark 类型的对应边界
 

@@ -22,7 +22,7 @@ Worker 候选所有者在派发 CREATE 前登记责任，`overwrite=false`；已
 
 ## 原生 WebHDFS 读取基础层
 
-`modules/data/storage/include/lemo/storage/hdfs.hpp` / `modules/data/storage/src/hdfs.cpp` 提供 WebHdfsReader，使用已有 libcurl 依赖。逻辑文件身份为 `hdfs://authority/absolute-path`；HTTP(S) NameNode/HttpFS 端点单独传入，不能将 HDFS RPC 端口自动当成 WebHDFS 端口。只接受配置的同一逻辑 authority。
+`modules/storage/files/include/lemo/storage/hdfs.hpp` / `modules/storage/files/src/hdfs.cpp` 提供 WebHdfsReader，使用已有 libcurl 依赖。逻辑文件身份为 `hdfs://authority/absolute-path`；HTTP(S) NameNode/HttpFS 端点单独传入，不能将 HDFS RPC 端口自动当成 WebHDFS 端口。只接受配置的同一逻辑 authority。
 
 ```cpp
 lemo::WebHdfsReader reader("http://namenode:9870", "warehouse", "reader");
@@ -60,7 +60,7 @@ HDFS 状态检查直接调用固定 DuckDB 内置的 `duckdb_yyjson` 解析器�
 
 ## Task 扫描的原生文件系统适配
 
-`StorageScanSession` 的 HDFS 输入通过 `modules/data/storage/src/hdfs_filesystem.cpp` 注册固定 DuckDB 2.0.0 `FileSystem`，提供只读 `OpenFile`、定点/顺序读取、Seek 和文件元信息。DuckDB 继续拥有 Parquet 解码、列裁剪、RowGroup 选择及预取；不引入第二套页缓存或预取线程。单个 DuckDB 实例仅注册一个适配器，实例内路由表由适配器持有；不同 Task 的 reader、取消标志和统计独立。
+`StorageScanSession` 的 HDFS 输入通过 `modules/storage/files/src/hdfs_filesystem.cpp` 注册固定 DuckDB 2.0.0 `FileSystem`，提供只读 `OpenFile`、定点/顺序读取、Seek 和文件元信息。DuckDB 继续拥有 Parquet 解码、列裁剪、RowGroup 选择及预取；不引入第二套页缓存或预取线程。单个 DuckDB 实例仅注册一个适配器，实例内路由表由适配器持有；不同 Task 的 reader、取消标志和统计独立。
 
 逻辑 `hdfs://authority/path` 仍保留在计划中；会话返回随机的 `hdfs://lemo-scan-.../N.parquet` 进程内读取能力，仅供该实例中的原生执行使用，不建立 HTTP listener，不持久化为表或任务身份。会话销毁撤销路由并永久停止其 reader；已打开的原生句柄保留停止状态直至使用者退出，不因清理路由而释放仍在使用的状态。取消一个会话不停止共享同一 DuckDB 实例的其他会话。
 
@@ -126,7 +126,7 @@ const auto location = io.scan_location("hdfs://warehouse/table/data.parquet");
 
 canonical_uri 只接受配置的同一 namespace，且不发出网络请求；read_metadata 使用配置的 HDFS 读取后端，先检查 FILE 状态和 1..8 MiB 大小，再精确读取并复核状态。它返回原始字节，JSON 语义由表格式层验证。空文件、超限、短读和读取中状态变化均失败。
 
-`HdfsReadSession`（`modules/data/storage/include/lemo/storage/hdfs_files.hpp`）统一精确文件注册、原始元信息读取、结果全文摘要及 DuckDB 文件系统接入。`scan_location` 缓存进程内能力地址，不缓存文件内容；元信息可在创建执行器前读取，`configure` 可重复调用并接入不同 DuckDB 实例。每个实例保持自己的路由表，会话析构撤销全部注册，已打开读者保留停止状态。调用方可跨线程调用 request_stop；其余 FileIO 接口按单调用方使用。停止后元信息读取、配置及缓存地址访问均拒绝。FileIO 的 configure 不接管调用方取消，调用方仍须停止 FileIO；Task 和结果游标已绑定会话取消。结果消费保留发布长度及完整 SHA 校验，摘要和扫描复用同一后端，逐块继续检查长度、mtime/fileId。
+`HdfsReadSession`（`modules/storage/files/include/lemo/storage/hdfs_files.hpp`）统一精确文件注册、原始元信息读取、结果全文摘要及 DuckDB 文件系统接入。`scan_location` 缓存进程内能力地址，不缓存文件内容；元信息可在创建执行器前读取，`configure` 可重复调用并接入不同 DuckDB 实例。每个实例保持自己的路由表，会话析构撤销全部注册，已打开读者保留停止状态。调用方可跨线程调用 request_stop；其余 FileIO 接口按单调用方使用。停止后元信息读取、配置及缓存地址访问均拒绝。FileIO 的 configure 不接管调用方取消，调用方仍须停止 FileIO；Task 和结果游标已绑定会话取消。结果消费保留发布长度及完整 SHA 校验，摘要和扫描复用同一后端，逐块继续检查长度、mtime/fileId。
 
 模拟 WebHDFS 测试覆盖原始元信息往返、空/超大文件在 OPEN 前拒绝、跨 namespace 零请求拒绝、短读/mtime 改变拒绝，以及通过 HdfsFileIO 读取 Parquet 与 DuckDB 对照。这些是当前模拟传输和 FileIO 合同，不代表 Iceberg Catalog/SQL 或真实服务的端到端验收。
 
@@ -167,7 +167,7 @@ Task 原生 HDFS 扫描通过 HdfsReadSession 调用所选后端，不再经过 
 
 生产 HDFS 扫描使用默认的 `libhdfspp`。需要 WebHDFS 兼容读取的部署可显式指定该后端。
 
-`modules/data/storage/src/hdfs_read_backend.hpp` 是 storage 内部的精确状态、定点读取、统计和永久停止接口。`HdfsReadSession` 只消费此接口；计划、Task 协议和 DuckDB Parquet reader 不感知传输实现。未设置 `LEMO_STORAGE_HDFS_READ_BACKEND` 或为空时默认使用 `libhdfspp`，显式 `libhdfspp` 等价；仅显式 `webhdfs` 才选择兼容读取。未知值直接拒绝；默认原生路径未编译 SDK、缺少 RPC 端点或配置不合法时明确失败，不静默切回 WebHDFS。该选择统一作用于 Task、表 FileIO/元数据及 HDFS 结果读取，不改变结果写入后端。
+`modules/storage/files/src/hdfs_read_backend.hpp` 是 storage 内部的精确状态、定点读取、统计和永久停止接口。`HdfsReadSession` 只消费此接口；计划、Task 协议和 DuckDB Parquet reader 不感知传输实现。未设置 `LEMO_STORAGE_HDFS_READ_BACKEND` 或为空时默认使用 `libhdfspp`，显式 `libhdfspp` 等价；仅显式 `webhdfs` 才选择兼容读取。未知值直接拒绝；默认原生路径未编译 SDK、缺少 RPC 端点或配置不合法时明确失败，不静默切回 WebHDFS。该选择统一作用于 Task、表 FileIO/元数据及 HDFS 结果读取，不改变结果写入后端。
 
 HDFS 默认读取部署须使用 `python3 scripts/prepare_dev.py --with-hdfspp` 构建；不含 SDK 的构建仍可用于非 HDFS 工作负载或显式 WebHDFS 读取。统一 runner 按固定来源准备 checkout 自己的 `.deps/test-runner/hdfspp-3.4.2`；`--hdfspp-root` 是经过来源校验的只读覆盖，`--hdfspp-archive-cache` 仅复用校验一致的下载归档。SDK 是 Hadoop 3.4.2 内的 libhdfspp（其库自身版本号为 0.1.0），不是 JNI libhdfs，也不引入 JVM。来源固定为 Hadoop commit `84e8b89ee2ebe6923691205b9e171badde7a495c`，依赖 Boost 1.84.0、上游测试固定的 GoogleTest commit `703bd9caab50b139428cea1aaff9974ebee5742e`，SHA256 由 `scripts/bootstrap_hdfspp.py` 唯一维护。Protobuf 复用既有校验过的 gRPC 前缀；部署包校验 SDK 收据并携带来源及许可。
 

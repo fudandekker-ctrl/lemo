@@ -379,7 +379,7 @@ SQLConfModule 已增加[原 CBO 六项 typed 声明及默认工厂消费者](cat
 
 ### NativeReadSession 的真实角色组合
 
-[NativeReadSession](../../modules/application/include/lemo/cli/native_read_session.hpp)是入口层的限定 batch 组合，复用原 QueryExecutionSession、Analyzer、SparkOptimizer、七策略 SparkPlanner、安全准备和真实 Native RDD backend。不是完整 SessionState/Builder/SharedState 已迁完的声明。create 强制真实 native Connection、CatalogManager、HintErrorHandler、SQLConf、ExperimentalMethods、规划服务（真实Context/compile session）和 typed diagnostic owner；不安装默认 namespace、builtin registry、is_view=false、SQLConf runtime/getter 或 application Context。缺失角色拒绝，View lookup 显式不支持。
+[NativeReadSession](../../modules/query/integration/include/lemo/cli/native_read_session.hpp)是入口层的限定 batch 组合，复用原 QueryExecutionSession、Analyzer、SparkOptimizer、七策略 SparkPlanner、安全准备和真实 Native RDD backend。不是完整 SessionState/Builder/SharedState 已迁完的声明。create 强制真实 native Connection、CatalogManager、HintErrorHandler、SQLConf、ExperimentalMethods、规划服务（真实Context/compile session）和 typed diagnostic owner；不安装默认 namespace、builtin registry、is_view=false、SQLConf runtime/getter 或 application Context。缺失角色拒绝，View lookup 显式不支持。
 
 源依据为前述固定 SessionState.executePlan、BaseSessionStateBuilder 的实际协作者，SparkSession.withActive 的 try/finally 恢复及 CacheManager.scala:357 起的 transformDown/cache miss。activate 使用原 ThreadContext/DynamicVariable 活动绑定及 SQLConf::ExistingScope；强持 Session，嵌套/异常恢复，要求真正入口提前 bootstrap 当前线程，foreign thread 不自动注册。execute_plan 返回原 QueryExecution，不覆盖各阶段。
 
@@ -389,7 +389,7 @@ CachePolicy 必须显式选择 DisabledRegistration：此 Session 不提供注�
 
 ### 应用级固定 native read 规划入口
 
-[NativeReadPlanningApplication](../../modules/application/include/lemo/cli/native_read_planning.hpp)每应用共享实际 NativePlanningRuntime/NativeSparkContext，request与Task编译各取该同一runtime的独立Connection。内部只实现真实NativeRDDPlanningServices，不携Worker executor/lease回调。显式compile消费PG已绑定NativeQuery，构造永久LP、强制read proof，再经NativeReadSession/原QueryExecution/RDD→EP；没有旧全局planner的异常回退。编译identity沿原唯一atomic allocator的窄公开声明，非新counter。
+[NativeReadPlanningApplication](../../modules/query/integration/include/lemo/cli/native_read_planning.hpp)每应用共享实际 NativePlanningRuntime/NativeSparkContext，request与Task编译各取该同一runtime的独立Connection。内部只实现真实NativeRDDPlanningServices，不携Worker executor/lease回调。显式compile消费PG已绑定NativeQuery，构造永久LP、强制read proof，再经NativeReadSession/原QueryExecution/RDD→EP；没有旧全局planner的异常回退。编译identity沿原唯一atomic allocator的窄公开声明，非新counter。
 
 request未绑定时仅在调用范围内bind_root，已有ThreadContext/属性/SQLConf不重建；应用只用实际传入query SQLConf。取消检查包围绑定/规划/EP，Cancelled不改写；已知能力拒绝映射0A000，AnalysisException保原sqlstate，未知引擎/内部异常不混为能力失败。原调用方仍附MetadataReadScope/ExecutionLifecycle，应用不创建/完成read pin。
 

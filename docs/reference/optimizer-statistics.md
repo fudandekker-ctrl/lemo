@@ -4,7 +4,7 @@
 
 ## 格式、统计与估算的扩展边界
 
-- **格式适配**：`table/parquet.hpp` / `modules/data/table/src/parquet.cpp` 负责 Parquet Schema、页脚和 row-group 解释，读取经过既有 FileIO。旧 `table/table.hpp` 只作兼容包含；将来新增格式提供自己的解码适配，不在统计消费者内增加 URI 或格式分支。当前 `TableDefinition.file_row_groups` 仍是显式 Parquet 分片提示，不据本次拆分宣称 ORC 或统一格式扫描协议已经实现。
+- **格式适配**：`storage/parquet.hpp` / `modules/storage/formats/src/parquet.cpp` 负责 Parquet Schema、页脚和 row-group 解释，读取经过既有 FileIO。`table/parquet.hpp` 负责查询 TableDefinition 与 Storage 元数据的适配，旧 `table/table.hpp` 只作兼容包含；将来新增格式提供自己的解码适配，不在统计消费者内增加 URI 或格式分支。当前 `TableDefinition.file_row_groups` 仍是显式 Parquet 分片提示，不据本次拆分宣称 ORC 或统一格式扫描协议已经实现。
 - **统计事实**：`common/statistics.hpp` 及其实现仅依赖通用 Schema/类型，拥有可选值、证据、袋合并、简单 NDV 推导和精确范围资格；不依赖格式读取、存储客户端、逻辑/物理计划或 DuckDB。格式适配提取事实，统计层决定证据是否足以作精确范围证明。规划通过 `statistics_has_exact_range` 消费，格式来源名单不散落在规划器中。保留现有枚举数值、序列化含义与资格，不扩展可信来源。
 - **估算与选择**：`modules/query/plan/src/physical_estimates.cpp` 单独拥有现有行宽/大小估算公式；`PhysicalEstimate` 继续绑定计划输出身份，优化器消费估算选择策略。估算值与固定来源事实不互相冒充。该拆分不修改公式、默认宽度、阈值或可选策略；尚无完整时间代价模型。
 
@@ -14,7 +14,7 @@
 
 ## 来源信息
 
-`TableStatistics` 描述整个固定来源袋，`ColumnStatistics` 按字段 ID 和类型绑定。定义与证据资格见[通用统计契约](../../modules/foundation/common/include/lemo/common/statistics.hpp)，袋合并及简单事实推导见[statistics.cpp](../../modules/foundation/common/src/statistics.cpp)，Parquet 解码见[parquet.cpp](../../modules/data/table/src/parquet.cpp)。值存在、值合法与规划器实际使用是三件不同的事。
+`TableStatistics` 描述整个固定来源袋，`ColumnStatistics` 按字段 ID 和类型绑定。定义与证据资格见[通用统计契约](../../modules/foundation/common/include/lemo/common/statistics.hpp)，袋合并及简单事实推导见[statistics.cpp](../../modules/foundation/common/src/statistics.cpp)，Parquet 解码见[parquet.cpp](../../modules/storage/formats/src/parquet.cpp)。值存在、值合法与规划器实际使用是三件不同的事。
 
 | 指标 | 含义与获取 | 缺失或限制 |
 |---|---|---|

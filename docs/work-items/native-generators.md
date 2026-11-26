@@ -29,7 +29,7 @@ LIMIT/OFFSET消费展开后的行。空seed不初始化，NULL参数先使生成
 `test/fuzzer/sqlsmith/generate_series_overflow.test`的scalar LIST容量限制说明它不适合作为流式替代。
 此前已核PG17.4 `src/test/regress/sql/tsrf.sql`及`planner.c::make_sort_input_target`：
 未被DISTINCT/ORDER引用的SRF可推迟到选seed/排序后，被引用时应先展开。
-本项目旧`modules/distributed/master/tests/project_set_demand_test.cpp`检查emptyseed、NULL、unusedCOUNT、seed错误先行、LIMIT0/1；
+本项目旧`modules/query/runtime/master/tests/project_set_demand_test.cpp`检查emptyseed、NULL、unusedCOUNT、seed错误先行、LIMIT0/1；
 `test_pg_resident.py`原integer-series/grouping-series范围作为迁移清单，不照搬旧物化实现。
 
 ## 本批验证范围

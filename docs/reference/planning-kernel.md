@@ -538,7 +538,7 @@ WHERE 与 Join ON 使用同一已认证 scalar/比较构造和实际字段作用
 <a id="native-read-analyzer-extensions"></a>
 #### 查询级 Analyzer 扩展供给
 
-固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `BaseSessionStateBuilder.scala:212–279` 将 resolution、hint、post-hoc resolution 和 check 扩展交给同一 Analyzer；本项目沿现有 `Analyzer` / `CheckAnalysis` 扩展点适配，不另建分析执行器或替换原默认批次。[NativeReadSessionOptions](../../modules/application/include/lemo/cli/native_read_session.hpp) 已将四类列表交给真实 Session 的 ReadAnalyzer，规则与检查闭包按现有 Member/Trace、store/read 合同持有，调用方退出后仍由该查询保活。这里采用显式 C++ 列表，不迁入 JVM 插件加载或反射。
+固定 Spark 4.0.1 / `29434ea766b0fc3c3bf6eaadb43a8f931133649e` 的 `BaseSessionStateBuilder.scala:212–279` 将 resolution、hint、post-hoc resolution 和 check 扩展交给同一 Analyzer；本项目沿现有 `Analyzer` / `CheckAnalysis` 扩展点适配，不另建分析执行器或替换原默认批次。[NativeReadSessionOptions](../../modules/query/integration/include/lemo/cli/native_read_session.hpp) 已将四类列表交给真实 Session 的 ReadAnalyzer，规则与检查闭包按现有 Member/Trace、store/read 合同持有，调用方退出后仍由该查询保活。这里采用显式 C++ 列表，不迁入 JVM 插件加载或反射。
 
 扩展规则不取得新的类型、目录或调度权威，不绕过原生输入资格与 CheckAnalysis。空扩展保持现有默认链；扩展异常沿原分析失败边界传播。实际读取固定 `SparkSessionExtensionSuite.scala:88–104,133–184` 的规则/检查注入及 hint 执行主题，两个上游文件的 SHA256 和 Git blob 均与固定移植索引一致；未运行上游测试。[native_read_session](../../modules/query/execution/tests/native_read_session_test.cpp) 增加真实 Session→QueryExecution→Analyzer 的阶段与注册顺序、空扩展隔离、四阶段失败及作用域恢复、错误扩展输出的资格拒绝、跨 GC 保活及末根释放断言。实现及断言已写入，尚未构建或运行本批测试。完整入口、目录/View、缓存与子查询组合仍按各自 owner 推进，不能以这一供给接口关闭完整 Analyzer 模块。进度关联 `CORE-ANALYZER-EXTENSIONS` / `T20`。
 

@@ -40,8 +40,8 @@
   Serialize/Deserialize 回调：定义和来源合同分离，接收时核对注册 Schema/身份。
 - `parser/expression/constant_expression.hpp` 的 FromValue / Boolean、SelectNode 和 EmptyTableRef：
   使用上游构造器保留空输入类型，不把 Value 当作未绑定 literal 强行构造。
-- `modules/distributed/worker/src/{server,task_execution,fragment_execution,shuffle_io}.cpp` 和
-  `modules/distributed/protocol/src/{task,remote_task}.cpp` 的正常、错误、取消、重复提交及发布路径；
+- `modules/cluster/worker/src/{server,task_execution,fragment_execution,shuffle_io}.cpp` 和
+  `modules/cluster/protocol/src/{task,remote_task}.cpp` 的正常、错误、取消、重复提交及发布路径；
   沿用其资源、文件和 Attempt 围栏。既有网络测试的 posix_spawn/子进程退出方式作为 fixture 参照。
 
 没有修改固定 DuckDB 源码或依赖；没有添加 JVM、另一套 Analyzer 或 LocalPlan 翻译回退。

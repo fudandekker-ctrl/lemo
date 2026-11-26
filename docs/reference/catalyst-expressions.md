@@ -1,6 +1,6 @@
 # Catalyst 表达式与引用身份
 
-本页维护表达式基础模块的实际接口和移植状态。总目标、模块依赖及切换条件归[框架设计](../design/planning/spark-framework.md)、[固定清单](spark-porting.md)和[路线图](../development/roadmap.md#spark-framework-migration)。永久表达式已由[显式 Spark 读入口](../../modules/application/src/native_read_planning.cpp)的限定 LP/PP 查询域消费；各表达式的原生资格与真实 Task 支持仍按本页和[算子 owner](spark-plan.md)核定，不把合同测试通过外推为完整 Analyzer、Optimizer 或 SQL 能力。
+本页维护表达式基础模块的实际接口和移植状态。总目标、模块依赖及切换条件归[框架设计](../design/planning/spark-framework.md)、[固定清单](spark-porting.md)和[路线图](../development/roadmap.md#spark-framework-migration)。永久表达式已由[显式 Spark 读入口](../../modules/query/integration/src/native_read_planning.cpp)的限定 LP/PP 查询域消费；各表达式的原生资格与真实 Task 支持仍按本页和[算子 owner](spark-plan.md)核定，不把合同测试通过外推为完整 Analyzer、Optimizer 或 SQL 能力。
 
 ## 原构造入口的准备与消费
 

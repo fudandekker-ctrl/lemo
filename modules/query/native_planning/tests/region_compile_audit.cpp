@@ -4,7 +4,7 @@
 #include "lemo/master/planning.hpp"
 #include "lemo/master/execution_regions.hpp"
 #include "lemo/plan/comparison.hpp"
-#include "../../../distributed/master/src/planning/physical_compilation.hpp"
+#include "../../runtime/master/src/planning/physical_compilation.hpp"
 #include "lemo/storage/immutable_file.hpp"
 #include <algorithm>
 #include <atomic>

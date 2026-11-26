@@ -13,7 +13,7 @@
 
 原数值/文本差异审计基线为`2b6053b`，不据此冻结当前类型数量。类型接入现已推进至`3ca934e`，19种类型的映射、兼容边界及暂缓决策见[类型详细设计](../design/types.md)；数值/文本条目未因此宣称完成迁移。`scripts/bootstrap_duckdb.py`固定2.0.0及平台制品校验值，`scripts/bootstrap_pg.py`固定17.4；Spark机制对照版本仍为4.0.1 commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`。本页原差异审计以源码/设计核对为主；后续类型切片已有各自原生往返及相关引擎验证，证据见能力矩阵，不能将原审计表述当作这些切片从未验证。以下未落实的“迁移评估”仍是候选动作，不是新的运行行为。
 
-当前源码坐标：`modules/foundation/common/include/lemo/common/{schema,expression}.hpp`、`modules/foundation/common/src/expression.cpp`、`modules/frontend/postgres/src/pg/plan_adapter.c`、`modules/distributed/worker/src/fragment_execution.cpp`、`modules/data/metadata/src/{catalog.cpp,iceberg/provider.cpp}`、`modules/engine/executor/src/output_writer.cpp`及`modules/distributed/master/src/cluster/registry.cpp`。本地固定DuckDB头文件`src/include/duckdb/common/types.hpp`提供参数化/嵌套类型构造，`function/udf_function.hpp`与`function/aggregate_function.hpp`提供原生函数/进程内聚合回调；这些接口只证明原生扩展入口存在，不证明公共编码、跨Task状态或PG接入已实现。
+当前源码坐标：`modules/foundation/common/include/lemo/common/{schema,expression}.hpp`、`modules/foundation/common/src/expression.cpp`、`modules/frontend/postgres/src/pg/plan_adapter.c`、`modules/cluster/worker/src/fragment_execution.cpp`、`modules/catalog/metastore/src/{catalog.cpp,iceberg/provider.cpp}`、`modules/engine/executor/src/output_writer.cpp`及`modules/cluster/membership/src/registry.cpp`。本地固定DuckDB头文件`src/include/duckdb/common/types.hpp`提供参数化/嵌套类型构造，`function/udf_function.hpp`与`function/aggregate_function.hpp`提供原生函数/进程内聚合回调；这些接口只证明原生扩展入口存在，不证明公共编码、跨Task状态或PG接入已实现。
 
 | 领域 | 当前实现/已登记差异 | 迁移评估及需决定事项 |
 |---|---|---|

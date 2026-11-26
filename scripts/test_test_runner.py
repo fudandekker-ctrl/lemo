@@ -766,6 +766,23 @@ class Contracts(unittest.TestCase):
                 self.assertEqual(boundaries.main(), 1)
             self.assertIn('Cancelled exception identity must be standard-library-only', errors.getvalue())
             leaf.write_text(original_leaf)
+            # Query wire keeps its public namespace but must remain independent
+            # of Task wire after moving into a separate physical module.
+            query_result = root / 'modules/query/api/protocol/include/lemo/protocol/result_batch.hpp'
+            original_result = query_result.read_text()
+            query_result.write_text(original_result + '\n#include "lemo/protocol/task.hpp"\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('query_protocol must not include lemo/protocol/task.hpp', errors.getvalue())
+            query_result.write_text(original_result)
+            duplicate = root / 'modules/cluster/protocol/include/lemo/protocol/result_batch.hpp'
+            duplicate.write_text('#pragma once\n')
+            errors = io.StringIO()
+            with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
+                self.assertEqual(boundaries.main(), 1)
+            self.assertIn('duplicate public include spelling: lemo/protocol/result_batch.hpp', errors.getvalue())
+            duplicate.unlink()
             # Engine-free frontend closure must follow private relative .inc
             # edges too, not only public lemo/... header names.
             query = root / 'modules/query/plan/include/lemo/plan/native_query.hpp'
@@ -775,6 +792,33 @@ class Contracts(unittest.TestCase):
             with patch.object(boundaries, 'ROOT', root), contextlib.redirect_stderr(errors):
                 self.assertEqual(boundaries.main(), 1)
             self.assertIn('frontend query contract reaches DuckDB types', errors.getvalue())
+
+    def test_module_dependency_guard_follows_interface_and_link_only_edges(self):
+        source = (runner.ROOT / 'CMakeLists.txt').read_text()
+        start = source.index('function(lemo_forbid_dependencies target)')
+        end = source.index('endfunction()', start) + len('endfunction()')
+        guard = source[start:end]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for link_only in (False, True):
+                dependency = '$<LINK_ONLY:forbidden_module>' if link_only else 'forbidden_module'
+                for denied in (False, True):
+                    fixture = root / ('%s-%s' % (link_only, denied))
+                    fixture.mkdir()
+                    (fixture / 'CMakeLists.txt').write_text(
+                        'cmake_minimum_required(VERSION 3.20)\nproject(module_guard NONE)\n'
+                        + guard + '\nadd_library(consumer INTERFACE)\n'
+                        'add_library(header_bridge INTERFACE)\nadd_library(forbidden_module INTERFACE)\n'
+                        'target_link_libraries(consumer INTERFACE header_bridge)\n'
+                        'target_link_libraries(header_bridge INTERFACE "' + dependency + '")\n'
+                        'lemo_forbid_dependencies(consumer ' + ('forbidden_module' if denied else 'unrelated_module') + ')\n')
+                    result = subprocess.run(['cmake', '-S', str(fixture), '-B', str(fixture / 'build')],
+                                            capture_output=True, text=True)
+                    if denied:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn('consumer must not depend on forbidden_module', result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_root_configuration_requires_managed_entry(self):
         with tempfile.TemporaryDirectory() as tmp:

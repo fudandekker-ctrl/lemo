@@ -1,8 +1,0 @@
-# Included from the project root; source paths remain root-relative.
-lemo_module(lemo_spark_read_application modules/application/src/native_read_planning.cpp)
-target_link_libraries(lemo_spark_read_application PRIVATE ${CMAKE_DL_LIBS})
-# Read application assembly and the planning contracts used by its callers.
-target_link_libraries(lemo_spark_read_application PUBLIC lemo_spark_read_session lemo_master_planning lemo_duckdb_planning lemo_sql_configuration lemo_spark_execution lemo_planning_heap
-  PRIVATE lemo_native_aqe_observer lemo_native_adaptive_result lemo_native_rdd_graph lemo_native_result_stage lemo_aqe_controller_context lemo_native_rdd_regions lemo_native_result_action lemo_planning_request_context lemo_native_job_capture lemo_aqe_shuffle_read
-    lemo_spark_read_adapters lemo_materialization_failure lemo_scheduler_core lemo_spark_task lemo_catalyst_ingress lemo_master)
-target_include_directories(lemo_spark_read_application PUBLIC modules/application/include)

@@ -12,7 +12,7 @@
 
 ## 测试代码与验证状态
 
-扩展现有 `modules/distributed/master/tests/control_test.cpp` 的测试 Backend，新增 backend_close 场景：确认关闭、draining 原样返回、通信异常原样传播；查询取消并 abandon 后仍可调用；不可派发的旧 Worker incarnation/registration 和 Query 身份保持；关闭入口不直接触发资源释放或 finish_query 回调。既有 Registry 未确认关闭保留预留的测试保持。
+扩展现有 `modules/query/runtime/master/tests/control_test.cpp` 的测试 Backend，新增 backend_close 场景：确认关闭、draining 原样返回、通信异常原样传播；查询取消并 abandon 后仍可调用；不可派发的旧 Worker incarnation/registration 和 Query 身份保持；关闭入口不直接触发资源释放或 finish_query 回调。既有 Registry 未确认关闭保留预留的测试保持。
 
 开发阶段按用户要求未编译、未运行测试；随后用户授权编译、提交并允许相关短测试，仍跳过大型回归。
 

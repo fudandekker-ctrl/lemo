@@ -2,7 +2,7 @@
 
 Worker 只执行 NativeTaskFragment。protobuf 操作码固定为 9，文本固定写入 `operation local_plan`，所有解码边界继续拒绝其他操作。protobuf TaskSpec 字段 5（local_plan）与旧字段 8 reserved 并在接收边界明确拒绝，即使同时携带原生片段也不忽略旧字段。
 
-Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../modules/distributed/protocol/include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../modules/distributed/protocol/include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../modules/distributed/protocol/src/task.cpp)。
+Worker 接纳 1–128 个独立布局的输出端口，每个端口可包含多个 Hash/Range 桶；全部端口共同提交、选择和重试一个 Attempt。公共定义见[TaskSpec / ResultManifest](../../../modules/cluster/protocol/include/lemo/protocol/task.hpp)和[NativeTaskFragment](../../../modules/cluster/protocol/include/lemo/protocol/native_fragment.hpp)，编码见[task.cpp](../../../modules/cluster/protocol/src/task.cpp)。
 
 Task 编解码支持原生 v6～v76（不含 v27）及受限 v82/v83/v84/v85/v86/v87/v88/v89/v90/v91/v92/v93/v94/v95/v96/v97/v98/v99/v100/v101/v102：v101/v102 对应[通用 Range actions](#general-range-actions)；v100 对应[有序 WindowGroupLimit 候选](#ordered-window-group-limit)；v99 对应[多父窄依赖 Region V4](#native-many-to-one-region)；v98 对应[CollectTail](#native-collect-tail)；v96/v97 对应[固定来源 Range Shuffle](#fixed-source-range-shuffle)；v94/v95 对应[普通 Sort 的采样与固定 Range 路由](#ordinary-sort-range-shuffle)；v93 对应[Expand](#native-expand)；v92 对应[分片输入局部 Sort](#partition-input-local-sort)；v91 对应[分片输入 TopK](#partition-input-topk)；v90 对应[有序 Semi/Anti Join](#ordered-existence-join)；v89 对应[分片输入局部 LIMIT evaluator](#partition-input-limit-evaluator)；v88 对应[LeftOuter 有序 Join](#ordered-left-join)；v87 为[分片 P/F evaluator](#partition-input-evaluator)；v86 对应[有序双输入 Inner Join](#ordered-inner-join)；v85 为 [Range 输入分片](#range-input-partition)；v84 对应独立原生集合的真实 Partition 绑定，见[并行集合合同](#parallel-collection-partition)；v83 对应无源 RowLocal 空计算、format67 零上界 LocalLimit 或含这些子计算的 Region；v82只对应format66或含该子计算的原生Region，支持原结果端口/稀疏封装且完整所需能力仍为82；format65 只按 Task86 的显式有序 Inner Join 合同接纳。table_output 标志、存在时的 table_port、native_fragment 和逐输入 range 标志均按现行合同处理；其他版本明确拒绝。RemoteTask 的 protobuf 字段 3、5 保留不用，接收时出现对应载荷必须拒绝；文本 Remote 的 has_publication 槽只接受 0，不提供上传发布载荷或恢复执行。表/Catalog 回执遵守各自独立格式。
 
@@ -72,7 +72,7 @@ Task 80 携带 COW UPDATE 的匹配行数合同。Task 81 为未分区 HDFS 内�
 
 开发阶段 Master 和 Worker 使用同版本。所有 Worker 广告当前 Task 协议版本。原生 HDFS writer 是构建能力，Worker 在接纳要求原生表写入的任务时直接检查。gRPC 提交沿用 `TableOutput.upload_registry`，Task 81 文本用于任务快照和 Attempt 精确重放比较。
 原生格式 1 提交前须确认 Task 至少 6；格式 2/Hash 要求至少 7，不降回 LocalPlan/SQL。
-同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../modules/distributed/master/src/cluster/registry.cpp)。
+同 incarnation 不得更改计算协议能力，见[Registry 校验](../../../modules/cluster/membership/src/registry.cpp)。
 编码器按原生片段实际字段选用兼容版本；
 未知能力必须拒绝。此兼容检查不等于一般混合版本滚动部署验收。
 
@@ -163,7 +163,7 @@ Worker 对真实原生树检查固定 COUNT(*)、任务身份回调、SUM 的参
 
 ### Task v6 原生片段
 
-值定义为 [NativeTaskFragment](../../../modules/distributed/protocol/include/lemo/protocol/native_fragment.hpp)，
+值定义为 [NativeTaskFragment](../../../modules/cluster/protocol/include/lemo/protocol/native_fragment.hpp)，
 不包含 DuckDB C++ 类型。前缀及身份后依次保存 `operation local_plan`、`table_output 0`、
 `output_directory`、`native_fragment FORMAT ENGINE BUILD HEX_PAYLOAD`、`native_sources N`，
 逐来源 `native_source PORT IDENTITY` / `native_schema`，然后 `native_output`、
@@ -262,7 +262,7 @@ Stage 仍核对相同桶数、键类型和完整生产者覆盖，不凭载荷�
 
 ## Task 与 Result 字段顺序
 
-当前[Task codec](../../../modules/distributed/protocol/src/task.cpp)按字段顺序解析，不能忽略未知字段。类型化 Task 在前缀、执行身份和 operation 后编码表输出信息（若有）、output_directory、原生 native_fragment、input_ports、output_ports 和 inputs。输入为本地 input/path/bytes、object/URI 或 empty；object URI 可为 S3/HDFS 或显式共享本地 file:///（[部署契约](../scan-planning.md#显式共享本地文件)），共享本地不携带网络源；原生版本保留 range 标志以及 table_output 0/1、可选 `table_port`/table_schema 的字段顺序。
+当前[Task codec](../../../modules/cluster/protocol/src/task.cpp)按字段顺序解析，不能忽略未知字段。类型化 Task 在前缀、执行身份和 operation 后编码表输出信息（若有）、output_directory、原生 native_fragment、input_ports、output_ports 和 inputs。输入为本地 input/path/bytes、object/URI 或 empty；object URI 可为 S3/HDFS 或显式共享本地 file:///（[部署契约](../scan-planning.md#显式共享本地文件)），共享本地不携带网络源；原生版本保留 range 标志以及 table_output 0/1、可选 `table_port`/table_schema 的字段顺序。
 
 Result 前缀和相同执行身份后是 operation、可选 table_output 标志、`status succeeded` 与 outputs。v1 每项为 partition/path/rows/bytes；v2/v3 在 partition 前增加 port，v3 要求 LocalPlan 操作且 table_output=1。v4 的每项输出另带 URI 和 SHA-256。表写入的 v4 回执在 status 前保存 table_output=1。未携带该标志的 v4 回执按普通输出解码，随后仍须通过 Task 输出意图和布局校验。原生片段输出的 SHA-256 随最终 Parquet 字节写出计算，成功关闭后通过 Worker 本地回执交给发布；摘要覆盖 footer，写失败/取消不发布。每文件采用 DuckDB 的 CONCURRENT_SEQUENTIAL 队列，按逻辑偏移顺序更新摘要，保留实际定位写入的并发；全部写入关闭成功后才采用回执。容器的每个独立 Parquet 段在 Writer 关闭时产生回执，发布核对回执、段长及容器最终大小，不再复制已完成 payload；旧原生写入和 S3 新任务发布回调已删除，历史发布副本只保留回执协调与释放。普通输出元数据RPC读取绑定成功Attempt的摘要并检查逻辑块大小（文件或受管句柄），不重新扫描内容；分段元数据仍按对应区间实际核对。磁盘下载在接收并写入临时文件时增量校验选中摘要，避免完成后再完整读一遍本地副本；损坏回退和结果保留的内容校验保持。开启受管输出时，清单path仍是稳定逻辑位置，不保证存在桶文件；Worker本地receipt携带不可变字节句柄并核验size/摘要，原子artifact发布后才报告成功。具体驻留和封存语义见[Shuffle块存储](../../design/execution/shuffle.md#shuffle-block-storage)，不增加Task/Result线协议字段。普通成功清单本身不包含 SHA-256；摘要由输出元数据/选中回执和发布契约绑定，不能仅凭清单字节大小认定内容相同。清单需要结合 Task 完整布局验收，不能从 Result 解码成功推断已选中或已提交。
 

@@ -12,10 +12,12 @@ ALLOWED = {
     "sql": {"sql", "configuration", "rdd"},
     "catalyst": {"catalyst", "sql", "planning_heap"},
     "spark_task": {"protocol", "planning_heap", "spark_task", "execution", "catalyst", "duckdb", "native_planning", "common", "task_backend", "executor", "rdd"},
+    "cluster": {"cluster", "protocol", "common", "transport"},
     "common": {"common"},
     "duckdb": {"duckdb", "common"},
     "client": {"client", "common", "plan", "protocol", "transport"},
     "transport": {"transport", "common"},
+    "query_protocol": {"query_protocol", "common", "transport"},
     "protocol": {"protocol", "common", "transport", "storage"},
     "plan": {"plan", "common", "protocol", "storage", "duckdb"},
     "result": {"result", "common", "protocol", "executor", "transport"},
@@ -27,44 +29,58 @@ ALLOWED = {
     "optimizer": {"optimizer", "plan", "common"},
     "runtime_filter": {"runtime_filter", "master", "plan", "protocol", "common"},
     "native_planning": {"planning_heap", "native_planning", "common", "protocol", "plan", "duckdb", "catalyst", "sql", "configuration"},
+    "storage_formats": {"storage_formats", "storage", "common", "executor"},
     "storage": {"storage", "common", "executor"},
     "frontend": {"frontend", "client", "plan", "common", "protocol", "transport"},
-    "master": {"result", "master", "plan", "common", "protocol", "storage", "transport", "executor", "scheduler"},
+    "master": {"cluster", "result", "master", "plan", "common", "protocol", "storage", "transport", "executor", "scheduler"},
     "worker": {"result", "worker", "client", "common", "protocol", "storage", "transport", "executor", "native_planning", "duckdb", "rdd"},
     "catalog": {"catalog", "common", "storage", "transport"},
     "table": {"table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
-    "transaction": {"transaction", "table", "catalog", "common", "storage", "executor", "plan", "protocol", "transport"},
-    "cli": set(),  # The entry layer composes roles explicitly.
+    "transaction": {"transaction", "catalog", "common", "storage", "executor", "protocol", "transport"},
+    "cli": set(),  # Query integration composes planning/runtime adapters.
+    "application": set(),  # Product entry composes role services.
 }
+# Query wire was split from Task wire; existing protocol consumers retain the
+# narrower query-contract dependency, while query contracts cannot import Tasks.
+for dependencies in ALLOWED.values():
+    if "protocol" in dependencies:
+        dependencies.add("query_protocol")
 INCLUDE = re.compile(r'^\s*#\s*include\s*(?:"([^"]+)"|<([^>]+)>)', re.MULTILINE)
 MODULES = {
-    "catalog": Path("modules/data/metadata"),
+    "planning_owner": Path("modules/foundation/planning_memory/owner"),
+    "planning_heap": Path("modules/foundation/planning_memory/heap"),
+    "query_protocol": Path("modules/query/api/protocol"),
+    "cluster": Path("modules/cluster/membership"),
+    "catalog": Path("modules/catalog/metastore"),
     "catalyst": Path("modules/query/catalyst"),
-    "cli": Path("modules/application"),
-    "client": Path("modules/distributed/master/client"),
+    "cli": Path("modules/query/integration"),
+    "application": Path("modules/application"),
+    "client": Path("modules/cluster/client"),
     "common": Path("modules/foundation/common"),
     "configuration": Path("modules/foundation/configuration"),
     "duckdb": Path("modules/engine/duckdb"),
     "execution": Path("modules/query/execution"),
     "executor": Path("modules/engine/executor"),
     "frontend": Path("modules/frontend/postgres"),
-    "master": Path("modules/distributed/master"),
+    "master": Path("modules/query/runtime/master"),
     "native_planning": Path("modules/query/native_planning"),
+    "native_fragment": Path("modules/query/native_fragment"),
     "optimizer": Path("modules/query/optimizer"),
     "plan": Path("modules/query/plan"),
-    "protocol": Path("modules/distributed/protocol"),
-    "rdd": Path("modules/distributed/rdd"),
-    "result": Path("modules/engine/result"),
-    "runtime_filter": Path("modules/distributed/runtime_filter"),
-    "scheduler": Path("modules/distributed/scheduler"),
+    "protocol": Path("modules/cluster/protocol"),
+    "rdd": Path("modules/query/rdd"),
+    "result": Path("modules/query/result"),
+    "runtime_filter": Path("modules/query/runtime_filter"),
+    "scheduler": Path("modules/query/scheduler"),
     "spark_task": Path("modules/query/spark_task"),
     "sql": Path("modules/query/sql_configuration"),
-    "storage": Path("modules/data/storage"),
-    "table": Path("modules/data/table"),
-    "task_backend": Path("modules/distributed/task_backend"),
-    "transaction": Path("modules/data/transaction"),
+    "storage": Path("modules/storage/files"),
+    "storage_formats": Path("modules/storage/formats"),
+    "table": Path("modules/query/table_access"),
+    "task_backend": Path("modules/query/task_backend"),
+    "transaction": Path("modules/catalog/transaction"),
     "transport": Path("modules/foundation/transport"),
-    "worker": Path("modules/distributed/worker"),
+    "worker": Path("modules/cluster/worker"),
 }
 WORKER = MODULES["worker"]
 SOURCE_SUFFIXES = {".cpp", ".hpp", ".c", ".h", ".inc"}
@@ -78,11 +94,28 @@ def includes(text):
             yield quoted or angled
 
 
+# A public include spelling is independent of its physical module/namespace.
+PUBLIC_HEADERS = {}
+
+
+def index_public_headers():
+    headers = {}
+    conflicts = set()
+    for module in MODULES.values():
+        base = ROOT / module / "include"
+        for header in base.rglob("*"):
+            if not header.is_file():
+                continue
+            spelling = header.relative_to(base).as_posix()
+            previous = headers.setdefault(spelling, header.resolve())
+            if previous != header.resolve():
+                conflicts.add(spelling)
+    return headers, conflicts
+
+
 def include_target(source, name):
-    if name.startswith("lemo/"):
-        module = MODULES.get(name.split("/")[1])
-        if module is not None:
-            return (ROOT / module / "include" / name).resolve()
+    if name.startswith("lemo/") and name in PUBLIC_HEADERS:
+        return PUBLIC_HEADERS[name]
     return (source.parent / name).resolve()
 
 
@@ -93,6 +126,8 @@ def owner(path):
             relative = Path("src") / name / relative.relative_to(module / "src")
             break
         if relative.is_relative_to(module / "include"):
+            if name == "query_protocol":
+                return name
             relative = relative.relative_to(module)
             break
     # These std/collector foundations keep their public include locations while
@@ -109,7 +144,11 @@ def owner(path):
 
 
 def main():
-    errors = []
+    global PUBLIC_HEADERS
+    # Resolve against the current root on every invocation, including isolated
+    # contract fixtures; never retain paths into a different checkout.
+    PUBLIC_HEADERS, conflicts = index_public_headers()
+    errors = [f"duplicate public include spelling: {name}" for name in sorted(conflicts)]
     count = 0
     for base in (ROOT / module / subtree for module in MODULES.values()
                  for subtree in ("src", "include")):
@@ -122,6 +161,11 @@ def main():
                 errors.append(f"{source.relative_to(ROOT)}: unknown module {source_owner}")
                 continue
             text = source.read_text()
+            if source_owner == "worker":
+                for name in includes(text):
+                    if name in {"lemo/native_planning/query.hpp", "lemo/native_planning/query_binding.hpp",
+                                "lemo/native_planning/fragment.hpp", "lemo/native_planning/physical.hpp"}:
+                        errors.append(f"{source.relative_to(ROOT)}: Worker must consume shared task fragments, not global planning: {name}")
             cancelled_leaf = ROOT / "modules/foundation/common/include/lemo/common/cancelled.hpp"
             if source == cancelled_leaf and any(quoted or angled != "stdexcept" for quoted, angled in INCLUDE.findall(text)):
                 errors.append(f"{source.relative_to(ROOT)}: Cancelled exception identity must be standard-library-only")
@@ -139,8 +183,8 @@ def main():
                     errors.append(f"{source.relative_to(ROOT)}: include escapes source tree: {name}")
                     continue
                 # The master uses the remote Worker client, never the Worker implementation.
-                client_api = source_owner == "master" and target == ROOT / WORKER / "include/lemo/worker/client.hpp"
-                fingerprint_api = source_owner == "executor" and target == ROOT / "modules/data/storage/include/lemo/storage/immutable_file.hpp"
+                client_api = source_owner in {"master", "cluster"} and target == ROOT / WORKER / "include/lemo/worker/client.hpp"
+                fingerprint_api = source_owner == "executor" and target == ROOT / "modules/storage/files/include/lemo/storage/immutable_file.hpp"
                 # Native NonFatal classification needs only the existing exception
                 # identity, never cancellation state/callbacks or a runtime library.
                 cancelled_leaf = ROOT / "modules/foundation/common/include/lemo/common/cancelled.hpp"
@@ -154,9 +198,13 @@ def main():
                 # V2 write preparation uses the existing config exception identity.
                 write_exception = (source == ROOT / MODULES["execution"] / "src/datasources/v2/v2_writes.cpp"
                                    and name == "lemo/configuration/spark_exception.hpp")
-                allowed = (target_owner in ALLOWED[source_owner] or client_api or fingerprint_api or cancelled_identity
+                catalog_engine_adapter = (source == ROOT / MODULES["catalog"] / "src/iceberg_references.cpp"
+                                          and name == "lemo/executor/executor.hpp")
+                if target_owner == "application" and source_owner != "application":
+                    errors.append(f"{source.relative_to(ROOT)}: product assembly must not be a module dependency")
+                allowed = (catalog_engine_adapter or target_owner in ALLOWED[source_owner] or client_api or fingerprint_api or cancelled_identity
                            or native_batch_api or metrics_receipt or metrics_tap or write_exception)
-                if source_owner != "cli" and not allowed:
+                if source_owner not in {"cli", "application"} and not allowed:
                     errors.append(f"{source.relative_to(ROOT)}: {source_owner} must not include {name}")
     # The production frontend's public plan closure cannot pull Stage/Task or
     # physical storage APIs back in through an indirect include.
@@ -219,7 +267,7 @@ def main():
                 pending.append(target)
     # The normal Stage compiler and fragment executor must stay independent of
     # operation-specific compatibility payloads. Dispatch/codec adapters own them.
-    for name in ("modules/distributed/master/src/planning/physical_stages.cpp", "modules/distributed/master/src/planning/output.cpp", str(WORKER / "src/fragment_execution.cpp")):
+    for name in ("modules/query/runtime/master/src/planning/physical_stages.cpp", "modules/query/runtime/master/src/planning/output.cpp", str(WORKER / "src/fragment_execution.cpp")):
         source = ROOT / name
         text = source.read_text()
         if re.search(r"(?:\.|->)legacy\b|\blocal_sql\b", text):
@@ -236,9 +284,9 @@ def main():
         errors.append("modules/frontend/postgres/src/pg/plan_adapter.c: retired PG business-plan generator/cache shell returned")
     # The CLI composes the compiler; it must not inspect or reconstruct native
     # programs. Eligibility and port/envelope adaptation belong to the bridge.
-    entry = ROOT / "modules/application/src/sql_execution.cpp"
+    entry = ROOT / "modules/query/integration/src/sql_execution.cpp"
     if re.search(r"\b(?:decode_native_region|make_native_region|NativeTaskRegion)\b", entry.read_text()):
-        errors.append("modules/application/src/sql_execution.cpp: native program inspection belongs to native_planning")
+        errors.append("modules/query/integration/src/sql_execution.cpp: native program inspection belongs to native_planning")
     # Each implementation has one build owner; moving a file must not silently
     # leave it unbuilt or compile it into two role libraries.
     references = []
@@ -246,6 +294,9 @@ def main():
                    *sorted((ROOT / "modules").rglob("*.cmake")),
                    *sorted((ROOT / "services").rglob("CMakeLists.txt"))]
     for cmake_file in cmake_files:
+        for declaration in re.findall(r"include\((modules/[^)\s]+)\)", cmake_file.read_text()):
+            if not (ROOT / declaration).is_file():
+                errors.append(f"{cmake_file.relative_to(ROOT)}: missing module declaration {declaration}")
         for name in re.findall(r"(?:\.\./)*(?:modules/[\w/.-]+/)?src/[\w/.-]+\.(?:cpp|c)\b", cmake_file.read_text()):
             # Module declarations are included in the root directory scope;
             # the independent service CMake projects retain their own scope.
@@ -257,10 +308,10 @@ def main():
     for source in sorted(sources | set(references)):
         occurrences = references.count(source)
         isolated_foundations = {
-            "modules/foundation/common/src/query_trace.cpp", "modules/foundation/common/src/schema.cpp", "modules/foundation/common/src/async_log.cpp", "modules/data/metadata/src/metadata_client.cpp",
-            "modules/data/metadata/src/metadata_rpc_client.cpp", "modules/data/metadata/src/metadata_wire.cpp", "modules/foundation/transport/src/value_wire.cpp",
-            "modules/data/storage/src/fingerprint.cpp", "modules/data/storage/src/immutable_file.cpp", "modules/data/storage/src/hdfs.cpp",
-            "modules/data/storage/src/hdfs_native_backend.cpp", "modules/data/storage/src/hdfs_writer.cpp",
+            "modules/foundation/common/src/query_trace.cpp", "modules/foundation/common/src/schema.cpp", "modules/foundation/common/src/async_log.cpp", "modules/catalog/metastore/src/metadata_client.cpp",
+            "modules/catalog/metastore/src/metadata_rpc_client.cpp", "modules/catalog/metastore/src/metadata_wire.cpp", "modules/foundation/transport/src/value_wire.cpp",
+            "modules/foundation/common/src/fingerprint.cpp", "modules/storage/files/src/immutable_file.cpp", "modules/storage/files/src/hdfs.cpp",
+            "modules/storage/files/src/hdfs_native_backend.cpp", "modules/storage/files/src/hdfs_writer.cpp",
             "modules/foundation/transport/src/endpoint.cpp", "modules/foundation/transport/src/client.cpp", "modules/foundation/transport/src/server.cpp", "modules/foundation/transport/src/rpc_pool.cpp", "modules/foundation/transport/src/rpc_trace.cpp",
         }
         expected = 2 if source in isolated_foundations else 1

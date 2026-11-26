@@ -1,6 +1,6 @@
 # Catalyst QueryPlan
 
-本页维护逻辑/物理计划共用 QueryPlan 的实际移植合同。[框架设计](../design/planning/spark-framework.md)维护主链路目标，[固定清单](spark-porting.md#query-plan)维护来源与模块依赖。QueryPlan 已作为永久 LP/PP 基类由[显式 Spark 读入口](../../modules/application/src/native_read_planning.cpp)的限定查询域消费。下文测试中的 Relation/Project/Filter/Join 仍是合同夹具，其通过范围不能替代[真实算子交接](spark-plan.md)和完整生产组合的证据。
+本页维护逻辑/物理计划共用 QueryPlan 的实际移植合同。[框架设计](../design/planning/spark-framework.md)维护主链路目标，[固定清单](spark-porting.md#query-plan)维护来源与模块依赖。QueryPlan 已作为永久 LP/PP 基类由[显式 Spark 读入口](../../modules/query/integration/src/native_read_planning.cpp)的限定查询域消费。下文测试中的 Relation/Project/Filter/Join 仍是合同夹具，其通过范围不能替代[真实算子交接](spark-plan.md)和完整生产组合的证据。
 
 ## 固定来源和永久接口
 

@@ -14,7 +14,7 @@
 #include "native_rdd_fixture.hpp"
 #include <cstdlib>
 #include <unistd.h>
-#include "../../../distributed/rdd/tests/context_fixture.hpp"
+#include "../../../query/rdd/tests/context_fixture.hpp"
 #include "lemo/spark_task/native_rdd.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/native_planning/fixed_input.hpp"

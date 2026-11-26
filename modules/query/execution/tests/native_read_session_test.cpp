@@ -36,7 +36,7 @@
 #include "lemo/storage/storage.hpp"
 #include "lemo/executor/executor.hpp"
 #include "lemo/rdd/thread_context.hpp"
-#include "../../../distributed/rdd/tests/context_fixture.hpp"
+#include "../../rdd/tests/context_fixture.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include <unistd.h>
 #include <algorithm>

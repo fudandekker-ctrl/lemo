@@ -59,7 +59,7 @@ WorkerServer（注册身份、队列、Attempt、输入准备、发布与清理�
   → 关闭连接，保留 Worker 实例
 ```
 
-`lemo_worker` 位于 `modules/distributed/worker/src/`、`modules/distributed/worker/include/lemo/worker/`，包含任务服务、执行核心和注册心跳；依赖公共协议、通信、存储和执行器，不依赖 master、catalog 或 frontend。`WorkerNode` 是无网络依赖的执行核心；`WorkerServer` 组合公共 `NetworkServer`，负责可配置执行槽位、任务身份、取消路由、结果发布和清理。`NetworkServer` 本身不包含 Task/Attempt 或 DuckDB 状态，也用于 Catalog 和 Coordinator 文件服务。`execute_task` 接口保留给一次性子进程等调用方，声明迁至 `worker/task_execution.hpp`。
+`lemo_worker` 位于 `modules/cluster/worker/src/`、`modules/cluster/worker/include/lemo/worker/`，包含任务服务、执行核心和注册心跳；依赖公共协议、通信、存储和执行器，不依赖 master、catalog 或 frontend。`WorkerNode` 是无网络依赖的执行核心；`WorkerServer` 组合公共 `NetworkServer`，负责可配置执行槽位、任务身份、取消路由、结果发布和清理。`NetworkServer` 本身不包含 Task/Attempt 或 DuckDB 状态，也用于 Catalog 和 Coordinator 文件服务。`execute_task` 接口保留给一次性子进程等调用方，声明迁至 `worker/task_execution.hpp`。
 
 执行器分为持有 `duckdb_database` 的 `DuckDBInstance` 和持有独立 `duckdb_connection` 的 `DuckDBExecutor`。Worker 启动监听前创建唯一实例；每个任务新建连接，结束后断开，不复用带任务状态的连接。连接持有实例的共享所有权，防止实例先销毁。原独立 `DuckDBExecutor(path[, resources])` 仍可使用，默认 2 线程、256000000 字节；它不影响常驻 Worker 的配置。
 

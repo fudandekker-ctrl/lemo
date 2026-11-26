@@ -138,6 +138,31 @@ OP2/OP3基线为六规则、五缺失组、共同服务资格、最终默认组�
 <a id="spark-chain-convergence-plan"></a>
 ### 新旧规划链路收敛工作计划
 
+<a id="bound-lp-to-ep-work-order"></a>
+#### 已绑定 LP → EP 的剩余工作与推进边界
+
+本轮按 **已绑定 LP → 优化后 LP → SparkPlan → 必要物理准备 → RDD/Stage/Task → EP/原生 Task 定义** 核查翻译范围。PG 解析、名称绑定、Star/视图展开及 PG 查询描述到 LP 的入口构造不计入本轮剩余翻译量；既有入口仅用于定位真实消费者。不能把继续完善前端 Analyzer 当作本轮第一层工作。DuckDB 仍拥有 Task 内计算、聚合状态、内存与 spill；现有调度、Attempt、选中输出和表提交继续由原所有者负责。
+
+2026-11-27 静态核查基线为远端 main `02aa18cbb`。本表是现有任务的依赖导航，不新增一套任务或完成率；未逐文件重审全部 Spark 源码、全部算子与失败恢复域，未编译或运行测试。固定源仍为 Spark 4.0.1 `29434ea766b0fc3c3bf6eaadb43a8f931133649e`；上游逐文件定位沿[原索引](../reference/spark-porting.md)，本轮当前实现判断来自下列实际调用方。
+
+| 层次 / 当前源码入口 | 已有实现与不能据此推导的结论 | 剩余工作归属 |
+|---|---|---|
+| 已绑定 LP → 优化后 LP：[QueryExecution::optimized_plan](../../modules/query/execution/src/query_execution.cpp)、[Optimizer::execute](../../modules/query/catalyst/src/optimizer/optimizer.cpp)、[默认批次](../../modules/query/catalyst/src/optimizer/default_batches.cpp)、[SparkOptimizer](../../modules/query/execution/src/spark_optimizer.cpp) | 真实 Session 消费 Optimizer；固定 43 文件队列已到末项。源码核对、语义适配、默认装配与运行证据仍分开；43 不表示全部外部依赖已实现，也不是 43 个等量剩余包 | 先按下方第一层边界推进。复用 `OPTIMIZER-INVENTORY`、T24 和原[优化器接入缺口](../reference/catalyst-rules.md#optimizer-basic-sql-closure)，不重建规则队列 |
+| 优化后 LP → SparkPlan：[SparkPlanner](../../modules/query/execution/src/spark_planner.cpp)、[JoinSelection](../../modules/query/execution/src/join_selection.cpp)、[AggUtils](../../modules/query/execution/src/aggregate/agg_utils.cpp) | 已有扫描、Join、聚合、窗口、Limit 等真实策略；策略产出节点不证明所有算法、语义、构建侧和类型组合均有 native 消费者 | 沿原算子切片及 T21/T22/T23 对照每个候选的分布、排序、输出身份和后端资格；批处理跨语言目标保留，不能因缺宿主计作范围外 |
+| SparkPlan → 准备后 PP：[QueryExecution::preparations](../../modules/query/execution/src/query_execution.cpp)、[native_preparations](../../modules/query/execution/src/native_preparations.cpp) | 普通 Session 准备序列和受限 native profile 是不同入口；后者已有六条规则、外置 PlanSubqueries 和限定 Exchange reuse。DPP、通用 adaptive/subquery reuse 不因普通序列已存在而自动接通 | 复用 `CORE-EXECUTION-PREPARATIONS`、T27 与各准备规则 owner。必要分布/排序准备和校验不能随可选优化关闭；不搬 JVM 行列转换/codegen |
+| 准备后 PP → RDD：[QueryExecution::to_rdd / require_native_rdd_plan](../../modules/query/execution/src/query_execution.cpp)、[native RDD](../../modules/query/spark_task/src/native_rdd_planning.cpp) | 真实 backend 已绑定并执行。Window 当前仍要求指定 Sort/Shuffle 和 fixed-source Project/Filter 输入；该门禁是跨层输入域限制，不能只改 LP 入口或删校验 | 复用 `CORE-GENERAL-WINDOW-INPUT` 及[Window 输入 owner](../reference/rdd-core.md#native-general-window-input)；该项仍待原扩展范围确认，不由本表授权实现。其它算子逐消费者核对，不由此推断全部缺失 |
+| RDD → EP/Task：[lower_native_rdd_execution](../../modules/query/integration/src/native_aqe_observer.cpp)、[绑定与布局](../../modules/query/spark_task/src/native_rdd_planning_bindings.cpp) | 已有真实 lowering 和精确 Hash 输入、Schema、分区/桶及 producer 校验；现有代码不等于所有 RDD 分支和恢复输入域闭合 | 复用 M4、T26 和原 RDD/Task owner，补具体输入域、窄融合/Shuffle 边界、空域及恢复交接；不能用整体 Gather 或逐算子强制物化代替合法降低 |
+| AQE 对上述链路的再次调用：[source replan](../../modules/query/integration/src/native_source_replan.cpp)、[AQE owner](../reference/spark-aqe.md#native-source-replan-graph) | 已有 source 候选编译及后缀图 lowering/安装；本轮同步的三个提交属于该域。普通 Hash 接线不能推成全部 mapper/split、广播、skew、DPP 或复用能力通过 | 复用 T15/T29、`AQE-INVENTORY` 和 `CORE-AQE-SOURCE-REPLAN-GRAPH`；已启动/物化域、读者身份及原安装/输出权威保持，运行证据独立补齐 |
+
+**第一层：已绑定 LP → 优化后 LP。** 先清点优化产生和消费的节点/表达式及其实际 native 定义，不重新启动 PG 名称分析工作。按下列完整边界形成实施包，普通兼容适配在确认范围内推进；新增阶段、公共协议或核心语义变更仍须单独讨论。
+
+1. **必要降低与产物消费者闭包。** 沿 B01/B02 的子查询、DISTINCT/集合、聚合重写，对照优化前后 read checks、原生绑定及 PP/RDD 消费者，逐项标明已接、缺实际实现、缺接线或仅缺验证。现有子查询/聚合等接续源码不能因缺运行报告重做，也不能只生成降低后的 LP 就关闭任务。详细边界仍在[原规则 owner](../reference/catalyst-rules.md#optimizer-basic-sql-closure)。
+2. **规则依赖的表达式/native 实现。** `foldable_branch_source_roles.hpp` 的 14 类目前只是源码类型接口；generic STRUCT 分解资格、高阶过滤及对象转换也不能按 binder 或角色存在宣称执行已实现。每个候选包须先明确真实生产者、固定上游算法和 DuckDB 消费链；必要依赖与可选能力分开，不自动把 14 类扩为同一实现包，也不删除资格门禁。既有有序函数组合的 invoke/CASE 实现继续复用。
+3. **统计到 CBO 的有效事实交接。** T24/`CORE-V2-COLUMN-STATISTICS` 已有 source→LP→估算器接线，先核未供给的统计字段、缓存/失效及实际 JoinReorder 消费；未知统计保守路径保留，不为证明规则存在而扫描数据、默认打开 CBO 或补第二份统计权威。详细正文归[统计 owner](../reference/optimizer-statistics.md#catalyst-v2-source-statistics)。
+4. **默认批次与配置组合闭合。** 沿现有 Once/FixedPoint、排除规则、不可排除降低和 query-owned services 核对实际组合。区分“原生可用但未装入”“宿主尚缺”“关闭仍合法”和“缺运行证据”；只修确认的源码缺口，不把运行验证或批次数目提升为下一轮翻译目标。
+
+推荐顺序是先完成 1 的源码对账并选出首个确认缺口，再补其必要的 2 或 3，随后核对 4，最后推进后续物理层。该顺序不是要求所有表达式/数据源先实现完才能生成 PP。写入/缓存/命令仍属原目标的独立消费者，既有前端分析工作也不被取消；它们不自动并入第一包。本轮仅交付上述清单与顺序，没有新的产品实现、构建、测试或能力完成结论。
+
 **方向（2026-11-25）：** 永久 Catalyst LP → SparkPlan → NativeRDD → 原生 Task 是唯一目标规划链。早期 `owned_logical` 小型 LP 原型退出，不作为迁移中间站；默认 DuckDB 全局规划链仅在兼容期保留，能力由 Spark 链逐步承接，完成切换和退出验收后删除。保留 DuckDB 的类型、语义绑定、Task 局部规划/计算、聚合状态及内存/spill，保留经核对的既有 Shuffle、Stage/Task、Attempt/输出和事务权威；删除旧全局规划不等于删除这些共享设施。
 
 本表替代原四层后续预算表，按交付门槛组织顺序与依赖，**不是第二份模块进度表**；模块状态和详细证据仍只在[唯一模块总表](#spark-module-progress)及各 owner 维护。当前判断基于 `1da171e1d` 的限定主链静态核查及本 worktree 可见未提交改动，不代表最终整合制品验证；历史报告不自动适用于当前工作区。状态沿用前述五级，括号说明局部事实，不计算总百分比。

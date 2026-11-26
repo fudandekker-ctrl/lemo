@@ -7,7 +7,7 @@ include(modules/foundation/transport.cmake)
 include(modules/query/api/protocol.cmake)
 include(modules/query/api/bound_query.cmake)
 
-include(modules/distributed/master/client.cmake)
+include(modules/cluster/client.cmake)
 include(modules/frontend/postgres/runtime.cmake)
 
 # Apply the same public ABI boundaries in full and frontend-only builds.
@@ -18,7 +18,7 @@ lemo_forbid_public_dependencies(lemo_frontend_runtime lemo_cluster_client lemo_q
 include(modules/frontend/postgres/server.cmake)
 # Enforce the production dependency closure in both build entry points.
 set(frontend_allowed lemo_pg lemo_frontend_runtime lemo_cluster_client lemo_query_plan
-  lemo_query_protocol lemo_transport lemo_common lemo_common_headers lemo_fingerprint Threads::Threads lemo_grpc_wire OpenSSL::Crypto)
+  lemo_query_protocol lemo_transport lemo_common lemo_common_headers lemo_storage_headers lemo_fingerprint Threads::Threads lemo_grpc_wire OpenSSL::Crypto)
 set(frontend_pending lemo_pg)
 set(frontend_seen "")
 while(frontend_pending)

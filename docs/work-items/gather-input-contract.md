@@ -86,7 +86,7 @@ Spark 4.0.1，commit `29434ea766b0fc3c3bf6eaadb43a8f931133649e`，官方 raw 源
 
 ## 新增验收及选择
 
-扩展 `modules/distributed/master/tests/typed_execution_test.cpp` 的既有 VALUES→全局窗口→重复 UNION 场景：
+扩展 `modules/query/runtime/master/tests/typed_execution_test.cpp` 的既有 VALUES→全局窗口→重复 UNION 场景：
 
 1. 分别关闭/开启 single-satisfaction，断言实际保存计划分别有 Gather / Narrow 读取，防止两次实际走同一路径。
 2. 输入含重复值与 NULL；使用完整 EXCEPT ALL 双向对照，校验窗口序号与行袋，不只检查3/6行数。

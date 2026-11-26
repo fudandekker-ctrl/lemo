@@ -389,7 +389,7 @@
       ],
       "contract_to_preserve": "QueryPlanner/GenericStrategy、planLater、SparkPlanner/Strategies、候选与逻辑链接",
       "cspark_candidates": [
-        "modules/application/src/query_planning.cpp",
+        "modules/query/integration/src/query_planning.cpp",
         "modules/query/native_planning/src/physical.cpp",
         "include/cspark/optimizer/physical.hpp"
       ],
@@ -418,7 +418,7 @@
       "cspark_candidates": [
         "include/cspark/plan/physical_plan.hpp",
         "include/cspark/plan/physical_nodes.hpp",
-        "modules/application/src/query_planning.cpp"
+        "modules/query/integration/src/query_planning.cpp"
       ],
       "adaptation_to_review": "引入同体系物理树；现有端口图降为运行编译表示，唯一规划权威",
       "source_anchors": [
@@ -498,7 +498,7 @@
       ],
       "contract_to_preserve": "EnsureRequirements、Exchange、Shuffle/Broadcast/Reuse、排序和两侧兼容",
       "cspark_candidates": [
-        "modules/distributed/master/src/planning/physical.cpp",
+        "modules/query/runtime/master/src/planning/physical.cpp",
         "modules/query/plan/src/physical_rdd.cpp",
         "modules/query/optimizer/src/hash_partitioning.cpp"
       ],
@@ -559,7 +559,7 @@
       "cspark_candidates": [
         "modules/query/plan/src/source_binding.cpp",
         "modules/query/native_planning/src/task.cpp",
-        "modules/distributed/worker/src/fragment_execution.cpp"
+        "modules/cluster/worker/src/fragment_execution.cpp"
       ],
       "adaptation_to_review": "原始读取/结果/表写入归 DuckDB/现有存储；Spark 数据源插件不是整体替换范围",
       "source_anchors": [
@@ -586,7 +586,7 @@
       "contract_to_preserve": "会话/配置、Planner/Analyzer/Optimizer 装配、语义环境",
       "cspark_candidates": [
         "modules/query/native_planning/src/runtime.cpp",
-        "modules/application/src/sql_execution.cpp"
+        "modules/query/integration/src/sql_execution.cpp"
       ],
       "adaptation_to_review": "PG 会话与固定 BindingEnvironment；不搬 SparkSession/JVM 进程布局",
       "source_anchors": [
@@ -687,7 +687,7 @@
       "cspark_candidates": [
         "include/cspark/master/dag_scheduler.hpp",
         "include/cspark/master/task_scheduler.hpp",
-        "modules/distributed/master/src/recovery"
+        "modules/query/runtime/master/src/recovery"
       ],
       "adaptation_to_review": "保留唯一状态权威；不搬 JVM/RPC 基础设施，差异逐项核对",
       "source_anchors": [
@@ -762,8 +762,8 @@
       "contract_to_preserve": "Shuffle 依赖、map 输出、读取/失效与失败交接",
       "cspark_candidates": [
         "include/cspark/master/shuffle_manager.hpp",
-        "modules/distributed/master/src/query/shuffle_manager.cpp",
-        "modules/distributed/worker/src/shuffle_io.cpp"
+        "modules/query/runtime/master/src/query/shuffle_manager.cpp",
+        "modules/cluster/worker/src/shuffle_io.cpp"
       ],
       "adaptation_to_review": "复用现有传输/物化；按输出/Attempt 合同适配，Task 内算子不强制物化",
       "source_anchors": [

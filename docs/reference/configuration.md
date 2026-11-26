@@ -143,11 +143,11 @@ top-n  in-clause  grouping-sets  runtime-filter
 distributed-grouping-sets  closed-input-pushdown  distributed-topn  window-group-limit
 ```
 
-`--aqe-rule` 当前仅接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`；注册见 [adaptive_options.hpp](../../modules/distributed/master/include/lemo/master/adaptive_options.hpp)。
+`--aqe-rule` 当前仅接受 `coalesce`、`broadcast`、`skew`、`non-equi-split`；注册见 [adaptive_options.hpp](../../modules/query/runtime/master/include/lemo/master/adaptive_options.hpp)。
 
 ## Master 任务与结果
 
-高级启动配置。Task 接纳期限从等待接纳计算，执行期限从实际运行计算；消费者租约属于结果生命周期，不是 SQL statement_timeout。来源：[NetworkOptions](../../modules/distributed/master/include/lemo/master/scheduling.hpp)、[消费选项](../../modules/distributed/master/include/lemo/master/query_service.hpp)。
+高级启动配置。Task 接纳期限从等待接纳计算，执行期限从实际运行计算；消费者租约属于结果生命周期，不是 SQL statement_timeout。来源：[NetworkOptions](../../modules/query/runtime/master/include/lemo/master/scheduling.hpp)、[消费选项](../../modules/query/runtime/master/include/lemo/master/query_service.hpp)。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -162,7 +162,7 @@ distributed-grouping-sets  closed-input-pushdown  distributed-topn  window-group
 
 ## Master 自动文件整理
 
-高级启动配置；Metadata 模式下自动发现候选。资源比例按现有调度合同计算，不改变表提交权威。来源：[AutoRewriteConfig](../../modules/application/src/cluster.cpp)、[改写限制](../../modules/data/metadata/include/lemo/catalog/metadata_client.hpp)。
+高级启动配置；Metadata 模式下自动发现候选。资源比例按现有调度合同计算，不改变表提交权威。来源：[AutoRewriteConfig](../../modules/application/src/cluster.cpp)、[改写限制](../../modules/catalog/metastore/include/lemo/catalog/metadata_client.hpp)。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -185,7 +185,7 @@ distributed-grouping-sets  closed-input-pushdown  distributed-topn  window-group
 
 ## Worker 资源
 
-常用环境配置。线程、引擎内存和 spill 是整个 shared 实例预算；槽位是接纳并发。Linux 进程内存准入另有可见 cgroup 约束。已有在线配置的恢复优先关系见[资源管理](../guides/deployment/worker.md#资源策略与在线管理)。源码：[worker.cpp](../../modules/distributed/worker/src/worker.cpp)、[memory_admission.hpp](../../modules/distributed/worker/src/memory_admission.hpp)、[registration.cpp](../../modules/distributed/worker/src/registration.cpp)。
+常用环境配置。线程、引擎内存和 spill 是整个 shared 实例预算；槽位是接纳并发。Linux 进程内存准入另有可见 cgroup 约束。已有在线配置的恢复优先关系见[资源管理](../guides/deployment/worker.md#资源策略与在线管理)。源码：[worker.cpp](../../modules/cluster/worker/src/worker.cpp)、[memory_admission.hpp](../../modules/cluster/worker/src/memory_admission.hpp)、[registration.cpp](../../modules/cluster/worker/src/registration.cpp)。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -209,7 +209,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## Worker Shuffle 与缓存
 
-高级环境配置；按 Worker 启动固定。子缓存预算不等于额外独立引擎预算；0 的效果逐项列出。来源：[server.cpp](../../modules/distributed/worker/src/server.cpp)、[worker.cpp](../../modules/distributed/worker/src/worker.cpp)、[定义缓存](../../modules/distributed/worker/src/task_definition_cache.hpp)。
+高级环境配置；按 Worker 启动固定。子缓存预算不等于额外独立引擎预算；0 的效果逐项列出。来源：[server.cpp](../../modules/cluster/worker/src/server.cpp)、[worker.cpp](../../modules/cluster/worker/src/worker.cpp)、[定义缓存](../../modules/cluster/worker/src/task_definition_cache.hpp)。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -245,7 +245,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 | `LEMO_GRPC_PYTHON` | `rpc_python_module_directory` | 按环境定位；发行启动器设置 generated | Python 生成协议模块路径，集成项 |
 | `LEMO_HUDI_BRIDGE` | `storage_hudi_bridge_path` | 构建提供的路径 | Hudi bridge 入口，集成项 |
 
-读取依据：[Master 查询服务](../../modules/distributed/master/src/query/query_service.cpp)、[广播描述预算](../../modules/distributed/master/src/query/broadcast_description.hpp)、[RPC 缓存](../../modules/foundation/transport/src/rpc_pool.cpp)、[PG gateway](../../modules/frontend/postgres/src/pg_gateway.cpp)、[C trace helper](../../modules/foundation/common/include/lemo/common/query_trace.h)。trace 和遥测有采集成本；诊断文件不成为执行/恢复状态权威。
+读取依据：[Master 查询服务](../../modules/query/runtime/master/src/query/query_service.cpp)、[广播描述预算](../../modules/query/runtime/master/src/query/broadcast_description.hpp)、[RPC 缓存](../../modules/foundation/transport/src/rpc_pool.cpp)、[PG gateway](../../modules/frontend/postgres/src/pg_gateway.cpp)、[C trace helper](../../modules/foundation/common/include/lemo/common/query_trace.h)。trace 和遥测有采集成本；诊断文件不成为执行/恢复状态权威。
 
 ## 存储设置
 
@@ -271,7 +271,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## Metadata 环境设置
 
-高级/诊断设置。warehouse 与既有目录绑定，不可通过改环境变量静默迁移已有表。来源：[warehouse.cpp](../../modules/data/transaction/src/iceberg/warehouse.cpp)、[service.cpp](../../modules/data/transaction/src/iceberg/service.cpp)、[validated_files.cpp](../../modules/data/transaction/src/iceberg/validated_files.cpp)。
+高级/诊断设置。warehouse 与既有目录绑定，不可通过改环境变量静默迁移已有表。来源：[warehouse.cpp](../../modules/catalog/transaction/src/iceberg/warehouse.cpp)、[service.cpp](../../modules/catalog/transaction/src/iceberg/service.cpp)、[validated_files.cpp](../../modules/catalog/transaction/src/iceberg/validated_files.cpp)。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|
@@ -285,7 +285,7 @@ lemo worker-resources ENDPOINT REVISION REQUEST_ID MODE SLOTS THREADS MEMORY_BYT
 
 ## Shuffle 实验设置
 
-实验环境项；默认不进入这两条原生路径。源码：[fragment_execution.cpp](../../modules/distributed/worker/src/fragment_execution.cpp)、[output_writer.cpp](../../modules/engine/executor/src/output_writer.cpp)。
+实验环境项；默认不进入这两条原生路径。源码：[fragment_execution.cpp](../../modules/cluster/worker/src/fragment_execution.cpp)、[output_writer.cpp](../../modules/engine/executor/src/output_writer.cpp)。
 
 | 旧名称（兼容别名） | 规范语义名（已接入） | 当前默认值／范围 | 含义 |
 |---|---|---|---|

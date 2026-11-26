@@ -1,4 +1,4 @@
-#include "../../../distributed/rdd/tests/context_fixture.hpp"
+#include "../../rdd/tests/context_fixture.hpp"
 #include "lemo/execution/exchange/exchange.hpp"
 #include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/exchange/validate_requirements.hpp"

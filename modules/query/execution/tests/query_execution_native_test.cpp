@@ -1,6 +1,6 @@
 #include <cstdlib>
 #include <unistd.h>
-#include "../../../distributed/rdd/tests/context_fixture.hpp"
+#include "../../rdd/tests/context_fixture.hpp"
 #include "../../catalyst/tests/planner_conf_fixture.hpp"
 #include "lemo/execution/query_execution.hpp"
 #include "lemo/cli/native_read_session.hpp"

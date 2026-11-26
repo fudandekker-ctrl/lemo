@@ -67,7 +67,7 @@ Q66 框架开销修正：后续多输出校验在逐 Task 路径重新解码 Reg
 | 最终区域封套与子计算证据 | `make_native_region_base` → Stage/variant → Task → Worker | 必要：携带拓扑、内部/外部端口、read-group、共享节点、多输出和子节点合同 |
 | Worker 的区域恢复与本地准备 | `task.cpp::restore_execution_region` → `restore_task_node` → DuckDB | 当前协议要求：逐节点独立连接恢复、来源传递、共享 CTE 和输出 sink 组装；本批不删除或复用这些可变状态 |
 
-`NativeExecutionRegionNode` 内嵌完整叶片段。`modules/distributed/protocol/src/task.cpp::make_native_region_base` 把已有子计算的 `encoded_fragment()` 写入区域 payload，同时复用 children 校验证据；这不是再次调用 DuckDB 编译器。`modules/query/native_planning/src/fragment/task.cpp::restore_execution_region` 才在 Worker 逐节点恢复并组合 DuckDB 树。因此，“直接编译最终区域”若仅改变调用顺序，并不会自动省掉现有全部叶编码；若要把整棵树预先合成一个 payload，还须承接各节点的聚合状态、Rank/Offset/Range、共享、多输出与运行时绑定合同，属于后续单独设计，不能作为本批默认动作。
+`NativeExecutionRegionNode` 内嵌完整叶片段。`modules/cluster/protocol/src/task.cpp::make_native_region_base` 把已有子计算的 `encoded_fragment()` 写入区域 payload，同时复用 children 校验证据；这不是再次调用 DuckDB 编译器。`modules/query/native_planning/src/fragment/task.cpp::restore_execution_region` 才在 Worker 逐节点恢复并组合 DuckDB 树。因此，“直接编译最终区域”若仅改变调用顺序，并不会自动省掉现有全部叶编码；若要把整棵树预先合成一个 payload，还须承接各节点的聚合状态、Rank/Offset/Range、共享、多输出与运行时绑定合同，属于后续单独设计，不能作为本批默认动作。
 
 ### 本批实现边界
 

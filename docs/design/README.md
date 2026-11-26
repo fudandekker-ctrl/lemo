@@ -7,6 +7,14 @@
 
 本文定义系统目标、角色职责和跨模块不变量。详细设计细化这些契约；[源码归属](../reference/modules.md)、[当前能力](../development/capabilities.md)和[源码对照](../work-items/README.md)分别描述实现与机制依据。设计目标不代表已经实现。
 
+## 源码模块与部署角色
+
+源码按八个能力模块组织：foundation（公共基础）、storage（文件/格式/存储）、catalog（metastore、第三方元信息与表事务）、frontend（协议前端）、engine（DuckDB 单机计算）、query（分布式查询）、cluster（成员、容量、派发与 Worker）和 application（产品组装与生命周期）。当前源码与构建边界见[模块参考](../reference/modules.md#模块构建声明的组织)。
+
+query 拥有查询规划、RDD/Stage/Task、查询级及跨查询 TaskSet 调度、Shuffle 有效输出控制与 AQE；cluster 提供成员和容量权威，并承载固定任务。Worker 整体属于 cluster，是 engine 的执行宿主；它不决定全局计划或选中 Attempt。application 创建并连接服务，不拥有 AQE、查询编译或表事务状态机。catalog 负责表状态与提交确认，业务文件由 Worker 直接通过 storage 读写。
+
+模块不一一对应进程：master 进程组合 query 与 cluster 控制服务，worker 进程组合 cluster 执行承载与 engine，metadata 服务承载 catalog。跨模块适配位于消费语义的一侧，例如 Catalyst→DuckDB 绑定归 query；公共 Task/成员合同和 Worker 的查询执行适配保留明确接缝，不为目录调整增加进程或 wire 协议。
+
 ## 目标与语义边界
 
 lemo 面向批处理 OLAP SQL。PG 完成协议接入、会话、解析、前端绑定、权限和必要改写；adapter 输出 owned 作用域、身份、参数与方言映射；C++ master 承担全局规划、调度、恢复和 AQE；Worker 内 DuckDB 完成任务局部优化与执行。

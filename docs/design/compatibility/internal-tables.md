@@ -102,7 +102,7 @@ warehouse 的 `operations/OPERATION/` 保存不可变 operation.txt、snapshot.t
 
 ## 写入交接问题与后续边界
 
-以下由原路线图问题归位，在 `e3b032d8` 静态复核了 [Coordinator](../../../modules/distributed/master/src/query/coordinator.cpp) 的 `prepare_result_files/download_result_file/finish_table`、[INSERT 组合](../../../modules/application/src/cluster.cpp) 的 prepare→seal，以及[内部事务](../../../modules/data/transaction/src/internal.cpp) 的 `prepare/seal_locked`。未运行崩溃、清理交互或第三方存储实验；不据此宣布故障已发生或新能力已实现。
+以下由原路线图问题归位，在 `e3b032d8` 静态复核了 [Coordinator](../../../modules/query/runtime/master/src/query/coordinator.cpp) 的 `prepare_result_files/download_result_file/finish_table`、[INSERT 组合](../../../modules/application/src/cluster.cpp) 的 prepare→seal，以及[内部事务](../../../modules/catalog/transaction/src/internal.cpp) 的 `prepare/seal_locked`。未运行崩溃、清理交互或第三方存储实验；不据此宣布故障已发生或新能力已实现。
 
 <a id="write-storage-handoff"></a>
 ### 存储直写与元信息交接

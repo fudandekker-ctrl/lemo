@@ -33,8 +33,8 @@ Worker的NativeTableWriter仍为Hudi已有Parquet完成后回调，不引入第�
 不迁入DuckDB本地storage INSERT事务。没有名为NativeDuckDBBatchOutput的当前接口。
 
 本项目调用链：`modules/frontend/postgres/src/pg/plan_adapter.c` → `modules/query/plan/src/statement.cpp` →
-`modules/application/src/cluster.cpp`写入resolver → `modules/distributed/master/src/planning/output.cpp` →
-`modules/distributed/protocol/src/task.cpp` → `modules/distributed/worker/src/fragment_execution.cpp` → 既有选中清单与内部事务。
+`modules/application/src/cluster.cpp`写入resolver → `modules/query/runtime/master/src/planning/output.cpp` →
+`modules/cluster/protocol/src/task.cpp` → `modules/cluster/worker/src/fragment_execution.cpp` → 既有选中清单与内部事务。
 
 ## 验证状态
 

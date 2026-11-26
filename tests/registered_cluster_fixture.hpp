@@ -2,10 +2,10 @@
 #pragma once
 #include "lemo/master/coordinator.hpp"
 #include "lemo/master/task_scheduler.hpp"
-#include "lemo/master/registry.hpp"
+#include "lemo/cluster/registry.hpp"
 #include "lemo/worker/client.hpp"
 #include "lemo/transport/server.hpp"
-#include "../modules/distributed/protocol/src/worker_wire.hpp"
+#include "../modules/cluster/protocol/src/worker_wire.hpp"
 #include <transport.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
 #include <condition_variable>

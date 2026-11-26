@@ -2,6 +2,7 @@
 #include "lemo/common/expression.hpp"
 #include "lemo/common/source_snapshot.hpp"
 #include "lemo/common/statistics.hpp"
+#include "lemo/storage/format_metadata.hpp"
 #include <filesystem>
 #include <functional>
 #include <set>
@@ -9,11 +10,6 @@
 #include <optional>
 
 namespace lemo {
-struct ParquetRowGroup {
-    uint64_t row_start = 0;
-    uint64_t rows = 0;
-    uint64_t compressed_bytes = 0;
-};
 struct TableDefinition {
     std::vector<std::filesystem::path> files;
     std::vector<std::string> object_uris;

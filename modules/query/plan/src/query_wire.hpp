@@ -1,6 +1,6 @@
 #include "lemo/common/wire_namespace.hpp"
 #pragma once
-#include "../../../distributed/protocol/src/result_wire.hpp"
+#include "../../api/protocol/src/result_wire.hpp"
 #include "lemo/plan/native_query.hpp"
 #include "lemo/plan/source_binding.hpp"
 namespace lemo::protobuf {

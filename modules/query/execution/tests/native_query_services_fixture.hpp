@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../../../distributed/rdd/tests/context_fixture.hpp"
+#include "../../rdd/tests/context_fixture.hpp"
 #include "lemo/spark_task/native_rdd_services.hpp"
 #include "lemo/rdd/task_context.hpp"
 #include "lemo/storage/storage.hpp"

@@ -11,7 +11,7 @@ PINS={
  'googletest.zip':('https://codeload.github.com/google/googletest/zip/703bd9caab50b139428cea1aaff9974ebee5742e','2db427be8b258ad401177c411c2a7c2f6bc78548a04f1a23576cc62616d9cd38'),
  'boost.tar.bz2':('https://archives.boost.io/release/1.84.0/source/boost_1_84_0.tar.bz2','cc4b893acf645c9d4b698e9a0f08ca8846aa5d6c68275c14c3e7949c24109454'),
 }
-SOURCES=['scripts/bootstrap_hdfspp.py','scripts/bootstrap_provenance.py','modules/data/storage/tests/hdfspp_connect_contract.cpp','patches/hdfspp']
+SOURCES=['scripts/bootstrap_hdfspp.py','scripts/bootstrap_provenance.py','modules/storage/files/tests/hdfspp_connect_contract.cpp','patches/hdfspp']
 def write_changed(path,text):
  if not path.exists() or path.read_text()!=text:path.write_text(text)
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
@@ -78,7 +78,7 @@ def main():
   text=text.replace('check_symbol_exists(explicit_bzero "string.h" HAVE_EXPLICIT_BZERO)', 'include(CMakePushCheckState)\ncmake_push_check_state(RESET)\ncheck_symbol_exists(explicit_bzero "string.h" HAVE_EXPLICIT_BZERO)\ncmake_pop_check_state()')
  write_changed(cmake,text)
  fixtures=sdk/'cspark_contracts';fixtures.mkdir(exist_ok=True)
- (fixtures/'CMakeLists.txt').write_text('set(CSPARK_CONNECT_CONTRACT \"'+str(ROOT/'modules/data/storage/tests/hdfspp_connect_contract.cpp')+'\")\n'+'''include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../tests ${CMAKE_CURRENT_BINARY_DIR})
+ (fixtures/'CMakeLists.txt').write_text('set(CSPARK_CONNECT_CONTRACT \"'+str(ROOT/'modules/storage/files/tests/hdfspp_connect_contract.cpp')+'\")\n'+'''include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../tests ${CMAKE_CURRENT_BINARY_DIR})
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   target_compile_options(gmock PRIVATE -Wno-error=deprecated-copy)
 endif()
