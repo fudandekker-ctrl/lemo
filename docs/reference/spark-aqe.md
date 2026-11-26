@@ -6,6 +6,14 @@
 
 本页按迁移快照 `9dcc3a67` 说明接口及生产拥有边。`native_read_planning` 与 `native_aqe_rdd_execution` 是限定读入口和 AQE 网络交接的复现入口；历史局部构建/运行不能认证当前整图、全部 Catalyst/Spark 夹具、heap/失败合同、正式 PG 或完整 AQE。本文没有重新运行这些测试，LogicalQueryStage 回链保护保留。
 
+## PG 单 Hash source AQE 入口
+
+`--planning-engine spark` 将 master 的 AQE 总开关与 coalesce 开关分别冻结到本次 SQLConf，并设置 `NativeReadPlanningConfiguration::source_single_hash_aqe`。application 在实际 RDD lowering 完成后，只对已有 read-policy 认证的终端 grouped Final/ENSURE_REQUIREMENTS Hash、两个 Stage 和唯一末端读域，装配 `make_source_coalesced_result_action`。沿用翻译版 AdaptiveSparkPlan、运行统计、CoalesceShufflePartitions 和既有 Worker 准入/安装，不使用 native coalesce 规则代替 source 控制器决策。不适用的查询在控制器构造前保留普通 Result action；构造或安装期间的合同错误不吞掉重试其他策略。原显式 `source_coalesced_aqe` 的资格拒绝语义不变，串联 Hash 不在此生产准入范围。
+
+native batch preparation 的通用 `adaptive_execution` 仍关闭：该通用 wrapper 尚不具备本项目执行适配；这里在同一 application 的真实 QueryExecution/RDD 和原 EP 上装配已有专用 Result action，不打开抽象 wrapper。默认 SparkPlanner 按固定源顺序先装入已有 LogicalQueryStageStrategy，使物化后 LP 中的 LogicalQueryStage 能保留其真实 PP 再规划。普通扫描、全局聚合及其他未资格形状保留各自现有执行路径。此接线不承诺完整广播、skew、DPP 或计算结构变更的重规划。
+
+`adaptive_source_revision` 仅在原 Coordinator 已安装 source 候选并完成回执后记录，包含 `stage_id/tasks_before/tasks_after`；日志不成为安装或恢复权威。具名 PG 场景 `spark-aqe`、`spark-aqe-off`、`spark-aqe-coalesce-off` 核对真实 Portal、三份固定文件 occurrence、NULL/重复值完整行袋、选中 Task 域和 source 安装事件；运行证据须以实际报告为准。下文较早切片中的默认关闭及未验证结论仅对应各自快照。
+
 ## 来源、结构与当前实现
 
 | 固定源码 / 类 | 当前C++ / 合同 |

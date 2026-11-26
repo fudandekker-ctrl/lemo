@@ -40,6 +40,7 @@
 #include "lemo/execution/sql_execution_rdd.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
 #include "lemo/catalyst/analysis/check_analysis.hpp"
+#include "lemo/catalyst/catalog/catalog_manager.hpp"
 #include "lemo/catalyst/plans/logical/basic_logical_operators.hpp"
 #include "lemo/catalyst/expressions/null_expressions.hpp"
 #include "lemo/catalyst/expressions/struct_field.hpp"
@@ -60,6 +61,7 @@
 #include <mutex>
 #include "lemo/common/cancelled.hpp"
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <memory>
@@ -393,22 +395,26 @@ Built compile(const TableDefinition &fixed,Case scenario,
 // this fault fixture's Workers. All query execution uses restored environment.
 // This mirrors physical_pipeline_test's FileBackedShuffleFixture.
 struct FileBackedShuffleFixture {
-    std::optional<std::string> memory,storage;
+    std::optional<std::string> memory,storage,buffering;
     bool active=true;
     FileBackedShuffleFixture() {
-        if(const auto value=std::getenv("LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES"))memory=value;
-        if(const auto value=std::getenv("LEMO_SHUFFLE_STORAGE"))storage=value;
-        if(::setenv("LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1)!=0 ||
-            ::setenv("LEMO_SHUFFLE_STORAGE","direct",1)!=0) {
+        if(const auto value=std::getenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES"))memory=value;
+        if(const auto value=std::getenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE"))storage=value;
+        if(const auto value=std::getenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE"))buffering=value;
+        if(::setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES","0",1)!=0 ||
+            ::setenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE","direct",1)!=0 ||
+            ::setenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE","immediate",1)!=0) {
             restore();throw std::runtime_error("cannot configure native AQE file-loss fixture");
         }
     }
     void restore() {
         if(!active)return;
-        if(memory)::setenv("LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES",memory->c_str(),1);
-        else ::unsetenv("LEMO_SHUFFLE_OUTPUT_MEMORY_BYTES");
-        if(storage)::setenv("LEMO_SHUFFLE_STORAGE",storage->c_str(),1);
-        else ::unsetenv("LEMO_SHUFFLE_STORAGE");
+        if(memory)::setenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES",memory->c_str(),1);
+        else ::unsetenv("LEMO_WORKER_SHUFFLE_OUTPUT_MEMORY_BYTES");
+        if(storage)::setenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE",storage->c_str(),1);
+        else ::unsetenv("LEMO_WORKER_SHUFFLE_STORAGE_MODE");
+        if(buffering)::setenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE",buffering->c_str(),1);
+        else ::unsetenv("LEMO_WORKER_SHUFFLE_BUFFERING_MODE");
         active=false;
     }
     ~FileBackedShuffleFixture(){restore();}
@@ -605,7 +611,7 @@ public:
             if(!stage) return {};
             ++rewrites_;
             if(mode_==3) throw std::runtime_error("fixture replan rule failure");
-            auto fresh=stage->plan()->make_copy(stage->plan()->children());
+            auto fresh=stage->plan()->make_copy(stage->plan()->children().to_vector());
             check(fresh!=stage->plan() && fresh->fast_equals(*stage->plan()),
                 "replan fixture must create a structurally equal Exchange with a new identity");
             return fresh;
@@ -615,11 +621,32 @@ private:
     mutable int mode_=0;
     mutable size_t rewrites_=0;
 };
+// Metadata-only source queue with a fixture-owned Result handler.
+// No Worker payload execution is claimed by this service.
+class ChainMetadataServices final : public NativeAdaptivePlanServices {
+    using GCArgs=std::tuple<cppgc::Member<const NativeAdaptivePlanServices>>;
+    friend struct c::NodeFactory<ChainMetadataServices>;
+    static GCArgs prepare(e::PlanningOwnerAccess &access,NativeAdaptivePlanServices::Ptr actual) { return {access.member(actual)}; }
+public:
+    ChainMetadataServices(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : NativeAdaptivePlanServices(access),fields_(std::move(args)) {}
+    Rules preprocessing_rules(e::adaptive::AdaptiveExecutionContext::Ptr context) const override { return actual()->preprocessing_rules(context); }
+    e::SparkPlan::Ptr post_stage_creation(e::SparkPlan::Ptr plan,bool columnar) const override { return actual()->post_stage_creation(plan,columnar); }
+    BroadcastRuntime broadcast_runtime(Borrow<e::exchange::BroadcastExchangeLike> exchange) const override { return actual()->broadcast_runtime(exchange); }
+    void register_non_shuffle_submission(e::adaptive::StageMaterializationSubmission::Ptr record) const override {
+        // This fixture's supplied handler owns the actual Result signal.
+        check(bool(e::CurrentAccess::get().cast<const e::adaptive::ResultQueryStageExec>(record->stage())),
+            "chain metadata service may only accept its supplied Result handler");
+    }
+    void Trace(cppgc::Visitor *visitor) const override { NativeAdaptivePlanServices::Trace(visitor);fields_.Trace(visitor); }
+private:
+    NativeAdaptivePlanServices::Ptr actual() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
+    c::PlanningFields<cppgc::Member<const NativeAdaptivePlanServices>> fields_;
+};
 void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDExecution &lowered,
         e::QueryExecution::Ptr qe,bool cancel,Borrow<ReplanBoundaryRule> probe={},int rewrite=0) {
     namespace aq=e::adaptive;
-    auto definition=lowered.query.bind_execution(cancel?"source-meta-cancel":"source-meta-repair").plan;
-    auto services=make_native_row_adaptive_plan_services(access,qe);
+    auto definition=CompiledQuery(lowered.query).bind_execution(cancel?"source-meta-cancel":"source-meta-repair").plan;
+    auto services=make<ChainMetadataServices>(make_native_row_adaptive_plan_services(access,qe));
     auto context=make<aq::AdaptiveExecutionContext>(qe->session(),qe);
     auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
     auto controller=make_native_adaptive_spark_plan(access,lowered,qe->to_rdd()->region(),context,definition,*ids,{},services,qe->to_rdd());
@@ -751,32 +778,19 @@ void source_recovery_boundaries(e::PlanningOwnerAccess &access,const NativeRDDEx
     }
 }
 
-// Actual three-Stage lowering and source queue, with metadata-only selected
-// outputs. No Worker payload or multi-Shuffle revision is executed here.
-class ChainMetadataServices final : public NativeAdaptivePlanServices {
-    using GCArgs=std::tuple<cppgc::Member<const NativeAdaptivePlanServices>>;
-    friend struct c::NodeFactory<ChainMetadataServices>;
-    static GCArgs prepare(e::PlanningOwnerAccess &access,NativeAdaptivePlanServices::Ptr actual) { return {access.member(actual)}; }
-public:
-    ChainMetadataServices(e::PlanningOwnerAccess &access,GCArgs &&args) noexcept : NativeAdaptivePlanServices(access),fields_(std::move(args)) {}
-    Rules preprocessing_rules(e::adaptive::AdaptiveExecutionContext::Ptr context) const override { return actual()->preprocessing_rules(context); }
-    e::SparkPlan::Ptr post_stage_creation(e::SparkPlan::Ptr plan,bool columnar) const override { return actual()->post_stage_creation(plan,columnar); }
-    BroadcastRuntime broadcast_runtime(Borrow<e::exchange::BroadcastExchangeLike> exchange) const override { return actual()->broadcast_runtime(exchange); }
-    void register_non_shuffle_submission(e::adaptive::StageMaterializationSubmission::Ptr record) const override {
-        // This fixture's supplied handler owns the actual Result signal.
-        check(bool(e::CurrentAccess::get().cast<const e::adaptive::ResultQueryStageExec>(record->stage())),
-            "chain metadata service may only accept its supplied Result handler");
-    }
-    void Trace(cppgc::Visitor *visitor) const override { NativeAdaptivePlanServices::Trace(visitor);fields_.Trace(visitor); }
-private:
-    NativeAdaptivePlanServices::Ptr actual() const { return e::CurrentAccess::get().local(fields_.get<0>()); }
-    c::PlanningFields<cppgc::Member<const NativeAdaptivePlanServices>> fields_;
-};
+e::PartitionSpecs full_source_shuffle_spec(Borrow<e::adaptive::ShuffleQueryStageExec> stage) {
+    // A coalesced source read carries its actual published byte count, as in
+    // Spark AQEShuffleReadExec.partitionDataSizes, even in metadata fixtures.
+    const auto stats=stage->map_stats();
+    const auto &bytes=stats->bytes_by_partition_id();
+    return {std::make_shared<const e::CoalescedPartitionSpec>(0,int32_t(bytes.size()),
+        std::accumulate(bytes.begin(),bytes.end(),int64_t{0}))};
+}
 void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRDDExecution &lowered,
         e::QueryExecution::Ptr qe,int scenario) {
     namespace aq=e::adaptive;
     check(lowered.query.stages.size()==3,"chained Hash fixture needs two actual EP Shuffle cuts");
-    auto definition=lowered.query.bind_execution("source-chain-"+std::to_string(scenario)).plan;
+    auto definition=CompiledQuery(lowered.query).bind_execution("source-chain-"+std::to_string(scenario)).plan;
     auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
     auto controller=make_native_adaptive_spark_plan(access,lowered,qe->to_rdd()->region(),
         make<aq::AdaptiveExecutionContext>(qe->session(),qe),definition,*ids,{},
@@ -832,10 +846,10 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
         "outer source clone must map to its exact lowered Exchange and retain the actual inner Stage");
     check(!outer->plan()->exists([&](const auto &node) { return bool(access.cast<const aq::AQEShuffleReadExec>(node)); }),
         "producer read coalescing without native admission must preserve the original Task domain");
-    auto foreign=access.cast<const e::exchange::ShuffleExchangeLike>(outer->shuffle()->make_copy(outer->shuffle()->children()));
+    auto foreign=access.cast<const e::exchange::ShuffleExchangeLike>(outer->shuffle()->make_copy(outer->shuffle()->children().to_vector()));
     rejects([&] { (void)controller->registry()->runtime_for(foreign); });
     if(scenario==1 || scenario==7 || scenario==8) {
-        const auto pending=outer->outcome();const auto published=inner->publication();
+        const auto pending=outer->outcome();const auto published=inner->map_stats();
         const auto count=ids->ids(access,*definition)->current_id();
         observer->invalidated(first->statistics.selected.front(),"historical inner loss");
         check(controller->recover_invalidated_shuffles().submissions.empty() && outer->outcome()==pending &&
@@ -849,7 +863,7 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
         auto replacement=selected(inner_binding,2);observer->completed(inner_binding.producer_stage,replacement);
         observer->completed(inner_binding.producer_stage,first);
         rejects([&] { (void)observer->shuffle_statistics(replacement,inner_binding.output_port); });
-        check(controller->advance_final_plan_update().submissions.empty() && inner->publication()==published &&
+        check(controller->advance_final_plan_update().submissions.empty() && inner->map_stats()==published &&
             outer->outcome()==pending && !outer->outcome()->ready(),"native inner replacement cannot republish history or fill outer's Future");
         first=replacement;
     }
@@ -879,7 +893,7 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
             inner=access.cast<const aq::ShuffleQueryStageExec>(renewed.submissions.front()->stage());
             check(inner!=old && inner->is_materialized() && inner->map_stats(),
                 "selected historical replacement must publish a new source cell without another native completion");
-            auto replay_read=make<aq::AQEShuffleReadExec>(inner,e::PartitionSpecs{std::make_shared<const e::CoalescedPartitionSpec>(0,int32_t(inner_binding.buckets))});
+            auto replay_read=make<aq::AQEShuffleReadExec>(inner,full_source_shuffle_spec(inner));
             check(access.cast<const NativeAQEShuffleReadPlanningRDD>(replay_read->execute())->read_core()->matches_source(first),
                 "replayed source cell must reference the exact selected replacement snapshot");
             if(scenario==1) {
@@ -891,7 +905,7 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
         if(scenario==7) {
             // No callback synchronized the newly replayed runtime yet. A
             // further loss must revoke that cell, not its historical predecessor.
-            auto read=make<aq::AQEShuffleReadExec>(inner,e::PartitionSpecs{std::make_shared<const e::CoalescedPartitionSpec>(0,int32_t(inner_binding.buckets))});
+            auto read=make<aq::AQEShuffleReadExec>(inner,full_source_shuffle_spec(inner));
             auto core=access.cast<const NativeAQEShuffleReadPlanningRDD>(read->execute())->read_core();
             observer->invalidated(first->statistics.selected.front(),"loss of ready replay before callback synchronization");
             rejects([&] { core->assert_current(); });
@@ -958,7 +972,7 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
         check(receipt && !*receipt && !gate->take_result_admission(),"conservative gate needs exactly one rejected receipt");
         auto fallback=gate->result_fallback(access);gate->validate_result_plan(access,fallback);
         rejects([&] { gate->validate_result_plan(access,controller->provisional_result_plan()); });
-        rejects([&] { gate->validate_result_plan(access,fallback->make_copy(fallback->children())); });
+        rejects([&] { gate->validate_result_plan(access,fallback->make_copy(fallback->children().to_vector())); });
         rejects([&] { gate->finish(access,controller,definition,definition,true); });
     }
     auto fallback=gate->result_fallback(access);
@@ -984,9 +998,9 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
         observer->close({});gate->close({});return;
     }
     if(scenario>=3) {
-        auto inner_read=make<aq::AQEShuffleReadExec>(inner,e::PartitionSpecs{std::make_shared<const e::CoalescedPartitionSpec>(0,int32_t(inner_binding.buckets))});
+        auto inner_read=make<aq::AQEShuffleReadExec>(inner,full_source_shuffle_spec(inner));
         auto inner_core=access.cast<const NativeAQEShuffleReadPlanningRDD>(inner_read->execute())->read_core();
-        const auto inner_publication=inner->publication(),outer_publication=outer->publication();
+        const auto inner_publication=inner->map_stats(),outer_publication=outer->map_stats();
         auto submitted=controller->resolve_result_admission(installed,fallback);
         check(submitted.submissions.size()==1,"chained recovery needs one actual Result submission");
         auto record=submitted.submissions[0];check(gate->result_submitted(access,controller,record),"conservative chain must request authenticated recovery handoff");
@@ -1010,7 +1024,7 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
         auto progress=controller->advance_final_plan_update();
         check(progress.submissions.empty() && !progress.result && controller->executed_plan()==record->stage() &&
             !record->future().ready() && ids->ids(access,*definition)->current_id()==count &&
-            inner->publication()==inner_publication && outer->publication()==outer_publication,
+            inner->map_stats()==inner_publication && outer->map_stats()==outer_publication,
             "two replacement generations must preserve historical publications and the exact pending Result Future");
         if(scenario==4) {
             auto failure=std::make_exception_ptr(Cancelled());
@@ -1033,7 +1047,7 @@ void source_chained_hash_boundaries(e::PlanningOwnerAccess &access,const NativeR
 void source_intermediate_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRDDExecution &lowered,
         e::QueryExecution::Ptr qe,int scenario) {
     namespace aq=e::adaptive;
-    auto definition=lowered.query.bind_execution("source-middle-"+std::to_string(scenario)).plan;
+    auto definition=CompiledQuery(lowered.query).bind_execution("source-middle-"+std::to_string(scenario)).plan;
     auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
     auto controller=make_native_adaptive_spark_plan(access,lowered,qe->to_rdd()->region(),
         make<aq::AdaptiveExecutionContext>(qe->session(),qe),definition,*ids,{},
@@ -1243,7 +1257,7 @@ void source_intermediate_hash_boundaries(e::PlanningOwnerAccess &access,const Na
 void source_deep_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRDDExecution &lowered,
         e::QueryExecution::Ptr qe,size_t cuts,int scenario) {
     namespace aq=e::adaptive;
-    auto definition=lowered.query.bind_execution("source-deep-"+std::to_string(cuts)+"-"+std::to_string(scenario)).plan;
+    auto definition=CompiledQuery(lowered.query).bind_execution("source-deep-"+std::to_string(cuts)+"-"+std::to_string(scenario)).plan;
     auto ids=NativeAQEControllerContext::create(access,lowered.query.validation);
     auto controller=make_native_adaptive_spark_plan(access,lowered,qe->to_rdd()->region(),
         make<aq::AdaptiveExecutionContext>(qe->session(),qe),definition,*ids,{},
@@ -1282,12 +1296,12 @@ void source_deep_hash_boundaries(e::PlanningOwnerAccess &access,const NativeRDDE
         if(layer+1==cuts && scenario>=1) {
             const auto count=ids->ids(access,*definition)->current_id();const auto pending=stage->outcome();
             for(size_t i=0;i+1<cuts;++i) {
-                const auto publication=stages[i]->publication();
+                const auto publication=stages[i]->map_stats();
                 observer->invalidated(sources[i]->statistics.selected.front(),"deep historical ancestor loss");gate->invalidated(sources[i]->statistics.selected.front());
                 check(controller->recover_invalidated_shuffles().submissions.empty() && stage->outcome()==pending &&
                     ids->ids(access,*definition)->current_id()==count,"historical loss at any depth must preserve the pending frontier");
                 sources[i]=selected(bindings[i],2);observer->completed(bindings[i].producer_stage,sources[i]);gate->completed(bindings[i].producer_stage,sources[i]);
-                check(controller->advance_final_plan_update().submissions.empty() && stages[i]->publication()==publication,
+                check(controller->advance_final_plan_update().submissions.empty() && stages[i]->map_stats()==publication,
                     "deep replacement metadata must not republish a historical source cell");
                 rejects([&] { (void)observer->shuffle_statistics(sources[i],bindings[i].output_port); });
             }
@@ -1950,7 +1964,7 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
                 source_recovery_boundaries(access,*execution,qe,false,replan_probe,1);
                 source_recovery_boundaries(access,*execution,qe,false,replan_probe,2);
                 source_recovery_boundaries(access,*execution,qe,false,replan_probe,3);
-                auto input=logical->children().at(0);
+                auto input=logical->children()[0];
                 auto repartition=make<c::RepartitionByExpression>(c::LogicalPlan::Expressions{input->output()[1]},input,std::optional<int32_t>(4));
                 auto chained=make<c::Aggregate>(c::LogicalPlan::Expressions{input->output()[0]},c::Aggregate::AggregateList{
                     input->output()[0],make<c::Alias>(bind_native_count_star(*connection.get())->to_aggregate_expression(),"row_count")},repartition);
@@ -1989,7 +2003,7 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
             } else factory=make_native_adaptive_result_action_factory(access,*execution,view,qe,plan_services,{},revisions,
                 PlanningRequestContext::capture(context,conf));
         });
-        NetworkOptions options;options.aqe_enabled=mode!=1;options.timeout_ms=60000;options.shuffle_batch_bytes=0;
+        NetworkOptions options;options.aqe_enabled=mode!=1;options.task_timeout_ms=60000;options.admission_timeout_ms=60000;
         if(exhaust)options.max_attempts=2;
         std::set<uint32_t> injected;
         std::vector<TaskIdentity> removed;
@@ -2014,7 +2028,7 @@ void source_coalesced_driver(const Directory &directory,const TableDefinition &f
         };
         const auto suffix=loss_workers.empty()?std::to_string(mode):(exhaust?"fetch-exhausted":"fetch-repaired");
         test::RegisteredCoordinator coordinator(directory.path/("source-coalesced-driver-"+suffix),workers,options,hooks);
-        auto definition=execution->query.bind_execution(coordinator.query_id());definition.result_action_factory={};
+        auto definition=CompiledQuery(execution->query).bind_execution(coordinator.query_id());definition.result_action_factory={};
         auto action=factory->create();
         if(exhaust) {
             rejects([&] { (void)action->execute(coordinator,std::move(definition),QueryResultDelivery::LocalFile); });
@@ -2272,7 +2286,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             rejects([&] { (void)session->make_source_chained_hash_result_action(*execution,other,request); });
             rejects([&] { (void)session->make_source_hash_result_action(*execution,other,request); });
         });
-        NetworkOptions options;options.timeout_ms=60000;options.shuffle_batch_bytes=0;options.aqe_enabled=mode!=2;
+        NetworkOptions options;options.task_timeout_ms=60000;options.admission_timeout_ms=60000;options.aqe_enabled=mode!=2;
         const bool before_result=!loss_workers.empty() && loss_mode>=4 && loss_mode<=6;
         const bool exhaust=!loss_workers.empty() && (loss_mode==2 || loss_mode==5);
         const bool cancel=!loss_workers.empty() && (loss_mode==3 || loss_mode==6);
@@ -2404,7 +2418,7 @@ void source_chained_result_driver(const Directory &directory,const TableDefiniti
             std::unique_lock<std::mutex> lock(cancel_mutex);cancel_changed.wait(lock,[&] { return cancel_ready || cancel_stop; });
             if(!cancel_ready)return false;lock.unlock();return coordinator.request_cancel();
         });
-        auto definition=execution->query.bind_execution(coordinator.query_id());definition.result_action_factory={};
+        auto definition=CompiledQuery(execution->query).bind_execution(coordinator.query_id());definition.result_action_factory={};
         auto action=factory->create();
         if(exhaust || cancel) {
             std::exception_ptr failure;bool cancelled=false;
@@ -2551,7 +2565,7 @@ void source_application_entry(const Directory &directory,const TableDefinition &
     auto execution=application.compile(query,{{"orders",fixed}},conf,configuration,
         {p::PlanId(190),0},p::SessionId(191),[] {},block.output_schema);
     check(bool(execution.query.result_action_factory),"explicit application source mode did not install its actual Result action");
-    NetworkOptions options;options.timeout_ms=60000;options.shuffle_batch_bytes=0;
+    NetworkOptions options;options.task_timeout_ms=60000;options.admission_timeout_ms=60000;
     test::RegisteredCoordinator coordinator(directory.path/"source-application-entry",workers,options);
     auto result=coordinator.execute_result(execution.query,QueryResultDelivery::LocalFile);
     size_t selected=0;
@@ -2626,7 +2640,7 @@ void source_chained_application_entry(const Directory &directory,const TableDefi
         },{p::PlanId(390+mode),0},p::SessionId(400+mode),[] {},block.output_schema);
         check(execution.query.stages.size()==3 && execution.query.result_action_factory,
             "application must lower the actual two-Hash input and install its Result action");
-        NetworkOptions options;options.timeout_ms=60000;options.shuffle_batch_bytes=0;options.aqe_enabled=mode!=4;
+        NetworkOptions options;options.task_timeout_ms=60000;options.admission_timeout_ms=60000;options.aqe_enabled=mode!=4;
         test::RegisteredCoordinator coordinator(directory.path/("source-chain-application-"+std::to_string(mode)),workers,options);
         auto result=coordinator.execute_result(execution.query,QueryResultDelivery::LocalFile);
         for(const auto &stage:execution.query.stages) {

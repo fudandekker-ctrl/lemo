@@ -4,8 +4,8 @@
 #include "lemo/catalyst/expressions/unevaluable.hpp"
 #include "lemo/catalyst/function_identifier.hpp"
 namespace lemo::catalyst {
-class UnresolvedGenerator final : public UnevaluableExpression<Generator> {
-    using Base = UnevaluableExpression<Generator>;
+class UnresolvedGenerator final : public FoldableUnevaluableExpression<Generator> {
+    using Base = FoldableUnevaluableExpression<Generator>;
     using Fields = PlanningFields<std::string, std::optional<std::string>, std::optional<std::string>,
         std::vector<cppgc::Member<const Expression>>>;
     struct GCArgs { PreparedOrigin origin; Fields fields; };

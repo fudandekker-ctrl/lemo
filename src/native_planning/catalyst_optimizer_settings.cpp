@@ -130,7 +130,7 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
             return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).is_safe_numeric_widening(source, target);
         });
     native.simplify_casts.bind_cast = decltype(native.simplify_casts.bind_cast)::make(access, captures,
-        [](c::PlanningOwnerAccess &, const Captures &stored, c::PlanningBorrow<const c::Cast> request) {
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::Cast> &request) {
             return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_cast(request);
         });
     native.null_propagation.is_count = decltype(native.null_propagation.is_count)::make(access, captures,
@@ -235,15 +235,24 @@ c::OptimizerSettings make_native_read_optimizer_settings(c::PlanningOwnerAccess 
         [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::Length> &request) {
             return bind_native_string_unary(*std::get<0>(stored).get().get(), request);
         });
-    native.like_simplification.bind_comparison = native.unwrap_comparison;
+    native.like_simplification.bind_comparison = decltype(native.like_simplification.bind_comparison)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::BinaryComparison> &request) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_comparison(request);
+        });
     native.like_simplification.bind_multi = decltype(native.like_simplification.bind_multi)::make(access, captures,
         [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::MultiLikeBase> &request) {
             return bind_native_multi_like(*std::get<0>(stored).get().get(), request);
         });
     native.in_set_conversion_threshold = in_set_threshold;
     native.optimize_in.equality = native.collapse_project.equality;
-    native.optimize_in.in = native.unwrap_in;
-    native.optimize_in.in_set = native.unwrap_in_set;
+    native.optimize_in.in = decltype(native.optimize_in.in)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::In> &request) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_in(request);
+        });
+    native.optimize_in.in_set = decltype(native.optimize_in.in_set)::make(access, captures,
+        [](c::PlanningOwnerAccess &, const Captures &stored, const c::PlanningBorrow<const c::InSet> &request) {
+            return CatalystExpressionCompiler(*std::get<0>(stored).get().get(), c::AttributeSeq({})).bind_in_set(request);
+        });
     native.infer_filters.constraints.null_safe_equality = native.collapse_project.null_safe_equality;
     native.prune_filters.constraints = native.infer_filters.constraints;
     native.prune_filters.conjunction = native.predicate_comparisons;

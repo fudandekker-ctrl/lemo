@@ -4,6 +4,10 @@
 #include "lemo/catalyst/expressions/binary_comparison.hpp"
 #include "lemo/execution/experimental_methods.hpp"
 #include "lemo/execution/basic_physical_operators.hpp"
+#include "lemo/execution/adaptive/logical_query_stage.hpp"
+#include "lemo/execution/adaptive/logical_query_stage_strategy.hpp"
+#include "lemo/execution/columnar/in_memory_scans.hpp"
+#include "lemo/execution/rdd_scan_exec.hpp"
 #include "lemo/execution/datasources/v2/data_source_v2_strategy.hpp"
 #include "lemo/execution/datasources/v2/batch_scan_exec.hpp"
 #include "lemo/catalyst/plans/logical/data_source_v2_scan_relation.hpp"
@@ -240,19 +244,27 @@ void assembled_strategy_order() {
     settings.join_selection.join_selection.num_shuffle_partitions = 1;
     check(planner->num_partitions() == 17, "planner owns immutable session settings snapshot");
     auto sequence = planner->strategies();
-    check(sequence.size() == 7 && bool(cast<e::datasources::v2::DataSourceV2Strategy>(sequence[0])) &&
-        bool(cast<e::SpecialLimits>(sequence[1])) && bool(cast<e::Aggregation>(sequence[2])) &&
-        bool(cast<e::Window>(sequence[3])) && bool(cast<e::WindowGroupLimit>(sequence[4])) &&
-        bool(cast<e::JoinSelection>(sequence[5])) && bool(cast<e::BasicOperators>(sequence[6])),
-        "source scan strategy precedes SpecialLimits and preserves original relative order");
+    check(sequence.size() == 10 && bool(cast<e::adaptive::LogicalQueryStageStrategy>(sequence[0])) &&
+        bool(cast<e::PythonEvals>(sequence[1])) && bool(cast<e::datasources::v2::DataSourceV2Strategy>(sequence[2])) &&
+        bool(cast<e::SpecialLimits>(sequence[3])) && bool(cast<e::Aggregation>(sequence[4])) &&
+        bool(cast<e::Window>(sequence[5])) && bool(cast<e::WindowGroupLimit>(sequence[6])) &&
+        bool(cast<e::JoinSelection>(sequence[7])) && bool(cast<e::columnar::InMemoryScans>(sequence[8])) &&
+        bool(cast<e::BasicOperators>(sequence[9])),
+        "source AQE stage strategy precedes ordinary planning and preserves the implemented source order");
+    auto local = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
+    const auto stage_physical = make<Physical>("materialized");
+    const auto stage_logical = make<e::adaptive::LogicalQueryStage>(local, stage_physical);
+    const auto stage_candidates = sequence.front()->apply(stage_logical);
+    check(stage_candidates.size() == 1 && stage_candidates.front() == stage_physical,
+        "default stage strategy must preserve the actual physical plan of LogicalQueryStage");
+    rejects([&] { (void)planner->plan(stage_logical).next(); }); // Only the actual AQE owner may install stage back-links.
     auto first = make<Physical>("experimental"), second = make<Physical>("extension");
     auto user = make_strategy(std::tuple<PP>{first},+[](e::PlanningOwnerAccess &,const std::tuple<PP> &caps,const Strategy &,const LP &)->Candidates{return {std::get<0>(caps)};});
     auto extra = make_strategy(std::tuple<PP>{second},+[](e::PlanningOwnerAccess &,const std::tuple<PP> &caps,const Strategy &,const LP &)->Candidates{return {std::get<0>(caps)};});
     experimental->set_extra_strategies({user, user}); planner->extra({extra});
     sequence = planner->strategies();
-    check(sequence.size() == 10 && sequence[0] == user && sequence[1] == user && sequence[2] == extra,
+    check(sequence.size() == 13 && sequence[0] == user && sequence[1] == user && sequence[2] == extra,
         "experimental then extension then defaults preserves duplicates and order");
-    auto local = make<c::LocalRelation>(c::LogicalPlan::Attributes{});
     auto old_cursor = planner->plan(local);
     experimental->set_extra_strategies({});
     check(old_cursor.next() == first && planner->plan(local).next() == second,
@@ -263,7 +275,8 @@ void assembled_strategy_order() {
     auto planned = planner->plan(make<c::ReturnAnswer>(project)).next();
     check(bool(cast<e::ProjectExec>(planned)) && bool(cast<e::FilterExec>(planned->children()[0])) &&
         planned->logical_link() == project, "real default strategies recursively plan relational input and preserve links");
-    rejects([&] { planner->plan(make<c::OneRowRelation>()); });
+    check(bool(cast<e::RDDScanExec>(planner->plan(make<c::OneRowRelation>()).next())),
+        "ordinary OneRowRelation retains its existing RDDScan plan with the default stage strategy installed");
     rejects([&] { make<e::SparkPlanner>(e::SparkPlannerSettings{}, backend(), nullptr); });
     // Only the actual diagnostic handler is supplied. No fake key/hash/default
     // or aggregate providers are needed for the unrelated permanent read path.

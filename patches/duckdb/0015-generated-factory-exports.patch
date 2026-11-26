@@ -1,0 +1,11 @@
+--- a/scripts/generate_functions.py
++++ b/scripts/generate_functions.py
+@@ -159,6 +159,8 @@
+         else:
+             print("Unknown entry type " + entry['type'] + ' for entry ' + struct_name)
+             exit(1)
++        if entry.get('export', False):
++            function_text = 'DUCKDB_API ' + function_text
+         if 'variants' in entry:
+             parameter_line = get_parameter_line(entry['variants'])
+             description_line = get_description_line(entry['variants'])

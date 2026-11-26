@@ -56,7 +56,7 @@ c::Expression::Ptr resolve_transform_expression(c::Expression::Ptr expression) {
         if (!scalar) return {}; // Source matches ScalarFunction only.
         auto definition = scalar->native_definition();
         if (!definition) throw std::logic_error("write transform ScalarFunction has no actual native definition");
-        auto arguments = transform->children();
+        auto arguments = transform->children().to_vector();
         if (transform->num_buckets_opt()) arguments.insert(arguments.begin(),
             c::NodeFactory<c::Literal>::make(access, duckdb::Value::INTEGER(*transform->num_buckets_opt())));
         // Coercion follows construction, exactly as in the source executor.
