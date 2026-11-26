@@ -220,22 +220,19 @@ c::CollationTypeCasts::NativeCoercion make_native_collation_type_coercion(
             if (check.is_failure()) throw std::logic_error("native comparison coercion returned invalid binding: " + check.message);
             return result;
         }
-        if (dynamic_cast<const c::AttributeReference *>(expression.operator->()) ||
-            dynamic_cast<const c::Alias *>(expression.operator->()) ||
-            dynamic_cast<const c::SortOrder *>(expression.operator->()) ||
-            dynamic_cast<const c::AggregateExpression *>(expression.operator->()) ||
-            dynamic_cast<const c::Literal *>(expression.operator->()) ||
-            dynamic_cast<const c::And *>(expression.operator->()) ||
-            dynamic_cast<const c::Or *>(expression.operator->()) ||
-            dynamic_cast<const c::Not *>(expression.operator->()) ||
-            dynamic_cast<const c::IsNull *>(expression.operator->()) ||
-            dynamic_cast<const c::IsNotNull *>(expression.operator->())) {
-            const auto check = expression->check_input_data_types();
-            if (check.is_failure())
-                throw c::UnsupportedAnalysisPath("native CollationTypeCasts input types for " + expression->node_name() + ": " + check.message);
-            return expression;
-        }
-        throw c::UnsupportedAnalysisPath("native CollationTypeCasts expression " + expression->node_name());
+        // CollationTypeCoercion.scala's case other retains expressions that
+        // need no collation rewrite. At this post-binding boundary, preserve
+        // any already-prepared descriptor with a valid input contract rather
+        // than restricting unrelated math, collection or Lambda nodes by name.
+        // This does not admit new execution capabilities: the mandatory native
+        // read validators authenticate providers and lexical scopes before any
+        // plan reaches the optimizer/planner, and the compiler checks consumers.
+        const auto check = expression->check_input_data_types();
+        if (check.is_failure())
+            throw c::UnsupportedAnalysisPath("native CollationTypeCasts input types for " + expression->node_name() + ": " + check.message);
+        if (!expression->resolved())
+            throw c::UnsupportedAnalysisPath("native CollationTypeCasts requires a prepared expression: " + expression->node_name());
+        return expression;
     });
 }
 } // namespace lemo
