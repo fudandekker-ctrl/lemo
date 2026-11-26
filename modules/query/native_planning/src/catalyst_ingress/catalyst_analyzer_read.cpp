@@ -575,10 +575,10 @@ void validate_native_analyzer_read_plan(duckdb::Connection &connection, const LP
             // The actual backend separately seals engine/type/comparison facts.
             if (!hash->opt_num_partitions() || hash->num_partitions() < 2 || hash->num_partitions() > 4096 ||
                 hash->opt_advisory_partition_size() || hash->partition_expressions().empty())
-                unsupported("native read Hash requires explicit ordinary reducer count and nonempty attribute keys");
+                unsupported("native read Hash requires explicit ordinary reducer count and nonempty keys");
             for (const auto &key : hash->partition_expressions())
-                if (!key || !exact<c::AttributeReference>(*key) || !key->deterministic())
-                    unsupported("native read Hash currently requires deterministic AttributeReference keys");
+                if (!key || exact<c::SortOrder>(*key) || !key->resolved() || !key->deterministic())
+                    unsupported("native read Hash requires resolved deterministic value keys");
         }
         for (const auto &child : node->children()) visit(child);
         if (const auto repartition = c::CurrentAccess::get().cast<const c::RepartitionOperation>(node)) {

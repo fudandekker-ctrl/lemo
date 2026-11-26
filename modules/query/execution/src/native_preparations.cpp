@@ -43,6 +43,7 @@
 #include "lemo/catalyst/expressions/ranking_window_functions.hpp"
 #include "lemo/catalyst/expressions/aggregate/interfaces.hpp"
 #include "lemo/execution/exchange/broadcast_exchange_exec.hpp"
+#include "lemo/execution/exchange/shuffle_exchange_exec.hpp"
 #include "lemo/execution/adaptive/query_stage_exec.hpp"
 #include "lemo/execution/remove_redundant_projects.hpp"
 #include "lemo/execution/insert_sort_for_limit_and_offset.hpp"
@@ -130,6 +131,44 @@ SparkPlan::Ptr retract_unsupported_window_candidates(const SparkPlan::Ptr &plan)
             !partial->output_partitioning()->satisfies(*final->required_child_distribution().at(0));
         if(installed)return {};
         return filter->with_new_children({window_node->with_new_children({partial->child()})});
+    });
+}
+// Spark's Hash Exchange evaluates the partition expression for every input
+// row. Native Shuffle routes stored scalar slots, so compute the same bound
+// values inside the existing Task before its actual Exchange writer.
+SparkPlan::Ptr materialize_hash_keys(const SparkPlan::Ptr &plan) {
+    auto access = c::CurrentAccess::get();
+    return plan->transform_up([&](const SparkPlan::Ptr &node) -> std::optional<SparkPlan::Ptr> {
+        const auto shuffle = access.cast<const exchange::ShuffleExchangeExec>(node);
+        const auto hash = shuffle ? access.cast<const c::HashPartitioning>(shuffle->output_partitioning()) :
+            PlanningBorrow<const c::HashPartitioning>{};
+        if (!hash) return {};
+        auto keys = hash->expressions();
+        const auto requires_slot = [&](const c::Expression::Ptr &key) {
+            return !access.cast<const c::AttributeReference>(key);
+        };
+        if (!std::any_of(keys.begin(), keys.end(), requires_slot)) return {};
+        ProjectExec::NamedList projects;
+        for (const auto &attribute : shuffle->child()->output()) projects.push_back(attribute);
+        for (auto &key : keys) {
+            if (!requires_slot(key)) continue;
+            if (!key->resolved() || !key->deterministic())
+                throw UnsupportedNativePreparation("native computed Hash keys require resolved deterministic expressions");
+            auto slot = c::NodeFactory<c::Alias>::make(access, key, "__native_hash_key");
+            projects.push_back(slot);
+            key = slot->to_attribute();
+        }
+        auto input = c::NodeFactory<ProjectExec>::make(access, std::move(projects), shuffle->child());
+        if (const auto logical = shuffle->child()->logical_link()) input->set_logical_link(logical);
+        auto partitioning = c::NodeFactory<c::HashPartitioning>::make(access, std::move(keys), hash->num_partitions());
+        auto routed = c::NodeFactory<exchange::ShuffleExchangeExec>::make(access, partitioning, input,
+            shuffle->shuffle_origin(), shuffle->advisory_partition_size());
+        routed->copy_tags_from(*shuffle);
+        ProjectExec::NamedList output;
+        for (const auto &attribute : shuffle->output()) output.push_back(attribute);
+        auto result = c::NodeFactory<ProjectExec>::make(access, std::move(output), routed);
+        result->copy_tags_from(*shuffle);
+        return result;
     });
 }
 // Spark binds SortOrder expressions against the real input (SortExec) and
@@ -458,6 +497,6 @@ SparkPlan::Ptr prepare_native_batch_plan(const SparkPlan::Ptr &plan,
 }
 SparkPlan::Ptr prepare_native_expression_keys(const SparkPlan::Ptr &plan) {
     if (!plan) throw std::invalid_argument("null native expression-key input");
-    return materialize_join_keys(materialize_sort_keys(plan));
+    return materialize_join_keys(materialize_sort_keys(materialize_hash_keys(plan)));
 }
 } // namespace lemo::execution
